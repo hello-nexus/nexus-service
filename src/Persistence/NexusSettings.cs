@@ -256,6 +256,15 @@ public sealed class AiIntegrationSettings
     /// receive every prompt and drive the tool calls; any local process can
     /// bind that port first.</summary>
     public bool UseSystemOllama { get; set; }
+
+    /// <summary>Wingman provider id; "" means the local Ollama provider.</summary>
+    public string WingmanProvider { get; set; } = "";
+
+    /// <summary>Wingman model id; "" means the selected provider's default.</summary>
+    public string WingmanModel { get; set; } = "";
+
+    /// <summary>Wingman effort (low, medium or high); "" means medium.</summary>
+    public string WingmanEffort { get; set; } = "";
 }
 
 /// <summary>Global on/off for each functional pillar. Additive, all default

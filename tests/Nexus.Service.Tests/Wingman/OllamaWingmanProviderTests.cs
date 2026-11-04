@@ -1,16 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Mcp;
 using Nexus.Service.Mcp.Assistant;
+using Nexus.Service.Wingman;
 using Nexus.Service.Sockets;
 using Xunit;
 
-namespace Nexus.Service.Tests.Mcp.Assistant;
+namespace Nexus.Service.Tests.Wingman;
 
 /// <summary>
 /// The agentic loop against a fake <see cref="IOllamaClient"/>: a tool_call
@@ -18,7 +20,7 @@ namespace Nexus.Service.Tests.Mcp.Assistant;
 /// McpToolRegistry (consent + audit), strips reasoning from the final
 /// answer, and the round cap holds when the model never stops calling tools.
 /// </summary>
-public sealed class LocalAssistantTests : IDisposable
+public sealed class OllamaWingmanProviderTests : IDisposable
 {
     private readonly string _tempDir =
         Path.Combine(Path.GetTempPath(), "nexus-assistant-loop-" + Guid.NewGuid().ToString("N"));
@@ -59,37 +61,6 @@ public sealed class LocalAssistantTests : IDisposable
     }
 
     [Fact]
-    public async Task RunAsync_refuses_when_master_toggle_is_off()
-    {
-        var store = new TestableConfigStore(Path.Combine(_tempDir, "settings.json"));
-        var client = new ScriptedOllamaClient();
-        var manager = RunningManager(client, store);
-        var registry = new McpToolRegistry(Array.Empty<IMcpTool>(), store, new NullAuditSink());
-        var assistant = new LocalAssistant(registry, store, manager);
-
-        var outcome = await assistant.RunAsync("what's my cpu temp", CancellationToken.None);
-
-        Assert.True(outcome.IsRefused);
-        Assert.Contains("turned off", outcome.RefusalReason, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(0, client.ChatCallCount);
-    }
-
-    [Fact]
-    public async Task RunAsync_refuses_when_no_model_is_selected()
-    {
-        var store = NewEnabledStore(model: "");
-        var client = new ScriptedOllamaClient();
-        var manager = RunningManager(client, store);
-        var registry = new McpToolRegistry(Array.Empty<IMcpTool>(), store, new NullAuditSink());
-        var assistant = new LocalAssistant(registry, store, manager);
-
-        var outcome = await assistant.RunAsync("what's my cpu temp", CancellationToken.None);
-
-        Assert.True(outcome.IsRefused);
-        Assert.Contains("model", outcome.RefusalReason, StringComparison.OrdinalIgnoreCase);
-    }
-
-    [Fact]
     public async Task RunAsync_runs_a_tool_call_through_the_registry_then_returns_the_final_answer()
     {
         var store = NewEnabledStore();
@@ -107,14 +78,14 @@ public sealed class LocalAssistantTests : IDisposable
             ToolCallResponse("get_system_overview", "{}"),
             FinalAnswerResponse("<think>the tool says Test CPU</think>Your CPU is a Test CPU."));
         var manager = RunningManager(client, store);
-        var assistant = new LocalAssistant(registry, store, manager);
+        var assistant = new OllamaWingmanProvider(manager, store);
 
-        var outcome = await assistant.RunAsync("what cpu do I have", CancellationToken.None);
+        var outcome = await assistant.RunAsync(Job(registry, "what cpu do I have"), CancellationToken.None);
 
-        Assert.False(outcome.IsRefused);
-        Assert.Equal("Your CPU is a Test CPU.", outcome.Response!.Answer);
-        var run = Assert.Single(outcome.Response.ToolsRun);
-        Assert.Equal("get_system_overview", run.Name);
+        Assert.Null(outcome.Error);
+        Assert.Equal("Your CPU is a Test CPU.", outcome.Answer);
+        var run = Assert.Single(outcome.Actions);
+        Assert.Equal("get_system_overview", run.Tool);
         Assert.True(run.Ok);
         Assert.Equal(1, tool.CallCount);
         Assert.Equal(2, client.ChatCallCount);
@@ -136,17 +107,40 @@ public sealed class LocalAssistantTests : IDisposable
             ToolCallResponse("apply_cooling_preset", "{\"preset\":\"silent\"}"),
             FinalAnswerResponse("I could not change the cooling preset."));
         var manager = RunningManager(client, store);
-        var assistant = new LocalAssistant(registry, store, manager);
+        var assistant = new OllamaWingmanProvider(manager, store);
 
-        var outcome = await assistant.RunAsync("make it quiet", CancellationToken.None);
+        var outcome = await assistant.RunAsync(Job(registry, "make it quiet"), CancellationToken.None);
 
-        Assert.False(outcome.IsRefused);
-        var run = Assert.Single(outcome.Response!.ToolsRun);
+        Assert.Null(outcome.Error);
+        var run = Assert.Single(outcome.Actions);
         Assert.False(run.Ok);
         Assert.Equal(0, tool.CallCount); // consent gate short-circuits before the tool body runs
         var toolMessage = client.SeenMessages[1][^1];
         Assert.Equal("tool", toolMessage.Role);
         Assert.Contains("Allow cooling control", toolMessage.Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RunAsync_sends_system_prompt_then_history_then_the_question_and_sums_usage()
+    {
+        var store = NewEnabledStore();
+        var registry = new McpToolRegistry(Array.Empty<IMcpTool>(), store, new NullAuditSink());
+        var reply = FinalAnswerResponse("Done.");
+        reply.PromptEvalCount = 120;
+        reply.EvalCount = 30;
+        var client = new ScriptedOllamaClient(reply);
+        var provider = new OllamaWingmanProvider(RunningManager(client, store), store);
+        var job = new WingmanJob("now?", "SYS", new[] { new WingmanTurn("q1", "a1") }, "qwen3.5:4b", "medium", registry);
+
+        var outcome = await provider.RunAsync(job, CancellationToken.None);
+
+        var sent = client.SeenMessages[0];
+        Assert.Equal(new[] { "system", "user", "assistant", "user" }, sent.Select(m => m.Role).ToArray());
+        Assert.Equal("SYS", sent[0].Content);
+        Assert.Equal("now?", sent[^1].Content);
+        Assert.Equal(120, outcome.Usage!.InputTokens);
+        Assert.Equal(30, outcome.Usage.OutputTokens);
+        Assert.Equal(0, outcome.Usage.CostUsd);
     }
 
     [Fact]
@@ -164,17 +158,20 @@ public sealed class LocalAssistantTests : IDisposable
 
         var client = new ScriptedOllamaClient(alwaysToolCall: "get_sensors");
         var manager = RunningManager(client, store);
-        var assistant = new LocalAssistant(registry, store, manager);
+        var assistant = new OllamaWingmanProvider(manager, store);
 
-        var outcome = await assistant.RunAsync("keep checking sensors forever", CancellationToken.None);
+        var outcome = await assistant.RunAsync(Job(registry, "keep checking sensors forever"), CancellationToken.None);
 
-        Assert.False(outcome.IsRefused);
-        Assert.Equal(LocalAssistant.MaxRounds, client.ChatCallCount);
-        Assert.Equal(LocalAssistant.MaxRounds, outcome.Response!.ToolsRun.Count);
-        Assert.Equal(LocalAssistant.MaxRounds, tool.CallCount);
+        Assert.Null(outcome.Error);
+        Assert.Equal(OllamaWingmanProvider.MaxRounds, client.ChatCallCount);
+        Assert.Equal(OllamaWingmanProvider.MaxRounds, outcome.Actions.Count);
+        Assert.Equal(OllamaWingmanProvider.MaxRounds, tool.CallCount);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    private static WingmanJob Job(McpToolRegistry registry, string question) =>
+        new(question, WingmanPrompt.System, Array.Empty<WingmanTurn>(), "qwen3.5:4b", "medium", registry);
 
     private static OllamaChatResponse ToolCallResponse(string toolName, string argsJson) => new()
     {

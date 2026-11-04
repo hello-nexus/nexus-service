@@ -66,25 +66,6 @@ public sealed class AssistantUseSystemRequest
     public bool Enabled { get; set; }
 }
 
-public sealed class AssistantQueryRequest
-{
-    public string Prompt { get; set; } = "";
-}
-
-/// <summary>Wire shape for a successful POST /ai/assistant/query.</summary>
-public sealed class AssistantQueryResponse
-{
-    public string Answer { get; set; } = "";
-    public List<AssistantToolRunDto> ToolsRun { get; set; } = new();
-}
-
-public sealed class AssistantToolRunDto
-{
-    public string Name { get; set; } = "";
-    public string Args { get; set; } = "";
-    public bool Ok { get; set; }
-}
-
 /// <summary>WS frame for the "aiAssistant" multiplex topic: runtime + download
 /// progress and, while a pull is active, its own progress. Subscribers use this
 /// for live progress bars; GET /ai/assistant/status remains the canonical

@@ -8,6 +8,7 @@ using Nexus.Service.QSeries;
 namespace Nexus.Service.Serialization;
 
 [JsonSerializable(typeof(NexusSettings))]
+[JsonSerializable(typeof(List<Nexus.Service.Wingman.WingmanExchange>))]
 [JsonSerializable(typeof(CoolingSettings))]
 [JsonSerializable(typeof(TryxSettings))]
 [JsonSerializable(typeof(TryxOverlaySensorItemSettings))]

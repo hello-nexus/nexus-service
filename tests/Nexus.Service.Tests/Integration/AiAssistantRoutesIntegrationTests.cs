@@ -59,10 +59,10 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task Query_is_refused_with_400_when_the_master_toggle_is_off()
+    public async Task Ask_is_refused_with_400_when_the_master_toggle_is_off()
     {
         var client = AuthedClient();
-        var res = await client.PostAsJsonAsync("/ai/assistant/query", new { prompt = "what's my cpu temp" });
+        var res = await client.PostAsJsonAsync("/wingman/ask", new { text = "what's my cpu temp" });
 
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
@@ -71,16 +71,53 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task Query_is_refused_with_400_when_no_model_is_ready()
+    public async Task Ask_is_refused_with_400_when_no_provider_is_ready()
     {
         _factory.Services.GetRequiredService<IConfigStore>().Update(s => s.AiIntegration.Enabled = true);
         var client = AuthedClient();
 
-        var res = await client.PostAsJsonAsync("/ai/assistant/query", new { prompt = "what's my cpu temp" });
+        var res = await client.PostAsJsonAsync("/wingman/ask", new { text = "what's my cpu temp" });
 
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(body.GetProperty("error").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Wingman_status_reports_ollama_defaults_and_its_catalog()
+    {
+        var client = AuthedClient();
+        var body = await client.GetFromJsonAsync<JsonElement>("/wingman/status");
+
+        Assert.Equal("ollama", body.GetProperty("provider").GetString());
+        Assert.Equal("medium", body.GetProperty("effort").GetString());
+        Assert.False(body.GetProperty("available").GetBoolean());
+        Assert.False(body.GetProperty("busy").GetBoolean());
+        var provider = Assert.Single(body.GetProperty("providers").EnumerateArray());
+        Assert.Equal(4, provider.GetProperty("models").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Wingman_config_persists_effort_and_rejects_unknown_values()
+    {
+        var client = AuthedClient();
+        var ok = await client.PostAsJsonAsync("/wingman/config", new { effort = "high" });
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        Assert.Equal("high", (await ok.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("effort").GetString());
+
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/wingman/config", new { effort = "max" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/wingman/config", new { provider = "nope" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Wingman_stream_is_empty_and_delete_returns_204()
+    {
+        var client = AuthedClient();
+        var body = await client.GetFromJsonAsync<JsonElement>("/wingman/stream?limit=10");
+        Assert.Equal(0, body.GetProperty("exchanges").GetArrayLength());
+        Assert.False(body.GetProperty("hasMore").GetBoolean());
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync("/wingman/stream")).StatusCode);
     }
 
     [Fact]
@@ -154,7 +191,8 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     [InlineData("GET", "/ai/assistant/status")]
     [InlineData("POST", "/ai/assistant/runtime/install")]
     [InlineData("POST", "/ai/assistant/model/pull")]
-    [InlineData("POST", "/ai/assistant/query")]
+    [InlineData("POST", "/wingman/ask")]
+    [InlineData("GET", "/wingman/status")]
     public async Task Assistant_routes_are_absent_in_a_release_build(string method, string path)
     {
         var client = AuthedClient();

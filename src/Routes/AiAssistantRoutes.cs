@@ -91,16 +91,6 @@ public static class AiAssistantRoutes
             store.Update(s => s.AiIntegration.AssistantActiveModel = body.Model);
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
-
-        app.MapPost("/ai/assistant/query", async (AssistantQueryRequest body, LocalAssistant assistant, CancellationToken ct) =>
-        {
-            var outcome = await assistant.RunAsync(body.Prompt, ct);
-            if (outcome.IsRefused)
-            {
-                return Results.Json(ApiResponse.Fail(outcome.RefusalReason ?? "Refused."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
-            }
-            return Results.Json(outcome.Response, AppJsonContext.Default.AssistantQueryResponse);
-        });
     }
 
     private static async Task<AssistantStatusResponse> BuildStatusAsync(OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct)

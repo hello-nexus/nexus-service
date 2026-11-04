@@ -1,0 +1,95 @@
+using System.Collections.Generic;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Nexus.Service.Wingman;
+
+/// <summary>One question and everything Wingman did about it. Persisted in the
+/// stream file and sent verbatim to the web client.</summary>
+public sealed class WingmanExchange
+{
+    public string Id { get; set; } = "";
+    public System.DateTimeOffset Ts { get; set; }
+    public string Question { get; set; } = "";
+    public string Answer { get; set; } = "";
+    public string Provider { get; set; } = "";
+    public string Model { get; set; } = "";
+    public string Effort { get; set; } = "";
+    public List<WingmanAction> Actions { get; set; } = new();
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public WingmanUsage? Usage { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? Error { get; set; }
+
+    public long DurationMs { get; set; }
+}
+
+/// <summary>One tool call Wingman made while handling an exchange.</summary>
+public sealed class WingmanAction
+{
+    private static readonly JsonElement EmptyArgs = JsonDocument.Parse("{}").RootElement.Clone();
+
+    public string Tool { get; set; } = "";
+    public JsonElement Args { get; set; } = EmptyArgs;
+    public bool Ok { get; set; }
+    public string Summary { get; set; } = "";
+    public System.DateTimeOffset Ts { get; set; }
+}
+
+public sealed class WingmanUsage
+{
+    public long InputTokens { get; set; }
+    public long OutputTokens { get; set; }
+    public long CacheReadTokens { get; set; }
+    public long CacheWriteTokens { get; set; }
+    public double CostUsd { get; set; }
+}
+
+public sealed class WingmanModelDto
+{
+    public string Id { get; set; } = "";
+    public string Label { get; set; } = "";
+}
+
+public sealed class WingmanProviderDto
+{
+    public string Id { get; set; } = "";
+    public string Label { get; set; } = "";
+    public bool Available { get; set; }
+    public List<WingmanModelDto> Models { get; set; } = new();
+}
+
+public sealed class WingmanStatusResponse
+{
+    public bool Available { get; set; }
+    public bool Busy { get; set; }
+    public string Provider { get; set; } = "";
+    public string Model { get; set; } = "";
+    public string Effort { get; set; } = "";
+    public List<WingmanProviderDto> Providers { get; set; } = new();
+}
+
+public sealed class WingmanConfigRequest
+{
+    public string? Provider { get; set; }
+    public string? Model { get; set; }
+    public string? Effort { get; set; }
+}
+
+public sealed class WingmanAskRequest
+{
+    public string Text { get; set; } = "";
+}
+
+public sealed class WingmanAskResponse
+{
+    public WingmanExchange Exchange { get; set; } = new();
+}
+
+public sealed class WingmanStreamResponse
+{
+    public List<WingmanExchange> Exchanges { get; set; } = new();
+    public bool HasMore { get; set; }
+}

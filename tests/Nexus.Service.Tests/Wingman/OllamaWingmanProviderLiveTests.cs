@@ -6,21 +6,22 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Mcp;
 using Nexus.Service.Mcp.Assistant;
+using Nexus.Service.Wingman;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Sockets;
 using Nexus.Service.Tests.Mcp;
 using Xunit;
 
-namespace Nexus.Service.Tests.Mcp.Assistant;
+namespace Nexus.Service.Tests.Wingman;
 
 /// <summary>Live end-to-end check of the agentic loop against a real Ollama
 /// runtime and a real model. Excluded from the default suite (Manual) because
 /// it needs a running Ollama on the default port with a tool-capable model.
 /// Run with an Ollama serving qwen3.5:0.8b on 127.0.0.1:11434:
-///   dotnet test --filter "FullyQualifiedName~LocalAssistantLive"
+///   dotnet test --filter "FullyQualifiedName~OllamaWingmanProviderLive"
 /// The model tag is overridable via OLLAMA_LIVE_MODEL.</summary>
 [Trait("Category", "Manual")]
-public class LocalAssistantLiveTests
+public class OllamaWingmanProviderLiveTests
 {
     [Fact]
     public async Task Real_model_drives_a_real_mcp_tool_and_answers()
@@ -53,14 +54,15 @@ public class LocalAssistantLiveTests
             new() { Id = "cpu/temp", Name = "CPU Package", Type = "Temperature", Value = 58f, Units = "C" },
         };
         var registry = new McpToolRegistry(tools, store, new LoggingMcpAuditSink());
-        var assistant = new LocalAssistant(registry, store, runtime);
+        var provider = new OllamaWingmanProvider(runtime, store);
 
-        var outcome = await assistant.RunAsync(
-            "What is my CPU temperature right now? Use a tool to find out.", CancellationToken.None);
+        var outcome = await provider.RunAsync(
+            new WingmanJob("What is my CPU temperature right now? Use a tool to find out.", WingmanPrompt.System,
+                Array.Empty<WingmanTurn>(), model, "medium", registry),
+            CancellationToken.None);
 
-        Assert.False(outcome.IsRefused, outcome.RefusalReason);
-        Assert.NotNull(outcome.Response);
-        Assert.NotEmpty(outcome.Response!.ToolsRun);
-        Assert.False(string.IsNullOrWhiteSpace(outcome.Response.Answer));
+        Assert.Null(outcome.Error);
+        Assert.NotEmpty(outcome.Actions);
+        Assert.False(string.IsNullOrWhiteSpace(outcome.Answer));
     }
 }

@@ -101,6 +101,9 @@ public class NexusAppFactory : WebApplicationFactory<Program>
             // Isolate config (the auth token + all settings) to a per-factory
             // temp file so integration tests never read or mutate the
             // developer's real settings.json.
+            services.RemoveAll<Nexus.Service.Wingman.WingmanStreamStore>();
+            services.AddSingleton(new Nexus.Service.Wingman.WingmanStreamStore(Path.Combine(_configDir, "wingman", "stream.json")));
+
             services.RemoveAll<IConfigStore>();
             var configStore = new JsonConfigStore(SettingsPath);
             if (FeaturesDecided)

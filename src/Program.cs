@@ -793,6 +793,7 @@ app.MapCloudEndpoints();
 app.MapAiEndpoints();
 #if DEV_TOOLS
 app.MapAiAssistantEndpoints();
+app.MapWingmanEndpoints();
 app.MapDevSimEndpoints();
 #endif
 app.MapWebSocketEndpoints();
