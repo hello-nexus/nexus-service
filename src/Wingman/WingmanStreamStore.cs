@@ -19,6 +19,7 @@ public sealed class WingmanStreamStore
     private readonly string _path;
     private readonly object _lock = new();
     private List<WingmanExchange>? _items;
+    private bool _readFailed;
 
     public WingmanStreamStore()
         : this(Path.Combine(NexusDataPaths.NexusRoot(), "wingman", "stream.json"))
@@ -70,15 +71,17 @@ public sealed class WingmanStreamStore
         lock (_lock)
         {
             _items = new List<WingmanExchange>();
-            try
+            _readFailed = false;
+            foreach (var file in new[] { _path, AtomicJsonFile.BackupPathFor(_path) })
             {
-                if (File.Exists(_path))
+                try
                 {
-                    File.Delete(_path);
+                    File.Delete(file);
                 }
-            }
-            catch (IOException)
-            {
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Log($"cannot delete {file}: {ex.Message}");
+                }
             }
         }
     }
@@ -96,15 +99,50 @@ public sealed class WingmanStreamStore
                 _items = JsonSerializer.Deserialize(File.ReadAllBytes(_path), PersistenceJsonContext.Default.ListWingmanExchange);
             }
         }
-        catch (Exception ex) when (ex is IOException or JsonException)
+        catch (JsonException)
         {
+            MoveCorruptFileAside();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Unreadable is not the same as empty: keep memory-only so a later save cannot overwrite history.
+            _readFailed = true;
+            Log($"cannot read {_path}: {ex.Message}");
         }
         return _items ??= new List<WingmanExchange>();
     }
 
+    private void MoveCorruptFileAside()
+    {
+        try
+        {
+            File.Move(_path, _path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMddHHmmss"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _readFailed = true;
+            Log($"cannot move corrupt {_path} aside: {ex.Message}");
+        }
+    }
+
+    /// <summary>Persistence is best effort: the change Wingman made already happened, so a
+    /// failed write is logged and the exchange stays in memory instead of failing the request.</summary>
     private void Save(List<WingmanExchange> items)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        AtomicJsonFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(items, PersistenceJsonContext.Default.ListWingmanExchange));
+        if (_readFailed)
+        {
+            return;
+        }
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            AtomicJsonFile.Write(_path, JsonSerializer.SerializeToUtf8Bytes(items, PersistenceJsonContext.Default.ListWingmanExchange), keepBackup: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log($"cannot save {_path}: {ex.Message}");
+        }
     }
+
+    private static void Log(string message) => Console.Error.WriteLine("[wingman] " + message);
 }

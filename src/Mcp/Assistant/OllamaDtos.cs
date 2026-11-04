@@ -110,7 +110,7 @@ public sealed class OllamaChatResponse
     public string Model { get; set; } = "";
     public OllamaChatMessage Message { get; set; } = new();
     public bool Done { get; set; }
-    /// <summary>Prompt tokens evaluated for this round; Ollama sends it on the final chunk.</summary>
+    /// <summary>Prompt tokens evaluated for this round (the non-streamed response carries it).</summary>
     public int PromptEvalCount { get; set; }
     public int EvalCount { get; set; }
 }

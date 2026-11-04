@@ -94,11 +94,43 @@ public sealed class WingmanStreamStoreTests : IDisposable
     }
 
     [Fact]
-    public void A_corrupt_file_loads_as_empty_instead_of_throwing()
+    public void A_corrupt_file_is_moved_aside_not_overwritten_by_the_next_append()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
         File.WriteAllText(FilePath, "{not json");
+        var store = new WingmanStreamStore(FilePath);
 
-        Assert.Empty(new WingmanStreamStore(FilePath).Page(10, null).Exchanges);
+        Assert.Empty(store.Page(10, null).Exchanges);
+        store.Append(Ex(1));
+
+        var aside = Directory.GetFiles(Path.GetDirectoryName(FilePath)!, "stream.json.corrupt-*");
+        Assert.Equal("{not json", File.ReadAllText(Assert.Single(aside)));
+        Assert.Single(new WingmanStreamStore(FilePath).Page(10, null).Exchanges);
+    }
+
+    [Fact]
+    public void A_failed_save_does_not_throw_and_the_exchange_stays_in_memory()
+    {
+        var blocker = Path.Combine(_dir, "blocker");
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(blocker, "x");
+        var store = new WingmanStreamStore(Path.Combine(blocker, "stream.json"));
+
+        store.Append(Ex(1));
+
+        Assert.Single(store.Page(10, null).Exchanges);
+    }
+
+    [Fact]
+    public void Clear_also_removes_the_backup_copy()
+    {
+        var store = new WingmanStreamStore(FilePath);
+        store.Append(Ex(1));
+        store.Append(Ex(2));
+        Assert.True(File.Exists(FilePath + ".bak"));
+
+        store.Clear();
+
+        Assert.False(File.Exists(FilePath + ".bak"));
     }
 }

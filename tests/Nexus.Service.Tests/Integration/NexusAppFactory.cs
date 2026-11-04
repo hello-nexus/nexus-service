@@ -98,12 +98,13 @@ public class NexusAppFactory : WebApplicationFactory<Program>
             services.AddSingleton<FakeWeatherProvider>();
             services.AddSingleton<Nexus.Service.Platform.Weather.IWeatherProvider>(sp => sp.GetRequiredService<FakeWeatherProvider>());
 
-            // Isolate config (the auth token + all settings) to a per-factory
-            // temp file so integration tests never read or mutate the
-            // developer's real settings.json.
+            // Wingman's stream lives under the machine data root; keep it in the temp dir too.
             services.RemoveAll<Nexus.Service.Wingman.WingmanStreamStore>();
             services.AddSingleton(new Nexus.Service.Wingman.WingmanStreamStore(Path.Combine(_configDir, "wingman", "stream.json")));
 
+            // Isolate config (the auth token + all settings) to a per-factory
+            // temp file so integration tests never read or mutate the
+            // developer's real settings.json.
             services.RemoveAll<IConfigStore>();
             var configStore = new JsonConfigStore(SettingsPath);
             if (FeaturesDecided)
