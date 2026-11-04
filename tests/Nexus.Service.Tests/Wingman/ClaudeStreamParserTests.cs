@@ -1,0 +1,80 @@
+using System.Linq;
+using Nexus.Service.Wingman;
+using Xunit;
+
+namespace Nexus.Service.Tests.Wingman;
+
+public sealed class ClaudeStreamParserTests
+{
+    private static readonly string[] Stream =
+    {
+        """{"type":"system","subtype":"init","tools":["mcp__nexus__set_brightness"]}""",
+        """{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__nexus__set_brightness","input":{"percent":40}}]}}""",
+        """{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__nexus__set_brightness","input":{"percent":40}}]}}""",
+        """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"{\"percent\":40}"}]}}""",
+        """{"type":"assistant","message":{"content":[{"type":"text","text":"Brightness is 40%."}]}}""",
+        """{"type":"rate_limit_event"}""",
+        """{"type":"result","subtype":"success","is_error":false,"result":"Brightness is 40%.","total_cost_usd":0.001,"usage":{"input_tokens":4,"output_tokens":206,"cache_read_input_tokens":4536,"cache_creation_input_tokens":4997}}""",
+    };
+
+    [Fact]
+    public void Maps_tool_calls_answer_and_usage_and_dedupes_repeated_tool_use_blocks()
+    {
+        var r = ClaudeStreamParser.Parse(Stream);
+
+        Assert.Null(r.Error);
+        Assert.Equal("Brightness is 40%.", r.Answer);
+        var a = Assert.Single(r.Actions);
+        Assert.Equal("set_brightness", a.Tool);
+        Assert.True(a.Ok);
+        Assert.Equal("""{"percent":40}""", a.Args.GetRawText());
+        Assert.Equal("""{"percent":40}""", a.Summary);
+        Assert.Equal(4, r.Usage!.InputTokens);
+        Assert.Equal(206, r.Usage.OutputTokens);
+        Assert.Equal(4536, r.Usage.CacheReadTokens);
+        Assert.Equal(4997, r.Usage.CacheWriteTokens);
+        Assert.Equal(0.001, r.Usage.CostUsd);
+    }
+
+    [Fact]
+    public void A_tool_error_marks_the_action_failed()
+    {
+        var lines = Stream.ToList();
+        lines[3] = """{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true,"content":[{"type":"text","text":"cooling control is off"}]}]}}""";
+
+        var r = ClaudeStreamParser.Parse(lines);
+
+        Assert.False(r.Actions[0].Ok);
+        Assert.Equal("cooling control is off", r.Actions[0].Summary);
+    }
+
+    [Fact]
+    public void An_error_result_becomes_an_error_with_no_answer()
+    {
+        var r = ClaudeStreamParser.Parse(new[] { """{"type":"result","subtype":"error_max_budget_usd","is_error":true,"result":"","total_cost_usd":0.5}""" });
+
+        Assert.NotNull(r.Error);
+        Assert.Equal("", r.Answer);
+    }
+
+    [Fact]
+    public void A_stream_with_no_result_event_is_an_error()
+    {
+        Assert.NotNull(ClaudeStreamParser.Parse(new[] { """{"type":"system"}""", "not json" }).Error);
+    }
+
+    [Fact]
+    public void Args_lock_down_tools_settings_and_allow_only_nexus_mcp_tools()
+    {
+        var job = new WingmanJob("q", "SYS", new[] { new WingmanTurn("a", "b") }, "claude-haiku-5-5", "low", null!);
+
+        var args = ClaudeCliWingmanProvider.BuildArgs(job, "/x/mcp.json", new[] { "get_sensors", "set_brightness" });
+
+        Assert.Equal("", args[args.ToList().IndexOf("--tools") + 1]);
+        Assert.Equal("", args[args.ToList().IndexOf("--setting-sources") + 1]);
+        Assert.Contains("--strict-mcp-config", args);
+        Assert.Contains("--verbose", args);
+        Assert.Equal("mcp__nexus__get_sensors mcp__nexus__set_brightness", args[args.ToList().IndexOf("--allowedTools") + 1]);
+        Assert.Contains("Earlier in this conversation", args[1]);
+    }
+}

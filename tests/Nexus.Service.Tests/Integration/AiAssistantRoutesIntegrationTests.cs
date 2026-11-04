@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -94,7 +95,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         Assert.False(body.GetProperty("available").GetBoolean());
         Assert.False(body.GetProperty("busy").GetBoolean());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("pending").ValueKind);
-        var provider = Assert.Single(body.GetProperty("providers").EnumerateArray());
+        var provider = body.GetProperty("providers").EnumerateArray().First(p => p.GetProperty("id").GetString() == "ollama");
         Assert.Equal(4, provider.GetProperty("models").GetArrayLength());
     }
 
