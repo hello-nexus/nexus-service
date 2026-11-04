@@ -16,6 +16,7 @@ public sealed class WingmanExchange
     public string Model { get; set; } = "";
     public string Effort { get; set; } = "";
     public List<WingmanAction> Actions { get; set; } = new();
+    public List<WingmanOption> Options { get; set; } = new();
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public WingmanUsage? Usage { get; set; }
@@ -24,6 +25,20 @@ public sealed class WingmanExchange
     public string? Error { get; set; }
 
     public long DurationMs { get; set; }
+}
+
+/// <summary>A tappable choice offered with an answer; Prompt is sent as the next question when tapped.</summary>
+public sealed class WingmanOption
+{
+    public string Label { get; set; } = "";
+    public string Prompt { get; set; } = "";
+}
+
+/// <summary>The job currently running, so a remounted UI can show it without holding a request open.</summary>
+public sealed class WingmanPending
+{
+    public string Question { get; set; } = "";
+    public System.DateTimeOffset StartedAt { get; set; }
 }
 
 /// <summary>One tool call Wingman made while handling an exchange.</summary>
@@ -65,6 +80,9 @@ public sealed class WingmanStatusResponse
 {
     public bool Available { get; set; }
     public bool Busy { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public WingmanPending? Pending { get; set; }
     public string Provider { get; set; } = "";
     public string Model { get; set; } = "";
     public string Effort { get; set; } = "";

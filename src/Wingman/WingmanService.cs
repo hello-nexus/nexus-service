@@ -25,6 +25,7 @@ public sealed class WingmanService
     private readonly McpToolRegistry _tools;
     private readonly WingmanStreamStore _stream;
     private int _busy;
+    private WingmanPending? _pending;
 
     public WingmanService(
         IEnumerable<IWingmanProvider> providers, IConfigStore store, McpToolRegistry tools, WingmanStreamStore stream)
@@ -57,6 +58,7 @@ public sealed class WingmanService
         {
             Available = provider.IsAvailable,
             Busy = Volatile.Read(ref _busy) != 0,
+            Pending = Volatile.Read(ref _pending),
             Provider = provider.Id,
             Model = model,
             Effort = effort,
@@ -137,6 +139,7 @@ public sealed class WingmanService
 
         try
         {
+            Volatile.Write(ref _pending, new WingmanPending { Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow });
             var history = WingmanPrompt.BuildContext(_stream.Recent(WingmanPrompt.MaxContextExchanges * 2));
             var job = new WingmanJob(text.Trim(), WingmanPrompt.System, history, model, effort, _tools);
             var started = Stopwatch.StartNew();
@@ -150,6 +153,7 @@ public sealed class WingmanService
                 result = new WingmanJobResult { Error = $"Wingman failed: {ex.Message}" };
             }
             started.Stop();
+            var (answer, options) = WingmanPrompt.ExtractOptions(result.Answer);
 
             if (result.Usage is { } usage && usage.CostUsd == 0)
             {
@@ -160,7 +164,8 @@ public sealed class WingmanService
                 Id = Guid.NewGuid().ToString("N"),
                 Ts = DateTimeOffset.UtcNow,
                 Question = job.Question,
-                Answer = result.Answer,
+                Answer = answer,
+                Options = options,
                 Provider = provider.Id,
                 Model = model,
                 Effort = effort,
@@ -174,6 +179,7 @@ public sealed class WingmanService
         }
         finally
         {
+            Volatile.Write(ref _pending, null);
             Volatile.Write(ref _busy, 0);
         }
     }

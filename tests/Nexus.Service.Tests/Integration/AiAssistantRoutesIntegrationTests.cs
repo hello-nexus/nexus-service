@@ -93,6 +93,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         Assert.Equal("medium", body.GetProperty("effort").GetString());
         Assert.False(body.GetProperty("available").GetBoolean());
         Assert.False(body.GetProperty("busy").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("pending").ValueKind);
         var provider = Assert.Single(body.GetProperty("providers").EnumerateArray());
         Assert.Equal(4, provider.GetProperty("models").GetArrayLength());
     }

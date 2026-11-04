@@ -1625,6 +1625,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelDeckDispatchBody))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanExchange))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanAction))]
+[JsonSerializable(typeof(Nexus.Service.Wingman.WingmanOption))]
+[JsonSerializable(typeof(Nexus.Service.Wingman.WingmanPending))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanUsage))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanStatusResponse))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanProviderDto))]

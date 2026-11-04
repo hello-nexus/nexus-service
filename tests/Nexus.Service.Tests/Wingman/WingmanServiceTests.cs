@@ -208,6 +208,99 @@ public sealed class WingmanServiceTests : IDisposable
         Assert.Equal(expected, WingmanPricing.CostUsd(model, usage), 6);
     }
 
+    [Fact]
+    public async Task Status_pending_is_set_while_a_job_runs_and_cleared_when_it_finishes()
+    {
+        var gate = new TaskCompletionSource();
+        var provider = new FakeProvider("ollama", "m") { Gate = gate.Task };
+        var service = NewService(NewStore(), provider);
+        Assert.Null(service.GetStatus().Pending);
+
+        var running = service.AskAsync(" fix my fans ", CancellationToken.None);
+        await provider.Started.Task;
+        var pending = service.GetStatus().Pending;
+        gate.SetResult();
+        await running;
+
+        Assert.Equal("fix my fans", pending!.Question);
+        Assert.True(pending.StartedAt <= DateTimeOffset.UtcNow);
+        Assert.Null(service.GetStatus().Pending);
+        Assert.Single(service.Stream.Page(10, null).Exchanges);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Status_pending_clears_after_a_provider_error_or_throw(bool throws)
+    {
+        var provider = new FakeProvider("ollama", "m") { Throw = throws, Result = new WingmanJobResult { Error = "The assistant timed out." } };
+        var service = NewService(NewStore(), provider);
+
+        var outcome = await service.AskAsync("hi", CancellationToken.None);
+
+        Assert.NotNull(outcome.Exchange!.Error);
+        Assert.Null(service.GetStatus().Pending);
+        Assert.False(service.GetStatus().Busy);
+    }
+
+    [Fact]
+    public async Task Ask_parses_the_options_block_into_options_and_strips_it_from_the_answer()
+    {
+        var provider = new FakeProvider("ollama", "m")
+        {
+            Result = new WingmanJobResult
+            {
+                Answer = "Fans are loud.\n<options>[{\"label\":\"Quieter curve\",\"prompt\":\"Apply a quieter curve\"}]</options>",
+            },
+        };
+        var service = NewService(NewStore(), provider);
+
+        var ex = (await service.AskAsync("hi", CancellationToken.None)).Exchange!;
+
+        Assert.Equal("Fans are loud.", ex.Answer);
+        var o = Assert.Single(ex.Options);
+        Assert.Equal("Quieter curve", o.Label);
+        Assert.Equal("Apply a quieter curve", o.Prompt);
+    }
+
+    [Fact]
+    public void Options_extraction_handles_valid_malformed_overflow_and_absent_blocks()
+    {
+        var valid = WingmanPrompt.ExtractOptions("Done. <options>[{\"label\":\"A\",\"prompt\":\"pa\"},{\"label\":\"B\",\"prompt\":\"pb\"}]</options>  ");
+        Assert.Equal("Done.", valid.Answer);
+        Assert.Equal(new[] { "A", "B" }, valid.Options.Select(o => o.Label).ToArray());
+
+        var many = string.Join(",", Enumerable.Range(1, 7).Select(i => $"{{\"label\":\"L{i}\",\"prompt\":\"p{i}\"}}"));
+        var capped = WingmanPrompt.ExtractOptions($"x <options>[{many}]</options>");
+        Assert.Equal(WingmanPrompt.MaxOptions, capped.Options.Count);
+        Assert.Equal("L1", capped.Options[0].Label);
+
+        foreach (var bad in new[] { "<options>not json</options>", "<options>[{\"label\":\"A\"}]</options>", "<options>{\"label\":\"A\"}</options>", "<options>[{\"label\":\"\",\"prompt\":\"p\"}]</options>" })
+        {
+            var r = WingmanPrompt.ExtractOptions("Keep this. " + bad);
+            Assert.Equal("Keep this.", r.Answer);
+            Assert.Empty(r.Options);
+        }
+
+        var plain = WingmanPrompt.ExtractOptions("No block here.");
+        Assert.Equal("No block here.", plain.Answer);
+        Assert.Empty(plain.Options);
+
+        var notTrailing = WingmanPrompt.ExtractOptions("a <options>[]</options> then more");
+        Assert.Equal("a <options>[]</options> then more", notTrailing.Answer);
+
+        var longLabel = WingmanPrompt.ExtractOptions($"x <options>[{{\"label\":\"{new string('z', 200)}\",\"prompt\":\"p\"}}]</options>");
+        Assert.True(longLabel.Options[0].Label.Length <= 40);
+    }
+
+    [Fact]
+    public void The_system_prompt_stays_within_its_size_budget_and_teaches_the_options_format()
+    {
+        Assert.True(WingmanPrompt.System.Length <= WingmanPrompt.MaxPromptChars, $"{WingmanPrompt.System.Length} chars");
+        Assert.Contains("<options>", WingmanPrompt.System);
+        Assert.DoesNotContain("\u2014", WingmanPrompt.System);
+    }
+
     private sealed class NullAudit : IMcpAuditSink
     {
         public void Record(McpAuditEntry entry)

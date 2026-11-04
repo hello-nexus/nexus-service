@@ -1,5 +1,8 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
+using System.Text.Json;
 
 namespace Nexus.Service.Wingman;
 
@@ -11,13 +14,71 @@ public static class WingmanPrompt
     public const int ContextCharBudget = 6000;
     private const int MaxAnswerCharsInContext = 800;
 
+    public const int MaxOptions = 4;
+    public const int MaxPromptChars = 1200;
+    private const int MaxLabelChars = 40;
+    private const int MaxOptionPromptChars = 300;
+    private const string OptionsOpen = "<options>";
+    private const string OptionsClose = "</options>";
+
     public const string System =
-        "You are Wingman, the PC agent built into Nexus. You diagnose problems from monitoring history " +
-        "and diagnostics, then fix them with your tools. You may change cooling, lighting and profiles " +
-        "directly; no confirmation is needed. Handle one job per request. Read before you write, and " +
-        "never invent sensor values or device names; use tool results only. Answer in a few short " +
-        "sentences and say what you changed. If a request is outside your tools or a tool is " +
-        "refused, say so plainly instead of guessing.";
+        "You are Wingman, the PC agent built into Nexus. Diagnose from monitoring history and diagnostics, " +
+        "then fix with your tools. You may change cooling, lighting and profiles directly without asking. " +
+        "One job per request. Read before you write; use only tool results, never invent values. " +
+        "Reply in 1 to 3 short sentences: no preamble, do not restate the question, no lists unless needed. " +
+        "Say what you changed. If you cannot do something or a tool is refused, say so plainly. " +
+        "Instead of asking an open question, end with up to 4 choices on the last line, exactly: " +
+        "<options>[{\"label\":\"Show temps\",\"prompt\":\"Show current temperatures\"}]</options> " +
+        "Labels max 4 words; prompt is the request sent if tapped. Omit the block if no choices fit.";
+
+    /// <summary>Splits a trailing options block off an answer. A malformed block is
+    /// still removed from the answer and yields no options.</summary>
+    public static (string Answer, List<WingmanOption> Options) ExtractOptions(string answer)
+    {
+        var options = new List<WingmanOption>();
+        var end = answer.LastIndexOf(OptionsClose, StringComparison.Ordinal);
+        var start = end < 0 ? -1 : answer.LastIndexOf(OptionsOpen, end, StringComparison.Ordinal);
+        if (start < 0 || answer[(end + OptionsClose.Length)..].Trim().Length > 0)
+        {
+            return (answer, options);
+        }
+        var json = answer[(start + OptionsOpen.Length)..end];
+        var stripped = answer[..start].TrimEnd();
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return (stripped, options);
+            }
+            var parsed = new List<WingmanOption>();
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.Object
+                    || !item.TryGetProperty("label", out var l) || l.ValueKind != JsonValueKind.String
+                    || !item.TryGetProperty("prompt", out var p) || p.ValueKind != JsonValueKind.String)
+                {
+                    return (stripped, options);
+                }
+                var label = l.GetString()!.Trim();
+                var prompt = p.GetString()!.Trim();
+                if (label.Length == 0 || prompt.Length == 0)
+                {
+                    return (stripped, options);
+                }
+                parsed.Add(new WingmanOption
+                {
+                    Label = label.Length > MaxLabelChars ? label[..MaxLabelChars] : label,
+                    Prompt = prompt.Length > MaxOptionPromptChars ? prompt[..MaxOptionPromptChars] : prompt,
+                });
+            }
+            options = parsed.Take(MaxOptions).ToList();
+        }
+        catch (JsonException)
+        {
+        }
+        return (stripped, options);
+    }
 
     /// <summary>Newest exchanges that fit the count and character budgets,
     /// returned oldest first. Failed exchanges carry no answer and are skipped.</summary>
