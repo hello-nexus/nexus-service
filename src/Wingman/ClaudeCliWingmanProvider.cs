@@ -83,7 +83,15 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
+                // The default pipe encoding on Windows is the console code page, which garbles non-ASCII questions.
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
             };
+            if (ResolveConfigDir() is { } configDir)
+            {
+                psi.Environment["CLAUDE_CONFIG_DIR"] = configDir;
+            }
             foreach (var arg in BuildArgs(job, mcpPath, _registry.Tools.Select(t => t.Name)))
             {
                 psi.ArgumentList.Add(arg);
@@ -264,13 +272,28 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         }
     }
 
+    /// <summary>The Nexus service runs as LocalSystem, whose profile holds no Claude login. Windows keeps the
+    /// login in a file under the config dir, so the child gets a dedicated dir that the tester logs in to once
+    /// (a one-time interactive login with CLAUDE_CONFIG_DIR pointing at it). An explicit CLAUDE_CONFIG_DIR on the service wins.</summary>
+    internal static string? ResolveConfigDir()
+    {
+        var explicitDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+        if (!string.IsNullOrEmpty(explicitDir))
+        {
+            return explicitDir;
+        }
+        return OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Nexus", "claude-config")
+            : null;
+    }
+
     private string? ResolveCli()
     {
         if (!string.IsNullOrEmpty(_cliOverride))
         {
             return File.Exists(_cliOverride) ? _cliOverride : null;
         }
-        var exe = OperatingSystem.IsWindows() ? "claude.exe" : "claude";
+        var names = OperatingSystem.IsWindows() ? new[] { "claude.exe", "claude.cmd" } : new[] { "claude" };
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             // The cmux terminal shim wraps claude with its own hooks; the real binary is later on PATH.
@@ -278,13 +301,47 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             {
                 continue;
             }
-            var candidate = Path.Combine(dir, exe);
-            if (File.Exists(candidate))
+            foreach (var name in names)
             {
-                return candidate;
+                var candidate = Path.Combine(dir, name);
+                if (File.Exists(candidate))
+                {
+                    return PreferNativeBinary(candidate);
+                }
             }
         }
-        return null;
+        return OperatingSystem.IsWindows() ? FindInUserProfiles() : null;
+    }
+
+    /// <summary>An npm-installed claude.cmd launches the same native binary that sits beside it; running the
+    /// binary directly avoids cmd.exe re-parsing the argument list (empty and quoted arguments).</summary>
+    private static string PreferNativeBinary(string candidate)
+    {
+        if (!candidate.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+        {
+            return candidate;
+        }
+        var native = Path.Combine(Path.GetDirectoryName(candidate)!, "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+        return File.Exists(native) ? native : candidate;
+    }
+
+    /// <summary>LocalSystem has no user PATH, so look where the native installer puts claude.exe for each
+    /// local user and take the most recently installed one.</summary>
+    private static string? FindInUserProfiles()
+    {
+        try
+        {
+            var usersRoot = Path.Combine(Path.GetPathRoot(Environment.SystemDirectory) ?? "C:\\", "Users");
+            return Directory.EnumerateDirectories(usersRoot)
+                .Select(d => Path.Combine(d, ".local", "bin", "claude.exe"))
+                .Where(File.Exists)
+                .OrderByDescending(File.GetLastWriteTimeUtc)
+                .FirstOrDefault();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     private static string Truncate(string s, int max) => s.Length > max ? s[..max] : s;
