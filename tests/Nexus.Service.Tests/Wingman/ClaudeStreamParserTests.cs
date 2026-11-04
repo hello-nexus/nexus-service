@@ -75,6 +75,9 @@ public sealed class ClaudeStreamParserTests
         Assert.Contains("--strict-mcp-config", args);
         Assert.Contains("--verbose", args);
         Assert.Equal("mcp__nexus__get_sensors mcp__nexus__set_brightness", args[args.ToList().IndexOf("--allowedTools") + 1]);
-        Assert.Contains("Earlier in this conversation", args[1]);
+        Assert.DoesNotContain("q", args.Where(a => a == "q"));
+        Assert.Contains("Earlier in this conversation", ClaudeCliWingmanProvider.BuildPrompt(job));
+        Assert.Equal("-p", args[0]);
+        Assert.StartsWith("--", args[1]);
     }
 }

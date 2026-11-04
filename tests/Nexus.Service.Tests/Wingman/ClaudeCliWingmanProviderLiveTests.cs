@@ -55,6 +55,8 @@ public class ClaudeCliWingmanProviderLiveTests
         _out.WriteLine($"usage: in={result.Usage?.InputTokens} out={result.Usage?.OutputTokens} cr={result.Usage?.CacheReadTokens} cw={result.Usage?.CacheWriteTokens} cost={result.Usage?.CostUsd}");
 
         Assert.Null(result.Error);
+        Assert.False(store.Load().AiIntegration.Enabled);
+        Assert.False(host.Running);
         Assert.Contains(result.Actions, a => a.Tool == "get_sensors" || a.Tool == "get_system_overview");
         Assert.NotNull(result.Usage);
         try { Directory.Delete(dir, recursive: true); } catch { }

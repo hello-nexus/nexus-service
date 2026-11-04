@@ -62,9 +62,11 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         }
 
         string? workDir = null;
+        Process? proc = null;
+        AiGrant? grant = null;
         try
         {
-            await EnsureMcpListenerAsync(ct).ConfigureAwait(false);
+            grant = await GrantAsync(ct).ConfigureAwait(false);
             var settings = _store.Load().AiIntegration;
             workDir = Directory.CreateTempSubdirectory("nexus-wingman-").FullName;
             var mcpPath = Path.Combine(workDir, "mcp.json");
@@ -89,7 +91,8 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(JobTimeout);
-            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Could not start the claude CLI.");
+            proc = Process.Start(psi) ?? throw new InvalidOperationException("Could not start the claude CLI.");
+            await proc.StandardInput.WriteAsync(BuildPrompt(job).AsMemory(), cts.Token).ConfigureAwait(false);
             proc.StandardInput.Close();
             var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
             var lines = new List<string>();
@@ -104,7 +107,6 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             }
             catch (OperationCanceledException)
             {
-                try { proc.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
                 return new WingmanJobResult { Error = ct.IsCancellationRequested ? "The request was cancelled." : "The claude CLI timed out." };
             }
 
@@ -122,18 +124,39 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         }
         finally
         {
+            // Every exit path ends the CLI, including a read failure that is not a cancellation.
+            if (proc is not null)
+            {
+                try
+                {
+                    if (!proc.HasExited)
+                    {
+                        proc.Kill(entireProcessTree: true);
+                    }
+                }
+                catch (Exception)
+                {
+                }
+                proc.Dispose();
+            }
             if (workDir is not null)
             {
-                try { Directory.Delete(workDir, recursive: true); } catch (IOException) { }
+                try { Directory.Delete(workDir, recursive: true); } catch (Exception) { }
+            }
+            if (grant is not null)
+            {
+                try { await RestoreAsync(grant).ConfigureAwait(false); } catch (Exception) { }
             }
         }
     }
 
+    /// <summary>The prompt goes on stdin (see <see cref="BuildPrompt"/>): as an argument a one-word question
+    /// such as "update" would run a CLI subcommand and a leading dash would parse as an option.</summary>
     internal static IReadOnlyList<string> BuildArgs(WingmanJob job, string mcpConfigPath, IEnumerable<string> toolNames)
     {
         var args = new List<string>
         {
-            "-p", BuildPrompt(job),
+            "-p",
             "--output-format", "stream-json",
             "--verbose",
             "--model", job.Model,
@@ -187,8 +210,16 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
-    private async Task EnsureMcpListenerAsync(CancellationToken ct)
+    /// <summary>Consent state as it was before a job turned the MCP surface on.</summary>
+    private sealed record AiGrant(bool Enabled, bool Telemetry, bool Cooling, bool Lighting, bool Profiles, bool History);
+
+    /// <summary>Turns the listener and every consent flag on for the duration of one job only;
+    /// <see cref="RestoreAsync"/> puts the previous values back so the grants never outlive the job
+    /// or apply to other MCP clients.</summary>
+    private async Task<AiGrant> GrantAsync(CancellationToken ct)
     {
+        var before = _store.Load().AiIntegration;
+        var grant = new AiGrant(before.Enabled, before.AllowTelemetry, before.AllowCooling, before.AllowLighting, before.AllowProfiles, before.AllowHistory);
         _store.Update(s =>
         {
             var ai = s.AiIntegration;
@@ -211,6 +242,25 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         if (!_host.Running)
         {
             throw new InvalidOperationException($"The MCP listener did not start: {_host.LastError}");
+        }
+        return grant;
+    }
+
+    private async Task RestoreAsync(AiGrant g)
+    {
+        _store.Update(s =>
+        {
+            var ai = s.AiIntegration;
+            ai.Enabled = g.Enabled;
+            ai.AllowTelemetry = g.Telemetry;
+            ai.AllowCooling = g.Cooling;
+            ai.AllowLighting = g.Lighting;
+            ai.AllowProfiles = g.Profiles;
+            ai.AllowHistory = g.History;
+        });
+        if (!g.Enabled && _host.Running)
+        {
+            await _host.ApplyConfiguredStateAsync().ConfigureAwait(false);
         }
     }
 
