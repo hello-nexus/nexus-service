@@ -141,6 +141,21 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Ask_text_over_the_prompt_limit_is_refused_before_any_provider_call()
+    {
+        var provider = new FakeProvider("ollama", "m");
+        var service = NewService(NewStore(), provider);
+
+        var tooLong = await service.AskAsync(new string('a', WingmanPrompt.MaxPromptChars + 1), CancellationToken.None);
+        Assert.Equal(WingmanAskKind.Invalid, tooLong.Kind);
+        Assert.Contains("too long", tooLong.Reason);
+        Assert.Equal(0, provider.Calls);
+
+        var atLimit = await service.AskAsync(new string('a', WingmanPrompt.MaxPromptChars), CancellationToken.None);
+        Assert.Equal(WingmanAskKind.Done, atLimit.Kind);
+    }
+
+    [Fact]
     public async Task Ask_is_refused_when_text_is_blank_ai_is_off_or_the_provider_is_unavailable()
     {
         var provider = new FakeProvider("ollama", "m");

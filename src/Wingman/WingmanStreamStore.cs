@@ -144,5 +144,5 @@ public sealed class WingmanStreamStore
         }
     }
 
-    private static void Log(string message) => Console.Error.WriteLine("[wingman] " + message);
+    private static void Log(string message) => Nexus.Service.Platform.ServiceLog.Warn("[wingman] " + message);
 }

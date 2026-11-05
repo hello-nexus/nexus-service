@@ -71,6 +71,10 @@ public static class AiAssistantRoutes
             {
                 return Results.Json(ApiResponse.Fail("'model' is required."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
+            if (!AssistantModelCatalog.IsKnownModel(body.Model))
+            {
+                return Results.Json(ApiResponse.Fail("Unknown model."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+            }
             var removed = await runtime.RemoveModelAsync(body.Model, CancellationToken.None);
             if (removed && string.Equals(store.Load().AiIntegration.AssistantActiveModel, body.Model, System.StringComparison.Ordinal))
             {

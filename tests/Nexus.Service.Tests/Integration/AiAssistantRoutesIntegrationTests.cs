@@ -206,6 +206,13 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Model_remove_rejects_a_name_outside_the_catalog()
+    {
+        var res = await AuthedClient().PostAsJsonAsync("/ai/assistant/model/remove", new { model = "not-a-catalog-model" });
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+    }
+
+    [Fact]
     public async Task Status_with_unknown_gpu_memory_reports_nulls_and_recommends_nothing()
     {
         _factory.Probe.Gb = null;

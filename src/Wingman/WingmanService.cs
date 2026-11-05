@@ -125,6 +125,10 @@ public sealed class WingmanService
         {
             return new(WingmanAskKind.Invalid, null, "Text is required.");
         }
+        if (text.Trim().Length > WingmanPrompt.MaxPromptChars)
+        {
+            return new(WingmanAskKind.Invalid, null, $"Text is too long. Keep it under {WingmanPrompt.MaxPromptChars} characters.");
+        }
         if (!_store.Load().AiIntegration.Enabled)
         {
             return new(WingmanAskKind.Invalid, null, "AI Integration is turned off. Enable it in settings to use Wingman.");

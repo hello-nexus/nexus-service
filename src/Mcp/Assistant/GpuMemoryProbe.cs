@@ -67,8 +67,7 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
             return;
         }
         (_cached, _cachedIntegrated) = Read();
-        // An unknown reading is retried on the next call instead of cached for the full TTL.
-        _cachedAt = _cached is null ? DateTime.MinValue : DateTime.UtcNow;
+        _cachedAt = DateTime.UtcNow;
     }
 
     private (double? Gb, bool Integrated) Read()

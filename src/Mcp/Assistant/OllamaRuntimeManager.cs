@@ -6,7 +6,9 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
+using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -55,6 +57,7 @@ public readonly record struct AssistantRuntimeSnapshot(
 /// </summary>
 public sealed class OllamaRuntimeManager : IHostedService
 {
+    /// <summary>The system Ollama port; the managed child never binds it unless configured.</summary>
     public const int DefaultPort = 11434;
 
     public const string BusyKindInstallingRuntime = "installingRuntime";
@@ -83,6 +86,8 @@ public sealed class OllamaRuntimeManager : IHostedService
     private readonly string _runtimeDir;
     private readonly string _modelsDir;
     private readonly bool _testHost;
+    private readonly Func<int, bool> _isPortFree;
+    private readonly Func<int> _pickFreePort;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // Guards every field below: the fire-and-forget install/pull/remove tasks
@@ -123,8 +128,12 @@ public sealed class OllamaRuntimeManager : IHostedService
         MultiplexHub hub,
         string dataDir,
         bool testHost = false,
-        IGpuMemoryProbe? gpuProbe = null)
+        IGpuMemoryProbe? gpuProbe = null,
+        Func<int, bool>? isPortFree = null,
+        Func<int>? pickFreePort = null)
     {
+        _isPortFree = isPortFree ?? IsLoopbackPortFree;
+        _pickFreePort = pickFreePort ?? PickLoopbackPort;
         _gpuProbe = gpuProbe;
         _http = http;
         _processHost = processHost;
@@ -259,7 +268,7 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
-    public async Task InstallRuntimeAsync(CancellationToken ct)
+    public async Task InstallRuntimeAsync(CancellationToken ct, bool fromQueuedPull = false)
     {
         if (State is AssistantRuntimeState.Running or AssistantRuntimeState.Starting or AssistantRuntimeState.Downloading)
         {
@@ -270,7 +279,7 @@ public sealed class OllamaRuntimeManager : IHostedService
             SetError(new InvalidOperationException("Runtime install is unavailable under NEXUS_TEST_HOST."));
             return;
         }
-        if (!TryBeginBusy(BusyKindInstallingRuntime, null))
+        if (!TryBeginBusy(BusyKindInstallingRuntime, null, fromQueuedPull))
         {
             return;
         }
@@ -401,14 +410,14 @@ public sealed class OllamaRuntimeManager : IHostedService
         {
             if (Client is null)
             {
-                await InstallRuntimeAsync(CancellationToken.None).ConfigureAwait(false);
+                await InstallRuntimeAsync(CancellationToken.None, fromQueuedPull: true).ConfigureAwait(false);
                 if (Client is null)
                 {
                     SetPullError($"The runtime could not be installed: {LastError ?? "unknown error"}");
                     return;
                 }
             }
-            if (await PullModelAsync(model, CancellationToken.None).ConfigureAwait(false))
+            if (await PullModelAsync(model, CancellationToken.None, fromQueuedPull: true).ConfigureAwait(false))
             {
                 await SelectPulledModelIfNoneUsableAsync(model).ConfigureAwait(false);
             }
@@ -465,7 +474,7 @@ public sealed class OllamaRuntimeManager : IHostedService
         ServiceLog.Warn($"[assistant] {message}");
     }
 
-    public async Task<bool> PullModelAsync(string model, CancellationToken ct)
+    public async Task<bool> PullModelAsync(string model, CancellationToken ct, bool fromQueuedPull = false)
     {
         var client = Client;
         if (client is null || _testHost)
@@ -473,7 +482,7 @@ public sealed class OllamaRuntimeManager : IHostedService
             SetPullError("The runtime is not running. Install it first.");
             return false;
         }
-        if (!TryBeginBusy(BusyKindPullingModel, model))
+        if (!TryBeginBusy(BusyKindPullingModel, model, fromQueuedPull))
         {
             SetPullError("Another assistant operation is already running.");
             return false;
@@ -549,7 +558,9 @@ public sealed class OllamaRuntimeManager : IHostedService
 
     // ── Single-flight ────────────────────────────────────────────────────────
 
-    private bool TryBeginBusy(string kind, string? model)
+    /// <summary>A queued pull owns the runtime until it finishes, so only its own steps
+    /// (<paramref name="fromQueuedPull"/>) may begin; a remove cannot slip between install and pull.</summary>
+    private bool TryBeginBusy(string kind, string? model, bool fromQueuedPull = false)
     {
         if (!_gate.Wait(0))
         {
@@ -557,6 +568,11 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
         lock (_lock)
         {
+            if (_queuedPull is not null && !fromQueuedPull)
+            {
+                _gate.Release();
+                return false;
+            }
             _busyKind = kind;
             _busyModel = model;
         }
@@ -816,7 +832,7 @@ public sealed class OllamaRuntimeManager : IHostedService
         SetState(AssistantRuntimeState.Starting);
         BroadcastProgress();
 
-        var port = ResolveConfiguredPort();
+        var port = ResolveChildPort();
         Directory.CreateDirectory(_modelsDir);
         var env = new Dictionary<string, string>
         {
@@ -847,7 +863,7 @@ public sealed class OllamaRuntimeManager : IHostedService
                 }
                 throw new InvalidOperationException("ollama serve exited before it became ready.");
             }
-            if (await client.TryGetVersionAsync(ct).ConfigureAwait(false) is not null)
+            if (await client.TryGetVersionAsync(ct).ConfigureAwait(false) is not null && !handle.HasExited)
             {
                 lock (_lock)
                 {
@@ -909,10 +925,41 @@ public sealed class OllamaRuntimeManager : IHostedService
         BroadcastProgress();
     }
 
-    private int ResolveConfiguredPort()
+    /// <summary>The configured port, or a free ephemeral one. Refuses a busy port so the child
+    /// never races a system Ollama and readiness cannot be answered by a foreign server.</summary>
+    private int ResolveChildPort()
     {
         var configured = _store.Load().AiIntegration.AssistantRuntimePort;
-        return configured > 0 ? configured : DefaultPort;
+        if (configured > 0)
+        {
+            if (!_isPortFree(configured))
+            {
+                throw new InvalidOperationException($"Port {configured} is already in use. Choose another assistant runtime port or stop the program using it.");
+            }
+            return configured;
+        }
+        return _pickFreePort();
+    }
+
+    private static bool IsLoopbackPortFree(int port)
+    {
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    private static int PickLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     private async Task StopChildAsync()
