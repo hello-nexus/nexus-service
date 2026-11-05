@@ -24,7 +24,7 @@ public static class WingmanPrompt
     /// <summary>The destinations an option's "open" may name. The web maps each id to a route.</summary>
     public static readonly IReadOnlyList<string> OpenDestinations = new[]
     {
-        "lighting", "lighting.studio", "cooling", "monitoring", "diagnostics", "games", "profiles", "settings.wingman",
+        "lighting", "lighting.studio", "cooling", "monitoring", "diagnostics", "frames", "profiles", "settings.wingman",
     };
 
     public const string System =
@@ -38,7 +38,7 @@ public static class WingmanPrompt
         "<options>[{\"label\":\"Show temps\",\"prompt\":\"Show current temperatures\"}]</options> " +
         "Labels max 4 words; prompt is the request sent if tapped. A choice can instead be " +
         "{\"label\":\"...\",\"open\":\"<id>\"} to open a place in Nexus; ids: lighting, lighting.studio, cooling, " +
-        "monitoring, diagnostics, games, profiles, settings.wingman. Prefer open when the user would act in the UI. " +
+        "monitoring, diagnostics, frames, profiles, settings.wingman. Prefer open when the user would act in the UI. " +
         "Omit the block if no choices fit.";
 
     /// <summary>Splits a trailing options block off an answer. A malformed block is
