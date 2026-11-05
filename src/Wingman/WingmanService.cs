@@ -125,11 +125,11 @@ public sealed class WingmanService
         {
             return new(WingmanAskKind.Invalid, null, "Text is required.");
         }
-        var (provider, model, effort) = Resolve();
-        if (!provider.EnablesAiIntegration && !_store.Load().AiIntegration.Enabled)
+        if (!_store.Load().AiIntegration.Enabled)
         {
             return new(WingmanAskKind.Invalid, null, "AI Integration is turned off. Enable it in settings to use Wingman.");
         }
+        var (provider, model, effort) = Resolve();
         if (!provider.IsAvailable)
         {
             return new(WingmanAskKind.Invalid, null, $"{provider.Label} is not available.");

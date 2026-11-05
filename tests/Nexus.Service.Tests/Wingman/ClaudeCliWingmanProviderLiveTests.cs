@@ -29,7 +29,13 @@ public class ClaudeCliWingmanProviderLiveTests
         var dir = Path.Combine(Path.GetTempPath(), "nexus-wingman-cli-live-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var store = new TestableConfigStore(Path.Combine(dir, "settings.json"));
-        store.Update(s => s.AiIntegration.Port = 0);
+        store.Update(s =>
+        {
+            s.AiIntegration.Port = 0;
+            s.AiIntegration.Enabled = true;
+            s.AiIntegration.Token = "live-test-token";
+            s.AiIntegration.AllowCooling = false;
+        });
 
         var tools = McpTestHarness.BuildRealTools(store, out var sensors, out _);
         sensors.Cpu = new List<HardwareSensor>
@@ -38,7 +44,9 @@ public class ClaudeCliWingmanProviderLiveTests
         };
         var registry = new McpToolRegistry(tools, store, new LoggingMcpAuditSink());
         await using var host = new McpServerHost(store, registry);
+        await host.ApplyConfiguredStateAsync();
         var provider = new ClaudeCliWingmanProvider(host, registry, store);
+        var before = System.Text.Json.JsonSerializer.Serialize(store.Load().AiIntegration, new System.Text.Json.JsonSerializerOptions { IncludeFields = true });
         Assert.True(provider.IsAvailable, "claude CLI not on PATH");
 
         var job = new WingmanJob(
@@ -55,8 +63,8 @@ public class ClaudeCliWingmanProviderLiveTests
         _out.WriteLine($"usage: in={result.Usage?.InputTokens} out={result.Usage?.OutputTokens} cr={result.Usage?.CacheReadTokens} cw={result.Usage?.CacheWriteTokens} cost={result.Usage?.CostUsd}");
 
         Assert.Null(result.Error);
-        Assert.False(store.Load().AiIntegration.Enabled);
-        Assert.False(host.Running);
+        Assert.Equal(before, System.Text.Json.JsonSerializer.Serialize(store.Load().AiIntegration, new System.Text.Json.JsonSerializerOptions { IncludeFields = true }));
+        Assert.True(host.Running);
         Assert.Contains(result.Actions, a => a.Tool == "get_sensors" || a.Tool == "get_system_overview");
         Assert.NotNull(result.Usage);
         try { Directory.Delete(dir, recursive: true); } catch { }

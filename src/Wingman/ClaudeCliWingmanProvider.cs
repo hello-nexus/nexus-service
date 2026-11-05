@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -42,8 +41,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
 
     public string Id => ProviderId;
     public string Label => "Claude CLI (local testing)";
-    public bool IsAvailable => ResolveCli() is not null;
-    public bool EnablesAiIntegration => true;
+    public bool IsAvailable => _host.Running && ResolveCli() is not null;
     public string DefaultModel => "claude-haiku-5-5";
 
     public IReadOnlyList<WingmanModelDto> Models { get; } = new[]
@@ -63,10 +61,12 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
 
         string? workDir = null;
         Process? proc = null;
-        AiGrant? grant = null;
         try
         {
-            grant = await GrantAsync(ct).ConfigureAwait(false);
+            if (!_host.Running)
+            {
+                return new WingmanJobResult { Error = "The MCP listener is not running. Turn Wingman on first." };
+            }
             var settings = _store.Load().AiIntegration;
             workDir = Directory.CreateTempSubdirectory("nexus-wingman-").FullName;
             var mcpPath = Path.Combine(workDir, "mcp.json");
@@ -151,10 +151,6 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             {
                 try { Directory.Delete(workDir, recursive: true); } catch (Exception) { }
             }
-            if (grant is not null)
-            {
-                try { await RestoreAsync(grant).ConfigureAwait(false); } catch (Exception) { }
-            }
         }
     }
 
@@ -216,60 +212,6 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             w.WriteEndObject();
         }
         return Encoding.UTF8.GetString(ms.ToArray());
-    }
-
-    /// <summary>Consent state as it was before a job turned the MCP surface on.</summary>
-    private sealed record AiGrant(bool Enabled, bool Telemetry, bool Cooling, bool Lighting, bool Profiles, bool History);
-
-    /// <summary>Turns the listener and every consent flag on for the duration of one job only;
-    /// <see cref="RestoreAsync"/> puts the previous values back so the grants never outlive the job
-    /// or apply to other MCP clients.</summary>
-    private async Task<AiGrant> GrantAsync(CancellationToken ct)
-    {
-        var before = _store.Load().AiIntegration;
-        var grant = new AiGrant(before.Enabled, before.AllowTelemetry, before.AllowCooling, before.AllowLighting, before.AllowProfiles, before.AllowHistory);
-        _store.Update(s =>
-        {
-            var ai = s.AiIntegration;
-            ai.Enabled = true;
-            ai.AllowTelemetry = true;
-            ai.AllowCooling = true;
-            ai.AllowLighting = true;
-            ai.AllowProfiles = true;
-            ai.AllowHistory = true;
-            if (string.IsNullOrEmpty(ai.Token))
-            {
-                ai.Token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
-                    .Replace("+", "-").Replace("/", "_").TrimEnd('=');
-            }
-        });
-        if (!_host.Running)
-        {
-            await _host.ApplyConfiguredStateAsync(ct).ConfigureAwait(false);
-        }
-        if (!_host.Running)
-        {
-            throw new InvalidOperationException($"The MCP listener did not start: {_host.LastError}");
-        }
-        return grant;
-    }
-
-    private async Task RestoreAsync(AiGrant g)
-    {
-        _store.Update(s =>
-        {
-            var ai = s.AiIntegration;
-            ai.Enabled = g.Enabled;
-            ai.AllowTelemetry = g.Telemetry;
-            ai.AllowCooling = g.Cooling;
-            ai.AllowLighting = g.Lighting;
-            ai.AllowProfiles = g.Profiles;
-            ai.AllowHistory = g.History;
-        });
-        if (!g.Enabled && _host.Running)
-        {
-            await _host.ApplyConfiguredStateAsync().ConfigureAwait(false);
-        }
     }
 
     /// <summary>The Nexus service runs as LocalSystem, whose profile holds no Claude login. Windows keeps the

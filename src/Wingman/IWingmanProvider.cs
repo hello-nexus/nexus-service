@@ -12,8 +12,6 @@ public interface IWingmanProvider
     string Id { get; }
     string Label { get; }
     bool IsAvailable { get; }
-    /// <summary>True when the provider turns on the MCP listener and consent flags itself, so the master toggle gate does not apply.</summary>
-    bool EnablesAiIntegration => false;
     string DefaultModel { get; }
     IReadOnlyList<WingmanModelDto> Models { get; }
     Task<WingmanJobResult> RunAsync(WingmanJob job, CancellationToken ct);

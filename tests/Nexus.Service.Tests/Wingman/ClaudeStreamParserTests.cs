@@ -80,4 +80,33 @@ public sealed class ClaudeStreamParserTests
         Assert.Equal("-p", args[0]);
         Assert.StartsWith("--", args[1]);
     }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Without_a_running_listener_the_provider_is_unavailable_refuses_and_never_writes_settings()
+    {
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexus-wm-cli-" + System.Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new TestableConfigStore(System.IO.Path.Combine(dir, "settings.json"));
+            var registry = new Nexus.Service.Mcp.McpToolRegistry(System.Array.Empty<Nexus.Service.Mcp.IMcpTool>(), store, new Nexus.Service.Mcp.LoggingMcpAuditSink());
+            await using var host = new Nexus.Service.Mcp.McpServerHost(store, registry);
+            var fakeCli = System.IO.Path.Combine(dir, "claude");
+            System.IO.File.WriteAllText(fakeCli, "");
+            var provider = new ClaudeCliWingmanProvider(host, registry, store, fakeCli);
+            var before = store.Load().AiIntegration.Enabled;
+
+            var result = await provider.RunAsync(
+                new WingmanJob("q", "SYS", System.Array.Empty<WingmanTurn>(), "claude-haiku-5-5", "low", registry), System.Threading.CancellationToken.None);
+
+            Assert.False(provider.IsAvailable);
+            Assert.NotNull(result.Error);
+            Assert.Equal(before, store.Load().AiIntegration.Enabled);
+                Assert.False(host.Running);
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(dir, true); } catch { }
+        }
+    }
 }
