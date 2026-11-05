@@ -520,6 +520,56 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         Assert.Null(manager.PullProgress);
     }
 
+    [Theory]
+    [InlineData("", "", "", true)]
+    [InlineData("", "", "qwen3.5:2b", true)]
+    [InlineData("ollama", "qwen3.5:2b", "qwen3.5:2b", false)]
+    [InlineData("", "qwen3.5:2b", "", false)]
+    [InlineData("claude-cli", "", "", false)]
+    public async Task A_finished_pull_selects_the_model_only_when_no_usable_local_choice_exists(
+        string provider, string wingmanModel, string activeModel, bool expectSelected)
+    {
+        var dataDir = NewTempDir();
+        var store = NewStore(dataDir);
+        store.Update(s =>
+        {
+            s.AiIntegration.WingmanProvider = provider;
+            s.AiIntegration.WingmanModel = wingmanModel;
+            s.AiIntegration.AssistantActiveModel = activeModel;
+        });
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
+        // The valid-choice rows have that model installed; the stale-choice row does not.
+        if (wingmanModel.Length > 0)
+        {
+            client.Installed.Add(wingmanModel);
+        }
+        if (activeModel.Length > 0 && !expectSelected)
+        {
+            client.Installed.Add(activeModel);
+        }
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
+            store, new MultiplexHub(), dataDir);
+        manager.AttachRunningClientForTest(client);
+
+        Assert.Null(manager.StartPull("qwen3.5:4b"));
+        await WaitForPullToSettleAsync(manager);
+
+        var ai = store.Load().AiIntegration;
+        if (expectSelected)
+        {
+            Assert.Equal("ollama", ai.WingmanProvider);
+            Assert.Equal("qwen3.5:4b", ai.WingmanModel);
+            Assert.Equal("qwen3.5:4b", ai.AssistantActiveModel);
+        }
+        else
+        {
+            Assert.Equal(provider, ai.WingmanProvider);
+            Assert.Equal(wingmanModel, ai.WingmanModel);
+            Assert.Equal(activeModel, ai.AssistantActiveModel);
+        }
+    }
+
     [Fact]
     public async Task A_failing_pull_exposes_the_reason_and_frees_the_manager()
     {
@@ -601,8 +651,10 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
             VersionProbes++;
             return Task.FromResult(Ready ? "0.32.1" : null);
         }
+        public List<string> Installed { get; } = new();
         public Task<IReadOnlyList<OllamaModelInfo>> ListModelsAsync(CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<OllamaModelInfo>>(Array.Empty<OllamaModelInfo>());
+            Task.FromResult<IReadOnlyList<OllamaModelInfo>>(
+                Installed.ConvertAll(id => new OllamaModelInfo { Name = id, Model = id }));
         public Task<IReadOnlyList<OllamaModelInfo>> ListLoadedModelsAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<OllamaModelInfo>>(Array.Empty<OllamaModelInfo>());
         public Task PullModelAsync(string model, Action<OllamaPullStatus> onProgress, CancellationToken ct) =>

@@ -338,7 +338,10 @@ public sealed class OllamaRuntimeManager : IHostedService
                     return;
                 }
             }
-            await PullModelAsync(model, CancellationToken.None).ConfigureAwait(false);
+            if (await PullModelAsync(model, CancellationToken.None).ConfigureAwait(false))
+            {
+                await SelectPulledModelIfNoneUsableAsync(model).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -352,6 +355,34 @@ public sealed class OllamaRuntimeManager : IHostedService
             }
             BroadcastProgress();
         }
+    }
+
+    /// <summary>After a finished pull, makes Wingman use the model when it has no usable local
+    /// one (blank or no longer installed). A valid existing choice, or an explicit non-local
+    /// provider, is left alone.</summary>
+    private async Task SelectPulledModelIfNoneUsableAsync(string model)
+    {
+        var ai = _store.Load().AiIntegration;
+        if (ai.WingmanProvider.Length > 0 && ai.WingmanProvider != "ollama")
+        {
+            return;
+        }
+        var chosen = ai.WingmanModel.Length > 0 ? ai.WingmanModel : ai.AssistantActiveModel;
+        if (chosen.Length > 0)
+        {
+            var installed = await ListInstalledModelsAsync(CancellationToken.None).ConfigureAwait(false);
+            if (installed.Any(m => string.Equals(m.Model.Length > 0 ? m.Model : m.Name, chosen, StringComparison.Ordinal)
+                && !string.Equals(chosen, model, StringComparison.Ordinal)))
+            {
+                return;
+            }
+        }
+        _store.Update(s =>
+        {
+            s.AiIntegration.WingmanProvider = "ollama";
+            s.AiIntegration.WingmanModel = model;
+            s.AiIntegration.AssistantActiveModel = model;
+        });
     }
 
     private void SetPullError(string message)
