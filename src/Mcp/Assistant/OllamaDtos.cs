@@ -80,6 +80,7 @@ public sealed class OllamaGenerateRequest
     public string Prompt { get; set; } = "";
     public bool Stream { get; set; }
     public string? KeepAlive { get; set; }
+    public OllamaChatOptions? Options { get; set; }
 }
 
 /// <summary>Per-request model options. Ollama's default context window is far smaller than

@@ -151,13 +151,17 @@ public sealed class OllamaClient : IOllamaClient
         return true;
     }
 
-    public Task LoadModelAsync(string model, CancellationToken ct) => GenerateAsync(model, ChatKeepAlive, ct);
+    public Task LoadModelAsync(string model, CancellationToken ct) => GenerateAsync(model, ChatKeepAlive, ModelOptions(), ct);
 
-    public Task UnloadModelAsync(string model, CancellationToken ct) => GenerateAsync(model, UnloadKeepAlive, ct);
+    public Task UnloadModelAsync(string model, CancellationToken ct) => GenerateAsync(model, UnloadKeepAlive, null, ct);
 
-    private async Task GenerateAsync(string model, string keepAlive, CancellationToken ct)
+    /// <summary>Load options shared by chat and the warm load: a load with a different context makes the
+    /// first chat reload the model, and the memory it reports before then is wrong.</summary>
+    private static OllamaChatOptions ModelOptions() => new() { NumCtx = ChatContextTokens };
+
+    private async Task GenerateAsync(string model, string keepAlive, OllamaChatOptions? options, CancellationToken ct)
     {
-        var body = new OllamaGenerateRequest { Model = model, Prompt = "", Stream = false, KeepAlive = keepAlive };
+        var body = new OllamaGenerateRequest { Model = model, Prompt = "", Stream = false, KeepAlive = keepAlive, Options = options };
         using var resp = await _http.PostAsJsonAsync($"{_baseUrl}/api/generate", body, OllamaJsonContext.Default.OllamaGenerateRequest, ct)
             .ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
@@ -172,7 +176,7 @@ public sealed class OllamaClient : IOllamaClient
             Messages = new List<OllamaChatMessage>(messages),
             Tools = tools is null ? null : new List<OllamaToolDef>(tools),
             Stream = false,
-            Options = new OllamaChatOptions { NumCtx = ChatContextTokens },
+            Options = ModelOptions(),
             KeepAlive = ChatKeepAlive,
         };
         using var resp = await _http.PostAsJsonAsync($"{_baseUrl}/api/chat", body, OllamaJsonContext.Default.OllamaChatRequest, ct)

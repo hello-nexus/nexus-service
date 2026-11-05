@@ -205,7 +205,8 @@ public sealed class OllamaClientTests
 
         Assert.Equal("-1m", OllamaClient.ChatKeepAlive);
         Assert.Contains("\"keep_alive\":\"-1m\"", chat, StringComparison.Ordinal);
-        Assert.Equal("{\"model\":\"m\",\"prompt\":\"\",\"stream\":false,\"keep_alive\":\"" + OllamaClient.ChatKeepAlive + "\"}", generate);
+        Assert.Equal("{\"model\":\"m\",\"prompt\":\"\",\"stream\":false,\"keep_alive\":\"-1m\",\"options\":{\"num_ctx\":" + OllamaClient.ChatContextTokens + "}}", generate);
+        Assert.Contains("\"options\":{\"num_ctx\":" + OllamaClient.ChatContextTokens + "}", chat, StringComparison.Ordinal);
     }
 
     [Fact]
