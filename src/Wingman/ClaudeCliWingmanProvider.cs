@@ -25,11 +25,15 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
     private const string ServerName = "nexus";
     private const double MaxBudgetUsd = 0.50;
     private static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan CliLookupTtl = TimeSpan.FromSeconds(60);
 
     private readonly McpServerHost _host;
     private readonly McpToolRegistry _registry;
     private readonly IConfigStore _store;
     private readonly string? _cliOverride;
+    private readonly object _cliLock = new();
+    private string? _cachedCli;
+    private DateTime _cliCheckedAt = DateTime.MinValue;
 
     public ClaudeCliWingmanProvider(McpServerHost host, McpToolRegistry registry, IConfigStore store, string? cliPath = null)
     {
@@ -41,7 +45,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
 
     public string Id => ProviderId;
     public string Label => "Claude CLI (local testing)";
-    public bool IsAvailable => _host.Running && ResolveCli() is not null;
+    public bool IsAvailable => _host.Running && ResolveCli() is { } cli && !IsCmdShim(cli);
     public string DefaultModel => "claude-haiku-5-5";
 
     public IReadOnlyList<WingmanModelDto> Models { get; } = new[]
@@ -58,6 +62,10 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         {
             return new WingmanJobResult { Error = "The claude CLI was not found on PATH." };
         }
+        if (IsCmdShim(cli))
+        {
+            return new WingmanJobResult { Error = "Only the native claude executable can be launched; a claude.cmd shim is refused. Install the native claude.exe." };
+        }
 
         string? workDir = null;
         Process? proc = null;
@@ -71,9 +79,12 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             workDir = Directory.CreateTempSubdirectory("nexus-wingman-").FullName;
             var mcpPath = Path.Combine(workDir, "mcp.json");
             File.WriteAllText(mcpPath, BuildMcpConfig(_host.BoundPort ?? settings.Port, settings.Token));
+            var systemPromptPath = Path.Combine(workDir, "system-prompt.txt");
+            File.WriteAllText(systemPromptPath, job.SystemPrompt, new UTF8Encoding(false));
             if (!OperatingSystem.IsWindows())
             {
                 File.SetUnixFileMode(mcpPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                File.SetUnixFileMode(systemPromptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
 
             var psi = new ProcessStartInfo(cli)
@@ -92,7 +103,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             {
                 psi.Environment["CLAUDE_CONFIG_DIR"] = configDir;
             }
-            foreach (var arg in BuildArgs(job, mcpPath, _registry.Tools.Select(t => t.Name)))
+            foreach (var arg in BuildArgs(job, mcpPath, systemPromptPath, _registry.Tools.Select(t => t.Name)))
             {
                 psi.ArgumentList.Add(arg);
             }
@@ -100,17 +111,22 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(JobTimeout);
             proc = Process.Start(psi) ?? throw new InvalidOperationException("Could not start the claude CLI.");
-            await proc.StandardInput.WriteAsync(BuildPrompt(job).AsMemory(), cts.Token).ConfigureAwait(false);
-            proc.StandardInput.Close();
+            // Drain both pipes before writing stdin so a CLI that exits early (not logged in) still yields its stderr.
             var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-            var lines = new List<string>();
+            var stdoutTask = ReadLinesAsync(proc.StandardOutput, cts.Token);
             try
             {
-                string? line;
-                while ((line = await proc.StandardOutput.ReadLineAsync(cts.Token).ConfigureAwait(false)) is not null)
-                {
-                    lines.Add(line);
-                }
+                await proc.StandardInput.WriteAsync(BuildPrompt(job).AsMemory(), cts.Token).ConfigureAwait(false);
+                proc.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // The CLI closed stdin already; its exit code and stderr below carry the reason.
+            }
+            List<string> lines;
+            try
+            {
+                lines = await stdoutTask.ConfigureAwait(false);
                 await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -119,7 +135,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             }
 
             var result = ClaudeStreamParser.Parse(lines);
-            if (result.Error is null && string.IsNullOrEmpty(result.Answer) && proc.ExitCode != 0)
+            if ((result.Error is null || result.Error == ClaudeStreamParser.NoResultError) && string.IsNullOrEmpty(result.Answer) && proc.ExitCode != 0)
             {
                 var err = (await stderrTask.ConfigureAwait(false)).Trim();
                 result.Error = $"The claude CLI exited with code {proc.ExitCode}. {Truncate(err, 300)}".Trim();
@@ -154,9 +170,20 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         }
     }
 
+    private static async Task<List<string>> ReadLinesAsync(StreamReader reader, CancellationToken ct)
+    {
+        var lines = new List<string>();
+        string? line;
+        while ((line = await reader.ReadLineAsync(ct).ConfigureAwait(false)) is not null)
+        {
+            lines.Add(line);
+        }
+        return lines;
+    }
+
     /// <summary>The prompt goes on stdin (see <see cref="BuildPrompt"/>): as an argument a one-word question
     /// such as "update" would run a CLI subcommand and a leading dash would parse as an option.</summary>
-    internal static IReadOnlyList<string> BuildArgs(WingmanJob job, string mcpConfigPath, IEnumerable<string> toolNames)
+    internal static IReadOnlyList<string> BuildArgs(WingmanJob job, string mcpConfigPath, string systemPromptPath, IEnumerable<string> toolNames)
     {
         var args = new List<string>
         {
@@ -165,7 +192,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             "--verbose",
             "--model", job.Model,
             "--effort", job.Effort,
-            "--system-prompt", job.SystemPrompt,
+            "--system-prompt-file", systemPromptPath,
             "--mcp-config", mcpConfigPath,
             "--strict-mcp-config",
             "--tools", "",
@@ -229,12 +256,28 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             : null;
     }
 
+    private static bool IsCmdShim(string path) =>
+        path.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+
     private string? ResolveCli()
     {
         if (!string.IsNullOrEmpty(_cliOverride))
         {
             return File.Exists(_cliOverride) ? _cliOverride : null;
         }
+        lock (_cliLock)
+        {
+            if (DateTime.UtcNow - _cliCheckedAt >= CliLookupTtl)
+            {
+                _cachedCli = ScanForCli();
+                _cliCheckedAt = DateTime.UtcNow;
+            }
+            return _cachedCli;
+        }
+    }
+
+    private static string? ScanForCli()
+    {
         var names = OperatingSystem.IsWindows() ? new[] { "claude.exe", "claude.cmd" } : new[] { "claude" };
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
@@ -292,6 +335,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
 /// <summary>Turns Claude Code's stream-json output into a Wingman job result.</summary>
 internal static class ClaudeStreamParser
 {
+    internal const string NoResultError = "The claude CLI ended without a result.";
     private const string McpPrefix = "mcp__nexus__";
     private const int SummaryChars = 200;
 
@@ -338,7 +382,7 @@ internal static class ClaudeStreamParser
 
         if (!sawResult && result.Error is null)
         {
-            result.Error = "The claude CLI ended without a result.";
+            result.Error = NoResultError;
         }
         if (string.IsNullOrEmpty(result.Answer) && result.Error is null)
         {

@@ -68,11 +68,14 @@ public sealed class ClaudeStreamParserTests
     {
         var job = new WingmanJob("q", "SYS", new[] { new WingmanTurn("a", "b") }, "claude-haiku-5-5", "low", null!);
 
-        var args = ClaudeCliWingmanProvider.BuildArgs(job, "/x/mcp.json", new[] { "get_sensors", "set_brightness" });
+        var args = ClaudeCliWingmanProvider.BuildArgs(job, "/x/mcp.json", "/x/sys.txt", new[] { "get_sensors", "set_brightness" });
 
         Assert.Equal("", args[args.ToList().IndexOf("--tools") + 1]);
         Assert.Equal("", args[args.ToList().IndexOf("--setting-sources") + 1]);
         Assert.Contains("--strict-mcp-config", args);
+        Assert.Equal("/x/sys.txt", args[args.ToList().IndexOf("--system-prompt-file") + 1]);
+        Assert.DoesNotContain("--system-prompt", args);
+        Assert.DoesNotContain("SYS", args);
         Assert.Contains("--verbose", args);
         Assert.Equal("mcp__nexus__get_sensors mcp__nexus__set_brightness", args[args.ToList().IndexOf("--allowedTools") + 1]);
         Assert.DoesNotContain("q", args.Where(a => a == "q"));
@@ -103,6 +106,71 @@ public sealed class ClaudeStreamParserTests
             Assert.NotNull(result.Error);
             Assert.Equal(before, store.Load().AiIntegration.Enabled);
                 Assert.False(host.Running);
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_cmd_shim_is_refused_with_a_clear_error()
+    {
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexus-wm-cli-" + System.Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new TestableConfigStore(System.IO.Path.Combine(dir, "settings.json"));
+            var registry = new Nexus.Service.Mcp.McpToolRegistry(System.Array.Empty<Nexus.Service.Mcp.IMcpTool>(), store, new Nexus.Service.Mcp.LoggingMcpAuditSink());
+            await using var host = new Nexus.Service.Mcp.McpServerHost(store, registry);
+            var shim = System.IO.Path.Combine(dir, "claude.cmd");
+            System.IO.File.WriteAllText(shim, "");
+            var provider = new ClaudeCliWingmanProvider(host, registry, store, shim);
+
+            var result = await provider.RunAsync(
+                new WingmanJob("q", "SYS", System.Array.Empty<WingmanTurn>(), "claude-haiku-5-5", "low", registry), System.Threading.CancellationToken.None);
+
+            Assert.Contains("claude.cmd", result.Error);
+            Assert.False(provider.IsAvailable);
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(dir, true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task A_cli_that_exits_before_reading_stdin_returns_its_stderr_not_a_broken_pipe()
+    {
+        if (System.OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexus-wm-cli-" + System.Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new TestableConfigStore(System.IO.Path.Combine(dir, "settings.json"));
+            store.Update(s =>
+            {
+                s.AiIntegration.Enabled = true;
+                s.AiIntegration.Port = 0;
+            });
+            var registry = new Nexus.Service.Mcp.McpToolRegistry(System.Array.Empty<Nexus.Service.Mcp.IMcpTool>(), store, new Nexus.Service.Mcp.LoggingMcpAuditSink());
+            await using var host = new Nexus.Service.Mcp.McpServerHost(store, registry);
+            await host.ApplyConfiguredStateAsync();
+            Assert.True(host.Running, host.LastError);
+            var fakeCli = System.IO.Path.Combine(dir, "claude");
+            System.IO.File.WriteAllText(fakeCli, "#!/bin/sh\necho 'Not logged in' >&2\nexit 1\n");
+            System.IO.File.SetUnixFileMode(fakeCli, System.IO.UnixFileMode.UserRead | System.IO.UnixFileMode.UserWrite | System.IO.UnixFileMode.UserExecute);
+            var provider = new ClaudeCliWingmanProvider(host, registry, store, fakeCli);
+            var bigQuestion = new string('x', 2_000_000); // overflows the pipe buffer so the write meets the exited process
+
+            var result = await provider.RunAsync(
+                new WingmanJob(bigQuestion, "SYS", System.Array.Empty<WingmanTurn>(), "claude-haiku-5-5", "low", registry), System.Threading.CancellationToken.None);
+
+            Assert.Contains("Not logged in", result.Error);
+            Assert.DoesNotContain("pipe", result.Error, System.StringComparison.OrdinalIgnoreCase);
         }
         finally
         {
