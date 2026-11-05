@@ -10,7 +10,7 @@ using Nexus.Service.Sockets;
 
 namespace Nexus.Service.Lighting.CustomEffects;
 
-public sealed record StudioAuthorResult(bool Ok, string? Id, string? Name, bool Applied, IReadOnlyList<string> Errors);
+public sealed record StudioAuthorResult(bool Ok, string? Id, string? Name, bool Applied, IReadOnlyList<string> Errors, string? Note = null);
 
 /// <summary>
 /// Saves a model-authored Studio recipe through the same steps the dashboard's save takes: the
@@ -27,6 +27,10 @@ public sealed class StudioEffectAuthor
     private readonly ILightingProvider _lighting;
     private readonly MultiplexHub _hub;
     private readonly StudioCompileBroker _broker;
+
+    // UpdatedAt of this author's own last write per effect. Any later save (a Studio edit) moves the
+    // stored UpdatedAt past it, so a mismatch means the user touched the effect and it is no longer ours to replace.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _lastWritten = new(StringComparer.Ordinal);
 
     public StudioEffectAuthor(CustomEffectStore store, CustomFragCompiler compile, ILightingProvider lighting, MultiplexHub hub, StudioCompileBroker broker)
     {
@@ -55,18 +59,26 @@ public sealed class StudioEffectAuthor
         {
             return Fail(CustomEffectStore.UnavailableMessage);
         }
-        string id;
-        if (string.IsNullOrEmpty(effectId))
+        string? note = null;
+        var id = "";
+        if (!string.IsNullOrEmpty(effectId))
         {
-            id = NewId();
-        }
-        else
-        {
-            id = effectId;
-            if (!id.StartsWith(IdPrefix, StringComparison.Ordinal) || _store.Get(id) is null)
+            if (!effectId.StartsWith(IdPrefix, StringComparison.Ordinal) || _store.Get(effectId) is null)
             {
                 return Fail($"effectId '{effectId}' is not an effect created through this tool; omit effectId to create a new one");
             }
+            if (OwnsUnchanged(effectId))
+            {
+                id = effectId;
+            }
+            else
+            {
+                note = "The effect was edited since it was created here (or the service restarted), so it was left alone and this was saved as a new effect.";
+            }
+        }
+        if (id.Length == 0)
+        {
+            id = NewId();
         }
 
         var (reply, error) = await _broker.RequestAsync(StudioCompileBroker.KindCompile, recipeJson, ct).ConfigureAwait(false);
@@ -83,6 +95,12 @@ public sealed class StudioEffectAuthor
             return Fail("the dashboard returned no shader");
         }
         var storedRecipe = reply.Recipe is { } r ? r.GetRawText() : recipeJson!;
+        // The stored recipe is the dashboard's, not the caller's: hold it to the same rule.
+        var storedRule = StudioRecipeRules.Validate(storedRecipe);
+        if (storedRule is not null)
+        {
+            return Fail("the dashboard returned a recipe that breaks the color rule: " + storedRule);
+        }
 
         var problem = CustomEffectStore.Validate(id, trimmed, storedRecipe, reply.Frag);
         if (problem is not null)
@@ -94,11 +112,17 @@ public sealed class StudioEffectAuthor
         {
             return Fail(compileError);
         }
+        // Re-checked after the dashboard round trip: a Studio save during it also ends our claim.
+        if (id == effectId && !OwnsUnchanged(id))
+        {
+            return Fail("the effect was edited while this was compiling; call again without effectId to save a new effect");
+        }
         var (entry, putError) = _store.Put(id, trimmed, storedRecipe, reply.Frag);
         if (entry is null)
         {
             return Fail(putError ?? "rejected");
         }
+        _lastWritten[id] = entry.UpdatedAt;
         var key = ShaderLibrary.CustomPrefix + id;
         _lighting.ReloadCustomEffect(key);
         PanelTopics.BroadcastLighting(_hub);
@@ -108,7 +132,7 @@ public sealed class StudioEffectAuthor
         {
             Apply(key, storedRecipe);
         }
-        return new StudioAuthorResult(true, id, entry.Name, apply, Array.Empty<string>());
+        return new StudioAuthorResult(true, id, entry.Name, apply, Array.Empty<string>(), note);
     }
 
     // The recipe's own speed and wheel range become the running look; the baked shader reads the wheel from them.
@@ -134,27 +158,9 @@ public sealed class StudioEffectAuthor
     private static double Num(JsonElement root, string name, double fallback) =>
         root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) && double.IsFinite(d) ? d : fallback;
 
-    private static string Base36(long value)
-    {
-        const string digits = "0123456789abcdefghijklmnopqrstuvwxyz";
-        var chars = new System.Text.StringBuilder();
-        do
-        {
-            chars.Insert(0, digits[(int)(value % 36)]);
-            value /= 36;
-        }
-        while (value > 0);
-        return chars.ToString();
-    }
+    private bool OwnsUnchanged(string id) =>
+        _lastWritten.TryGetValue(id, out var stamp) && _store.Get(id) is { } e && e.UpdatedAt == stamp;
 
-    private string NewId()
-    {
-        var stamp = IdPrefix + Base36(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        var id = stamp;
-        for (var n = 2; _store.Get(id) is not null; n++)
-        {
-            id = stamp + n;
-        }
-        return id;
-    }
+    // Random, so two creates in the same instant cannot mint the same id.
+    private static string NewId() => IdPrefix + Guid.NewGuid().ToString("N")[..12];
 }

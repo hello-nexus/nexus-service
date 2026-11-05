@@ -38,7 +38,7 @@ public sealed class CreateStudioEffectTool : IMcpTool
 
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
-        "\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":40,\"description\":\"Display name in the Studio.\"}," +
+        "\"name\":{\"type\":\"string\",\"minLength\":1,\"maxLength\":" + CustomEffectStore.MaxNameLength + ",\"description\":\"Display name in the Studio.\"}," +
         "\"recipe\":{\"type\":\"object\",\"description\":\"Studio recipe: {blocks:[{type,params?,mods?}],speed?,hue?,saturation?,contrast?,colorize?,knobs?}. See get_studio_authoring_guide.\"}," +
         "\"apply\":{\"type\":\"boolean\",\"description\":\"Also run the effect on the user's lights now. Default false.\"}," +
         "\"effectId\":{\"type\":\"string\",\"description\":\"Id returned by an earlier create_studio_effect call, to replace that effect instead of making a new one.\"}" +
@@ -72,7 +72,7 @@ public sealed class CreateStudioEffectTool : IMcpTool
             Id = result.Id!,
             Name = result.Name!,
             Applied = result.Applied,
-            Message = "Saved. It is listed in the Shader Studio and can be edited there." + (result.Applied ? " It is now running on the lights." : ""),
+            Message = "Saved. It is listed in the Shader Studio and can be edited there." + (result.Applied ? " It is now running on the lights." : "") + (result.Note is null ? "" : " " + result.Note),
         };
         return McpToolExecutionResult.Ok(JsonSerializer.Serialize(payload, AppJsonContext.Default.McpCreateStudioEffectResult));
     }

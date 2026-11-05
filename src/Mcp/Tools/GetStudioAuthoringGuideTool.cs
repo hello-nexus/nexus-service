@@ -74,7 +74,7 @@ public sealed class GetStudioAuthoringGuideTool : IMcpTool
         var result = new McpStudioGuideResult
         {
             Guide = Guide,
-            Example = JsonDocument.Parse(ExampleJson).RootElement.Clone(),
+            Example = ParseClone(ExampleJson),
             Catalog = reply.Catalog,
             Effects = _store.List()
                 .Select(e => new McpStudioEffectRef { Id = e.Id, Name = e.Name, Updatable = e.Id.StartsWith(StudioEffectAuthor.IdPrefix, System.StringComparison.Ordinal) })
@@ -90,7 +90,7 @@ public sealed class GetStudioAuthoringGuideTool : IMcpTool
             }
             try
             {
-                result.Recipe = JsonDocument.Parse(entry.Recipe).RootElement.Clone();
+                result.Recipe = ParseClone(entry.Recipe);
             }
             catch (JsonException)
             {
@@ -98,5 +98,11 @@ public sealed class GetStudioAuthoringGuideTool : IMcpTool
             }
         }
         return McpToolExecutionResult.Ok(JsonSerializer.Serialize(result, AppJsonContext.Default.McpStudioGuideResult));
+    }
+
+    private static JsonElement ParseClone(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
     }
 }

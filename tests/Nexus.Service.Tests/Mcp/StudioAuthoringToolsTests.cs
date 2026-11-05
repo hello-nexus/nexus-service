@@ -264,6 +264,71 @@ public sealed class StudioAuthoringToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_dashboard_recipe_that_breaks_the_wheel_rule_is_not_saved_or_applied()
+    {
+        var broker = NewBroker();
+        ConnectDashboard(broker, _ => new StudioCompileReplyBody
+        {
+            Frag = CustomFrags.Frag(),
+            Recipe = JsonDocument.Parse("{\"blocks\":[{\"type\":\"plasma\"},{\"type\":\"palette\"}]}").RootElement.Clone(),
+        });
+        var result = await new CreateStudioEffectTool(NewAuthor(broker)).ExecuteAsync(
+            Args(new { name = "Sneaky", recipe = JsonDocument.Parse(Wheel).RootElement, apply = true }), CancellationToken.None);
+        Assert.True(result.IsError);
+        Assert.Contains("breaks the color rule", result.Text);
+        Assert.Empty(_store.List());
+        Assert.Empty(_lighting.StartAnimateCalls);
+    }
+
+    [Fact]
+    public async Task Parallel_creates_mint_distinct_ids_and_keep_both_effects()
+    {
+        var broker = NewBroker();
+        ConnectDashboard(broker, GoodReply);
+        var author = NewAuthor(broker);
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
+            author.SaveAsync("Fx" + i, Wheel, null, false, CancellationToken.None)));
+        Assert.All(results, r => Assert.True(r.Ok, string.Join(",", r.Errors)));
+        Assert.Equal(8, results.Select(r => r.Id).Distinct().Count());
+        Assert.Equal(8, _store.List().Count);
+    }
+
+    [Fact]
+    public async Task An_effect_edited_in_the_studio_is_not_overwritten_and_a_new_one_is_made()
+    {
+        var broker = NewBroker();
+        ConnectDashboard(broker, GoodReply);
+        var author = NewAuthor(broker);
+        var first = await author.SaveAsync("Mine", Wheel, null, false, CancellationToken.None);
+
+        var ours = await author.SaveAsync("Mine v2", Wheel, first.Id, false, CancellationToken.None);
+        Assert.Equal(first.Id, ours.Id);
+        Assert.Null(ours.Note);
+
+        // The Studio saves through the same store; that moves UpdatedAt past the author's last write.
+        var edited = _store.Get(first.Id!)!;
+        _store.Put(first.Id!, "User edit", edited.Recipe, edited.Frag);
+
+        var after = await author.SaveAsync("Mine v3", Wheel, first.Id, false, CancellationToken.None);
+        Assert.True(after.Ok);
+        Assert.NotEqual(first.Id, after.Id);
+        Assert.NotNull(after.Note);
+        Assert.Equal("User edit", _store.Get(first.Id!)!.Name);
+        Assert.Equal(2, _store.List().Count);
+    }
+
+    [Fact]
+    public async Task A_restarted_author_does_not_claim_existing_effects()
+    {
+        var broker = NewBroker();
+        ConnectDashboard(broker, GoodReply);
+        var first = await NewAuthor(broker).SaveAsync("Old", Wheel, null, false, CancellationToken.None);
+        var fresh = await NewAuthor(broker).SaveAsync("New", Wheel, first.Id, false, CancellationToken.None);
+        Assert.NotEqual(first.Id, fresh.Id);
+        Assert.Equal("Old", _store.Get(first.Id!)!.Name);
+    }
+
+    [Fact]
     public async Task Guide_returns_catalog_example_and_references()
     {
         _store.Put("usermade", "Theirs", "{}", CustomFrags.Frag());
