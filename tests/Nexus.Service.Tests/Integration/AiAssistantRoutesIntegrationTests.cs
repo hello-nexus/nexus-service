@@ -14,8 +14,8 @@ namespace Nexus.Service.Tests.Integration;
 /// <summary>
 /// GET /ai/assistant/status and POST /ai/assistant/query over the real
 /// request pipeline. Compiles under -p:DevTools=true only, like the routes. NexusAppFactory sets NEXUS_TEST_HOST=1, which the
-/// DI-wired OllamaRuntimeManager reads to skip its system-Ollama detection
-/// probe entirely (see RefreshAsync) - so status stays "notInstalled" and no
+/// DI-wired OllamaRuntimeManager reads to refuse the runtime install,
+/// so status stays "notInstalled" and no
 /// real loopback connection or download ever happens under this factory.
 /// The manager's download/extract/launch pipeline is covered against fakes
 /// in OllamaRuntimeManagerTests; this class is scoped to the REST contract.
@@ -51,7 +51,6 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
 
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("notInstalled", body.GetProperty("runtimeState").GetString());
-        Assert.False(body.GetProperty("systemOllamaDetected").GetBoolean());
         Assert.Equal("", body.GetProperty("activeModel").GetString());
         Assert.False(body.TryGetProperty("busy", out _)); // DefaultIgnoreCondition=WhenWritingNull omits it
         Assert.Equal(4, body.GetProperty("catalog").GetArrayLength());
@@ -122,12 +121,13 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task Status_exposes_the_system_ollama_state_and_no_pull_fields_when_idle()
+    public async Task Status_has_no_pull_fields_when_idle()
     {
         var client = AuthedClient();
         var body = await client.GetFromJsonAsync<JsonElement>("/ai/assistant/status");
 
-        Assert.Equal("off", body.GetProperty("systemOllamaState").GetString());
+        Assert.False(body.TryGetProperty("systemOllamaState", out _));
+        Assert.False(body.TryGetProperty("useSystemOllama", out _));
         Assert.False(body.TryGetProperty("pull", out _));
         Assert.False(body.TryGetProperty("pullError", out _));
     }

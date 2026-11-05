@@ -44,70 +44,6 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
 
     private TestableConfigStore NewStore(string dataDir) => new(Path.Combine(dataDir, "settings.json"));
 
-    /// <summary>A store with the system-Ollama opt-in on. Off by default: a
-    /// LocalSystem service must not hand every prompt and tool call to whatever
-    /// local process bound the default port first.</summary>
-    private TestableConfigStore OptedInStore(string dataDir)
-    {
-        var store = NewStore(dataDir);
-        store.Update(s => s.AiIntegration.UseSystemOllama = true);
-        return store;
-    }
-
-    [Fact]
-    public async Task InstallRuntimeAsync_adopts_a_detected_system_ollama_without_any_download()
-    {
-        var dataDir = NewTempDir();
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
-        var processHost = new FakeProcessHost();
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), processHost, _ => client,
-            OptedInStore(dataDir), new MultiplexHub(), dataDir);
-
-        await manager.InstallRuntimeAsync(CancellationToken.None);
-
-        Assert.Equal(AssistantRuntimeState.Running, manager.State);
-        Assert.True(manager.SystemOllamaDetected);
-        Assert.Equal(0, processHost.StartCount);
-        Assert.Same(client, manager.Client);
-    }
-
-    [Fact]
-    public async Task A_listener_on_the_default_port_is_ignored_unless_the_user_opted_in()
-    {
-        var dataDir = NewTempDir();
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            NewStore(dataDir), new MultiplexHub(), dataDir);
-
-        await manager.RefreshAsync(CancellationToken.None);
-
-        Assert.Equal(AssistantRuntimeState.NotInstalled, manager.State);
-        Assert.False(manager.SystemOllamaDetected);
-        Assert.Equal(0, client.VersionProbes);
-    }
-
-    [Fact]
-    public async Task Turning_the_opt_in_off_drops_an_adopted_system_ollama()
-    {
-        var dataDir = NewTempDir();
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
-        var store = OptedInStore(dataDir);
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            store, new MultiplexHub(), dataDir);
-        await manager.RefreshAsync(CancellationToken.None);
-        Assert.True(manager.SystemOllamaDetected);
-
-        store.Update(s => s.AiIntegration.UseSystemOllama = false);
-        manager.ApplyUseSystemOllama(false);
-
-        Assert.Equal(AssistantRuntimeState.NotInstalled, manager.State);
-        Assert.False(manager.SystemOllamaDetected);
-        Assert.Null(manager.Client);
-    }
-
     [Fact]
     public async Task InstallRuntimeAsync_downloads_verifies_extracts_and_reaches_running()
     {
@@ -156,7 +92,6 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         await manager.InstallRuntimeAsync(CancellationToken.None);
 
         Assert.Equal(AssistantRuntimeState.Running, manager.State);
-        Assert.False(manager.SystemOllamaDetected);
         Assert.Equal(1, processHost.StartCount);
         Assert.True(File.Exists(Path.Combine(dataDir, "runtime", "bin", binaryName)));
         Assert.Contains(PanelTopics.AiAssistant, broadcasts);
@@ -319,26 +254,6 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
     }
 
     [Fact]
-    public async Task RemoveRuntimeAsync_is_a_no_op_when_the_runtime_is_a_detected_system_install()
-    {
-        var dataDir = NewTempDir();
-        var binDir = Path.Combine(dataDir, "runtime", "bin");
-        Directory.CreateDirectory(binDir);
-        File.WriteAllText(Path.Combine(binDir, "ollama"), "data");
-
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            OptedInStore(dataDir), new MultiplexHub(), dataDir);
-        await manager.InstallRuntimeAsync(CancellationToken.None); // adopts the system install
-
-        await manager.RemoveRuntimeAsync(deleteModels: false, CancellationToken.None);
-
-        Assert.True(Directory.Exists(binDir)); // untouched: not Nexus's binary to delete
-        Assert.Equal(AssistantRuntimeState.Running, manager.State);
-    }
-
-    [Fact]
     public async Task RemoveRuntimeAsync_retries_past_a_transiently_locked_file_on_windows()
     {
         if (!OperatingSystem.IsWindows())
@@ -377,8 +292,8 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         using var sub = hub.AddTestSubscription(PanelTopics.AiAssistant);
         var manager = new OllamaRuntimeManager(
             new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            OptedInStore(dataDir), hub, dataDir);
-        await manager.InstallRuntimeAsync(CancellationToken.None);
+            NewStore(dataDir), hub, dataDir);
+        manager.AttachRunningClientForTest(client);
 
         var gate = new SemaphoreSlim(0, 1);
         client.PullBehavior = async (model, onProgress, ct) =>
@@ -417,7 +332,7 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         var manager = new OllamaRuntimeManager(
             new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
             NewStore(dataDir), hub, dataDir);
-        await manager.InstallRuntimeAsync(CancellationToken.None);
+        manager.AttachRunningClientForTest(client);
 
         client.PullBehavior = (model, onProgress, ct) =>
         {
@@ -585,8 +500,8 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         };
         var manager = new OllamaRuntimeManager(
             new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            OptedInStore(dataDir), new MultiplexHub(), dataDir);
-        await manager.RefreshAsync(CancellationToken.None);
+            NewStore(dataDir), new MultiplexHub(), dataDir);
+        manager.AttachRunningClientForTest(client);
 
         Assert.Null(manager.StartPull("qwen3.5:4b"));
         Assert.Equal("qwen3.5:4b", manager.QueuedPullModel);
@@ -616,8 +531,8 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         };
         var manager = new OllamaRuntimeManager(
             new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            OptedInStore(dataDir), new MultiplexHub(), dataDir);
-        await manager.RefreshAsync(CancellationToken.None);
+            NewStore(dataDir), new MultiplexHub(), dataDir);
+        manager.AttachRunningClientForTest(client);
 
         Assert.Null(manager.StartPull("qwen3.5:4b"));
         await WaitForPullToSettleAsync(manager);
@@ -653,28 +568,6 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
             NewStore(dataDir), new MultiplexHub(), dataDir, testHost: true);
 
         Assert.NotNull(manager.StartPull("qwen3.5:4b"));
-    }
-
-    [Fact]
-    public async Task SystemOllamaState_reports_off_notFound_and_adopted()
-    {
-        var dataDir = NewTempDir();
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = false };
-        var store = NewStore(dataDir);
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            store, new MultiplexHub(), dataDir);
-        Assert.Equal("off", manager.SystemOllamaState);
-
-        store.Update(s => s.AiIntegration.UseSystemOllama = true);
-        manager.ApplyUseSystemOllama(true);
-        Assert.Equal("unchecked", manager.SystemOllamaState);
-        await manager.RefreshAsync(CancellationToken.None);
-        Assert.Equal("notFound", manager.SystemOllamaState);
-
-        client.Ready = true;
-        await manager.RefreshAsync(CancellationToken.None);
-        Assert.Equal("adopted", manager.SystemOllamaState);
     }
 
     private static HttpResponseMessage BytesResponse(byte[] bytes) =>

@@ -1621,7 +1621,6 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(AssistantModelPullRequest))]
 [JsonSerializable(typeof(AssistantModelRemoveRequest))]
 [JsonSerializable(typeof(AssistantModelSelectRequest))]
-[JsonSerializable(typeof(AssistantUseSystemRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelDeckDispatchBody))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanExchange))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanAction))]

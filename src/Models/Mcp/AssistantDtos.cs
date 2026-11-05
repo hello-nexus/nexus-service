@@ -7,11 +7,6 @@ public sealed class AssistantStatusResponse
 {
     /// <summary>"notInstalled" | "downloading" | "installed" | "starting" | "running" | "error".</summary>
     public string RuntimeState { get; set; } = "";
-    public bool SystemOllamaDetected { get; set; }
-    /// <summary>AiIntegration.UseSystemOllama: whether an Ollama already on the default port may be adopted.</summary>
-    public bool UseSystemOllama { get; set; }
-    /// <summary>"off" | "unchecked" | "notFound" | "adopted". notFound means the opt-in is on and nothing answered on the default port.</summary>
-    public string SystemOllamaState { get; set; } = "off";
     /// <summary>Live model download progress; absent when no pull is running.</summary>
     public AssistantPullProgressDto? Pull { get; set; }
     /// <summary>Why the last model download or its runtime install failed; absent when none failed.</summary>
@@ -65,11 +60,6 @@ public sealed class AssistantModelRemoveRequest
 public sealed class AssistantModelSelectRequest
 {
     public string Model { get; set; } = "";
-}
-
-public sealed class AssistantUseSystemRequest
-{
-    public bool Enabled { get; set; }
 }
 
 /// <summary>WS frame for the "aiAssistant" multiplex topic: runtime + download

@@ -26,6 +26,24 @@ public class JsonConfigStoreMigrationTests : IDisposable
     }
 
     [Fact]
+    public void Load_IgnoresRetiredUseSystemOllama()
+    {
+        File.WriteAllText(_settingsPath, """
+        { "schemaVersion": 5, "aiIntegration": { "enabled": true, "useSystemOllama": true } }
+        """);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.True(store.Load().AiIntegration.Enabled);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    [Fact]
     public void Load_NoOpOnAlreadyV5()
     {
         var v5Json = """

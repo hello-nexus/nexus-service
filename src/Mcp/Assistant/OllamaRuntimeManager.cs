@@ -36,7 +36,6 @@ public enum AssistantRuntimeState
 /// status fields, taken under its internal lock.</summary>
 public readonly record struct AssistantRuntimeSnapshot(
     AssistantRuntimeState State,
-    bool SystemDetected,
     long? DownloadReceived,
     long? DownloadTotal,
     string? BusyKind,
@@ -47,9 +46,8 @@ public readonly record struct AssistantRuntimeSnapshot(
 /// Owns the managed Ollama runtime: resolve the latest release, download the
 /// portable archive over HTTPS from github.com/ollama/ollama, verify its
 /// SHA-256 against the release's published sha256sum.txt, extract, and
-/// supervise <c>ollama serve</c> as a child process bound to loopback. Detects
-/// and reuses a system-installed Ollama instead of downloading when one is
-/// already answering on the default port. Install state is derived from disk
+/// supervise <c>ollama serve</c> as a child process bound to loopback. A system
+/// Ollama is never adopted. Install state is derived from disk
 /// + process/HTTP reachability, not persisted.
 ///
 /// IHostedService only for shutdown: StartAsync never downloads or spawns
@@ -93,8 +91,6 @@ public sealed class OllamaRuntimeManager : IHostedService
     private readonly object _lock = new();
 
     private AssistantRuntimeState _state = AssistantRuntimeState.NotInstalled;
-    private bool _systemDetected;
-    private bool? _systemProbeFound;
     private string? _queuedPull;
     private AssistantPullProgressDto? _pullProgress;
     private string? _pullError;
@@ -138,28 +134,11 @@ public sealed class OllamaRuntimeManager : IHostedService
     }
 
     public AssistantRuntimeState State { get { lock (_lock) { return _state; } } }
-    /// <summary>"off" | "unchecked" | "notFound" | "adopted": what the opt-in found on the default port.</summary>
-    public string SystemOllamaState
-    {
-        get
-        {
-            lock (_lock)
-            {
-                if (!UseSystemOllama)
-                {
-                    return "off";
-                }
-                return _systemDetected ? "adopted" : _systemProbeFound == false ? "notFound" : "unchecked";
-            }
-        }
-    }
-
     /// <summary>Model whose download was accepted but has not started yet (runtime install in between).</summary>
     public string? QueuedPullModel { get { lock (_lock) { return _queuedPull; } } }
     public AssistantPullProgressDto? PullProgress { get { lock (_lock) { return _pullProgress; } } }
     public string? PullError { get { lock (_lock) { return _pullError; } } }
 
-    public bool SystemOllamaDetected { get { lock (_lock) { return _systemDetected; } } }
     public long? DownloadReceivedBytes { get { lock (_lock) { return _downloadReceived; } } }
     public long? DownloadTotalBytes { get { lock (_lock) { return _downloadTotal; } } }
     public string? LastError { get { lock (_lock) { return _lastError; } } }
@@ -167,8 +146,7 @@ public sealed class OllamaRuntimeManager : IHostedService
     public string? BusyModel { get { lock (_lock) { return _busyModel; } } }
     public int EffectivePort { get { lock (_lock) { return _effectivePort; } } }
 
-    /// <summary>Ready client for the running runtime (managed child or detected
-    /// system install); null unless <see cref="State"/> is Running.</summary>
+    /// <summary>Ready client for the running runtime (managed child); null unless <see cref="State"/> is Running.</summary>
     public IOllamaClient? Client { get { lock (_lock) { return _client; } } }
 
     /// <summary>Consistent snapshot of every field a status/progress frame reads,
@@ -179,7 +157,7 @@ public sealed class OllamaRuntimeManager : IHostedService
     {
         lock (_lock)
         {
-            return new AssistantRuntimeSnapshot(_state, _systemDetected, _downloadReceived, _downloadTotal, _busyKind, _busyModel, _lastError);
+            return new AssistantRuntimeSnapshot(_state, _downloadReceived, _downloadTotal, _busyKind, _busyModel, _lastError);
         }
     }
 
@@ -211,29 +189,6 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
-    /// <summary>Called before building a status response. While NotInstalled,
-    /// re-probes for a system Ollama so one started after this service booted
-    /// is picked up without requiring an explicit install click. Skipped under
-    /// NEXUS_TEST_HOST so a route test never makes a real loopback connection.</summary>
-    public async Task RefreshAsync(CancellationToken ct)
-    {
-        if (State != AssistantRuntimeState.NotInstalled || _testHost || !UseSystemOllama)
-        {
-            return;
-        }
-        // Re-check after the async probe: an Install (or a concurrent Refresh)
-        // may have moved state on while this one was in flight.
-        var found = await DetectSystemOllamaAsync(ct).ConfigureAwait(false);
-        lock (_lock)
-        {
-            _systemProbeFound = found;
-        }
-        if (found && State == AssistantRuntimeState.NotInstalled)
-        {
-            AdoptSystemOllama();
-        }
-    }
-
     public async Task InstallRuntimeAsync(CancellationToken ct)
     {
         if (State is AssistantRuntimeState.Running or AssistantRuntimeState.Starting or AssistantRuntimeState.Downloading)
@@ -251,12 +206,6 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
         try
         {
-            if (UseSystemOllama && await DetectSystemOllamaAsync(ct).ConfigureAwait(false))
-            {
-                AdoptSystemOllama();
-                return;
-            }
-
             SetState(AssistantRuntimeState.Downloading);
             lock (_lock)
             {
@@ -294,10 +243,6 @@ public sealed class OllamaRuntimeManager : IHostedService
 
     public async Task RemoveRuntimeAsync(bool deleteModels, CancellationToken ct)
     {
-        if (SystemOllamaDetected)
-        {
-            return;
-        }
         if (!TryBeginBusy(BusyKindRemovingRuntime, null))
         {
             return;
@@ -527,66 +472,16 @@ public sealed class OllamaRuntimeManager : IHostedService
         _gate.Release();
     }
 
-    // ── System detection ────────────────────────────────────────────────────
-
-    /// <summary>User opt-in (AiIntegration.UseSystemOllama). Off, nothing on the
-    /// default port is ever probed or adopted: a listener there could be any
-    /// local process, and the adopted runtime sees every prompt and every tool
-    /// call the assistant makes as LocalSystem.</summary>
-    private bool UseSystemOllama => _store.Load().AiIntegration.UseSystemOllama;
-
-    /// <summary>Called when the opt-in changes. Turning it off while a system
-    /// Ollama is adopted drops back to NotInstalled so the next status poll
-    /// stops routing prompts to it; turning it on lets the next poll adopt.</summary>
-    public void ApplyUseSystemOllama(bool enabled)
-    {
-        if (enabled)
-        {
-            lock (_lock)
-            {
-                _systemProbeFound = null;
-            }
-            return;
-        }
-        lock (_lock)
-        {
-            _systemProbeFound = null;
-            if (!_systemDetected)
-            {
-                return;
-            }
-            _systemDetected = false;
-            _client = null;
-            _effectivePort = 0;
-            _state = AssistantRuntimeState.NotInstalled;
-            _lastError = null;
-        }
-        BroadcastProgress();
-    }
-
-    private async Task<bool> DetectSystemOllamaAsync(CancellationToken ct)
-    {
-        var probe = _clientFactory(DefaultPort);
-        return await probe.TryGetVersionAsync(ct).ConfigureAwait(false) is not null;
-    }
-
-    private void AdoptSystemOllama()
+    /// <summary>Test seam: attach a ready client as the running runtime without a download.</summary>
+    internal void AttachRunningClientForTest(IOllamaClient client, int port = DefaultPort)
     {
         lock (_lock)
         {
-            // The probe ran outside the lock; the user may have opted out (or a
-            // managed install may have started) while it was in flight.
-            if (!UseSystemOllama || _state != AssistantRuntimeState.NotInstalled)
-            {
-                return;
-            }
-            _systemDetected = true;
-            _effectivePort = DefaultPort;
-            _client = _clientFactory(DefaultPort);
+            _effectivePort = port;
+            _client = client;
             _state = AssistantRuntimeState.Running;
             _lastError = null;
         }
-        BroadcastProgress();
     }
 
     // ── Download / extract / launch ─────────────────────────────────────────
