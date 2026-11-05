@@ -559,6 +559,124 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
     private static HttpResponseMessage TextResponse(string body) =>
         new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "text/plain") };
 
+    private static async Task WaitForPullToSettleAsync(OllamaRuntimeManager manager)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (manager.QueuedPullModel is not null || manager.State == AssistantRuntimeState.Downloading)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "pull never settled");
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
+    public async Task StartPull_is_visible_as_queued_immediately_and_reports_progress_then_clears()
+    {
+        var dataDir = NewTempDir();
+        var gate = new TaskCompletionSource();
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort)
+        {
+            Ready = true,
+            PullBehavior = async (model, progress, ct) =>
+            {
+                progress(new OllamaPullStatus { Status = "pulling", Completed = 42, Total = 100 });
+                await gate.Task;
+            },
+        };
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
+            OptedInStore(dataDir), new MultiplexHub(), dataDir);
+        await manager.RefreshAsync(CancellationToken.None);
+
+        Assert.Null(manager.StartPull("qwen3.5:4b"));
+        Assert.Equal("qwen3.5:4b", manager.QueuedPullModel);
+        Assert.NotNull(manager.StartPull("qwen3.5:2b")); // second pull refused while one is queued
+        while (manager.PullProgress is null)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal(42, manager.PullProgress!.Received);
+        Assert.Equal(100, manager.PullProgress.Total);
+        Assert.Equal(OllamaRuntimeManager.BusyKindPullingModel, manager.BusyKind);
+
+        gate.SetResult();
+        await WaitForPullToSettleAsync(manager);
+        Assert.Null(manager.PullError);
+        Assert.Null(manager.PullProgress);
+    }
+
+    [Fact]
+    public async Task A_failing_pull_exposes_the_reason_and_frees_the_manager()
+    {
+        var dataDir = NewTempDir();
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort)
+        {
+            Ready = true,
+            PullBehavior = (_, _, _) => throw new HttpRequestException("registry unreachable"),
+        };
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
+            OptedInStore(dataDir), new MultiplexHub(), dataDir);
+        await manager.RefreshAsync(CancellationToken.None);
+
+        Assert.Null(manager.StartPull("qwen3.5:4b"));
+        await WaitForPullToSettleAsync(manager);
+
+        Assert.Contains("registry unreachable", manager.PullError);
+        Assert.Null(manager.BusyKind);
+        Assert.Null(manager.StartPull("qwen3.5:4b")); // retry accepted, error cleared on start
+    }
+
+    [Fact]
+    public async Task StartPull_without_a_runtime_installs_it_first_and_surfaces_an_install_failure()
+    {
+        var dataDir = NewTempDir();
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = false };
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new RouteHandler(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable))),
+            new FakeProcessHost(), _ => client, NewStore(dataDir), new MultiplexHub(), dataDir);
+
+        Assert.Null(manager.StartPull("qwen3.5:4b"));
+        await WaitForPullToSettleAsync(manager);
+
+        Assert.Equal(AssistantRuntimeState.Error, manager.State);
+        Assert.Contains("runtime could not be installed", manager.PullError);
+        Assert.Null(manager.QueuedPullModel);
+    }
+
+    [Fact]
+    public async Task StartPull_is_refused_under_a_test_host()
+    {
+        var dataDir = NewTempDir();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => new ToggleableClient(1),
+            NewStore(dataDir), new MultiplexHub(), dataDir, testHost: true);
+
+        Assert.NotNull(manager.StartPull("qwen3.5:4b"));
+    }
+
+    [Fact]
+    public async Task SystemOllamaState_reports_off_notFound_and_adopted()
+    {
+        var dataDir = NewTempDir();
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = false };
+        var store = NewStore(dataDir);
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
+            store, new MultiplexHub(), dataDir);
+        Assert.Equal("off", manager.SystemOllamaState);
+
+        store.Update(s => s.AiIntegration.UseSystemOllama = true);
+        manager.ApplyUseSystemOllama(true);
+        Assert.Equal("unchecked", manager.SystemOllamaState);
+        await manager.RefreshAsync(CancellationToken.None);
+        Assert.Equal("notFound", manager.SystemOllamaState);
+
+        client.Ready = true;
+        await manager.RefreshAsync(CancellationToken.None);
+        Assert.Equal("adopted", manager.SystemOllamaState);
+    }
+
     private static HttpResponseMessage BytesResponse(byte[] bytes) =>
         new(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
 

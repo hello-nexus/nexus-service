@@ -94,6 +94,10 @@ public sealed class OllamaRuntimeManager : IHostedService
 
     private AssistantRuntimeState _state = AssistantRuntimeState.NotInstalled;
     private bool _systemDetected;
+    private bool? _systemProbeFound;
+    private string? _queuedPull;
+    private AssistantPullProgressDto? _pullProgress;
+    private string? _pullError;
     private long? _downloadReceived;
     private long? _downloadTotal;
     private string? _lastError;
@@ -134,6 +138,27 @@ public sealed class OllamaRuntimeManager : IHostedService
     }
 
     public AssistantRuntimeState State { get { lock (_lock) { return _state; } } }
+    /// <summary>"off" | "unchecked" | "notFound" | "adopted": what the opt-in found on the default port.</summary>
+    public string SystemOllamaState
+    {
+        get
+        {
+            lock (_lock)
+            {
+                if (!UseSystemOllama)
+                {
+                    return "off";
+                }
+                return _systemDetected ? "adopted" : _systemProbeFound == false ? "notFound" : "unchecked";
+            }
+        }
+    }
+
+    /// <summary>Model whose download was accepted but has not started yet (runtime install in between).</summary>
+    public string? QueuedPullModel { get { lock (_lock) { return _queuedPull; } } }
+    public AssistantPullProgressDto? PullProgress { get { lock (_lock) { return _pullProgress; } } }
+    public string? PullError { get { lock (_lock) { return _pullError; } } }
+
     public bool SystemOllamaDetected { get { lock (_lock) { return _systemDetected; } } }
     public long? DownloadReceivedBytes { get { lock (_lock) { return _downloadReceived; } } }
     public long? DownloadTotalBytes { get { lock (_lock) { return _downloadTotal; } } }
@@ -198,7 +223,12 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
         // Re-check after the async probe: an Install (or a concurrent Refresh)
         // may have moved state on while this one was in flight.
-        if (await DetectSystemOllamaAsync(ct).ConfigureAwait(false) && State == AssistantRuntimeState.NotInstalled)
+        var found = await DetectSystemOllamaAsync(ct).ConfigureAwait(false);
+        lock (_lock)
+        {
+            _systemProbeFound = found;
+        }
+        if (found && State == AssistantRuntimeState.NotInstalled)
         {
             AdoptSystemOllama();
         }
@@ -326,34 +356,114 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
+    /// <summary>Accepts a model download and returns at once, with the queued model visible in
+    /// status so a poll never sees an idle gap. When the runtime is missing it is installed first,
+    /// then the model is pulled. Returns a refusal message, or null when accepted.</summary>
+    public string? StartPull(string model)
+    {
+        if (_testHost)
+        {
+            return "Model downloads are unavailable in this host.";
+        }
+        lock (_lock)
+        {
+            if (_busyKind is not null || _queuedPull is not null)
+            {
+                return "Another assistant operation is already running.";
+            }
+            _queuedPull = model;
+            _pullError = null;
+            _pullProgress = null;
+        }
+        BroadcastProgress();
+        _ = Task.Run(() => RunQueuedPullAsync(model));
+        return null;
+    }
+
+    private async Task RunQueuedPullAsync(string model)
+    {
+        try
+        {
+            if (Client is null)
+            {
+                await InstallRuntimeAsync(CancellationToken.None).ConfigureAwait(false);
+                if (Client is null)
+                {
+                    SetPullError($"The runtime could not be installed: {LastError ?? "unknown error"}");
+                    return;
+                }
+            }
+            await PullModelAsync(model, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            SetPullError($"Download of {model} failed: {ex.Message}");
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _queuedPull = null;
+            }
+            BroadcastProgress();
+        }
+    }
+
+    private void SetPullError(string message)
+    {
+        lock (_lock)
+        {
+            _pullError = message;
+            _pullProgress = null;
+        }
+        ServiceLog.Warn($"[assistant] {message}");
+    }
+
     public async Task<bool> PullModelAsync(string model, CancellationToken ct)
     {
         var client = Client;
         if (client is null || _testHost)
         {
+            SetPullError("The runtime is not running. Install it first.");
             return false;
         }
         if (!TryBeginBusy(BusyKindPullingModel, model))
         {
+            SetPullError("Another assistant operation is already running.");
             return false;
         }
         try
         {
-            await client.PullModelAsync(model, status => BroadcastPullProgress(model, status), ct).ConfigureAwait(false);
+            lock (_lock)
+            {
+                _pullError = null;
+            }
+            await client.PullModelAsync(model, status =>
+            {
+                lock (_lock)
+                {
+                    _pullProgress = new AssistantPullProgressDto { Model = model, Status = status.Status, Received = status.Completed, Total = status.Total };
+                }
+                BroadcastPullProgress(model, status);
+            }, ct).ConfigureAwait(false);
             return true;
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            ServiceLog.Warn($"[assistant] pull {model} was cancelled unexpectedly (not by the caller).");
+            SetPullError($"Download of {model} was cancelled unexpectedly.");
             return false;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            ServiceLog.Warn($"[assistant] pull {model} failed: {ex.GetType().Name}: {ex.Message}");
+            SetPullError($"Download of {model} failed: {ex.Message}");
             return false;
         }
         finally
         {
+            lock (_lock)
+            {
+                _pullProgress = null;
+            }
             EndBusy();
             BroadcastProgress();
         }
@@ -432,10 +542,15 @@ public sealed class OllamaRuntimeManager : IHostedService
     {
         if (enabled)
         {
+            lock (_lock)
+            {
+                _systemProbeFound = null;
+            }
             return;
         }
         lock (_lock)
         {
+            _systemProbeFound = null;
             if (!_systemDetected)
             {
                 return;

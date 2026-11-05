@@ -122,6 +122,28 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Status_exposes_the_system_ollama_state_and_no_pull_fields_when_idle()
+    {
+        var client = AuthedClient();
+        var body = await client.GetFromJsonAsync<JsonElement>("/ai/assistant/status");
+
+        Assert.Equal("off", body.GetProperty("systemOllamaState").GetString());
+        Assert.False(body.TryGetProperty("pull", out _));
+        Assert.False(body.TryGetProperty("pullError", out _));
+    }
+
+    [Fact]
+    public async Task Pull_rejects_unknown_models_and_is_refused_clearly_under_the_test_host()
+    {
+        var client = AuthedClient();
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/ai/assistant/model/pull", new { model = "nope" })).StatusCode);
+
+        var res = await client.PostAsJsonAsync("/ai/assistant/model/pull", new { model = "qwen3.5:4b" });
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        Assert.Contains("unavailable", (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("msg").GetString());
+    }
+
+    [Fact]
     public async Task Model_select_rejects_an_unknown_model_id()
     {
         var client = AuthedClient();

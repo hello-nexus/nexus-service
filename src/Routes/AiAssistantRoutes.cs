@@ -64,7 +64,16 @@ public static class AiAssistantRoutes
             {
                 return Results.Json(ApiResponse.Fail("'model' is required."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
-            _ = runtime.PullModelAsync(body.Model, CancellationToken.None);
+            if (!AssistantModelCatalog.IsKnownModel(body.Model))
+            {
+                return Results.Json(ApiResponse.Fail("Unknown model."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+            }
+            // The runtime is installed first when missing; progress and failures ride GET status (pull, pullError, busy).
+            var refusal = runtime.StartPull(body.Model);
+            if (refusal is not null)
+            {
+                return Results.Json(ApiResponse.Fail(refusal), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+            }
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
@@ -127,7 +136,12 @@ public static class AiAssistantRoutes
             InstalledModels = installedDtos,
             ActiveModel = store.Load().AiIntegration.AssistantActiveModel,
             Catalog = catalog,
-            Busy = snap.BusyKind is { } kind ? new AssistantBusyDto { Kind = kind, Model = snap.BusyModel } : null,
+            SystemOllamaState = runtime.SystemOllamaState,
+            Pull = runtime.PullProgress,
+            PullError = runtime.PullError,
+            Busy = snap.BusyKind is { } kind
+                ? new AssistantBusyDto { Kind = kind, Model = snap.BusyModel ?? runtime.QueuedPullModel }
+                : runtime.QueuedPullModel is { } queued ? new AssistantBusyDto { Kind = OllamaRuntimeManager.BusyKindPullingModel, Model = queued } : null,
             LastError = snap.LastError,
         };
     }

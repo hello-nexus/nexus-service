@@ -10,6 +10,12 @@ public sealed class AssistantStatusResponse
     public bool SystemOllamaDetected { get; set; }
     /// <summary>AiIntegration.UseSystemOllama: whether an Ollama already on the default port may be adopted.</summary>
     public bool UseSystemOllama { get; set; }
+    /// <summary>"off" | "unchecked" | "notFound" | "adopted". notFound means the opt-in is on and nothing answered on the default port.</summary>
+    public string SystemOllamaState { get; set; } = "off";
+    /// <summary>Live model download progress; absent when no pull is running.</summary>
+    public AssistantPullProgressDto? Pull { get; set; }
+    /// <summary>Why the last model download or its runtime install failed; absent when none failed.</summary>
+    public string? PullError { get; set; }
     public AssistantDownloadProgressDto? DownloadProgress { get; set; }
     public List<AssistantInstalledModelDto> InstalledModels { get; set; } = new();
     public string ActiveModel { get; set; } = "";
@@ -39,7 +45,7 @@ public sealed class AssistantCatalogModelDto
     public bool Recommended { get; set; }
 }
 
-/// <summary>"installingRuntime" | "removingRuntime" | "pullingModel" | "removingModel".</summary>
+/// <summary>"installingRuntime" | "removingRuntime" | "pullingModel" | "removingModel". Model is set while a download is queued behind a runtime install.</summary>
 public sealed class AssistantBusyDto
 {
     public string Kind { get; set; } = "";
