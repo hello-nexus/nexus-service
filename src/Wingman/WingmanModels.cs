@@ -27,11 +27,13 @@ public sealed class WingmanExchange
     public long DurationMs { get; set; }
 }
 
-/// <summary>A tappable choice offered with an answer; Prompt is sent as the next question when tapped.</summary>
+/// <summary>A tappable choice offered with an answer. Exactly one of Prompt (sent as the next
+/// question when tapped) or Open (a <see cref="WingmanPrompt.OpenDestinations"/> id the web maps to a route).</summary>
 public sealed class WingmanOption
 {
     public string Label { get; set; } = "";
-    public string Prompt { get; set; } = "";
+    public string? Prompt { get; set; }
+    public string? Open { get; set; }
 }
 
 /// <summary>The job currently running, so a remounted UI can show it without holding a request open.</summary>

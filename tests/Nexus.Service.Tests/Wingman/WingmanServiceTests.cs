@@ -336,6 +336,66 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_valid_open_option_is_parsed_with_no_prompt()
+    {
+        var r = WingmanPrompt.ExtractOptions("Try the studio. <options>[{\"label\":\"Open studio\",\"open\":\"lighting.studio\"},{\"label\":\"Temps\",\"prompt\":\"Show temps\"}]</options>");
+
+        Assert.Equal("Try the studio.", r.Answer);
+        Assert.Equal(2, r.Options.Count);
+        Assert.Equal("lighting.studio", r.Options[0].Open);
+        Assert.Null(r.Options[0].Prompt);
+        Assert.Null(r.Options[1].Open);
+        Assert.Equal("Show temps", r.Options[1].Prompt);
+    }
+
+    [Fact]
+    public void An_unknown_open_id_drops_only_that_option()
+    {
+        var r = WingmanPrompt.ExtractOptions("x <options>[{\"label\":\"A\",\"prompt\":\"pa\"},{\"label\":\"B\",\"open\":\"http://evil\"},{\"label\":\"C\",\"open\":\"cooling\"}]</options>");
+
+        Assert.Equal(new[] { "A", "C" }, r.Options.Select(o => o.Label).ToArray());
+    }
+
+    [Theory]
+    [InlineData("{\"label\":\"B\",\"prompt\":\"p\",\"open\":\"cooling\"}")]
+    [InlineData("{\"label\":\"B\"}")]
+    [InlineData("{\"label\":\"B\",\"open\":\"\"}")]
+    [InlineData("{\"label\":\"B\",\"open\":5}")]
+    public void An_option_with_both_or_neither_field_is_dropped_and_the_others_kept(string bad)
+    {
+        var r = WingmanPrompt.ExtractOptions("x <options>[{\"label\":\"A\",\"prompt\":\"pa\"}," + bad + "]</options>");
+
+        Assert.Equal("x", r.Answer);
+        Assert.Equal("A", Assert.Single(r.Options).Label);
+    }
+
+    [Fact]
+    public void The_open_options_serialize_and_round_trip_through_the_wire_and_persistence_contexts()
+    {
+        var exchange = new WingmanExchange { Id = "e", Options = { new WingmanOption { Label = "L", Open = "cooling" }, new WingmanOption { Label = "P", Prompt = "go" } } };
+
+        var wire = System.Text.Json.JsonSerializer.Serialize(new WingmanAskResponse { Exchange = exchange }, Nexus.Service.Serialization.AppJsonContext.Default.WingmanAskResponse);
+        Assert.Contains("{\"label\":\"L\",\"open\":\"cooling\"}", wire);
+        Assert.Contains("{\"label\":\"P\",\"prompt\":\"go\"}", wire);
+
+        var persisted = System.Text.Json.JsonSerializer.Serialize(
+            new List<WingmanExchange> { exchange }, Nexus.Service.Serialization.PersistenceJsonContext.Default.ListWingmanExchange);
+        var back = System.Text.Json.JsonSerializer.Deserialize(persisted, Nexus.Service.Serialization.PersistenceJsonContext.Default.ListWingmanExchange)!;
+        Assert.Equal("cooling", back[0].Options[0].Open);
+        Assert.Equal("go", back[0].Options[1].Prompt);
+    }
+
+    [Fact]
+    public void The_system_prompt_lists_every_open_destination_and_the_scope_line()
+    {
+        foreach (var id in WingmanPrompt.OpenDestinations)
+        {
+            Assert.Contains(id, WingmanPrompt.System);
+        }
+        Assert.Contains("Only help with this PC and Nexus; decline anything else in one sentence.", WingmanPrompt.System);
+    }
+
+    [Fact]
     public void The_system_prompt_stays_within_its_size_budget_and_teaches_the_options_format()
     {
         Assert.True(WingmanPrompt.System.Length <= WingmanPrompt.MaxPromptChars, $"{WingmanPrompt.System.Length} chars");
