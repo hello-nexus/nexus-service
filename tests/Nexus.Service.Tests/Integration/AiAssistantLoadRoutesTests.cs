@@ -248,5 +248,136 @@ public sealed class AiAssistantLoadRoutesTests : IDisposable
         Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync("/wingman/actions/run", new { exchangeId = readOnly, index = 3 })).StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/wingman/actions/run", new { exchangeId = readOnly, index = 0 })).StatusCode);
     }
+
+    private async Task<TaskCompletionSource> HoldTheJobLockAsync()
+    {
+        var gate = new TaskCompletionSource();
+        var entered = new TaskCompletionSource();
+        var service = _factory.Services.GetRequiredService<Nexus.Service.Wingman.WingmanService>();
+        _ = service.TryRunExclusiveAsync(async () =>
+        {
+            entered.SetResult();
+            await gate.Task;
+            return true;
+        });
+        await entered.Task;
+        return gate;
+    }
+
+    [Fact]
+    public async Task Load_unload_and_select_are_409_while_an_ask_holds_the_job_lock()
+    {
+        _factory.Client.Installed.Add(Small);
+        _factory.Client.Loaded.Add(Qwen);
+        var gate = await HoldTheJobLockAsync();
+        var client = AuthedClient();
+
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/ai/assistant/model/load", new { model = Small })).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsync("/ai/assistant/model/unload", null)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/ai/assistant/model/select", new { model = Small })).StatusCode);
+
+        Assert.Empty(_factory.Client.Calls);
+        Assert.Equal("", _factory.Services.GetRequiredService<IConfigStore>().Load().AiIntegration.AssistantActiveModel);
+        gate.SetResult();
+    }
+
+    [Fact]
+    public async Task An_ask_during_a_load_is_busy()
+    {
+        _factory.Services.GetRequiredService<IConfigStore>().Update(s => s.AiIntegration.Enabled = true);
+        _factory.Client.Installed.Add(Small);
+        var gate = new TaskCompletionSource();
+        _factory.Client.LoadGate = gate.Task;
+        var client = AuthedClient();
+        var load = client.PostAsJsonAsync("/ai/assistant/model/load", new { model = Small });
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (_factory.Services.GetRequiredService<OllamaRuntimeManager>().BusyKind is null)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the load never started");
+            await Task.Delay(10);
+        }
+
+        var ask = await client.PostAsJsonAsync("/wingman/ask", new { text = "hi" });
+
+        Assert.Equal(HttpStatusCode.Conflict, ask.StatusCode);
+        // Busy carries no reason; an unavailable refusal would.
+        Assert.False((await ask.Content.ReadFromJsonAsync<JsonElement>()).TryGetProperty("reason", out _));
+        gate.SetResult();
+        Assert.Equal(HttpStatusCode.OK, (await load).StatusCode);
+    }
+
+    [Fact]
+    public async Task Loading_a_model_that_is_not_active_makes_it_active_first()
+    {
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        store.Update(s =>
+        {
+            s.AiIntegration.AssistantActiveModel = Qwen;
+            s.AiIntegration.WingmanModel = Qwen;
+        });
+        _factory.Client.Installed.AddRange(new[] { Small, Qwen });
+        _factory.Client.Loaded.Add(Qwen);
+
+        var res = await AuthedClient().PostAsJsonAsync("/ai/assistant/model/load", new { model = Small });
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(Small, body.GetProperty("activeModel").GetString());
+        Assert.Equal(Small, body.GetProperty("loadedModel").GetProperty("id").GetString());
+        Assert.Equal(Small, store.Load().AiIntegration.WingmanModel);
+        Assert.Equal(new[] { Small }, _factory.Client.Loaded);
+    }
+
+    [Fact]
+    public async Task Loading_a_model_that_is_not_installed_leaves_the_active_model_alone()
+    {
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        store.Update(s => s.AiIntegration.AssistantActiveModel = Qwen);
+        _factory.Client.Installed.Add(Qwen);
+
+        var res = await AuthedClient().PostAsJsonAsync("/ai/assistant/model/load", new { model = Small });
+
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        Assert.Equal(Qwen, store.Load().AiIntegration.AssistantActiveModel);
+    }
+
+    [Fact]
+    public async Task Select_unloads_a_different_loaded_model_but_does_not_load()
+    {
+        _factory.Client.Installed.AddRange(new[] { Small, Qwen });
+        _factory.Client.Loaded.Add(Qwen);
+
+        var res = await AuthedClient().PostAsJsonAsync("/ai/assistant/model/select", new { model = Small });
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Empty(_factory.Client.Loaded);
+        Assert.Equal(new[] { "unload:" + Qwen }, _factory.Client.Calls);
+        Assert.Equal(JsonValueKind.Null, (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("loadedModel").ValueKind);
+    }
+
+    [Fact]
+    public async Task Select_of_the_already_loaded_model_evicts_nothing()
+    {
+        _factory.Client.Loaded.Add(Small);
+
+        var res = await AuthedClient().PostAsJsonAsync("/ai/assistant/model/select", new { model = Small });
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Empty(_factory.Client.Calls);
+    }
+
+    [Fact]
+    public async Task A_failing_tags_call_is_503_on_load_and_runtime_unreachable_in_wingman_status()
+    {
+        _factory.Services.GetRequiredService<IConfigStore>().Update(s => s.AiIntegration.Enabled = true);
+        _factory.Client.Installed.Add(Small);
+        _factory.Client.FailTags = true;
+        var client = AuthedClient();
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.PostAsJsonAsync("/ai/assistant/model/load", new { model = Small })).StatusCode);
+
+        var status = await client.GetFromJsonAsync<JsonElement>("/wingman/status");
+        Assert.Equal("runtime_unreachable", status.GetProperty("reason").GetString());
+    }
 }
 #endif

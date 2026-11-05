@@ -97,7 +97,7 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
         try
         {
             // The cached readout is a snapshot; match the live one by id so the value is current.
-            var live = _sensors.GetGpus().FirstOrDefault(g => g.Id == chosen.Id && g.Name == chosen.Name);
+            var live = _sensors.GetGpus().FirstOrDefault(g => g.Id == chosen.Id);
             return live is null ? null : UsedGb(live);
         }
         catch

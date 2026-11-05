@@ -9,6 +9,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
+using Nexus.Service.Wingman;
 
 namespace Nexus.Service.Routes;
 
@@ -85,40 +86,48 @@ public static class AiAssistantRoutes
             return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
-        app.MapPost("/ai/assistant/model/select", async (AssistantModelSelectRequest body, OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
+        app.MapPost("/ai/assistant/model/select", async (AssistantModelSelectRequest body, OllamaRuntimeManager runtime, WingmanService wingman, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Model) || !AssistantModelCatalog.IsKnownModel(body.Model))
             {
                 return Results.Json(ApiResponse.Fail("Unknown model."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
-            // Wingman reads its own WingmanModel first, so a select that left it behind would not change the model it uses.
-            store.Update(s =>
+            // Excludes an ask in flight: switching the model under it would evict what it is using.
+            var (acquired, _) = await wingman.TryRunExclusiveAsync(async () =>
             {
-                s.AiIntegration.AssistantActiveModel = body.Model;
-                if (s.AiIntegration.WingmanProvider is "" or "ollama")
-                {
-                    s.AiIntegration.WingmanModel = body.Model;
-                }
+                SetActiveModel(store, body.Model);
+                // Select does not load, but one model stays resident, so a different loaded model is evicted.
+                await runtime.UnloadOtherModelsAsync(body.Model, CancellationToken.None);
+                return true;
             });
-            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
+            return acquired
+                ? Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse)
+                : BusyResult();
         });
 
-        app.MapPost("/ai/assistant/model/load", async (AssistantModelLoadRequest body, OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
+        app.MapPost("/ai/assistant/model/load", async (AssistantModelLoadRequest body, OllamaRuntimeManager runtime, WingmanService wingman, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Model) || !AssistantModelCatalog.IsKnownModel(body.Model))
             {
                 return Results.Json(ApiResponse.Fail("Unknown model."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
             // Like pull, the load must not be aborted by a client navigating away mid-evict.
-            var result = await runtime.LoadModelAsync(body.Model, CancellationToken.None);
+            var (acquired, result) = await wingman.TryRunExclusiveAsync(
+                () => runtime.LoadModelAsync(body.Model, CancellationToken.None, onInstalled: () => SetActiveModel(store, body.Model)));
+            if (!acquired)
+            {
+                return BusyResult();
+            }
             switch (result)
             {
                 case LoadModelResult.NotInstalled:
                     return Results.Json(ApiResponse.Fail("Model is not installed."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
                 case LoadModelResult.Busy:
-                    return Results.Json(ApiResponse.Fail("Another assistant operation is already running."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                    return BusyResult();
                 case LoadModelResult.RuntimeNotRunning:
                     return Results.Json(ApiResponse.Fail("The runtime is not running."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                case LoadModelResult.RuntimeUnreachable:
+                    return Results.Json(ApiResponse.Fail("The runtime is not answering."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status503ServiceUnavailable);
                 case LoadModelResult.Failed:
                     return Results.Json(ApiResponse.Fail("The model could not be loaded."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status500InternalServerError);
                 default:
@@ -126,12 +135,32 @@ public static class AiAssistantRoutes
             }
         });
 
-        app.MapPost("/ai/assistant/model/unload", async (OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
+        app.MapPost("/ai/assistant/model/unload", async (OllamaRuntimeManager runtime, WingmanService wingman, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
-            await runtime.UnloadAllModelsAsync(CancellationToken.None);
-            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
+            var (acquired, _) = await wingman.TryRunExclusiveAsync(async () =>
+            {
+                await runtime.UnloadAllModelsAsync(CancellationToken.None);
+                return true;
+            });
+            return acquired
+                ? Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse)
+                : BusyResult();
         });
     }
+
+    private static IResult BusyResult() =>
+        Results.Json(ApiResponse.Fail("Another assistant operation is already running."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+
+    // Wingman reads its own WingmanModel first, so the active model must move both.
+    private static void SetActiveModel(IConfigStore store, string model) =>
+        store.Update(s =>
+        {
+            s.AiIntegration.AssistantActiveModel = model;
+            if (s.AiIntegration.WingmanProvider is "" or "ollama")
+            {
+                s.AiIntegration.WingmanModel = model;
+            }
+        });
 
     private const double BytesPerGb = 1024.0 * 1024.0 * 1024.0;
 

@@ -43,6 +43,24 @@ public sealed class WingmanService
 
     public WingmanStreamStore Stream => _stream;
 
+    /// <summary>Runs <paramref name="work"/> under the one-job lock, so it excludes asks and action
+    /// re-runs (the runtime's own gate does not cover an ask). Acquired is false when the lock is held.</summary>
+    public async Task<(bool Acquired, T? Result)> TryRunExclusiveAsync<T>(Func<Task<T>> work)
+    {
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        {
+            return (false, default);
+        }
+        try
+        {
+            return (true, await work().ConfigureAwait(false));
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, 0);
+        }
+    }
+
     /// <summary>The mutating tools an Actions-panel entry may re-run. Read-only tools are history only.</summary>
     public static readonly IReadOnlySet<string> RerunnableTools = new HashSet<string>(StringComparer.Ordinal)
     {

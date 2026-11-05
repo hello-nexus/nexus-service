@@ -52,12 +52,21 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
                 _ => pulling ? WingmanReasons.RuntimeInstalling : WingmanReasons.RuntimeNotInstalled,
             };
         }
-        var installed = await _runtime.ListInstalledModelsAsync(ct).ConfigureAwait(false);
+        // A failed /api/tags is not "not installed": the runtime is up but not answering.
+        var installed = await _runtime.TryListInstalledModelsAsync(ct).ConfigureAwait(false);
+        if (installed is null)
+        {
+            return WingmanReasons.RuntimeUnreachable;
+        }
         if (installed.Any(m => string.Equals(OllamaRuntimeManager.LoadedId(m), model, StringComparison.Ordinal)))
         {
             return null;
         }
-        return pulling ? WingmanReasons.ModelDownloading : WingmanReasons.NoModel;
+        if (pulling)
+        {
+            return WingmanReasons.ModelDownloading;
+        }
+        return installed.Count == 0 ? WingmanReasons.NoModel : WingmanReasons.ModelNotInstalled;
     }
 
     public string DefaultModel
@@ -93,6 +102,9 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(JobTimeout);
+
+        // One model stays resident: a model left loaded by an earlier selection is evicted before this one loads.
+        await _runtime.UnloadOtherModelsAsync(job.Model, cts.Token).ConfigureAwait(false);
 
         var tools = BuildToolDefs(job.Tools);
         var messages = new List<OllamaChatMessage> { new() { Role = "system", Content = job.SystemPrompt } };

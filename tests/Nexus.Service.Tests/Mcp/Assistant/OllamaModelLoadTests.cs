@@ -142,30 +142,98 @@ public sealed class OllamaModelLoadTests : IDisposable
     }
 
     [Fact]
-    public async Task Shutdown_evicts_every_loaded_model_before_the_runtime_goes_away()
+    public void ProcessExit_stop_is_a_no_op_when_there_is_no_child()
     {
-        var client = new FakeRuntimeClient { Loaded = { Small, Qwen } };
+        var client = new FakeRuntimeClient { Loaded = { Small } };
         var manager = Running(client, NewStore());
 
         manager.StopChildForShutdown();
 
-        Assert.Empty(client.Loaded);
-        Assert.Equal(new[] { "unload:" + Small, "unload:" + Qwen }, client.Calls);
-
-        client.Loaded.Add(Small);
-        client.Calls.Clear();
-        await manager.StopAsync(CancellationToken.None);
-        Assert.Equal(new[] { "unload:" + Small }, client.Calls);
+        Assert.Empty(client.Calls); // no unload on shutdown: killing the child frees the memory
+        Assert.Equal(new[] { Small }, client.Loaded);
+        Assert.NotNull(manager.Client);
     }
 
     [Fact]
-    public void Shutdown_with_nothing_loaded_or_no_runtime_does_nothing()
+    public async Task Stopping_the_child_kills_it_once_drops_the_client_and_a_second_stop_does_nothing()
     {
-        var client = new FakeRuntimeClient();
-        Running(client, NewStore()).StopChildForShutdown();
-        Running(client, NewStore(), attach: false).StopChildForShutdown();
+        Directory.CreateDirectory(Path.Combine(_dir, "runtime", "bin"));
+        File.WriteAllText(Path.Combine(_dir, "runtime", "bin", OperatingSystem.IsWindows() ? "ollama.exe" : "ollama"), "fake");
+        var store = NewStore();
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var client = new FakeRuntimeClient { Loaded = { Small } };
+        var host = new CountingProcessHost();
+        var manager = new OllamaRuntimeManager(new HttpClient(new ThrowingHandler()), host, _ => client, store, new MultiplexHub(), _dir);
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+        Assert.NotNull(manager.Client);
 
+        manager.StopChildForShutdown();
+        manager.StopChildForShutdown();
+
+        Assert.Equal(1, host.Kills);
+        Assert.Null(manager.Client);
         Assert.Empty(client.Calls);
+
+        // The hosted stop after a fast-teardown stop is also a no-op.
+        await manager.StopAsync(CancellationToken.None);
+        Assert.Equal(1, host.Kills);
+    }
+
+    [Fact]
+    public async Task Load_with_a_failing_tags_call_is_unreachable_not_not_installed()
+    {
+        var client = new FakeRuntimeClient { Installed = { Small }, FailTags = true };
+
+        var result = await Running(client, NewStore()).LoadModelAsync(Small, CancellationToken.None);
+
+        Assert.Equal(LoadModelResult.RuntimeUnreachable, result);
+        Assert.Empty(client.Calls);
+    }
+
+    [Fact]
+    public async Task Load_runs_onInstalled_only_for_an_installed_model_and_before_evicting()
+    {
+        var client = new FakeRuntimeClient { Installed = { Small }, Loaded = { Qwen } };
+        var manager = Running(client, NewStore());
+        var order = new List<string>();
+
+        await manager.LoadModelAsync(Qwen, CancellationToken.None, () => order.Add("selected"));
+        Assert.Empty(order);
+
+        await manager.LoadModelAsync(Small, CancellationToken.None, () => order.Add("selected:" + string.Join("|", client.Calls)));
+        Assert.Equal(new[] { "selected:" }, order);
+    }
+
+    [Fact]
+    public async Task Reason_distinguishes_an_unreachable_runtime_a_missing_selection_and_an_empty_install()
+    {
+        var store = NewStore();
+        var client = new FakeRuntimeClient();
+        var provider = new OllamaWingmanProvider(Running(client, store), store);
+
+        client.FailTags = true;
+        Assert.Equal(WingmanReasons.RuntimeUnreachable, await provider.UnavailableReasonAsync(Small, CancellationToken.None));
+
+        client.FailTags = false;
+        Assert.Equal(WingmanReasons.NoModel, await provider.UnavailableReasonAsync(Small, CancellationToken.None));
+
+        client.Installed.Add(Qwen);
+        Assert.Equal(WingmanReasons.ModelNotInstalled, await provider.UnavailableReasonAsync(Small, CancellationToken.None));
+        Assert.Null(await provider.UnavailableReasonAsync(Qwen, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task An_ask_evicts_a_different_loaded_model_so_one_stays_resident()
+    {
+        var store = NewStore();
+        var client = new FakeRuntimeClient { Installed = { Small, Qwen }, Loaded = { Qwen } };
+        var provider = new OllamaWingmanProvider(Running(client, store), store);
+        var registry = new Nexus.Service.Mcp.McpToolRegistry(Array.Empty<Nexus.Service.Mcp.IMcpTool>(), store, new NullAudit());
+
+        await provider.RunAsync(
+            new WingmanJob("q", "sys", Array.Empty<WingmanTurn>(), Small, "medium", registry), CancellationToken.None);
+
+        Assert.Equal(new[] { "unload:" + Qwen }, client.Calls); // chat itself throws in the fake; the eviction came first
     }
 
     [Fact]
@@ -339,6 +407,28 @@ public sealed class OllamaModelLoadTests : IDisposable
             throw new InvalidOperationException("HTTP should not be used with a fake IOllamaClient.");
     }
 
+    private sealed class CountingProcessHost : IOllamaProcessHost
+    {
+        public int Kills { get; private set; }
+
+        public IOllamaProcessHandle Start(string exePath, string workingDirectory, IReadOnlyDictionary<string, string> environment) =>
+            new Handle(this);
+
+        private sealed class Handle : IOllamaProcessHandle
+        {
+            private readonly CountingProcessHost _host;
+            private readonly TaskCompletionSource _exit = new();
+            public Handle(CountingProcessHost host) => _host = host;
+            public bool HasExited => _exit.Task.IsCompleted;
+            public Task WaitForExitAsync(CancellationToken ct) => _exit.Task.WaitAsync(ct);
+            public void Kill()
+            {
+                _host.Kills++;
+                _exit.TrySetResult();
+            }
+        }
+    }
+
     private sealed class ThrowingProcessHost : IOllamaProcessHost
     {
         public IOllamaProcessHandle Start(string exePath, string workingDirectory, IReadOnlyDictionary<string, string> environment) =>
@@ -354,13 +444,17 @@ public sealed class OllamaModelLoadTests : IDisposable
         public Task? PullGate { get; set; }
         public bool FailLoad { get; set; }
         public bool FailPull { get; set; }
+        public bool FailTags { get; set; }
+        public Task? LoadGate { get; set; }
 
         public int Port => OllamaRuntimeManager.DefaultPort;
 
         public Task<string?> TryGetVersionAsync(CancellationToken ct) => Task.FromResult<string?>("0.32.1");
 
         public Task<IReadOnlyList<OllamaModelInfo>> ListModelsAsync(CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<OllamaModelInfo>>(Installed.ConvertAll(id => new OllamaModelInfo { Name = id, Model = id }));
+            FailTags
+                ? throw new HttpRequestException("tags unavailable")
+                : Task.FromResult<IReadOnlyList<OllamaModelInfo>>(Installed.ConvertAll(id => new OllamaModelInfo { Name = id, Model = id }));
 
         public Task<IReadOnlyList<OllamaModelInfo>> ListLoadedModelsAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<OllamaModelInfo>>(
@@ -381,8 +475,12 @@ public sealed class OllamaModelLoadTests : IDisposable
 
         public Task<bool> DeleteModelAsync(string model, CancellationToken ct) => Task.FromResult(true);
 
-        public Task LoadModelAsync(string model, CancellationToken ct)
+        public async Task LoadModelAsync(string model, CancellationToken ct)
         {
+            if (LoadGate is not null)
+            {
+                await LoadGate;
+            }
             if (FailLoad)
             {
                 throw new HttpRequestException("boom");
@@ -392,7 +490,6 @@ public sealed class OllamaModelLoadTests : IDisposable
             {
                 Loaded.Add(model);
             }
-            return Task.CompletedTask;
         }
 
         public Task UnloadModelAsync(string model, CancellationToken ct)

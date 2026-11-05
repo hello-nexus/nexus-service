@@ -30,6 +30,7 @@ public enum LoadModelResult
     RuntimeNotRunning,
     NotInstalled,
     Busy,
+    RuntimeUnreachable,
     Failed,
 }
 
@@ -76,7 +77,6 @@ public sealed class OllamaRuntimeManager : IHostedService
     public const string BusyKindLoadingModel = "loadingModel";
 
     // A cold load of a large model on a slow disk can take minutes; the cap only stops a wedged runtime.
-    private static readonly TimeSpan ShutdownUnloadTimeout = TimeSpan.FromSeconds(1.5);
     private static readonly TimeSpan LoadTimeout = TimeSpan.FromMinutes(5);
 
     private const string OwnerRepo = "ollama/ollama";
@@ -195,7 +195,9 @@ public sealed class OllamaRuntimeManager : IHostedService
     {
         if (!_testHost)
         {
-            // Quits that skip the host stop (the macOS app menu's terminate:, a SIGTERM) still reach process exit.
+            // Backstop at process exit. A no-op when the child is already stopped, so the second call after
+            // Environment.Exit on the Windows service path costs nothing. Whether AppKit's terminate: raises
+            // ProcessExit is unverified.
             AppDomain.CurrentDomain.ProcessExit += (_, _) => StopChildForShutdown();
             _ = Task.Run(() => AutoStartInstalledRuntimeAsync(CancellationToken.None));
         }
@@ -259,42 +261,21 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
-    public async Task StopAsync(CancellationToken ct)
-    {
-        await UnloadAllForShutdownAsync().ConfigureAwait(false);
-        await StopChildAsync().ConfigureAwait(false);
-    }
-
-    /// <summary>Models stay resident until unloaded, so every quit path evicts them before the exit.
-    /// Best effort and bounded: a wedged runtime must not hold the shutdown.</summary>
-    private async Task UnloadAllForShutdownAsync()
-    {
-        try
-        {
-            using var cts = new CancellationTokenSource(ShutdownUnloadTimeout);
-            await UnloadAllModelsAsync(cts.Token).ConfigureAwait(false);
-        }
-        catch
-        {
-        }
-    }
+    public Task StopAsync(CancellationToken ct) => StopChildAsync();
 
     /// <summary>Synchronous shutdown path for the Windows fast-teardown route
     /// (no hosted StopAsync runs there).</summary>
     public void StopChildForShutdown()
     {
-        try
-        {
-            UnloadAllForShutdownAsync().Wait(ShutdownUnloadTimeout + TimeSpan.FromSeconds(1));
-        }
-        catch
-        {
-        }
         IOllamaProcessHandle? handle;
         lock (_lock)
         {
             handle = _child;
             _child = null;
+            if (handle is not null)
+            {
+                _client = null;
+            }
         }
         if (handle is null)
         {
@@ -620,9 +601,30 @@ public sealed class OllamaRuntimeManager : IHostedService
 
     internal static string LoadedId(OllamaModelInfo m) => m.Model.Length > 0 ? m.Model : m.Name;
 
-    /// <summary>Warm-loads an installed model after evicting every other loaded model, so two
-    /// models never compete for GPU memory.</summary>
-    public async Task<LoadModelResult> LoadModelAsync(string model, CancellationToken ct)
+    /// <summary>Installed models, or null when the runtime is not running or its /api/tags call fails.
+    /// Unlike <see cref="ListInstalledModelsAsync"/>, a failure is not read as "nothing installed".</summary>
+    public async Task<IReadOnlyList<OllamaModelInfo>?> TryListInstalledModelsAsync(CancellationToken ct)
+    {
+        var client = Client;
+        if (client is null)
+        {
+            return null;
+        }
+        try
+        {
+            return await client.ListModelsAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Warm-loads an installed model after evicting every other loaded model, so one model
+    /// is ever resident. <paramref name="onInstalled"/> runs once the model is known to be installed
+    /// and before anything is evicted, so a caller can make it the active model without changing
+    /// the selection for a model that cannot be loaded.</summary>
+    public async Task<LoadModelResult> LoadModelAsync(string model, CancellationToken ct, Action? onInstalled = null)
     {
         var client = Client;
         if (client is null)
@@ -636,18 +638,19 @@ public sealed class OllamaRuntimeManager : IHostedService
         BroadcastProgress();
         try
         {
-            var installed = await SafeListAsync(client, ct).ConfigureAwait(false);
+            var installed = await TryListInstalledModelsAsync(ct).ConfigureAwait(false);
+            if (installed is null)
+            {
+                return LoadModelResult.RuntimeUnreachable;
+            }
             if (!installed.Any(m => string.Equals(LoadedId(m), model, StringComparison.Ordinal)))
             {
                 return LoadModelResult.NotInstalled;
             }
+            onInstalled?.Invoke();
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(LoadTimeout);
-            var loaded = await client.ListLoadedModelsAsync(cts.Token).ConfigureAwait(false);
-            foreach (var other in loaded.Where(m => !string.Equals(LoadedId(m), model, StringComparison.Ordinal)))
-            {
-                await client.UnloadModelAsync(LoadedId(other), cts.Token).ConfigureAwait(false);
-            }
+            await UnloadOtherModelsAsync(model, cts.Token, throwOnError: true).ConfigureAwait(false);
             await client.LoadModelAsync(model, cts.Token).ConfigureAwait(false);
             return LoadModelResult.Loaded;
         }
@@ -664,7 +667,11 @@ public sealed class OllamaRuntimeManager : IHostedService
     }
 
     /// <summary>Evicts every loaded model; a no-op when nothing is loaded or the runtime is down.</summary>
-    public async Task UnloadAllModelsAsync(CancellationToken ct)
+    public Task UnloadAllModelsAsync(CancellationToken ct) => UnloadOtherModelsAsync(null, ct);
+
+    /// <summary>Evicts every loaded model except <paramref name="keep"/>. Best effort unless
+    /// <paramref name="throwOnError"/>: a failed list or evict is logged and left for the next call.</summary>
+    public async Task UnloadOtherModelsAsync(string? keep, CancellationToken ct, bool throwOnError = false)
     {
         var client = Client;
         if (client is null)
@@ -674,13 +681,17 @@ public sealed class OllamaRuntimeManager : IHostedService
         try
         {
             var loaded = await client.ListLoadedModelsAsync(ct).ConfigureAwait(false);
-            foreach (var m in loaded)
+            foreach (var m in loaded.Where(m => keep is null || !string.Equals(LoadedId(m), keep, StringComparison.Ordinal)))
             {
                 await client.UnloadModelAsync(LoadedId(m), ct).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            if (throwOnError)
+            {
+                throw;
+            }
             ServiceLog.Warn($"[assistant] unload failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
@@ -1129,6 +1140,10 @@ public sealed class OllamaRuntimeManager : IHostedService
         {
             handle = _child;
             _child = null;
+            if (handle is not null)
+            {
+                _client = null;
+            }
         }
         if (handle is null)
         {

@@ -114,8 +114,10 @@ public sealed class WingmanActionRunTests : IDisposable
         var id = Seed(service, "set_brightness", "{}");
 
         var first = service.RunActionAsync(id, 0, CancellationToken.None);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
         while (tool.SeenArgs.Count == 0)
         {
+            Assert.True(DateTime.UtcNow < deadline, "the first run never reached the tool");
             await Task.Delay(5);
         }
         var second = await service.RunActionAsync(id, 0, CancellationToken.None);

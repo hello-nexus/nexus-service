@@ -31,8 +31,10 @@ public static class WingmanReasons
     public const string RuntimeInstalling = "runtime_installing";
     public const string RuntimeStarting = "runtime_starting";
     public const string RuntimeError = "runtime_error";
+    public const string RuntimeUnreachable = "runtime_unreachable";
     public const string ModelDownloading = "model_downloading";
     public const string NoModel = "no_model";
+    public const string ModelNotInstalled = "model_not_installed";
 
     public static string Message(string reason) => reason switch
     {
@@ -42,7 +44,9 @@ public static class WingmanReasons
         RuntimeStarting => "The local assistant runtime is starting.",
         RuntimeError => "The local assistant runtime failed to start.",
         ModelDownloading => "The model is still downloading.",
+        RuntimeUnreachable => "The local assistant runtime is not answering.",
         NoModel => "No model is installed yet.",
+        ModelNotInstalled => "The selected model is not installed.",
         _ => "Wingman is not available.",
     };
 }
