@@ -132,6 +132,40 @@ public sealed class OllamaClientTests
     }
 
     [Fact]
+    public async Task DeleteModelAsync_uses_the_DELETE_verb_on_api_delete()
+    {
+        HttpMethod? method = null;
+        string? path = null;
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            method = req.Method;
+            path = req.RequestUri!.AbsolutePath;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        })), Port);
+
+        await client.DeleteModelAsync("gemma4:26b-a4b-it-qat", CancellationToken.None);
+
+        Assert.Equal(HttpMethod.Delete, method);
+        Assert.Equal("/api/delete", path);
+    }
+
+    [Fact]
+    public async Task ChatAsync_never_sends_think()
+    {
+        string? sent = null;
+        var body = "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}";
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            sent = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json(HttpStatusCode.OK, body);
+        })), Port);
+
+        await client.ChatAsync("m", new[] { new OllamaChatMessage { Role = "user", Content = "hi" } }, tools: null, CancellationToken.None);
+
+        Assert.DoesNotContain("think", sent, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task ChatAsync_requests_the_wide_context_window()
     {
         string? sent = null;

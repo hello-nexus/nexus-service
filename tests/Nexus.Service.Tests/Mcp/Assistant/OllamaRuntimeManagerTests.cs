@@ -609,6 +609,56 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         Assert.Null(manager.QueuedPullModel);
     }
 
+    private static void PlaceInstalledExecutable(string dataDir)
+    {
+        var bin = Path.Combine(dataDir, "runtime", "bin");
+        Directory.CreateDirectory(bin);
+        File.WriteAllText(Path.Combine(bin, OperatingSystem.IsWindows() ? "ollama.exe" : "ollama"), "fake");
+    }
+
+    [Theory]
+    [InlineData(true, "", true)]
+    [InlineData(true, "ollama", true)]
+    [InlineData(true, "claude-cli", false)]
+    [InlineData(false, "", false)]
+    public async Task AutoStart_restarts_an_installed_runtime_only_when_wingman_uses_ollama(bool enabled, string provider, bool expectStart)
+    {
+        var dataDir = NewTempDir();
+        PlaceInstalledExecutable(dataDir);
+        var store = NewStore(dataDir);
+        store.Update(s =>
+        {
+            s.AiIntegration.Enabled = enabled;
+            s.AiIntegration.WingmanProvider = provider;
+        });
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => client, store, new MultiplexHub(), dataDir);
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(expectStart ? 1 : 0, processHost.StartCount);
+        Assert.Equal(expectStart ? AssistantRuntimeState.Running : AssistantRuntimeState.NotInstalled, manager.State);
+        Assert.Null(manager.BusyKind);
+    }
+
+    [Fact]
+    public async Task AutoStart_does_nothing_without_an_installed_executable()
+    {
+        var dataDir = NewTempDir();
+        var store = NewStore(dataDir);
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => new ToggleableClient(1) { Ready = true }, store, new MultiplexHub(), dataDir);
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(0, processHost.StartCount);
+        Assert.Equal(AssistantRuntimeState.NotInstalled, manager.State);
+    }
+
     [Fact]
     public async Task StartPull_is_refused_under_a_test_host()
     {

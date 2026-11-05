@@ -124,7 +124,7 @@ public sealed class OllamaClient : IOllamaClient
     public async Task<bool> DeleteModelAsync(string model, CancellationToken ct)
     {
         var body = new OllamaDeleteRequest { Model = model };
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/delete")
+        using var req = new HttpRequestMessage(HttpMethod.Delete, $"{_baseUrl}/api/delete")
         {
             Content = JsonContent.Create(body, OllamaJsonContext.Default.OllamaDeleteRequest),
         };

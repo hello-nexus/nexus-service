@@ -2,9 +2,13 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
 #if DEV_TOOLS
+using Nexus.Service.Mcp.Assistant;
 using Nexus.Service.Persistence;
 #endif
 
@@ -22,7 +26,28 @@ namespace Nexus.Service.Tests.Integration;
 /// </summary>
 public sealed class AiAssistantRoutesIntegrationTests : IDisposable
 {
-    private readonly NexusAppFactory _factory = new();
+    private sealed class FakeGpuMemoryProbe : IGpuMemoryProbe
+    {
+        public double? Gb { get; set; }
+        public double? LargestGpuMemoryGb() => Gb;
+    }
+
+    private sealed class AssistantFactory : NexusAppFactory
+    {
+        public FakeGpuMemoryProbe Probe { get; } = new();
+
+        protected override void ConfigureWebHost(IWebHostBuilder builder)
+        {
+            base.ConfigureWebHost(builder);
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<IGpuMemoryProbe>();
+                services.AddSingleton<IGpuMemoryProbe>(Probe);
+            });
+        }
+    }
+
+    private readonly AssistantFactory _factory = new();
 
     public void Dispose() => _factory.Dispose();
 
@@ -53,7 +78,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         Assert.Equal("notInstalled", body.GetProperty("runtimeState").GetString());
         Assert.Equal("", body.GetProperty("activeModel").GetString());
         Assert.False(body.TryGetProperty("busy", out _)); // DefaultIgnoreCondition=WhenWritingNull omits it
-        Assert.Equal(4, body.GetProperty("catalog").GetArrayLength());
+        Assert.Equal(3, body.GetProperty("catalog").GetArrayLength());
         Assert.Empty(body.GetProperty("installedModels").EnumerateArray());
     }
 
@@ -94,7 +119,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         Assert.False(body.GetProperty("busy").GetBoolean());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("pending").ValueKind);
         var provider = Assert.Single(body.GetProperty("providers").EnumerateArray());
-        Assert.Equal(4, provider.GetProperty("models").GetArrayLength());
+        Assert.Equal(3, provider.GetProperty("models").GetArrayLength());
     }
 
     [Fact]
@@ -138,7 +163,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         var client = AuthedClient();
         Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/ai/assistant/model/pull", new { model = "nope" })).StatusCode);
 
-        var res = await client.PostAsJsonAsync("/ai/assistant/model/pull", new { model = "qwen3.5:4b" });
+        var res = await client.PostAsJsonAsync("/ai/assistant/model/pull", new { model = AssistantModelCatalog.Gemma4Id });
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
         Assert.Contains("unavailable", (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("msg").GetString());
     }
@@ -156,11 +181,11 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     public async Task Model_select_persists_a_known_catalog_model_as_active()
     {
         var client = AuthedClient();
-        var res = await client.PostAsJsonAsync("/ai/assistant/model/select", new { model = "qwen3.5:4b" });
+        var res = await client.PostAsJsonAsync("/ai/assistant/model/select", new { model = AssistantModelCatalog.Gemma4Id });
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
 
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("qwen3.5:4b", body.GetProperty("activeModel").GetString());
+        Assert.Equal(AssistantModelCatalog.Gemma4Id, body.GetProperty("activeModel").GetString());
     }
 
     [Fact]
@@ -171,13 +196,85 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         // active-model clear must be conditioned on that result, not fire
         // unconditionally.
         var client = AuthedClient();
-        await client.PostAsJsonAsync("/ai/assistant/model/select", new { model = "qwen3.5:4b" });
+        await client.PostAsJsonAsync("/ai/assistant/model/select", new { model = AssistantModelCatalog.Gemma4Id });
 
-        var res = await client.PostAsJsonAsync("/ai/assistant/model/remove", new { model = "qwen3.5:4b" });
+        var res = await client.PostAsJsonAsync("/ai/assistant/model/remove", new { model = AssistantModelCatalog.Gemma4Id });
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
 
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal("qwen3.5:4b", body.GetProperty("activeModel").GetString());
+        Assert.Equal(AssistantModelCatalog.Gemma4Id, body.GetProperty("activeModel").GetString());
+    }
+
+    [Fact]
+    public async Task Status_with_unknown_gpu_memory_reports_nulls_and_recommends_nothing()
+    {
+        _factory.Probe.Gb = null;
+        var body = await AuthedClient().GetFromJsonAsync<JsonElement>("/ai/assistant/status");
+
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("gpuMemoryGb").ValueKind);
+        foreach (var m in body.GetProperty("catalog").EnumerateArray())
+        {
+            Assert.Equal(JsonValueKind.Null, m.GetProperty("fitsGpu").ValueKind);
+            Assert.False(m.GetProperty("recommended").GetBoolean());
+            Assert.True(m.GetProperty("requiredGpuMemoryGb").GetInt32() > 0);
+        }
+    }
+
+    [Theory]
+    [InlineData(12, "", "")]
+    [InlineData(24, AssistantModelCatalog.Gemma4Id, AssistantModelCatalog.Gemma4Id + "," + AssistantModelCatalog.Qwen38Id)]
+    [InlineData(48, AssistantModelCatalog.Qwen36MoeId, AssistantModelCatalog.Gemma4Id + "," + AssistantModelCatalog.Qwen38Id + "," + AssistantModelCatalog.Qwen36MoeId)]
+    public async Task Status_marks_fit_and_the_single_recommended_model(double gpuGb, string recommended, string fitting)
+    {
+        _factory.Probe.Gb = gpuGb;
+        var body = await AuthedClient().GetFromJsonAsync<JsonElement>("/ai/assistant/status");
+
+        Assert.Equal(gpuGb, body.GetProperty("gpuMemoryGb").GetDouble());
+        var fits = new List<string>();
+        var recs = new List<string>();
+        foreach (var m in body.GetProperty("catalog").EnumerateArray())
+        {
+            var id = m.GetProperty("id").GetString()!;
+            if (m.GetProperty("fitsGpu").GetBoolean())
+            {
+                fits.Add(id);
+            }
+            if (m.GetProperty("recommended").GetBoolean())
+            {
+                recs.Add(id);
+            }
+        }
+        Assert.Equal(fitting, string.Join(",", fits));
+        Assert.Equal(recommended, string.Join(",", recs));
+    }
+
+    [Fact]
+    public async Task Pull_of_a_model_that_does_not_fit_is_refused_409_and_starts_nothing()
+    {
+        _factory.Probe.Gb = 12;
+        var client = AuthedClient();
+
+        var res = await client.PostAsJsonAsync("/ai/assistant/model/pull", new { model = AssistantModelCatalog.Qwen36MoeId });
+
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("needs_more_gpu_memory", body.GetProperty("error").GetString());
+        var status = await client.GetFromJsonAsync<JsonElement>("/ai/assistant/status");
+        Assert.False(status.TryGetProperty("busy", out _));
+        Assert.Equal("notInstalled", status.GetProperty("runtimeState").GetString());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(96.0)]
+    public async Task Pull_passes_the_fit_gate_when_memory_is_unknown_or_enough(double? gpuGb)
+    {
+        _factory.Probe.Gb = gpuGb;
+
+        var res = await AuthedClient().PostAsJsonAsync("/ai/assistant/model/pull", new { model = AssistantModelCatalog.Qwen36MoeId });
+
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        Assert.Contains("unavailable", (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("msg").GetString());
     }
 
     [Fact]
@@ -222,7 +319,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         using var req = new HttpRequestMessage(new HttpMethod(method), path);
         if (method == "POST")
         {
-            req.Content = JsonContent.Create(new { model = "qwen3.5:4b", prompt = "what's my cpu temp" });
+            req.Content = JsonContent.Create(new { model = AssistantModelCatalog.Gemma4Id, prompt = "what's my cpu temp" });
         }
 
         var res = await client.SendAsync(req);

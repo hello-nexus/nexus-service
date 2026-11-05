@@ -25,24 +25,24 @@ public static class AiAssistantRoutes
 {
     public static void MapAiAssistantEndpoints(this WebApplication app)
     {
-        app.MapGet("/ai/assistant/status", async (OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
+        app.MapGet("/ai/assistant/status", async (OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
-            return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
+            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
-        app.MapPost("/ai/assistant/runtime/install", async (OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
+        app.MapPost("/ai/assistant/runtime/install", async (OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
             _ = runtime.InstallRuntimeAsync(CancellationToken.None);
-            return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
+            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
-        app.MapPost("/ai/assistant/runtime/remove", async (OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
+        app.MapPost("/ai/assistant/runtime/remove", async (OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
             await runtime.RemoveRuntimeAsync(deleteModels: true, CancellationToken.None);
-            return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
+            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
-        app.MapPost("/ai/assistant/model/pull", async (AssistantModelPullRequest body, OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
+        app.MapPost("/ai/assistant/model/pull", async (AssistantModelPullRequest body, OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Model))
             {
@@ -52,16 +52,20 @@ public static class AiAssistantRoutes
             {
                 return Results.Json(ApiResponse.Fail("Unknown model."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
+            if (AssistantModelCatalog.FitsGpu(AssistantModelCatalog.Find(body.Model)!, gpu.LargestGpuMemoryGb()) == false)
+            {
+                return Results.Json(new AssistantErrorResponse { Error = "needs_more_gpu_memory" }, AppJsonContext.Default.AssistantErrorResponse, statusCode: StatusCodes.Status409Conflict);
+            }
             // The runtime is installed first when missing; progress and failures ride GET status (pull, pullError, busy).
             var refusal = runtime.StartPull(body.Model);
             if (refusal is not null)
             {
                 return Results.Json(ApiResponse.Fail(refusal), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
             }
-            return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
+            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
-        app.MapPost("/ai/assistant/model/remove", async (AssistantModelRemoveRequest body, OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
+        app.MapPost("/ai/assistant/model/remove", async (AssistantModelRemoveRequest body, OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Model))
             {
@@ -72,21 +76,21 @@ public static class AiAssistantRoutes
             {
                 store.Update(s => s.AiIntegration.AssistantActiveModel = "");
             }
-            return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
+            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
-        app.MapPost("/ai/assistant/model/select", async (AssistantModelSelectRequest body, OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
+        app.MapPost("/ai/assistant/model/select", async (AssistantModelSelectRequest body, OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.Model) || !AssistantModelCatalog.IsKnownModel(body.Model))
             {
                 return Results.Json(ApiResponse.Fail("Unknown model."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
             store.Update(s => s.AiIntegration.AssistantActiveModel = body.Model);
-            return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
+            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
     }
 
-    private static async Task<AssistantStatusResponse> BuildStatusAsync(OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct)
+    private static async Task<AssistantStatusResponse> BuildStatusAsync(OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct)
     {
         var installed = await runtime.ListInstalledModelsAsync(ct);
         var installedDtos = new List<AssistantInstalledModelDto>(installed.Count);
@@ -95,6 +99,8 @@ public static class AiAssistantRoutes
             installedDtos.Add(new AssistantInstalledModelDto { Id = m.Model.Length > 0 ? m.Model : m.Name, SizeBytes = m.Size });
         }
 
+        var gpuMemoryGb = gpu.LargestGpuMemoryGb();
+        var recommendedId = AssistantModelCatalog.RecommendedId(gpuMemoryGb);
         var catalog = new List<AssistantCatalogModelDto>(AssistantModelCatalog.Models.Count);
         foreach (var m in AssistantModelCatalog.Models)
         {
@@ -104,7 +110,9 @@ public static class AiAssistantRoutes
                 Label = m.Label,
                 DownloadBytes = m.DownloadBytes,
                 RamHint = m.RamHint,
-                Recommended = m.Recommended,
+                Recommended = string.Equals(m.Id, recommendedId, System.StringComparison.Ordinal),
+                RequiredGpuMemoryGb = m.RequiredGpuMemoryGb,
+                FitsGpu = AssistantModelCatalog.FitsGpu(m, gpuMemoryGb),
             });
         }
 
@@ -118,6 +126,7 @@ public static class AiAssistantRoutes
             InstalledModels = installedDtos,
             ActiveModel = store.Load().AiIntegration.AssistantActiveModel,
             Catalog = catalog,
+            GpuMemoryGb = gpuMemoryGb,
             Pull = runtime.PullProgress,
             PullError = runtime.PullError,
             Busy = snap.BusyKind is { } kind

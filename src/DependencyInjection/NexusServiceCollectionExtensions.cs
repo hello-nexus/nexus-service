@@ -3012,6 +3012,7 @@ public static class NexusServiceCollectionExtensions
             return new OllamaRuntimeManager(http, store, hub);
         });
         services.AddHostedService(sp => sp.GetRequiredService<OllamaRuntimeManager>());
+        services.AddSingleton<IGpuMemoryProbe>(sp => new SensorGpuMemoryProbe(sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>()));
         services.AddSingleton<Nexus.Service.Wingman.IWingmanProvider, Nexus.Service.Wingman.OllamaWingmanProvider>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanStreamStore>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanService>();

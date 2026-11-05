@@ -161,7 +161,65 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
-    public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Restarts an already-installed managed runtime when Wingman is on with the local
+    /// provider. Startup is cheaper than starting on the first ask: it needs no change to the
+    /// availability gate, and an idle ollama serve holds no model memory (models load per request).</summary>
+    public Task StartAsync(CancellationToken ct)
+    {
+        if (!_testHost)
+        {
+            _ = Task.Run(() => AutoStartInstalledRuntimeAsync(CancellationToken.None));
+        }
+        return Task.CompletedTask;
+    }
+
+    internal async Task AutoStartInstalledRuntimeAsync(CancellationToken ct)
+    {
+        var ai = _store.Load().AiIntegration;
+        if (!ai.Enabled || (ai.WingmanProvider.Length > 0 && ai.WingmanProvider != "ollama"))
+        {
+            return;
+        }
+        if (State is not (AssistantRuntimeState.NotInstalled or AssistantRuntimeState.Installed))
+        {
+            return;
+        }
+        var exePath = TryFindInstalledExecutable();
+        if (exePath is null || !TryBeginBusy(BusyKindInstallingRuntime, null))
+        {
+            return;
+        }
+        try
+        {
+            await StartChildAsync(exePath, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            SetError(ex);
+            BroadcastProgress();
+        }
+        finally
+        {
+            EndBusy();
+        }
+    }
+
+    private string? TryFindInstalledExecutable()
+    {
+        var binDir = Path.Combine(_runtimeDir, "bin");
+        if (!Directory.Exists(binDir))
+        {
+            return null;
+        }
+        try
+        {
+            return ResolveExecutable(binDir);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+    }
 
     public Task StopAsync(CancellationToken ct) => StopChildAsync();
 

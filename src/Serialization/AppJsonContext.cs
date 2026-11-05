@@ -1618,6 +1618,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(AssistantCatalogModelDto))]
 [JsonSerializable(typeof(List<AssistantCatalogModelDto>))]
 [JsonSerializable(typeof(AssistantBusyDto))]
+[JsonSerializable(typeof(AssistantErrorResponse))]
 [JsonSerializable(typeof(AssistantModelPullRequest))]
 [JsonSerializable(typeof(AssistantModelRemoveRequest))]
 [JsonSerializable(typeof(AssistantModelSelectRequest))]

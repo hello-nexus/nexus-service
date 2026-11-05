@@ -15,6 +15,9 @@ public sealed class AssistantStatusResponse
     public List<AssistantInstalledModelDto> InstalledModels { get; set; } = new();
     public string ActiveModel { get; set; } = "";
     public List<AssistantCatalogModelDto> Catalog { get; set; } = new();
+    /// <summary>Dedicated memory of the largest single GPU in GB (75% of RAM on Apple Silicon); null when unknown.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    public double? GpuMemoryGb { get; set; }
     public AssistantBusyDto? Busy { get; set; }
     public string? LastError { get; set; }
 }
@@ -38,6 +41,16 @@ public sealed class AssistantCatalogModelDto
     public long DownloadBytes { get; set; }
     public string RamHint { get; set; } = "";
     public bool Recommended { get; set; }
+    public int RequiredGpuMemoryGb { get; set; }
+    /// <summary>Null when the GPU memory is unknown.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    public bool? FitsGpu { get; set; }
+}
+
+/// <summary>Machine-readable refusal, e.g. { "error": "needs_more_gpu_memory" }.</summary>
+public sealed class AssistantErrorResponse
+{
+    public string Error { get; set; } = "";
 }
 
 /// <summary>"installingRuntime" | "removingRuntime" | "pullingModel" | "removingModel". Model is set while a download is queued behind a runtime install.</summary>
