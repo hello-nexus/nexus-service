@@ -81,6 +81,20 @@ public static class AssistantModelCatalog
             DownloadBytes = 14_000_000_000,
             RamHint = "16 GB VRAM",
         },
+        new AssistantCatalogModel
+        {
+            Id = "gemma4:12b-it-qat",
+            Label = "Gemma 4 12B QAT",
+            DownloadBytes = 7_200_000_000,
+            RamHint = "16 GB VRAM",
+        },
+        new AssistantCatalogModel
+        {
+            Id = "gemma4:12b-it-q8_0",
+            Label = "Gemma 4 12B Q8",
+            DownloadBytes = 13_000_000_000,
+            RamHint = "16 GB VRAM",
+        },
     };
 
     public static bool IsKnownModel(string id)
