@@ -73,6 +73,7 @@ public sealed class OllamaRuntimeManager : IHostedService
     private const int DeleteMaxAttempts = 5;
 
     private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan GpuInventoryTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ProgressBroadcastInterval = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan DeleteRetryDelay = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan ChildStopTimeout = TimeSpan.FromSeconds(5);
@@ -212,7 +213,7 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
         try
         {
-            await StartChildAsync(exePath, ct).ConfigureAwait(false);
+            await StartChildAsync(exePath, ct, waitForGpuInventory: true).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -826,11 +827,42 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
-    private async Task StartChildAsync(string exePath, CancellationToken ct)
+    /// <summary>At service start the sensor providers have not listed any GPU yet, and the child's
+    /// iGPU env is fixed at spawn; wait (bounded) for the inventory before deciding it.</summary>
+    private async Task WaitForGpuInventoryAsync(CancellationToken ct)
+    {
+        if (_gpuProbe is null)
+        {
+            return;
+        }
+        var deadline = DateTime.UtcNow + GpuInventoryTimeout;
+        while (DateTime.UtcNow < deadline && ProbeGpuMemoryGb() is null)
+        {
+            await Task.Delay(ReadyPollIntervalMs, ct).ConfigureAwait(false);
+        }
+    }
+
+    private double? ProbeGpuMemoryGb()
+    {
+        try
+        {
+            return _gpuProbe?.LargestGpuMemoryGb();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task StartChildAsync(string exePath, CancellationToken ct, bool waitForGpuInventory = false)
     {
         EnsureRuntimeDirTrusted();
         SetState(AssistantRuntimeState.Starting);
         BroadcastProgress();
+        if (waitForGpuInventory)
+        {
+            await WaitForGpuInventoryAsync(ct).ConfigureAwait(false);
+        }
 
         var port = ResolveChildPort();
         Directory.CreateDirectory(_modelsDir);

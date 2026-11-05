@@ -30,6 +30,8 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
     internal const double AppleUnifiedMemoryShare = 0.75;
     internal const double IntegratedMinDedicatedGb = 8.0;
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
+    // Short, so a startup read taken before the sensor providers list any GPU is retried soon.
+    private static readonly TimeSpan UnknownCacheTtl = TimeSpan.FromSeconds(5);
 
     private readonly ISensorProvider _sensors;
     private readonly object _gate = new();
@@ -62,7 +64,7 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
 
     private void Refresh()
     {
-        if (DateTime.UtcNow - _cachedAt < CacheTtl)
+        if (DateTime.UtcNow - _cachedAt < (_cached is null ? UnknownCacheTtl : CacheTtl))
         {
             return;
         }

@@ -687,6 +687,33 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         Assert.Equal(1, deletes);
     }
 
+    [Fact]
+    public async Task AutoStart_waits_for_the_gpu_inventory_so_an_integrated_gpu_enables_igpu()
+    {
+        var dataDir = NewTempDir();
+        PlaceInstalledExecutable(dataDir);
+        var store = NewStore(dataDir);
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var probe = new LateGpuProbe(emptyCalls: 3);
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => new ToggleableClient(0) { Ready = true },
+            store, new MultiplexHub(), dataDir, gpuProbe: probe);
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(1, processHost.StartCount);
+        Assert.Equal("1", processHost.LastEnvironment!["OLLAMA_IGPU_ENABLE"]);
+    }
+
+    private sealed class LateGpuProbe : IGpuMemoryProbe
+    {
+        private int _empty;
+        public LateGpuProbe(int emptyCalls) => _empty = emptyCalls;
+        public double? LargestGpuMemoryGb() => _empty-- > 0 ? null : 96.0;
+        public bool LargestGpuIsIntegrated() => _empty < 0;
+    }
+
     private static void PlaceInstalledExecutable(string dataDir)
     {
         var bin = Path.Combine(dataDir, "runtime", "bin");
