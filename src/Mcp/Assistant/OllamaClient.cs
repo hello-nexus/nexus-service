@@ -13,7 +13,7 @@ namespace Nexus.Service.Mcp.Assistant;
 /// <summary>
 /// Typed client for the subset of Ollama's local HTTP API the runtime manager and
 /// the agentic loop need. An interface so <see cref="OllamaRuntimeManager"/> and
-/// <see cref="LocalAssistant"/> can be exercised against a fake in tests while the
+/// the Wingman provider can be exercised against a fake in tests while the
 /// real implementation talks to a real (managed or system) Ollama server.
 /// </summary>
 public interface IOllamaClient
@@ -41,6 +41,10 @@ public interface IOllamaClient
 
 public sealed class OllamaClient : IOllamaClient
 {
+    /// <summary>Context window requested on every chat. The tool definitions alone are several
+    /// thousand tokens, and reasoning models spend thousands more before answering.</summary>
+    public const int ChatContextTokens = 16384;
+
     private readonly HttpClient _http;
     private readonly string _baseUrl;
 
@@ -142,6 +146,7 @@ public sealed class OllamaClient : IOllamaClient
             Messages = new List<OllamaChatMessage>(messages),
             Tools = tools is null ? null : new List<OllamaToolDef>(tools),
             Stream = false,
+            Options = new OllamaChatOptions { NumCtx = ChatContextTokens },
         };
         using var resp = await _http.PostAsJsonAsync($"{_baseUrl}/api/chat", body, OllamaJsonContext.Default.OllamaChatRequest, ct)
             .ConfigureAwait(false);

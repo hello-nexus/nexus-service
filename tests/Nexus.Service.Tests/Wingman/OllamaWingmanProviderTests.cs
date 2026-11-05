@@ -42,8 +42,7 @@ public sealed class OllamaWingmanProviderTests : IDisposable
     }
 
     /// <summary>Builds a manager already in the Running state: the fake client
-    /// answers TryGetVersionAsync, so InstallRuntimeAsync adopts it as a
-    /// "system Ollama" without touching the never-called downloader/process host.</summary>
+    /// is attached directly, so the never-called downloader and process host stay untouched.</summary>
     private OllamaRuntimeManager RunningManager(IOllamaClient client, TestableConfigStore store)
     {
         var manager = new OllamaRuntimeManager(
@@ -53,9 +52,7 @@ public sealed class OllamaWingmanProviderTests : IDisposable
             store,
             new MultiplexHub(),
             _tempDir);
-        // Adopting a listener on the default port is opt-in.
-        store.Update(s => s.AiIntegration.UseSystemOllama = true);
-        manager.InstallRuntimeAsync(CancellationToken.None).GetAwaiter().GetResult();
+        manager.AttachRunningClientForTest(client);
         Assert.Equal(AssistantRuntimeState.Running, manager.State);
         return manager;
     }

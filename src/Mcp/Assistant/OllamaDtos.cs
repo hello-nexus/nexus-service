@@ -68,6 +68,14 @@ public sealed class OllamaChatRequest
     public List<OllamaChatMessage> Messages { get; set; } = new();
     public List<OllamaToolDef>? Tools { get; set; }
     public bool Stream { get; set; }
+    public OllamaChatOptions? Options { get; set; }
+}
+
+/// <summary>Per-request model options. Ollama's default context window is far smaller than
+/// the tool definitions plus system prompt, and it truncates silently from the front.</summary>
+public sealed class OllamaChatOptions
+{
+    public int NumCtx { get; set; }
 }
 
 public sealed class OllamaChatMessage
@@ -124,6 +132,7 @@ public sealed class OllamaChatResponse
 [JsonSerializable(typeof(OllamaPullStatus))]
 [JsonSerializable(typeof(OllamaDeleteRequest))]
 [JsonSerializable(typeof(OllamaChatRequest))]
+[JsonSerializable(typeof(OllamaChatOptions))]
 [JsonSerializable(typeof(OllamaChatMessage))]
 [JsonSerializable(typeof(List<OllamaChatMessage>))]
 [JsonSerializable(typeof(OllamaToolCall))]

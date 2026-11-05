@@ -131,6 +131,23 @@ public sealed class OllamaClientTests
         Assert.Equal("Your CPU is at 45C.", response.Message.Content);
     }
 
+    [Fact]
+    public async Task ChatAsync_requests_the_wide_context_window()
+    {
+        string? sent = null;
+        var body = "{\"model\":\"qwen3.5:4b\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}";
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            sent = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json(HttpStatusCode.OK, body);
+        })), Port);
+
+        await client.ChatAsync(
+            "qwen3.5:4b", new[] { new OllamaChatMessage { Role = "user", Content = "hi" } }, tools: null, CancellationToken.None);
+
+        Assert.Contains("\"options\":{\"num_ctx\":" + OllamaClient.ChatContextTokens + "}", sent, StringComparison.Ordinal);
+    }
+
     private static HttpResponseMessage Json(HttpStatusCode status, string body) =>
         new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 

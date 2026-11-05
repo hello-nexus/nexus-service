@@ -27,7 +27,6 @@ public static class AiAssistantRoutes
     {
         app.MapGet("/ai/assistant/status", async (OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
         {
-            await runtime.RefreshAsync(ct);
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
@@ -40,21 +39,6 @@ public static class AiAssistantRoutes
         app.MapPost("/ai/assistant/runtime/remove", async (OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
         {
             await runtime.RemoveRuntimeAsync(deleteModels: true, CancellationToken.None);
-            return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
-        });
-
-        // Opt-in to adopt an Ollama already listening on the default port. Off,
-        // the service only ever talks to the runtime it downloaded and launched
-        // itself; a foreign listener would otherwise receive every prompt and
-        // drive the tool calls.
-        app.MapPost("/ai/assistant/runtime/use-system", async (AssistantUseSystemRequest body, OllamaRuntimeManager runtime, IConfigStore store, CancellationToken ct) =>
-        {
-            store.Update(s => s.AiIntegration.UseSystemOllama = body.Enabled);
-            runtime.ApplyUseSystemOllama(body.Enabled);
-            if (body.Enabled)
-            {
-                await runtime.RefreshAsync(ct);
-            }
             return Results.Json(await BuildStatusAsync(runtime, store, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
 
@@ -128,15 +112,12 @@ public static class AiAssistantRoutes
         return new AssistantStatusResponse
         {
             RuntimeState = OllamaRuntimeManager.StateWireName(snap.State),
-            SystemOllamaDetected = snap.SystemDetected,
-            UseSystemOllama = store.Load().AiIntegration.UseSystemOllama,
             DownloadProgress = snap.DownloadTotal is { } total && snap.DownloadReceived is { } received
                 ? new AssistantDownloadProgressDto { Received = received, Total = total }
                 : null,
             InstalledModels = installedDtos,
             ActiveModel = store.Load().AiIntegration.AssistantActiveModel,
             Catalog = catalog,
-            SystemOllamaState = runtime.SystemOllamaState,
             Pull = runtime.PullProgress,
             PullError = runtime.PullError,
             Busy = snap.BusyKind is { } kind

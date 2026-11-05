@@ -43,8 +43,8 @@ public class OllamaWingmanProviderLiveTests
             http, new SystemOllamaProcessHost(), port => new OllamaClient(http, port),
             store, hub, tempDir, testHost: false);
 
-        // Adopt the already-running system Ollama on the default port.
-        await runtime.RefreshAsync(CancellationToken.None);
+        // Attach to the already-running Ollama on the default port.
+        runtime.AttachRunningClientForTest(new OllamaClient(http, OllamaRuntimeManager.DefaultPort));
         Assert.True(runtime.State == AssistantRuntimeState.Running,
             $"No running Ollama detected on the default port (state={runtime.State}). Start one and pull {model}.");
 
