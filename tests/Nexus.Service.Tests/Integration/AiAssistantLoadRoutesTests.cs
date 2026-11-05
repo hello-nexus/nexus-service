@@ -214,5 +214,39 @@ public sealed class AiAssistantLoadRoutesTests : IDisposable
         Assert.Equal(Small, store.Load().AiIntegration.WingmanModel);
         Assert.Equal(Small, store.Load().AiIntegration.AssistantActiveModel);
     }
+
+    private string SeedExchange(string tool)
+    {
+        var exchange = new Nexus.Service.Wingman.WingmanExchange
+        {
+            Id = Guid.NewGuid().ToString("N"),
+            Actions = { new Nexus.Service.Wingman.WingmanAction { Tool = tool, Ok = true } },
+        };
+        _factory.Services.GetRequiredService<Nexus.Service.Wingman.WingmanStreamStore>().Append(exchange);
+        return exchange.Id;
+    }
+
+    [Fact]
+    public async Task Action_run_is_refused_409_with_the_disabled_reason_when_ai_integration_is_off()
+    {
+        var id = SeedExchange("set_brightness");
+
+        var res = await AuthedClient().PostAsJsonAsync("/wingman/actions/run", new { exchangeId = id, index = 0 });
+
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        Assert.Equal("disabled", (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task Action_run_returns_404_for_an_unknown_entry_and_400_for_a_tool_outside_the_set()
+    {
+        _factory.Services.GetRequiredService<IConfigStore>().Update(s => s.AiIntegration.Enabled = true);
+        var client = AuthedClient();
+        var readOnly = SeedExchange("get_system_overview");
+
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync("/wingman/actions/run", new { exchangeId = "nope", index = 0 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsJsonAsync("/wingman/actions/run", new { exchangeId = readOnly, index = 3 })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/wingman/actions/run", new { exchangeId = readOnly, index = 0 })).StatusCode);
+    }
 }
 #endif

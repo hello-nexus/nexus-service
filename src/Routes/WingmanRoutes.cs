@@ -47,6 +47,27 @@ public static class WingmanRoutes
             }
         });
 
+        app.MapPost("/wingman/actions/run", async (WingmanActionRunRequest body, WingmanService wingman) =>
+        {
+            var outcome = await wingman.RunActionAsync(body.ExchangeId, body.Index, CancellationToken.None);
+            switch (outcome.Kind)
+            {
+                case WingmanRunKind.Disabled:
+                    return Results.Json(
+                        new WingmanUnavailableResponse { Error = true, Msg = WingmanReasons.Message(WingmanReasons.Disabled), Reason = WingmanReasons.Disabled },
+                        AppJsonContext.Default.WingmanUnavailableResponse,
+                        statusCode: StatusCodes.Status409Conflict);
+                case WingmanRunKind.NotFound:
+                    return Results.Json(ApiResponse.Fail("No such action."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status404NotFound);
+                case WingmanRunKind.NotAllowed:
+                    return Results.Json(ApiResponse.Fail("This action cannot be run again."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+                case WingmanRunKind.Busy:
+                    return Results.Json(ApiResponse.Fail("Wingman is busy with another job."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                default:
+                    return Results.Json(new WingmanActionRunResponse { Ok = outcome.Ok, Summary = outcome.Summary }, AppJsonContext.Default.WingmanActionRunResponse);
+            }
+        });
+
         app.MapGet("/wingman/stream", (WingmanService wingman, int? limit, string? before) =>
         {
             var (exchanges, hasMore) = wingman.Stream.Page(limit ?? 50, before);

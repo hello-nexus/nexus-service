@@ -111,6 +111,18 @@ public sealed class WingmanAskRequest
     public string Text { get; set; } = "";
 }
 
+public sealed class WingmanActionRunRequest
+{
+    public string ExchangeId { get; set; } = "";
+    public int Index { get; set; }
+}
+
+public sealed class WingmanActionRunResponse
+{
+    public bool Ok { get; set; }
+    public string Summary { get; set; } = "";
+}
+
 public sealed class WingmanAskResponse
 {
     public WingmanExchange Exchange { get; set; } = new();

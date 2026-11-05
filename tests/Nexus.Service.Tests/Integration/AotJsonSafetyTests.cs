@@ -138,6 +138,8 @@ public class AotJsonSafetyTests
         new object[] { typeof(Nexus.Service.Wingman.WingmanStatusResponse) },
         new object[] { typeof(Nexus.Service.Wingman.WingmanConfigRequest) },
         new object[] { typeof(Nexus.Service.Wingman.WingmanAskRequest) },
+        new object[] { typeof(Nexus.Service.Wingman.WingmanActionRunRequest) },
+        new object[] { typeof(Nexus.Service.Wingman.WingmanActionRunResponse) },
         new object[] { typeof(Nexus.Service.Wingman.WingmanAskResponse) },
         new object[] { typeof(Nexus.Service.Wingman.WingmanStreamResponse) },
         new object[] { typeof(AssistantProgressFrame) },

@@ -11,6 +11,10 @@ namespace Nexus.Service.Wingman;
 
 public enum WingmanAskKind { Done, Invalid, Busy, Unavailable }
 
+public enum WingmanRunKind { Done, NotFound, NotAllowed, Disabled, Busy }
+
+public readonly record struct WingmanRunOutcome(WingmanRunKind Kind, bool Ok = false, string Summary = "");
+
 /// <summary>Reason is the human message; Code is the WingmanReasons code, set for Unavailable.</summary>
 public readonly record struct WingmanAskOutcome(WingmanAskKind Kind, WingmanExchange? Exchange, string? Reason, string? Code = null);
 
@@ -38,6 +42,59 @@ public sealed class WingmanService
     }
 
     public WingmanStreamStore Stream => _stream;
+
+    /// <summary>The mutating tools an Actions-panel entry may re-run. Read-only tools are history only.</summary>
+    public static readonly IReadOnlySet<string> RerunnableTools = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "set_static_color", "set_brightness", "stop_lighting", "apply_lighting_scenario", "set_global_fan_speed",
+        "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile",
+    };
+
+    /// <summary>Re-runs a stored action with its stored args through the MCP registry (consent and audit
+    /// apply). Holds the one-job lock, so an ask in flight refuses it and it refuses an ask: two writers
+    /// on the same device would race. Not recorded in the stream.</summary>
+    public async Task<WingmanRunOutcome> RunActionAsync(string exchangeId, int index, CancellationToken ct)
+    {
+        if (!_store.Load().AiIntegration.Enabled)
+        {
+            return new(WingmanRunKind.Disabled);
+        }
+        var action = _stream.Find(exchangeId) is { } exchange && index >= 0 && index < exchange.Actions.Count
+            ? exchange.Actions[index]
+            : null;
+        if (action is null)
+        {
+            return new(WingmanRunKind.NotFound);
+        }
+        if (!RerunnableTools.Contains(action.Tool))
+        {
+            return new(WingmanRunKind.NotAllowed);
+        }
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        {
+            return new(WingmanRunKind.Busy);
+        }
+        try
+        {
+            if (!_tools.TryGetTool(action.Tool, out var tool))
+            {
+                return new(WingmanRunKind.Done, false, $"Unknown tool '{action.Tool}'.");
+            }
+            try
+            {
+                var result = await _tools.CallAsync(tool, action.Args, ct).ConfigureAwait(false);
+                return new(WingmanRunKind.Done, !result.IsError, OllamaWingmanProvider.Summarize(result.Text));
+            }
+            catch (McpToolExecutionException ex)
+            {
+                return new(WingmanRunKind.Done, false, OllamaWingmanProvider.Summarize(ex.Message));
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, 0);
+        }
+    }
 
     public (IWingmanProvider Provider, string Model, string Effort) Resolve()
     {

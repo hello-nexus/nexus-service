@@ -324,6 +324,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     [InlineData("POST", "/ai/assistant/model/load")]
     [InlineData("POST", "/ai/assistant/model/unload")]
     [InlineData("POST", "/wingman/ask")]
+    [InlineData("POST", "/wingman/actions/run")]
     [InlineData("GET", "/wingman/status")]
     public async Task Assistant_routes_are_absent_in_a_release_build(string method, string path)
     {

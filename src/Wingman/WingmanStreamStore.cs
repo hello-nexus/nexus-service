@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -61,6 +62,14 @@ public sealed class WingmanStreamStore
             }
             var start = Math.Max(0, end - limit);
             return (items.GetRange(start, end - start), start > 0);
+        }
+    }
+
+    public WingmanExchange? Find(string id)
+    {
+        lock (_lock)
+        {
+            return Load().FirstOrDefault(e => e.Id == id);
         }
     }
 
