@@ -25,10 +25,10 @@ public sealed class AssistantModelCatalogTests
     [InlineData(null, "", "")]
     [InlineData(7.0, "", "")]
     [InlineData(8.0, "qwen3.5:9b", "qwen3.5:9b")]
-    [InlineData(12.0, "qwen3.5:9b", "qwen3.5:9b,gemma4:12b-it-qat")]
-    [InlineData(16.0, "qwen3.5:9b", "qwen3.5:9b,gemma4:12b-it-qat")]
-    [InlineData(24.0, "gemma4:26b-a4b-it-qat", "qwen3.5:9b,gemma4:12b-it-qat,gemma4:26b-a4b-it-qat")]
-    [InlineData(96.0, "gemma4:26b-a4b-it-qat", "qwen3.5:9b,gemma4:12b-it-qat,gemma4:26b-a4b-it-qat")]
+    [InlineData(12.0, "gemma4:12b-it-qat", "gemma4:12b-it-qat,qwen3.5:9b")]
+    [InlineData(16.0, "gemma4:12b-it-qat", "gemma4:12b-it-qat,qwen3.5:9b")]
+    [InlineData(24.0, "gemma4:26b-a4b-it-qat", "gemma4:12b-it-qat,qwen3.5:9b,gemma4:26b-a4b-it-qat")]
+    [InlineData(96.0, "gemma4:26b-a4b-it-qat", "gemma4:12b-it-qat,qwen3.5:9b,gemma4:26b-a4b-it-qat")]
     public void Fit_and_recommendation_follow_gpu_memory(double? gpuGb, string recommended, string fitting)
     {
         var fits = new List<string>();

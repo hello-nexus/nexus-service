@@ -30,7 +30,7 @@ public static class AssistantModelCatalog
 
     /// <summary>Which model wins the recommendation when both smallest-tier models fit.
     /// Flip this single constant to prefer the other one.</summary>
-    public const string PreferredSmallTierModel = Qwen35Id;
+    public const string PreferredSmallTierModel = Gemma4SmallId;
 
     public const string DefaultModel = PreferredSmallTierModel;
 
@@ -40,21 +40,21 @@ public static class AssistantModelCatalog
     {
         new AssistantCatalogModel
         {
-            Id = Qwen35Id,
-            Label = "Qwen3.5 9B",
-            DownloadBytes = 6_600_000_000,
-            RamHint = "~8 GB GPU memory",
-            Tier = 16,
-            RequiredGpuMemoryGb = 8,
-        },
-        new AssistantCatalogModel
-        {
             Id = Gemma4SmallId,
             Label = "Gemma 4 12B",
             DownloadBytes = 8_000_000_000,
             RamHint = "~9 GB GPU memory",
             Tier = 16,
             RequiredGpuMemoryGb = 9,
+        },
+        new AssistantCatalogModel
+        {
+            Id = Qwen35Id,
+            Label = "Qwen3.5 9B",
+            DownloadBytes = 6_600_000_000,
+            RamHint = "~8 GB GPU memory",
+            Tier = 16,
+            RequiredGpuMemoryGb = 8,
         },
         new AssistantCatalogModel
         {

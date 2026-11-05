@@ -222,9 +222,9 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
 
     [Theory]
     [InlineData(7, "", "")]
-    [InlineData(12, AssistantModelCatalog.Qwen35Id, AssistantModelCatalog.Qwen35Id + "," + AssistantModelCatalog.Gemma4SmallId)]
-    [InlineData(16, AssistantModelCatalog.Qwen35Id, AssistantModelCatalog.Qwen35Id + "," + AssistantModelCatalog.Gemma4SmallId)]
-    [InlineData(24, AssistantModelCatalog.Gemma4Id, AssistantModelCatalog.Qwen35Id + "," + AssistantModelCatalog.Gemma4SmallId + "," + AssistantModelCatalog.Gemma4Id)]
+    [InlineData(12, AssistantModelCatalog.Gemma4SmallId, AssistantModelCatalog.Gemma4SmallId + "," + AssistantModelCatalog.Qwen35Id)]
+    [InlineData(16, AssistantModelCatalog.Gemma4SmallId, AssistantModelCatalog.Gemma4SmallId + "," + AssistantModelCatalog.Qwen35Id)]
+    [InlineData(24, AssistantModelCatalog.Gemma4Id, AssistantModelCatalog.Gemma4SmallId + "," + AssistantModelCatalog.Qwen35Id + "," + AssistantModelCatalog.Gemma4Id)]
     public async Task Status_marks_fit_and_the_single_recommended_model(double gpuGb, string recommended, string fitting)
     {
         _factory.Probe.Gb = gpuGb;
