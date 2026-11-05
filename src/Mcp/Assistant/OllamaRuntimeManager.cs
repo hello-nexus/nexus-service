@@ -173,6 +173,15 @@ public sealed class OllamaRuntimeManager : IHostedService
         return Task.CompletedTask;
     }
 
+    /// <summary>Starts an installed runtime now, for when Wingman is switched on after startup.</summary>
+    public void StartInstalledRuntimeInBackground()
+    {
+        if (!_testHost)
+        {
+            _ = Task.Run(() => AutoStartInstalledRuntimeAsync(CancellationToken.None));
+        }
+    }
+
     internal async Task AutoStartInstalledRuntimeAsync(CancellationToken ct)
     {
         var ai = _store.Load().AiIntegration;

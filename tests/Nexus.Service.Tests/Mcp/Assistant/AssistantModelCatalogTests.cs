@@ -23,12 +23,12 @@ public sealed class AssistantModelCatalogTests
 
     [Theory]
     [InlineData(null, "", "")]
-    [InlineData(12.0, "", "")]
-    [InlineData(16.0, "", "")]
-    [InlineData(24.0, "gemma4:26b-a4b-it-qat", "gemma4:26b-a4b-it-qat,qwen3.8:27b")]
-    [InlineData(32.0, "qwen3.6:35b-a3b", "gemma4:26b-a4b-it-qat,qwen3.8:27b,qwen3.6:35b-a3b")]
-    [InlineData(48.0, "qwen3.6:35b-a3b", "gemma4:26b-a4b-it-qat,qwen3.8:27b,qwen3.6:35b-a3b")]
-    [InlineData(96.0, "qwen3.6:35b-a3b", "gemma4:26b-a4b-it-qat,qwen3.8:27b,qwen3.6:35b-a3b")]
+    [InlineData(7.0, "", "")]
+    [InlineData(8.0, "qwen3.5:9b", "qwen3.5:9b")]
+    [InlineData(12.0, "qwen3.5:9b", "qwen3.5:9b,gemma4:12b-it-qat")]
+    [InlineData(16.0, "qwen3.5:9b", "qwen3.5:9b,gemma4:12b-it-qat")]
+    [InlineData(24.0, "gemma4:26b-a4b-it-qat", "qwen3.5:9b,gemma4:12b-it-qat,gemma4:26b-a4b-it-qat")]
+    [InlineData(96.0, "gemma4:26b-a4b-it-qat", "qwen3.5:9b,gemma4:12b-it-qat,gemma4:26b-a4b-it-qat")]
     public void Fit_and_recommendation_follow_gpu_memory(double? gpuGb, string recommended, string fitting)
     {
         var fits = new List<string>();

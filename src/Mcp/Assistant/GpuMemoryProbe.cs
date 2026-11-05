@@ -54,10 +54,12 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
     {
         try
         {
-            if (OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
+#if MACOS
+            if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
             {
                 return FromAppleUnifiedMemory(Platform.Mac.MachStats.GetPhysicalMemory());
             }
+#endif
             return FromGpus(_sensors.GetGpus());
         }
         catch

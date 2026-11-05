@@ -7,8 +7,8 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
-#if DEV_TOOLS
 using Nexus.Service.Mcp.Assistant;
+#if DEV_TOOLS
 using Nexus.Service.Persistence;
 #endif
 
@@ -221,9 +221,10 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     }
 
     [Theory]
-    [InlineData(12, "", "")]
-    [InlineData(24, AssistantModelCatalog.Gemma4Id, AssistantModelCatalog.Gemma4Id + "," + AssistantModelCatalog.Qwen38Id)]
-    [InlineData(48, AssistantModelCatalog.Qwen36MoeId, AssistantModelCatalog.Gemma4Id + "," + AssistantModelCatalog.Qwen38Id + "," + AssistantModelCatalog.Qwen36MoeId)]
+    [InlineData(7, "", "")]
+    [InlineData(12, AssistantModelCatalog.Qwen35Id, AssistantModelCatalog.Qwen35Id + "," + AssistantModelCatalog.Gemma4SmallId)]
+    [InlineData(16, AssistantModelCatalog.Qwen35Id, AssistantModelCatalog.Qwen35Id + "," + AssistantModelCatalog.Gemma4SmallId)]
+    [InlineData(24, AssistantModelCatalog.Gemma4Id, AssistantModelCatalog.Qwen35Id + "," + AssistantModelCatalog.Gemma4SmallId + "," + AssistantModelCatalog.Gemma4Id)]
     public async Task Status_marks_fit_and_the_single_recommended_model(double gpuGb, string recommended, string fitting)
     {
         _factory.Probe.Gb = gpuGb;
@@ -254,7 +255,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         _factory.Probe.Gb = 12;
         var client = AuthedClient();
 
-        var res = await client.PostAsJsonAsync("/ai/assistant/model/pull", new { model = AssistantModelCatalog.Qwen36MoeId });
+        var res = await client.PostAsJsonAsync("/ai/assistant/model/pull", new { model = AssistantModelCatalog.Gemma4Id });
 
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
@@ -271,7 +272,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     {
         _factory.Probe.Gb = gpuGb;
 
-        var res = await AuthedClient().PostAsJsonAsync("/ai/assistant/model/pull", new { model = AssistantModelCatalog.Qwen36MoeId });
+        var res = await AuthedClient().PostAsJsonAsync("/ai/assistant/model/pull", new { model = AssistantModelCatalog.Gemma4Id });
 
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
         Assert.Contains("unavailable", (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("msg").GetString());

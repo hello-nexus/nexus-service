@@ -19,7 +19,7 @@ public static class AiRoutes
         app.MapGet("/ai/status", (IConfigStore store, McpServerHost host) =>
             BuildStatus(store.Load().AiIntegration, host));
 
-        app.MapPost("/ai/config", async (AiConfigPatch body, IConfigStore store, McpServerHost host, IMcpAuditSink audit, TransferInbox notifier) =>
+        app.MapPost("/ai/config", async (AiConfigPatch body, IConfigStore store, McpServerHost host, IMcpAuditSink audit, TransferInbox notifier, Nexus.Service.Mcp.Assistant.OllamaRuntimeManager runtime) =>
         {
             var before = store.Load().AiIntegration;
             var wasEnabled = before.Enabled;
@@ -56,6 +56,7 @@ public static class AiRoutes
                 RecordLifecycleEvent(audit, isEnabled ? "ai_integration_enabled" : "ai_integration_disabled");
                 if (isEnabled)
                 {
+                    runtime.StartInstalledRuntimeInBackground();
                     NotifyUser(notifier, "AI Integration turned on",
                         "AI agents can now connect to this PC. If you did not do this, turn it off in Settings.");
                 }
