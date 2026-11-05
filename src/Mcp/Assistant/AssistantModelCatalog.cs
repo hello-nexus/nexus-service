@@ -50,22 +50,22 @@ public static class AssistantModelCatalog
         {
             Id = "qwen3.5:9b",
             Label = "Qwen3.5 9B",
-            DownloadBytes = 6_600_000_000,
+            DownloadBytes = 16_000_000_000,
             RamHint = "~7 GB RAM",
         },
         new AssistantCatalogModel
         {
-            Id = "gemma4:e4b-it-q4_K_M",
-            Label = "Gemma 4 E4B",
-            DownloadBytes = 6_600_000_000,
-            RamHint = "~8 GB RAM",
+            Id = "gemma4:26b-a4b-it-qat",
+            Label = "Gemma 4 26B A4B",
+            DownloadBytes = 16_000_000_000,
+            RamHint = "16 GB VRAM",
         },
         new AssistantCatalogModel
         {
-            Id = "bonsai-2:9b",
-            Label = "Bonsai 2 9B",
-            DownloadBytes = 3_200_000_000,
-            RamHint = "~5 GB RAM",
+            Id = "qwen3.6:35b-a3b",
+            Label = "Qwen3.6 35B A3B",
+            DownloadBytes = 23_000_000_000,
+            RamHint = "24 GB+",
         },
     };
 

@@ -124,7 +124,7 @@ public sealed class OllamaClient : IOllamaClient
     public async Task<bool> DeleteModelAsync(string model, CancellationToken ct)
     {
         var body = new OllamaDeleteRequest { Model = model };
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/api/delete")
+        using var req = new HttpRequestMessage(HttpMethod.Delete, $"{_baseUrl}/api/delete")
         {
             Content = JsonContent.Create(body, OllamaJsonContext.Default.OllamaDeleteRequest),
         };
@@ -137,6 +137,24 @@ public sealed class OllamaClient : IOllamaClient
         return true;
     }
 
+    private static bool? ReadThinkOverride()
+    {
+        try
+        {
+            var f = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "Nexus", "assistant", "think.txt");
+            if (!File.Exists(f))
+            {
+                return null;
+            }
+            var v = File.ReadAllText(f).Trim();
+            return v == "off" ? false : v == "on" ? true : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     public async Task<OllamaChatResponse> ChatAsync(
         string model, IReadOnlyList<OllamaChatMessage> messages, IReadOnlyList<OllamaToolDef>? tools, CancellationToken ct)
     {
@@ -147,6 +165,7 @@ public sealed class OllamaClient : IOllamaClient
             Tools = tools is null ? null : new List<OllamaToolDef>(tools),
             Stream = false,
             Options = new OllamaChatOptions { NumCtx = ChatContextTokens },
+            Think = ReadThinkOverride(),
         };
         using var resp = await _http.PostAsJsonAsync($"{_baseUrl}/api/chat", body, OllamaJsonContext.Default.OllamaChatRequest, ct)
             .ConfigureAwait(false);

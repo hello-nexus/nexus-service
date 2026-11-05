@@ -69,6 +69,7 @@ public sealed class OllamaChatRequest
     public List<OllamaToolDef>? Tools { get; set; }
     public bool Stream { get; set; }
     public OllamaChatOptions? Options { get; set; }
+    public bool? Think { get; set; }
 }
 
 /// <summary>Per-request model options. Ollama's default context window is far smaller than
