@@ -76,6 +76,7 @@ public sealed class OllamaRuntimeManager : IHostedService
     public const string BusyKindLoadingModel = "loadingModel";
 
     // A cold load of a large model on a slow disk can take minutes; the cap only stops a wedged runtime.
+    private static readonly TimeSpan ShutdownUnloadTimeout = TimeSpan.FromSeconds(1.5);
     private static readonly TimeSpan LoadTimeout = TimeSpan.FromMinutes(5);
 
     private const string OwnerRepo = "ollama/ollama";
@@ -194,6 +195,8 @@ public sealed class OllamaRuntimeManager : IHostedService
     {
         if (!_testHost)
         {
+            // Quits that skip the host stop (the macOS app menu's terminate:, a SIGTERM) still reach process exit.
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => StopChildForShutdown();
             _ = Task.Run(() => AutoStartInstalledRuntimeAsync(CancellationToken.None));
         }
         return Task.CompletedTask;
@@ -256,12 +259,37 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
-    public Task StopAsync(CancellationToken ct) => StopChildAsync();
+    public async Task StopAsync(CancellationToken ct)
+    {
+        await UnloadAllForShutdownAsync().ConfigureAwait(false);
+        await StopChildAsync().ConfigureAwait(false);
+    }
+
+    /// <summary>Models stay resident until unloaded, so every quit path evicts them before the exit.
+    /// Best effort and bounded: a wedged runtime must not hold the shutdown.</summary>
+    private async Task UnloadAllForShutdownAsync()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(ShutdownUnloadTimeout);
+            await UnloadAllModelsAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
+    }
 
     /// <summary>Synchronous shutdown path for the Windows fast-teardown route
     /// (no hosted StopAsync runs there).</summary>
     public void StopChildForShutdown()
     {
+        try
+        {
+            UnloadAllForShutdownAsync().Wait(ShutdownUnloadTimeout + TimeSpan.FromSeconds(1));
+        }
+        catch
+        {
+        }
         IOllamaProcessHandle? handle;
         lock (_lock)
         {

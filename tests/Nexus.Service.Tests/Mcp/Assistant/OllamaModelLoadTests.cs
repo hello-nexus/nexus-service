@@ -142,6 +142,33 @@ public sealed class OllamaModelLoadTests : IDisposable
     }
 
     [Fact]
+    public async Task Shutdown_evicts_every_loaded_model_before_the_runtime_goes_away()
+    {
+        var client = new FakeRuntimeClient { Loaded = { Small, Qwen } };
+        var manager = Running(client, NewStore());
+
+        manager.StopChildForShutdown();
+
+        Assert.Empty(client.Loaded);
+        Assert.Equal(new[] { "unload:" + Small, "unload:" + Qwen }, client.Calls);
+
+        client.Loaded.Add(Small);
+        client.Calls.Clear();
+        await manager.StopAsync(CancellationToken.None);
+        Assert.Equal(new[] { "unload:" + Small }, client.Calls);
+    }
+
+    [Fact]
+    public void Shutdown_with_nothing_loaded_or_no_runtime_does_nothing()
+    {
+        var client = new FakeRuntimeClient();
+        Running(client, NewStore()).StopChildForShutdown();
+        Running(client, NewStore(), attach: false).StopChildForShutdown();
+
+        Assert.Empty(client.Calls);
+    }
+
+    [Fact]
     public async Task Loaded_listing_reports_only_catalog_models()
     {
         var client = new FakeRuntimeClient { Loaded = { "someone-elses-model:7b", Small } };

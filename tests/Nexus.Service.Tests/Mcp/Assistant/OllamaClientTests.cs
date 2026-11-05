@@ -203,7 +203,8 @@ public sealed class OllamaClientTests
         await client.ChatAsync("m", new[] { new OllamaChatMessage { Role = "user", Content = "hi" } }, tools: null, CancellationToken.None);
         await client.LoadModelAsync("m", CancellationToken.None);
 
-        Assert.Contains("\"keep_alive\":\"" + OllamaClient.ChatKeepAlive + "\"", chat, StringComparison.Ordinal);
+        Assert.Equal("-1m", OllamaClient.ChatKeepAlive);
+        Assert.Contains("\"keep_alive\":\"-1m\"", chat, StringComparison.Ordinal);
         Assert.Equal("{\"model\":\"m\",\"prompt\":\"\",\"stream\":false,\"keep_alive\":\"" + OllamaClient.ChatKeepAlive + "\"}", generate);
     }
 

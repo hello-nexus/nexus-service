@@ -51,9 +51,10 @@ public sealed class OllamaClient : IOllamaClient
     /// thousand tokens, and reasoning models spend thousands more before answering.</summary>
     public const int ChatContextTokens = 16384;
 
-    /// <summary>How long a model stays resident after a chat or a warm load. Matches Ollama's own
-    /// default, stated explicitly so the chat and the load route can never drift apart.</summary>
-    public const string ChatKeepAlive = "5m";
+    /// <summary>A negative duration keeps the model resident until it is unloaded (Ollama's documented
+    /// "never expire" form). Sent on chat and on the warm load, so a model stays loaded until the user
+    /// unloads it or Nexus quits; the manager unloads on shutdown.</summary>
+    public const string ChatKeepAlive = "-1m";
 
     /// <summary>keep_alive value that evicts the model at once.</summary>
     public const string UnloadKeepAlive = "0s";
