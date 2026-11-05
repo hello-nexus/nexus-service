@@ -139,6 +139,8 @@ public sealed class MultiplexHub
     {
         PanelTopics.PairCodeRequest,
         PanelTopics.Hotkeys,
+        // Carries authored recipes and request ids, and its subscriber count decides whether a compile can be answered.
+        Nexus.Service.Lighting.CustomEffects.StudioCompileBroker.Topic,
     };
 
     public Task HandleClientAsync(WebSocket socket, string? phoneSessionId, CancellationToken cancellationToken = default)

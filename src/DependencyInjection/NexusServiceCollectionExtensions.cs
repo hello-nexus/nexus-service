@@ -679,6 +679,8 @@ public static class NexusServiceCollectionExtensions
             var gpu = sp.GetRequiredService<Nexus.Service.Lighting.Engine.Gpu.GpuContext>();
             return frag => Nexus.Service.Lighting.Engine.Gpu.ShaderEffect.ValidateFragment(gpu, frag);
         });
+        services.AddSingleton<Nexus.Service.Lighting.CustomEffects.StudioCompileBroker>(sp => new Nexus.Service.Lighting.CustomEffects.StudioCompileBroker(sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
+        services.AddSingleton<Nexus.Service.Lighting.CustomEffects.StudioEffectAuthor>();
         services.AddSingleton<Nexus.Service.Lighting.Scene.LightingSceneService>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Lighting.Scene.LightingSceneService>());
         // Community LED mappings: resolver state for contributor frames, the
@@ -2988,6 +2990,8 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetProcessInfoTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.AddMonitoringEventTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.CalibrateFansTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.GetStudioAuthoringGuideTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.CreateStudioEffectTool>();
 
         services.AddSingleton<Nexus.Service.Mcp.McpToolRegistry>();
         services.AddSingleton<Nexus.Service.Mcp.McpServerHost>();
