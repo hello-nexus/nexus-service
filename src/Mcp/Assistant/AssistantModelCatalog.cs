@@ -67,6 +67,20 @@ public static class AssistantModelCatalog
             DownloadBytes = 23_000_000_000,
             RamHint = "24 GB+",
         },
+        new AssistantCatalogModel
+        {
+            Id = "isotnek/qwen3.6-27b-batiai-iq3",
+            Label = "Qwen3.6 27B IQ3",
+            DownloadBytes = 11_000_000_000,
+            RamHint = "16 GB VRAM",
+        },
+        new AssistantCatalogModel
+        {
+            Id = "byczech/qwen3.6-16G-UD-IQ3_S:35b",
+            Label = "Qwen3.6 35B A3B IQ3_S",
+            DownloadBytes = 14_000_000_000,
+            RamHint = "16 GB VRAM",
+        },
     };
 
     public static bool IsKnownModel(string id)
