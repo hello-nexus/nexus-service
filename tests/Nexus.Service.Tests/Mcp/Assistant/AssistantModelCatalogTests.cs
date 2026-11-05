@@ -62,7 +62,7 @@ public sealed class SensorGpuMemoryProbeTests
         {
             Gpu(false, Mem("GPU Memory Total", 16384f, "MB")),
             Gpu(false, Mem("GPU Memory", 24f, "GB")),
-            Gpu(true, Mem("GPU Memory Total", 65536f, "MB")),
+            Gpu(true, Mem("GPU Memory Total", 512f, "MB")),
             Gpu(false, Mem("D3D Shared Memory Total", 65536f, "MB")),
             Gpu(false, Mem("GPU Memory Used", 9999f, "MB")),
         };
