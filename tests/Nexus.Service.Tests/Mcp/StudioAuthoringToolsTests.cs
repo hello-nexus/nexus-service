@@ -156,6 +156,24 @@ public sealed class StudioAuthoringToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task Apply_clamps_out_of_range_recipe_numbers_instead_of_overflowing()
+    {
+        var broker = NewBroker();
+        ConnectDashboard(broker, GoodReply);
+        var tool = new CreateStudioEffectTool(NewAuthor(broker));
+        const string wild = "{\"blocks\":[{\"type\":\"plasma\"},{\"type\":\"wheelcolor\"}],\"hue\":1e300,\"colorize\":-5,\"saturation\":1e300,\"contrast\":-1e300,\"speed\":1e300}";
+        var result = await tool.ExecuteAsync(Args(new { name = "Wild", recipe = JsonDocument.Parse(wild).RootElement, apply = true }), CancellationToken.None);
+
+        Assert.False(result.IsError, result.Text);
+        var start = Assert.Single(_lighting.StartAnimateCalls);
+        Assert.Equal(100, start.Speed);
+        Assert.Equal(1f, start.Hue);
+        Assert.Equal(0f, start.Colorize);
+        Assert.Equal(2f, start.Saturation);
+        Assert.Equal(0f, start.Contrast);
+    }
+
+    [Fact]
     public async Task Create_without_apply_does_not_start_lighting()
     {
         var broker = NewBroker();

@@ -145,18 +145,24 @@ public sealed class StudioEffectAuthor
         {
             Effect = key,
             Intensity = look.Intensity,
-            Speed = (int)Math.Round(Num(root, "speed", look.Speed)),
-            Hue = (float)Num(root, "hue", look.Hue),
-            Colorize = (float)Num(root, "colorize", look.Colorize),
-            Saturation = (float)Num(root, "saturation", look.Saturation),
-            Contrast = (float)Num(root, "contrast", look.Contrast),
+            Speed = (int)Math.Round(Num(root, "speed", look.Speed, 0, MaxSpeed)),
+            Hue = (float)Num(root, "hue", look.Hue, 0, 1),
+            Colorize = (float)Num(root, "colorize", look.Colorize, 0, 1),
+            Saturation = (float)Num(root, "saturation", look.Saturation, 0, MaxGain),
+            Contrast = (float)Num(root, "contrast", look.Contrast, 0, MaxGain),
             Persist = true,
         });
         PanelTopics.BroadcastLighting(_hub);
     }
 
-    private static double Num(JsonElement root, string name, double fallback) =>
-        root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) && double.IsFinite(d) ? d : fallback;
+    // The stored recipe is the caller's raw JSON, so the running look clamps before any int or float cast.
+    private const int MaxSpeed = 100;
+    private const double MaxGain = 2;
+
+    private static double Num(JsonElement root, string name, double fallback, double min, double max) =>
+        Math.Clamp(
+            root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var d) && double.IsFinite(d) ? d : fallback,
+            min, max);
 
     private bool OwnsUnchanged(string id) =>
         _lastWritten.TryGetValue(id, out var stamp) && _store.Get(id) is { } e && e.UpdatedAt == stamp;
