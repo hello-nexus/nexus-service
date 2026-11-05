@@ -32,12 +32,12 @@ public sealed class WingmanServiceTests : IDisposable
             new WingmanStreamStore(Path.Combine(_dir, "stream.json")));
 
     [Fact]
-    public void Defaults_to_the_first_ollama_provider_at_medium_with_its_default_model()
+    public async Task Defaults_to_the_first_ollama_provider_at_medium_with_its_default_model()
     {
         var store = NewStore();
         var service = NewService(store, new FakeProvider("cloud", "claude-haiku-5-5"), new FakeProvider("ollama", "qwen3.5:4b"));
 
-        var status = service.GetStatus();
+        var status = (await service.GetStatusAsync());
 
         Assert.Equal("ollama", status.Provider);
         Assert.Equal("qwen3.5:4b", status.Model);
@@ -46,14 +46,14 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Fact]
-    public void Switching_provider_selects_that_providers_default_model_and_persists()
+    public async Task Switching_provider_selects_that_providers_default_model_and_persists()
     {
         var store = NewStore();
         var service = NewService(store, new FakeProvider("ollama", "qwen3.5:4b"), new FakeProvider("claude-cli", "claude-haiku-5-5"));
 
         Assert.Null(service.SetConfig(new WingmanConfigRequest { Provider = "claude-cli", Effort = "low" }));
 
-        var status = NewService(store, new FakeProvider("ollama", "qwen3.5:4b"), new FakeProvider("claude-cli", "claude-haiku-5-5")).GetStatus();
+        var status = await NewService(store, new FakeProvider("ollama", "qwen3.5:4b"), new FakeProvider("claude-cli", "claude-haiku-5-5")).GetStatusAsync();
         Assert.Equal("claude-cli", status.Provider);
         Assert.Equal("claude-haiku-5-5", status.Model);
         Assert.Equal("low", status.Effort);
@@ -130,13 +130,13 @@ public sealed class WingmanServiceTests : IDisposable
 
         var first = service.AskAsync("one", CancellationToken.None);
         await provider.Started.Task;
-        Assert.True(service.GetStatus().Busy);
+        Assert.True((await service.GetStatusAsync()).Busy);
         var second = await service.AskAsync("two", CancellationToken.None);
         gate.SetResult();
         await first;
 
         Assert.Equal(WingmanAskKind.Busy, second.Kind);
-        Assert.False(service.GetStatus().Busy);
+        Assert.False((await service.GetStatusAsync()).Busy);
         Assert.Equal(1, provider.Calls);
     }
 
@@ -162,7 +162,9 @@ public sealed class WingmanServiceTests : IDisposable
         Assert.Equal(WingmanAskKind.Invalid, (await NewService(NewStore(), provider).AskAsync("  ", CancellationToken.None)).Kind);
         Assert.Equal(WingmanAskKind.Invalid, (await NewService(NewStore(enabled: false), provider).AskAsync("hi", CancellationToken.None)).Kind);
         provider.Available = false;
-        Assert.Equal(WingmanAskKind.Invalid, (await NewService(NewStore(), provider).AskAsync("hi", CancellationToken.None)).Kind);
+        var unavailable = await NewService(NewStore(), provider).AskAsync("hi", CancellationToken.None);
+        Assert.Equal(WingmanAskKind.Unavailable, unavailable.Kind);
+        Assert.Equal(WingmanReasons.ProviderUnavailable, unavailable.Code);
         Assert.Equal(0, provider.Calls);
     }
 
@@ -173,7 +175,7 @@ public sealed class WingmanServiceTests : IDisposable
         var providers = new[] { new FakeProvider("ollama", "m"), new FakeProvider("cloud", "c") };
         var service = NewService(store, providers);
 
-        var off = service.GetStatus();
+        var off = (await service.GetStatusAsync());
         Assert.False(off.Enabled);
         Assert.False(off.Available);
         Assert.All(off.Providers, p => Assert.True(p.Available));
@@ -186,7 +188,7 @@ public sealed class WingmanServiceTests : IDisposable
         }
 
         store.Update(s => s.AiIntegration.Enabled = true);
-        var on = service.GetStatus();
+        var on = (await service.GetStatusAsync());
         Assert.True(on.Enabled);
         Assert.True(on.Available);
     }
@@ -201,7 +203,7 @@ public sealed class WingmanServiceTests : IDisposable
 
         Assert.Equal(WingmanAskKind.Done, outcome.Kind);
         Assert.Contains("boom", outcome.Exchange!.Error);
-        Assert.False(service.GetStatus().Busy);
+        Assert.False((await service.GetStatusAsync()).Busy);
     }
 
     [Fact]
@@ -254,17 +256,17 @@ public sealed class WingmanServiceTests : IDisposable
         var gate = new TaskCompletionSource();
         var provider = new FakeProvider("ollama", "m") { Gate = gate.Task };
         var service = NewService(NewStore(), provider);
-        Assert.Null(service.GetStatus().Pending);
+        Assert.Null((await service.GetStatusAsync()).Pending);
 
         var running = service.AskAsync(" fix my fans ", CancellationToken.None);
         await provider.Started.Task;
-        var pending = service.GetStatus().Pending;
+        var pending = (await service.GetStatusAsync()).Pending;
         gate.SetResult();
         await running;
 
         Assert.Equal("fix my fans", pending!.Question);
         Assert.True(pending.StartedAt <= DateTimeOffset.UtcNow);
-        Assert.Null(service.GetStatus().Pending);
+        Assert.Null((await service.GetStatusAsync()).Pending);
         Assert.Single(service.Stream.Page(10, null).Exchanges);
     }
 
@@ -279,8 +281,8 @@ public sealed class WingmanServiceTests : IDisposable
         var outcome = await service.AskAsync("hi", CancellationToken.None);
 
         Assert.NotNull(outcome.Exchange!.Error);
-        Assert.Null(service.GetStatus().Pending);
-        Assert.False(service.GetStatus().Busy);
+        Assert.Null((await service.GetStatusAsync()).Pending);
+        Assert.False((await service.GetStatusAsync()).Busy);
     }
 
     [Fact]

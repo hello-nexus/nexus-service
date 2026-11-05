@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -89,12 +91,51 @@ public static class AiAssistantRoutes
             {
                 return Results.Json(ApiResponse.Fail("Unknown model."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
-            store.Update(s => s.AiIntegration.AssistantActiveModel = body.Model);
+            // Wingman reads its own WingmanModel first, so a select that left it behind would not change the model it uses.
+            store.Update(s =>
+            {
+                s.AiIntegration.AssistantActiveModel = body.Model;
+                if (s.AiIntegration.WingmanProvider is "" or "ollama")
+                {
+                    s.AiIntegration.WingmanModel = body.Model;
+                }
+            });
+            return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
+        });
+
+        app.MapPost("/ai/assistant/model/load", async (AssistantModelLoadRequest body, OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
+        {
+            if (string.IsNullOrWhiteSpace(body.Model) || !AssistantModelCatalog.IsKnownModel(body.Model))
+            {
+                return Results.Json(ApiResponse.Fail("Unknown model."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+            }
+            // Like pull, the load must not be aborted by a client navigating away mid-evict.
+            var result = await runtime.LoadModelAsync(body.Model, CancellationToken.None);
+            switch (result)
+            {
+                case LoadModelResult.NotInstalled:
+                    return Results.Json(ApiResponse.Fail("Model is not installed."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+                case LoadModelResult.Busy:
+                    return Results.Json(ApiResponse.Fail("Another assistant operation is already running."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                case LoadModelResult.RuntimeNotRunning:
+                    return Results.Json(ApiResponse.Fail("The runtime is not running."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                case LoadModelResult.Failed:
+                    return Results.Json(ApiResponse.Fail("The model could not be loaded."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status500InternalServerError);
+                default:
+                    return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
+            }
+        });
+
+        app.MapPost("/ai/assistant/model/unload", async (OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct) =>
+        {
+            await runtime.UnloadAllModelsAsync(CancellationToken.None);
             return Results.Json(await BuildStatusAsync(runtime, store, gpu, ct), AppJsonContext.Default.AssistantStatusResponse);
         });
     }
 
-    private static async Task<AssistantStatusResponse> BuildStatusAsync(OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct)
+    private const double BytesPerGb = 1024.0 * 1024.0 * 1024.0;
+
+    internal static async Task<AssistantStatusResponse> BuildStatusAsync(OllamaRuntimeManager runtime, IConfigStore store, IGpuMemoryProbe gpu, CancellationToken ct)
     {
         var installed = await runtime.ListInstalledModelsAsync(ct);
         var installedDtos = new List<AssistantInstalledModelDto>(installed.Count);
@@ -120,6 +161,7 @@ public static class AiAssistantRoutes
             });
         }
 
+        var loaded = (await runtime.ListLoadedCatalogModelsAsync(ct)).FirstOrDefault();
         var snap = runtime.GetSnapshot();
         return new AssistantStatusResponse
         {
@@ -131,6 +173,15 @@ public static class AiAssistantRoutes
             ActiveModel = store.Load().AiIntegration.AssistantActiveModel,
             Catalog = catalog,
             GpuMemoryGb = gpuMemoryGb,
+            GpuMemoryUsedGb = gpu.LargestGpuMemoryUsedGb(),
+            LoadedModel = loaded is null
+                ? null
+                : new AssistantLoadedModelDto
+                {
+                    Id = OllamaRuntimeManager.LoadedId(loaded),
+                    VramGb = Math.Round(loaded.SizeVram / BytesPerGb, 2),
+                    SizeGb = Math.Round(loaded.Size / BytesPerGb, 2),
+                },
             Pull = runtime.PullProgress,
             PullError = runtime.PullError,
             Busy = snap.BusyKind is { } kind

@@ -182,6 +182,49 @@ public sealed class OllamaClientTests
         Assert.Contains("\"options\":{\"num_ctx\":" + OllamaClient.ChatContextTokens + "}", sent, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ChatAsync_sends_the_same_keep_alive_the_warm_load_uses()
+    {
+        string? chat = null;
+        string? generate = null;
+        var body = "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}";
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            var text = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (req.RequestUri!.AbsolutePath == "/api/chat")
+            {
+                chat = text;
+                return Json(HttpStatusCode.OK, body);
+            }
+            generate = text;
+            return Json(HttpStatusCode.OK, "{}");
+        })), Port);
+
+        await client.ChatAsync("m", new[] { new OllamaChatMessage { Role = "user", Content = "hi" } }, tools: null, CancellationToken.None);
+        await client.LoadModelAsync("m", CancellationToken.None);
+
+        Assert.Contains("\"keep_alive\":\"" + OllamaClient.ChatKeepAlive + "\"", chat, StringComparison.Ordinal);
+        Assert.Equal("{\"model\":\"m\",\"prompt\":\"\",\"stream\":false,\"keep_alive\":\"" + OllamaClient.ChatKeepAlive + "\"}", generate);
+    }
+
+    [Fact]
+    public async Task UnloadModelAsync_sends_an_empty_generate_with_keep_alive_zero()
+    {
+        string? sent = null;
+        string? path = null;
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            path = req.RequestUri!.AbsolutePath;
+            sent = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json(HttpStatusCode.OK, "{}");
+        })), Port);
+
+        await client.UnloadModelAsync("m", CancellationToken.None);
+
+        Assert.Equal("/api/generate", path);
+        Assert.Equal("{\"model\":\"m\",\"prompt\":\"\",\"stream\":false,\"keep_alive\":\"0s\"}", sent);
+    }
+
     private static HttpResponseMessage Json(HttpStatusCode status, string body) =>
         new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 

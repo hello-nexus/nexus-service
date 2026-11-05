@@ -9,9 +9,10 @@ using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Wingman;
 
-public enum WingmanAskKind { Done, Invalid, Busy }
+public enum WingmanAskKind { Done, Invalid, Busy, Unavailable }
 
-public readonly record struct WingmanAskOutcome(WingmanAskKind Kind, WingmanExchange? Exchange, string? Reason);
+/// <summary>Reason is the human message; Code is the WingmanReasons code, set for Unavailable.</summary>
+public readonly record struct WingmanAskOutcome(WingmanAskKind Kind, WingmanExchange? Exchange, string? Reason, string? Code = null);
 
 /// <summary>Owns the one-job-at-a-time rule, the persisted provider/model/effort
 /// choice, context assembly and the stream. Providers do the model work.</summary>
@@ -51,14 +52,16 @@ public sealed class WingmanService
         return (provider, model, effort);
     }
 
-    public WingmanStatusResponse GetStatus()
+    public async Task<WingmanStatusResponse> GetStatusAsync(CancellationToken ct = default)
     {
         var (provider, model, effort) = Resolve();
         var enabled = _store.Load().AiIntegration.Enabled;
+        var reason = enabled ? await provider.UnavailableReasonAsync(model, ct).ConfigureAwait(false) : WingmanReasons.Disabled;
         var status = new WingmanStatusResponse
         {
             Enabled = enabled,
-            Available = enabled && provider.IsAvailable,
+            Available = reason is null,
+            Reason = reason,
             Busy = Volatile.Read(ref _busy) != 0,
             Pending = Volatile.Read(ref _pending),
             Provider = provider.Id,
@@ -134,9 +137,10 @@ public sealed class WingmanService
             return new(WingmanAskKind.Invalid, null, "AI Integration is turned off. Enable it in settings to use Wingman.");
         }
         var (provider, model, effort) = Resolve();
-        if (!provider.IsAvailable)
+        var unavailable = await provider.UnavailableReasonAsync(model, ct).ConfigureAwait(false);
+        if (unavailable is not null)
         {
-            return new(WingmanAskKind.Invalid, null, $"{provider.Label} is not available.");
+            return new(WingmanAskKind.Unavailable, null, WingmanReasons.Message(unavailable), unavailable);
         }
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
         {

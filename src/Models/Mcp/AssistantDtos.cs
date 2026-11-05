@@ -18,8 +18,28 @@ public sealed class AssistantStatusResponse
     /// <summary>Dedicated memory of the largest single GPU in GB (75% of RAM on Apple Silicon); null when unknown.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
     public double? GpuMemoryGb { get; set; }
+    /// <summary>Memory in use, all processes, on the same GPU GpuMemoryGb describes; null when unknown.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    public double? GpuMemoryUsedGb { get; set; }
+    /// <summary>The catalog model currently resident in the managed runtime; null when none or the runtime is down.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    public AssistantLoadedModelDto? LoadedModel { get; set; }
     public AssistantBusyDto? Busy { get; set; }
     public string? LastError { get; set; }
+}
+
+public sealed class AssistantLoadedModelDto
+{
+    public string Id { get; set; } = "";
+    /// <summary>GPU-resident part of the model, in GB (1024^3 bytes).</summary>
+    public double VramGb { get; set; }
+    /// <summary>Total loaded size, in GB (1024^3 bytes). Larger than VramGb when part spilled to CPU.</summary>
+    public double SizeGb { get; set; }
+}
+
+public sealed class AssistantModelLoadRequest
+{
+    public string Model { get; set; } = "";
 }
 
 public sealed class AssistantDownloadProgressDto
@@ -53,7 +73,7 @@ public sealed class AssistantErrorResponse
     public string Error { get; set; } = "";
 }
 
-/// <summary>"installingRuntime" | "removingRuntime" | "pullingModel" | "removingModel". Model is set while a download is queued behind a runtime install.</summary>
+/// <summary>"installingRuntime" | "removingRuntime" | "pullingModel" | "removingModel" | "loadingModel". Model is set while a download is queued behind a runtime install.</summary>
 public sealed class AssistantBusyDto
 {
     public string Kind { get; set; } = "";

@@ -35,6 +35,12 @@ public interface IOllamaClient
     /// <summary>True on 200, false on 404 (model not installed).</summary>
     Task<bool> DeleteModelAsync(string model, CancellationToken ct);
 
+    /// <summary>Loads the model into memory with an empty generate and the chat keep_alive.</summary>
+    Task LoadModelAsync(string model, CancellationToken ct);
+
+    /// <summary>Evicts the model from memory (keep_alive 0).</summary>
+    Task UnloadModelAsync(string model, CancellationToken ct);
+
     Task<OllamaChatResponse> ChatAsync(
         string model, IReadOnlyList<OllamaChatMessage> messages, IReadOnlyList<OllamaToolDef>? tools, CancellationToken ct);
 }
@@ -44,6 +50,13 @@ public sealed class OllamaClient : IOllamaClient
     /// <summary>Context window requested on every chat. The tool definitions alone are several
     /// thousand tokens, and reasoning models spend thousands more before answering.</summary>
     public const int ChatContextTokens = 16384;
+
+    /// <summary>How long a model stays resident after a chat or a warm load. Matches Ollama's own
+    /// default, stated explicitly so the chat and the load route can never drift apart.</summary>
+    public const string ChatKeepAlive = "5m";
+
+    /// <summary>keep_alive value that evicts the model at once.</summary>
+    public const string UnloadKeepAlive = "0s";
 
     private readonly HttpClient _http;
     private readonly string _baseUrl;
@@ -137,6 +150,18 @@ public sealed class OllamaClient : IOllamaClient
         return true;
     }
 
+    public Task LoadModelAsync(string model, CancellationToken ct) => GenerateAsync(model, ChatKeepAlive, ct);
+
+    public Task UnloadModelAsync(string model, CancellationToken ct) => GenerateAsync(model, UnloadKeepAlive, ct);
+
+    private async Task GenerateAsync(string model, string keepAlive, CancellationToken ct)
+    {
+        var body = new OllamaGenerateRequest { Model = model, Prompt = "", Stream = false, KeepAlive = keepAlive };
+        using var resp = await _http.PostAsJsonAsync($"{_baseUrl}/api/generate", body, OllamaJsonContext.Default.OllamaGenerateRequest, ct)
+            .ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+    }
+
     public async Task<OllamaChatResponse> ChatAsync(
         string model, IReadOnlyList<OllamaChatMessage> messages, IReadOnlyList<OllamaToolDef>? tools, CancellationToken ct)
     {
@@ -147,6 +172,7 @@ public sealed class OllamaClient : IOllamaClient
             Tools = tools is null ? null : new List<OllamaToolDef>(tools),
             Stream = false,
             Options = new OllamaChatOptions { NumCtx = ChatContextTokens },
+            KeepAlive = ChatKeepAlive,
         };
         using var resp = await _http.PostAsJsonAsync($"{_baseUrl}/api/chat", body, OllamaJsonContext.Default.OllamaChatRequest, ct)
             .ConfigureAwait(false);

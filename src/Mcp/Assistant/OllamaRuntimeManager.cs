@@ -24,6 +24,15 @@ using Nexus.Service.Update;
 
 namespace Nexus.Service.Mcp.Assistant;
 
+public enum LoadModelResult
+{
+    Loaded,
+    RuntimeNotRunning,
+    NotInstalled,
+    Busy,
+    Failed,
+}
+
 public enum AssistantRuntimeState
 {
     NotInstalled,
@@ -64,6 +73,10 @@ public sealed class OllamaRuntimeManager : IHostedService
     public const string BusyKindRemovingRuntime = "removingRuntime";
     public const string BusyKindPullingModel = "pullingModel";
     public const string BusyKindRemovingModel = "removingModel";
+    public const string BusyKindLoadingModel = "loadingModel";
+
+    // A cold load of a large model on a slow disk can take minutes; the cap only stops a wedged runtime.
+    private static readonly TimeSpan LoadTimeout = TimeSpan.FromMinutes(5);
 
     private const string OwnerRepo = "ollama/ollama";
     private const string PinnedFallbackVersion = "v0.32.1";
@@ -554,6 +567,93 @@ public sealed class OllamaRuntimeManager : IHostedService
         {
             EndBusy();
             BroadcastProgress();
+        }
+    }
+
+    /// <summary>Loaded models that are catalog models, from the runtime's /api/ps; empty when the
+    /// runtime is not running. Models the user loaded outside Nexus are not reported.</summary>
+    public async Task<IReadOnlyList<OllamaModelInfo>> ListLoadedCatalogModelsAsync(CancellationToken ct)
+    {
+        var client = Client;
+        if (client is null)
+        {
+            return Array.Empty<OllamaModelInfo>();
+        }
+        try
+        {
+            var loaded = await client.ListLoadedModelsAsync(ct).ConfigureAwait(false);
+            return loaded.Where(m => AssistantModelCatalog.IsKnownModel(LoadedId(m))).ToList();
+        }
+        catch
+        {
+            return Array.Empty<OllamaModelInfo>();
+        }
+    }
+
+    internal static string LoadedId(OllamaModelInfo m) => m.Model.Length > 0 ? m.Model : m.Name;
+
+    /// <summary>Warm-loads an installed model after evicting every other loaded model, so two
+    /// models never compete for GPU memory.</summary>
+    public async Task<LoadModelResult> LoadModelAsync(string model, CancellationToken ct)
+    {
+        var client = Client;
+        if (client is null)
+        {
+            return LoadModelResult.RuntimeNotRunning;
+        }
+        if (!TryBeginBusy(BusyKindLoadingModel, model))
+        {
+            return LoadModelResult.Busy;
+        }
+        BroadcastProgress();
+        try
+        {
+            var installed = await SafeListAsync(client, ct).ConfigureAwait(false);
+            if (!installed.Any(m => string.Equals(LoadedId(m), model, StringComparison.Ordinal)))
+            {
+                return LoadModelResult.NotInstalled;
+            }
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(LoadTimeout);
+            var loaded = await client.ListLoadedModelsAsync(cts.Token).ConfigureAwait(false);
+            foreach (var other in loaded.Where(m => !string.Equals(LoadedId(m), model, StringComparison.Ordinal)))
+            {
+                await client.UnloadModelAsync(LoadedId(other), cts.Token).ConfigureAwait(false);
+            }
+            await client.LoadModelAsync(model, cts.Token).ConfigureAwait(false);
+            return LoadModelResult.Loaded;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            ServiceLog.Warn($"[assistant] load {model} failed: {ex.GetType().Name}: {ex.Message}");
+            return LoadModelResult.Failed;
+        }
+        finally
+        {
+            EndBusy();
+            BroadcastProgress();
+        }
+    }
+
+    /// <summary>Evicts every loaded model; a no-op when nothing is loaded or the runtime is down.</summary>
+    public async Task UnloadAllModelsAsync(CancellationToken ct)
+    {
+        var client = Client;
+        if (client is null)
+        {
+            return;
+        }
+        try
+        {
+            var loaded = await client.ListLoadedModelsAsync(ct).ConfigureAwait(false);
+            foreach (var m in loaded)
+            {
+                await client.UnloadModelAsync(LoadedId(m), ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            ServiceLog.Warn($"[assistant] unload failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
 

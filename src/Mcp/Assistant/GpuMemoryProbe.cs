@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Sensors;
@@ -16,6 +17,10 @@ public interface IGpuMemoryProbe
     /// <summary>True when the GPU behind <see cref="LargestGpuMemoryGb"/> is an integrated one
     /// with a BIOS carve-out. The Ollama runtime drops integrated GPUs unless told otherwise.</summary>
     bool LargestGpuIsIntegrated() => false;
+
+    /// <summary>Total memory in use, all processes, on the GPU behind <see cref="LargestGpuMemoryGb"/>;
+    /// null when unknown. Read live (cached for seconds), unlike the total.</summary>
+    double? LargestGpuMemoryUsedGb() => null;
 }
 
 /// <summary>
@@ -32,12 +37,18 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(5);
     // Short, so a startup read taken before the sensor providers list any GPU is retried soon.
     private static readonly TimeSpan UnknownCacheTtl = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan UsedCacheTtl = TimeSpan.FromSeconds(3);
+    internal const string UsedSensorName = "GPU Memory Used";
+    internal const string IntegratedUsedSensorName = "D3D Dedicated Memory Used";
 
     private readonly ISensorProvider _sensors;
     private readonly object _gate = new();
     private DateTime _cachedAt = DateTime.MinValue;
     private double? _cached;
     private bool _cachedIntegrated;
+    private GpuReadout? _cachedGpu;
+    private DateTime _usedAt = DateTime.MinValue;
+    private double? _used;
 
     public SensorGpuMemoryProbe(ISensorProvider sensors)
     {
@@ -62,31 +73,84 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
         }
     }
 
+    public double? LargestGpuMemoryUsedGb()
+    {
+        lock (_gate)
+        {
+            Refresh();
+            if (_cachedGpu is null)
+            {
+                return null;
+            }
+            if (DateTime.UtcNow - _usedAt < UsedCacheTtl)
+            {
+                return _used;
+            }
+            _used = ReadUsed(_cachedGpu);
+            _usedAt = DateTime.UtcNow;
+            return _used;
+        }
+    }
+
+    private double? ReadUsed(GpuReadout chosen)
+    {
+        try
+        {
+            // The cached readout is a snapshot; match the live one by id so the value is current.
+            var live = _sensors.GetGpus().FirstOrDefault(g => g.Id == chosen.Id && g.Name == chosen.Name);
+            return live is null ? null : UsedGb(live);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static double? UsedGb(GpuReadout gpu)
+    {
+        var name = gpu.Integrated ? IntegratedUsedSensorName : UsedSensorName;
+        foreach (var sensor in gpu.Sensors)
+        {
+            if (sensor.Type is not ("SmallData" or "Data") || !string.Equals(sensor.Name, name, StringComparison.OrdinalIgnoreCase) || sensor.Value < 0f)
+            {
+                continue;
+            }
+            return sensor.Units switch
+            {
+                "MB" or "MiB" => sensor.Value / 1024.0,
+                "GB" or "GiB" => sensor.Value,
+                _ => null,
+            };
+        }
+        return null;
+    }
+
     private void Refresh()
     {
         if (DateTime.UtcNow - _cachedAt < (_cached is null ? UnknownCacheTtl : CacheTtl))
         {
             return;
         }
-        (_cached, _cachedIntegrated) = Read();
+        (_cached, _cachedIntegrated, _cachedGpu) = Read();
+        _usedAt = DateTime.MinValue;
         _cachedAt = DateTime.UtcNow;
     }
 
-    private (double? Gb, bool Integrated) Read()
+    private (double? Gb, bool Integrated, GpuReadout? Gpu) Read()
     {
         try
         {
 #if MACOS
             if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64)
             {
-                return (FromAppleUnifiedMemory(Platform.Mac.MachStats.GetPhysicalMemory()), false);
+                return (FromAppleUnifiedMemory(Platform.Mac.MachStats.GetPhysicalMemory()), false, null);
             }
 #endif
-            return Evaluate(_sensors.GetGpus());
+            return Pick(_sensors.GetGpus());
         }
         catch
         {
-            return (null, false);
+            return (null, false, null);
         }
     }
 
@@ -97,8 +161,15 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
 
     internal static (double? Gb, bool Integrated) Evaluate(IReadOnlyList<GpuReadout> gpus)
     {
+        var (gb, integrated, _) = Pick(gpus);
+        return (gb, integrated);
+    }
+
+    private static (double? Gb, bool Integrated, GpuReadout? Gpu) Pick(IReadOnlyList<GpuReadout> gpus)
+    {
         double? best = null;
         var bestIntegrated = false;
+        GpuReadout? bestGpu = null;
         foreach (var gpu in gpus)
         {
             var gb = gpu.Integrated ? IntegratedDedicatedGb(gpu) : LargestDedicatedGb(gpu, dedicatedNamedOnly: false);
@@ -110,9 +181,10 @@ public sealed class SensorGpuMemoryProbe : IGpuMemoryProbe
             {
                 best = gb;
                 bestIntegrated = gpu.Integrated;
+                bestGpu = gpu;
             }
         }
-        return (best, bestIntegrated);
+        return (best, bestIntegrated, bestGpu);
     }
 
     // Prefers the explicit dedicated total: the generic total can include shared memory on an APU.

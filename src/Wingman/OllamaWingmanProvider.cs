@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -35,6 +36,29 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
     public string Id => ProviderId;
     public string Label => "Local (Ollama)";
     public bool IsAvailable => _runtime.State == AssistantRuntimeState.Running && _runtime.Client is not null;
+
+    public async Task<string?> UnavailableReasonAsync(string model, CancellationToken ct)
+    {
+        var snap = _runtime.GetSnapshot();
+        var pulling = _runtime.QueuedPullModel is not null || snap.BusyKind == OllamaRuntimeManager.BusyKindPullingModel;
+        if (snap.State != AssistantRuntimeState.Running || _runtime.Client is null)
+        {
+            return snap.State switch
+            {
+                AssistantRuntimeState.Downloading => WingmanReasons.RuntimeInstalling,
+                AssistantRuntimeState.Installed or AssistantRuntimeState.Starting => WingmanReasons.RuntimeStarting,
+                AssistantRuntimeState.Error => WingmanReasons.RuntimeError,
+                // A queued pull installs the runtime first, so NotInstalled while queued is an install in flight.
+                _ => pulling ? WingmanReasons.RuntimeInstalling : WingmanReasons.RuntimeNotInstalled,
+            };
+        }
+        var installed = await _runtime.ListInstalledModelsAsync(ct).ConfigureAwait(false);
+        if (installed.Any(m => string.Equals(OllamaRuntimeManager.LoadedId(m), model, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+        return pulling ? WingmanReasons.ModelDownloading : WingmanReasons.NoModel;
+    }
 
     public string DefaultModel
     {

@@ -95,16 +95,17 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task Ask_is_refused_with_400_when_no_provider_is_ready()
+    public async Task Ask_is_refused_with_409_and_a_reason_code_when_no_provider_is_ready()
     {
         _factory.Services.GetRequiredService<IConfigStore>().Update(s => s.AiIntegration.Enabled = true);
         var client = AuthedClient();
 
         var res = await client.PostAsJsonAsync("/wingman/ask", new { text = "what's my cpu temp" });
 
-        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
         var body = await res.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(body.GetProperty("error").GetBoolean());
+        Assert.Equal("runtime_not_installed", body.GetProperty("reason").GetString());
     }
 
     [Fact]
@@ -116,6 +117,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         Assert.Equal("ollama", body.GetProperty("provider").GetString());
         Assert.Equal("medium", body.GetProperty("effort").GetString());
         Assert.False(body.GetProperty("available").GetBoolean());
+        Assert.Equal("disabled", body.GetProperty("reason").GetString());
         Assert.False(body.GetProperty("busy").GetBoolean());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("pending").ValueKind);
         var provider = Assert.Single(body.GetProperty("providers").EnumerateArray());
@@ -319,6 +321,8 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     [InlineData("GET", "/ai/assistant/status")]
     [InlineData("POST", "/ai/assistant/runtime/install")]
     [InlineData("POST", "/ai/assistant/model/pull")]
+    [InlineData("POST", "/ai/assistant/model/load")]
+    [InlineData("POST", "/ai/assistant/model/unload")]
     [InlineData("POST", "/wingman/ask")]
     [InlineData("GET", "/wingman/status")]
     public async Task Assistant_routes_are_absent_in_a_release_build(string method, string path)

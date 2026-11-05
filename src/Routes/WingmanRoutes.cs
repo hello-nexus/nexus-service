@@ -17,14 +17,14 @@ public static class WingmanRoutes
 {
     public static void MapWingmanEndpoints(this WebApplication app)
     {
-        app.MapGet("/wingman/status", (WingmanService wingman) =>
-            Results.Json(wingman.GetStatus(), AppJsonContext.Default.WingmanStatusResponse));
+        app.MapGet("/wingman/status", async (WingmanService wingman, CancellationToken ct) =>
+            Results.Json(await wingman.GetStatusAsync(ct), AppJsonContext.Default.WingmanStatusResponse));
 
-        app.MapPost("/wingman/config", (WingmanConfigRequest body, WingmanService wingman) =>
+        app.MapPost("/wingman/config", async (WingmanConfigRequest body, WingmanService wingman, CancellationToken ct) =>
         {
             var error = wingman.SetConfig(body);
             return error is null
-                ? Results.Json(wingman.GetStatus(), AppJsonContext.Default.WingmanStatusResponse)
+                ? Results.Json(await wingman.GetStatusAsync(ct), AppJsonContext.Default.WingmanStatusResponse)
                 : Results.Json(ApiResponse.Fail(error), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
         });
 
@@ -35,6 +35,11 @@ public static class WingmanRoutes
             {
                 case WingmanAskKind.Busy:
                     return Results.Json(ApiResponse.Fail(outcome.Reason ?? "Busy."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                case WingmanAskKind.Unavailable:
+                    return Results.Json(
+                        new WingmanUnavailableResponse { Error = true, Msg = outcome.Reason ?? "Unavailable.", Reason = outcome.Code ?? "" },
+                        AppJsonContext.Default.WingmanUnavailableResponse,
+                        statusCode: StatusCodes.Status409Conflict);
                 case WingmanAskKind.Invalid:
                     return Results.Json(ApiResponse.Fail(outcome.Reason ?? "Refused."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
                 default:

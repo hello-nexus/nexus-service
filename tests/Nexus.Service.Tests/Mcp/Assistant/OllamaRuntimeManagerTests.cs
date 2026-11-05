@@ -848,6 +848,8 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
             PullBehavior?.Invoke(model, onProgress, ct) ?? Task.CompletedTask;
         public Task<bool> DeleteModelAsync(string model, CancellationToken ct) =>
             DeleteBehavior?.Invoke(model, ct) ?? Task.FromResult(true);
+        public Task LoadModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
+        public Task UnloadModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
         public Task<OllamaChatResponse> ChatAsync(string model, IReadOnlyList<OllamaChatMessage> messages, IReadOnlyList<OllamaToolDef>? tools, CancellationToken ct) =>
             throw new NotSupportedException("Not exercised by manager tests.");
     }

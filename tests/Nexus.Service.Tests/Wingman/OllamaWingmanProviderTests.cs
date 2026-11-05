@@ -229,6 +229,10 @@ public sealed class OllamaWingmanProviderTests : IDisposable
 
         public Task<bool> DeleteModelAsync(string model, CancellationToken ct) => Task.FromResult(true);
 
+        public Task LoadModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
+
+        public Task UnloadModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
+
         public Task<OllamaChatResponse> ChatAsync(
             string model, IReadOnlyList<OllamaChatMessage> messages, IReadOnlyList<OllamaToolDef>? tools, CancellationToken ct)
         {
