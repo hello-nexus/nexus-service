@@ -145,7 +145,7 @@ public sealed class StudioEffectAuthor
         {
             Effect = key,
             Intensity = look.Intensity,
-            Speed = (int)Math.Round(Num(root, "speed", look.Speed, 0, MaxSpeed)),
+            Speed = (int)Math.Round(Num(root, "speed", look.Speed, -MaxSpeed, MaxSpeed)),
             Hue = (float)Num(root, "hue", look.Hue, 0, 1),
             Colorize = (float)Num(root, "colorize", look.Colorize, 0, 1),
             Saturation = (float)Num(root, "saturation", look.Saturation, 0, MaxGain),
