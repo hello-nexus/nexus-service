@@ -79,6 +79,7 @@ public sealed class OllamaRuntimeManager : IHostedService
     private readonly Func<int, IOllamaClient> _clientFactory;
     private readonly IConfigStore _store;
     private readonly MultiplexHub _hub;
+    private readonly IGpuMemoryProbe? _gpuProbe;
     private readonly string _runtimeDir;
     private readonly string _modelsDir;
     private readonly bool _testHost;
@@ -103,9 +104,9 @@ public sealed class OllamaRuntimeManager : IHostedService
     private IOllamaProcessHandle? _child;
     private IOllamaClient? _client;
 
-    public OllamaRuntimeManager(HttpClient http, IConfigStore store, MultiplexHub hub)
+    public OllamaRuntimeManager(HttpClient http, IConfigStore store, MultiplexHub hub, IGpuMemoryProbe? gpuProbe = null)
         : this(http, new SystemOllamaProcessHost(), port => new OllamaClient(http, port), store, hub,
-              DefaultDataDir(), Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1")
+              DefaultDataDir(), Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1", gpuProbe)
     {
     }
 
@@ -121,8 +122,10 @@ public sealed class OllamaRuntimeManager : IHostedService
         IConfigStore store,
         MultiplexHub hub,
         string dataDir,
-        bool testHost = false)
+        bool testHost = false,
+        IGpuMemoryProbe? gpuProbe = null)
     {
+        _gpuProbe = gpuProbe;
         _http = http;
         _processHost = processHost;
         _clientFactory = clientFactory;
@@ -795,6 +798,18 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
+    private bool UsesIntegratedGpu()
+    {
+        try
+        {
+            return _gpuProbe?.LargestGpuIsIntegrated() == true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private async Task StartChildAsync(string exePath, CancellationToken ct)
     {
         EnsureRuntimeDirTrusted();
@@ -808,6 +823,11 @@ public sealed class OllamaRuntimeManager : IHostedService
             ["OLLAMA_MODELS"] = _modelsDir,
             ["OLLAMA_HOST"] = $"127.0.0.1:{port}",
         };
+        // Ollama drops integrated GPUs by default; a large BIOS carve-out is worth using. Child env only.
+        if (UsesIntegratedGpu())
+        {
+            env["OLLAMA_IGPU_ENABLE"] = "1";
+        }
 
         var handle = _processHost.Start(exePath, Path.GetDirectoryName(exePath) ?? _runtimeDir, env);
         lock (_lock)

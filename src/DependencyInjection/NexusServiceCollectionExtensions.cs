@@ -3009,7 +3009,7 @@ public static class NexusServiceCollectionExtensions
             http.Timeout = System.Threading.Timeout.InfiniteTimeSpan;
             var store = sp.GetRequiredService<IConfigStore>();
             var hub = sp.GetRequiredService<MultiplexHub>();
-            return new OllamaRuntimeManager(http, store, hub);
+            return new OllamaRuntimeManager(http, store, hub, sp.GetRequiredService<IGpuMemoryProbe>());
         });
         services.AddHostedService(sp => sp.GetRequiredService<OllamaRuntimeManager>());
         services.AddSingleton<IGpuMemoryProbe>(sp => new SensorGpuMemoryProbe(sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>()));

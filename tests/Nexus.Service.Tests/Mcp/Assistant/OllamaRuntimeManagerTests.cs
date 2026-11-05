@@ -643,6 +643,38 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         Assert.Null(manager.BusyKind);
     }
 
+    private sealed class FakeGpuProbe : IGpuMemoryProbe
+    {
+        public bool Integrated { get; init; }
+        public double? LargestGpuMemoryGb() => 96.0;
+        public bool LargestGpuIsIntegrated() => Integrated;
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Child_gets_igpu_enable_only_when_the_chosen_gpu_is_integrated(bool integrated, bool expectVar)
+    {
+        var dataDir = NewTempDir();
+        PlaceInstalledExecutable(dataDir);
+        var store = NewStore(dataDir);
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => client, store, new MultiplexHub(), dataDir,
+            gpuProbe: new FakeGpuProbe { Integrated = integrated });
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(1, processHost.StartCount);
+        Assert.Equal(expectVar, processHost.LastEnvironment!.ContainsKey("OLLAMA_IGPU_ENABLE"));
+        if (expectVar)
+        {
+            Assert.Equal("1", processHost.LastEnvironment["OLLAMA_IGPU_ENABLE"]);
+        }
+    }
+
     [Fact]
     public async Task AutoStart_does_nothing_without_an_installed_executable()
     {
@@ -720,10 +752,12 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         public Action? OnStart { get; set; }
         public IOllamaProcessHandle? HandleToReturn { get; set; }
         public int StartCount { get; private set; }
+        public IReadOnlyDictionary<string, string>? LastEnvironment { get; private set; }
 
         public IOllamaProcessHandle Start(string exePath, string workingDirectory, IReadOnlyDictionary<string, string> environment)
         {
             StartCount++;
+            LastEnvironment = environment;
             OnStart?.Invoke();
             return HandleToReturn ?? new FakeHandle();
         }
