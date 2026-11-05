@@ -54,9 +54,11 @@ public sealed class WingmanService
     public WingmanStatusResponse GetStatus()
     {
         var (provider, model, effort) = Resolve();
+        var enabled = _store.Load().AiIntegration.Enabled;
         var status = new WingmanStatusResponse
         {
-            Available = provider.IsAvailable,
+            Enabled = enabled,
+            Available = enabled && provider.IsAvailable,
             Busy = Volatile.Read(ref _busy) != 0,
             Pending = Volatile.Read(ref _pending),
             Provider = provider.Id,

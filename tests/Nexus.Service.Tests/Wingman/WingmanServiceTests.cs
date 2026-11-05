@@ -152,6 +152,31 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Status_reports_enabled_and_available_is_false_while_the_master_switch_is_off()
+    {
+        var store = NewStore(enabled: false);
+        var providers = new[] { new FakeProvider("ollama", "m"), new FakeProvider("cloud", "c") };
+        var service = NewService(store, providers);
+
+        var off = service.GetStatus();
+        Assert.False(off.Enabled);
+        Assert.False(off.Available);
+        Assert.All(off.Providers, p => Assert.True(p.Available));
+
+        foreach (var p in providers)
+        {
+            service.SetConfig(new WingmanConfigRequest { Provider = p.Id });
+            Assert.Equal(WingmanAskKind.Invalid, (await service.AskAsync("hi", CancellationToken.None)).Kind);
+            Assert.Equal(0, p.Calls);
+        }
+
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var on = service.GetStatus();
+        Assert.True(on.Enabled);
+        Assert.True(on.Available);
+    }
+
+    [Fact]
     public async Task A_throwing_provider_becomes_an_error_exchange_not_an_exception()
     {
         var provider = new FakeProvider("ollama", "m") { Throw = true };

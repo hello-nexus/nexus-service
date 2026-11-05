@@ -78,6 +78,7 @@ public sealed class WingmanProviderDto
 
 public sealed class WingmanStatusResponse
 {
+    public bool Enabled { get; set; }
     public bool Available { get; set; }
     public bool Busy { get; set; }
 
