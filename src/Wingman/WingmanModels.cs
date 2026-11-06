@@ -65,8 +65,22 @@ public sealed class WingmanUsage
     public long InputTokens { get; set; }
     public long OutputTokens { get; set; }
     public long CacheReadTokens { get; set; }
+
+    /// <summary>All cache-write tokens (the 5 minute and 1 hour tiers together), as stored before the split.</summary>
     public long CacheWriteTokens { get; set; }
+
+    /// <summary>The part of CacheWriteTokens written to the 1 hour tier; the rest is the 5 minute tier.</summary>
+    public long CacheWrite1hTokens { get; set; }
+
+    /// <summary>Computed from the price list; 0 when the model has no price.</summary>
     public double CostUsd { get; set; }
+
+    /// <summary>The cost the provider itself reported, kept for comparison only.</summary>
+    public double? ProviderCostUsd { get; set; }
+
+    /// <summary>Per-request usage behind the totals, so a tiered price applies per request. Not persisted.</summary>
+    [JsonIgnore]
+    public List<WingmanUsage>? Requests { get; set; }
 }
 
 public sealed class WingmanModelDto

@@ -309,9 +309,9 @@ public sealed class WingmanService
             }
             var (answer, options) = WingmanPrompt.ExtractOptions(result.Answer);
 
-            if (result.Usage is { } usage && usage.CostUsd == 0)
+            if (result.Usage is { } usage)
             {
-                usage.CostUsd = WingmanPricing.CostUsd(model, usage);
+                usage.CostUsd = WingmanPricing.CostUsd(model, usage) ?? 0;
             }
             var exchange = new WingmanExchange
             {
