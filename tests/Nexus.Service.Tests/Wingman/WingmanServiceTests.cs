@@ -95,7 +95,7 @@ public sealed class WingmanServiceTests : IDisposable
         Assert.Equal(WingmanAskKind.Done, outcome.Kind);
         Assert.Equal(0, local.Calls);
         Assert.Equal(1, cloud.Calls);
-        Assert.Equal(0.6, outcome.Exchange!.Usage!.CostUsd, 6);
+        Assert.Equal(3.0, outcome.Exchange!.Usage!.CostUsd, 6);
         Assert.Equal("cloud", outcome.Exchange.Provider);
         Assert.Equal(outcome.Exchange.Id, Assert.Single(service.Stream.Page(10, null).Exchanges).Id);
     }
@@ -337,15 +337,67 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("claude-haiku-5-5", 1_000_000, 1_000_000, 0, 0, 0.60)]
-    [InlineData("claude-sonnet-5-5", 1_000_000, 1_000_000, 1_000_000, 0, 12.20)]
-    [InlineData("claude-opus-5-5", 500_000, 100_000, 0, 0, 4.00)]
-    [InlineData("qwen3.5:4b", 9_999, 9_999, 0, 0, 0)]
-    public void Pricing_follows_the_per_million_table(string model, long inTok, long outTok, long cacheRead, long cacheWrite, double expected)
+    [InlineData("claude-haiku-5-5", 100_000, 100_000, 0, 0, 0, 0.06)]
+    [InlineData("claude-sonnet-5-5", 1_000_000, 1_000_000, 1_000_000, 0, 0, 12.10)]
+    [InlineData("claude-sonnet-5-5", 0, 0, 0, 1_000_000, 0, 2.50)]
+    [InlineData("claude-sonnet-5-5", 0, 0, 0, 1_000_000, 1_000_000, 4.00)]
+    [InlineData("claude-opus-5-5", 500_000, 100_000, 0, 0, 0, 4.00)]
+    [InlineData("claude-opus-5-5", 0, 0, 0, 1_000_000, 400_000, 6.20)]
+    [InlineData("claude-sonnet-5", 0, 0, 1_000_000, 0, 0, 0.20)]
+    [InlineData("claude-opus-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000, 40.50)]
+    [InlineData("claude-haiku-4-5", 1_000_000, 1_000_000, 0, 0, 0, 6.00)]
+    [InlineData("claude-fable-5-1", 1_000_000, 0, 1_000_000, 1_000_000, 0, 22.75)]
+    [InlineData("claude-haiku-5-5", 50_000, 0, 50_000, 0, 0, 0.0055)]
+    public void Pricing_follows_the_per_million_table(string model, long inTok, long outTok, long cacheRead, long cacheWrite, long cacheWrite1h, double expected)
     {
-        var usage = new WingmanUsage { InputTokens = inTok, OutputTokens = outTok, CacheReadTokens = cacheRead, CacheWriteTokens = cacheWrite };
+        var usage = new WingmanUsage { InputTokens = inTok, OutputTokens = outTok, CacheReadTokens = cacheRead, CacheWriteTokens = cacheWrite, CacheWrite1hTokens = cacheWrite1h };
 
-        Assert.Equal(expected, WingmanPricing.CostUsd(model, usage), 6);
+        Assert.Equal(expected, WingmanPricing.CostUsd(model, usage)!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData("qwen3.5:4b")]
+    [InlineData("claude-future-9")]
+    public void Pricing_is_null_for_an_unknown_model(string model)
+    {
+        Assert.Null(WingmanPricing.CostUsd(model, new WingmanUsage { InputTokens = 9_999, OutputTokens = 9_999 }));
+    }
+
+    [Fact]
+    public void Pricing_matches_the_measured_haiku_ask()
+    {
+        var usage = new WingmanUsage { InputTokens = 6, CacheReadTokens = 40_335, CacheWriteTokens = 9_447, OutputTokens = 783 };
+
+        Assert.Equal(0.0020, WingmanPricing.CostUsd("claude-haiku-5-5", usage)!.Value, 4);
+    }
+
+    [Fact]
+    public void Haiku_5_5_long_prompt_tier_counts_cache_tokens_and_applies_per_request()
+    {
+        var shortReq = new WingmanUsage { InputTokens = 1_000, CacheReadTokens = 99_000, OutputTokens = 1_000 };
+        var longReq = new WingmanUsage { InputTokens = 1_000, CacheReadTokens = 99_001, OutputTokens = 1_000 };
+
+        Assert.Equal(0.0001 + 0.00099 + 0.0005, WingmanPricing.CostUsd("claude-haiku-5-5", shortReq)!.Value, 8);
+        Assert.Equal(0.0005 + 0.00495005 + 0.0025, WingmanPricing.CostUsd("claude-haiku-5-5", longReq)!.Value, 8);
+
+        var total = new WingmanUsage
+        {
+            InputTokens = 2_000, CacheReadTokens = 198_001, OutputTokens = 2_000,
+            Requests = new() { shortReq, longReq },
+        };
+        var perRequest = WingmanPricing.CostUsd("claude-haiku-5-5", shortReq)!.Value + WingmanPricing.CostUsd("claude-haiku-5-5", longReq)!.Value;
+
+        Assert.Equal(perRequest, WingmanPricing.CostUsd("claude-haiku-5-5", total)!.Value, 8);
+    }
+
+    [Fact]
+    public void Stored_usage_without_the_new_fields_still_loads()
+    {
+        var usage = System.Text.Json.JsonSerializer.Deserialize("""{"inputTokens":5,"outputTokens":6,"cacheReadTokens":7,"cacheWriteTokens":8,"costUsd":0.1}""", Nexus.Service.Serialization.AppJsonContext.Default.WingmanUsage)!;
+
+        Assert.Equal(8, usage.CacheWriteTokens);
+        Assert.Equal(0, usage.CacheWrite1hTokens);
+        Assert.Null(usage.ProviderCostUsd);
     }
 
     [Fact]
