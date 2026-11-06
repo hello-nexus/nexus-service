@@ -356,6 +356,9 @@ internal static class ClaudeStreamParser
         var pending = new Dictionary<string, WingmanAction>(StringComparer.Ordinal);
         var assistantText = new StringBuilder();
         var sawResult = false;
+        var requests = new Dictionary<string, WingmanUsage>(StringComparer.Ordinal);
+        var requestOrder = new List<WingmanUsage>();
+        WingmanUsage? reported = null;
 
         foreach (var line in lines)
         {
@@ -379,18 +382,20 @@ internal static class ClaudeStreamParser
                 {
                     case "assistant":
                         ReadAssistant(root, pending, result, assistantText);
+                        ReadRequestUsage(root, requests, requestOrder);
                         break;
                     case "user":
                         ReadToolResults(root, pending);
                         break;
                     case "result":
                         sawResult = true;
-                        ReadResult(root, result);
+                        reported = ReadResult(root, result);
                         break;
                 }
             }
         }
 
+        result.Usage = BuildUsage(requestOrder, reported);
         if (!sawResult && result.Error is null)
         {
             result.Error = NoResultError;
@@ -475,7 +480,7 @@ internal static class ClaudeStreamParser
         return flat.Length > SummaryChars ? flat[..SummaryChars] : flat;
     }
 
-    private static void ReadResult(JsonElement root, WingmanJobResult result)
+    private static WingmanUsage ReadResult(JsonElement root, WingmanJobResult result)
     {
         result.Answer = Str(root, "result");
         var isError = root.TryGetProperty("is_error", out var e) && e.ValueKind == JsonValueKind.True;
@@ -487,16 +492,88 @@ internal static class ClaudeStreamParser
         var usage = new WingmanUsage();
         if (root.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object)
         {
-            usage.InputTokens = Num(u, "input_tokens");
-            usage.OutputTokens = Num(u, "output_tokens");
-            usage.CacheReadTokens = Num(u, "cache_read_input_tokens");
-            usage.CacheWriteTokens = Num(u, "cache_creation_input_tokens");
+            FillTokens(usage, u);
         }
         if (root.TryGetProperty("total_cost_usd", out var cost) && cost.ValueKind == JsonValueKind.Number)
         {
-            usage.CostUsd = cost.GetDouble();
+            usage.ProviderCostUsd = cost.GetDouble();
         }
-        result.Usage = usage;
+        return usage;
+    }
+
+    /// <summary>Reads one request's usage from an assistant event. The CLI repeats the same message id once per
+    /// content block, so the largest value per field wins and a request is counted once.</summary>
+    private static void ReadRequestUsage(JsonElement root, Dictionary<string, WingmanUsage> requests, List<WingmanUsage> order)
+    {
+        if (!root.TryGetProperty("message", out var msg) || msg.ValueKind != JsonValueKind.Object
+            || !msg.TryGetProperty("usage", out var u) || u.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+        var id = Str(msg, "id");
+        if (id.Length == 0)
+        {
+            return;
+        }
+        var seen = new WingmanUsage();
+        FillTokens(seen, u);
+        if (!requests.TryGetValue(id, out var existing))
+        {
+            requests[id] = seen;
+            order.Add(seen);
+            return;
+        }
+        existing.InputTokens = Math.Max(existing.InputTokens, seen.InputTokens);
+        existing.OutputTokens = Math.Max(existing.OutputTokens, seen.OutputTokens);
+        existing.CacheReadTokens = Math.Max(existing.CacheReadTokens, seen.CacheReadTokens);
+        existing.CacheWriteTokens = Math.Max(existing.CacheWriteTokens, seen.CacheWriteTokens);
+        existing.CacheWrite1hTokens = Math.Max(existing.CacheWrite1hTokens, seen.CacheWrite1hTokens);
+    }
+
+    private static void FillTokens(WingmanUsage usage, JsonElement u)
+    {
+        usage.InputTokens = Num(u, "input_tokens");
+        usage.OutputTokens = Num(u, "output_tokens");
+        usage.CacheReadTokens = Num(u, "cache_read_input_tokens");
+        usage.CacheWriteTokens = Num(u, "cache_creation_input_tokens");
+        if (u.TryGetProperty("cache_creation", out var cc) && cc.ValueKind == JsonValueKind.Object)
+        {
+            usage.CacheWrite1hTokens = Num(cc, "ephemeral_1h_input_tokens");
+            var split = usage.CacheWrite1hTokens + Num(cc, "ephemeral_5m_input_tokens");
+            if (split > usage.CacheWriteTokens)
+            {
+                usage.CacheWriteTokens = split;
+            }
+        }
+    }
+
+    /// <summary>Per-request usage from the assistant events, with the result event's totals as the fallback when
+    /// the stream carries none. Streamed assistant events can hold a partial output count, so any output the
+    /// result event reports beyond the requests' sum goes to the last request.</summary>
+    private static WingmanUsage? BuildUsage(List<WingmanUsage> requests, WingmanUsage? reported)
+    {
+        if (requests.Count == 0)
+        {
+            return reported;
+        }
+        var total = new WingmanUsage { Requests = requests, ProviderCostUsd = reported?.ProviderCostUsd };
+        if (reported is not null)
+        {
+            var missing = reported.OutputTokens - requests.Sum(r => r.OutputTokens);
+            if (missing > 0)
+            {
+                requests[^1].OutputTokens += missing;
+            }
+        }
+        foreach (var r in requests)
+        {
+            total.InputTokens += r.InputTokens;
+            total.OutputTokens += r.OutputTokens;
+            total.CacheReadTokens += r.CacheReadTokens;
+            total.CacheWriteTokens += r.CacheWriteTokens;
+            total.CacheWrite1hTokens += r.CacheWrite1hTokens;
+        }
+        return total;
     }
 
     private static string Str(JsonElement e, string name) =>

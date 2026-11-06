@@ -33,7 +33,32 @@ public sealed class ClaudeStreamParserTests
         Assert.Equal(206, r.Usage.OutputTokens);
         Assert.Equal(4536, r.Usage.CacheReadTokens);
         Assert.Equal(4997, r.Usage.CacheWriteTokens);
-        Assert.Equal(0.001, r.Usage.CostUsd);
+        Assert.Equal(0.001, r.Usage.ProviderCostUsd);
+        Assert.Equal(0, r.Usage.CostUsd);
+    }
+
+    [Fact]
+    public void Usage_is_summed_per_request_deduped_by_message_id_with_the_cache_write_split()
+    {
+        var lines = new[]
+        {
+            """{"type":"assistant","message":{"id":"msg_a","usage":{"input_tokens":2,"cache_creation_input_tokens":1000,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":400,"ephemeral_1h_input_tokens":600},"output_tokens":4}},"content":[]}""",
+            """{"type":"assistant","message":{"id":"msg_a","usage":{"input_tokens":2,"cache_creation_input_tokens":1000,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":400,"ephemeral_1h_input_tokens":600},"output_tokens":30},"content":[]}}""",
+            """{"type":"assistant","message":{"id":"msg_b","usage":{"input_tokens":3,"cache_creation_input_tokens":50,"cache_read_input_tokens":1000,"cache_creation":{"ephemeral_5m_input_tokens":50,"ephemeral_1h_input_tokens":0},"output_tokens":10},"content":[]}}""",
+            """{"type":"result","subtype":"success","is_error":false,"result":"ok","total_cost_usd":0.5,"usage":{"input_tokens":5,"output_tokens":45,"cache_read_input_tokens":1000,"cache_creation_input_tokens":1050}}""",
+        };
+
+        var u = ClaudeStreamParser.Parse(lines).Usage!;
+
+        Assert.Equal(2, u.Requests!.Count);
+        Assert.Equal(5, u.InputTokens);
+        Assert.Equal(1000, u.CacheReadTokens);
+        Assert.Equal(1050, u.CacheWriteTokens);
+        Assert.Equal(600, u.CacheWrite1hTokens);
+        Assert.Equal(45, u.OutputTokens);
+        Assert.Equal(0.5, u.ProviderCostUsd);
+        Assert.Equal(30, u.Requests[0].OutputTokens);
+        Assert.Equal(15, u.Requests[1].OutputTokens);
     }
 
     [Fact]
