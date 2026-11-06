@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,6 +37,38 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
     public string Label => "Local (Ollama)";
     public bool IsAvailable => _runtime.State == AssistantRuntimeState.Running && _runtime.Client is not null;
 
+    public async Task<string?> UnavailableReasonAsync(string model, CancellationToken ct)
+    {
+        var snap = _runtime.GetSnapshot();
+        var pulling = _runtime.QueuedPullModel is not null || snap.BusyKind == OllamaRuntimeManager.BusyKindPullingModel;
+        if (snap.State != AssistantRuntimeState.Running || _runtime.Client is null)
+        {
+            return snap.State switch
+            {
+                AssistantRuntimeState.Downloading => WingmanReasons.RuntimeInstalling,
+                AssistantRuntimeState.Installed or AssistantRuntimeState.Starting => WingmanReasons.RuntimeStarting,
+                AssistantRuntimeState.Error => WingmanReasons.RuntimeError,
+                // A queued pull installs the runtime first, so NotInstalled while queued is an install in flight.
+                _ => pulling ? WingmanReasons.RuntimeInstalling : WingmanReasons.RuntimeNotInstalled,
+            };
+        }
+        // A failed /api/tags is not "not installed": the runtime is up but not answering.
+        var installed = await _runtime.TryListInstalledModelsAsync(ct).ConfigureAwait(false);
+        if (installed is null)
+        {
+            return WingmanReasons.RuntimeUnreachable;
+        }
+        if (installed.Any(m => string.Equals(OllamaRuntimeManager.LoadedId(m), model, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+        if (pulling)
+        {
+            return WingmanReasons.ModelDownloading;
+        }
+        return installed.Count == 0 ? WingmanReasons.NoModel : WingmanReasons.ModelNotInstalled;
+    }
+
     public string DefaultModel
     {
         get
@@ -70,6 +103,20 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(JobTimeout);
 
+        // One model stays resident: a model left loaded by an earlier selection is evicted before this one loads.
+        try
+        {
+            await _runtime.UnloadOtherModelsAsync(job.Model, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            result.Stopped = true;
+            return result;
+        }
+
+        // A tool that is mid-change must finish: a user cancel is honored between calls, only the job timeout cuts one.
+        using var toolCts = new CancellationTokenSource(JobTimeout);
+
         var tools = BuildToolDefs(job.Tools);
         var messages = new List<OllamaChatMessage> { new() { Role = "system", Content = job.SystemPrompt } };
         foreach (var turn in job.History)
@@ -96,7 +143,8 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
                     messages.Add(msg);
                     foreach (var call in calls)
                     {
-                        var (text, ok) = await RunToolCallAsync(job.Tools, call, cts.Token).ConfigureAwait(false);
+                        ct.ThrowIfCancellationRequested();
+                        var (text, ok) = await RunToolCallAsync(job.Tools, call, toolCts.Token).ConfigureAwait(false);
                         result.Actions.Add(new WingmanAction
                         {
                             Tool = call.Function.Name,
@@ -121,7 +169,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         }
         catch (OperationCanceledException)
         {
-            result.Error = "The request was cancelled.";
+            result.Stopped = true;
             return result;
         }
         catch (Exception ex)

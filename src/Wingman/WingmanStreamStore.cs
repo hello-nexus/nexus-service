@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
@@ -61,6 +62,14 @@ public sealed class WingmanStreamStore
             }
             var start = Math.Max(0, end - limit);
             return (items.GetRange(start, end - start), start > 0);
+        }
+    }
+
+    public WingmanExchange? Find(string id)
+    {
+        lock (_lock)
+        {
+            return Load().FirstOrDefault(e => e.Id == id);
         }
     }
 
@@ -144,5 +153,5 @@ public sealed class WingmanStreamStore
         }
     }
 
-    private static void Log(string message) => Console.Error.WriteLine("[wingman] " + message);
+    private static void Log(string message) => Nexus.Service.Platform.ServiceLog.Warn("[wingman] " + message);
 }

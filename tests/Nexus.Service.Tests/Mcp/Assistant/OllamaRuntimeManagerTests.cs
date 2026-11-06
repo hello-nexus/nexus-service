@@ -44,70 +44,6 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
 
     private TestableConfigStore NewStore(string dataDir) => new(Path.Combine(dataDir, "settings.json"));
 
-    /// <summary>A store with the system-Ollama opt-in on. Off by default: a
-    /// LocalSystem service must not hand every prompt and tool call to whatever
-    /// local process bound the default port first.</summary>
-    private TestableConfigStore OptedInStore(string dataDir)
-    {
-        var store = NewStore(dataDir);
-        store.Update(s => s.AiIntegration.UseSystemOllama = true);
-        return store;
-    }
-
-    [Fact]
-    public async Task InstallRuntimeAsync_adopts_a_detected_system_ollama_without_any_download()
-    {
-        var dataDir = NewTempDir();
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
-        var processHost = new FakeProcessHost();
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), processHost, _ => client,
-            OptedInStore(dataDir), new MultiplexHub(), dataDir);
-
-        await manager.InstallRuntimeAsync(CancellationToken.None);
-
-        Assert.Equal(AssistantRuntimeState.Running, manager.State);
-        Assert.True(manager.SystemOllamaDetected);
-        Assert.Equal(0, processHost.StartCount);
-        Assert.Same(client, manager.Client);
-    }
-
-    [Fact]
-    public async Task A_listener_on_the_default_port_is_ignored_unless_the_user_opted_in()
-    {
-        var dataDir = NewTempDir();
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            NewStore(dataDir), new MultiplexHub(), dataDir);
-
-        await manager.RefreshAsync(CancellationToken.None);
-
-        Assert.Equal(AssistantRuntimeState.NotInstalled, manager.State);
-        Assert.False(manager.SystemOllamaDetected);
-        Assert.Equal(0, client.VersionProbes);
-    }
-
-    [Fact]
-    public async Task Turning_the_opt_in_off_drops_an_adopted_system_ollama()
-    {
-        var dataDir = NewTempDir();
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
-        var store = OptedInStore(dataDir);
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            store, new MultiplexHub(), dataDir);
-        await manager.RefreshAsync(CancellationToken.None);
-        Assert.True(manager.SystemOllamaDetected);
-
-        store.Update(s => s.AiIntegration.UseSystemOllama = false);
-        manager.ApplyUseSystemOllama(false);
-
-        Assert.Equal(AssistantRuntimeState.NotInstalled, manager.State);
-        Assert.False(manager.SystemOllamaDetected);
-        Assert.Null(manager.Client);
-    }
-
     [Fact]
     public async Task InstallRuntimeAsync_downloads_verifies_extracts_and_reaches_running()
     {
@@ -156,7 +92,6 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         await manager.InstallRuntimeAsync(CancellationToken.None);
 
         Assert.Equal(AssistantRuntimeState.Running, manager.State);
-        Assert.False(manager.SystemOllamaDetected);
         Assert.Equal(1, processHost.StartCount);
         Assert.True(File.Exists(Path.Combine(dataDir, "runtime", "bin", binaryName)));
         Assert.Contains(PanelTopics.AiAssistant, broadcasts);
@@ -319,26 +254,6 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
     }
 
     [Fact]
-    public async Task RemoveRuntimeAsync_is_a_no_op_when_the_runtime_is_a_detected_system_install()
-    {
-        var dataDir = NewTempDir();
-        var binDir = Path.Combine(dataDir, "runtime", "bin");
-        Directory.CreateDirectory(binDir);
-        File.WriteAllText(Path.Combine(binDir, "ollama"), "data");
-
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            OptedInStore(dataDir), new MultiplexHub(), dataDir);
-        await manager.InstallRuntimeAsync(CancellationToken.None); // adopts the system install
-
-        await manager.RemoveRuntimeAsync(deleteModels: false, CancellationToken.None);
-
-        Assert.True(Directory.Exists(binDir)); // untouched: not Nexus's binary to delete
-        Assert.Equal(AssistantRuntimeState.Running, manager.State);
-    }
-
-    [Fact]
     public async Task RemoveRuntimeAsync_retries_past_a_transiently_locked_file_on_windows()
     {
         if (!OperatingSystem.IsWindows())
@@ -377,8 +292,8 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         using var sub = hub.AddTestSubscription(PanelTopics.AiAssistant);
         var manager = new OllamaRuntimeManager(
             new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            OptedInStore(dataDir), hub, dataDir);
-        await manager.InstallRuntimeAsync(CancellationToken.None);
+            NewStore(dataDir), hub, dataDir);
+        manager.AttachRunningClientForTest(client);
 
         var gate = new SemaphoreSlim(0, 1);
         client.PullBehavior = async (model, onProgress, ct) =>
@@ -417,7 +332,7 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         var manager = new OllamaRuntimeManager(
             new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
             NewStore(dataDir), hub, dataDir);
-        await manager.InstallRuntimeAsync(CancellationToken.None);
+        manager.AttachRunningClientForTest(client);
 
         client.PullBehavior = (model, onProgress, ct) =>
         {
@@ -585,8 +500,8 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         };
         var manager = new OllamaRuntimeManager(
             new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            OptedInStore(dataDir), new MultiplexHub(), dataDir);
-        await manager.RefreshAsync(CancellationToken.None);
+            NewStore(dataDir), new MultiplexHub(), dataDir);
+        manager.AttachRunningClientForTest(client);
 
         Assert.Null(manager.StartPull("qwen3.5:4b"));
         Assert.Equal("qwen3.5:4b", manager.QueuedPullModel);
@@ -605,6 +520,56 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         Assert.Null(manager.PullProgress);
     }
 
+    [Theory]
+    [InlineData("", "", "", true)]
+    [InlineData("", "", "qwen3.5:2b", true)]
+    [InlineData("ollama", "qwen3.5:2b", "qwen3.5:2b", false)]
+    [InlineData("", "qwen3.5:2b", "", false)]
+    [InlineData("claude-cli", "", "", false)]
+    public async Task A_finished_pull_selects_the_model_only_when_no_usable_local_choice_exists(
+        string provider, string wingmanModel, string activeModel, bool expectSelected)
+    {
+        var dataDir = NewTempDir();
+        var store = NewStore(dataDir);
+        store.Update(s =>
+        {
+            s.AiIntegration.WingmanProvider = provider;
+            s.AiIntegration.WingmanModel = wingmanModel;
+            s.AiIntegration.AssistantActiveModel = activeModel;
+        });
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
+        // The valid-choice rows have that model installed; the stale-choice row does not.
+        if (wingmanModel.Length > 0)
+        {
+            client.Installed.Add(wingmanModel);
+        }
+        if (activeModel.Length > 0 && !expectSelected)
+        {
+            client.Installed.Add(activeModel);
+        }
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
+            store, new MultiplexHub(), dataDir);
+        manager.AttachRunningClientForTest(client);
+
+        Assert.Null(manager.StartPull("qwen3.5:4b"));
+        await WaitForPullToSettleAsync(manager);
+
+        var ai = store.Load().AiIntegration;
+        if (expectSelected)
+        {
+            Assert.Equal("ollama", ai.WingmanProvider);
+            Assert.Equal("qwen3.5:4b", ai.WingmanModel);
+            Assert.Equal("qwen3.5:4b", ai.AssistantActiveModel);
+        }
+        else
+        {
+            Assert.Equal(provider, ai.WingmanProvider);
+            Assert.Equal(wingmanModel, ai.WingmanModel);
+            Assert.Equal(activeModel, ai.AssistantActiveModel);
+        }
+    }
+
     [Fact]
     public async Task A_failing_pull_exposes_the_reason_and_frees_the_manager()
     {
@@ -616,8 +581,8 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         };
         var manager = new OllamaRuntimeManager(
             new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            OptedInStore(dataDir), new MultiplexHub(), dataDir);
-        await manager.RefreshAsync(CancellationToken.None);
+            NewStore(dataDir), new MultiplexHub(), dataDir);
+        manager.AttachRunningClientForTest(client);
 
         Assert.Null(manager.StartPull("qwen3.5:4b"));
         await WaitForPullToSettleAsync(manager);
@@ -645,6 +610,193 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task The_child_binds_a_free_port_never_the_system_ollama_port_and_the_client_uses_it()
+    {
+        var dataDir = NewTempDir();
+        PlaceInstalledExecutable(dataDir);
+        var store = NewStore(dataDir);
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var client = new ToggleableClient(0) { Ready = true };
+        var processHost = new FakeProcessHost();
+        var factoryPorts = new List<int>();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, p => { factoryPorts.Add(p); return client; },
+            store, new MultiplexHub(), dataDir);
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        var port = Assert.Single(factoryPorts);
+        Assert.NotEqual(OllamaRuntimeManager.DefaultPort, port);
+        Assert.Equal($"127.0.0.1:{port}", processHost.LastEnvironment!["OLLAMA_HOST"]);
+        Assert.Equal(port, manager.EffectivePort);
+        Assert.Equal(AssistantRuntimeState.Running, manager.State);
+    }
+
+    [Fact]
+    public async Task A_configured_port_that_is_taken_is_refused_without_starting_a_child()
+    {
+        var dataDir = NewTempDir();
+        PlaceInstalledExecutable(dataDir);
+        var store = NewStore(dataDir);
+        store.Update(s =>
+        {
+            s.AiIntegration.Enabled = true;
+            s.AiIntegration.AssistantRuntimePort = OllamaRuntimeManager.DefaultPort;
+        });
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true }; // a foreign server answers
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => client, store, new MultiplexHub(), dataDir,
+            isPortFree: _ => false);
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(0, processHost.StartCount);
+        Assert.Equal(AssistantRuntimeState.Error, manager.State);
+        Assert.Contains("already in use", manager.LastError);
+        Assert.Null(manager.Client);
+    }
+
+    [Fact]
+    public async Task Removes_are_refused_while_a_pull_is_queued()
+    {
+        var dataDir = NewTempDir();
+        var release = new TaskCompletionSource();
+        var deletes = 0;
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort)
+        {
+            Ready = true,
+            PullBehavior = async (_, _, _) => await release.Task,
+            DeleteBehavior = (_, _) => { deletes++; return Task.FromResult(true); },
+        };
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
+            NewStore(dataDir), new MultiplexHub(), dataDir);
+        manager.AttachRunningClientForTest(client);
+
+        Assert.Null(manager.StartPull("qwen3.5:4b"));
+
+        Assert.False(await manager.RemoveModelAsync("qwen3.5:2b", CancellationToken.None));
+        await manager.RemoveRuntimeAsync(deleteModels: true, CancellationToken.None);
+        Assert.Equal(0, deletes);
+        Assert.Equal(AssistantRuntimeState.Running, manager.State);
+
+        release.SetResult();
+        await WaitForPullToSettleAsync(manager);
+        Assert.True(await manager.RemoveModelAsync("qwen3.5:2b", CancellationToken.None));
+        Assert.Equal(1, deletes);
+    }
+
+    [Fact]
+    public async Task AutoStart_waits_for_the_gpu_inventory_so_an_integrated_gpu_enables_igpu()
+    {
+        var dataDir = NewTempDir();
+        PlaceInstalledExecutable(dataDir);
+        var store = NewStore(dataDir);
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var probe = new LateGpuProbe(emptyCalls: 3);
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => new ToggleableClient(0) { Ready = true },
+            store, new MultiplexHub(), dataDir, gpuProbe: probe);
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(1, processHost.StartCount);
+        Assert.Equal("1", processHost.LastEnvironment!["OLLAMA_IGPU_ENABLE"]);
+    }
+
+    private sealed class LateGpuProbe : IGpuMemoryProbe
+    {
+        private int _empty;
+        public LateGpuProbe(int emptyCalls) => _empty = emptyCalls;
+        public double? LargestGpuMemoryGb() => _empty-- > 0 ? null : 96.0;
+        public bool LargestGpuIsIntegrated() => _empty < 0;
+    }
+
+    private static void PlaceInstalledExecutable(string dataDir)
+    {
+        var bin = Path.Combine(dataDir, "runtime", "bin");
+        Directory.CreateDirectory(bin);
+        File.WriteAllText(Path.Combine(bin, OperatingSystem.IsWindows() ? "ollama.exe" : "ollama"), "fake");
+    }
+
+    [Theory]
+    [InlineData(true, "", true)]
+    [InlineData(true, "ollama", true)]
+    [InlineData(true, "claude-cli", false)]
+    [InlineData(false, "", false)]
+    public async Task AutoStart_restarts_an_installed_runtime_only_when_wingman_uses_ollama(bool enabled, string provider, bool expectStart)
+    {
+        var dataDir = NewTempDir();
+        PlaceInstalledExecutable(dataDir);
+        var store = NewStore(dataDir);
+        store.Update(s =>
+        {
+            s.AiIntegration.Enabled = enabled;
+            s.AiIntegration.WingmanProvider = provider;
+        });
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => client, store, new MultiplexHub(), dataDir);
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(expectStart ? 1 : 0, processHost.StartCount);
+        Assert.Equal(expectStart ? AssistantRuntimeState.Running : AssistantRuntimeState.NotInstalled, manager.State);
+        Assert.Null(manager.BusyKind);
+    }
+
+    private sealed class FakeGpuProbe : IGpuMemoryProbe
+    {
+        public bool Integrated { get; init; }
+        public double? LargestGpuMemoryGb() => 96.0;
+        public bool LargestGpuIsIntegrated() => Integrated;
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Child_gets_igpu_enable_only_when_the_chosen_gpu_is_integrated(bool integrated, bool expectVar)
+    {
+        var dataDir = NewTempDir();
+        PlaceInstalledExecutable(dataDir);
+        var store = NewStore(dataDir);
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = true };
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => client, store, new MultiplexHub(), dataDir,
+            gpuProbe: new FakeGpuProbe { Integrated = integrated });
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(1, processHost.StartCount);
+        Assert.Equal(expectVar, processHost.LastEnvironment!.ContainsKey("OLLAMA_IGPU_ENABLE"));
+        if (expectVar)
+        {
+            Assert.Equal("1", processHost.LastEnvironment["OLLAMA_IGPU_ENABLE"]);
+        }
+    }
+
+    [Fact]
+    public async Task AutoStart_does_nothing_without_an_installed_executable()
+    {
+        var dataDir = NewTempDir();
+        var store = NewStore(dataDir);
+        store.Update(s => s.AiIntegration.Enabled = true);
+        var processHost = new FakeProcessHost();
+        var manager = new OllamaRuntimeManager(
+            new HttpClient(new NeverCalledHandler()), processHost, _ => new ToggleableClient(1) { Ready = true }, store, new MultiplexHub(), dataDir);
+
+        await manager.AutoStartInstalledRuntimeAsync(CancellationToken.None);
+
+        Assert.Equal(0, processHost.StartCount);
+        Assert.Equal(AssistantRuntimeState.NotInstalled, manager.State);
+    }
+
+    [Fact]
     public async Task StartPull_is_refused_under_a_test_host()
     {
         var dataDir = NewTempDir();
@@ -653,28 +805,6 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
             NewStore(dataDir), new MultiplexHub(), dataDir, testHost: true);
 
         Assert.NotNull(manager.StartPull("qwen3.5:4b"));
-    }
-
-    [Fact]
-    public async Task SystemOllamaState_reports_off_notFound_and_adopted()
-    {
-        var dataDir = NewTempDir();
-        var client = new ToggleableClient(OllamaRuntimeManager.DefaultPort) { Ready = false };
-        var store = NewStore(dataDir);
-        var manager = new OllamaRuntimeManager(
-            new HttpClient(new NeverCalledHandler()), new FakeProcessHost(), _ => client,
-            store, new MultiplexHub(), dataDir);
-        Assert.Equal("off", manager.SystemOllamaState);
-
-        store.Update(s => s.AiIntegration.UseSystemOllama = true);
-        manager.ApplyUseSystemOllama(true);
-        Assert.Equal("unchecked", manager.SystemOllamaState);
-        await manager.RefreshAsync(CancellationToken.None);
-        Assert.Equal("notFound", manager.SystemOllamaState);
-
-        client.Ready = true;
-        await manager.RefreshAsync(CancellationToken.None);
-        Assert.Equal("adopted", manager.SystemOllamaState);
     }
 
     private static HttpResponseMessage BytesResponse(byte[] bytes) =>
@@ -708,14 +838,18 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
             VersionProbes++;
             return Task.FromResult(Ready ? "0.32.1" : null);
         }
+        public List<string> Installed { get; } = new();
         public Task<IReadOnlyList<OllamaModelInfo>> ListModelsAsync(CancellationToken ct) =>
-            Task.FromResult<IReadOnlyList<OllamaModelInfo>>(Array.Empty<OllamaModelInfo>());
+            Task.FromResult<IReadOnlyList<OllamaModelInfo>>(
+                Installed.ConvertAll(id => new OllamaModelInfo { Name = id, Model = id }));
         public Task<IReadOnlyList<OllamaModelInfo>> ListLoadedModelsAsync(CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<OllamaModelInfo>>(Array.Empty<OllamaModelInfo>());
         public Task PullModelAsync(string model, Action<OllamaPullStatus> onProgress, CancellationToken ct) =>
             PullBehavior?.Invoke(model, onProgress, ct) ?? Task.CompletedTask;
         public Task<bool> DeleteModelAsync(string model, CancellationToken ct) =>
             DeleteBehavior?.Invoke(model, ct) ?? Task.FromResult(true);
+        public Task LoadModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
+        public Task UnloadModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
         public Task<OllamaChatResponse> ChatAsync(string model, IReadOnlyList<OllamaChatMessage> messages, IReadOnlyList<OllamaToolDef>? tools, CancellationToken ct) =>
             throw new NotSupportedException("Not exercised by manager tests.");
     }
@@ -725,10 +859,12 @@ public sealed class OllamaRuntimeManagerTests : IDisposable
         public Action? OnStart { get; set; }
         public IOllamaProcessHandle? HandleToReturn { get; set; }
         public int StartCount { get; private set; }
+        public IReadOnlyDictionary<string, string>? LastEnvironment { get; private set; }
 
         public IOllamaProcessHandle Start(string exePath, string workingDirectory, IReadOnlyDictionary<string, string> environment)
         {
             StartCount++;
+            LastEnvironment = environment;
             OnStart?.Invoke();
             return HandleToReturn ?? new FakeHandle();
         }

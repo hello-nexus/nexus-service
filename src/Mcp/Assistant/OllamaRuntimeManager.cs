@@ -6,7 +6,9 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net.Http;
+using System.Net;
 using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -22,6 +24,16 @@ using Nexus.Service.Update;
 
 namespace Nexus.Service.Mcp.Assistant;
 
+public enum LoadModelResult
+{
+    Loaded,
+    RuntimeNotRunning,
+    NotInstalled,
+    Busy,
+    RuntimeUnreachable,
+    Failed,
+}
+
 public enum AssistantRuntimeState
 {
     NotInstalled,
@@ -36,7 +48,6 @@ public enum AssistantRuntimeState
 /// status fields, taken under its internal lock.</summary>
 public readonly record struct AssistantRuntimeSnapshot(
     AssistantRuntimeState State,
-    bool SystemDetected,
     long? DownloadReceived,
     long? DownloadTotal,
     string? BusyKind,
@@ -47,9 +58,8 @@ public readonly record struct AssistantRuntimeSnapshot(
 /// Owns the managed Ollama runtime: resolve the latest release, download the
 /// portable archive over HTTPS from github.com/ollama/ollama, verify its
 /// SHA-256 against the release's published sha256sum.txt, extract, and
-/// supervise <c>ollama serve</c> as a child process bound to loopback. Detects
-/// and reuses a system-installed Ollama instead of downloading when one is
-/// already answering on the default port. Install state is derived from disk
+/// supervise <c>ollama serve</c> as a child process bound to loopback. A system
+/// Ollama is never adopted. Install state is derived from disk
 /// + process/HTTP reachability, not persisted.
 ///
 /// IHostedService only for shutdown: StartAsync never downloads or spawns
@@ -57,12 +67,17 @@ public readonly record struct AssistantRuntimeSnapshot(
 /// </summary>
 public sealed class OllamaRuntimeManager : IHostedService
 {
+    /// <summary>The system Ollama port; the managed child never binds it unless configured.</summary>
     public const int DefaultPort = 11434;
 
     public const string BusyKindInstallingRuntime = "installingRuntime";
     public const string BusyKindRemovingRuntime = "removingRuntime";
     public const string BusyKindPullingModel = "pullingModel";
     public const string BusyKindRemovingModel = "removingModel";
+    public const string BusyKindLoadingModel = "loadingModel";
+
+    // A cold load of a large model on a slow disk can take minutes; the cap only stops a wedged runtime.
+    private static readonly TimeSpan LoadTimeout = TimeSpan.FromMinutes(5);
 
     private const string OwnerRepo = "ollama/ollama";
     private const string PinnedFallbackVersion = "v0.32.1";
@@ -72,6 +87,7 @@ public sealed class OllamaRuntimeManager : IHostedService
     private const int DeleteMaxAttempts = 5;
 
     private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan GpuInventoryTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ProgressBroadcastInterval = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan DeleteRetryDelay = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan ChildStopTimeout = TimeSpan.FromSeconds(5);
@@ -81,9 +97,12 @@ public sealed class OllamaRuntimeManager : IHostedService
     private readonly Func<int, IOllamaClient> _clientFactory;
     private readonly IConfigStore _store;
     private readonly MultiplexHub _hub;
+    private readonly IGpuMemoryProbe? _gpuProbe;
     private readonly string _runtimeDir;
     private readonly string _modelsDir;
     private readonly bool _testHost;
+    private readonly Func<int, bool> _isPortFree;
+    private readonly Func<int> _pickFreePort;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     // Guards every field below: the fire-and-forget install/pull/remove tasks
@@ -93,8 +112,6 @@ public sealed class OllamaRuntimeManager : IHostedService
     private readonly object _lock = new();
 
     private AssistantRuntimeState _state = AssistantRuntimeState.NotInstalled;
-    private bool _systemDetected;
-    private bool? _systemProbeFound;
     private string? _queuedPull;
     private AssistantPullProgressDto? _pullProgress;
     private string? _pullError;
@@ -107,9 +124,9 @@ public sealed class OllamaRuntimeManager : IHostedService
     private IOllamaProcessHandle? _child;
     private IOllamaClient? _client;
 
-    public OllamaRuntimeManager(HttpClient http, IConfigStore store, MultiplexHub hub)
+    public OllamaRuntimeManager(HttpClient http, IConfigStore store, MultiplexHub hub, IGpuMemoryProbe? gpuProbe = null)
         : this(http, new SystemOllamaProcessHost(), port => new OllamaClient(http, port), store, hub,
-              DefaultDataDir(), Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1")
+              DefaultDataDir(), Environment.GetEnvironmentVariable("NEXUS_TEST_HOST") == "1", gpuProbe)
     {
     }
 
@@ -125,8 +142,14 @@ public sealed class OllamaRuntimeManager : IHostedService
         IConfigStore store,
         MultiplexHub hub,
         string dataDir,
-        bool testHost = false)
+        bool testHost = false,
+        IGpuMemoryProbe? gpuProbe = null,
+        Func<int, bool>? isPortFree = null,
+        Func<int>? pickFreePort = null)
     {
+        _isPortFree = isPortFree ?? IsLoopbackPortFree;
+        _pickFreePort = pickFreePort ?? PickLoopbackPort;
+        _gpuProbe = gpuProbe;
         _http = http;
         _processHost = processHost;
         _clientFactory = clientFactory;
@@ -138,28 +161,11 @@ public sealed class OllamaRuntimeManager : IHostedService
     }
 
     public AssistantRuntimeState State { get { lock (_lock) { return _state; } } }
-    /// <summary>"off" | "unchecked" | "notFound" | "adopted": what the opt-in found on the default port.</summary>
-    public string SystemOllamaState
-    {
-        get
-        {
-            lock (_lock)
-            {
-                if (!UseSystemOllama)
-                {
-                    return "off";
-                }
-                return _systemDetected ? "adopted" : _systemProbeFound == false ? "notFound" : "unchecked";
-            }
-        }
-    }
-
     /// <summary>Model whose download was accepted but has not started yet (runtime install in between).</summary>
     public string? QueuedPullModel { get { lock (_lock) { return _queuedPull; } } }
     public AssistantPullProgressDto? PullProgress { get { lock (_lock) { return _pullProgress; } } }
     public string? PullError { get { lock (_lock) { return _pullError; } } }
 
-    public bool SystemOllamaDetected { get { lock (_lock) { return _systemDetected; } } }
     public long? DownloadReceivedBytes { get { lock (_lock) { return _downloadReceived; } } }
     public long? DownloadTotalBytes { get { lock (_lock) { return _downloadTotal; } } }
     public string? LastError { get { lock (_lock) { return _lastError; } } }
@@ -167,8 +173,7 @@ public sealed class OllamaRuntimeManager : IHostedService
     public string? BusyModel { get { lock (_lock) { return _busyModel; } } }
     public int EffectivePort { get { lock (_lock) { return _effectivePort; } } }
 
-    /// <summary>Ready client for the running runtime (managed child or detected
-    /// system install); null unless <see cref="State"/> is Running.</summary>
+    /// <summary>Ready client for the running runtime (managed child); null unless <see cref="State"/> is Running.</summary>
     public IOllamaClient? Client { get { lock (_lock) { return _client; } } }
 
     /// <summary>Consistent snapshot of every field a status/progress frame reads,
@@ -179,11 +184,82 @@ public sealed class OllamaRuntimeManager : IHostedService
     {
         lock (_lock)
         {
-            return new AssistantRuntimeSnapshot(_state, _systemDetected, _downloadReceived, _downloadTotal, _busyKind, _busyModel, _lastError);
+            return new AssistantRuntimeSnapshot(_state, _downloadReceived, _downloadTotal, _busyKind, _busyModel, _lastError);
         }
     }
 
-    public Task StartAsync(CancellationToken ct) => Task.CompletedTask;
+    /// <summary>Restarts an already-installed managed runtime when Wingman is on with the local
+    /// provider. Startup is cheaper than starting on the first ask: it needs no change to the
+    /// availability gate, and an idle ollama serve holds no model memory (models load per request).</summary>
+    public Task StartAsync(CancellationToken ct)
+    {
+        if (!_testHost)
+        {
+            // Backstop at process exit. A no-op when the child is already stopped, so the second call after
+            // Environment.Exit on the Windows service path costs nothing. Whether AppKit's terminate: raises
+            // ProcessExit is unverified.
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => StopChildForShutdown();
+            _ = Task.Run(() => AutoStartInstalledRuntimeAsync(CancellationToken.None));
+        }
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Starts an installed runtime now, for when Wingman is switched on after startup.</summary>
+    public void StartInstalledRuntimeInBackground()
+    {
+        if (!_testHost)
+        {
+            _ = Task.Run(() => AutoStartInstalledRuntimeAsync(CancellationToken.None));
+        }
+    }
+
+    internal async Task AutoStartInstalledRuntimeAsync(CancellationToken ct)
+    {
+        var ai = _store.Load().AiIntegration;
+        if (!ai.Enabled || (ai.WingmanProvider.Length > 0 && ai.WingmanProvider != "ollama"))
+        {
+            return;
+        }
+        if (State is not (AssistantRuntimeState.NotInstalled or AssistantRuntimeState.Installed))
+        {
+            return;
+        }
+        var exePath = TryFindInstalledExecutable();
+        if (exePath is null || !TryBeginBusy(BusyKindInstallingRuntime, null))
+        {
+            return;
+        }
+        try
+        {
+            await StartChildAsync(exePath, ct, waitForGpuInventory: true).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            SetError(ex);
+            BroadcastProgress();
+        }
+        finally
+        {
+            EndBusy();
+        }
+    }
+
+    private string? TryFindInstalledExecutable()
+    {
+        var binDir = Path.Combine(_runtimeDir, "bin");
+        if (!Directory.Exists(binDir))
+        {
+            return null;
+        }
+        try
+        {
+            return ResolveExecutable(binDir);
+        }
+        catch (FileNotFoundException)
+        {
+            return null;
+        }
+    }
 
     public Task StopAsync(CancellationToken ct) => StopChildAsync();
 
@@ -196,6 +272,10 @@ public sealed class OllamaRuntimeManager : IHostedService
         {
             handle = _child;
             _child = null;
+            if (handle is not null)
+            {
+                _client = null;
+            }
         }
         if (handle is null)
         {
@@ -211,30 +291,7 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
-    /// <summary>Called before building a status response. While NotInstalled,
-    /// re-probes for a system Ollama so one started after this service booted
-    /// is picked up without requiring an explicit install click. Skipped under
-    /// NEXUS_TEST_HOST so a route test never makes a real loopback connection.</summary>
-    public async Task RefreshAsync(CancellationToken ct)
-    {
-        if (State != AssistantRuntimeState.NotInstalled || _testHost || !UseSystemOllama)
-        {
-            return;
-        }
-        // Re-check after the async probe: an Install (or a concurrent Refresh)
-        // may have moved state on while this one was in flight.
-        var found = await DetectSystemOllamaAsync(ct).ConfigureAwait(false);
-        lock (_lock)
-        {
-            _systemProbeFound = found;
-        }
-        if (found && State == AssistantRuntimeState.NotInstalled)
-        {
-            AdoptSystemOllama();
-        }
-    }
-
-    public async Task InstallRuntimeAsync(CancellationToken ct)
+    public async Task InstallRuntimeAsync(CancellationToken ct, bool fromQueuedPull = false)
     {
         if (State is AssistantRuntimeState.Running or AssistantRuntimeState.Starting or AssistantRuntimeState.Downloading)
         {
@@ -245,18 +302,12 @@ public sealed class OllamaRuntimeManager : IHostedService
             SetError(new InvalidOperationException("Runtime install is unavailable under NEXUS_TEST_HOST."));
             return;
         }
-        if (!TryBeginBusy(BusyKindInstallingRuntime, null))
+        if (!TryBeginBusy(BusyKindInstallingRuntime, null, fromQueuedPull))
         {
             return;
         }
         try
         {
-            if (UseSystemOllama && await DetectSystemOllamaAsync(ct).ConfigureAwait(false))
-            {
-                AdoptSystemOllama();
-                return;
-            }
-
             SetState(AssistantRuntimeState.Downloading);
             lock (_lock)
             {
@@ -294,10 +345,6 @@ public sealed class OllamaRuntimeManager : IHostedService
 
     public async Task RemoveRuntimeAsync(bool deleteModels, CancellationToken ct)
     {
-        if (SystemOllamaDetected)
-        {
-            return;
-        }
         if (!TryBeginBusy(BusyKindRemovingRuntime, null))
         {
             return;
@@ -386,14 +433,17 @@ public sealed class OllamaRuntimeManager : IHostedService
         {
             if (Client is null)
             {
-                await InstallRuntimeAsync(CancellationToken.None).ConfigureAwait(false);
+                await InstallRuntimeAsync(CancellationToken.None, fromQueuedPull: true).ConfigureAwait(false);
                 if (Client is null)
                 {
                     SetPullError($"The runtime could not be installed: {LastError ?? "unknown error"}");
                     return;
                 }
             }
-            await PullModelAsync(model, CancellationToken.None).ConfigureAwait(false);
+            if (await PullModelAsync(model, CancellationToken.None, fromQueuedPull: true).ConfigureAwait(false))
+            {
+                await SelectPulledModelIfNoneUsableAsync(model).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
@@ -409,6 +459,34 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
+    /// <summary>After a finished pull, makes Wingman use the model when it has no usable local
+    /// one (blank or no longer installed). A valid existing choice, or an explicit non-local
+    /// provider, is left alone.</summary>
+    private async Task SelectPulledModelIfNoneUsableAsync(string model)
+    {
+        var ai = _store.Load().AiIntegration;
+        if (ai.WingmanProvider.Length > 0 && ai.WingmanProvider != "ollama")
+        {
+            return;
+        }
+        var chosen = ai.WingmanModel.Length > 0 ? ai.WingmanModel : ai.AssistantActiveModel;
+        if (chosen.Length > 0)
+        {
+            var installed = await ListInstalledModelsAsync(CancellationToken.None).ConfigureAwait(false);
+            if (installed.Any(m => string.Equals(m.Model.Length > 0 ? m.Model : m.Name, chosen, StringComparison.Ordinal)
+                && !string.Equals(chosen, model, StringComparison.Ordinal)))
+            {
+                return;
+            }
+        }
+        _store.Update(s =>
+        {
+            s.AiIntegration.WingmanProvider = "ollama";
+            s.AiIntegration.WingmanModel = model;
+            s.AiIntegration.AssistantActiveModel = model;
+        });
+    }
+
     private void SetPullError(string message)
     {
         lock (_lock)
@@ -419,7 +497,7 @@ public sealed class OllamaRuntimeManager : IHostedService
         ServiceLog.Warn($"[assistant] {message}");
     }
 
-    public async Task<bool> PullModelAsync(string model, CancellationToken ct)
+    public async Task<bool> PullModelAsync(string model, CancellationToken ct, bool fromQueuedPull = false)
     {
         var client = Client;
         if (client is null || _testHost)
@@ -427,7 +505,7 @@ public sealed class OllamaRuntimeManager : IHostedService
             SetPullError("The runtime is not running. Install it first.");
             return false;
         }
-        if (!TryBeginBusy(BusyKindPullingModel, model))
+        if (!TryBeginBusy(BusyKindPullingModel, model, fromQueuedPull))
         {
             SetPullError("Another assistant operation is already running.");
             return false;
@@ -501,9 +579,128 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
+    /// <summary>Loaded models that are catalog models, from the runtime's /api/ps; empty when the
+    /// runtime is not running. Models the user loaded outside Nexus are not reported.</summary>
+    public async Task<IReadOnlyList<OllamaModelInfo>> ListLoadedCatalogModelsAsync(CancellationToken ct)
+    {
+        var client = Client;
+        if (client is null)
+        {
+            return Array.Empty<OllamaModelInfo>();
+        }
+        try
+        {
+            var loaded = await client.ListLoadedModelsAsync(ct).ConfigureAwait(false);
+            return loaded.Where(m => AssistantModelCatalog.IsKnownModel(LoadedId(m))).ToList();
+        }
+        catch
+        {
+            return Array.Empty<OllamaModelInfo>();
+        }
+    }
+
+    internal static string LoadedId(OllamaModelInfo m) => m.Model.Length > 0 ? m.Model : m.Name;
+
+    /// <summary>Installed models, or null when the runtime is not running or its /api/tags call fails.
+    /// Unlike <see cref="ListInstalledModelsAsync"/>, a failure is not read as "nothing installed".</summary>
+    public async Task<IReadOnlyList<OllamaModelInfo>?> TryListInstalledModelsAsync(CancellationToken ct)
+    {
+        var client = Client;
+        if (client is null)
+        {
+            return null;
+        }
+        try
+        {
+            return await client.ListModelsAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Warm-loads an installed model after evicting every other loaded model, so one model
+    /// is ever resident. <paramref name="onInstalled"/> runs once the model is known to be installed
+    /// and before anything is evicted, so a caller can make it the active model without changing
+    /// the selection for a model that cannot be loaded.</summary>
+    public async Task<LoadModelResult> LoadModelAsync(string model, CancellationToken ct, Action? onInstalled = null)
+    {
+        var client = Client;
+        if (client is null)
+        {
+            return LoadModelResult.RuntimeNotRunning;
+        }
+        if (!TryBeginBusy(BusyKindLoadingModel, model))
+        {
+            return LoadModelResult.Busy;
+        }
+        BroadcastProgress();
+        try
+        {
+            var installed = await TryListInstalledModelsAsync(ct).ConfigureAwait(false);
+            if (installed is null)
+            {
+                return LoadModelResult.RuntimeUnreachable;
+            }
+            if (!installed.Any(m => string.Equals(LoadedId(m), model, StringComparison.Ordinal)))
+            {
+                return LoadModelResult.NotInstalled;
+            }
+            onInstalled?.Invoke();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(LoadTimeout);
+            await UnloadOtherModelsAsync(model, cts.Token, throwOnError: true).ConfigureAwait(false);
+            await client.LoadModelAsync(model, cts.Token).ConfigureAwait(false);
+            return LoadModelResult.Loaded;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            ServiceLog.Warn($"[assistant] load {model} failed: {ex.GetType().Name}: {ex.Message}");
+            return LoadModelResult.Failed;
+        }
+        finally
+        {
+            EndBusy();
+            BroadcastProgress();
+        }
+    }
+
+    /// <summary>Evicts every loaded model; a no-op when nothing is loaded or the runtime is down.</summary>
+    public Task UnloadAllModelsAsync(CancellationToken ct) => UnloadOtherModelsAsync(null, ct);
+
+    /// <summary>Evicts every loaded model except <paramref name="keep"/>. Best effort unless
+    /// <paramref name="throwOnError"/>: a failed list or evict is logged and left for the next call.</summary>
+    public async Task UnloadOtherModelsAsync(string? keep, CancellationToken ct, bool throwOnError = false)
+    {
+        var client = Client;
+        if (client is null)
+        {
+            return;
+        }
+        try
+        {
+            var loaded = await client.ListLoadedModelsAsync(ct).ConfigureAwait(false);
+            foreach (var m in loaded.Where(m => keep is null || !string.Equals(LoadedId(m), keep, StringComparison.Ordinal)))
+            {
+                await client.UnloadModelAsync(LoadedId(m), ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (throwOnError)
+            {
+                throw;
+            }
+            ServiceLog.Warn($"[assistant] unload failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     // ── Single-flight ────────────────────────────────────────────────────────
 
-    private bool TryBeginBusy(string kind, string? model)
+    /// <summary>A queued pull owns the runtime until it finishes, so only its own steps
+    /// (<paramref name="fromQueuedPull"/>) may begin; a remove cannot slip between install and pull.</summary>
+    private bool TryBeginBusy(string kind, string? model, bool fromQueuedPull = false)
     {
         if (!_gate.Wait(0))
         {
@@ -511,6 +708,11 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
         lock (_lock)
         {
+            if (_queuedPull is not null && !fromQueuedPull)
+            {
+                _gate.Release();
+                return false;
+            }
             _busyKind = kind;
             _busyModel = model;
         }
@@ -527,66 +729,16 @@ public sealed class OllamaRuntimeManager : IHostedService
         _gate.Release();
     }
 
-    // ── System detection ────────────────────────────────────────────────────
-
-    /// <summary>User opt-in (AiIntegration.UseSystemOllama). Off, nothing on the
-    /// default port is ever probed or adopted: a listener there could be any
-    /// local process, and the adopted runtime sees every prompt and every tool
-    /// call the assistant makes as LocalSystem.</summary>
-    private bool UseSystemOllama => _store.Load().AiIntegration.UseSystemOllama;
-
-    /// <summary>Called when the opt-in changes. Turning it off while a system
-    /// Ollama is adopted drops back to NotInstalled so the next status poll
-    /// stops routing prompts to it; turning it on lets the next poll adopt.</summary>
-    public void ApplyUseSystemOllama(bool enabled)
-    {
-        if (enabled)
-        {
-            lock (_lock)
-            {
-                _systemProbeFound = null;
-            }
-            return;
-        }
-        lock (_lock)
-        {
-            _systemProbeFound = null;
-            if (!_systemDetected)
-            {
-                return;
-            }
-            _systemDetected = false;
-            _client = null;
-            _effectivePort = 0;
-            _state = AssistantRuntimeState.NotInstalled;
-            _lastError = null;
-        }
-        BroadcastProgress();
-    }
-
-    private async Task<bool> DetectSystemOllamaAsync(CancellationToken ct)
-    {
-        var probe = _clientFactory(DefaultPort);
-        return await probe.TryGetVersionAsync(ct).ConfigureAwait(false) is not null;
-    }
-
-    private void AdoptSystemOllama()
+    /// <summary>Test seam: attach a ready client as the running runtime without a download.</summary>
+    internal void AttachRunningClientForTest(IOllamaClient client, int port = DefaultPort)
     {
         lock (_lock)
         {
-            // The probe ran outside the lock; the user may have opted out (or a
-            // managed install may have started) while it was in flight.
-            if (!UseSystemOllama || _state != AssistantRuntimeState.NotInstalled)
-            {
-                return;
-            }
-            _systemDetected = true;
-            _effectivePort = DefaultPort;
-            _client = _clientFactory(DefaultPort);
+            _effectivePort = port;
+            _client = client;
             _state = AssistantRuntimeState.Running;
             _lastError = null;
         }
-        BroadcastProgress();
     }
 
     // ── Download / extract / launch ─────────────────────────────────────────
@@ -802,19 +954,67 @@ public sealed class OllamaRuntimeManager : IHostedService
         }
     }
 
-    private async Task StartChildAsync(string exePath, CancellationToken ct)
+    private bool UsesIntegratedGpu()
+    {
+        try
+        {
+            return _gpuProbe?.LargestGpuIsIntegrated() == true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>At service start the sensor providers have not listed any GPU yet, and the child's
+    /// iGPU env is fixed at spawn; wait (bounded) for the inventory before deciding it.</summary>
+    private async Task WaitForGpuInventoryAsync(CancellationToken ct)
+    {
+        if (_gpuProbe is null)
+        {
+            return;
+        }
+        var deadline = DateTime.UtcNow + GpuInventoryTimeout;
+        while (DateTime.UtcNow < deadline && ProbeGpuMemoryGb() is null)
+        {
+            await Task.Delay(ReadyPollIntervalMs, ct).ConfigureAwait(false);
+        }
+    }
+
+    private double? ProbeGpuMemoryGb()
+    {
+        try
+        {
+            return _gpuProbe?.LargestGpuMemoryGb();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task StartChildAsync(string exePath, CancellationToken ct, bool waitForGpuInventory = false)
     {
         EnsureRuntimeDirTrusted();
         SetState(AssistantRuntimeState.Starting);
         BroadcastProgress();
+        if (waitForGpuInventory)
+        {
+            await WaitForGpuInventoryAsync(ct).ConfigureAwait(false);
+        }
 
-        var port = ResolveConfiguredPort();
+        var port = ResolveChildPort();
         Directory.CreateDirectory(_modelsDir);
         var env = new Dictionary<string, string>
         {
             ["OLLAMA_MODELS"] = _modelsDir,
             ["OLLAMA_HOST"] = $"127.0.0.1:{port}",
         };
+        // Ollama drops integrated GPUs by default; a large BIOS carve-out is worth using. Child env only.
+        if (UsesIntegratedGpu())
+        {
+            env["OLLAMA_IGPU_ENABLE"] = "1";
+        }
 
         var handle = _processHost.Start(exePath, Path.GetDirectoryName(exePath) ?? _runtimeDir, env);
         lock (_lock)
@@ -834,7 +1034,7 @@ public sealed class OllamaRuntimeManager : IHostedService
                 }
                 throw new InvalidOperationException("ollama serve exited before it became ready.");
             }
-            if (await client.TryGetVersionAsync(ct).ConfigureAwait(false) is not null)
+            if (await client.TryGetVersionAsync(ct).ConfigureAwait(false) is not null && !handle.HasExited)
             {
                 lock (_lock)
                 {
@@ -896,10 +1096,41 @@ public sealed class OllamaRuntimeManager : IHostedService
         BroadcastProgress();
     }
 
-    private int ResolveConfiguredPort()
+    /// <summary>The configured port, or a free ephemeral one. Refuses a busy port so the child
+    /// never races a system Ollama and readiness cannot be answered by a foreign server.</summary>
+    private int ResolveChildPort()
     {
         var configured = _store.Load().AiIntegration.AssistantRuntimePort;
-        return configured > 0 ? configured : DefaultPort;
+        if (configured > 0)
+        {
+            if (!_isPortFree(configured))
+            {
+                throw new InvalidOperationException($"Port {configured} is already in use. Choose another assistant runtime port or stop the program using it.");
+            }
+            return configured;
+        }
+        return _pickFreePort();
+    }
+
+    private static bool IsLoopbackPortFree(int port)
+    {
+        try
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, port);
+            listener.Start();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    private static int PickLoopbackPort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
     private async Task StopChildAsync()
@@ -909,6 +1140,10 @@ public sealed class OllamaRuntimeManager : IHostedService
         {
             handle = _child;
             _child = null;
+            if (handle is not null)
+            {
+                _client = null;
+            }
         }
         if (handle is null)
         {

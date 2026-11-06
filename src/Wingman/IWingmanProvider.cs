@@ -15,6 +15,40 @@ public interface IWingmanProvider
     string DefaultModel { get; }
     IReadOnlyList<WingmanModelDto> Models { get; }
     Task<WingmanJobResult> RunAsync(WingmanJob job, CancellationToken ct);
+
+    /// <summary>Why a job on <paramref name="model"/> cannot run right now (a <see cref="WingmanReasons"/>
+    /// code), or null when it can. A state to wait out, never an error.</summary>
+    Task<string?> UnavailableReasonAsync(string model, CancellationToken ct) =>
+        Task.FromResult<string?>(IsAvailable ? null : WingmanReasons.ProviderUnavailable);
+}
+
+/// <summary>Machine-readable codes for GET /wingman/status "reason" and the ask refusal.</summary>
+public static class WingmanReasons
+{
+    public const string Disabled = "disabled";
+    public const string ProviderUnavailable = "provider_unavailable";
+    public const string RuntimeNotInstalled = "runtime_not_installed";
+    public const string RuntimeInstalling = "runtime_installing";
+    public const string RuntimeStarting = "runtime_starting";
+    public const string RuntimeError = "runtime_error";
+    public const string RuntimeUnreachable = "runtime_unreachable";
+    public const string ModelDownloading = "model_downloading";
+    public const string NoModel = "no_model";
+    public const string ModelNotInstalled = "model_not_installed";
+
+    public static string Message(string reason) => reason switch
+    {
+        Disabled => "AI Integration is turned off. Enable it in settings to use Wingman.",
+        RuntimeNotInstalled => "The local assistant runtime is not installed yet.",
+        RuntimeInstalling => "The local assistant runtime is being installed.",
+        RuntimeStarting => "The local assistant runtime is starting.",
+        RuntimeError => "The local assistant runtime failed to start.",
+        ModelDownloading => "The model is still downloading.",
+        RuntimeUnreachable => "The local assistant runtime is not answering.",
+        NoModel => "No model is installed yet.",
+        ModelNotInstalled => "The selected model is not installed.",
+        _ => "Wingman is not available.",
+    };
 }
 
 /// <summary>Everything a provider needs. Tool calls must go through
@@ -33,4 +67,7 @@ public sealed class WingmanJobResult
     public List<WingmanAction> Actions { get; set; } = new();
     public WingmanUsage? Usage { get; set; }
     public string? Error { get; set; }
+
+    /// <summary>Set by a provider that ended early because the job token was cancelled.</summary>
+    public bool Stopped { get; set; }
 }

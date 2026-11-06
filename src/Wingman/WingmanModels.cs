@@ -24,14 +24,19 @@ public sealed class WingmanExchange
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public string? Error { get; set; }
 
+    /// <summary>The user cancelled the ask. Actions that already ran stay listed; there is no answer or error.</summary>
+    public bool Stopped { get; set; }
+
     public long DurationMs { get; set; }
 }
 
-/// <summary>A tappable choice offered with an answer; Prompt is sent as the next question when tapped.</summary>
+/// <summary>A tappable choice offered with an answer. Exactly one of Prompt (sent as the next
+/// question when tapped) or Open (a <see cref="WingmanPrompt.OpenDestinations"/> id the web maps to a route).</summary>
 public sealed class WingmanOption
 {
     public string Label { get; set; } = "";
-    public string Prompt { get; set; } = "";
+    public string? Prompt { get; set; }
+    public string? Open { get; set; }
 }
 
 /// <summary>The job currently running, so a remounted UI can show it without holding a request open.</summary>
@@ -80,6 +85,9 @@ public sealed class WingmanStatusResponse
 {
     public bool Enabled { get; set; }
     public bool Available { get; set; }
+    /// <summary>Why Available is false (see WingmanReasons); null when available.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? Reason { get; set; }
     public bool Busy { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
@@ -88,6 +96,12 @@ public sealed class WingmanStatusResponse
     public string Model { get; set; } = "";
     public string Effort { get; set; } = "";
     public List<WingmanProviderDto> Providers { get; set; } = new();
+}
+
+/// <summary>The ask refusal for a state to wait out: the ApiResponse envelope plus the machine-readable reason.</summary>
+public sealed class WingmanUnavailableResponse : Nexus.Service.Models.ApiResponse
+{
+    public string Reason { get; set; } = "";
 }
 
 public sealed class WingmanConfigRequest
@@ -100,6 +114,18 @@ public sealed class WingmanConfigRequest
 public sealed class WingmanAskRequest
 {
     public string Text { get; set; } = "";
+}
+
+public sealed class WingmanActionRunRequest
+{
+    public string ExchangeId { get; set; } = "";
+    public int Index { get; set; }
+}
+
+public sealed class WingmanActionRunResponse
+{
+    public bool Ok { get; set; }
+    public string Summary { get; set; } = "";
 }
 
 public sealed class WingmanAskResponse

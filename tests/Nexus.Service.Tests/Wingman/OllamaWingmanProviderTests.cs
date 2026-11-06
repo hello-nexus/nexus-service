@@ -42,8 +42,7 @@ public sealed class OllamaWingmanProviderTests : IDisposable
     }
 
     /// <summary>Builds a manager already in the Running state: the fake client
-    /// answers TryGetVersionAsync, so InstallRuntimeAsync adopts it as a
-    /// "system Ollama" without touching the never-called downloader/process host.</summary>
+    /// is attached directly, so the never-called downloader and process host stay untouched.</summary>
     private OllamaRuntimeManager RunningManager(IOllamaClient client, TestableConfigStore store)
     {
         var manager = new OllamaRuntimeManager(
@@ -53,9 +52,7 @@ public sealed class OllamaWingmanProviderTests : IDisposable
             store,
             new MultiplexHub(),
             _tempDir);
-        // Adopting a listener on the default port is opt-in.
-        store.Update(s => s.AiIntegration.UseSystemOllama = true);
-        manager.InstallRuntimeAsync(CancellationToken.None).GetAwaiter().GetResult();
+        manager.AttachRunningClientForTest(client);
         Assert.Equal(AssistantRuntimeState.Running, manager.State);
         return manager;
     }
@@ -168,6 +165,35 @@ public sealed class OllamaWingmanProviderTests : IDisposable
         Assert.Equal(OllamaWingmanProvider.MaxRounds, tool.CallCount);
     }
 
+    [Fact]
+    public async Task RunAsync_cancelled_between_rounds_returns_stopped_keeps_the_ran_actions_and_no_error()
+    {
+        var store = NewEnabledStore();
+        using var cts = new CancellationTokenSource();
+        var tool = new FakeTool
+        {
+            Name = "set_brightness",
+            Capability = McpCapability.Telemetry,
+            ReadOnly = true,
+            Behavior = _ =>
+            {
+                cts.Cancel();
+                return McpToolExecutionResult.Ok("{}");
+            },
+        };
+        var registry = new McpToolRegistry(new IMcpTool[] { tool }, store, new NullAuditSink());
+        var client = new ScriptedOllamaClient(ToolCallResponse("set_brightness", "{}"), FinalAnswerResponse("never reached"));
+        var assistant = new OllamaWingmanProvider(RunningManager(client, store), store);
+
+        var outcome = await assistant.RunAsync(Job(registry, "dim the lights"), cts.Token);
+
+        Assert.True(outcome.Stopped);
+        Assert.Null(outcome.Error);
+        Assert.Equal("", outcome.Answer);
+        Assert.Single(outcome.Actions);
+        Assert.Equal(1, client.ChatCallCount);
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private static WingmanJob Job(McpToolRegistry registry, string question) =>
@@ -232,9 +258,14 @@ public sealed class OllamaWingmanProviderTests : IDisposable
 
         public Task<bool> DeleteModelAsync(string model, CancellationToken ct) => Task.FromResult(true);
 
+        public Task LoadModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
+
+        public Task UnloadModelAsync(string model, CancellationToken ct) => Task.CompletedTask;
+
         public Task<OllamaChatResponse> ChatAsync(
             string model, IReadOnlyList<OllamaChatMessage> messages, IReadOnlyList<OllamaToolDef>? tools, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             ChatCallCount++;
             SeenMessages.Add(new List<OllamaChatMessage>(messages));
             if (_alwaysToolCall is not null)

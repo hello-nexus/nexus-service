@@ -9,9 +9,14 @@ using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Wingman;
 
-public enum WingmanAskKind { Done, Invalid, Busy }
+public enum WingmanAskKind { Done, Invalid, Busy, Unavailable }
 
-public readonly record struct WingmanAskOutcome(WingmanAskKind Kind, WingmanExchange? Exchange, string? Reason);
+public enum WingmanRunKind { Done, NotFound, NotAllowed, Disabled, Busy }
+
+public readonly record struct WingmanRunOutcome(WingmanRunKind Kind, bool Ok = false, string Summary = "");
+
+/// <summary>Reason is the human message; Code is the WingmanReasons code, set for Unavailable.</summary>
+public readonly record struct WingmanAskOutcome(WingmanAskKind Kind, WingmanExchange? Exchange, string? Reason, string? Code = null);
 
 /// <summary>Owns the one-job-at-a-time rule, the persisted provider/model/effort
 /// choice, context assembly and the stream. Providers do the model work.</summary>
@@ -26,6 +31,7 @@ public sealed class WingmanService
     private readonly WingmanStreamStore _stream;
     private int _busy;
     private WingmanPending? _pending;
+    private CancellationTokenSource? _jobCts;
 
     public WingmanService(
         IEnumerable<IWingmanProvider> providers, IConfigStore store, McpToolRegistry tools, WingmanStreamStore stream)
@@ -37,6 +43,95 @@ public sealed class WingmanService
     }
 
     public WingmanStreamStore Stream => _stream;
+
+    /// <summary>Cancels the ask in flight, if any. A no-op when nothing runs. The ask then ends with a
+    /// stopped exchange and releases the one-job lock, unless the provider had already finished.</summary>
+    public async Task CancelAskAsync()
+    {
+        var cts = Volatile.Read(ref _jobCts);
+        try
+        {
+            // Async so the ask's continuations never run inline on the cancel request's thread.
+            if (cts is not null)
+            {
+                await cts.CancelAsync().ConfigureAwait(false);
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>Runs <paramref name="work"/> under the one-job lock, so it excludes asks and action
+    /// re-runs (the runtime's own gate does not cover an ask). Acquired is false when the lock is held.</summary>
+    public async Task<(bool Acquired, T? Result)> TryRunExclusiveAsync<T>(Func<Task<T>> work)
+    {
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        {
+            return (false, default);
+        }
+        try
+        {
+            return (true, await work().ConfigureAwait(false));
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, 0);
+        }
+    }
+
+    /// <summary>The mutating tools an Actions-panel entry may re-run. Read-only tools are history only.</summary>
+    public static readonly IReadOnlySet<string> RerunnableTools = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "set_static_color", "set_brightness", "stop_lighting", "apply_lighting_scenario", "set_global_fan_speed",
+        "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile",
+    };
+
+    /// <summary>Re-runs a stored action with its stored args through the MCP registry (consent and audit
+    /// apply). Holds the one-job lock, so an ask in flight refuses it and it refuses an ask: two writers
+    /// on the same device would race. Not recorded in the stream.</summary>
+    public async Task<WingmanRunOutcome> RunActionAsync(string exchangeId, int index, CancellationToken ct)
+    {
+        if (!_store.Load().AiIntegration.Enabled)
+        {
+            return new(WingmanRunKind.Disabled);
+        }
+        var action = _stream.Find(exchangeId) is { } exchange && index >= 0 && index < exchange.Actions.Count
+            ? exchange.Actions[index]
+            : null;
+        if (action is null)
+        {
+            return new(WingmanRunKind.NotFound);
+        }
+        if (!RerunnableTools.Contains(action.Tool))
+        {
+            return new(WingmanRunKind.NotAllowed);
+        }
+        if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
+        {
+            return new(WingmanRunKind.Busy);
+        }
+        try
+        {
+            if (!_tools.TryGetTool(action.Tool, out var tool))
+            {
+                return new(WingmanRunKind.Done, false, $"Unknown tool '{action.Tool}'.");
+            }
+            try
+            {
+                var result = await _tools.CallAsync(tool, action.Args, ct).ConfigureAwait(false);
+                return new(WingmanRunKind.Done, !result.IsError, OllamaWingmanProvider.Summarize(result.Text));
+            }
+            catch (McpToolExecutionException ex)
+            {
+                return new(WingmanRunKind.Done, false, OllamaWingmanProvider.Summarize(ex.Message));
+            }
+        }
+        finally
+        {
+            Volatile.Write(ref _busy, 0);
+        }
+    }
 
     public (IWingmanProvider Provider, string Model, string Effort) Resolve()
     {
@@ -51,14 +146,16 @@ public sealed class WingmanService
         return (provider, model, effort);
     }
 
-    public WingmanStatusResponse GetStatus()
+    public async Task<WingmanStatusResponse> GetStatusAsync(CancellationToken ct = default)
     {
         var (provider, model, effort) = Resolve();
         var enabled = _store.Load().AiIntegration.Enabled;
+        var reason = enabled ? await provider.UnavailableReasonAsync(model, ct).ConfigureAwait(false) : WingmanReasons.Disabled;
         var status = new WingmanStatusResponse
         {
             Enabled = enabled,
-            Available = enabled && provider.IsAvailable,
+            Available = reason is null,
+            Reason = reason,
             Busy = Volatile.Read(ref _busy) != 0,
             Pending = Volatile.Read(ref _pending),
             Provider = provider.Id,
@@ -125,20 +222,27 @@ public sealed class WingmanService
         {
             return new(WingmanAskKind.Invalid, null, "Text is required.");
         }
+        if (text.Trim().Length > WingmanPrompt.MaxPromptChars)
+        {
+            return new(WingmanAskKind.Invalid, null, $"Text is too long. Keep it under {WingmanPrompt.MaxPromptChars} characters.");
+        }
         if (!_store.Load().AiIntegration.Enabled)
         {
             return new(WingmanAskKind.Invalid, null, "AI Integration is turned off. Enable it in settings to use Wingman.");
         }
         var (provider, model, effort) = Resolve();
-        if (!provider.IsAvailable)
+        var unavailable = await provider.UnavailableReasonAsync(model, ct).ConfigureAwait(false);
+        if (unavailable is not null)
         {
-            return new(WingmanAskKind.Invalid, null, $"{provider.Label} is not available.");
+            return new(WingmanAskKind.Unavailable, null, WingmanReasons.Message(unavailable), unavailable);
         }
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
         {
             return new(WingmanAskKind.Busy, null, "Wingman is busy with another job.");
         }
 
+        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Volatile.Write(ref _jobCts, jobCts);
         try
         {
             Volatile.Write(ref _pending, new WingmanPending { Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow });
@@ -148,13 +252,23 @@ public sealed class WingmanService
             WingmanJobResult result;
             try
             {
-                result = await provider.RunAsync(job, ct).ConfigureAwait(false);
+                result = await provider.RunAsync(job, jobCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (jobCts.IsCancellationRequested)
+            {
+                result = new WingmanJobResult { Stopped = true };
             }
             catch (Exception ex)
             {
                 result = new WingmanJobResult { Error = $"Wingman failed: {ex.Message}" };
             }
             started.Stop();
+            var stopped = result.Stopped;
+            if (stopped)
+            {
+                result.Error = null;
+                result.Answer = "";
+            }
             var (answer, options) = WingmanPrompt.ExtractOptions(result.Answer);
 
             if (result.Usage is { } usage && usage.CostUsd == 0)
@@ -174,6 +288,7 @@ public sealed class WingmanService
                 Actions = result.Actions,
                 Usage = result.Usage,
                 Error = result.Error,
+                Stopped = stopped,
                 DurationMs = started.ElapsedMilliseconds,
             };
             _stream.Append(exchange);
@@ -181,6 +296,7 @@ public sealed class WingmanService
         }
         finally
         {
+            Volatile.Write(ref _jobCts, null);
             Volatile.Write(ref _pending, null);
             Volatile.Write(ref _busy, 0);
         }

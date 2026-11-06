@@ -17,14 +17,14 @@ public static class WingmanRoutes
 {
     public static void MapWingmanEndpoints(this WebApplication app)
     {
-        app.MapGet("/wingman/status", (WingmanService wingman) =>
-            Results.Json(wingman.GetStatus(), AppJsonContext.Default.WingmanStatusResponse));
+        app.MapGet("/wingman/status", async (WingmanService wingman, CancellationToken ct) =>
+            Results.Json(await wingman.GetStatusAsync(ct), AppJsonContext.Default.WingmanStatusResponse));
 
-        app.MapPost("/wingman/config", (WingmanConfigRequest body, WingmanService wingman) =>
+        app.MapPost("/wingman/config", async (WingmanConfigRequest body, WingmanService wingman, CancellationToken ct) =>
         {
             var error = wingman.SetConfig(body);
             return error is null
-                ? Results.Json(wingman.GetStatus(), AppJsonContext.Default.WingmanStatusResponse)
+                ? Results.Json(await wingman.GetStatusAsync(ct), AppJsonContext.Default.WingmanStatusResponse)
                 : Results.Json(ApiResponse.Fail(error), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
         });
 
@@ -35,10 +35,42 @@ public static class WingmanRoutes
             {
                 case WingmanAskKind.Busy:
                     return Results.Json(ApiResponse.Fail(outcome.Reason ?? "Busy."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                case WingmanAskKind.Unavailable:
+                    return Results.Json(
+                        new WingmanUnavailableResponse { Error = true, Msg = outcome.Reason ?? "Unavailable.", Reason = outcome.Code ?? "" },
+                        AppJsonContext.Default.WingmanUnavailableResponse,
+                        statusCode: StatusCodes.Status409Conflict);
                 case WingmanAskKind.Invalid:
                     return Results.Json(ApiResponse.Fail(outcome.Reason ?? "Refused."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
                 default:
                     return Results.Json(new WingmanAskResponse { Exchange = outcome.Exchange! }, AppJsonContext.Default.WingmanAskResponse);
+            }
+        });
+
+        app.MapPost("/wingman/ask/cancel", async (WingmanService wingman) =>
+        {
+            await wingman.CancelAskAsync();
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+        });
+
+        app.MapPost("/wingman/actions/run", async (WingmanActionRunRequest body, WingmanService wingman) =>
+        {
+            var outcome = await wingman.RunActionAsync(body.ExchangeId, body.Index, CancellationToken.None);
+            switch (outcome.Kind)
+            {
+                case WingmanRunKind.Disabled:
+                    return Results.Json(
+                        new WingmanUnavailableResponse { Error = true, Msg = WingmanReasons.Message(WingmanReasons.Disabled), Reason = WingmanReasons.Disabled },
+                        AppJsonContext.Default.WingmanUnavailableResponse,
+                        statusCode: StatusCodes.Status409Conflict);
+                case WingmanRunKind.NotFound:
+                    return Results.Json(ApiResponse.Fail("No such action."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status404NotFound);
+                case WingmanRunKind.NotAllowed:
+                    return Results.Json(ApiResponse.Fail("This action cannot be run again."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+                case WingmanRunKind.Busy:
+                    return Results.Json(ApiResponse.Fail("Wingman is busy with another job."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                default:
+                    return Results.Json(new WingmanActionRunResponse { Ok = outcome.Ok, Summary = outcome.Summary }, AppJsonContext.Default.WingmanActionRunResponse);
             }
         });
 

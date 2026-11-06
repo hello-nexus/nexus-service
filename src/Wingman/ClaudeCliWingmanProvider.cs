@@ -113,7 +113,8 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             proc = Process.Start(psi) ?? throw new InvalidOperationException("Could not start the claude CLI.");
             // Drain both pipes before writing stdin so a CLI that exits early (not logged in) still yields its stderr.
             var stderrTask = proc.StandardError.ReadToEndAsync(cts.Token);
-            var stdoutTask = ReadLinesAsync(proc.StandardOutput, cts.Token);
+            var lines = new List<string>();
+            var stdoutTask = ReadLinesAsync(proc.StandardOutput, lines, cts.Token);
             try
             {
                 await proc.StandardInput.WriteAsync(BuildPrompt(job).AsMemory(), cts.Token).ConfigureAwait(false);
@@ -123,15 +124,24 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             {
                 // The CLI closed stdin already; its exit code and stderr below carry the reason.
             }
-            List<string> lines;
             try
             {
-                lines = await stdoutTask.ConfigureAwait(false);
+                await stdoutTask.ConfigureAwait(false);
                 await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                return new WingmanJobResult { Error = ct.IsCancellationRequested ? "The request was cancelled." : "The claude CLI timed out." };
+                if (ct.IsCancellationRequested)
+                {
+                    // The finally below kills the CLI process tree. Tool calls it already made stay listed.
+                    WingmanJobResult partial;
+                    lock (lines)
+                    {
+                        partial = ClaudeStreamParser.Parse(lines.ToArray());
+                    }
+                    return new WingmanJobResult { Actions = partial.Actions, Usage = partial.Usage, Stopped = true };
+                }
+                return new WingmanJobResult { Error = "The claude CLI timed out." };
             }
 
             var result = ClaudeStreamParser.Parse(lines);
@@ -170,15 +180,16 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         }
     }
 
-    private static async Task<List<string>> ReadLinesAsync(StreamReader reader, CancellationToken ct)
+    private static async Task ReadLinesAsync(StreamReader reader, List<string> lines, CancellationToken ct)
     {
-        var lines = new List<string>();
         string? line;
         while ((line = await reader.ReadLineAsync(ct).ConfigureAwait(false)) is not null)
         {
-            lines.Add(line);
+            lock (lines)
+            {
+                lines.Add(line);
+            }
         }
-        return lines;
     }
 
     /// <summary>The prompt goes on stdin (see <see cref="BuildPrompt"/>): as an argument a one-word question
