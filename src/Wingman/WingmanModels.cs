@@ -24,6 +24,9 @@ public sealed class WingmanExchange
     [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
     public string? Error { get; set; }
 
+    /// <summary>The user cancelled the ask. Actions that already ran stay listed; there is no answer or error.</summary>
+    public bool Stopped { get; set; }
+
     public long DurationMs { get; set; }
 }
 

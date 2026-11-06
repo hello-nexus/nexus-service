@@ -165,6 +165,35 @@ public sealed class OllamaWingmanProviderTests : IDisposable
         Assert.Equal(OllamaWingmanProvider.MaxRounds, tool.CallCount);
     }
 
+    [Fact]
+    public async Task RunAsync_cancelled_between_rounds_returns_stopped_keeps_the_ran_actions_and_no_error()
+    {
+        var store = NewEnabledStore();
+        using var cts = new CancellationTokenSource();
+        var tool = new FakeTool
+        {
+            Name = "set_brightness",
+            Capability = McpCapability.Telemetry,
+            ReadOnly = true,
+            Behavior = _ =>
+            {
+                cts.Cancel();
+                return McpToolExecutionResult.Ok("{}");
+            },
+        };
+        var registry = new McpToolRegistry(new IMcpTool[] { tool }, store, new NullAuditSink());
+        var client = new ScriptedOllamaClient(ToolCallResponse("set_brightness", "{}"), FinalAnswerResponse("never reached"));
+        var assistant = new OllamaWingmanProvider(RunningManager(client, store), store);
+
+        var outcome = await assistant.RunAsync(Job(registry, "dim the lights"), cts.Token);
+
+        Assert.True(outcome.Stopped);
+        Assert.Null(outcome.Error);
+        Assert.Equal("", outcome.Answer);
+        Assert.Single(outcome.Actions);
+        Assert.Equal(1, client.ChatCallCount);
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private static WingmanJob Job(McpToolRegistry registry, string question) =>
@@ -236,6 +265,7 @@ public sealed class OllamaWingmanProviderTests : IDisposable
         public Task<OllamaChatResponse> ChatAsync(
             string model, IReadOnlyList<OllamaChatMessage> messages, IReadOnlyList<OllamaToolDef>? tools, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             ChatCallCount++;
             SeenMessages.Add(new List<OllamaChatMessage>(messages));
             if (_alwaysToolCall is not null)

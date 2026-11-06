@@ -104,7 +104,18 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         cts.CancelAfter(JobTimeout);
 
         // One model stays resident: a model left loaded by an earlier selection is evicted before this one loads.
-        await _runtime.UnloadOtherModelsAsync(job.Model, cts.Token).ConfigureAwait(false);
+        try
+        {
+            await _runtime.UnloadOtherModelsAsync(job.Model, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            result.Stopped = true;
+            return result;
+        }
+
+        // A tool that is mid-change must finish: a user cancel is honored between calls, only the job timeout cuts one.
+        using var toolCts = new CancellationTokenSource(JobTimeout);
 
         var tools = BuildToolDefs(job.Tools);
         var messages = new List<OllamaChatMessage> { new() { Role = "system", Content = job.SystemPrompt } };
@@ -132,7 +143,8 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
                     messages.Add(msg);
                     foreach (var call in calls)
                     {
-                        var (text, ok) = await RunToolCallAsync(job.Tools, call, cts.Token).ConfigureAwait(false);
+                        ct.ThrowIfCancellationRequested();
+                        var (text, ok) = await RunToolCallAsync(job.Tools, call, toolCts.Token).ConfigureAwait(false);
                         result.Actions.Add(new WingmanAction
                         {
                             Tool = call.Function.Name,
@@ -157,7 +169,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         }
         catch (OperationCanceledException)
         {
-            result.Error = "The request was cancelled.";
+            result.Stopped = true;
             return result;
         }
         catch (Exception ex)

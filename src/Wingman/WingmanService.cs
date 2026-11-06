@@ -31,6 +31,7 @@ public sealed class WingmanService
     private readonly WingmanStreamStore _stream;
     private int _busy;
     private WingmanPending? _pending;
+    private CancellationTokenSource? _jobCts;
 
     public WingmanService(
         IEnumerable<IWingmanProvider> providers, IConfigStore store, McpToolRegistry tools, WingmanStreamStore stream)
@@ -42,6 +43,24 @@ public sealed class WingmanService
     }
 
     public WingmanStreamStore Stream => _stream;
+
+    /// <summary>Cancels the ask in flight, if any. A no-op when nothing runs. The ask then ends with a
+    /// stopped exchange and releases the one-job lock, unless the provider had already finished.</summary>
+    public async Task CancelAskAsync()
+    {
+        var cts = Volatile.Read(ref _jobCts);
+        try
+        {
+            // Async so the ask's continuations never run inline on the cancel request's thread.
+            if (cts is not null)
+            {
+                await cts.CancelAsync().ConfigureAwait(false);
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
 
     /// <summary>Runs <paramref name="work"/> under the one-job lock, so it excludes asks and action
     /// re-runs (the runtime's own gate does not cover an ask). Acquired is false when the lock is held.</summary>
@@ -222,6 +241,8 @@ public sealed class WingmanService
             return new(WingmanAskKind.Busy, null, "Wingman is busy with another job.");
         }
 
+        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Volatile.Write(ref _jobCts, jobCts);
         try
         {
             Volatile.Write(ref _pending, new WingmanPending { Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow });
@@ -231,13 +252,23 @@ public sealed class WingmanService
             WingmanJobResult result;
             try
             {
-                result = await provider.RunAsync(job, ct).ConfigureAwait(false);
+                result = await provider.RunAsync(job, jobCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (jobCts.IsCancellationRequested)
+            {
+                result = new WingmanJobResult { Stopped = true };
             }
             catch (Exception ex)
             {
                 result = new WingmanJobResult { Error = $"Wingman failed: {ex.Message}" };
             }
             started.Stop();
+            var stopped = result.Stopped;
+            if (stopped)
+            {
+                result.Error = null;
+                result.Answer = "";
+            }
             var (answer, options) = WingmanPrompt.ExtractOptions(result.Answer);
 
             if (result.Usage is { } usage && usage.CostUsd == 0)
@@ -257,6 +288,7 @@ public sealed class WingmanService
                 Actions = result.Actions,
                 Usage = result.Usage,
                 Error = result.Error,
+                Stopped = stopped,
                 DurationMs = started.ElapsedMilliseconds,
             };
             _stream.Append(exchange);
@@ -264,6 +296,7 @@ public sealed class WingmanService
         }
         finally
         {
+            Volatile.Write(ref _jobCts, null);
             Volatile.Write(ref _pending, null);
             Volatile.Write(ref _busy, 0);
         }

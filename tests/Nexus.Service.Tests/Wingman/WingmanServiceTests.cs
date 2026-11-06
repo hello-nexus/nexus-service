@@ -140,6 +140,52 @@ public sealed class WingmanServiceTests : IDisposable
         Assert.Equal(1, provider.Calls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancel_stops_the_ask_releases_the_lock_and_records_a_stopped_exchange(bool providerReturnsStopped)
+    {
+        var store = NewStore();
+        var provider = new FakeProvider("ollama", "m") { WaitForCancel = true, ReturnStoppedOnCancel = providerReturnsStopped };
+        provider.Result.Actions.Add(new WingmanAction { Tool = "set_brightness", Ok = true, Summary = "done" });
+        provider.Result.Error = "should be cleared";
+        provider.Result.Answer = "partial";
+        var service = NewService(store, provider);
+
+        var first = service.AskAsync("one", CancellationToken.None);
+        await provider.Started.Task;
+        await service.CancelAskAsync();
+        var outcome = await first.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(WingmanAskKind.Done, outcome.Kind);
+        var exchange = outcome.Exchange!;
+        Assert.True(exchange.Stopped);
+        Assert.Null(exchange.Error);
+        Assert.Equal("", exchange.Answer);
+        Assert.Equal(providerReturnsStopped ? 1 : 0, exchange.Actions.Count);
+        Assert.Single(service.Stream.Recent(10));
+        Assert.False((await service.GetStatusAsync()).Busy);
+        Assert.Null((await service.GetStatusAsync()).Pending);
+
+        provider.WaitForCancel = false;
+        provider.Result = new WingmanJobResult { Answer = "ok" };
+        var second = await service.AskAsync("two", CancellationToken.None);
+        Assert.Equal(WingmanAskKind.Done, second.Kind);
+        Assert.False(second.Exchange!.Stopped);
+    }
+
+    [Fact]
+    public async Task Cancel_with_nothing_running_is_a_noop_and_does_not_poison_the_next_ask()
+    {
+        var service = NewService(NewStore(), new FakeProvider("ollama", "m"));
+
+        await service.CancelAskAsync();
+        var outcome = await service.AskAsync("one", CancellationToken.None);
+
+        Assert.Equal(WingmanAskKind.Done, outcome.Kind);
+        Assert.False(outcome.Exchange!.Stopped);
+    }
+
     [Fact]
     public async Task Ask_text_over_the_prompt_limit_is_refused_before_any_provider_call()
     {
@@ -428,6 +474,8 @@ public sealed class WingmanServiceTests : IDisposable
         public WingmanJobResult Result { get; set; } = new() { Answer = "ok" };
         public Task? Gate { get; set; }
         public bool Throw { get; set; }
+        public bool WaitForCancel { get; set; }
+        public bool ReturnStoppedOnCancel { get; set; }
         public int Calls { get; private set; }
         public WingmanJob? LastJob { get; private set; }
         public TaskCompletionSource Started { get; } = new();
@@ -444,6 +492,18 @@ public sealed class WingmanServiceTests : IDisposable
             if (Gate is not null)
             {
                 await Gate;
+            }
+            if (WaitForCancel)
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException) when (ReturnStoppedOnCancel)
+                {
+                    Result.Stopped = true;
+                    return Result;
+                }
             }
             return Result;
         }

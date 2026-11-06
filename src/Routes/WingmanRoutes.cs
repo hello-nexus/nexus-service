@@ -47,6 +47,12 @@ public static class WingmanRoutes
             }
         });
 
+        app.MapPost("/wingman/ask/cancel", async (WingmanService wingman) =>
+        {
+            await wingman.CancelAskAsync();
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+        });
+
         app.MapPost("/wingman/actions/run", async (WingmanActionRunRequest body, WingmanService wingman) =>
         {
             var outcome = await wingman.RunActionAsync(body.ExchangeId, body.Index, CancellationToken.None);

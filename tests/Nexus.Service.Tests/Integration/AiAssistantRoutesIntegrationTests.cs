@@ -137,6 +137,16 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task Wingman_ask_cancel_with_nothing_running_is_a_200_noop()
+    {
+        var client = AuthedClient();
+        var res = await client.PostAsync("/wingman/ask/cancel", null);
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var body = await res.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(body.GetProperty("error").GetBoolean());
+    }
+
+    [Fact]
     public async Task Wingman_stream_is_empty_and_delete_returns_204()
     {
         var client = AuthedClient();
@@ -324,6 +334,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
     [InlineData("POST", "/ai/assistant/model/load")]
     [InlineData("POST", "/ai/assistant/model/unload")]
     [InlineData("POST", "/wingman/ask")]
+    [InlineData("POST", "/wingman/ask/cancel")]
     [InlineData("POST", "/wingman/actions/run")]
     [InlineData("GET", "/wingman/status")]
     public async Task Assistant_routes_are_absent_in_a_release_build(string method, string path)

@@ -67,4 +67,7 @@ public sealed class WingmanJobResult
     public List<WingmanAction> Actions { get; set; } = new();
     public WingmanUsage? Usage { get; set; }
     public string? Error { get; set; }
+
+    /// <summary>Set by a provider that ended early because the job token was cancelled.</summary>
+    public bool Stopped { get; set; }
 }
