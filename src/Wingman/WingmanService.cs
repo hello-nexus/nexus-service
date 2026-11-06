@@ -312,6 +312,7 @@ public sealed class WingmanService
             if (result.Usage is { } usage)
             {
                 usage.CostUsd = WingmanPricing.CostUsd(model, usage) ?? 0;
+                usage.Requests = null;
             }
             var exchange = new WingmanExchange
             {

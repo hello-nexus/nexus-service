@@ -66,10 +66,10 @@ public sealed class WingmanUsage
     public long OutputTokens { get; set; }
     public long CacheReadTokens { get; set; }
 
-    /// <summary>All cache-write tokens (the 5 minute and 1 hour tiers together), as stored before the split.</summary>
+    /// <summary>All cache-write tokens (the short and long cache-write tiers together), as stored before the split.</summary>
     public long CacheWriteTokens { get; set; }
 
-    /// <summary>The part of CacheWriteTokens written to the 1 hour tier; the rest is the 5 minute tier.</summary>
+    /// <summary>The part of CacheWriteTokens written to the long tier; the rest is the short tier.</summary>
     public long CacheWrite1hTokens { get; set; }
 
     /// <summary>Computed from the price list; 0 when the model has no price.</summary>
