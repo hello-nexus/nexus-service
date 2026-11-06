@@ -42,6 +42,8 @@ public sealed class WingmanOption
 /// <summary>The job currently running, so a remounted UI can show it without holding a request open.</summary>
 public sealed class WingmanPending
 {
+    /// <summary>The ask's id; a cancel must name it.</summary>
+    public string Id { get; set; } = "";
     public string Question { get; set; } = "";
     public System.DateTimeOffset StartedAt { get; set; }
 }
@@ -114,6 +116,14 @@ public sealed class WingmanConfigRequest
 public sealed class WingmanAskRequest
 {
     public string Text { get; set; } = "";
+
+    /// <summary>Optional client-chosen id for this ask, so the client can cancel it before the first status read.</summary>
+    public string? AskId { get; set; }
+}
+
+public sealed class WingmanCancelRequest
+{
+    public string AskId { get; set; } = "";
 }
 
 public sealed class WingmanActionRunRequest

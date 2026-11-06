@@ -10,9 +10,9 @@ namespace Nexus.Service.Wingman;
 /// assembly of recent stream history into prior turns.</summary>
 public static class WingmanPrompt
 {
-    public const int MaxContextExchanges = 10;
-    public const int ContextCharBudget = 6000;
-    private const int MaxAnswerCharsInContext = 800;
+    public const int MaxContextExchanges = 3;
+    public const int ContextCharBudget = 1500;
+    private const int MaxAnswerCharsInContext = 300;
 
     public const int MaxOptions = 4;
     public const int MaxPromptChars = 1200;
@@ -30,7 +30,9 @@ public static class WingmanPrompt
     public static readonly string System =
         "You are Wingman, the PC agent built into Nexus. Diagnose from monitoring history and diagnostics, " +
         "then fix with your tools. You may change cooling, lighting and profiles directly without asking. " +
-        "One job per request. Read before you write; use only tool results, never invent values. " +
+        "One job per request. The request opens with a PC snapshot: answer from it when enough; call " +
+        "tools only for history, missing details, or changes. " +
+        "Use only the snapshot and tool results, never invent values. Tool JSON omits empty, false and zero fields. " +
         "Reply in 1 to 3 short sentences: no preamble, do not restate the question, no lists unless needed. " +
         "Say what you changed. If you cannot do something or a tool is refused, say so plainly. " +
         "Only help with this PC and Nexus; decline anything else in one sentence. " +
@@ -40,6 +42,10 @@ public static class WingmanPrompt
         "{\"label\":\"...\",\"open\":\"<id>\"} to open a place in Nexus; ids: " + string.Join(", ", OpenDestinations) + ". " +
         "Prefer open when the user would act in the UI. " +
         "Omit the block if no choices fit.";
+
+    /// <summary>The user turn: the PC snapshot (when there is one) above the question.</summary>
+    public static string ComposeRequest(string question, string? snapshot) =>
+        string.IsNullOrEmpty(snapshot) ? question : $"PC snapshot:\n{snapshot}\n\nRequest: {question}";
 
     /// <summary>Splits a trailing options block off an answer. A malformed block is
     /// still removed from the answer and yields no options.</summary>

@@ -30,7 +30,7 @@ public static class WingmanRoutes
 
         app.MapPost("/wingman/ask", async (WingmanAskRequest body, WingmanService wingman) =>
         {
-            var outcome = await wingman.AskAsync(body.Text, CancellationToken.None);
+            var outcome = await wingman.AskAsync(body.Text, CancellationToken.None, body.AskId);
             switch (outcome.Kind)
             {
                 case WingmanAskKind.Busy:
@@ -47,9 +47,9 @@ public static class WingmanRoutes
             }
         });
 
-        app.MapPost("/wingman/ask/cancel", async (WingmanService wingman) =>
+        app.MapPost("/wingman/ask/cancel", async (WingmanCancelRequest? body, WingmanService wingman) =>
         {
-            await wingman.CancelAskAsync();
+            await wingman.CancelAskAsync(body?.AskId);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
