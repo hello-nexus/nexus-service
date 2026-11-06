@@ -50,7 +50,7 @@ public sealed class ClaudeStreamParserTests
 
         var u = ClaudeStreamParser.Parse(lines).Usage!;
 
-        Assert.Equal(2, u.Requests!.Count);
+        Assert.Equal(3, u.Requests!.Count);
         Assert.Equal(5, u.InputTokens);
         Assert.Equal(1000, u.CacheReadTokens);
         Assert.Equal(1050, u.CacheWriteTokens);
@@ -58,7 +58,9 @@ public sealed class ClaudeStreamParserTests
         Assert.Equal(45, u.OutputTokens);
         Assert.Equal(0.5, u.ProviderCostUsd);
         Assert.Equal(30, u.Requests[0].OutputTokens);
-        Assert.Equal(15, u.Requests[1].OutputTokens);
+        Assert.Equal(10, u.Requests[1].OutputTokens);
+        Assert.Equal(5, u.Requests[2].OutputTokens);
+        Assert.Equal(0, u.Requests[2].InputTokens);
     }
 
     [Fact]

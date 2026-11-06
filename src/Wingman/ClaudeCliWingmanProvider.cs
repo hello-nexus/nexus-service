@@ -549,7 +549,7 @@ internal static class ClaudeStreamParser
 
     /// <summary>Per-request usage from the assistant events, with the result event's totals as the fallback when
     /// the stream carries none. Streamed assistant events can hold a partial output count, so any output the
-    /// result event reports beyond the requests' sum goes to the last request.</summary>
+    /// result event reports beyond the requests' sum is kept as a separate request.</summary>
     private static WingmanUsage? BuildUsage(List<WingmanUsage> requests, WingmanUsage? reported)
     {
         if (requests.Count == 0)
@@ -562,7 +562,8 @@ internal static class ClaudeStreamParser
             var missing = reported.OutputTokens - requests.Sum(r => r.OutputTokens);
             if (missing > 0)
             {
-                requests[^1].OutputTokens += missing;
+                // Its own request with no prompt, so the long-prompt tier never reprices output it cannot be tied to.
+                requests.Add(new WingmanUsage { OutputTokens = missing });
             }
         }
         foreach (var r in requests)
