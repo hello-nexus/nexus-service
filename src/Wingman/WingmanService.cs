@@ -32,6 +32,8 @@ public sealed class WingmanService
     private int _busy;
     private WingmanPending? _pending;
     private CancellationTokenSource? _jobCts;
+    private string? _jobId;
+    private readonly object _jobGate = new();
 
     public WingmanService(
         IEnumerable<IWingmanProvider> providers, IConfigStore store, McpToolRegistry tools, WingmanStreamStore stream)
@@ -44,11 +46,21 @@ public sealed class WingmanService
 
     public WingmanStreamStore Stream => _stream;
 
-    /// <summary>Cancels the ask in flight, if any. A no-op when nothing runs. The ask then ends with a
-    /// stopped exchange and releases the one-job lock, unless the provider had already finished.</summary>
-    public async Task CancelAskAsync()
+    /// <summary>Cancels the ask <paramref name="askId"/> names, if it is the one in flight. A no-op when
+    /// nothing runs or a different ask runs, so a late cancel never stops the next ask. The ask then ends
+    /// with a stopped exchange and releases the one-job lock, unless the provider had already finished.</summary>
+    public async Task CancelAskAsync(string? askId)
     {
-        var cts = Volatile.Read(ref _jobCts);
+        if (string.IsNullOrEmpty(askId))
+        {
+            return;
+        }
+        // The id and token are published together under the lock, so a cancel reads a matching pair.
+        CancellationTokenSource? cts;
+        lock (_jobGate)
+        {
+            cts = string.Equals(_jobId, askId, StringComparison.Ordinal) ? _jobCts : null;
+        }
         try
         {
             // Async so the ask's continuations never run inline on the cancel request's thread.
@@ -61,6 +73,12 @@ public sealed class WingmanService
         {
         }
     }
+
+    /// <summary>A client-chosen ask id when it is short and plain, else a fresh one.</summary>
+    internal static string ResolveAskId(string? requested) =>
+        requested is { Length: > 0 and <= 64 } && requested.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_')
+            ? requested
+            : Guid.NewGuid().ToString("N");
 
     /// <summary>Runs <paramref name="work"/> under the one-job lock, so it excludes asks and action
     /// re-runs (the runtime's own gate does not cover an ask). Acquired is false when the lock is held.</summary>
@@ -216,7 +234,21 @@ public sealed class WingmanService
         return null;
     }
 
-    public async Task<WingmanAskOutcome> AskAsync(string? text, CancellationToken ct)
+    /// <summary>The PC snapshot for this ask, or null when it cannot be read: a snapshot is an optimization,
+    /// never a reason to fail an ask. A cancel during the read is left for the provider to honor.</summary>
+    private async Task<string?> BuildSnapshotAsync(CancellationToken ct)
+    {
+        try
+        {
+            return await WingmanSnapshot.BuildAsync(_tools, ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    public async Task<WingmanAskOutcome> AskAsync(string? text, CancellationToken ct, string? askId = null)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
@@ -242,12 +274,18 @@ public sealed class WingmanService
         }
 
         using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Volatile.Write(ref _jobCts, jobCts);
+        var id = ResolveAskId(askId);
+        lock (_jobGate)
+        {
+            _jobCts = jobCts;
+            _jobId = id;
+        }
         try
         {
-            Volatile.Write(ref _pending, new WingmanPending { Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow });
+            Volatile.Write(ref _pending, new WingmanPending { Id = id, Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow });
             var history = WingmanPrompt.BuildContext(_stream.Recent(WingmanPrompt.MaxContextExchanges * 2));
-            var job = new WingmanJob(text.Trim(), WingmanPrompt.System, history, model, effort, _tools);
+            var snapshot = await BuildSnapshotAsync(jobCts.Token).ConfigureAwait(false);
+            var job = new WingmanJob(text.Trim(), WingmanPrompt.System, history, model, effort, _tools, snapshot, WingmanToolScope.Select(_tools));
             var started = Stopwatch.StartNew();
             WingmanJobResult result;
             try
@@ -296,7 +334,11 @@ public sealed class WingmanService
         }
         finally
         {
-            Volatile.Write(ref _jobCts, null);
+            lock (_jobGate)
+            {
+                _jobCts = null;
+                _jobId = null;
+            }
             Volatile.Write(ref _pending, null);
             Volatile.Write(ref _busy, 0);
         }

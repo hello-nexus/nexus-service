@@ -117,14 +117,15 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         // A tool that is mid-change must finish: a user cancel is honored between calls, only the job timeout cuts one.
         using var toolCts = new CancellationTokenSource(JobTimeout);
 
-        var tools = BuildToolDefs(job.Tools);
+        var advertised = job.ToolsToAdvertise;
+        var tools = BuildToolDefs(advertised);
         var messages = new List<OllamaChatMessage> { new() { Role = "system", Content = job.SystemPrompt } };
         foreach (var turn in job.History)
         {
             messages.Add(new OllamaChatMessage { Role = "user", Content = turn.Question });
             messages.Add(new OllamaChatMessage { Role = "assistant", Content = turn.Answer });
         }
-        messages.Add(new OllamaChatMessage { Role = "user", Content = job.Question });
+        messages.Add(new OllamaChatMessage { Role = "user", Content = job.RequestText });
 
         var usage = new WingmanUsage();
         result.Usage = usage;
@@ -144,7 +145,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
                     foreach (var call in calls)
                     {
                         ct.ThrowIfCancellationRequested();
-                        var (text, ok) = await RunToolCallAsync(job.Tools, call, toolCts.Token).ConfigureAwait(false);
+                        var (text, ok) = await RunToolCallAsync(job.Tools, advertised, call, toolCts.Token).ConfigureAwait(false);
                         result.Actions.Add(new WingmanAction
                         {
                             Tool = call.Function.Name,
@@ -188,17 +189,18 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         return flat.Length > SummaryChars ? flat[..SummaryChars] : flat;
     }
 
-    private static async Task<(string Text, bool Ok)> RunToolCallAsync(McpToolRegistry registry, OllamaToolCall call, CancellationToken ct)
+    private static async Task<(string Text, bool Ok)> RunToolCallAsync(
+        McpToolRegistry registry, IReadOnlyList<IMcpTool> advertised, OllamaToolCall call, CancellationToken ct)
     {
         var name = call.Function.Name;
-        if (!registry.TryGetTool(name, out var tool))
+        if (!registry.TryGetTool(name, out var tool) || !advertised.Contains(tool))
         {
             return ($"Unknown tool '{name}'.", false);
         }
         try
         {
             var result = await registry.CallAsync(tool, call.Function.Arguments, ct).ConfigureAwait(false);
-            return (result.Text, !result.IsError);
+            return (WingmanToolResult.Compact(tool, result), !result.IsError);
         }
         catch (McpToolExecutionException ex)
         {
@@ -206,10 +208,10 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         }
     }
 
-    private static List<OllamaToolDef> BuildToolDefs(McpToolRegistry registry)
+    private static List<OllamaToolDef> BuildToolDefs(IReadOnlyList<IMcpTool> advertised)
     {
         var defs = new List<OllamaToolDef>();
-        foreach (var tool in registry.Tools)
+        foreach (var tool in advertised)
         {
             using var doc = JsonDocument.Parse(tool.InputSchemaJson);
             defs.Add(new OllamaToolDef
@@ -218,7 +220,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
                 Function = new OllamaFunctionDef
                 {
                     Name = tool.Name,
-                    Description = tool.Description,
+                    Description = WingmanToolScope.DescriptionFor(tool),
                     Parameters = doc.RootElement.Clone(),
                 },
             });

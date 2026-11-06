@@ -152,9 +152,9 @@ public sealed class WingmanServiceTests : IDisposable
         provider.Result.Answer = "partial";
         var service = NewService(store, provider);
 
-        var first = service.AskAsync("one", CancellationToken.None);
+        var first = service.AskAsync("one", CancellationToken.None, "ask-1");
         await provider.Started.Task;
-        await service.CancelAskAsync();
+        await service.CancelAskAsync("ask-1");
         var outcome = await first.WaitAsync(TimeSpan.FromSeconds(5));
 
         Assert.Equal(WingmanAskKind.Done, outcome.Kind);
@@ -179,11 +179,63 @@ public sealed class WingmanServiceTests : IDisposable
     {
         var service = NewService(NewStore(), new FakeProvider("ollama", "m"));
 
-        await service.CancelAskAsync();
+        await service.CancelAskAsync("ask-1");
         var outcome = await service.AskAsync("one", CancellationToken.None);
 
         Assert.Equal(WingmanAskKind.Done, outcome.Kind);
         Assert.False(outcome.Exchange!.Stopped);
+    }
+
+    [Theory]
+    [InlineData("other-ask")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task Cancel_naming_another_ask_or_no_ask_leaves_the_running_ask_alone(string? askId)
+    {
+        var provider = new FakeProvider("ollama", "m") { WaitForCancel = true };
+        var service = NewService(NewStore(), provider);
+
+        var running = service.AskAsync("one", CancellationToken.None, "ask-1");
+        await provider.Started.Task;
+        await service.CancelAskAsync(askId);
+
+        Assert.False(running.IsCompleted);
+        Assert.Equal("ask-1", (await service.GetStatusAsync()).Pending!.Id);
+        await service.CancelAskAsync("ask-1");
+        Assert.True((await running.WaitAsync(TimeSpan.FromSeconds(5))).Exchange!.Stopped);
+    }
+
+    [Fact]
+    public async Task A_late_cancel_for_a_finished_ask_does_not_stop_the_next_ask()
+    {
+        var provider = new FakeProvider("ollama", "m");
+        var service = NewService(NewStore(), provider);
+        await service.AskAsync("one", CancellationToken.None, "ask-1");
+
+        provider.WaitForCancel = true;
+        var next = service.AskAsync("two", CancellationToken.None, "ask-2");
+        for (var i = 0; i < 500 && provider.Calls < 2; i++)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal(2, provider.Calls);
+        await service.CancelAskAsync("ask-1");
+
+        Assert.False(next.IsCompleted);
+        await service.CancelAskAsync("ask-2");
+        Assert.True((await next.WaitAsync(TimeSpan.FromSeconds(5))).Exchange!.Stopped);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("has space", false)]
+    [InlineData("abc-123_X", true)]
+    public void ResolveAskId_keeps_only_short_plain_client_ids(string? requested, bool kept)
+    {
+        var id = WingmanService.ResolveAskId(requested);
+        Assert.Equal(kept, id == requested);
+        Assert.NotEmpty(id);
     }
 
     [Fact]
@@ -259,13 +311,13 @@ public sealed class WingmanServiceTests : IDisposable
         var byCount = WingmanPrompt.BuildContext(many);
         Assert.Equal(WingmanPrompt.MaxContextExchanges, byCount.Count);
         Assert.Equal("q30", byCount[^1].Question);
-        Assert.Equal("q21", byCount[0].Question);
+        Assert.Equal("q28", byCount[0].Question);
 
         var big = Enumerable.Range(1, 5).Select(i => new WingmanExchange { Question = "q" + i, Answer = new string('x', 700) }).ToList();
         big.AddRange(Enumerable.Range(6, 5).Select(i => new WingmanExchange { Question = new string('y', 3000) + i, Answer = "a" }));
         var byChars = WingmanPrompt.BuildContext(big);
         Assert.True(byChars.Sum(t => t.Question.Length + t.Answer.Length) <= WingmanPrompt.ContextCharBudget + 3100);
-        Assert.True(byChars.Count < 10);
+        Assert.Single(byChars);
     }
 
     [Fact]
@@ -281,7 +333,7 @@ public sealed class WingmanServiceTests : IDisposable
         var turn = Assert.Single(WingmanPrompt.BuildContext(new[] { ex }));
 
         Assert.EndsWith("[actions: apply_cooling_preset ok]", turn.Answer);
-        Assert.True(turn.Answer.Length < 900);
+        Assert.True(turn.Answer.Length < 400);
     }
 
     [Theory]

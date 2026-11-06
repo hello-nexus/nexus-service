@@ -1637,6 +1637,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanModelDto))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanConfigRequest))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanAskRequest))]
+[JsonSerializable(typeof(Nexus.Service.Wingman.WingmanCancelRequest))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanActionRunRequest))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanActionRunResponse))]
 [JsonSerializable(typeof(Nexus.Service.Wingman.WingmanAskResponse))]

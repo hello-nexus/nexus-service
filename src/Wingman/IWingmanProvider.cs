@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Mcp;
@@ -59,7 +60,16 @@ public sealed record WingmanJob(
     IReadOnlyList<WingmanTurn> History,
     string Model,
     string Effort,
-    McpToolRegistry Tools);
+    McpToolRegistry Tools,
+    string? Snapshot = null,
+    IReadOnlyList<IMcpTool>? AdvertisedTools = null)
+{
+    /// <summary>The tools to advertise to the model; every registered tool when the caller set no scope.</summary>
+    public IReadOnlyList<IMcpTool> ToolsToAdvertise => AdvertisedTools ?? Tools.Tools.ToList();
+
+    /// <summary>The user turn to send: the snapshot above the question.</summary>
+    public string RequestText => WingmanPrompt.ComposeRequest(Question, Snapshot);
+}
 
 public sealed class WingmanJobResult
 {
