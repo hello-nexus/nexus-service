@@ -103,7 +103,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             {
                 psi.Environment["CLAUDE_CONFIG_DIR"] = configDir;
             }
-            foreach (var arg in BuildArgs(job, mcpPath, systemPromptPath, _registry.Tools.Select(t => t.Name)))
+            foreach (var arg in BuildArgs(job, mcpPath, systemPromptPath, (job.AdvertisedTools ?? _registry.Tools.ToList()).Select(t => t.Name)))
             {
                 psi.ArgumentList.Add(arg);
             }
@@ -222,14 +222,14 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
     {
         if (job.History.Count == 0)
         {
-            return job.Question;
+            return job.RequestText;
         }
         var sb = new StringBuilder("Earlier in this conversation:\n");
         foreach (var turn in job.History)
         {
             sb.Append("User: ").Append(turn.Question).Append('\n').Append("Wingman: ").Append(turn.Answer).Append("\n\n");
         }
-        return sb.Append("Current request:\n").Append(job.Question).ToString();
+        return sb.Append("Current request:\n").Append(job.RequestText).ToString();
     }
 
     internal static string BuildMcpConfig(int port, string token)
@@ -241,7 +241,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             w.WriteStartObject("mcpServers");
             w.WriteStartObject(ServerName);
             w.WriteString("type", "http");
-            w.WriteString("url", $"http://127.0.0.1:{port}/mcp");
+            w.WriteString("url", $"http://127.0.0.1:{port}{McpServerHost.WingmanScopePath}");
             w.WriteStartObject("headers");
             w.WriteString("Authorization", "Bearer " + token);
             w.WriteEndObject();

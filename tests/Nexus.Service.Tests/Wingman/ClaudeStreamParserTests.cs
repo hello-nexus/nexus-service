@@ -64,6 +64,14 @@ public sealed class ClaudeStreamParserTests
     }
 
     [Fact]
+    public void The_cli_is_pointed_at_the_wingman_scoped_endpoint_and_the_prompt_carries_the_snapshot()
+    {
+        Assert.Contains("\"url\":\"http://127.0.0.1:9420/mcp/wingman\"", ClaudeCliWingmanProvider.BuildMcpConfig(9420, "tok"));
+        var job = new WingmanJob("how hot?", "SYS", Array.Empty<WingmanTurn>(), "claude-haiku-5-5", "low", null!, "CPU 60 C");
+        Assert.Equal("PC snapshot:\nCPU 60 C\n\nRequest: how hot?", ClaudeCliWingmanProvider.BuildPrompt(job));
+    }
+
+    [Fact]
     public void Args_lock_down_tools_settings_and_allow_only_nexus_mcp_tools()
     {
         var job = new WingmanJob("q", "SYS", new[] { new WingmanTurn("a", "b") }, "claude-haiku-5-5", "low", null!);
