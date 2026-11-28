@@ -31,6 +31,9 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
     private const int RazerFrameGapMs = 30_000;
     // Driver-owned probe while armed; the provider's reachability poll runs only with a dashboard open.
     private const int RazerProbeMs = 10_000;
+    // UDP sends never fail, so frames alone cannot prove a strip is alive; it must also have replied this recently.
+    // Observed H6609 silent runs under streaming are 35 s or more.
+    private const int ReplyFreshMs = 120_000;
     // One stray off reply mid-stream must not suppress an on strip.
     private const int RazerOffRepliesToSuppress = 2;
 
@@ -70,6 +73,8 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
     private sealed class RazerEntry
     {
         public long LastFrameAt;
+        // Tick of the last real status reply; zero means it never replied.
+        public long LastReplyAt;
         // The strip reported itself off; frames are dropped until a status reply says on.
         public bool Suppressed;
         public readonly CancellationTokenSource Stop = new();
@@ -81,6 +86,7 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
     private readonly int _pingTimeoutMs;
     private readonly int _frameGapMs;
     private readonly int _probeMs;
+    private readonly int _replyFreshMs;
 
     public GoveeDriver(GoveeLanClient client)
         : this(client, ScanTimeoutMs, ProbeTimeoutMs, PingTimeoutMs) { }
@@ -89,8 +95,9 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
     /// reply - "not reachable" is only ever a timeout - so the discovery and
     /// pair-failure paths cost the full window on every run.</summary>
     internal GoveeDriver(GoveeLanClient client, int scanTimeoutMs, int probeTimeoutMs, int pingTimeoutMs,
-        int frameGapMs = RazerFrameGapMs, int probeMs = RazerProbeMs)
+        int frameGapMs = RazerFrameGapMs, int probeMs = RazerProbeMs, int replyFreshMs = ReplyFreshMs)
     {
+        _replyFreshMs = replyFreshMs;
         _frameGapMs = frameGapMs;
         _probeMs = probeMs;
         _client = client;
@@ -304,6 +311,7 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
         {
             if (reply is not null)
             {
+                Volatile.Write(ref entry.LastReplyAt, Math.Max(1, Environment.TickCount64));
                 if (reply.OnOff == 0)
                 {
                     if (Interlocked.Increment(ref entry.OffReplies) >= RazerOffRepliesToSuppress
@@ -324,9 +332,15 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
                 }
             }
         }
-        // Frames flowing to an armed strip prove it is being driven; its status replies are dropped under streaming load.
-        var streaming = entry is { Suppressed: false }
-            && Environment.TickCount64 - Volatile.Read(ref entry.LastFrameAt) <= _frameGapMs;
+        // Frames flowing to an armed strip that replied recently: its status replies are dropped under streaming load.
+        var streaming = false;
+        if (entry is not null && !Volatile.Read(ref entry.Suppressed))
+        {
+            var now = Environment.TickCount64;
+            var lastReply = Volatile.Read(ref entry.LastReplyAt);
+            streaming = now - Volatile.Read(ref entry.LastFrameAt) <= _frameGapMs
+                && lastReply != 0 && now - lastReply <= _replyFreshMs;
+        }
         return reply is not null || streaming;
     }
 

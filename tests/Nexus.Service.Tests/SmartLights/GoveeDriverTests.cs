@@ -297,8 +297,8 @@ public class GoveeDriverTests : IDisposable
     private const string RazerExtra = """{"sku":"H619A","segments":20,"razer":true}""";
     private static readonly LightFrame ZoneFrame = new(On: true, 0, 0, 255, 1f, new byte[20 * 3]);
 
-    private GoveeDriver FastDriver(int frameGapMs = 30_000, int probeMs = 10_000)
-        => new(_client, 250, 250, 250, frameGapMs, probeMs);
+    private GoveeDriver FastDriver(int frameGapMs = 30_000, int probeMs = 10_000, int replyFreshMs = 120_000)
+        => new(_client, 250, 250, 250, frameGapMs, probeMs, replyFreshMs);
 
     private static Task PassTimeAsync(int ms)
     {
@@ -360,14 +360,54 @@ public class GoveeDriverTests : IDisposable
     {
         var driver = FastDriver(frameGapMs: 800, probeMs: 10_000);
         var dev = PairedDevice(RazerExtra);
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // never armed, answers
         _device.LanEnabled = false;
-        Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // never armed
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // never armed, silent
 
         await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
-        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // armed, frames recent
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // armed but never replied
+
+        _device.LanEnabled = true;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // replied
+        _device.LanEnabled = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // silent, replied recently, frames recent
 
         await PassTimeAsync(1_000);
         Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // frames stopped past the gap
+    }
+
+    [Fact]
+    public async Task Ping_silentStrip_goesUnreachableAfterTheReplyWindow_evenWithFramesFlowing()
+    {
+        var driver = FastDriver(replyFreshMs: 800);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        _device.LanEnabled = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+
+        var until = Environment.TickCount64 + 1_000;
+        while (Environment.TickCount64 < until)
+        {
+            await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+            await Task.Delay(50);
+        }
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Ping_suppressedSilentStrip_isUnreachable()
+    {
+        var driver = FastDriver(probeMs: 10_000);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        _device.OnOff = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));   // second off reply suppresses
+
+        _device.LanEnabled = false;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
     }
 
     [Fact]
@@ -383,7 +423,7 @@ public class GoveeDriverTests : IDisposable
         while (Environment.TickCount64 < until)
         {
             await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
-            Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+            Assert.False(await driver.PingAsync(dev, CancellationToken.None));
         }
         Assert.True(_device.StatusQueries >= 6);
         Assert.Single(_device.Turns);

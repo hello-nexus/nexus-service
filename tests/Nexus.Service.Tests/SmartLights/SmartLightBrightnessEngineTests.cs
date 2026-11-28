@@ -46,7 +46,7 @@ public class SmartLightBrightnessEngineTests : IDisposable
     }
 
     [Fact]
-    public async Task PinnedStrip_brightnessChange_pushesNoSolidFrame_andEffectFramesCarryIt()
+    public async Task EffectRunning_brightnessChange_pushesNoSolidFrame_andWriterAppliesItToEffectFrames()
     {
         var store = new TestableConfigStore(Path.Combine(_dir, "settings.json"));
         store.Update(s =>
@@ -64,7 +64,7 @@ public class SmartLightBrightnessEngineTests : IDisposable
         provider.EffectRunning = () => engine.CurrentEffect is not null;
 
         provider.SetBrightness("cap:1", 40);
-        await Task.Delay(150);
+        Assert.False(_throttle.HasChannel("cap:1"));
         Assert.Empty(driver.Snapshot());
 
         var writer = new SmartLightFrameWriter(engine, provider, store);

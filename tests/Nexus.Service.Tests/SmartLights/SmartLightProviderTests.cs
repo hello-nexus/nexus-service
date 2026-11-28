@@ -429,17 +429,17 @@ public class SmartLightProviderTests : IDisposable
     }
 
     [Fact]
-    public async Task SetBrightness_withAnimatePin_storesOnly_andPushesNoStaticFrame()
+    public async Task SetBrightness_withAnimatePin_andNoEffectRunning_stillPushes()
     {
         await PairOneAsync();
-        var sent = 0;
-        _driver.OnSend = _ => Interlocked.Increment(ref sent);
+        var tcs = new TaskCompletionSource<LightFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _driver.OnSend = f => tcs.TrySetResult(f);
         _store.Update(s => s.Lighting.DevicePins["fake:bridge:1"] = new DevicePin { Kind = "animate", Effect = "retropetals" });
 
         _provider.SetBrightness("fake:bridge:1", 40);
-        await Task.Delay(150);
 
-        Assert.Equal(0, Volatile.Read(ref sent));
+        var frame = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0.4f, frame.Brightness01, 3);
         Assert.Equal(40, _store.Load().Devices.LightingDevicePrefs["fake:bridge:1"].Brightness);
     }
 
@@ -452,8 +452,9 @@ public class SmartLightProviderTests : IDisposable
         _provider.EffectRunning = () => true;
 
         _provider.SetBrightness("fake:bridge:1", 40);
-        await Task.Delay(150);
 
+        // A push would have created the device's send channel synchronously.
+        Assert.False(_throttle.HasChannel("fake:bridge:1"));
         Assert.Equal(0, Volatile.Read(ref sent));
         Assert.Equal(40, _store.Load().Devices.LightingDevicePrefs["fake:bridge:1"].Brightness);
     }

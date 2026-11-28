@@ -59,6 +59,9 @@ public sealed class NetworkSendThrottle : IDisposable
         chan.Ch.Writer.TryWrite(frame);
     }
 
+    /// <summary>True once a frame was ever submitted for the device.</summary>
+    internal bool HasChannel(string id) => _channels.ContainsKey(id);
+
     /// <summary>Stop and forget a device's loop (on unpair / disable).</summary>
     public void Remove(string id)
     {

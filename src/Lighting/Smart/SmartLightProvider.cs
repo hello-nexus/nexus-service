@@ -235,9 +235,9 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
             { pref = new LightingDevicePreference(); s.Devices.LightingDevicePrefs[id] = pref; }
             pref.Brightness = Math.Clamp(brightness, 0, 100);
         });
-        // The writer applies the stored brightness to engine frames each tick; a
-        // static push here would paint the hue/saturation prefs over the effect.
-        if (EffectRunning?.Invoke() == true || _store.Load().Lighting.DevicePins.ContainsKey(id)) return;
+        // While an effect runs the writer applies the stored brightness to engine frames each
+        // tick; a static push here would paint the hue/saturation prefs over the effect.
+        if (EffectRunning?.Invoke() == true) return;
         PushStatic(id);
     }
 
