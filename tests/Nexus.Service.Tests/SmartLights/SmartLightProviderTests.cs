@@ -429,6 +429,50 @@ public class SmartLightProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task SetBrightness_withAnimatePin_storesOnly_andPushesNoStaticFrame()
+    {
+        await PairOneAsync();
+        var sent = 0;
+        _driver.OnSend = _ => Interlocked.Increment(ref sent);
+        _store.Update(s => s.Lighting.DevicePins["fake:bridge:1"] = new DevicePin { Kind = "animate", Effect = "retropetals" });
+
+        _provider.SetBrightness("fake:bridge:1", 40);
+        await Task.Delay(150);
+
+        Assert.Equal(0, Volatile.Read(ref sent));
+        Assert.Equal(40, _store.Load().Devices.LightingDevicePrefs["fake:bridge:1"].Brightness);
+    }
+
+    [Fact]
+    public async Task SetBrightness_whileAnEffectRuns_storesOnly_andPushesNoStaticFrame()
+    {
+        await PairOneAsync();
+        var sent = 0;
+        _driver.OnSend = _ => Interlocked.Increment(ref sent);
+        _provider.EffectRunning = () => true;
+
+        _provider.SetBrightness("fake:bridge:1", 40);
+        await Task.Delay(150);
+
+        Assert.Equal(0, Volatile.Read(ref sent));
+        Assert.Equal(40, _store.Load().Devices.LightingDevicePrefs["fake:bridge:1"].Brightness);
+    }
+
+    [Fact]
+    public async Task SetBrightness_withNoPinAndNoEffect_stillPushesTheStaticColor()
+    {
+        await PairOneAsync();
+        var tcs = new TaskCompletionSource<LightFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _driver.OnSend = f => tcs.TrySetResult(f);
+        _provider.EffectRunning = () => false;
+
+        _provider.SetBrightness("fake:bridge:1", 40);
+
+        var frame = await tcs.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.Equal(0.4f, frame.Brightness01, 3);
+    }
+
+    [Fact]
     public async Task AnsweredProbe_restoresImmediately_andResetsTheMissCount()
     {
         await PairOneAsync();

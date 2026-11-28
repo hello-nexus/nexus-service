@@ -77,6 +77,11 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
     // DevicesChanged (which forces a full topology rebuild).
     public event Action? OnlineChanged;
 
+    /// <summary>True while the lighting engine runs an effect, whose frames the
+    /// writer streams with the per-device brightness applied. Set at wire-up;
+    /// null in hosts without an engine.</summary>
+    public Func<bool>? EffectRunning { get; set; }
+
     public SmartLightProvider(IEnumerable<ILightDriver> drivers, IConfigStore store, NetworkSendThrottle throttle)
     {
         _drivers = new Dictionary<string, ILightDriver>(StringComparer.OrdinalIgnoreCase);
@@ -230,6 +235,9 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
             { pref = new LightingDevicePreference(); s.Devices.LightingDevicePrefs[id] = pref; }
             pref.Brightness = Math.Clamp(brightness, 0, 100);
         });
+        // The writer applies the stored brightness to engine frames each tick; a
+        // static push here would paint the hue/saturation prefs over the effect.
+        if (EffectRunning?.Invoke() == true || _store.Load().Lighting.DevicePins.ContainsKey(id)) return;
         PushStatic(id);
     }
 
@@ -992,6 +1000,8 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
                     return false;
             }
             _online[id] = online;
+            if (wasOnline != online)
+                ServiceLog.Info($"[smart-lights] {id}: {(online ? "online" : "offline")} (misses {_probeState[id].Misses})");
             return wasOnline != online;
         }
     }
@@ -1000,8 +1010,6 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
     {
         foreach (var c in _store.Load().SmartLights.Devices)
             if (c.Id == id) return true;
-            if (wasOnline != online)
-                ServiceLog.Info($"[smart-lights] {id}: {(online ? "online" : "offline")} (misses {_probeState[id].Misses})");
         return false;
     }
 
