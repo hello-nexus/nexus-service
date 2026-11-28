@@ -345,7 +345,7 @@ public class GoveeDriverTests : IDisposable
         _device.LanEnabled = false;
         for (var i = 0; i < 4; i++)
         {
-            Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+            Assert.True(await driver.PingAsync(dev, CancellationToken.None));
             await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
         }
         await PassTimeAsync(600);   // driver probes miss too
@@ -353,6 +353,21 @@ public class GoveeDriverTests : IDisposable
 
         Assert.Single(_device.Turns);
         Assert.Equal(1, EnableCount());
+    }
+
+    [Fact]
+    public async Task Ping_silentStrip_isReachableWhileFramesFlow_andNotOnceTheyStop()
+    {
+        var driver = FastDriver(frameGapMs: 800, probeMs: 10_000);
+        var dev = PairedDevice(RazerExtra);
+        _device.LanEnabled = false;
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // never armed
+
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // armed, frames recent
+
+        await PassTimeAsync(1_000);
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // frames stopped past the gap
     }
 
     [Fact]
@@ -368,7 +383,7 @@ public class GoveeDriverTests : IDisposable
         while (Environment.TickCount64 < until)
         {
             await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
-            Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+            Assert.True(await driver.PingAsync(dev, CancellationToken.None));
         }
         Assert.True(_device.StatusQueries >= 6);
         Assert.Single(_device.Turns);
@@ -384,12 +399,12 @@ public class GoveeDriverTests : IDisposable
         Assert.True(await driver.PingAsync(dev, CancellationToken.None));
 
         _device.LanEnabled = false;
-        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
         _device.LanEnabled = true;
         Assert.True(await driver.PingAsync(dev, CancellationToken.None));
         // A later single miss is a new streak, still below the threshold.
         _device.LanEnabled = false;
-        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
         _device.LanEnabled = true;
         var packets = _device.RazerPackets.Count;
         await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);

@@ -1000,6 +1000,8 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
     {
         foreach (var c in _store.Load().SmartLights.Devices)
             if (c.Id == id) return true;
+            if (wasOnline != online)
+                ServiceLog.Info($"[smart-lights] {id}: {(online ? "online" : "offline")} (misses {_probeState[id].Misses})");
         return false;
     }
 

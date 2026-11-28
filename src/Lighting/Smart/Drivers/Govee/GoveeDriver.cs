@@ -324,7 +324,10 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
                 }
             }
         }
-        return reply is not null;
+        // Frames flowing to an armed strip prove it is being driven; its status replies are dropped under streaming load.
+        var streaming = entry is { Suppressed: false }
+            && Environment.TickCount64 - Volatile.Read(ref entry.LastFrameAt) <= _frameGapMs;
+        return reply is not null || streaming;
     }
 
     private void LogColdEntry(string id)
