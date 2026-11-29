@@ -764,7 +764,9 @@ public sealed class PanelDeviceRegistry
             }
             // Resolved before the layout writes: a patch that turns the glass and saves a layout means the
             // layout for the new rotation.
-            if (PanelRotation.TryResolve(record, patch, out var rotation) && rotation is { } turn)
+            // A firmware-rotated screen keeps its rotation on the screen's own settings (FanLcdPanelRotation), not on the record.
+            if (!PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family)
+                && PanelRotation.TryResolve(record, patch, out var rotation) && rotation is { } turn)
             {
                 record.Rotation = turn == 0 ? null : turn;
                 record.Flip180 = null;

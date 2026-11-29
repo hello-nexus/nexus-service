@@ -236,13 +236,15 @@ public class PanelRotationTests : IDisposable
     [InlineData("lianli-tl-lcd")]
     [InlineData("lianli-flex-lcd")]
     [InlineData("lianli-wireless-lcd")]
-    public void The_fan_lcds_take_only_the_software_half_turn(string family)
+    public void The_fan_lcds_take_all_four_turns_and_stay_square(string family)
     {
         var caps = Caps(PanelSurfaces.LcdRound, 400, 400);
         caps.Family = family;
 
-        Assert.Equal(new[] { 0, 180 }, PanelRotation.SupportedFor(caps));
-        Assert.False(PanelRotation.TryResolve(Record(caps), new PanelDevicePatch { Rotation = 90 }, out _));
+        Assert.Equal(new[] { 0, 90, 180, 270 }, PanelRotation.SupportedFor(caps));
+        Assert.True(PanelRotation.TryResolve(Record(caps), new PanelDevicePatch { Rotation = 90 }, out var turn));
+        Assert.Equal(90, turn);
+        Assert.False(PanelRotation.SwapsRenderSize(caps));
     }
 
     [Fact]

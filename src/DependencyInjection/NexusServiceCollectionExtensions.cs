@@ -3001,6 +3001,7 @@ public static class NexusServiceCollectionExtensions
         // Windows-only (the render engine needs WGC/MF in the session-1
         // overlay). The coordinator idles when no discovery is registered.
         services.AddSingleton<Nexus.Service.Panel.Streams.StreamedPanelStore>();
+        services.AddSingleton<Nexus.Service.Panel.Streams.FanLcdPanelRotation>();
 #if DEV_TOOLS
         if (OperatingSystem.IsWindows())
         {

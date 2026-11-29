@@ -271,7 +271,8 @@ public class PanelRotationMigrationEquivalenceTests : IDisposable
         var family = Get(name);
         var (clone, _, _) = LoadMigrated(family, flip, mirror, portrait);
         // origin/main read both flags for these transports, except the Kraken, which never read them.
-        var oldFlip = family.Kind == Kind.Oriented && flip == true;
+        // The Lian Li fan screens no longer turn frames in software: FanLcdHardwareRotationMigration folds the flip into the firmware rotation.
+        var oldFlip = family.Kind == Kind.Oriented && flip == true && !family.Name.StartsWith("fan-", StringComparison.Ordinal);
         var oldMirror = family.Kind == Kind.Oriented && mirror == true;
 
         var oldSide = Send(family, null, frame => OldApply(frame, family.Width, family.Height, oldFlip, oldMirror));

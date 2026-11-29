@@ -290,9 +290,11 @@ public static class PanelRoutes
             PanelDeviceRegistry registry,
             Platform.Displays.DisplayTopologyService topology,
             Platform.Displays.TouchRoutingStatus touchRouting,
-            Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams) =>
+            Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams,
+            Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             var devices = registry.List().ToList();
+            screenRotation.Overlay(devices);
             // Streamed panels (Kraken LCD, D213) have no curated device and no display
             // behind them, so the list is the only place their presence can be reported.
             var streamed = streams.LivePanelDeviceIds();
@@ -332,7 +334,7 @@ public static class PanelRoutes
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
         }).AllowPanel();
 
-        app.MapGet("/panel/devices/{id}", (string id, HttpContext ctx, PanelDeviceRegistry registry, IServiceProvider sp, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams) =>
+        app.MapGet("/panel/devices/{id}", (string id, HttpContext ctx, PanelDeviceRegistry registry, IServiceProvider sp, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             var record = registry.Get(id);
             if (record is null)
@@ -340,6 +342,7 @@ public static class PanelRoutes
                 Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordMissing(ctx, sp, id);
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             }
+            screenRotation.Overlay([record]);
             // Persisted layout if present, else the surface-specific
             // starter. The starter isn't written back; it only persists once
             // the client posts an edit. Falls back to the y70 seed when the
@@ -371,7 +374,7 @@ public static class PanelRoutes
             return Results.Ok(ApiResponse.Ok("previewed"));
         }).AllowPanel();
 
-        app.MapPost("/panel/devices/{id}", (string id, PanelDevicePatch body, HttpContext ctx, PanelDeviceRegistry registry, MultiplexHub hub, TokenService tokens, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams, Nexus.Service.Deck.ListedAppIds listed, Nexus.Service.Telemetry.ITelemetry telemetry) =>
+        app.MapPost("/panel/devices/{id}", (string id, PanelDevicePatch body, HttpContext ctx, PanelDeviceRegistry registry, MultiplexHub hub, TokenService tokens, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams, Nexus.Service.Deck.ListedAppIds listed, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             // A panel session may rearrange or remove the deck keys it has, but
             // authoring a key that opens a file, sends a key chord, types text or
@@ -406,6 +409,15 @@ public static class PanelRoutes
             {
                 return Results.Json(ApiResponse.Fail("invalid_rotation"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
+            // A firmware-rotated screen takes the turn on its own settings; the record never stores it.
+            if (registry.Get(id) is { } turning
+                && PanelRotation.IsFirmwareRotatedFamily(turning.Capabilities?.Family)
+                && PanelRotation.TryResolve(turning, body, out var screenTurn)
+                && screenTurn is { } degrees
+                && !screenRotation.Set(id, degrees))
+            {
+                return Results.Json(ApiResponse.Fail("screen_unavailable"), AppJsonContext.Default.ApiResponse, statusCode: 409);
+            }
             var before = registry.Get(id);
             var layoutsBefore = body.Layout is null ? null : registry.StoredLayouts(id);
             var updated = body.LcdBrightness.HasValue
@@ -413,6 +425,7 @@ public static class PanelRoutes
                 : registry.Patch(id, body);
             if (updated is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
+            screenRotation.Overlay([updated]);
             // Registry mutations go through _store.Update -> OnChanged ->
             // ProfileManager.MarkDirty, so a look edit reaches the active
             // profile's Panels data on the next flush with no explicit pulse.
@@ -554,13 +567,14 @@ public static class PanelRoutes
         // display binding, capabilities, and hardware-scoped settings
         // survive. Dashboard-only (service token), same trust level as
         // deleting the device.
-        app.MapPost("/panel/devices/{id}/reset", (string id, HttpContext ctx, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub, TokenService tokens) =>
+        app.MapPost("/panel/devices/{id}/reset", (string id, HttpContext ctx, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub, TokenService tokens, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             if (!HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
             var reset = ResetPersonalization(registry, bgLibrary, id);
             if (reset is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
+            screenRotation.Overlay([reset]);
             BroadcastDeviceChanged(hub, id);
             return Results.Json(reset, AppJsonContext.Default.PanelDeviceRecord);
         });
@@ -630,6 +644,11 @@ public static class PanelRoutes
             if (record is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>()?.ApplySecondaryMonitor(id);
+            var screenRotation = sp.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>();
+            if (PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family))
+            {
+                screenRotation.Set(id, 0);
+            }
 
             var surface = record.Capabilities?.Surface;
             var family = record.Capabilities?.Family;
@@ -701,6 +720,10 @@ public static class PanelRoutes
             }
             BroadcastDeviceChanged(hub, id);
             var updated = registry.Get(id);
+            if (updated is not null)
+            {
+                screenRotation.Overlay([updated]);
+            }
             return updated is null
                 ? Results.NotFound(ApiResponse.Fail("device not found"))
                 : Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);
