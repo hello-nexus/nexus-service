@@ -103,9 +103,9 @@ public class QSeriesLogcatExcerptTests
     [Fact]
     public void FilterLogcat_TruncatesLongLinesAndKeepsPlainConsoleLines()
     {
-        var result = QSeriesLogcatExcerpt.FilterLogcat("I/chromium: " + new string('a', 1000) + "\nI/chromium: plain message");
+        var result = QSeriesLogcatExcerpt.FilterLogcat("I/chromium: " + string.Concat(Enumerable.Repeat("ab ", 400)) + "\nI/chromium: plain message");
         var lines = result.Split('\n');
-        Assert.Equal(QSeriesLogcatExcerpt.MaxLineChars, lines[0].Length);
+        Assert.InRange(lines[0].Length, QSeriesLogcatExcerpt.MaxLineChars - 3, QSeriesLogcatExcerpt.MaxLineChars);
         Assert.Equal("I/chromium: plain message", lines[1]);
     }
 
@@ -256,9 +256,28 @@ public class QSeriesLogcatExcerptTests
     public void FilterLogcat_DropsMixedCaseRunWithoutDigit_AndRedactsSpacedAssignments()
     {
         Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat("I/chromium: v abcdefghijKLMNOPQRSTuvwxyzABCDEFGHIJklmnop"));
-        var spaced = QSeriesLogcatExcerpt.FilterLogcat("I/chromium: apiKey = ZZs1 and token = ZZs2");
+        var spaced = QSeriesLogcatExcerpt.FilterLogcat("I/chromium: apiKey = ZZs1 rest");
+        Assert.NotEmpty(spaced);
         Assert.DoesNotContain("ZZs1", spaced);
-        Assert.DoesNotContain("ZZs2", spaced);
+        Assert.DoesNotContain("ZZs2", QSeriesLogcatExcerpt.FilterLogcat("I/chromium: x token = ZZs2"));
+    }
+
+    [Fact]
+    public void FilterLogcat_SecretStraddlingTheCutDoesNotLeakAFragment()
+    {
+        var uuid = "0b5e3c1a-9f2d-4c7e-8a11-3d6f0e2b9c44";
+        var prefix = "I/chromium: " + new string('a', QSeriesLogcatExcerpt.MaxLineChars - 12 - 30).Replace("aaaa", "aaa ");
+        var line = prefix + uuid + " tail";
+        var result = QSeriesLogcatExcerpt.FilterLogcat(line);
+        Assert.DoesNotContain("0b5e3c1a-9f2d-4c7e-8a11-3d6f0e", result);
+    }
+
+    [Fact]
+    public void CutAtCap_RemovesPartialRunTouchingTheCut()
+    {
+        var line = new string(' ', QSeriesLogcatExcerpt.MaxLineChars - 5) + "abcdefghij klm";
+        var cut = QSeriesLogcatExcerpt.CutAtCap(line);
+        Assert.Equal(QSeriesLogcatExcerpt.MaxLineChars - 5, cut.Length);
     }
 
     [Fact]

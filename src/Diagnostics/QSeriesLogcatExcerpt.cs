@@ -88,14 +88,14 @@ public static partial class QSeriesLogcatExcerpt
                 truncated = true;
                 break;
             }
-            // Cap first so every regex below runs on bounded input.
-            var line = full.Length > MaxLineChars ? full[..MaxLineChars] : full;
+            // Match on a window past the cap so a secret straddling the cut is seen whole, yet every regex runs on bounded input.
+            var line = full.Length > MaxLineChars + MatchWindowExtra ? full[..(MaxLineChars + MatchWindowExtra)] : full;
             if (!Keep().IsMatch(line) || Drop().IsMatch(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
             var clean = SensitiveJson().Replace(SensitiveQuery().Replace(line, "$1<redacted>"), "$1<redacted>");
-            kept.Add(clean);
+            kept.Add(CutAtCap(clean));
         }
         var total = 0;
         var start = kept.Count;
@@ -112,6 +112,28 @@ public static partial class QSeriesLogcatExcerpt
         var text = string.Join("\n", kept.Skip(start));
         return truncated ? text + "\n(truncated: export time limit)" : text;
     }
+
+    private const int MatchWindowExtra = 64;
+
+    /// <summary>Cuts to the line cap and removes a partial token run left touching the cut, so no fragment of a longer secret ships.</summary>
+    internal static string CutAtCap(string line)
+    {
+        if (line.Length <= MaxLineChars)
+        {
+            return line;
+        }
+        var end = MaxLineChars;
+        if (IsRunChar(line[end]))
+        {
+            while (end > 0 && IsRunChar(line[end - 1]))
+            {
+                end--;
+            }
+        }
+        return line[..end];
+    }
+
+    private static bool IsRunChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '+' or '/' or '=' or '_' or '-';
 
     internal static string FilterPackageDump(string raw) => GrepLines(raw, PackageFields());
 
