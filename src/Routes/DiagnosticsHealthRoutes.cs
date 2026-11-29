@@ -207,8 +207,7 @@ public static class DiagnosticsHealthRoutes
             {
                 try
                 {
-                    using var qCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-                    qseriesLogcats = await qWatcher.CollectSupportLogcatAsync(qCts.Token);
+                    qseriesLogcats = await qWatcher.CollectSupportLogcatAsync(CancellationToken.None);
                 }
                 catch (Exception ex)
                 {

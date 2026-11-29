@@ -4,35 +4,41 @@ using System.Text.RegularExpressions;
 namespace Nexus.Service.Diagnostics;
 
 /// <summary>Filtering, redaction and size capping for the Q-series panel logcat excerpt shipped in the support bundle.</summary>
-public static class QSeriesLogcatExcerpt
+public static partial class QSeriesLogcatExcerpt
 {
     /// <summary>Cap on the filtered logcat text per panel; the newest lines win.</summary>
     internal const int MaxLogcatBytes = 300 * 1024;
 
     /// <summary>Per-adb-call bound so a wedged panel never blocks the export.</summary>
-    internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(10);
+    internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(8);
 
     internal const string LogcatCommand = "logcat -d -t 2000";
     internal const string QshellPackageCommand = "dumpsys package com.hellonexus.qshell";
     internal const string WebViewPackageCommand = "dumpsys package com.android.webview";
     internal const string ActivityCommand = "dumpsys activity activities";
 
-    private static readonly Regex Keep = new(
-        @"chromium|cr_|ReactNativeJS|ReactNative|console|qshell|WebView|AndroidRuntime|FATAL|ActivityManager.*qshell",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
+    internal const int MaxLineChars = 400;
+    internal static readonly TimeSpan TotalBudget = TimeSpan.FromSeconds(20);
 
-    private static readonly Regex PackageFields = new(
-        @"versionName|versionCode|lastUpdateTime", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+    private const string SensitiveName = @"[A-Za-z_]*(?:token|key|sig|auth|code|secret|password)[A-Za-z_]*";
 
-    private static readonly Regex ResumedFields = new(
-        @"mResumedActivity|topResumedActivity", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+    [GeneratedRegex(@"chromium|cr_|ReactNativeJS|ReactNative|console|qshell|WebView|AndroidRuntime|FATAL|ActivityManager.*qshell", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex Keep();
 
-    private static readonly Regex Drop = new(
-        @"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|account|e-?mail|password|passwd|secret|bearer\s|authorization|\btoken\b(?!=)|eyJ[A-Za-z0-9_\-]{8,}\.",
-        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
+    [GeneratedRegex(@"versionName|versionCode|lastUpdateTime", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex PackageFields();
 
-    private static readonly Regex TokenQuery = new(
-        @"(\btoken=)[^&\s""'#]*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
+    [GeneratedRegex(@"mResumedActivity|topResumedActivity", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex ResumedFields();
+
+    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|account|e-?mail|password|passwd|secret|bearer\s|authorization|\btoken\b(?!=)|eyJ[A-Za-z0-9_\-]{8,}\.|(?=[A-Za-z0-9+/=_\-]*\d)[A-Za-z0-9+/=_\-]{32,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex Drop();
+
+    [GeneratedRegex("(" + SensitiveName + @"=)[^&\s""'#]*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex SensitiveQuery();
+
+    [GeneratedRegex(@"(""" + SensitiveName + @"""\s*:\s*"")[^""]*("")", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex SensitiveJson();
 
     /// <summary>Lines worth keeping, token query values blanked, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
     internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes)
@@ -40,11 +46,12 @@ public static class QSeriesLogcatExcerpt
         var kept = new List<string>();
         foreach (var line in Lines(raw))
         {
-            if (!Keep.IsMatch(line) || Drop.IsMatch(line))
+            if (!Keep().IsMatch(line) || Drop().IsMatch(line))
             {
                 continue;
             }
-            kept.Add(TokenQuery.Replace(line, "$1<redacted>"));
+            var clean = SensitiveJson().Replace(SensitiveQuery().Replace(line, "$1<redacted>"), "$1<redacted>$2");
+            kept.Add(clean.Length > MaxLineChars ? clean[..MaxLineChars] : clean);
         }
         var total = 0;
         var start = kept.Count;
@@ -61,15 +68,15 @@ public static class QSeriesLogcatExcerpt
         return string.Join("\n", kept.Skip(start));
     }
 
-    internal static string FilterPackageDump(string raw) => GrepLines(raw, PackageFields);
+    internal static string FilterPackageDump(string raw) => GrepLines(raw, PackageFields());
 
-    internal static string FilterActivityDump(string raw) => GrepLines(raw, ResumedFields);
+    internal static string FilterActivityDump(string raw) => GrepLines(raw, ResumedFields());
 
     /// <summary>One bundle entry body. A section whose adb call failed carries a one-line note instead of output.</summary>
     internal static string Compose(string serial, IReadOnlyList<(string Title, string? Body, string? Error)> sections)
     {
         var sb = new StringBuilder();
-        sb.Append("# Q-series panel ").Append(serial).Append('\n');
+        sb.Append("# Q-series panel ").Append(Label(serial)).Append('\n');
         foreach (var (title, body, error) in sections)
         {
             sb.Append("\n## ").Append(title).Append('\n');
@@ -92,8 +99,58 @@ public static class QSeriesLogcatExcerpt
     /// <summary>Zip entry name for a panel; serial characters outside a safe set become underscores.</summary>
     internal static string EntryName(string serial)
     {
-        var safe = new string(serial.Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray());
+        var safe = new string(Label(serial).Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray());
         return "diagnostics/qseries-" + (safe.Length == 0 ? "unknown" : safe) + "-logcat.txt";
+    }
+
+    /// <summary>A LAN address serial (ip:port) is never printed; only USB serials reach a bundle.</summary>
+    private static string Label(string serial) => serial.Contains(':') ? "network" : serial;
+
+    /// <summary>Runs the four probes per serial, each bounded by <paramref name="perCall"/>, the whole collection by <paramref name="total"/>.
+    /// Hitting the total returns what was gathered and marks the rest skipped; only the caller's own cancellation propagates.</summary>
+    internal static async Task<IReadOnlyList<(string Serial, string Text)>> CollectAsync(
+        IReadOnlyList<string> serials, Func<string, string, CancellationToken, Task<string>> shell,
+        TimeSpan perCall, TimeSpan total, bool flashing, CancellationToken ct)
+    {
+        var result = new List<(string, string)>();
+        if (flashing)
+        {
+            return result;
+        }
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(total);
+        var probes = new (string Title, string Command, Func<string, string> Filter)[]
+        {
+            ("qshell package", QshellPackageCommand, FilterPackageDump),
+            ("webview package", WebViewPackageCommand, FilterPackageDump),
+            ("resumed activity", ActivityCommand, FilterActivityDump),
+            ("logcat", LogcatCommand, raw => FilterLogcat(raw)),
+        };
+        foreach (var serial in serials)
+        {
+            var sections = new List<(string Title, string? Body, string? Error)>();
+            foreach (var (title, command, filter) in probes)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (budget.IsCancellationRequested)
+                {
+                    sections.Add((title, null, "export time limit"));
+                    continue;
+                }
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+                cts.CancelAfter(perCall);
+                try
+                {
+                    sections.Add((title, filter(await shell(serial, command, cts.Token)), null));
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    sections.Add((title, null, budget.IsCancellationRequested ? "export time limit" : ex is OperationCanceledException ? "timed out" : ex.GetType().Name));
+                }
+            }
+            result.Add((serial, Compose(serial, sections)));
+        }
+        return result;
     }
 
     private static string GrepLines(string raw, Regex pattern) =>

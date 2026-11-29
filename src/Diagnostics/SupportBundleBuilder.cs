@@ -156,9 +156,16 @@ public static class SupportBundleBuilder
             if (src.System is not null) WriteJson(zip, r, "diagnostics/system.json", src.System, AppJsonContext.Default.SystemDiagnosticsResponse);
             if (src.UsbTopology is not null) WriteJson(zip, r, "diagnostics/usb-topology.json", src.UsbTopology, AppJsonContext.Default.UsbTopologyReport);
             if (src.PcSetup is not null) WriteJson(zip, r, "diagnostics/pc-setup.json", RedactPcSetup(src.PcSetup), AppJsonContext.Default.PcSetupResponse);
+            var logcatNames = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (serial, text) in src.QSeriesLogcats)
             {
-                WriteText(zip, r, QSeriesLogcatExcerpt.EntryName(serial), text);
+                var baseName = QSeriesLogcatExcerpt.EntryName(serial);
+                var name = baseName;
+                for (var n = 2; !logcatNames.Add(name); n++)
+                {
+                    name = baseName.Replace("-logcat.txt", $"-{n}-logcat.txt");
+                }
+                WriteText(zip, r, name, text);
             }
             var budget = src.LogBudgetBytes;
             if (src.JournalText.Length > 0)

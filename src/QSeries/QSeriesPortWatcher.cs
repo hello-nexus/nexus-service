@@ -700,41 +700,41 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return sent;
     }
 
-    /// <summary>Support-bundle excerpt per known Q-series panel, read through this watcher's adb client. Every call is bounded
-    /// and a failure becomes a note in that panel's text, so a wedged panel never blocks or fails the export. Skipped during a flash.</summary>
+    /// <summary>Support-bundle excerpt for each known Q-series panel that is online over USB right now, read through this watcher's
+    /// adb client. TCP serials duplicate their USB leg and are skipped. Bounded per call and in total; a failure becomes a note
+    /// in that panel's text. Skipped during a flash.</summary>
     public async Task<IReadOnlyList<(string Serial, string Text)>> CollectSupportLogcatAsync(CancellationToken ct)
     {
-        var result = new List<(string, string)>();
-        if (FlashActive)
+        var known = SnapshotKnownSerials().Where(s => !QSeriesTransport.IsTcpSerial(s)).ToHashSet(StringComparer.Ordinal);
+        if (known.Count == 0 || FlashActive)
         {
-            return result;
+            return Array.Empty<(string, string)>();
         }
-        foreach (var serial in SnapshotKnownSerials())
+        string[] online;
+        try
         {
-            var device = new DeviceData { Serial = serial };
-            var sections = new List<(string Title, string? Body, string? Error)>();
-            async Task Section(string title, string command, Func<string, string> filter)
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.CallTimeout);
+            online = (await _client.GetDevicesAsync(cts.Token))
+                .Where(d => d.State == DeviceState.Online && known.Contains(d.Serial))
+                .Select(d => d.Serial).Distinct(StringComparer.Ordinal).ToArray();
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return Array.Empty<(string, string)>();
+        }
+        return await Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.CollectAsync(
+            online,
+            async (serial, command, token) =>
             {
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                cts.CancelAfter(Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.CallTimeout);
-                try
-                {
-                    var receiver = new ConsoleOutputReceiver();
-                    await _client.ExecuteShellCommandAsync(device, command, receiver, cts.Token);
-                    sections.Add((title, filter(receiver.ToString()), null));
-                }
-                catch (Exception ex) when (!ct.IsCancellationRequested)
-                {
-                    sections.Add((title, null, ex is OperationCanceledException ? "timed out" : ex.GetType().Name));
-                }
-            }
-            await Section("qshell package", Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.QshellPackageCommand, Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.FilterPackageDump);
-            await Section("webview package", Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.WebViewPackageCommand, Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.FilterPackageDump);
-            await Section("resumed activity", Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.ActivityCommand, Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.FilterActivityDump);
-            await Section("logcat", Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.LogcatCommand, raw => Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.FilterLogcat(raw));
-            result.Add((serial, Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.Compose(serial, sections)));
-        }
-        return result;
+                var receiver = new ConsoleOutputReceiver();
+                await _client.ExecuteShellCommandAsync(new DeviceData { Serial = serial }, command, receiver, token);
+                return receiver.ToString();
+            },
+            Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.CallTimeout,
+            Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.TotalBudget,
+            FlashActive,
+            ct);
     }
 
     /// <summary>Snapshot for a caller off the tick thread. Copying without the

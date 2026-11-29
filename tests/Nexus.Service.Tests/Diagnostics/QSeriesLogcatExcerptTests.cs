@@ -78,4 +78,105 @@ public class QSeriesLogcatExcerptTests
         using var zip = new System.IO.Compression.ZipArchive(new System.IO.MemoryStream(bytes));
         Assert.NotNull(zip.GetEntry("diagnostics/qseries-SER1-logcat.txt"));
     }
+
+    [Theory]
+    [InlineData("I/chromium: https://h/x?access_token=ZZtop1", "ZZtop1")]
+    [InlineData("I/chromium: https://h/x?api_key=ZZkey1&a=1", "ZZkey1")]
+    [InlineData("I/chromium: https://h/x?sig=ZZsig1", "ZZsig1")]
+    [InlineData("I/chromium: {\"authToken\":\"ZZjson1\",\"a\":1}", "ZZjson1")]
+    public void FilterLogcat_RedactsGenericSensitiveNames(string line, string secret)
+    {
+        var result = QSeriesLogcatExcerpt.FilterLogcat(line);
+        Assert.NotEmpty(result);
+        Assert.DoesNotContain(secret, result);
+        Assert.Contains("<redacted>", result);
+    }
+
+    [Theory]
+    [InlineData("I/chromium: blob 0123456789abcdef0123456789abcdef0123")]
+    [InlineData("I/chromium: data QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0MTIzNDU2")]
+    public void FilterLogcat_DropsOpaqueBlobs(string line)
+    {
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line));
+    }
+
+    [Fact]
+    public void FilterLogcat_TruncatesLongLinesAndKeepsPlainConsoleLines()
+    {
+        var result = QSeriesLogcatExcerpt.FilterLogcat("I/chromium: " + new string('a', 1000) + "\nI/chromium: plain message");
+        var lines = result.Split('\n');
+        Assert.Equal(QSeriesLogcatExcerpt.MaxLineChars, lines[0].Length);
+        Assert.Equal("I/chromium: plain message", lines[1]);
+    }
+
+    [Fact]
+    public void FilterActivityDump_KeepsResumedLines()
+    {
+        var result = QSeriesLogcatExcerpt.FilterActivityDump("  mResumedActivity: ActivityRecord{x}\n  other\n  topResumedActivity=y\n");
+        Assert.Equal(2, result.Split('\n').Length);
+    }
+
+    [Fact]
+    public void Label_NeverPrintsLanAddress()
+    {
+        Assert.DoesNotContain("192.168", QSeriesLogcatExcerpt.EntryName("192.168.1.5:5555"));
+        Assert.DoesNotContain("192.168", QSeriesLogcatExcerpt.Compose("192.168.1.5:5555", System.Array.Empty<(string, string?, string?)>()));
+    }
+
+    [Fact]
+    public void Build_DedupesEntryNames()
+    {
+        var bytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { QSeriesLogcats = new[] { ("a:1", "x"), ("a:2", "y") } });
+        using var zip = new System.IO.Compression.ZipArchive(new System.IO.MemoryStream(bytes));
+        Assert.NotNull(zip.GetEntry("diagnostics/qseries-network-logcat.txt"));
+        Assert.NotNull(zip.GetEntry("diagnostics/qseries-network-2-logcat.txt"));
+    }
+
+    [Fact]
+    public async Task CollectAsync_PerCallTimeoutIsNotedAndOthersContinue()
+    {
+        var r = await QSeriesLogcatExcerpt.CollectAsync(new[] { "S1" },
+            async (s, cmd, t) =>
+            {
+                if (cmd == QSeriesLogcatExcerpt.LogcatCommand)
+                {
+                    await Task.Delay(Timeout.Infinite, t);
+                }
+                return "versionName=1";
+            },
+            System.TimeSpan.FromMilliseconds(100), System.TimeSpan.FromSeconds(30), false, CancellationToken.None);
+        var text = Assert.Single(r).Text;
+        Assert.Contains("skipped: timed out", text);
+        Assert.Contains("versionName=1", text);
+    }
+
+    [Fact]
+    public async Task CollectAsync_TotalBudgetKeepsPartialResults()
+    {
+        var r = await QSeriesLogcatExcerpt.CollectAsync(new[] { "S1", "S2" },
+            async (s, cmd, t) =>
+            {
+                if (s == "S2")
+                {
+                    await Task.Delay(Timeout.Infinite, t);
+                }
+                return "versionName=1";
+            },
+            System.TimeSpan.FromSeconds(30), System.TimeSpan.FromMilliseconds(150), false, CancellationToken.None);
+        Assert.Equal(2, r.Count);
+        Assert.DoesNotContain("skipped", r[0].Text);
+        Assert.Contains("skipped: export time limit", r[1].Text);
+    }
+
+    [Fact]
+    public async Task CollectAsync_CallerCancelPropagates_AndFlashSkips()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<System.OperationCanceledException>(() => QSeriesLogcatExcerpt.CollectAsync(new[] { "S1" },
+            (s, c, t) => Task.FromCanceled<string>(t), System.TimeSpan.FromSeconds(1), System.TimeSpan.FromSeconds(1), false, cts.Token));
+        var skipped = await QSeriesLogcatExcerpt.CollectAsync(new[] { "S1" },
+            (s, c, t) => Task.FromResult("x"), System.TimeSpan.FromSeconds(1), System.TimeSpan.FromSeconds(1), true, CancellationToken.None);
+        Assert.Empty(skipped);
+    }
 }
