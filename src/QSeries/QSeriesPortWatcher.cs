@@ -1167,6 +1167,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
             ConsumeLinkRepair();
             _cycleBackoff.RecordCycle(serial, MonotonicNow(), force);
+            QSeriesUsbSwitchTracker.Shared.NoteOwnCycle(DateTimeOffset.UtcNow);
             ServiceLog.Info(
                 $"[qseries-port-watcher] {serial}: present on USB but absent from adb for {invisibleFor.TotalSeconds:F0}s, resetting USB {instanceId}");
             _lastRecoveryByInstanceId[instanceId] = now;
@@ -1200,6 +1201,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // Windows-only: both USB-reset mechanisms are Windows APIs. Other hosts would
         // need usbreset(1) etc.
         if (!OperatingSystem.IsWindows()) return;
+
+        foreach (var tracked in _cycleBackoff.TrackedSerials)
+        {
+            if (QSeriesUsbSwitchTracker.Shared.TakeReseat(tracked))
+            {
+                _cycleBackoff.Clear(tracked);
+                ServiceLog.Info($"[qseries-port-watcher] {tracked}: physical reseat seen, port-cycle backoff cleared");
+            }
+        }
 
         var now = DateTimeOffset.UtcNow;
         var present = new HashSet<string>(StringComparer.Ordinal);
@@ -1295,6 +1305,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
             ConsumeLinkRepair();
             var cycleNo = _cycleBackoff.RecordCycle(device.Serial, MonotonicNow(), forceThis);
+            QSeriesUsbSwitchTracker.Shared.NoteOwnCycle(DateTimeOffset.UtcNow);
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: adb offline for {offlineFor.TotalSeconds:F0}s while the USB device is present (adb-protocol offline, not a link loss), resetting USB {instanceId} (reset {cycleNo} since last healthy period)");
             _lastRecoveryByInstanceId[instanceId] = now;
@@ -1326,9 +1337,17 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             _lastInstanceIdLookupBySerial.Remove(key);
         }
-        foreach (var key in _knownQSeriesSerials.Where(k => !present.Contains(k)))
+        _cycleBackoff.PruneOnlineExcept(present);
+        var onUsb = _presence.UsbEntriesFor(MediaTekAdbVendorId)
+            .Select(e => e.Serial)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in _cycleBackoff.TrackedSerials)
         {
-            _cycleBackoff.NoteNotOnline(key);
+            if (!present.Contains(key) && !onUsb.Contains(key))
+            {
+                _cycleBackoff.Clear(key);
+                ServiceLog.Info($"[qseries-port-watcher] {key}: gone from adb and USB, port-cycle backoff cleared");
+            }
         }
         _offlineNonQSeriesSerials.RemoveWhere(k => !present.Contains(k));
     }
@@ -1682,7 +1701,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     {
         var listed = adbDevices.Any(d => !string.IsNullOrEmpty(d.Serial)
             && (knownQSeriesSerials.Contains(d.Serial) || IsQSeries(d)
-                || mediatekEntries.Any(e => string.Equals(e.Serial, d.Serial, StringComparison.OrdinalIgnoreCase))));
+                || mediatekEntries.Any(e => IsQSeriesUsbEntry(e) && string.Equals(e.Serial, d.Serial, StringComparison.OrdinalIgnoreCase))));
         if (listed) return mediatekEntries.Count > 0 ? "adb-protocol state fault, USB device present" : "adb lists it, no USB entry";
         return mediatekEntries.Count > 0 ? "adb blind, USB device present" : "link absent";
     }

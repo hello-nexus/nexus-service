@@ -91,6 +91,32 @@ public class CycleBackoffTests
     }
 
     [Fact]
+    public void Clear_forgets_the_standing_backoff()
+    {
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+        b.RecordCycle(S, Min(2), forced: false);
+        Assert.Contains(S, b.TrackedSerials);
+
+        b.Clear(S);
+
+        Assert.Empty(b.TrackedSerials);
+        Assert.Equal(TimeSpan.Zero, b.Remaining(S, Min(2)));
+    }
+
+    [Fact]
+    public void Prune_ends_the_streak_of_serials_that_left_the_list()
+    {
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+        b.NoteOnline(S, Min(1));
+        b.PruneOnlineExcept(new HashSet<string>());
+
+        Assert.False(b.NoteOnline(S, Min(30)));
+        Assert.Equal(1, b.CyclesSinceHealthy(S));
+    }
+
+    [Fact]
     public void Serials_are_independent()
     {
         var b = new QSeriesCycleBackoff();
@@ -244,6 +270,58 @@ public class UsbSwitchTrackerTests
 
         Assert.True(t.TryGetPanelInitiatedSwitch(Panel, T0.AddSeconds(5), out _));
     }
+
+    [Fact]
+    public void Same_pid_replug_is_a_reseat_taken_once()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0);
+        t.Observe(true, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(8));
+
+        Assert.True(t.TakeReseat(Panel));
+        Assert.False(t.TakeReseat(Panel));
+    }
+
+    [Fact]
+    public void Cooler_bounce_is_a_reseat_for_the_panel()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x3402, 0x0400, "208335A73432"), T0);
+
+        Assert.True(t.TakeReseat(Panel));
+    }
+
+    [Fact]
+    public void Our_own_cycle_is_not_a_reseat()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.NoteOwnCycle(T0);
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(1));
+        t.Observe(true, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(4));
+        t.Observe(false, Link(0x3402, 0x0400, "208335A73432"), T0.AddSeconds(5));
+
+        Assert.False(t.TakeReseat(Panel));
+    }
+
+    [Fact]
+    public void A_reseat_after_the_own_cycle_window_counts()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.NoteOwnCycle(T0);
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(90));
+        t.Observe(true, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(95));
+
+        Assert.True(t.TakeReseat(Panel));
+    }
+
+    [Fact]
+    public void Removal_with_no_return_is_not_a_reseat()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0);
+
+        Assert.False(t.TakeReseat(Panel));
+    }
 }
 
 public class ClassifyAdbVisibilityTests
@@ -259,6 +337,14 @@ public class ClassifyAdbVisibilityTests
         Assert.Contains("protocol", QSeriesPortWatcher.ClassifyAdbVisibility(offline, [Entry()], Known));
         Assert.Contains("adb blind", QSeriesPortWatcher.ClassifyAdbVisibility([], [Entry()], Known));
         Assert.Equal("link absent", QSeriesPortWatcher.ClassifyAdbVisibility([], [], Known));
+    }
+
+    [Fact]
+    public void A_mediatek_phone_with_a_serial_does_not_count_as_the_panel()
+    {
+        var phone = new[] { new DeviceData { Serial = "PHONE1", State = DeviceState.Offline } };
+        var phoneUsb = new UsbDeviceEntry { VendorId = 0x0E8D, ProductId = 0x2008, Name = "Some Phone", Serial = "PHONE1" };
+        Assert.Contains("adb blind", QSeriesPortWatcher.ClassifyAdbVisibility(phone, [phoneUsb], Known));
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace Nexus.Service.QSeries;
@@ -85,6 +86,26 @@ internal sealed class QSeriesCycleBackoff
     /// <summary>The serial is offline, invisible or gone: its online streak is over.</summary>
     internal void NoteNotOnline(string serial) => _onlineSince.Remove(serial);
 
+    /// <summary>Ends the online streak of every serial that is not in <paramref name="present"/>.</summary>
+    internal void PruneOnlineExcept(ISet<string> present)
+    {
+        foreach (var key in _onlineSince.Keys.Where(k => !present.Contains(k)).ToList())
+        {
+            _onlineSince.Remove(key);
+        }
+    }
+
+    /// <summary>Serials with a standing backoff.</summary>
+    internal IReadOnlyCollection<string> TrackedSerials => _cycles.Keys.ToList();
+
+    /// <summary>Forgets the serial's backoff: the unit was physically reseated or left the bus.</summary>
+    internal void Clear(string serial)
+    {
+        _cycles.Remove(serial);
+        _lastCycle.Remove(serial);
+        _loggedAtCycle.Remove(serial);
+    }
+
 }
 
 /// <summary>
@@ -114,8 +135,18 @@ internal sealed class QSeriesUsbSwitchTracker
         @"VID_(?<vid>[0-9A-F]{4})&PID_(?<pid>[0-9A-F]{4})#(?<serial>[^#]*)#",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    /// <summary>Longest gap between a removal and a same-PID arrival still read as one reseat.</summary>
+    internal static readonly TimeSpan ReseatPairWindow = TimeSpan.FromSeconds(30);
+
+    /// <summary>Events this soon after the service's own port cycle are its own doing, not a reseat.</summary>
+    internal static readonly TimeSpan OwnCycleWindow = TimeSpan.FromSeconds(60);
+
     private readonly object _gate = new();
-    private readonly Dictionary<string, (int Pid, DateTimeOffset At)> _lastRemoval = new(StringComparer.OrdinalIgnoreCase);
+    private DateTimeOffset? _lastOwnCycle;
+    private DateTimeOffset? _hubBounceAt;
+    private readonly Dictionary<string, DateTimeOffset> _reseatAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, DateTimeOffset> _reseatConsumed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Pid, DateTimeOffset At, bool Own)> _lastRemoval = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (int From, int To, DateTimeOffset At)> _lastSwitch = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset? _lastCoolerEvent;
 
@@ -133,6 +164,7 @@ internal sealed class QSeriesUsbSwitchTracker
             if (vid == CoolerVendorId)
             {
                 _lastCoolerEvent = now;
+                if (!IsOwn(now)) _hubBounceAt = now;
                 return;
             }
             if (vid != PanelVendorId || serial.Length == 0) return;
@@ -141,10 +173,11 @@ internal sealed class QSeriesUsbSwitchTracker
             {
                 // A later removal is a new event the earlier switch does not explain.
                 _lastSwitch.Remove(serial);
-                _lastRemoval[serial] = (pid, now);
+                _lastRemoval[serial] = (pid, now, IsOwn(now));
                 return;
             }
-            if (_lastRemoval.TryGetValue(serial, out var removed)
+            var hadRemoval = _lastRemoval.TryGetValue(serial, out var removed);
+            if (hadRemoval
                 && now - removed.At <= PairWindow
                 && removed.Pid != pid)
             {
@@ -153,7 +186,36 @@ internal sealed class QSeriesUsbSwitchTracker
             else
             {
                 _lastSwitch.Remove(serial);
+                if (hadRemoval && removed.Pid == pid && now - removed.At <= ReseatPairWindow && !removed.Own && !IsOwn(now))
+                {
+                    _reseatAt[serial] = now;
+                }
             }
+        }
+    }
+
+    /// <summary>The service cycled a port itself; the removals and arrivals it causes are not a reseat.</summary>
+    internal void NoteOwnCycle(DateTimeOffset now)
+    {
+        lock (_gate) { _lastOwnCycle = now; }
+    }
+
+    private bool IsOwn(DateTimeOffset now) => _lastOwnCycle is { } own && now - own <= OwnCycleWindow;
+
+    /// <summary>
+    /// True once per physical reseat of <paramref name="serial"/>: a removal then same-PID arrival, or a
+    /// cooler event on the same hub, none of it within <see cref="OwnCycleWindow"/> of the service's own cycle.
+    /// </summary>
+    internal bool TakeReseat(string serial)
+    {
+        lock (_gate)
+        {
+            _reseatAt.TryGetValue(serial, out var own);
+            var latest = _hubBounceAt is { } hub && hub > own ? hub : own;
+            if (latest == default) return false;
+            if (_reseatConsumed.TryGetValue(serial, out var done) && done >= latest) return false;
+            _reseatConsumed[serial] = latest;
+            return true;
         }
     }
 
