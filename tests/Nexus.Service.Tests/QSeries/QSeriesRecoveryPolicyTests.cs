@@ -520,8 +520,14 @@ public class TimedAdbCallTests
     [Fact]
     public async Task A_cancellation_not_from_our_timeout_is_rethrown_as_is()
     {
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            TimedAdbClient.Bounded<int>("x", TimeSpan.FromSeconds(5), _ => throw new OperationCanceledException(), CancellationToken.None));
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() =>
+            TimedAdbClient.Bounded<int>(
+                "x", TimeSpan.FromSeconds(5),
+                async _ => { await Task.Yield(); throw new OperationCanceledException(); },
+                CancellationToken.None));
+
+        Assert.IsAssignableFrom<OperationCanceledException>(ex);
+        Assert.IsNotType<TimeoutException>(ex);
     }
 
     [Fact]

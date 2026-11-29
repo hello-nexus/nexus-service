@@ -2266,15 +2266,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
     }
 
+    /// <summary>A timed-out reboot call may still have rebooted the panel, so callers count it as attempted.</summary>
+    internal static bool RebootMayHaveHappened(Exception ex) => ex is TimeoutException;
+
     /// <summary>
     /// Shares <see cref="_lastQshellRebootBySerial"/> with the reseat and
     /// escalation paths so none of them double-reboot across the re-enumeration
     /// that follows; drops the confirmed display state because a reboot returns
     /// the panel to <c>user_rotation</c> 0 with the screen on.
     /// </summary>
-    /// <summary>A timed-out reboot call may still have rebooted the panel, so callers count it as attempted.</summary>
-    internal static bool RebootMayHaveHappened(Exception ex) => ex is TimeoutException;
-
     private async Task<bool> RebootOnRequestAsync(DeviceData device, string reason, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
