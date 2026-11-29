@@ -121,7 +121,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>Host-side reverse target: the tunnel listener when it bound,
     /// else the main service port (legacy mapping).</summary>
     private readonly string _hostSpec;
-    private readonly AdbClient _client;
+    private readonly TimedAdbClient _client;
     private readonly QSeriesTransportStore _transportStore;
     private readonly HardwarePresence _presence;
     private readonly DeviceControlGate _gate;
@@ -255,7 +255,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         _flashGate = flashGate;
         _deviceSpec = $"tcp:{servicePort}";
         _hostSpec = tunnelMonitor?.Port is int tunnelPort ? $"tcp:{tunnelPort}" : $"tcp:{servicePort}";
-        _client = new AdbClient();
+        _client = new TimedAdbClient();
         _transportStore = transportStore;
         _promoted = _transportStore.Load();
     }
@@ -514,6 +514,14 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private readonly Dictionary<string, long> _escalationBudgetEpochBySerial = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _staleSessionBudgetEpochBySerial = new(StringComparer.Ordinal);
     private readonly HashSet<string> _escalationSuppressLogged = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Serials whose adb transport id changed inside the cooldown of OUR reboot: the
+    /// post-boot re-enumeration. qshell's single pairing attempt may have been spent
+    /// while the link bounced, so a panel that then stays silent is relaunched, and one
+    /// escalation reboot may skip <see cref="EscalationRetryCooldown"/>.
+    /// </summary>
+    private readonly HashSet<string> _postRebootReenumSerials = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Restarts a serial's reboot budget the first time it is evaluated in a new
@@ -955,6 +963,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
             await EnsureReverseAsync(device, ct);
             await EnsureQshellForegroundAsync(device, ct);
+            await TryRelaunchSilentQshellAsync(device, ct);
             await ReassertPanelDisplayAsync(device, ct);
             RegisterDeviceTarget(device.Serial);
             await SyncDeviceClockAsync(device, ct);
@@ -2431,6 +2440,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             _qshellFirstSeenThisRun.Add(device.Serial);
             _firstSeenAtBySerial[device.Serial] = DateTimeOffset.UtcNow;
+            _escalationSuppressLogged.Remove(device.Serial);
             // One authoritative read per attach: anchors the escalation gate before
             // EscalationGrace can elapse, and records the app version. The focus
             // check below establishes neither.
@@ -2517,6 +2527,59 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 $"[qseries-port-watcher] {device.Serial}: am start qshell failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// Whether a panel that re-enumerated right after our reboot has stayed silent long
+    /// enough that its qshell should be relaunched rather than trusted as foreground.
+    /// </summary>
+    internal static bool RelaunchAfterReenumDue(bool reenumPending, TimeSpan sinceFirstSeen, bool panelContacted) =>
+        reenumPending && !panelContacted && sinceFirstSeen >= TunnelSilenceGrace;
+
+    /// <summary>
+    /// qshell pairs once at launch, and that attempt can be spent while the link bounces
+    /// right after a reboot, leaving it foreground yet never connected. A panel that
+    /// stays silent for <see cref="TunnelSilenceGrace"/> after the re-arm gets one
+    /// force-stop and start, which restarts that attempt without another reboot. The
+    /// escalation reboot (retry cooldown waived once) remains the backstop if this fails.
+    /// </summary>
+    private async Task TryRelaunchSilentQshellAsync(DeviceData device, CancellationToken ct)
+    {
+        if (!_postRebootReenumSerials.Contains(device.Serial) || _relaunchedAfterReenum.Contains(device.Serial)) return;
+        if (!_firstSeenAtBySerial.TryGetValue(device.Serial, out var firstSeenAt)) return;
+        var now = DateTimeOffset.UtcNow;
+        var contacted = PanelContactedSince(
+            _tunnelMonitor?.IsActive == true ? _tunnelMonitor.LastInboundActivityUnixMs : null,
+            QSeriesPanelLastSeenUtcMs(),
+            firstSeenAt.ToUnixTimeMilliseconds());
+        if (contacted)
+        {
+            _postRebootReenumSerials.Remove(device.Serial);
+            return;
+        }
+        if (!RelaunchAfterReenumDue(true, now - firstSeenAt, contacted)) return;
+        if (_deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true || _qshellMissingBySerial.Contains(device.Serial)) return;
+
+        try
+        {
+            await _client.ExecuteShellCommandAsync(device, $"am force-stop {QshellPackage}", new ConsoleOutputReceiver(), ct);
+            var startReceiver = new ConsoleOutputReceiver();
+            await _client.ExecuteShellCommandAsync(device, $"am start -n {QshellComponent}", startReceiver, ct);
+            ServiceLog.Info(
+                $"[qseries-port-watcher] {device.Serial}: panel silent {(now - firstSeenAt).TotalSeconds:F0}s after the post-reboot re-enumeration; relaunched qshell ({startReceiver.ToString().Trim()})");
+            // The escalation grace restarts from the relaunch, so the reboot backstop waits out a fresh silence.
+            _firstSeenAtBySerial[device.Serial] = DateTimeOffset.UtcNow;
+            _lastQshellStartBySerial[device.Serial] = DateTimeOffset.UtcNow;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServiceLog.Info(
+                $"[qseries-port-watcher] {device.Serial}: qshell relaunch after re-enumeration failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        // One relaunch per re-enumeration; the bypass flag stays for the reboot backstop.
+        _relaunchedAfterReenum.Add(device.Serial);
+    }
+
+    private readonly HashSet<string> _relaunchedAfterReenum = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Whether a sustained "activity does not exist" stands in for an unresolved
@@ -3104,6 +3167,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             // Within cooldown: re-arm first-sighting handling instead of rebooting again.
             _qshellFirstSeenThisRun.Remove(device.Serial);
+            _postRebootReenumSerials.Add(device.Serial);
+            _relaunchedAfterReenum.Remove(device.Serial);
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: transport id {lastTransportId} -> {transportId} (reseat) but a reboot is within cooldown; re-arming first-sighting handling instead");
             return false;
@@ -3360,6 +3425,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 QSeriesPanelLastSeenUtcMs(),
                 firstSeenAt.ToUnixTimeMilliseconds()))
         {
+            _postRebootReenumSerials.Remove(device.Serial);
             return;
         }
 
@@ -3378,7 +3444,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
             rebootCount,
             _lastQshellRebootBySerial.TryGetValue(device.Serial, out var lastReboot) ? lastReboot : null,
             _lastEscalationRebootBySerial.TryGetValue(device.Serial, out var lastEscalation) ? lastEscalation : null,
-            now);
+            now,
+            ignoreRetryCooldown: _postRebootReenumSerials.Contains(device.Serial));
         if (suppressed is not null)
         {
             if (EscalationSuppressionMessage(device.Serial, suppressed, _escalationSuppressLogged) is { } line)
@@ -3408,6 +3475,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _lastQshellRebootBySerial[device.Serial] = now;
             _lastEscalationRebootBySerial[device.Serial] = now;
             _escalationRebootCountBySerial[device.Serial] = rebootCount + 1;
+            _postRebootReenumSerials.Remove(device.Serial);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -3486,11 +3554,13 @@ public sealed class QSeriesPortWatcher : BackgroundService
         EscalationSuppressionReason(rebootCount, lastAnyReboot, lastEscalationReboot, now) is null;
 
     /// <summary>Why the budget blocks an escalation reboot, or null when one is permitted.</summary>
-    internal static string? EscalationSuppressionReason(int rebootCount, DateTimeOffset? lastAnyReboot, DateTimeOffset? lastEscalationReboot, DateTimeOffset now)
+    internal static string? EscalationSuppressionReason(
+        int rebootCount, DateTimeOffset? lastAnyReboot, DateTimeOffset? lastEscalationReboot, DateTimeOffset now,
+        bool ignoreRetryCooldown = false)
     {
         if (rebootCount >= MaxEscalationRebootsPerRun) return $"{rebootCount}/{MaxEscalationRebootsPerRun} reboots used since the last host resume or service start";
         if (lastAnyReboot is DateTimeOffset any && now - any < QshellRebootCooldown) return $"another reboot {(now - any).TotalSeconds:F0}s ago";
-        if (lastEscalationReboot is DateTimeOffset escalation && now - escalation < EscalationRetryCooldown) return $"last escalation reboot {(now - escalation).TotalMinutes:F0}min ago, cooldown {EscalationRetryCooldown.TotalMinutes:F0}min";
+        if (!ignoreRetryCooldown && lastEscalationReboot is DateTimeOffset escalation && now - escalation < EscalationRetryCooldown) return $"last escalation reboot {(now - escalation).TotalMinutes:F0}min ago, cooldown {EscalationRetryCooldown.TotalMinutes:F0}min";
         return null;
     }
 
@@ -3587,9 +3657,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private sealed class QSeriesAdbDeviceTarget : IAdbDeviceTarget
     {
         private readonly string _serial;
-        private readonly AdbClient _client;
+        private readonly TimedAdbClient _client;
 
-        public QSeriesAdbDeviceTarget(string serial, AdbClient client)
+        public QSeriesAdbDeviceTarget(string serial, TimedAdbClient client)
         {
             _serial = serial;
             _client = client;

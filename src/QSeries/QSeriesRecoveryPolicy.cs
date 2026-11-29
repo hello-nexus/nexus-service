@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 
 namespace Nexus.Service.QSeries;
 
@@ -149,7 +150,7 @@ internal sealed class QSeriesUsbSwitchTracker
     internal static readonly QSeriesUsbSwitchTracker Shared = new();
 
     internal const int PanelVendorId = 0x0E8D;
-    internal const int CoolerVendorId = 0x3402;
+    internal const int CoolerVendorId = QSeriesCoolerProtocol.VendorId;
 
     /// <summary>Longest gap between a removal and the arrival that completes a PID switch.</summary>
     internal static readonly TimeSpan PairWindow = TimeSpan.FromSeconds(5);
@@ -164,8 +165,9 @@ internal sealed class QSeriesUsbSwitchTracker
         @"VID_(?<vid>[0-9A-F]{4})&PID_(?<pid>[0-9A-F]{4})#(?<serial>[^#]*)#",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    /// <summary>Longest gap between a removal and a same-PID arrival still read as one reseat.</summary>
-    internal static readonly TimeSpan ReseatPairWindow = TimeSpan.FromSeconds(30);
+    /// <summary>Longest gap between a removal and a same-PID arrival still read as one reseat; covers
+    /// <see cref="QSeriesCycleBackoff.GoneConfirm"/> plus a poll so a slow unplug clears the backoff.</summary>
+    internal static readonly TimeSpan ReseatPairWindow = TimeSpan.FromSeconds(60);
 
     /// <summary>Events this soon after the service's own port cycle are its own doing, not a reseat.</summary>
     internal static readonly TimeSpan OwnCycleWindow = TimeSpan.FromSeconds(60);
@@ -183,7 +185,7 @@ internal sealed class QSeriesUsbSwitchTracker
     /// <summary>A reseat or hub bounce older than this is no evidence about the current fault.</summary>
     internal static readonly TimeSpan ReseatMaxAge = TimeSpan.FromMinutes(10);
 
-    private static bool IsQSeriesCoolerPid(int pid) => pid is 0x0400 or 0x0403;
+    private static bool IsQSeriesCoolerPid(int pid) => pid == QSeriesCoolerProtocol.Q60ProductId || pid == QSeriesCoolerProtocol.Q80ProductId;
 
     /// <summary>Feeds one PnP USB interface event (<paramref name="link"/> is its symbolic link).</summary>
     internal void Observe(bool arrival, string link, DateTimeOffset now)

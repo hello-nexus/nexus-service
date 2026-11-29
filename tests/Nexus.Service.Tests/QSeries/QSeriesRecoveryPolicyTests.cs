@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using AdvancedSharpAdbClient.Models;
 using Nexus.Service.Devices;
 using Nexus.Service.QSeries;
@@ -410,5 +412,79 @@ public class ClassifyAdbVisibilityTests
     {
         var phone = new[] { new DeviceData { Serial = "PHONE1", State = DeviceState.Online } };
         Assert.Contains("adb blind", QSeriesPortWatcher.ClassifyAdbVisibility(phone, [Entry()], Known));
+    }
+}
+
+public class PostRebootReenumTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 11, 30, 5, 6, 0, TimeSpan.Zero);
+
+    [Fact]
+    public void Silent_panel_after_the_grace_is_relaunched_once_pending()
+    {
+        var grace = QSeriesPortWatcher.TunnelSilenceGrace;
+        Assert.True(QSeriesPortWatcher.RelaunchAfterReenumDue(true, grace, panelContacted: false));
+        Assert.False(QSeriesPortWatcher.RelaunchAfterReenumDue(true, grace - TimeSpan.FromSeconds(1), false));
+        Assert.False(QSeriesPortWatcher.RelaunchAfterReenumDue(true, grace, panelContacted: true));
+        Assert.False(QSeriesPortWatcher.RelaunchAfterReenumDue(false, grace, false));
+    }
+
+    [Fact]
+    public void Retry_cooldown_is_waived_only_when_asked_and_the_run_cap_still_holds()
+    {
+        var lastEscalation = Now.AddMinutes(-1);
+        var lastAny = Now.AddMinutes(-5);
+
+        Assert.NotNull(QSeriesPortWatcher.EscalationSuppressionReason(1, lastAny, lastEscalation, Now));
+        Assert.Null(QSeriesPortWatcher.EscalationSuppressionReason(1, lastAny, lastEscalation, Now, ignoreRetryCooldown: true));
+        Assert.NotNull(QSeriesPortWatcher.EscalationSuppressionReason(3, lastAny, lastEscalation, Now, ignoreRetryCooldown: true));
+        // The shared post-reboot cooldown is never waived.
+        Assert.NotNull(QSeriesPortWatcher.EscalationSuppressionReason(1, Now.AddSeconds(-30), lastEscalation, Now, ignoreRetryCooldown: true));
+    }
+
+    [Fact]
+    public void Suppression_line_repeats_after_each_re_arm()
+    {
+        var logged = new HashSet<string>(StringComparer.Ordinal);
+        Assert.NotNull(QSeriesPortWatcher.EscalationSuppressionMessage("S", "reason", logged));
+        Assert.Null(QSeriesPortWatcher.EscalationSuppressionMessage("S", "reason", logged));
+        logged.Remove("S");
+        Assert.NotNull(QSeriesPortWatcher.EscalationSuppressionMessage("S", "reason", logged));
+    }
+
+    [Fact]
+    public void Reseat_pair_window_covers_the_gone_confirmation_plus_a_poll()
+    {
+        Assert.True(QSeriesUsbSwitchTracker.ReseatPairWindow
+            >= QSeriesCycleBackoff.GoneConfirm + TimeSpan.FromSeconds(10));
+    }
+}
+
+public class TimedAdbCallTests
+{
+    [Fact]
+    public async Task A_call_that_never_returns_times_out_with_a_stall_error()
+    {
+        var ex = await Assert.ThrowsAsync<TimeoutException>(() =>
+            TimedAdbClient.Bounded<int>(
+                "adb shell 'x'", TimeSpan.FromMilliseconds(50),
+                async _ => { await Task.Delay(Timeout.Infinite, CancellationToken.None); return 1; },
+                CancellationToken.None));
+        Assert.Contains("exceeded", ex.Message);
+    }
+
+    [Fact]
+    public async Task A_fast_call_returns_its_result()
+    {
+        Assert.Equal(7, await TimedAdbClient.Bounded("x", TimeSpan.FromSeconds(5), _ => Task.FromResult(7), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_is_not_reported_as_a_stall()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            TimedAdbClient.Bounded<int>("x", TimeSpan.FromSeconds(5), t => Task.Delay(Timeout.Infinite, t).ContinueWith(_ => 1, t), cts.Token));
     }
 }
