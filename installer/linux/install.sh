@@ -48,12 +48,10 @@ if ! { : </dev/tty; } 2>/dev/null && [ "$NEXUS_UPDATE" = 0 ] && [ -z "${NEXUS_IN
       xfce4-terminal) "$term" -x "$@" ;;
       wezterm) "$term" start -- "$@" ;;
       kitty|foot) "$term" "$@" ;;
-      *) "$term" -e "$@" ;;
     esac
   }
-  for term in "${TERMINAL:-}" konsole gnome-terminal ptyxis kgx xfce4-terminal \
+  for term in konsole gnome-terminal ptyxis kgx xfce4-terminal \
               kitty alacritty foot wezterm xterm x-terminal-emulator; do
-    [ -n "$term" ] || continue
     if launch_in_terminal "$term" "${RELAUNCH[@]}"; then
       exit 0
     fi
