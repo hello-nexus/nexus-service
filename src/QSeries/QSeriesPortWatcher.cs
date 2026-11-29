@@ -224,6 +224,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// A different replugged device gets its own cooldown.
     /// </summary>
     private readonly Dictionary<string, DateTimeOffset> _lastRecoveryByInstanceId = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _offlineCyclesBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _lastOfflineCycleBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _onlineSinceBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _backoffLoggedAtCycle = new(StringComparer.Ordinal);
 
     public QSeriesPortWatcher(int servicePort, HardwarePresence presence, PanelDeviceRegistry panelDevices, DeviceControlGate gate, IConfigStore configStore, IAdbDeviceRegistry? deviceRegistry = null, Nexus.Service.Panel.PanelTunnelMonitor? tunnelMonitor = null, Nexus.Service.Devices.Firmware.FlashGate? flashGate = null)
         : this(servicePort, presence, panelDevices, gate, configStore, new QSeriesTransportStore(), deviceRegistry, tunnelMonitor, flashGate) { }
@@ -1202,8 +1206,20 @@ public sealed class QSeriesPortWatcher : BackgroundService
             {
                 _offlineSince.Remove(device.Serial);
                 _lastInstanceIdLookupBySerial.Remove(device.Serial);
+                if (!_onlineSinceBySerial.TryGetValue(device.Serial, out var onlineSince))
+                {
+                    _onlineSinceBySerial[device.Serial] = now;
+                }
+                else if (now - onlineSince >= QSeriesOfflineResetPolicy.HealthyReset
+                    && _offlineCyclesBySerial.Remove(device.Serial))
+                {
+                    _backoffLoggedAtCycle.Remove(device.Serial);
+                    ServiceLog.Info(
+                        $"[qseries-port-watcher] {device.Serial}: online for {(now - onlineSince).TotalMinutes:F0} min, offline-reset backoff cleared");
+                }
                 continue;
             }
+            _onlineSinceBySerial.Remove(device.Serial);
             if (device.State != DeviceState.Offline) continue;
 
             // An adb-over-TCP serial has no USB instance to reset; recovery
@@ -1262,9 +1278,32 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 continue;
             }
 
+            _offlineCyclesBySerial.TryGetValue(device.Serial, out var priorCycles);
+            if (forceThis)
+            {
+                priorCycles = 0;
+            }
+            else if (priorCycles > 0
+                && _lastOfflineCycleBySerial.TryGetValue(device.Serial, out var lastCycle))
+            {
+                var wait = QSeriesOfflineResetPolicy.DelayAfter(priorCycles);
+                if (now - lastCycle < wait)
+                {
+                    if (_backoffLoggedAtCycle.GetValueOrDefault(device.Serial) != priorCycles)
+                    {
+                        _backoffLoggedAtCycle[device.Serial] = priorCycles;
+                        ServiceLog.Info(
+                            $"[qseries-port-watcher] {device.Serial}: adb offline for {offlineFor.TotalSeconds:F0}s while the USB device is present; link unstable, {priorCycles} reset(s) since last healthy period, next USB reset in {(wait - (now - lastCycle)).TotalSeconds:F0}s");
+                    }
+                    continue;
+                }
+            }
+
             ConsumeLinkRepair();
+            _offlineCyclesBySerial[device.Serial] = priorCycles + 1;
+            _lastOfflineCycleBySerial[device.Serial] = now;
             ServiceLog.Info(
-                $"[qseries-port-watcher] {device.Serial}: offline for {offlineFor.TotalSeconds:F0}s, resetting USB {instanceId}");
+                $"[qseries-port-watcher] {device.Serial}: adb offline for {offlineFor.TotalSeconds:F0}s while the USB device is present (adb-protocol offline, not a link loss), resetting USB {instanceId} (reset {priorCycles + 1} since last healthy period)");
             _lastRecoveryByInstanceId[instanceId] = now;
             if (ResetPanelUsb(instanceId, out var resetOut, out var resetExit))
             {
@@ -1293,6 +1332,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
         foreach (var key in _lastInstanceIdLookupBySerial.Keys.Where(k => !present.Contains(k)).ToList())
         {
             _lastInstanceIdLookupBySerial.Remove(key);
+        }
+        foreach (var key in _onlineSinceBySerial.Keys.Where(k => !present.Contains(k)).ToList())
+        {
+            _onlineSinceBySerial.Remove(key);
         }
         _offlineNonQSeriesSerials.RemoveWhere(k => !present.Contains(k));
     }
@@ -1636,7 +1679,16 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (signature == _adbVisibilitySignature) return;
         _adbVisibilitySignature = signature;
         ServiceLog.Info(
-            $"[qseries-port-watcher] q-series hardware present but none online via adb; {signature}");
+            $"[qseries-port-watcher] q-series hardware present but none online via adb ({ClassifyAdbVisibility(deviceList, _presence.UsbEntriesFor(MediaTekAdbVendorId))}); {signature}");
+    }
+
+    /// <summary>Names the fault layer: adb lists the serial but not online (protocol), adb lists nothing while the USB device is present (adb blind), or neither sees it (link absent).</summary>
+    internal static string ClassifyAdbVisibility(
+        IEnumerable<DeviceData> adbDevices, IReadOnlyCollection<UsbDeviceEntry> mediatekEntries)
+    {
+        var listed = adbDevices.Any(d => !string.IsNullOrEmpty(d.Serial));
+        if (listed) return mediatekEntries.Count > 0 ? "adb-protocol state fault, USB device present" : "adb lists it, no USB entry";
+        return mediatekEntries.Count > 0 ? "adb blind, USB device present" : "link absent";
     }
 
     /// <summary>
@@ -3038,6 +3090,17 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _qshellFirstSeenThisRun.Remove(device.Serial);
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: transport id {lastTransportId} -> {transportId} within {ResumeSettleWindow.TotalSeconds:F0}s of host resume; treating as resume re-enumeration, not a reseat");
+            return false;
+        }
+
+        // The panel's own Android side rebinding its gadget (PID switch, hub and cooler
+        // untouched) rebuilds USB-FFS itself and moves the adb transport id; a reboot on
+        // top of it only re-rolls the boot-time driver binding.
+        if (QSeriesUsbSwitchTracker.Shared.TryGetPanelInitiatedSwitch(device.Serial, now, out var switchDetail))
+        {
+            _qshellFirstSeenThisRun.Remove(device.Serial);
+            ServiceLog.Info(
+                $"[qseries-port-watcher] {device.Serial}: transport id {lastTransportId} -> {transportId} follows a panel-initiated USB function switch ({switchDetail}); not a reseat, no reboot");
             return false;
         }
 
