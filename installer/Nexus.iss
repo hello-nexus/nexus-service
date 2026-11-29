@@ -299,6 +299,10 @@ const
   // real progress bar.
   WebView2InstallerUrl = 'https://go.microsoft.com/fwlink/?linkid=2124701';
   WebView2InstallerName = 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe';
+  // The same installer for a Windows-on-ARM64 OS, where this x64 setup runs
+  // emulated but the runtime should be the native one.
+  WebView2InstallerUrlArm64 = 'https://go.microsoft.com/fwlink/?linkid=2099616';
+  WebView2InstallerNameArm64 = 'MicrosoftEdgeWebView2RuntimeInstallerARM64.exe';
 
 var
   DesktopShortcutCheck: TNewCheckBox;
@@ -389,10 +393,19 @@ end;
 procedure InstallWebView2Runtime();
 var
   SetupPath: String;
+  InstallerUrl: String;
+  InstallerName: String;
   ResultCode: Integer;
 begin
+  InstallerUrl := WebView2InstallerUrl;
+  InstallerName := WebView2InstallerName;
+  if IsArm64 then
+  begin
+    InstallerUrl := WebView2InstallerUrlArm64;
+    InstallerName := WebView2InstallerNameArm64;
+  end;
   WebView2DownloadPage.Clear;
-  WebView2DownloadPage.Add(WebView2InstallerUrl, WebView2InstallerName, '');
+  WebView2DownloadPage.Add(InstallerUrl, InstallerName, '');
   WebView2DownloadPage.Show;
   try
     try
@@ -404,7 +417,7 @@ begin
         mbInformation, MB_OK, IDOK);
       exit;
     end;
-    SetupPath := ExpandConstant('{tmp}\' + WebView2InstallerName);
+    SetupPath := ExpandConstant('{tmp}\' + InstallerName);
     WebView2DownloadPage.SetText('Installing the Microsoft Edge WebView2 Runtime...', '');
     WebView2DownloadPage.ProgressBar.Style := npbstMarquee;
     WebView2DownloadPage.AbortButton.Visible := False;

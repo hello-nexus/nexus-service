@@ -115,7 +115,7 @@ if (!testHost && Nexus.Service.Common.ClientCredential.IsOfficial)
 // run, so a driver installed or repaired this boot is visible to SuperIO
 // enumeration immediately. Armed only where WireAppWindowAndPawnIo will
 // signal it; the test host and non-Windows platforms never wait.
-if (OperatingSystem.IsWindows() && !testHost)
+if (OperatingSystem.IsWindows() && !testHost && Nexus.Service.Lifecycle.PawnIoPlatform.IsApplicableHere())
     Nexus.Service.Lifecycle.PawnIoBootGate.Arm();
 
 // Root system daemon (full hardware access) adopts the active user's session

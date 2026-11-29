@@ -187,9 +187,16 @@ internal static class WindowsServiceInstaller
             // 4. Install PawnIO kernel driver, upgrading an older installed
             // driver in place (or reporting a reboot-deferred upgrade) when
             // already registered.
-            Log("ensuring PawnIO driver is installed");
-            var pawnTask = PawnIoInstaller.EnsureInstalledAsync();
-            pawnTask.GetAwaiter().GetResult();
+            if (PawnIoPlatform.IsApplicableHere())
+            {
+                Log("ensuring PawnIO driver is installed");
+                var pawnTask = PawnIoInstaller.EnsureInstalledAsync();
+                pawnTask.GetAwaiter().GetResult();
+            }
+            else
+            {
+                Log("PawnIO skipped: driver is x64 only and this OS is ARM64");
+            }
 
             // 5. Firewall rule for LAN access (phone pairing on any network).
             // Opens the plain-HTTP port (browser fallback), the HTTPS port the
