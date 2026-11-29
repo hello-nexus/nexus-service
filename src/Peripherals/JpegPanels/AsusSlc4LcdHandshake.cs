@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using Nexus.Service.Peripherals.Hid;
@@ -38,7 +39,7 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
 
     private const long EnableRetryMs = 5_000;
 
-    /// <summary>A frame after a gap this long re-arms the display; the panel's reported timeout is 5 s.</summary>
+    /// <summary>A frame after a gap this long re-arms the display; it stays below the timeout the panel reports.</summary>
     private const long RearmGapMs = 3_000;
     private const int MaxEnableResends = 3;
     private const int ReplyLogChars = 240;
@@ -106,9 +107,8 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
         {
             ServiceLog.Info("[asus-slc4-lcd] connect reply does not report a finished boot");
         }
-        // The vendor app sends brightness only on a user change, so a panel that was never
-        // told one keeps its own.
-        return _brightness < 0 || ApplyBrightness(device, reportLength);
+        // Brightness follows the enable on each arm, in the vendor's order, so it is not sent here.
+        return true;
     }
 
     /// <summary>
@@ -140,7 +140,14 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
             _enableConfirmed = false;
             _enableResends = 0;
             _lastEnableMs = nowMs;
+            // Only one enable is ever awaited; stale entries would otherwise fill the table.
+            foreach (var key in _outstanding.Where(p => p.Value == "realtimeDisplay").Select(p => p.Key).ToList())
+            {
+                _outstanding.Remove(key);
+            }
             Write(device, reportLength, "realtimeDisplay", "{\"enable\":true}");
+            // A panel entering realtime mode may drop its backlight, so the current value follows the enable.
+            ApplyBrightness(device, reportLength);
             return true;
         }
         if (!_enableConfirmed && nowMs - _lastEnableMs >= EnableRetryMs)

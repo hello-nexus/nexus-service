@@ -221,7 +221,7 @@ public class AsusSlc4LcdTests
         Assert.Contains("{\"enable\":true}", Text(device.Writes[2]));
     }
 
-    // Frames one second apart, well inside the re-arm gap, so only the retry timer can send.
+    // Steps well inside the re-arm gap, so only the retry timer can send.
     private static void Stream(AsusSlc4LcdHandshake handshake, RecordingHidDevice device, long from, long to)
     {
         for (long t = from; t <= to; t += 1_000)
@@ -263,6 +263,46 @@ public class AsusSlc4LcdTests
 
         Assert.Equal(new[] { "POST realtimeDisplay 1" }, Requests(device.Writes));
         Assert.Contains("{\"enable\":true}", Text(device.Writes[0]));
+    }
+
+    [Fact]
+    public void Every_arm_sends_the_enable_then_the_brightness_when_one_is_set()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        handshake.SetBrightness(40);
+        var device = new RecordingHidDevice { Responder = AllOk };
+        Assert.True(handshake.OnAttach(device, 1025));
+        Assert.DoesNotContain("POST brightness 1", Requests(device.Writes));
+        long now = Environment.TickCount64;
+
+        handshake.BeforeFrame(device, 1025, now);
+        handshake.BeforeFrame(device, 1025, now + 10_000);
+
+        Assert.Equal(
+            new[] { "POST conn 1", "POST power 1", "POST waterBlockScreen 1", "POST devStateGet 1",
+                "POST realtimeDisplay 1", "POST brightness 1", "POST realtimeDisplay 1", "POST brightness 1" },
+            Requests(device.Writes));
+        Assert.Contains("{\"value\":40}", Text(device.Writes[5]));
+    }
+
+    [Fact]
+    public void Unanswered_enables_across_many_gaps_do_not_grow_the_outstanding_table()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice();
+        Assert.True(handshake.OnAttach(device, 1025));
+        var table = typeof(AsusSlc4LcdHandshake)
+            .GetField("_outstanding", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        long now = Environment.TickCount64;
+
+        for (int i = 0; i < 100; i++)
+        {
+            handshake.BeforeFrame(device, 1025, now + 10_000L * i);
+        }
+
+        var outstanding = (System.Collections.IDictionary)table.GetValue(handshake)!;
+        Assert.True(outstanding.Count <= 16);
+        Assert.Equal(100, Requests(device.Writes).Count(r => r == "POST realtimeDisplay 1"));
     }
 
     [Fact]
@@ -560,7 +600,11 @@ public class AsusSlc4LcdTests
 
         var second = new RecordingHidDevice { Responder = AllOk };
         hub.Attach(second);
-        Assert.Equal("POST brightness 1", Requests(second.Writes)[^1]);
+        Assert.Empty(Requests(second.Writes).Where(r => r.Contains("brightness")));
+        Assert.True(hub.SendFrame(CapturedFrameShapedJpeg()));
+        // The value follows the enable, in the vendor's order.
+        var controls = Requests(second.Writes.Where(w => w[1] == 0x5A).ToList());
+        Assert.Equal(new[] { "POST realtimeDisplay 1", "POST brightness 1" }, controls[^2..]);
     }
 
     [Fact]
