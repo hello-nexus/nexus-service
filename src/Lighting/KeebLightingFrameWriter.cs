@@ -207,6 +207,21 @@ public sealed class KeebLightingFrameWriter : IHostedService, IDisposable
     internal static double KeebStreamLevel(NexusSettings settings) =>
         Math.Clamp(settings.Keeb.FirmwareLighting.Brightness, 0, 100) / 100.0;
 
+    // Ticks of the last "no frames" line; 0 while frames are present. The first empty tick logs
+    // (state change), then at most once per interval while it stays empty.
+    private long _noFramesLoggedTicks;
+    private static readonly long NoFramesLogIntervalTicks = TimeSpan.FromMinutes(1).Ticks;
+
+    private void LogNoFrames(long nowTicks)
+    {
+        if (_noFramesLoggedTicks != 0 && nowTicks - _noFramesLoggedTicks < NoFramesLogIntervalTicks)
+        {
+            return;
+        }
+        _noFramesLoggedTicks = nowTicks;
+        Nexus.Service.Platform.ServiceLog.Info("[keeb-lighting-writer] streaming but the engine has no keeb frames; nothing to paint");
+    }
+
     private void TickFrames(NexusSettings settings, KeebKeyMap keys, DeviceFrame[] devices)
     {
         var disabled = settings.Devices.DisabledLightingDevices;
@@ -220,7 +235,12 @@ public sealed class KeebLightingFrameWriter : IHostedService, IDisposable
         var keebLevel = KeebStreamLevel(settings);
         var nowTicks = DateTime.UtcNow.Ticks;
 
-        if (devices.Length == 0) return;
+        if (devices.Length == 0)
+        {
+            LogNoFrames(nowTicks);
+            return;
+        }
+        _noFramesLoggedTicks = 0;
 
         var hubId = _hub.DeviceId;
         if (string.IsNullOrEmpty(hubId)) return;

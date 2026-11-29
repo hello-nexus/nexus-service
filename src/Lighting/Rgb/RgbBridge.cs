@@ -478,6 +478,11 @@ public sealed class RgbBridge : IDisposable
 
         var pendingStart = Task.Run(async () =>
         {
+            // First-party frames do not wait on the daemon, which may never come up.
+            try
+            { await RefreshDevicesAsync().ConfigureAwait(false); }
+            catch (Exception ex) { ServiceLog.Warn($"[rgb-bridge] initial contributor publish failed: {ex.Message}"); }
+
             await Nexus.Service.Lifecycle.StartupDelayGate.WaitAsync().ConfigureAwait(false);
 
             // OpenRGB reaches DIMM RGB controllers over the SMBus through
@@ -1787,7 +1792,7 @@ public sealed class RgbBridge : IDisposable
             {
                 await Task.Delay(RefreshDebounce).ConfigureAwait(false);
                 Interlocked.Exchange(ref _refreshPending, 0);
-                if (IsActive && _controller.IsConnected)
+                if (IsActive)
                 {
                     await RefreshDevicesAsync().ConfigureAwait(false);
                 }
@@ -1894,8 +1899,14 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private async Task RefreshDevicesAsync()
     {
-        if (!IsActive || !_controller.IsConnected)
+        if (!IsActive)
         {
+            return;
+        }
+
+        if (!_controller.IsConnected)
+        {
+            await PublishContributorFramesOnlyAsync().ConfigureAwait(false);
             return;
         }
 
@@ -2161,86 +2172,129 @@ public sealed class RgbBridge : IDisposable
                 }
             }
 
-            var bridgeFrameIds = new HashSet<string>(framesList.Count, StringComparer.Ordinal);
-            foreach (var f in framesList)
-            {
-                bridgeFrameIds.Add(f.Id);
-            }
-            _bridgeFrameIds = bridgeFrameIds;
-
-            // Pre-resolve the zone layout of contributor devices that expose
-            // structures (keeb) so each contributed frame's user overrides
-            // resolve through its zone's segment slices.
-            List<(Nexus.Service.Lighting.Zones.DeviceStructure structure, IReadOnlyList<Nexus.Service.Lighting.Zones.ResolvedZone> zones)>? contributorZones = null;
-            foreach (var contributor in _frameContributors)
-            {
-                if (contributor is not Nexus.Service.Lighting.Zones.IDeviceStructureSource source)
-                    continue;
-                foreach (var s in source.GetStructures())
-                {
-                    (contributorZones ??= new()).Add((s, Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(s, settingsSnapshot)));
-                }
-            }
-
-            // Append device frames contributed by non-OpenRGB lighting
-            // subsystems (NP50 and other hubs). They start at the next ordinal
-            // so SerializeAndBroadcast's per-device Index space stays packed
-            // and SampleDevicesFromCanvas processes them in one pass.
-            // Each contributed frame then gets the resolver stack applied
-            // (provider defaults -> applied mapping -> user deltas) so custom
-            // layouts survive topology rebuilds; structure-authored segment
-            // defaults seed zone-backed frames, and frame-authored UVs are
-            // snapshotted as the pristine baseline for the rest.
-            foreach (var contributor in _frameContributors)
-            {
-                var extra = contributor.BuildFrames(framesList.Count);
-                for (var i = 0; i < extra.Count; i++)
-                {
-                    if (FindContributorZone(contributorZones, extra[i].Id) is { } hit)
-                    {
-                        var (seedU, seedV) = Nexus.Service.Lighting.Zones.ZoneResolution.DefaultUv(hit.Structure, hit.Zone);
-                        _contributorLayouts.Refresh(extra[i], settingsSnapshot,
-                            Nexus.Service.Lighting.Zones.ZoneResolution.ContextOf(hit.Structure, hit.Zone), seedU, seedV);
-                    }
-                    else
-                    {
-                        _contributorLayouts.Refresh(extra[i], settingsSnapshot);
-                    }
-                    framesList.Add(extra[i]);
-                }
-            }
-
-            var frames = framesList.ToArray();
-            if (settingsSnapshot.MaximizedCanvasDefaults)
-            {
-                // Under the store lock: preset load and batch layouts Clear() and refill DeviceLayouts in place.
-                _store.Read(s => CanvasGridLayout.MaximizeUnplaced(frames, s.Lighting.DeviceLayouts));
-            }
-            var liveIds = new List<string>(frames.Length);
-            foreach (var f in frames) liveIds.Add(f.Id);
-            _contributorLayouts.Prune(liveIds);
-            _engine.UpdateDevices(frames);
-
-            // The LED bit counts: a 0-LED device shows as an unavailable card until its LEDs arrive.
-            var setKeys = new string[frames.Length];
-            for (var i = 0; i < frames.Length; i++)
-            {
-                // The frame index rides in the key: clients map ids to frame bytes
-                // through it, so a reorder with the same ids must notify too.
-                setKeys[i] = (frames[i].LedCount > 0 ? frames[i].Id : frames[i].Id + "#0") + "@" + frames[i].Index;
-            }
-            Array.Sort(setKeys, StringComparer.Ordinal);
-            var signature = string.Join('\n', setKeys);
-            if (signature != _frameIdSignature)
-            {
-                _frameIdSignature = signature;
-                DeviceSetChanged?.Invoke();
-            }
+            PublishFrames(framesList, settingsSnapshot);
 
             // Rebuild per-physical LED buffers sized to the OpenRGB device's full
             // length. OnFrame writes each zone's slice into the corresponding offset
             // and then pushes once per physical device.
             SyncPhysicalBuffers(devices);
+        }
+        finally
+        {
+            _refreshSemaphore.Release();
+        }
+    }
+
+    /// <summary>
+    /// Appends first-party contributor frames to the bridge's own OpenRGB frames and hands the
+    /// whole set to the engine. Shared by the connected refresh and the daemon-down path.
+    /// </summary>
+    private void PublishFrames(List<DeviceFrame> framesList, NexusSettings settingsSnapshot)
+    {
+        var bridgeFrameIds = new HashSet<string>(framesList.Count, StringComparer.Ordinal);
+        foreach (var f in framesList)
+        {
+            bridgeFrameIds.Add(f.Id);
+        }
+        _bridgeFrameIds = bridgeFrameIds;
+
+        // Pre-resolve the zone layout of contributor devices that expose
+        // structures (keeb) so each contributed frame's user overrides
+        // resolve through its zone's segment slices.
+        List<(Nexus.Service.Lighting.Zones.DeviceStructure structure, IReadOnlyList<Nexus.Service.Lighting.Zones.ResolvedZone> zones)>? contributorZones = null;
+        foreach (var contributor in _frameContributors)
+        {
+            if (contributor is not Nexus.Service.Lighting.Zones.IDeviceStructureSource source)
+                continue;
+            foreach (var s in source.GetStructures())
+            {
+                (contributorZones ??= new()).Add((s, Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(s, settingsSnapshot)));
+            }
+        }
+
+        // Append device frames contributed by non-OpenRGB lighting
+        // subsystems (NP50 and other hubs). They start at the next ordinal
+        // so SerializeAndBroadcast's per-device Index space stays packed
+        // and SampleDevicesFromCanvas processes them in one pass.
+        // Each contributed frame then gets the resolver stack applied
+        // (provider defaults -> applied mapping -> user deltas) so custom
+        // layouts survive topology rebuilds; structure-authored segment
+        // defaults seed zone-backed frames, and frame-authored UVs are
+        // snapshotted as the pristine baseline for the rest.
+        foreach (var contributor in _frameContributors)
+        {
+            var extra = contributor.BuildFrames(framesList.Count);
+            for (var i = 0; i < extra.Count; i++)
+            {
+                if (FindContributorZone(contributorZones, extra[i].Id) is { } hit)
+                {
+                    var (seedU, seedV) = Nexus.Service.Lighting.Zones.ZoneResolution.DefaultUv(hit.Structure, hit.Zone);
+                    _contributorLayouts.Refresh(extra[i], settingsSnapshot,
+                        Nexus.Service.Lighting.Zones.ZoneResolution.ContextOf(hit.Structure, hit.Zone), seedU, seedV);
+                }
+                else
+                {
+                    _contributorLayouts.Refresh(extra[i], settingsSnapshot);
+                }
+                framesList.Add(extra[i]);
+            }
+        }
+
+        var frames = framesList.ToArray();
+        if (settingsSnapshot.MaximizedCanvasDefaults)
+        {
+            // Under the store lock: preset load and batch layouts Clear() and refill DeviceLayouts in place.
+            _store.Read(s => CanvasGridLayout.MaximizeUnplaced(frames, s.Lighting.DeviceLayouts));
+        }
+        var liveIds = new List<string>(frames.Length);
+        foreach (var f in frames) liveIds.Add(f.Id);
+        _contributorLayouts.Prune(liveIds);
+        _engine.UpdateDevices(frames);
+
+        // The LED bit counts: a 0-LED device shows as an unavailable card until its LEDs arrive.
+        var setKeys = new string[frames.Length];
+        for (var i = 0; i < frames.Length; i++)
+        {
+            // The frame index rides in the key: clients map ids to frame bytes
+            // through it, so a reorder with the same ids must notify too.
+            setKeys[i] = (frames[i].LedCount > 0 ? frames[i].Id : frames[i].Id + "#0") + "@" + frames[i].Index;
+        }
+        Array.Sort(setKeys, StringComparer.Ordinal);
+        var signature = string.Join('\n', setKeys);
+        if (signature != _frameIdSignature)
+        {
+            _frameIdSignature = signature;
+            DeviceSetChanged?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// The daemon is not connected (never started, blocked, or between restarts): first-party
+    /// contributors still need their frames in the engine or their writers see an empty list.
+    /// Frames from an earlier connected pass stay, so a daemon blip does not drop them.
+    /// </summary>
+    private async Task PublishContributorFramesOnlyAsync()
+    {
+        await _refreshSemaphore.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            // Connected meanwhile: the connect path runs the full refresh.
+            if (!IsActive || _controller.IsConnected)
+            {
+                return;
+            }
+
+            var settingsSnapshot = _store.Load();
+            var kept = _bridgeFrameIds;
+            var framesList = new List<DeviceFrame>();
+            foreach (var f in _engine.Devices)
+            {
+                if (kept.Contains(f.Id))
+                {
+                    framesList.Add(f);
+                }
+            }
+            PublishFrames(framesList, settingsSnapshot);
         }
         finally
         {
