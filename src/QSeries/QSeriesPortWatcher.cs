@@ -518,12 +518,12 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>
     /// Serials whose adb transport id changed inside the cooldown of OUR reboot: the
     /// post-boot re-enumeration. qshell's single pairing attempt may have been spent
-    /// while the link bounced, so a panel that then stays silent is relaunched, and one
-    /// escalation reboot may skip <see cref="EscalationRetryCooldown"/>.
+    /// while the link bounced, so one escalation reboot may skip
+    /// <see cref="EscalationRetryCooldown"/>. Pruned when the serial leaves adb, except
+    /// inside <see cref="QshellRebootCooldown"/> of our own reboot: that carry-over is the
+    /// point, since the panel is off adb while it reboots.
     /// </summary>
     private readonly HashSet<string> _postRebootReenumSerials = new(StringComparer.Ordinal);
-
-    private readonly HashSet<string> _relaunchedAfterReenum = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Serials whose one waiver of <see cref="EscalationRetryCooldown"/> is spent. Each of
@@ -972,7 +972,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
             await EnsureReverseAsync(device, ct);
             await EnsureQshellForegroundAsync(device, ct);
-            await TryRelaunchSilentQshellAsync(device, ct);
             await ReassertPanelDisplayAsync(device, ct);
             RegisterDeviceTarget(device.Serial);
             await SyncDeviceClockAsync(device, ct);
@@ -987,6 +986,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
         // Per-serial state for serials that left the adb list. A re-attach re-logs
         // the applied reverse and force-refreshes it again.
+        var pruneNow = DateTimeOffset.UtcNow;
+        _postRebootReenumSerials.RemoveWhere(k => !seenSerials.Contains(k)
+            && !(_lastQshellRebootBySerial.TryGetValue(k, out var rebootedAt) && pruneNow - rebootedAt < QshellRebootCooldown));
         foreach (var key in _reverseAppliedAtBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
         {
             _reverseAppliedAtBySerial.Remove(key);
@@ -2270,6 +2272,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// that follows; drops the confirmed display state because a reboot returns
     /// the panel to <c>user_rotation</c> 0 with the screen on.
     /// </summary>
+    /// <summary>A timed-out reboot call may still have rebooted the panel, so callers count it as attempted.</summary>
+    internal static bool RebootMayHaveHappened(Exception ex) => ex is TimeoutException;
+
     private async Task<bool> RebootOnRequestAsync(DeviceData device, string reason, CancellationToken ct)
     {
         var now = DateTimeOffset.UtcNow;
@@ -2285,9 +2290,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            var attempted = RebootMayHaveHappened(ex);
             ServiceLog.Info(
-                $"[qseries-port-watcher] {device.Serial}: reboot failed ({reason}): {ex.GetType().Name}: {ex.Message}");
-            return false;
+                $"[qseries-port-watcher] {device.Serial}: reboot failed ({reason}): {ex.GetType().Name}: {ex.Message}{(attempted ? "; counted as attempted" : "")}");
+            if (attempted) ClearStaleSessionState();
+            return attempted;
         }
     }
 
@@ -2535,59 +2542,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: am start qshell failed: {ex.GetType().Name}: {ex.Message}");
         }
-    }
-
-    /// <summary>
-    /// Whether a panel that re-enumerated right after our reboot has stayed silent long
-    /// enough that its qshell should be relaunched rather than trusted as foreground.
-    /// </summary>
-    internal static bool RelaunchAfterReenumDue(bool reenumPending, TimeSpan sinceFirstSeen, bool panelContacted) =>
-        reenumPending && !panelContacted && sinceFirstSeen >= TunnelSilenceGrace;
-
-    /// <summary>
-    /// qshell pairs once at launch, and that attempt can be spent while the link bounces
-    /// right after a reboot, leaving it foreground yet never connected. A panel that
-    /// stays silent for <see cref="TunnelSilenceGrace"/> after the re-arm gets one
-    /// force-stop and start, which restarts that attempt without another reboot. The
-    /// escalation reboot (retry cooldown waived once) remains the backstop if this fails.
-    /// </summary>
-    private async Task TryRelaunchSilentQshellAsync(DeviceData device, CancellationToken ct)
-    {
-        if (!_postRebootReenumSerials.Contains(device.Serial) || _relaunchedAfterReenum.Contains(device.Serial)) return;
-        // A panel held dark (screen-off setting, session lock) is silent by design.
-        if (EscalationHeldDark(_configStore.Load().QSeries.ScreenOff, SleepingForSessionLock())) return;
-        if (!_firstSeenAtBySerial.TryGetValue(device.Serial, out var firstSeenAt)) return;
-        var now = DateTimeOffset.UtcNow;
-        var contacted = PanelContactedSince(
-            _tunnelMonitor?.IsActive == true ? _tunnelMonitor.LastInboundActivityUnixMs : null,
-            QSeriesPanelLastSeenUtcMs(),
-            firstSeenAt.ToUnixTimeMilliseconds());
-        if (contacted)
-        {
-            _postRebootReenumSerials.Remove(device.Serial);
-            return;
-        }
-        if (!RelaunchAfterReenumDue(true, now - firstSeenAt, contacted)) return;
-        if (_deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true || _qshellMissingBySerial.Contains(device.Serial)) return;
-
-        try
-        {
-            await _client.ExecuteShellCommandAsync(device, $"am force-stop {QshellPackage}", new ConsoleOutputReceiver(), ct);
-            var startReceiver = new ConsoleOutputReceiver();
-            await _client.ExecuteShellCommandAsync(device, $"am start -n {QshellComponent}", startReceiver, ct);
-            ServiceLog.Info(
-                $"[qseries-port-watcher] {device.Serial}: panel silent {(now - firstSeenAt).TotalSeconds:F0}s after the post-reboot re-enumeration; relaunched qshell ({startReceiver.ToString().Trim()})");
-            // The escalation grace restarts from the relaunch, so the reboot backstop waits out a fresh silence.
-            _firstSeenAtBySerial[device.Serial] = DateTimeOffset.UtcNow;
-            _lastQshellStartBySerial[device.Serial] = DateTimeOffset.UtcNow;
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            ServiceLog.Info(
-                $"[qseries-port-watcher] {device.Serial}: qshell relaunch after re-enumeration failed: {ex.GetType().Name}: {ex.Message}");
-        }
-        // One relaunch per re-enumeration; the bypass flag stays for the reboot backstop.
-        _relaunchedAfterReenum.Add(device.Serial);
     }
 
     /// <summary>
@@ -3177,7 +3131,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
             // Within cooldown: re-arm first-sighting handling instead of rebooting again.
             _qshellFirstSeenThisRun.Remove(device.Serial);
             _postRebootReenumSerials.Add(device.Serial);
-            _relaunchedAfterReenum.Remove(device.Serial);
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: transport id {lastTransportId} -> {transportId} (reseat) but a reboot is within cooldown; re-arming first-sighting handling instead");
             return false;
@@ -3504,7 +3457,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            if (ex is not TimeoutException)
+            if (!RebootMayHaveHappened(ex))
             {
                 RestoreOrRemove(_lastQshellRebootBySerial, device.Serial, priorAny);
                 RestoreOrRemove(_lastEscalationRebootBySerial, device.Serial, priorEscalation);
@@ -3512,7 +3465,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 if (waiverNeeded) _retryCooldownWaived.Remove(device.Serial);
             }
             ServiceLog.Info(
-                $"[qseries-port-watcher] {device.Serial}: escalation reboot failed: {ex.GetType().Name}: {ex.Message}; {(ex is TimeoutException ? "counted as attempted" : "will retry next tick")}");
+                $"[qseries-port-watcher] {device.Serial}: escalation reboot failed: {ex.GetType().Name}: {ex.Message}; {(RebootMayHaveHappened(ex) ? "counted as attempted" : "will retry next tick")}");
         }
     }
 

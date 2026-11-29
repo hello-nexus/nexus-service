@@ -34,7 +34,8 @@ internal sealed class TimedAdbClient
         {
             return await task.WaitAsync(timeout, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested && ex is TimeoutException or OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested
+            && (ex is TimeoutException || (ex is OperationCanceledException && cts.IsCancellationRequested)))
         {
             cts.Cancel();
             ServiceLog.Info($"[qseries-port-watcher] tick stalled: {call} exceeded {timeout.TotalSeconds:F0}s");

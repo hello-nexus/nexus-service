@@ -268,7 +268,15 @@ internal sealed class QSeriesUsbSwitchTracker
         lock (_gate)
         {
             _reseatAt.TryGetValue(serial, out var own);
-            var latest = _hubBounceAt is { } hub && hub > own ? hub : own;
+            // The cooler event carries no link to a panel, so a hub bounce counts for this
+            // panel only when its own removal fell in the same window.
+            var bounceAt = _hubBounceAt is { } bounce
+                && _lastRemoval.TryGetValue(serial, out var removed)
+                && !removed.Own
+                && (bounce - removed.At).Duration() <= ReseatPairWindow
+                    ? bounce
+                    : default;
+            var latest = bounceAt > own ? bounceAt : own;
             if (latest == default || latest <= notBefore || now - latest > ReseatMaxAge) return false;
             if (_reseatConsumed.TryGetValue(serial, out var done) && done >= latest) return false;
             _reseatConsumed[serial] = latest;

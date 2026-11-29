@@ -306,9 +306,23 @@ public class UsbSwitchTrackerTests
     {
         var t = new QSeriesUsbSwitchTracker();
         t.Observe(false, Link(0x3402, 0x0400, "208335A73432"), T0);
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(1));
         t.Observe(true, Link(0x3402, 0x0400, "208335A73432"), T0.AddSeconds(6));
 
         Assert.True(t.TakeReseat(Panel, T0.AddSeconds(-1), T0.AddSeconds(7)));
+    }
+
+    [Fact]
+    public void Reseating_one_cooler_does_not_clear_another_panels_backoff()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0.AddHours(-1));
+        t.Observe(false, Link(0x0E8D, 0x201D, "OTHERPANEL"), T0.AddSeconds(1));
+        t.Observe(false, Link(0x3402, 0x0400, "208335A73432"), T0);
+        t.Observe(true, Link(0x3402, 0x0400, "208335A73432"), T0.AddSeconds(6));
+
+        Assert.False(t.TakeReseat(Panel, T0.AddSeconds(-1), T0.AddSeconds(7)));
+        Assert.True(t.TakeReseat("OTHERPANEL", T0.AddSeconds(-1), T0.AddSeconds(7)));
     }
 
     [Fact]
@@ -420,16 +434,6 @@ public class PostRebootReenumTests
     private static readonly DateTimeOffset Now = new(2026, 11, 30, 5, 6, 0, TimeSpan.Zero);
 
     [Fact]
-    public void Silent_panel_after_the_grace_is_relaunched_once_pending()
-    {
-        var grace = QSeriesPortWatcher.TunnelSilenceGrace;
-        Assert.True(QSeriesPortWatcher.RelaunchAfterReenumDue(true, grace, panelContacted: false));
-        Assert.False(QSeriesPortWatcher.RelaunchAfterReenumDue(true, grace - TimeSpan.FromSeconds(1), false));
-        Assert.False(QSeriesPortWatcher.RelaunchAfterReenumDue(true, grace, panelContacted: true));
-        Assert.False(QSeriesPortWatcher.RelaunchAfterReenumDue(false, grace, false));
-    }
-
-    [Fact]
     public void Retry_cooldown_is_waived_only_when_asked_and_the_run_cap_still_holds()
     {
         var lastEscalation = Now.AddMinutes(-1);
@@ -458,13 +462,12 @@ public class PostRebootReenumTests
         Assert.False(QSeriesPortWatcher.RetryCooldownWaivable(false, waiverSpent: false));
     }
 
-    [Theory]
-    [InlineData(true, false, true)]
-    [InlineData(false, true, true)]
-    [InlineData(false, false, false)]
-    public void Held_dark_is_the_screen_off_setting_or_a_session_lock(bool screenOffSetting, bool sessionLock, bool heldDark)
+    [Fact]
+    public void Only_a_timeout_counts_a_reboot_as_attempted()
     {
-        Assert.Equal(heldDark, QSeriesPortWatcher.EscalationHeldDark(screenOffSetting, sessionLock));
+        Assert.True(QSeriesPortWatcher.RebootMayHaveHappened(new TimeoutException()));
+        Assert.False(QSeriesPortWatcher.RebootMayHaveHappened(new InvalidOperationException()));
+        Assert.False(QSeriesPortWatcher.RebootMayHaveHappened(new OperationCanceledException()));
     }
 
     [Fact]
@@ -512,6 +515,13 @@ public class TimedAdbCallTests
     public async Task A_fast_call_returns_its_result()
     {
         Assert.Equal(7, await TimedAdbClient.Bounded("x", TimeSpan.FromSeconds(5), _ => Task.FromResult(7), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task A_cancellation_not_from_our_timeout_is_rethrown_as_is()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            TimedAdbClient.Bounded<int>("x", TimeSpan.FromSeconds(5), _ => throw new OperationCanceledException(), CancellationToken.None));
     }
 
     [Fact]
