@@ -523,6 +523,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private readonly HashSet<string> _postRebootReenumSerials = new(StringComparer.Ordinal);
 
+    private readonly HashSet<string> _relaunchedAfterReenum = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Serials whose one waiver of <see cref="EscalationRetryCooldown"/> is spent. Each of
+    /// our reboots re-marks the serial as re-enumerated, so without this latch the waiver
+    /// would re-arm after every reboot. Cleared with the escalation budget.
+    /// </summary>
+    private readonly HashSet<string> _retryCooldownWaived = new(StringComparer.Ordinal);
+
     /// <summary>
     /// Restarts a serial's reboot budget the first time it is evaluated in a new
     /// resume epoch, once the panel has been re-sighted after that resume (a panel
@@ -2545,6 +2554,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private async Task TryRelaunchSilentQshellAsync(DeviceData device, CancellationToken ct)
     {
         if (!_postRebootReenumSerials.Contains(device.Serial) || _relaunchedAfterReenum.Contains(device.Serial)) return;
+        // A panel held dark (screen-off setting, session lock) is silent by design.
+        if (EscalationHeldDark(_configStore.Load().QSeries.ScreenOff, SleepingForSessionLock())) return;
         if (!_firstSeenAtBySerial.TryGetValue(device.Serial, out var firstSeenAt)) return;
         var now = DateTimeOffset.UtcNow;
         var contacted = PanelContactedSince(
@@ -2578,8 +2589,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // One relaunch per re-enumeration; the bypass flag stays for the reboot backstop.
         _relaunchedAfterReenum.Add(device.Serial);
     }
-
-    private readonly HashSet<string> _relaunchedAfterReenum = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Whether a sustained "activity does not exist" stands in for an unresolved
@@ -3383,6 +3392,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// in a fresh wedge); shares <see cref="_lastQshellRebootBySerial"/> with
     /// the reseat path so they can't double-reboot across the re-enumeration.
     /// </summary>
+    /// <summary>The retry cooldown is waived once per budget, for a serial that re-enumerated after our reboot.</summary>
+    internal static bool RetryCooldownWaivable(bool reenumPending, bool waiverSpent) => reenumPending && !waiverSpent;
+
+    internal static void RestoreOrRemove(Dictionary<string, DateTimeOffset> map, string key, DateTimeOffset? prior)
+    {
+        if (prior is { } value) map[key] = value;
+        else map.Remove(key);
+    }
+
     private async Task TryEscalateRebootAsync(DeviceData device, CancellationToken ct)
     {
         // No anchor -> not seen this run yet; nothing to escalate.
@@ -3438,6 +3456,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 SightedSinceResume(firstSeenAt)))
         {
             _escalationSuppressLogged.Remove(device.Serial);
+            _retryCooldownWaived.Remove(device.Serial);
         }
         _escalationRebootCountBySerial.TryGetValue(device.Serial, out var rebootCount);
         var suppressed = EscalationSuppressionReason(
@@ -3445,7 +3464,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _lastQshellRebootBySerial.TryGetValue(device.Serial, out var lastReboot) ? lastReboot : null,
             _lastEscalationRebootBySerial.TryGetValue(device.Serial, out var lastEscalation) ? lastEscalation : null,
             now,
-            ignoreRetryCooldown: _postRebootReenumSerials.Contains(device.Serial));
+            ignoreRetryCooldown: RetryCooldownWaivable(
+                _postRebootReenumSerials.Contains(device.Serial), _retryCooldownWaived.Contains(device.Serial)));
         if (suppressed is not null)
         {
             if (EscalationSuppressionMessage(device.Serial, suppressed, _escalationSuppressLogged) is { } line)
@@ -3463,24 +3483,36 @@ public sealed class QSeriesPortWatcher : BackgroundService
             silence += $", qshell up {qshellUptime!.Value.TotalSeconds:F0}s";
         }
 
+        // Recorded before the call: a reboot that times out may still have rebooted the
+        // panel, and the next tick must not issue another. A failure that provably did
+        // not reboot (anything but a timeout) rolls the record back so it retries.
+        var priorAny = _lastQshellRebootBySerial.TryGetValue(device.Serial, out var pa) ? pa : (DateTimeOffset?)null;
+        var priorEscalation = _lastEscalationRebootBySerial.TryGetValue(device.Serial, out var pe) ? pe : (DateTimeOffset?)null;
+        var waiverNeeded = _postRebootReenumSerials.Contains(device.Serial)
+            && priorEscalation is { } prior && now - prior < EscalationRetryCooldown;
+        _lastQshellRebootBySerial[device.Serial] = now;
+        _lastEscalationRebootBySerial[device.Serial] = now;
+        _escalationRebootCountBySerial[device.Serial] = rebootCount + 1;
+        if (waiverNeeded) _retryCooldownWaived.Add(device.Serial);
         try
         {
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: {silence}; rebooting to clear a hard USB-FFS wedge or a stranded qshell (attempt {rebootCount + 1}/{MaxEscalationRebootsPerRun})");
             await _client.RebootAsync(device, ct);
             ClearStaleSessionState();
-            // Record the reboot only after it's issued; if RebootAsync throws (stale
-            // transport id mid-re-enumeration) leave the flags unset so the next tick
-            // retries instead of latching the attempt as spent.
-            _lastQshellRebootBySerial[device.Serial] = now;
-            _lastEscalationRebootBySerial[device.Serial] = now;
-            _escalationRebootCountBySerial[device.Serial] = rebootCount + 1;
             _postRebootReenumSerials.Remove(device.Serial);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
+            if (ex is not TimeoutException)
+            {
+                RestoreOrRemove(_lastQshellRebootBySerial, device.Serial, priorAny);
+                RestoreOrRemove(_lastEscalationRebootBySerial, device.Serial, priorEscalation);
+                _escalationRebootCountBySerial[device.Serial] = rebootCount;
+                if (waiverNeeded) _retryCooldownWaived.Remove(device.Serial);
+            }
             ServiceLog.Info(
-                $"[qseries-port-watcher] {device.Serial}: escalation reboot failed: {ex.GetType().Name}: {ex.Message}; will retry next tick");
+                $"[qseries-port-watcher] {device.Serial}: escalation reboot failed: {ex.GetType().Name}: {ex.Message}; {(ex is TimeoutException ? "counted as attempted" : "will retry next tick")}");
         }
     }
 

@@ -443,6 +443,41 @@ public class PostRebootReenumTests
     }
 
     [Fact]
+    public void Waiver_is_spent_after_one_use_so_the_next_escalation_honors_the_cooldown()
+    {
+        var lastEscalation = Now.AddMinutes(-4);
+        var lastAny = Now.AddMinutes(-4);
+
+        // First waived escalation passes; once spent, the same state is blocked again.
+        Assert.Null(QSeriesPortWatcher.EscalationSuppressionReason(
+            1, lastAny, lastEscalation, Now,
+            ignoreRetryCooldown: QSeriesPortWatcher.RetryCooldownWaivable(true, waiverSpent: false)));
+        Assert.NotNull(QSeriesPortWatcher.EscalationSuppressionReason(
+            2, lastAny, lastEscalation, Now,
+            ignoreRetryCooldown: QSeriesPortWatcher.RetryCooldownWaivable(true, waiverSpent: true)));
+        Assert.False(QSeriesPortWatcher.RetryCooldownWaivable(false, waiverSpent: false));
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    public void A_panel_held_dark_is_not_relaunched(bool screenOffSetting, bool sessionLock, bool heldDark)
+    {
+        Assert.Equal(heldDark, QSeriesPortWatcher.EscalationHeldDark(screenOffSetting, sessionLock));
+    }
+
+    [Fact]
+    public void Rolled_back_reboot_record_restores_the_prior_value_or_removes_it()
+    {
+        var map = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) { ["S"] = Now };
+        QSeriesPortWatcher.RestoreOrRemove(map, "S", Now.AddMinutes(-9));
+        Assert.Equal(Now.AddMinutes(-9), map["S"]);
+        QSeriesPortWatcher.RestoreOrRemove(map, "S", null);
+        Assert.False(map.ContainsKey("S"));
+    }
+
+    [Fact]
     public void Suppression_line_repeats_after_each_re_arm()
     {
         var logged = new HashSet<string>(StringComparer.Ordinal);

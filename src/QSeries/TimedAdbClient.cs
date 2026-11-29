@@ -37,9 +37,13 @@ internal sealed class TimedAdbClient
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is TimeoutException or OperationCanceledException)
         {
             cts.Cancel();
-            _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
             ServiceLog.Info($"[qseries-port-watcher] tick stalled: {call} exceeded {timeout.TotalSeconds:F0}s");
             throw new TimeoutException($"{call} exceeded {timeout.TotalSeconds:F0}s");
+        }
+        finally
+        {
+            // An abandoned call may still fault later; observe it on every exit path.
+            _ = task.ContinueWith(static t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
         }
     }
 
