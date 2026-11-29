@@ -74,6 +74,27 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             }
             ServiceLog.Info($"[lhm] storage update for {name} ({id}) returned; its readings resumed");
         });
+    // A USB-serial power monitor can block in a serial read for minutes. Same isolation as drives: its update runs on its own worker, and its readings read as missing while it is overdue.
+    private readonly LhmStorageUpdater _powerMonitors = new(
+        StorageStartGrace,
+        StorageOverdue,
+        (id, name, limit) =>
+        {
+            if (!LhmWalkWatch.IsUnidentifiable(id))
+            {
+                LhmWalkWatch.Shared.MarkHardwareStale(id, true);
+            }
+            ServiceLog.Warn($"[lhm] power monitor update for {name} ({id}) running > {limit.TotalSeconds:F0}s; its readings are paused until it returns");
+        },
+        (id, name) =>
+        {
+            if (!LhmWalkWatch.IsUnidentifiable(id))
+            {
+                LhmWalkWatch.Shared.MarkHardwareStale(id, false);
+            }
+            ServiceLog.Info($"[lhm] power monitor update for {name} ({id}) returned; its readings resumed");
+        },
+        "lhm-powermonitor");
     private static readonly TimeSpan StorageStartGrace = TimeSpan.FromMilliseconds(50);
     private static readonly TimeSpan StorageOverdue = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan StorageShutdownWait = TimeSpan.FromSeconds(2);
@@ -239,7 +260,13 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         _ = _openTask.ContinueWith(_ => ApplyPowerMonitors(), TaskScheduler.Default);
     }
 
-    /// <summary>Adds or removes LHM's power monitor group; the update lock keeps RemoveType from closing the port mid-walk.</summary>
+    // Set while the setting is off but the group is still attached: the walk stops queuing monitor updates and removes the group once none is running. Guarded by _updateLock.
+    private bool _powerMonitorsDraining;
+
+    /// <summary>
+    /// Adds or removes LHM's power monitor group; the update lock keeps RemoveType from closing the port mid-walk.
+    /// Removal is left to the walk while a monitor update is running: closing the port blocks on the serial lock that update holds, and the walk would wait on this lock behind it.
+    /// </summary>
     private void ApplyPowerMonitors()
     {
         if (_testHost)
@@ -252,10 +279,16 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             lock (_updateLock)
             {
                 want = _config.Load().PowerMonitorsEnabled;
-                if (_disposed || _computer.IsPowerMonitorEnabled == want)
+                if (_disposed)
                 {
                     return;
                 }
+                _powerMonitorsDraining = !want && _computer.IsPowerMonitorEnabled;
+                if (_computer.IsPowerMonitorEnabled == want || _powerMonitorsDraining && _powerMonitors.IsAnyBusy())
+                {
+                    return;
+                }
+                _powerMonitorsDraining = false;
                 _computer.IsPowerMonitorEnabled = want;
             }
             Console.WriteLine(_opened
@@ -492,6 +525,12 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 using (WindowsTimerResolution.Elevate())
                 {
                     var presentStorage = new List<object>();
+                    var presentPowerMonitors = new List<object>();
+                    if (_powerMonitorsDraining && !_powerMonitors.IsAnyBusy())
+                    {
+                        _powerMonitorsDraining = false;
+                        _computer.IsPowerMonitorEnabled = false;
+                    }
                     foreach (var hw in _computer.Hardware)
                     {
                         // StorageDevice keeps its skip counter per instance and reads the cycle static
@@ -525,7 +564,17 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                                 hw.Identifier.ToString(),
                                 hw.Name,
                                 () => StorageDevice.SmartUpdateCycleCount = storageCycles,
-                                () => UpdateStorage(hw)) is { } queued)
+                                () => UpdateOffWalk(hw)) is { } queued)
+                            {
+                                queuedJobs.Add(queued);
+                            }
+                            continue;
+                        }
+
+                        if (LhmComponentIdentifiers.IsPowerMonitor(hw.Identifier.ToString()))
+                        {
+                            presentPowerMonitors.Add(hw);
+                            if (!_powerMonitorsDraining && _powerMonitors.Request(hw, hw.Identifier.ToString(), hw.Name, static () => { }, () => UpdateOffWalk(hw)) is { } queued)
                             {
                                 queuedJobs.Add(queued);
                             }
@@ -537,6 +586,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                             TryUpdate(sub);
                     }
                     _storage.Retain(presentStorage);
+                    _powerMonitors.Retain(presentPowerMonitors);
                 }
             }
             finally
@@ -585,7 +635,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
     /// </summary>
     internal LhmStorageUpdater.Job? RequestStorageRead(IHardware drive, Action read) => _storage.RequestRead(drive, read);
 
-    private void UpdateStorage(IHardware hw)
+    private void UpdateOffWalk(IHardware hw)
     {
         TryUpdate(hw, onWalk: false);
         foreach (var sub in hw.SubHardware)
@@ -613,7 +663,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 _walkWatch.SetItem(null);
                 return;
             }
-            // The walk's item marker and slow-walk report belong to the walk thread; the storage worker has neither.
+            // The walk's item marker and slow-walk report belong to the walk thread; the off-walk workers have neither.
             if (onWalk)
             {
                 _walkWatch.SetItem(item);
@@ -787,8 +837,14 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         ResetSpdPages(SpdDisposeBudget);
         // Close must not race a drive update still inside LHM; a drive that never returns only costs this bounded wait.
         _storage.Shutdown(StorageShutdownWait);
+        // A stuck monitor update holds the serial lock Close waits on, so Close is skipped then too.
+        var monitorsIdle = _powerMonitors.Shutdown(StorageShutdownWait);
+        if (!monitorsIdle)
+        {
+            ServiceLog.Warn("[lhm] power monitor update still running at shutdown; skipping Computer.Close so shutdown completes");
+        }
         // Close can block on the driver a wedged walk is stuck in, and a service that never stops stays down.
-        if (!LhmWalkWatch.TryRunWhenIdle(_updateLock, CloseWalkWait, _computer.Close))
+        else if (!LhmWalkWatch.TryRunWhenIdle(_updateLock, CloseWalkWait, _computer.Close))
         {
             ServiceLog.Warn("[resume] LHM walk still running at shutdown; skipping Computer.Close so shutdown completes");
         }
