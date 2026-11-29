@@ -513,6 +513,7 @@ public sealed class RgbBridge : IDisposable
             Volatile.Write(ref _detectionStartedSeen, 0);
             MarkDetectionActivity();
 
+            _proc.ResetLoaderFailures();
             _proc.Start();
 
             _ = Task.Run(EnsureConnectedAsync);

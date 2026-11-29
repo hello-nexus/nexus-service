@@ -43,6 +43,7 @@ public sealed class OpenRgbProcessManager : IDisposable
     private TimeSpan _backoff = InitialBackoff;
     private CancellationTokenSource? _supervisorCts;
     private bool _disposed;
+    private readonly OpenRgbLoaderFailureTracker _loaderFailures = new();
 
     public OpenRgbProcessManager(string? overrideExePath = null, Nexus.Service.Persistence.IConfigStore? store = null,
         Nexus.Service.Devices.DeviceControlGate? gate = null)
@@ -611,7 +612,7 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// </summary>
     public void Start()
     {
-        if (!IsAvailable)
+        if (!IsAvailable || _loaderFailures.GivenUp)
         {
             return;
         }
@@ -755,6 +756,9 @@ public sealed class OpenRgbProcessManager : IDisposable
         catch { }
     }
 
+    /// <summary>Re-arms respawning after a loader-failure give-up; called when lighting is re-activated.</summary>
+    public void ResetLoaderFailures() => _loaderFailures.Reset();
+
     private void CleanupProcessLocked()
     {
         try
@@ -812,6 +816,31 @@ public sealed class OpenRgbProcessManager : IDisposable
 
         var uptime = DateTime.UtcNow - _startedUtc;
         ServiceLog.Warn($"[openrgb-proc] subprocess exited code={exitCode} after {uptime.TotalSeconds:F0}s");
+
+        if (OperatingSystem.IsWindows())
+        {
+            if (uptime > StableUptime)
+            {
+                _loaderFailures.Reset();
+            }
+            else if (OpenRgbLoaderFailureTracker.IsLoaderFailure(exitCode, out var statusName))
+            {
+                var giveUp = _loaderFailures.RecordExit(exitCode);
+                if (_loaderFailures.IsFirstInRun)
+                {
+                    ServiceLog.Error($"[openrgb-proc] OpenRGB cannot load (exit 0x{unchecked((uint)exitCode):X8} {statusName}); a missing or wrong-architecture DLL makes every launch fail the same way");
+                }
+                if (giveUp)
+                {
+                    ServiceLog.Error("[openrgb-proc] giving up on OpenRGB respawns until lighting is re-activated or the service restarts");
+                    return;
+                }
+            }
+            else
+            {
+                _loaderFailures.RecordExit(exitCode);
+            }
+        }
 
         // Reset backoff if it lived long enough to be considered "stable"
         TimeSpan backoff;
