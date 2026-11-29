@@ -3362,6 +3362,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return WindowsTimeZoneMap.ToIana(local.Id);
     }
 
+    /// <summary>The retry cooldown is waived once per budget, for a serial that re-enumerated after our reboot.</summary>
+    internal static bool RetryCooldownWaivable(bool reenumPending, bool waiverSpent) => reenumPending && !waiverSpent;
+
+    internal static void RestoreOrRemove(Dictionary<string, DateTimeOffset> map, string key, DateTimeOffset? prior)
+    {
+        if (prior is { } value) map[key] = value;
+        else map.Remove(key);
+    }
+
     /// <summary>
     /// Last-resort backstop for a hard USB-FFS wedge: a host *service* restart can
     /// leave the reverse tunnel listed but passing no traffic, with no reseat to
@@ -3392,15 +3401,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// in a fresh wedge); shares <see cref="_lastQshellRebootBySerial"/> with
     /// the reseat path so they can't double-reboot across the re-enumeration.
     /// </summary>
-    /// <summary>The retry cooldown is waived once per budget, for a serial that re-enumerated after our reboot.</summary>
-    internal static bool RetryCooldownWaivable(bool reenumPending, bool waiverSpent) => reenumPending && !waiverSpent;
-
-    internal static void RestoreOrRemove(Dictionary<string, DateTimeOffset> map, string key, DateTimeOffset? prior)
-    {
-        if (prior is { } value) map[key] = value;
-        else map.Remove(key);
-    }
-
     private async Task TryEscalateRebootAsync(DeviceData device, CancellationToken ct)
     {
         // No anchor -> not seen this run yet; nothing to escalate.

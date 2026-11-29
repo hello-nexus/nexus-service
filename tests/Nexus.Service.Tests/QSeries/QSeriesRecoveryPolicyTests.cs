@@ -462,7 +462,7 @@ public class PostRebootReenumTests
     [InlineData(true, false, true)]
     [InlineData(false, true, true)]
     [InlineData(false, false, false)]
-    public void A_panel_held_dark_is_not_relaunched(bool screenOffSetting, bool sessionLock, bool heldDark)
+    public void Held_dark_is_the_screen_off_setting_or_a_session_lock(bool screenOffSetting, bool sessionLock, bool heldDark)
     {
         Assert.Equal(heldDark, QSeriesPortWatcher.EscalationHeldDark(screenOffSetting, sessionLock));
     }
