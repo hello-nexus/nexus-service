@@ -19,8 +19,10 @@ namespace Nexus.Service.Peripherals.JpegPanels;
 /// each reply long enough to cover the vendor's own spacing between messages, logs it, and
 /// carries on when none comes.
 ///
-/// The enable is the one message a frame stream depends on, so <see cref="BeforeFrame"/>
-/// re-sends it a few times at a low rate until a reply says OK. Steady-state traffic never
+/// The enable is the one message a frame stream depends on, and the panel's status reports a
+/// short timeout after which it falls back to its stock animation. So the attach does not send
+/// it: <see cref="BeforeFrame"/> sends it with the first frame and again with any frame that
+/// follows a gap, then re-sends it a few times at a low rate until a reply says OK. Steady-state traffic never
 /// waits on a reply: replies are drained without blocking on the frame path, and only the
 /// attach waits, with the hub's lock released for the wait itself. The panel's replies carry
 /// no command and no SeqNumber; they carry AckNumber, one more than the SeqNumber of the
@@ -35,6 +37,9 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
     private const int ReadSliceMs = 50;
 
     private const long EnableRetryMs = 5_000;
+
+    /// <summary>A frame after a gap this long re-arms the display; the panel's reported timeout is 5 s.</summary>
+    private const long RearmGapMs = 3_000;
     private const int MaxEnableResends = 3;
     private const int ReplyLogChars = 240;
     private const int MaxOutstanding = 16;
@@ -48,6 +53,7 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
     private bool _enableConfirmed;
     private int _enableResends;
     private long _lastEnableMs;
+    private long _lastFrameMs = -1;
     private object? _gate;
     private CancellationToken _cancel;
 
@@ -85,13 +91,13 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
         _sequence = 0;
         _enableConfirmed = false;
         _enableResends = 0;
+        _lastFrameMs = -1;
         _outstanding.Clear();
 
         if (!Exchange(device, reportLength, "conn", null, out var conn)
             || !Exchange(device, reportLength, "power", "{\"event\":\"resume\"}", out _)
             || !Exchange(device, reportLength, "waterBlockScreen", "{\"enable\":true}", out _)
-            || !Exchange(device, reportLength, "devStateGet", null, out _)
-            || !Exchange(device, reportLength, "realtimeDisplay", "{\"enable\":true}", out _))
+            || !Exchange(device, reportLength, "devStateGet", null, out _))
         {
             ServiceLog.Warn("[asus-slc4-lcd] start sequence write rejected; dropping the handle");
             return false;
@@ -99,11 +105,6 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
         if (conn is not null && !AsRockLcdProtocol.ParseBootFinished(DecodeFramed(conn)))
         {
             ServiceLog.Info("[asus-slc4-lcd] connect reply does not report a finished boot");
-        }
-        _lastEnableMs = Environment.TickCount64;
-        if (!_enableConfirmed)
-        {
-            ServiceLog.Warn("[asus-slc4-lcd] realtime display enable was not acknowledged; it is re-sent a few times while frames stream");
         }
         // The vendor app sends brightness only on a user change, so a panel that was never
         // told one keeps its own.
@@ -131,6 +132,16 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
                 break;
             }
             Dispatch(_drain.AsSpan(0, read).ToArray());
+        }
+        bool rearm = _lastFrameMs < 0 || nowMs - _lastFrameMs >= RearmGapMs;
+        _lastFrameMs = nowMs;
+        if (rearm)
+        {
+            _enableConfirmed = false;
+            _enableResends = 0;
+            _lastEnableMs = nowMs;
+            Write(device, reportLength, "realtimeDisplay", "{\"enable\":true}");
+            return true;
         }
         if (!_enableConfirmed && nowMs - _lastEnableMs >= EnableRetryMs)
         {
