@@ -86,9 +86,18 @@ public static partial class QSeriesLogcatExcerpt
     [GeneratedRegex(@"token|secret|passw|cookie|apikey|credential|bearer|session|auth", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex SensitiveSubstring();
 
+    // Network and radio identity: network names, MACs and addresses other than loopback and the unspecified address.
+    [GeneratedRegex(@"ssid|wlan|wifi|wpa_|bluetooth|bt_|hostapd|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?<![\d.])(?!127\.0\.0\.1(?![\d.])|0\.0\.0\.0(?![\d.]))\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex NetworkIdentity();
+
+    // System-wide error lines worth keeping: the web stack, crashes, ANRs and process deaths. Everything else from other daemons is left out.
+    [GeneratedRegex(@"chromium|cr_|ReactNative|console|qshell|WebView|AndroidRuntime|FATAL|DEBUG|tombstone|libc|ActivityManager|ANR|died|renderer", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex ErrorKeep();
+
     /// <summary>Lines worth keeping, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
+    /// <param name="errorsOnly">True for the system-wide error tail: only the web stack, crash, ANR and process-death lines are kept.</param>
     /// <param name="scoped">True for output already limited to the qshell process or to errors, where every non-noise line is kept; otherwise lines must match the relevant tags.</param>
-    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default, bool scoped = false)
+    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default, bool scoped = false, bool errorsOnly = false)
     {
         var kept = new List<string>();
         var truncated = false;
@@ -101,7 +110,7 @@ public static partial class QSeriesLogcatExcerpt
             }
             // Match on a window past the cap so a secret straddling the cut is seen whole, yet every regex runs on bounded input.
             var line = full.Length > MaxLineChars + MatchWindowExtra ? full[..(MaxLineChars + MatchWindowExtra)] : full;
-            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || HasOpaqueBlob(line))
+            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || (errorsOnly && !ErrorKeep().IsMatch(Bracketed().Replace(line, ""))) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || NetworkIdentity().IsMatch(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
@@ -267,7 +276,7 @@ public static partial class QSeriesLogcatExcerpt
                     sections.Add(("logcat (qshell process)", null, "qshell is not running (no process id)"));
                 }
             }
-            await Probe("logcat (system errors)", ErrorLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true));
+            await Probe("logcat (system errors)", ErrorLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true, errorsOnly: true));
             result.Add((serial, Compose(serial, sections)));
         }
         return result;
@@ -288,7 +297,7 @@ public static partial class QSeriesLogcatExcerpt
             {
                 return direct;
             }
-            if (parts.Length > 1 && line.Contains("com.hellonexus.qshell", StringComparison.Ordinal) && int.TryParse(parts[1], out var column) && column > 0)
+            if (parts.Length > 1 && parts[^1] == "com.hellonexus.qshell" && int.TryParse(parts[1], out var column) && column > 0)
             {
                 return column;
             }

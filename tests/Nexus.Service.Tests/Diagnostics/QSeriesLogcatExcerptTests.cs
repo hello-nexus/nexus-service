@@ -327,6 +327,8 @@ public class QSeriesLogcatExcerptTests
     [InlineData("u0_a12  4321  1 1000 500 0 0 S com.hellonexus.qshell", 4321)]
     [InlineData("", null)]
     [InlineData("com.hellonexus.qshell: not found", null)]
+    [InlineData("u0_a12  4400  1 1000 500 0 0 S com.hellonexus.qshell:remote", null)]
+    [InlineData("4321 4399\n", 4321)]
     public void ParsePid_ReadsPidofOrPsOutput(string output, int? expected)
     {
         Assert.Equal(expected, QSeriesLogcatExcerpt.ParsePid(output));
@@ -347,11 +349,11 @@ public class QSeriesLogcatExcerptTests
         Assert.Contains("chromium: hello", Assert.Single(r).Text);
 
         var missing = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
-            (s, cmd, t) => Task.FromResult(cmd.StartsWith("logcat") ? "11-28 12:00:00.1  9  9 E Tag: boom" : ""),
+            (s, cmd, t) => Task.FromResult(cmd.StartsWith("logcat") ? "11-28 12:00:00.1  9  9 E chromium: boom" : ""),
             System.TimeSpan.FromSeconds(1), System.TimeSpan.FromSeconds(5), false, CancellationToken.None);
         var text = Assert.Single(missing).Text;
         Assert.Contains("qshell is not running", text);
-        Assert.Contains("Tag: boom", text);
+        Assert.Contains("chromium: boom", text);
     }
 
     [Theory]
@@ -373,5 +375,41 @@ public class QSeriesLogcatExcerptTests
     public void FilterLogcat_KeepsKeyboardAndUnicodeLines(string line)
     {
         Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
+    }
+
+    [Theory]
+    [InlineData("E WifiConfigManager: connect SSID \"Smith-Home\" failed chromium")]
+    [InlineData("E wpa_supplicant: wlan0: x chromium")]
+    [InlineData("E chromium: peer aa:bb:cc:dd:ee:ff")]
+    [InlineData("E chromium: peer AA-BB-CC-DD-EE-FF")]
+    [InlineData("E chromium: connect to 192.168.1.20:9400")]
+    [InlineData("E chromium: BluetoothAdapter gone")]
+    [InlineData("E chromium: bt_stack gone")]
+    [InlineData("E chromium: hostapd restart")]
+    public void FilterLogcat_DropsNetworkIdentityInEverySection(string line)
+    {
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
+    }
+
+    [Theory]
+    [InlineData("E chromium: bind 127.0.0.1:9400 and 0.0.0.0 ok")]
+    public void FilterLogcat_KeepsLoopbackAndUnspecifiedAddresses(string line)
+    {
+        Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
+    }
+
+    [Theory]
+    [InlineData("11-28 12:00:00.1  1  1 E AndroidRuntime: FATAL EXCEPTION", true)]
+    [InlineData("11-28 12:00:00.1  1  1 E ActivityManager: ANR in com.hellonexus.qshell", true)]
+    [InlineData("11-28 12:00:00.1  1  1 F DEBUG: signal 11 tombstone", true)]
+    [InlineData("11-28 12:00:00.1  1  1 E chromium: renderer gone", true)]
+    [InlineData("11-28 12:00:00.1  1  1 E SomeDaemon: random failure", false)]
+    [InlineData("11-28 12:00:00.1  1  1 E StorageManager: volume failed", false)]
+    public void FilterLogcat_ErrorsSectionKeepsOnlyCrashAndWebStackTags(string line, bool kept)
+    {
+        var result = QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true);
+        Assert.Equal(kept ? line : "", result);
     }
 }
