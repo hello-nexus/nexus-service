@@ -76,7 +76,7 @@ public sealed class SmartLightFrameWriter : IHostedService, IDisposable
         }
     }
 
-    private void Tick()
+    internal void Tick()
     {
         if (!_gates.Lighting) return;
         if (_engine.CurrentEffect is null)
