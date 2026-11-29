@@ -27,14 +27,16 @@ export NEXUS_ENABLE_SMBUS
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
 # Started without a terminal (file-manager "Launch"): every step below runs
-# through sudo, which cannot prompt without a tty. Reopen in a terminal window.
-# --update is the in-app updater inside a transient unit and must never relaunch.
-if [ ! -t 0 ] && [ "$NEXUS_UPDATE" = 0 ] && [ -z "${NEXUS_INSTALL_IN_TERMINAL:-}" ] \
+# through sudo, which prompts on /dev/tty and cannot without one. Reopen in a
+# terminal window. --update is the in-app updater inside a transient unit and
+# must never relaunch.
+if ! { : </dev/tty; } 2>/dev/null && [ "$NEXUS_UPDATE" = 0 ] && [ -z "${NEXUS_INSTALL_IN_TERMINAL:-}" ] \
    && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
-  # env carries the guard in the command itself: terminal servers (konsole,
-  # gnome-terminal) start the child from their own environment, not ours.
+  # The guard stops a relaunch loop if the new terminal still lacks a tty.
+  # The wrapper exits 0: a waiting terminal passes the child status through,
+  # and a failed install must not fall through to the next terminal.
   RELAUNCH=(env NEXUS_INSTALL_IN_TERMINAL=1 bash -c \
-    '"$@"; rc=$?; echo; read -r -p "Press Enter to close" _; exit "$rc"' \
+    '"$@"; echo; read -r -p "Press Enter to close" _; exit 0' \
     _ bash "$HERE/$(basename "$0")" "$@")
   launch_in_terminal() {
     local term="$1"
@@ -42,8 +44,7 @@ if [ ! -t 0 ] && [ "$NEXUS_UPDATE" = 0 ] && [ -z "${NEXUS_INSTALL_IN_TERMINAL:-}
     command -v "$term" >/dev/null 2>&1 || return 1
     case "$(basename "$term")" in
       konsole|alacritty|xterm|x-terminal-emulator) "$term" -e "$@" ;;
-      gnome-terminal|ptyxis) "$term" -- "$@" ;;
-      kgx) "$term" -e "$(printf '%q ' "$@")" ;;
+      gnome-terminal|ptyxis|kgx) "$term" -- "$@" ;;
       xfce4-terminal) "$term" -x "$@" ;;
       wezterm) "$term" start -- "$@" ;;
       kitty|foot) "$term" "$@" ;;
