@@ -1837,7 +1837,15 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.Smart.Drivers.Govee.GoveeDriver>();
         services.AddSingleton<Nexus.Service.Lighting.Smart.ILightDriver>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.Smart.Drivers.Govee.GoveeDriver>());
-        services.AddSingleton<Nexus.Service.Lighting.Smart.SmartLightProvider>();
+        services.AddSingleton<Nexus.Service.Lighting.Smart.SmartLightProvider>(sp =>
+        {
+            var provider = new Nexus.Service.Lighting.Smart.SmartLightProvider(
+                sp.GetServices<Nexus.Service.Lighting.Smart.ILightDriver>(),
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Smart.NetworkSendThrottle>());
+            provider.EffectRunning = () => sp.GetRequiredService<LightingEngine>().CurrentEffect is not null;
+            return provider;
+        });
         services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>());
         services.AddSingleton<Nexus.Service.Lighting.Zones.IDeviceStructureSource>(
