@@ -6,15 +6,29 @@ using Nexus.Service.Persistence;
 namespace Nexus.Service.Panel;
 
 /// <summary>
-/// The Lian Li square LCDs' panel rotation became the screen's firmware rotation. A screen in panel mode
-/// that stored a software half turn on its panel record had the two stacked, so the half turn folds into
-/// the firmware rotation and the screen looks the same. Both turn clockwise, but a half turn is the same
-/// either way. A screen outside panel mode never showed the half turn, so its firmware rotation stays and
-/// the stored half turn is dropped, as it is for a record whose screen is unknown. Idempotent: the cleared record is the marker. Needs the streamed panel
-/// map, which is what ties a record to its screen, so it runs at startup rather than in the schema pass.
+/// Folds a software half turn stored on a Lian Li square LCD's panel record into the screen's firmware
+/// rotation, so a screen in panel mode looks the same. A half turn is the same in either direction.
+/// A screen outside panel mode never showed the half turn, so its rotation stays and the stored turn
+/// is dropped, as it is for a record whose screen is unknown. Idempotent: the cleared record is the
+/// marker. It needs the streamed panel map, which ties a record to its screen, so it runs at startup
+/// rather than in the schema pass.
 /// </summary>
 public static class FanLcdHardwareRotationMigration
 {
+    /// <summary>True when a firmware-family record still holds a stored rotation, so the fold has something to do.</summary>
+    public static bool NeedsApply(NexusSettings doc)
+    {
+        foreach (var record in doc.PanelDevices.Values)
+        {
+            if (PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family)
+                && (record.Rotation is not null || record.Flip180 is not null || record.Portrait is not null))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>True when any record or screen changed.</summary>
     public static bool Apply(NexusSettings doc, IReadOnlyDictionary<string, StreamedPanelRecord> streamed)
     {

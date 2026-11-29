@@ -647,7 +647,10 @@ public static class PanelRoutes
             var screenRotation = sp.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>();
             if (PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family))
             {
-                screenRotation.Set(id, 0);
+                if (screenRotation.Set(id, 0))
+                {
+                    BroadcastDeviceChanged(hub, id);
+                }
             }
 
             var surface = record.Capabilities?.Surface;

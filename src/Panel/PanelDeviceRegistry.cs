@@ -687,6 +687,21 @@ public sealed class PanelDeviceRegistry
         return Clone(record);
     }
 
+    /// <summary>
+    /// The software orientation a frame transport applies: the stored rotation and mirror. A firmware-rotated screen's
+    /// rotation lives on the screen, so it reads 0 here and the frame path never takes the screen lookup.
+    /// </summary>
+    public bool TryGetOrientation(string id, out int rotation, out bool mirror)
+    {
+        rotation = 0;
+        mirror = false;
+        if (string.IsNullOrWhiteSpace(id) || !_store.Load().PanelDevices.TryGetValue(id, out var record))
+            return false;
+        rotation = PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family) ? 0 : PanelRotation.Effective(record);
+        mirror = record.Mirror ?? false;
+        return true;
+    }
+
     private const long TouchIntervalMs = 30_000;
 
     /// <summary>Highest frame cap a patch stores.</summary>

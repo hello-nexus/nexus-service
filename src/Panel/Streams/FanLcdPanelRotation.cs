@@ -117,20 +117,16 @@ public sealed class FanLcdPanelRotation : IFirmwareRotationSource
             return false;
         }
         var turns = (byte)((degrees / 90) & 3);
+        var written = false;
         _store.Update(s =>
         {
-            if (SettingsOf(family, s.Devices) is not { } screens)
+            if (SettingsOf(family, s.Devices) is { } screens && screens.TryGetValue(serial, out var screen))
             {
-                return;
+                screen.Rotation = turns;
+                written = true;
             }
-            if (!screens.TryGetValue(serial, out var screen))
-            {
-                screen = new LianLiWirelessScreenSettings();
-                screens[serial] = screen;
-            }
-            screen.Rotation = turns;
         });
-        return true;
+        return written;
     }
 
     /// <summary>Tells an open panel page that a screen's rotation changed on its device page.</summary>
@@ -149,6 +145,12 @@ public sealed class FanLcdPanelRotation : IFirmwareRotationSource
     /// <summary>Folds stored half turns into the firmware rotation once at startup; see <see cref="FanLcdHardwareRotationMigration"/>.</summary>
     public void FoldStoredHalfTurns()
     {
+        var needed = false;
+        _store.Read(s => needed = FanLcdHardwareRotationMigration.NeedsApply(s));
+        if (!needed)
+        {
+            return;
+        }
         var streamed = _streamed.Load();
         _store.Update(s => FanLcdHardwareRotationMigration.Apply(s, streamed));
     }

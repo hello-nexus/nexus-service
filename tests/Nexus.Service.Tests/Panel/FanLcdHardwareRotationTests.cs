@@ -192,6 +192,31 @@ public class FanLcdHardwareRotationTests : IDisposable
     }
 
     [Fact]
+    public void The_startup_fold_does_not_write_settings_when_there_is_nothing_to_fold()
+    {
+        var store = new InMemoryConfigStore();
+        var changes = 0;
+        store.OnChanged += () => changes++;
+        var streamed = new StreamedPanelStore(Path.Combine(_dir, "quiet.json"));
+        streamed.Save(Streamed(JpegPanelModel.TlLcd.HandlerId));
+
+        new FanLcdPanelRotation(store, streamed).FoldStoredHalfTurns();
+
+        Assert.Equal(0, changes);
+    }
+
+    [Fact]
+    public void Setting_a_rotation_for_a_screen_with_no_settings_entry_is_refused()
+    {
+        var store = new InMemoryConfigStore();
+        var streamed = new StreamedPanelStore(Path.Combine(_dir, "noentry.json"));
+        streamed.Save(Streamed(JpegPanelModel.TlLcd.HandlerId));
+
+        Assert.False(new FanLcdPanelRotation(store, streamed).Set("panel-1", 90));
+        Assert.Empty(store.Load().Devices.TlLcdScreens);
+    }
+
+    [Fact]
     public void A_firmware_record_never_reports_a_stored_rotation_for_an_unknown_screen()
     {
         var store = new InMemoryConfigStore();
