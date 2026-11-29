@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using AdvancedSharpAdbClient.Models;
 using Nexus.Service.Devices;
 using Nexus.Service.QSeries;
@@ -6,8 +7,11 @@ using Xunit;
 
 namespace Nexus.Service.Tests.QSeries;
 
-public class OfflineResetBackoffTests
+public class CycleBackoffTests
 {
+    private static TimeSpan Min(double m) => TimeSpan.FromMinutes(m);
+    private const string S = "0123456789ABCDEF";
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(1, 2)]
@@ -15,19 +19,96 @@ public class OfflineResetBackoffTests
     [InlineData(3, 8)]
     [InlineData(4, 16)]
     [InlineData(5, 30)]
-    [InlineData(6, 30)]
     [InlineData(40, 30)]
     public void Delay_doubles_then_caps(int cycles, int expectedMinutes)
     {
-        Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), QSeriesOfflineResetPolicy.DelayAfter(cycles));
+        Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), QSeriesCycleBackoff.DelayAfter(cycles));
     }
 
     [Fact]
-    public void First_cycle_is_immediate_and_field_cadence_is_throttled()
+    public void First_cycle_is_immediate_then_each_is_spaced_further()
     {
-        Assert.Equal(TimeSpan.Zero, QSeriesOfflineResetPolicy.DelayAfter(0));
-        // 11-29 field cadence was a cycle every 2.2 to 8.4 min; by the fourth the gap is 8 min.
-        Assert.True(QSeriesOfflineResetPolicy.DelayAfter(3) > TimeSpan.FromMinutes(5));
+        var b = new QSeriesCycleBackoff();
+        Assert.Equal(TimeSpan.Zero, b.Remaining(S, Min(0)));
+
+        Assert.Equal(1, b.RecordCycle(S, Min(0), forced: false));
+        Assert.Equal(Min(1), b.Remaining(S, Min(1)));
+        Assert.Equal(TimeSpan.Zero, b.Remaining(S, Min(2)));
+
+        Assert.Equal(2, b.RecordCycle(S, Min(2), forced: false));
+        Assert.Equal(Min(4), b.Remaining(S, Min(2)));
+        Assert.Equal(TimeSpan.Zero, b.Remaining(S, Min(6)));
+    }
+
+    [Fact]
+    public void Forced_cycle_resets_the_count_to_one()
+    {
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+        b.RecordCycle(S, Min(2), forced: false);
+        b.RecordCycle(S, Min(6), forced: false);
+
+        Assert.Equal(1, b.RecordCycle(S, Min(7), forced: true));
+        Assert.Equal(1, b.CyclesSinceHealthy(S));
+    }
+
+    [Fact]
+    public void Clears_after_the_healthy_period_online_and_not_before()
+    {
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+        b.RecordCycle(S, Min(2), forced: false);
+
+        Assert.False(b.NoteOnline(S, Min(3)));
+        Assert.False(b.NoteOnline(S, Min(17)));
+        Assert.True(b.NoteOnline(S, Min(19)));
+        Assert.Equal(0, b.CyclesSinceHealthy(S));
+        Assert.Equal(TimeSpan.Zero, b.Remaining(S, Min(19)));
+    }
+
+    [Fact]
+    public void Going_offline_restarts_the_online_streak()
+    {
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+        b.NoteOnline(S, Min(1));
+        b.NoteNotOnline(S);
+
+        Assert.False(b.NoteOnline(S, Min(20)));
+        Assert.Equal(1, b.CyclesSinceHealthy(S));
+    }
+
+    [Fact]
+    public void Offline_and_invisible_paths_share_one_counter()
+    {
+        // Both paths call RecordCycle on the same instance, so alternating
+        // offline and invisible cycles escalate together.
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+        b.RecordCycle(S, Min(2), forced: false);
+
+        Assert.Equal(Min(4), b.Remaining(S, Min(2)));
+    }
+
+    [Fact]
+    public void Serials_are_independent()
+    {
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+
+        Assert.Equal(TimeSpan.Zero, b.Remaining("OTHER", Min(0)));
+    }
+
+    [Fact]
+    public void Suppression_is_logged_once_per_step()
+    {
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+
+        Assert.True(b.ShouldLogSuppression(S));
+        Assert.False(b.ShouldLogSuppression(S));
+        b.RecordCycle(S, Min(2), forced: false);
+        Assert.True(b.ShouldLogSuppression(S));
     }
 }
 
@@ -119,18 +200,71 @@ public class UsbSwitchTrackerTests
     {
         Assert.False(new QSeriesUsbSwitchTracker().TryGetPanelInitiatedSwitch(Panel, T0, out _));
     }
+
+    [Fact]
+    public void A_switch_explains_one_transport_change_only()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0);
+        t.Observe(true, Link(0x0E8D, 0x2005, Panel), T0.AddMilliseconds(400));
+
+        Assert.True(t.TryGetPanelInitiatedSwitch(Panel, T0.AddSeconds(10), out _));
+        Assert.False(t.TryGetPanelInitiatedSwitch(Panel, T0.AddSeconds(11), out _));
+    }
+
+    [Fact]
+    public void A_later_same_pid_replug_invalidates_the_switch()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0);
+        t.Observe(true, Link(0x0E8D, 0x2005, Panel), T0.AddMilliseconds(400));
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(30));
+        t.Observe(true, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(32));
+
+        Assert.False(t.TryGetPanelInitiatedSwitch(Panel, T0.AddSeconds(33), out _));
+    }
+
+    [Fact]
+    public void A_non_switch_arrival_invalidates_the_switch()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0);
+        t.Observe(true, Link(0x0E8D, 0x2005, Panel), T0.AddMilliseconds(400));
+        t.Observe(true, Link(0x0E8D, 0x2005, Panel), T0.AddSeconds(20));
+
+        Assert.False(t.TryGetPanelInitiatedSwitch(Panel, T0.AddSeconds(21), out _));
+    }
+
+    [Fact]
+    public void Serial_match_ignores_case()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel.ToLowerInvariant()), T0);
+        t.Observe(true, Link(0x0E8D, 0x2005, Panel.ToLowerInvariant()), T0.AddMilliseconds(400));
+
+        Assert.True(t.TryGetPanelInitiatedSwitch(Panel, T0.AddSeconds(5), out _));
+    }
 }
 
 public class ClassifyAdbVisibilityTests
 {
     private static UsbDeviceEntry Entry() => new() { VendorId = 0x0E8D, ProductId = 0x201D, Name = "HYTE Q60 Display" };
 
+    private static readonly HashSet<string> Known = new(StringComparer.Ordinal) { "S" };
+
     [Fact]
     public void Names_the_fault_layer()
     {
         var offline = new[] { new DeviceData { Serial = "S", State = DeviceState.Offline } };
-        Assert.Contains("protocol", QSeriesPortWatcher.ClassifyAdbVisibility(offline, [Entry()]));
-        Assert.Contains("adb blind", QSeriesPortWatcher.ClassifyAdbVisibility([], [Entry()]));
-        Assert.Equal("link absent", QSeriesPortWatcher.ClassifyAdbVisibility([], []));
+        Assert.Contains("protocol", QSeriesPortWatcher.ClassifyAdbVisibility(offline, [Entry()], Known));
+        Assert.Contains("adb blind", QSeriesPortWatcher.ClassifyAdbVisibility([], [Entry()], Known));
+        Assert.Equal("link absent", QSeriesPortWatcher.ClassifyAdbVisibility([], [], Known));
+    }
+
+    [Fact]
+    public void An_unrelated_adb_device_does_not_count_as_the_panel()
+    {
+        var phone = new[] { new DeviceData { Serial = "PHONE1", State = DeviceState.Online } };
+        Assert.Contains("adb blind", QSeriesPortWatcher.ClassifyAdbVisibility(phone, [Entry()], Known));
     }
 }
