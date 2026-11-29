@@ -586,9 +586,7 @@ if (!testHost)
 // Before the fan screens' workers start, so a folded half turn is never shown as the old rotation first.
 if (!testHost)
 {
-    var screenRotation = app.Services.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>();
-    screenRotation.FoldStoredHalfTurns();
-    app.Services.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>().FirmwareRotation = screenRotation.DegreesOf;
+    app.Services.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>().FoldStoredHalfTurns();
 }
 
 // Connect the session D-Bus once here - single-threaded, BEFORE hosted services

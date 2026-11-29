@@ -123,15 +123,83 @@ public class FanLcdHardwareRotationTests : IDisposable
     }
 
     [Fact]
-    public void A_record_with_no_known_screen_is_left_alone()
+    public void A_record_with_no_known_screen_drops_the_stored_turn_and_changes_no_screen()
     {
         var family = JpegPanelModel.TlLcd.HandlerId;
         var doc = Prior(family, 1, 180);
 
-        Assert.False(FanLcdHardwareRotationMigration.Apply(doc, new Dictionary<string, StreamedPanelRecord>()));
+        Assert.True(FanLcdHardwareRotationMigration.Apply(doc, new Dictionary<string, StreamedPanelRecord>()));
 
-        Assert.Equal(180, doc.PanelDevices["panel-1"].Rotation);
+        Assert.Null(doc.PanelDevices["panel-1"].Rotation);
         Assert.Equal(1, doc.Devices.TlLcdScreens["serial-1"].Rotation);
+    }
+
+    [Fact]
+    public void Lookups_use_firmware_keys_only_and_the_first_in_ordinal_order()
+    {
+        var streamed = new Dictionary<string, StreamedPanelRecord>
+        {
+            ["zz-kraken:1"] = new StreamedPanelRecord { PanelDeviceId = "panel-1" },
+            [$"{Slv3LcdScreens.PanelFamilyId}:b"] = new StreamedPanelRecord { PanelDeviceId = "panel-1" },
+            [$"{Slv3LcdScreens.PanelFamilyId}:a"] = new StreamedPanelRecord { PanelDeviceId = "panel-1" },
+        };
+
+        Assert.Equal($"{Slv3LcdScreens.PanelFamilyId}:a", FanLcdPanelRotation.IndexFirmwareKeys(streamed)["panel-1"]);
+    }
+
+    [Fact]
+    public void A_hand_edit_of_the_streamed_file_is_picked_up_and_loads_return_copies()
+    {
+        var path = Path.Combine(_dir, "edit.json");
+        var store = new StreamedPanelStore(path) { RecheckMs = 0 };
+        store.Save(new Dictionary<string, StreamedPanelRecord> { ["k"] = new StreamedPanelRecord { PanelDeviceId = "p", Fps = 30 } });
+
+        store.Load()["k"].Fps = 99;
+        Assert.Equal(30, store.Load()["k"].Fps);
+
+        File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(
+            new Dictionary<string, StreamedPanelRecord> { ["k"] = new StreamedPanelRecord { PanelDeviceId = "p", Fps = 45 } },
+            Nexus.Service.Serialization.PersistenceJsonContext.Default.DictionaryStringStreamedPanelRecord) + "  ");
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(1));
+        Assert.Equal(45, store.Load()["k"].Fps);
+    }
+
+    // The real config store loading a settings.json an older build wrote, then the startup fold over it.
+    [Theory]
+    [InlineData(30, true, null)]
+    [InlineData(31, false, 180)]
+    public void The_startup_fold_runs_over_a_settings_file_written_by_the_previous_build(int schema, bool legacyFlip, int? rotation)
+    {
+        var family = JpegPanelModel.TlLcd.HandlerId;
+        var pre = new NexusSettings { SchemaVersion = schema };
+        var record = Record(family);
+        record.Flip180 = legacyFlip ? true : null;
+        record.Rotation = rotation;
+        pre.PanelDevices["panel-1"] = record;
+        pre.Devices.TlLcdScreens["serial-1"] = new LianLiWirelessScreenSettings { Rotation = 1, NexusPanel = true };
+        var path = Path.Combine(_dir, "settings.json");
+        File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(pre, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings));
+        using var store = new JsonConfigStore(path);
+        var streamed = new StreamedPanelStore(Path.Combine(_dir, "streamed.json"));
+        streamed.Save(Streamed(family));
+
+        new FanLcdPanelRotation(store, streamed).FoldStoredHalfTurns();
+
+        Assert.Equal(3, store.Load().Devices.TlLcdScreens["serial-1"].Rotation);
+        Assert.Null(store.Load().PanelDevices["panel-1"].Rotation);
+        var registry = new PanelDeviceRegistry(store, new FanLcdPanelRotation(store, streamed));
+        Assert.Equal(270, registry.Get("panel-1")!.Rotation);
+    }
+
+    [Fact]
+    public void A_firmware_record_never_reports_a_stored_rotation_for_an_unknown_screen()
+    {
+        var store = new InMemoryConfigStore();
+        var registry = new PanelDeviceRegistry(store, new FanLcdPanelRotation(store, new StreamedPanelStore(Path.Combine(_dir, "none.json"))));
+        var allocated = registry.Allocate("Fan", Record(JpegPanelModel.TlLcd.HandlerId).Capabilities);
+        store.Update(s => s.PanelDevices[allocated.Id].Rotation = 180);
+
+        Assert.Equal(0, registry.Get(allocated.Id)!.Rotation);
     }
 
     [Fact]
@@ -155,7 +223,7 @@ public class FanLcdHardwareRotationTests : IDisposable
         FanLcdPanelRotation.SettingsOf(family, store.Load().Devices)!["serial-1"] = new LianLiWirelessScreenSettings { Rotation = 3, NexusPanel = true };
         var streamedStore = new StreamedPanelStore(Path.Combine(_dir, "streamed.json"));
         var rotation = new FanLcdPanelRotation(store, streamedStore);
-        var registry = new PanelDeviceRegistry(store) { FirmwareRotation = rotation.DegreesOf };
+        var registry = new PanelDeviceRegistry(store, rotation);
         var allocated = registry.Allocate("Fan", Record(family).Capabilities);
         streamedStore.Save(new Dictionary<string, StreamedPanelRecord>
         {
@@ -174,19 +242,6 @@ public class FanLcdHardwareRotationTests : IDisposable
         Assert.Equal(90, patched.Rotation);
         Assert.False(rotation.Set("unknown", 90));
         Assert.Null(rotation.DegreesOf("unknown"));
-    }
-
-    [Fact]
-    public void The_streamed_store_serves_lookups_from_memory_after_the_first_read()
-    {
-        var path = Path.Combine(_dir, "mem.json");
-        var store = new StreamedPanelStore(path);
-        store.Save(Streamed(JpegPanelModel.TlLcd.HandlerId));
-        File.Delete(path);
-
-        Assert.True(store.TryFindKey("panel-1", out var key));
-        Assert.Equal($"{JpegPanelModel.TlLcd.HandlerId}:serial-1", key);
-        Assert.Single(store.Load());
     }
 
     [Theory]

@@ -400,22 +400,27 @@ public static class PanelRoutes
             {
                 return Results.Json(ApiResponse.Fail("invalid_skin"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
-            if ((body.Rotation.HasValue || body.Flip180.HasValue || body.Portrait.HasValue)
-                && registry.Get(id) is { } rotating
-                && !PanelRotation.TryResolve(rotating, body, out _))
+            PanelDeviceRecord? before = null;
+            if (body.Rotation.HasValue || body.Flip180.HasValue || body.Portrait.HasValue)
             {
-                return Results.Json(ApiResponse.Fail("invalid_rotation"), AppJsonContext.Default.ApiResponse, statusCode: 400);
+                before = registry.Get(id);
+                if (before is not null)
+                {
+                    if (!PanelRotation.TryResolve(before, body, out var resolved))
+                    {
+                        return Results.Json(ApiResponse.Fail("invalid_rotation"), AppJsonContext.Default.ApiResponse, statusCode: 400);
+                    }
+                    // A firmware-rotated screen takes the turn on its own settings; the record never stores it.
+                    if (PanelRotation.IsFirmwareRotatedFamily(before.Capabilities?.Family)
+                        && resolved is { } degrees
+                        && degrees != before.Rotation
+                        && !screenRotation.Set(id, degrees))
+                    {
+                        return Results.Json(ApiResponse.Fail("screen_unavailable"), AppJsonContext.Default.ApiResponse, statusCode: 409);
+                    }
+                }
             }
-            // A firmware-rotated screen takes the turn on its own settings; the record never stores it.
-            if (registry.Get(id) is { } turning
-                && PanelRotation.IsFirmwareRotatedFamily(turning.Capabilities?.Family)
-                && PanelRotation.TryResolve(turning, body, out var screenTurn)
-                && screenTurn is { } degrees
-                && !screenRotation.Set(id, degrees))
-            {
-                return Results.Json(ApiResponse.Fail("screen_unavailable"), AppJsonContext.Default.ApiResponse, statusCode: 409);
-            }
-            var before = registry.Get(id);
+            before ??= registry.Get(id);
             var layoutsBefore = body.Layout is null ? null : registry.StoredLayouts(id);
             var updated = body.LcdBrightness.HasValue
                 ? streams.CommitBrightness(id, () => registry.Patch(id, body))

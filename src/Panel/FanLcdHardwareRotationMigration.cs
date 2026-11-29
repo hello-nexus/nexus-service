@@ -10,7 +10,7 @@ namespace Nexus.Service.Panel;
 /// that stored a software half turn on its panel record had the two stacked, so the half turn folds into
 /// the firmware rotation and the screen looks the same. Both turn clockwise, but a half turn is the same
 /// either way. A screen outside panel mode never showed the half turn, so its firmware rotation stays and
-/// the stored half turn is dropped. Idempotent: the cleared record is the marker. Needs the streamed panel
+/// the stored half turn is dropped, as it is for a record whose screen is unknown. Idempotent: the cleared record is the marker. Needs the streamed panel
 /// map, which is what ties a record to its screen, so it runs at startup rather than in the schema pass.
 /// </summary>
 public static class FanLcdHardwareRotationMigration
@@ -19,6 +19,7 @@ public static class FanLcdHardwareRotationMigration
     public static bool Apply(NexusSettings doc, IReadOnlyDictionary<string, StreamedPanelRecord> streamed)
     {
         var changed = false;
+        var keys = FanLcdPanelRotation.IndexFirmwareKeys(streamed);
         foreach (var record in doc.PanelDevices.Values)
         {
             var family = record.Capabilities?.Family;
@@ -31,17 +32,15 @@ public static class FanLcdHardwareRotationMigration
             {
                 continue;
             }
-            if (halfTurn)
+            // A record with no known screen has nothing to fold into; the transport no longer turns frames, so the stored turn is dropped.
+            if (halfTurn
+                && keys.TryGetValue(record.Id, out var key)
+                && FanLcdPanelRotation.TrySplit(key, out var located, out var serial)
+                && FanLcdPanelRotation.SettingsOf(located, doc.Devices) is { } screens
+                && screens.TryGetValue(serial, out var screen)
+                && FanLcdContent.IsPanel(screen))
             {
-                if (!FanLcdPanelRotation.TryLocate(streamed, record.Id, out var located, out var serial)
-                    || FanLcdPanelRotation.SettingsOf(located, doc.Devices) is not { } screens)
-                {
-                    continue;
-                }
-                if (screens.TryGetValue(serial, out var screen) && FanLcdContent.IsPanel(screen))
-                {
-                    screen.Rotation = (byte)((screen.Rotation + 2) & 3);
-                }
+                screen.Rotation = (byte)((screen.Rotation + 2) & 3);
             }
             record.Rotation = null;
             record.Flip180 = null;

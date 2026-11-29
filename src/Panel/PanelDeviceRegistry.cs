@@ -27,12 +27,12 @@ public sealed class PanelDeviceRegistry
     /// <summary>The Windows overlay and the macOS helper can host a see-through kiosk; the Linux kiosk is opaque.</summary>
     internal bool SeeThroughHost { get; init; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
 
-    /// <summary>Panel record id to the firmware rotation of its screen in degrees; set once at startup so every clone carries it.</summary>
-    public Func<string, int?>? FirmwareRotation { get; set; }
+    private readonly Streams.IFirmwareRotationSource? _firmwareRotation;
 
-    public PanelDeviceRegistry(IConfigStore store)
+    public PanelDeviceRegistry(IConfigStore store, Streams.IFirmwareRotationSource? firmwareRotation = null)
     {
         _store = store;
+        _firmwareRotation = firmwareRotation;
     }
 
     /// <summary>
@@ -1316,8 +1316,7 @@ public sealed class PanelDeviceRegistry
 
     // The response clone: DisplayFingerprint and SiblingDisplayIds stay in the store, off the wire.
     // A firmware-rotated screen keeps its rotation on its own settings, so a clone reads it from there.
-    private int? FirmwareRotationOf(PanelDeviceRecord r) =>
-        PanelRotation.IsFirmwareRotatedFamily(r.Capabilities?.Family) ? FirmwareRotation?.Invoke(r.Id) : null;
+    private int? FirmwareRotationOf(PanelDeviceRecord r) => _firmwareRotation?.DegreesOf(r.Id);
 
     private PanelDeviceRecord Clone(PanelDeviceRecord r)
     {
@@ -1370,7 +1369,8 @@ public sealed class PanelDeviceRegistry
             AutoOrient = r.AutoOrient,
             KeepCursorOff = r.KeepCursorOff,
             AlwaysOnTop = r.AlwaysOnTop,
-            Rotation = FirmwareRotationOf(r) ?? PanelRotation.Effective(r),
+            // These screens never report a stored rotation: it is the screen's degrees, or 0 while the screen is unknown.
+            Rotation = PanelRotation.IsFirmwareRotatedFamily(r.Capabilities?.Family) ? FirmwareRotationOf(r) ?? 0 : PanelRotation.Effective(r),
             SupportedRotations = PanelRotation.SupportedFor(r.Capabilities),
             Mirror = r.Mirror,
             LcdBrightness = r.LcdBrightness,

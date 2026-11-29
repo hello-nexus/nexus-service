@@ -3005,6 +3005,8 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
             sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelStore>(),
             sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
+        services.AddSingleton<Nexus.Service.Panel.Streams.IFirmwareRotationSource>(
+            sp => sp.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>());
 #if DEV_TOOLS
         if (OperatingSystem.IsWindows())
         {

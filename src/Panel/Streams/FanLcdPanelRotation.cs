@@ -14,7 +14,7 @@ namespace Nexus.Service.Panel.Streams;
 /// A Lian Li square LCD's panel rotation: the screen's firmware rotation, one value shared with the
 /// device page. The panel record never stores it; it is read and written on the screen's settings.
 /// </summary>
-public sealed class FanLcdPanelRotation
+public sealed class FanLcdPanelRotation : IFirmwareRotationSource
 {
     private readonly IConfigStore _store;
     private readonly StreamedPanelStore _streamed;
@@ -45,23 +45,27 @@ public sealed class FanLcdPanelRotation
         return null;
     }
 
-    /// <summary>The family and screen serial a panel record was minted for, from the streamed panel's <c>family:serial</c> key.</summary>
-    internal static bool TryLocate(
-        IReadOnlyDictionary<string, StreamedPanelRecord> streamed, string panelDeviceId, out string family, out string serial)
+    /// <summary>
+    /// Panel record id to streamed key for the firmware-rotated screens only. One rule for every lookup:
+    /// non-firmware keys are skipped and the first key in ordinal order wins.
+    /// </summary>
+    internal static Dictionary<string, string> IndexFirmwareKeys(IReadOnlyDictionary<string, StreamedPanelRecord> streamed)
     {
-        foreach (var (key, record) in streamed)
+        var keys = new List<string>(streamed.Keys);
+        keys.Sort(StringComparer.Ordinal);
+        var index = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var key in keys)
         {
-            if (string.Equals(record.PanelDeviceId, panelDeviceId, StringComparison.Ordinal) && TrySplit(key, out family, out serial))
+            var id = streamed[key].PanelDeviceId;
+            if (!string.IsNullOrEmpty(id) && TrySplit(key, out _, out _))
             {
-                return true;
+                index.TryAdd(id, key);
             }
         }
-        family = "";
-        serial = "";
-        return false;
+        return index;
     }
 
-    private static bool TrySplit(string key, out string family, out string serial)
+    internal static bool TrySplit(string key, out string family, out string serial)
     {
         var colon = key.IndexOf(':', StringComparison.Ordinal);
         if (colon > 0 && PanelRotation.IsFirmwareRotatedFamily(key[..colon]))
@@ -77,7 +81,7 @@ public sealed class FanLcdPanelRotation
 
     private bool TryLocate(string panelDeviceId, out string family, out string serial)
     {
-        if (_streamed.TryFindKey(panelDeviceId, out var key))
+        if (_streamed.TryFindFirmwareKey(panelDeviceId, out var key))
         {
             return TrySplit(key, out family, out serial);
         }
@@ -89,12 +93,20 @@ public sealed class FanLcdPanelRotation
     /// <summary>The screen's firmware rotation in degrees for a panel record, or null when it is not a known firmware-rotated screen.</summary>
     public int? DegreesOf(string panelDeviceId)
     {
-        if (!TryLocate(panelDeviceId, out var family, out var serial)
-            || SettingsOf(family, _store.Load().Devices) is not { } screens)
+        if (!TryLocate(panelDeviceId, out var family, out var serial))
         {
             return null;
         }
-        return (screens.TryGetValue(serial, out var screen) ? screen.Rotation & 3 : 0) * 90;
+        int? degrees = null;
+        // Under the store lock: Set and the screen-settings routes mutate these dictionaries in Update.
+        _store.Read(s =>
+        {
+            if (SettingsOf(family, s.Devices) is { } screens)
+            {
+                degrees = (screens.TryGetValue(serial, out var screen) ? screen.Rotation & 3 : 0) * 90;
+            }
+        });
+        return degrees;
     }
 
     /// <summary>False when the record's screen cannot be found.</summary>
@@ -128,13 +140,9 @@ public sealed class FanLcdPanelRotation
         {
             return;
         }
-        foreach (var (key, record) in _streamed.Load())
+        if (_streamed.TryGetPanelId($"{family}:{serial}", out var panelId))
         {
-            if (string.Equals(key, $"{family}:{serial}", StringComparison.Ordinal))
-            {
-                PanelTopics.BroadcastPanelDevice(_hub, record.PanelDeviceId);
-                return;
-            }
+            PanelTopics.BroadcastPanelDevice(_hub, panelId);
         }
     }
 
@@ -142,10 +150,13 @@ public sealed class FanLcdPanelRotation
     public void FoldStoredHalfTurns()
     {
         var streamed = _streamed.Load();
-        if (streamed.Count == 0)
-        {
-            return;
-        }
         _store.Update(s => FanLcdHardwareRotationMigration.Apply(s, streamed));
     }
+}
+
+/// <summary>Where the panel registry reads a firmware-rotated screen's rotation from.</summary>
+public interface IFirmwareRotationSource
+{
+    /// <summary>Degrees (0/90/180/270) of the screen behind a panel record, or null when it is not a known screen.</summary>
+    int? DegreesOf(string panelDeviceId);
 }
