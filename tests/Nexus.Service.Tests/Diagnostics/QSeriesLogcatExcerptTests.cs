@@ -21,16 +21,6 @@ public class QSeriesLogcatExcerptTests
     }
 
     [Theory]
-    [InlineData("I/chromium: GET http://127.0.0.1:9400/panel?token=abc123&x=1", "token=<redacted>&x=1", "abc123")]
-    [InlineData("I/chromium: ws://h/ws?a=1&token=XYZ789", "token=<redacted>", "XYZ789")]
-    public void FilterLogcat_RedactsTokenQueryValues(string line, string expected, string secret)
-    {
-        var result = QSeriesLogcatExcerpt.FilterLogcat(line);
-        Assert.Contains(expected, result);
-        Assert.DoesNotContain(secret, result);
-    }
-
-    [Theory]
     [InlineData("I/chromium: user bob@example.com signed in")]
     [InlineData("I/qshell: account manager sync")]
     [InlineData("I/chromium: Authorization: Bearer abcdef")]
@@ -77,19 +67,6 @@ public class QSeriesLogcatExcerptTests
         });
         using var zip = new System.IO.Compression.ZipArchive(new System.IO.MemoryStream(bytes));
         Assert.NotNull(zip.GetEntry("diagnostics/qseries-SER1-logcat.txt"));
-    }
-
-    [Theory]
-    [InlineData("I/chromium: https://h/x?access_token=ZZtop1", "ZZtop1")]
-    [InlineData("I/chromium: https://h/x?api_key=ZZkey1&a=1", "ZZkey1")]
-    [InlineData("I/chromium: https://h/x?sig=ZZsig1", "ZZsig1")]
-    [InlineData("I/chromium: {\"authToken\":\"ZZjson1\",\"a\":1}", "ZZjson1")]
-    public void FilterLogcat_RedactsGenericSensitiveNames(string line, string secret)
-    {
-        var result = QSeriesLogcatExcerpt.FilterLogcat(line);
-        Assert.NotEmpty(result);
-        Assert.DoesNotContain(secret, result);
-        Assert.Contains("<redacted>", result);
     }
 
     [Theory]
@@ -206,19 +183,6 @@ public class QSeriesLogcatExcerptTests
         Assert.Contains("skipped: InvalidOperationException", Assert.Single(failed).Text);
     }
 
-    [Theory]
-    [InlineData("I/chromium: apiKey: 'ZZa1b'", "ZZa1b")]
-    [InlineData("I/chromium: access_token: ZZb2c rest", "ZZb2c")]
-    [InlineData("I/chromium: {\"authToken\": \"ZZc3d\"}", "ZZc3d")]
-    [InlineData("I/chromium: {\"apiKey\":\"ab\\\"ZZd4e\"}", "ZZd4e")]
-    [InlineData("I/chromium: msg {\\\"authToken\\\":\\\"ZZe5f\\\"}", "ZZe5f")]
-    public void FilterLogcat_RedactsColonAndEscapedForms(string line, string secret)
-    {
-        var result = QSeriesLogcatExcerpt.FilterLogcat(line);
-        Assert.NotEmpty(result);
-        Assert.DoesNotContain(secret, result);
-    }
-
     [Fact]
     public void FilterLogcat_KeepsLongPathsDropsNothingForSlashes()
     {
@@ -253,13 +217,9 @@ public class QSeriesLogcatExcerptTests
     }
 
     [Fact]
-    public void FilterLogcat_DropsMixedCaseRunWithoutDigit_AndRedactsSpacedAssignments()
+    public void FilterLogcat_DropsMixedCaseRunWithoutDigit()
     {
         Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat("I/chromium: v abcdefghijKLMNOPQRSTuvwxyzABCDEFGHIJklmnop"));
-        var spaced = QSeriesLogcatExcerpt.FilterLogcat("I/chromium: apiKey = ZZs1 rest");
-        Assert.NotEmpty(spaced);
-        Assert.DoesNotContain("ZZs1", spaced);
-        Assert.DoesNotContain("ZZs2", QSeriesLogcatExcerpt.FilterLogcat("I/chromium: x token = ZZs2"));
     }
 
     [Fact]
@@ -310,5 +270,37 @@ public class QSeriesLogcatExcerptTests
         receiver.Flush();
         var result = QSeriesLogcatExcerpt.FilterLogcat(receiver.ToString());
         Assert.Equal(7, result.Split('\n').Length);
+    }
+
+    [Theory]
+    [InlineData("I/chromium: GET http://127.0.0.1:9400/panel?token=abc123&x=1")]
+    [InlineData("I/chromium: https://h/x?access_token=v")]
+    [InlineData("I/chromium: https://h/x?api_key=v&a=1")]
+    [InlineData("I/chromium: https://h/x?sig=v")]
+    [InlineData("I/chromium: {\"authToken\":\"v\"}")]
+    [InlineData("I/chromium: apiKey: 'v'")]
+    [InlineData("I/chromium: apiKey = v")]
+    [InlineData("I/chromium: msg {\\\"authToken\\\":\\\"v\\\"}")]
+    [InlineData("I/chromium: {\"sessionKey\":\"v2.local.abc.def.ghi.jkl.mno.pqr.stu.vwx.yz")]
+    [InlineData("I/qshell: Password reset")]
+    public void FilterLogcat_DropsLinesNamingASensitiveField(string line)
+    {
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line));
+    }
+
+    [Fact]
+    public void FilterLogcat_LongDottedSessionKeyPastTheWindowIsDropped()
+    {
+        var line = "I/chromium: {\"sessionKey\":\"v2.local." + string.Concat(Enumerable.Repeat("ab.", 300));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line));
+    }
+
+    [Theory]
+    [InlineData("I/chromium: Uncaught TypeError: x is not a function (index.js:12)")]
+    [InlineData("I/qshell: unicode font loaded, keyboard ready, design signal ok")]
+    [InlineData("E/AndroidRuntime: FATAL EXCEPTION: main")]
+    public void FilterLogcat_KeepsPlainLines(string line)
+    {
+        Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
     }
 }

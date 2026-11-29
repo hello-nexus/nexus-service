@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 
 namespace Nexus.Service.Diagnostics;
 
-/// <summary>Filtering, redaction and size capping for the Q-series panel logcat excerpt shipped in the support bundle.</summary>
+/// <summary>Filtering and size capping for the Q-series panel logcat excerpt shipped in the support bundle. It fails closed: a line naming a credential-like field is dropped, never value-redacted. Percent-encoded names are not recognized.</summary>
 public static partial class QSeriesLogcatExcerpt
 {
     /// <summary>Cap on the filtered logcat text per panel; the newest lines win.</summary>
@@ -20,7 +20,6 @@ public static partial class QSeriesLogcatExcerpt
     internal const int MaxLineChars = 400;
     internal static readonly TimeSpan TotalBudget = TimeSpan.FromSeconds(20);
 
-    private const string SensitiveName = @"[A-Za-z_]*(?:token|key|sig|auth|code|secret|password)[A-Za-z_]*";
 
     [GeneratedRegex(@"chromium|cr_|ReactNativeJS|ReactNative|console|qshell|WebView|AndroidRuntime|FATAL|ActivityManager.*qshell", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex Keep();
@@ -69,14 +68,11 @@ public static partial class QSeriesLogcatExcerpt
         return false;
     }
 
-    [GeneratedRegex("(" + SensitiveName + @"\s*=\s*)[^&\s""'#]*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
-    private static partial Regex SensitiveQuery();
+    // A credential-like name as a word or camelCase part: token, key, sig, auth, code, secret, password.
+    [GeneratedRegex(@"(?<![A-Za-z])(?:token|key|sig|auth|code|secret|password)(?![a-z])|(?-i:(?<=[a-z])(?:Token|Key|Sig|Auth|Code|Secret|Password)(?![a-z]))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex SensitiveName();
 
-    // Key, optional closing quote (plain or backslash-escaped), colon, then a double-quoted, escaped-quote JSON, single-quoted or bare value.
-    [GeneratedRegex(@"(" + SensitiveName + @"(?:\\?[""'])?\s*:\s*)(?:""(?:\\.|[^""\\])*""|\\""(?:[^""\\]|\\(?!""))*\\""|'[^']*'|[^\s,;&}""'\\]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
-    private static partial Regex SensitiveJson();
-
-    /// <summary>Lines worth keeping, token query values blanked, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
+    /// <summary>Lines worth keeping, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
     internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default)
     {
         var kept = new List<string>();
@@ -90,12 +86,11 @@ public static partial class QSeriesLogcatExcerpt
             }
             // Match on a window past the cap so a secret straddling the cut is seen whole, yet every regex runs on bounded input.
             var line = full.Length > MaxLineChars + MatchWindowExtra ? full[..(MaxLineChars + MatchWindowExtra)] : full;
-            if (!Keep().IsMatch(line) || Drop().IsMatch(line) || HasOpaqueBlob(line))
+            if (!Keep().IsMatch(line) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
-            var clean = SensitiveJson().Replace(SensitiveQuery().Replace(line, "$1<redacted>"), "$1<redacted>");
-            kept.Add(CutAtCap(clean));
+            kept.Add(CutAtCap(line));
         }
         var total = 0;
         var start = kept.Count;
