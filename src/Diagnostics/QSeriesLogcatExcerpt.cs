@@ -90,7 +90,7 @@ public static partial class QSeriesLogcatExcerpt
     [GeneratedRegex(@"ssid|wlan|wifi|wpa_|bluetooth|bt_|hostapd|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?<!\d)(?<!\d\.)(?!127\.0\.0\.1(?!\d|\.\d)|0\.0\.0\.0(?!\d|\.\d))\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex NetworkIdentity();
 
-    [GeneratedRegex(@"(?:(?<![0-9A-Za-z:])|(?<=[A-Za-z_]:))[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![0-9A-Za-z])", RegexOptions.CultureInvariant, 2000)]
+    [GeneratedRegex(@"(?:(?<![0-9A-Za-z:])|(?<=[^:]:))[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![0-9A-Za-z])", RegexOptions.CultureInvariant, 2000)]
     private static partial Regex Ipv6Candidate();
 
     [GeneratedRegex(@"(?<![0-9A-Za-z])[0-9A-Fa-f]{12}(?![0-9A-Za-z])", RegexOptions.CultureInvariant, 2000)]

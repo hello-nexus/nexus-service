@@ -442,6 +442,8 @@ public class QSeriesLogcatExcerptTests
     [InlineData("E chromium: peer addr:fe80::1a2b:3cff:fe4d:5e6f failed")]
     [InlineData("E chromium: ip:2001:db8::5 refused")]
     [InlineData("E chromium: host:fe80::1 refused")]
+    [InlineData("E chromium: peer[0]:fe80::1a2b:3cff:fe4d:5e6f failed")]
+    [InlineData("E chromium: addr(v6):fe80::1 refused")]
     [InlineData("E chromium: could not reach 192.168.1.20.")]
     [InlineData("E chromium: WebSocket to ws://10.0.0.7:9400 closed")]
     [InlineData("E chromium: id a1b2c3d4e5f6")]
