@@ -282,6 +282,22 @@ public class TrofeoVisionTests
     }
 
     [Fact]
+    public void Repeated_failed_resends_run_the_init_handshake_again()
+    {
+        var (driver, pipe) = Connected();
+        driver.SendFrame(pipe, null, Frame());
+        pipe.AckFrames = false;
+        pipe.Writes.Clear();
+
+        Assert.False(driver.Resend(pipe, null));
+        Assert.False(driver.Resend(pipe, null));
+        Assert.DoesNotContain(pipe.Writes, w => w[0] == 0x02);
+
+        Assert.False(driver.Resend(pipe, null));
+        Assert.Contains(pipe.Writes, w => w[0] == 0x02);
+    }
+
+    [Fact]
     public void SendFrame_clears_a_stalled_write_endpoint()
     {
         var (driver, pipe) = Connected();

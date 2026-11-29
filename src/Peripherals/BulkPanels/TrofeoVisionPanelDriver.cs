@@ -27,22 +27,28 @@ public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
     private const int MaxDrainReads = 8;
     private const int DrainReadMs = 5;
 
+    /// <summary>The transport only counts failed frames toward re-running the handshake; on static content only resends fail, so the driver counts those itself.</summary>
+    private const int ResendFailuresBeforeReinit = 3;
+    private const long ReinitGapMs = 5_000;
+
     private readonly byte[] _write = new byte[TrofeoVisionProtocol.WriteSize];
     private readonly byte[] _reply = new byte[TrofeoVisionProtocol.PacketSize];
     private BgraJpegEncoder? _jpeg;
     private byte[] _last = Array.Empty<byte>();
     private int _lastLength;
     private bool _drainFirst;
+    private int _failedResends;
+    private long _lastReinitMs;
 
     public string HandlerId => "thermalright-trofeo-vision";
     public string Name => "Thermalright Trofeo Vision 9.16";
     public int VendorId => TrofeoVisionProtocol.VendorId;
     public IReadOnlyList<int> ProductIds { get; } = new[] { TrofeoVisionProtocol.ProductId };
-    
+
     /// <summary>A standalone bar screen that carries a page of widgets, like the Universal Screen 8.8, not one cooler tile.</summary>
     public string Surface => Models.Panel.PanelSurfaces.Monitor;
 
-    /// <summary>Density from the reported size and the 9.16 inch diagonal; the monitor surface's desk-monitor estimate is far off for a bar.</summary>
+    /// <summary>Density from the reported size and the physical diagonal; the monitor surface's desk-monitor estimate is far off for a bar.</summary>
     public double? Dpi => 216;
 
     public int KeepaliveMs => ResendMs;
@@ -101,7 +107,22 @@ public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
         return Send(pipe);
     }
 
-    public bool Resend(IBulkUsbPipe pipe, IHidDevice? hid) => _lastLength == 0 || Send(pipe);
+    public bool Resend(IBulkUsbPipe pipe, IHidDevice? hid)
+    {
+        if (_lastLength == 0 || Send(pipe))
+        {
+            _failedResends = 0;
+            return true;
+        }
+        if (++_failedResends >= ResendFailuresBeforeReinit && Environment.TickCount64 - _lastReinitMs >= ReinitGapMs)
+        {
+            _failedResends = 0;
+            _lastReinitMs = Environment.TickCount64;
+            ServiceLog.Warn($"[{HandlerId}] resends keep failing; running the handshake again");
+            Connect(pipe, hid);
+        }
+        return false;
+    }
 
     private bool Send(IBulkUsbPipe pipe)
     {
@@ -136,6 +157,7 @@ public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
         _jpeg = null;
         _lastLength = 0;
         _drainFirst = false;
+        _failedResends = 0;
     }
 
     private void Drain(IBulkUsbPipe pipe)
