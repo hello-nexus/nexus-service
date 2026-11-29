@@ -286,23 +286,22 @@ public class AsusSlc4LcdTests
     }
 
     [Fact]
-    public void Unanswered_enables_across_many_gaps_do_not_grow_the_outstanding_table()
+    public void A_late_ok_for_an_earlier_episodes_enable_does_not_confirm_the_new_episode()
     {
         var handshake = new AsusSlc4LcdHandshake();
-        var device = new RecordingHidDevice();
+        var device = new RecordingHidDevice { Responder = AllOk };
         Assert.True(handshake.OnAttach(device, 1025));
-        var table = typeof(AsusSlc4LcdHandshake)
-            .GetField("_outstanding", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        device.Responder = null;
         long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
+        handshake.BeforeFrame(device, 1025, now + 10_000);
+        device.Writes.Clear();
 
-        for (int i = 0; i < 100; i++)
-        {
-            handshake.BeforeFrame(device, 1025, now + 10_000L * i);
-        }
+        // The first episode's enable (sequence 4) is answered only now; the new one (sequence 5) is not.
+        device.Replies.Enqueue(Framed(Reply(200, 4)));
+        Stream(handshake, device, now + 11_000, now + 15_000);
 
-        var outstanding = (System.Collections.IDictionary)table.GetValue(handshake)!;
-        Assert.True(outstanding.Count <= 16);
-        Assert.Equal(100, Requests(device.Writes).Count(r => r == "POST realtimeDisplay 1"));
+        Assert.Equal(new[] { "POST realtimeDisplay 1" }, Requests(device.Writes));
     }
 
     [Fact]
@@ -586,7 +585,7 @@ public class AsusSlc4LcdTests
     }
 
     [Fact]
-    public void Brightness_sends_the_captured_value_message_and_is_reasserted_on_attach()
+    public void Brightness_sends_the_captured_value_message_and_is_reasserted_on_the_first_frame_after_attach()
     {
         using var hub = new JpegPanelHub(JpegPanelModel.AsusSlc4Lcd with { Handshake = new AsusSlc4LcdHandshake() });
         var device = new RecordingHidDevice { Responder = AllOk };
@@ -600,7 +599,7 @@ public class AsusSlc4LcdTests
 
         var second = new RecordingHidDevice { Responder = AllOk };
         hub.Attach(second);
-        Assert.Empty(Requests(second.Writes).Where(r => r.Contains("brightness")));
+        Assert.DoesNotContain(Requests(second.Writes), r => r.Contains("brightness"));
         Assert.True(hub.SendFrame(CapturedFrameShapedJpeg()));
         // The value follows the enable, in the vendor's order.
         var controls = Requests(second.Writes.Where(w => w[1] == 0x5A).ToList());
