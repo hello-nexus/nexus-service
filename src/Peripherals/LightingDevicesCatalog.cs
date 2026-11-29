@@ -375,7 +375,7 @@ public static class LightingDevicesCatalog
         // Bulk-pipe cooler LCDs - drivers in src/Peripherals/BulkPanels/. Reachable only
         // where Windows has bound WinUSB, and likewise untested.
         Native("Thermalright", "Vision LCD",        "aio",      "0x87AD", "0x70DB", screen: true, rgb: false),
-        Native("Thermalright", "Trofeo Vision 9.16", "aio",     "0x0416", "0x5408", screen: true, rgb: false),
+        Native("Thermalright", "Trofeo Vision 9.16", "light",   "0x0416", "0x5408", screen: true, rgb: false),
         Native("ASUS",       "Ryujin LCD",          "aio",      "0x0B05", "0x1AA2", screen: true, rgb: false),
         Native("ASUS",       "ROG Ryujin III Extreme", "aio", "0x0B05", "0x1BCB", screen: false, rgb: false),
         Native("Lian Li",    "Universal Screen 8.8","light",    "0x1CBE", "0xA088", screen: true, rgb: false),

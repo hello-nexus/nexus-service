@@ -36,10 +36,17 @@ public class TrofeoVisionTests
     }
 
     [Fact]
-    public void A_frame_ack_is_not_an_init_reply_size_and_a_command_echo_is_neither()
+    public void A_full_ack_carries_no_size_so_it_is_not_an_init_reply()
     {
         Assert.Null(TrofeoVisionProtocol.DecodeReportedSize(new byte[512]));
-        Assert.Null(TrofeoVisionProtocol.DecodeReportedSize(Ack().AsSpan(0, 16)));
+        Assert.Null(TrofeoVisionProtocol.DecodeReportedSize(Ack()));
+        Assert.False(TrofeoVisionProtocol.IsInitReply(Ack()));
+    }
+
+    [Fact]
+    public void An_init_reply_is_not_taken_for_a_frame_ack()
+    {
+        Assert.False(TrofeoVisionProtocol.IsFrameAck(InitReply()));
     }
 
     [Fact]
@@ -151,15 +158,17 @@ public class TrofeoVisionTests
         Assert.Equal(new[] { 0x5408 }, driver.ProductIds);
         Assert.Equal((byte)0x09, driver.WritePipeId);
         Assert.Equal((byte)0x81, driver.ReadPipeId);
-        Assert.Equal(Nexus.Service.Models.Panel.PanelSurfaces.LcdWide, driver.Surface);
+        Assert.Equal(Nexus.Service.Models.Panel.PanelSurfaces.Monitor, driver.Surface);
+        Assert.Equal(216, driver.Dpi);
+        Assert.Equal(200, driver.KeepaliveMs);
         Assert.False(((IBulkPanelDriver)driver).SupportsPortrait);
     }
 
     [Fact]
-    public void Connect_sends_the_query_and_streams_1920x462_whatever_height_the_glass_reports()
+    public void Connect_sends_the_query_and_streams_1920x462_whatever_height_the_display_reports()
     {
         var driver = new TrofeoVisionPanelDriver();
-        var pipe = new ScriptedPipe { Replies = { InitReply() } };
+        var pipe = new ScriptedPipe { OnInit = { InitReply() } };
 
         var geometry = driver.Connect(pipe, null);
 
@@ -178,12 +187,23 @@ public class TrofeoVisionTests
     }
 
     [Fact]
-    public void SendFrame_writes_whole_frame_then_waits_for_the_ack()
+    public void Connect_reads_out_a_queued_stale_ack_instead_of_taking_it_for_the_init_reply()
     {
         var driver = new TrofeoVisionPanelDriver();
-        var pipe = new ScriptedPipe { Replies = { InitReply(), Ack() } };
-        driver.Connect(pipe, null);
-        pipe.Writes.Clear();
+        var pipe = new ScriptedPipe { OnInit = { InitReply() } };
+        pipe.Inbox.Enqueue(Ack());
+
+        Assert.Equal((1920, 462), driver.Connect(pipe, null));
+
+        pipe.AckFrames = true;
+        Assert.True(driver.SendFrame(pipe, null, Frame()));
+        Assert.Empty(pipe.Inbox);
+    }
+
+    [Fact]
+    public void SendFrame_writes_whole_frame_then_waits_for_the_ack()
+    {
+        var (driver, pipe) = Connected();
 
         Assert.True(driver.SendFrame(pipe, null, Frame()));
 
@@ -195,37 +215,90 @@ public class TrofeoVisionTests
         int total = pipe.Writes[0][2] | (pipe.Writes[0][3] << 8) | (pipe.Writes[0][4] << 16);
         int count = pipe.Writes[0][9] | (pipe.Writes[0][10] << 8);
         Assert.Equal(TrofeoVisionProtocol.PacketCount(total), count);
-        Assert.Equal(0, pipe.PendingReplies);
+        Assert.Empty(pipe.Inbox);
     }
 
     [Fact]
-    public void SendFrame_reports_failure_when_no_ack_arrives_and_reads_the_late_ack_before_the_next_frame()
+    public void An_init_shaped_reply_where_an_ack_is_expected_is_skipped_until_the_real_ack()
     {
-        var driver = new TrofeoVisionPanelDriver();
-        var pipe = new ScriptedPipe { Replies = { InitReply() } };
-        driver.Connect(pipe, null);
+        var (driver, pipe) = Connected();
+        pipe.AfterFrame = () => new[] { InitReply(), Ack() };
+
+        Assert.True(driver.SendFrame(pipe, null, Frame()));
+        Assert.Empty(pipe.Inbox);
+    }
+
+    [Fact]
+    public void A_missed_ack_fails_that_frame_then_the_next_frame_goes_out_without_waiting_on_the_debt()
+    {
+        var (driver, pipe) = Connected();
+        pipe.AckFrames = false;
 
         Assert.False(driver.SendFrame(pipe, null, Frame()));
 
-        // The late ack for frame one arrives, then the ack for frame two.
-        pipe.Replies.Add(Ack());
-        pipe.Replies.Add(Ack());
+        // The late ack arrives after the timeout; it must not stand in for the next frame's.
+        pipe.Inbox.Enqueue(Ack());
+        pipe.AckFrames = true;
         pipe.Writes.Clear();
 
         Assert.True(driver.SendFrame(pipe, null, Frame()));
-        Assert.Equal(0, pipe.PendingReplies);
+        Assert.NotEmpty(pipe.Writes);
+        Assert.Empty(pipe.Inbox);
+    }
+
+    [Fact]
+    public void A_frame_that_is_never_acked_does_not_wedge_the_stream()
+    {
+        var (driver, pipe) = Connected();
+        pipe.AckFrames = false;
+
+        Assert.False(driver.SendFrame(pipe, null, Frame()));
+        pipe.Writes.Clear();
+        Assert.False(driver.SendFrame(pipe, null, Frame()));
+        Assert.NotEmpty(pipe.Writes);
+
+        pipe.AckFrames = true;
+        Assert.True(driver.SendFrame(pipe, null, Frame()));
+    }
+
+    [Fact]
+    public void Resend_sends_the_last_frame_again_and_is_a_no_op_before_any_frame()
+    {
+        var (driver, pipe) = Connected();
+
+        Assert.True(driver.Resend(pipe, null));
+        Assert.Empty(pipe.Writes);
+
+        driver.SendFrame(pipe, null, Frame());
+        var first = pipe.Writes.ConvertAll(w => w);
+        pipe.Writes.Clear();
+
+        Assert.True(driver.Resend(pipe, null));
+        Assert.Equal(first.Count, pipe.Writes.Count);
+        for (int i = 0; i < first.Count; i++)
+        {
+            Assert.Equal(first[i], pipe.Writes[i]);
+        }
     }
 
     [Fact]
     public void SendFrame_clears_a_stalled_write_endpoint()
     {
-        var driver = new TrofeoVisionPanelDriver();
-        var pipe = new ScriptedPipe { Replies = { InitReply() } };
-        driver.Connect(pipe, null);
+        var (driver, pipe) = Connected();
         pipe.FailWrites = true;
 
         Assert.False(driver.SendFrame(pipe, null, Frame()));
         Assert.Equal(new byte[] { 0x09 }, pipe.ClearedHalts);
+    }
+
+    private static (TrofeoVisionPanelDriver Driver, ScriptedPipe Pipe) Connected()
+    {
+        var driver = new TrofeoVisionPanelDriver();
+        var pipe = new ScriptedPipe { OnInit = { InitReply() } };
+        driver.Connect(pipe, null);
+        pipe.Writes.Clear();
+        pipe.AckFrames = true;
+        return (driver, pipe);
     }
 
     private static byte[] Frame()
@@ -265,13 +338,18 @@ public class TrofeoVisionTests
 
     private sealed class ScriptedPipe : IBulkUsbPipe
     {
-        private int _next;
-
         public List<byte[]> Writes { get; } = new();
-        public List<byte[]> Replies { get; } = new();
+
+        /// <summary>Replies the display queues in answer to the init query.</summary>
+        public List<byte[]> OnInit { get; } = new();
+
+        /// <summary>Bytes the host can read now, oldest first.</summary>
+        public Queue<byte[]> Inbox { get; } = new();
+
+        public bool AckFrames { get; set; }
+        public Func<byte[][]>? AfterFrame { get; set; }
         public bool FailWrites { get; set; }
         public List<byte> ClearedHalts { get; } = new();
-        public int PendingReplies => Replies.Count - _next;
 
         public bool Write(ReadOnlySpan<byte> data)
         {
@@ -279,7 +357,26 @@ public class TrofeoVisionTests
             {
                 return false;
             }
-            Writes.Add(data.ToArray());
+            var copy = data.ToArray();
+            Writes.Add(copy);
+            if (copy[0] == 0x02)
+            {
+                OnInit.ForEach(Inbox.Enqueue);
+            }
+            else if (EndsFrame(copy))
+            {
+                if (AfterFrame is not null)
+                {
+                    foreach (var reply in AfterFrame())
+                    {
+                        Inbox.Enqueue(reply);
+                    }
+                }
+                else if (AckFrames)
+                {
+                    Inbox.Enqueue(Ack());
+                }
+            }
             return true;
         }
 
@@ -287,12 +384,10 @@ public class TrofeoVisionTests
 
         public int Read(Span<byte> buffer, int timeoutMs)
         {
-            if (_next >= Replies.Count)
+            if (!Inbox.TryDequeue(out var reply))
             {
-                // Honors the timeout without sleeping the whole of it.
                 return 0;
             }
-            var reply = Replies[_next++];
             reply.CopyTo(buffer);
             return reply.Length;
         }
@@ -305,6 +400,24 @@ public class TrofeoVisionTests
 
         public void Dispose()
         {
+        }
+
+        private static bool EndsFrame(byte[] write)
+        {
+            for (int offset = 0; offset + 13 <= write.Length; offset += 512)
+            {
+                if (write[offset] != 0x01)
+                {
+                    break;
+                }
+                int count = write[offset + 9] | (write[offset + 10] << 8);
+                int index = write[offset + 11] | (write[offset + 12] << 8);
+                if (index == count - 1)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

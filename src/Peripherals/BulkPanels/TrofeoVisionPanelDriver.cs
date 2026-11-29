@@ -7,9 +7,9 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>
-/// Thermalright Trofeo Vision 9.16 (see <see cref="TrofeoVisionProtocol"/>). Brightness and
-/// rotation are not device commands; the vendor app bakes both into the JPEG, so rotation is
-/// the panel's software orientation and there is no brightness control here.
+/// Thermalright Trofeo Vision 9.16 (see <see cref="TrofeoVisionProtocol"/>). The vendor app bakes
+/// brightness and rotation into the JPEG, so rotation is the panel's software orientation and
+/// there is no brightness control.
 /// </summary>
 public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
 {
@@ -17,19 +17,36 @@ public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
     private const int InitReplyTimeoutMs = 1000;
     private const int AckTimeoutMs = 500;
 
-    /// <summary>JPEG quality the vendor app encodes at.</summary>
+    /// <summary>Quality the vendor app encodes at.</summary>
     private const int JpegQuality = 95;
+
+    /// <summary>The vendor app resends an unchanged frame at about this cadence.</summary>
+    private const int ResendMs = 200;
+
+    /// <summary>Stale replies read out before a new exchange; bounded so a chatty pipe cannot hold the hub.</summary>
+    private const int MaxDrainReads = 8;
+    private const int DrainReadMs = 5;
 
     private readonly byte[] _write = new byte[TrofeoVisionProtocol.WriteSize];
     private readonly byte[] _reply = new byte[TrofeoVisionProtocol.PacketSize];
     private BgraJpegEncoder? _jpeg;
-    private bool _ackOwed;
+    private byte[] _last = Array.Empty<byte>();
+    private int _lastLength;
+    private bool _drainFirst;
 
     public string HandlerId => "thermalright-trofeo-vision";
     public string Name => "Thermalright Trofeo Vision 9.16";
     public int VendorId => TrofeoVisionProtocol.VendorId;
     public IReadOnlyList<int> ProductIds { get; } = new[] { TrofeoVisionProtocol.ProductId };
-    public string Surface => Models.Panel.PanelSurfaces.LcdWide;
+    
+    /// <summary>A standalone bar screen that carries a page of widgets, like the Universal Screen 8.8, not one cooler tile.</summary>
+    public string Surface => Models.Panel.PanelSurfaces.Monitor;
+
+    /// <summary>Density from the reported size and the 9.16 inch diagonal; the monitor surface's desk-monitor estimate is far off for a bar.</summary>
+    public double? Dpi => 216;
+
+    public int KeepaliveMs => ResendMs;
+
     public int Fps => 30;
     public byte WritePipeId => TrofeoVisionProtocol.WritePipe;
     public byte ReadPipeId => TrofeoVisionProtocol.ReadPipe;
@@ -38,10 +55,12 @@ public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
 
     public (int Width, int Height)? Connect(IBulkUsbPipe pipe, IHidDevice? hid)
     {
-        _ackOwed = false;
+        _drainFirst = false;
         var request = TrofeoVisionProtocol.EncodeInitRequest();
         for (int attempt = 0; attempt < InitAttempts; attempt++)
         {
+            // A late ack from an earlier session would read as the init reply.
+            Drain(pipe);
             if (!pipe.Write(request))
             {
                 return null;
@@ -72,18 +91,29 @@ public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
         {
             return false;
         }
-        // A frame whose ack never came may still be acknowledged late; that ack must not be
-        // taken for the next frame's, so it is read out first.
-        if (_ackOwed)
+        var jpeg = _jpeg.Encode(bgra);
+        if (_last.Length < jpeg.Length)
         {
-            _ackOwed = !WaitForAck(pipe);
-            if (_ackOwed)
-            {
-                return false;
-            }
+            _last = new byte[jpeg.Length];
+        }
+        jpeg.CopyTo(_last);
+        _lastLength = jpeg.Length;
+        return Send(pipe);
+    }
+
+    public bool Resend(IBulkUsbPipe pipe, IHidDevice? hid) => _lastLength == 0 || Send(pipe);
+
+    private bool Send(IBulkUsbPipe pipe)
+    {
+        // A frame that went unacked may still be acked late; read that out so it is not taken
+        // for this frame's ack, and the stream recovers on its own instead of owing it forever.
+        if (_drainFirst)
+        {
+            Drain(pipe);
+            _drainFirst = false;
         }
 
-        var jpeg = _jpeg.Encode(bgra);
+        var jpeg = _last.AsSpan(0, _lastLength);
         int count = TrofeoVisionProtocol.PacketCount(jpeg.Length);
         for (int first = 0; first < count; first += TrofeoVisionProtocol.PacketsPerWrite)
         {
@@ -92,18 +122,27 @@ public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
             {
                 // A stalled endpoint refuses every later write until it is reset.
                 pipe.ClearHalt(WritePipeId);
+                _drainFirst = true;
                 return false;
             }
         }
-        _ackOwed = !WaitForAck(pipe);
-        return !_ackOwed;
+        _drainFirst = !WaitForAck(pipe);
+        return !_drainFirst;
     }
 
     public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid)
     {
         _jpeg?.Dispose();
         _jpeg = null;
-        _ackOwed = false;
+        _lastLength = 0;
+        _drainFirst = false;
+    }
+
+    private void Drain(IBulkUsbPipe pipe)
+    {
+        for (int i = 0; i < MaxDrainReads && pipe.Read(_reply, DrainReadMs) > 0; i++)
+        {
+        }
     }
 
     private bool WaitForAck(IBulkUsbPipe pipe)

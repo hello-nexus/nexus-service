@@ -3,10 +3,9 @@ using System;
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>
-/// Thermalright Trofeo Vision 9.16 (USB 0416:5408). Decoded from a USB capture of the vendor's
-/// own app, never run against the glass from this side. Every packet in either direction is 512
-/// bytes: a 16-byte header, then up to 496 payload bytes. Frames are JPEG, sent stop-and-wait:
-/// the glass acknowledges each frame and the vendor app never starts the next before the ack.
+/// Thermalright Trofeo Vision 9.16. Decoded from a USB capture of the vendor's own app, not yet
+/// run against the screen from this side. Packets are fixed size with a short header, and frames
+/// are JPEG sent stop-and-wait: the vendor app never starts a frame before the previous ack.
 /// </summary>
 public static class TrofeoVisionProtocol
 {
@@ -24,13 +23,17 @@ public static class TrofeoVisionProtocol
 
     public const int WriteSize = PacketSize * PacketsPerWrite;
 
-    /// <summary>The short final write holds up to this many packets.</summary>
+    /// <summary>The final write is padded short when it holds no more than this many packets.</summary>
     private const int ShortWritePackets = 4;
 
-    /// <summary>The glass reports 480 tall but the vendor app renders and sends 462.</summary>
+    /// <summary>The init reply reports a taller height than the vendor app renders and sends.</summary>
     public const int FrameWidth = 1920;
 
     public const int FrameHeight = 462;
+
+    private const int ReportedWidthOffset = 24;
+    private const int ReportedHeightOffset = 28;
+    private const int ReportedSizeEnd = ReportedHeightOffset + 4;
 
     private const byte CommandFrame = 0x01;
     private const byte CommandQuery = 0x02;
@@ -39,7 +42,7 @@ public static class TrofeoVisionProtocol
 
     public static int PacketCount(int jpegLength) => (jpegLength + PayloadPerPacket - 1) / PayloadPerPacket;
 
-    /// <summary>The device-info query: one 2048-byte write, zero except the command and a constant 01 at byte 8.</summary>
+    /// <summary>The device-info query: four packets, zero except the command, the constant and one marker byte.</summary>
     public static byte[] EncodeInitRequest()
     {
         var request = new byte[PacketSize * 4];
@@ -49,23 +52,26 @@ public static class TrofeoVisionProtocol
         return request;
     }
 
-    /// <summary>True for a 512-byte-class reply to the query: opens with 03 FF.</summary>
+    /// <summary>An init reply and a frame ack share their opening bytes; only the reported size tells them apart.</summary>
     public static bool IsInitReply(ReadOnlySpan<byte> reply) =>
-        reply.Length >= 32 && reply[0] == CommandReply && reply[1] == Constant;
+        DecodeReportedSize(reply) is not null;
 
-    /// <summary>Width and height the glass reports (u32 at bytes 24 and 28), or null when the reply is not an init reply.</summary>
+    /// <summary>Width and height the display reports, or null when the reply carries no size.</summary>
     public static (int Width, int Height)? DecodeReportedSize(ReadOnlySpan<byte> reply)
     {
-        if (!IsInitReply(reply))
+        if (reply.Length < ReportedSizeEnd || reply[0] != CommandReply || reply[1] != Constant)
         {
             return null;
         }
-        return ((int)ReadU32(reply, 24), (int)ReadU32(reply, 28));
+        uint width = ReadU32(reply, ReportedWidthOffset);
+        uint height = ReadU32(reply, ReportedHeightOffset);
+        return width == 0 || height == 0 ? null : ((int)width, (int)height);
     }
 
-    /// <summary>The per-frame ack opens with 03 FF; the capture shows 01 at byte 8 and zeros elsewhere.</summary>
+    /// <summary>A frame ack is an init-shaped packet with no size fields set.</summary>
     public static bool IsFrameAck(ReadOnlySpan<byte> reply) =>
-        reply.Length >= 9 && reply[0] == CommandReply && reply[1] == Constant && reply[8] == 0x01;
+        reply.Length >= ReportedSizeEnd && reply[0] == CommandReply && reply[1] == Constant
+        && reply[8] == 0x01 && !IsInitReply(reply);
 
     public static void WritePacketHeader(Span<byte> packet, int jpegLength, int payloadLength, int packetCount, int index)
     {
@@ -84,8 +90,7 @@ public static class TrofeoVisionProtocol
 
     /// <summary>
     /// Bytes of the write that carries packets from <paramref name="firstPacket"/>: a full
-    /// write, except the last, which the vendor app zero-pads to 2048 bytes for up to four
-    /// packets and to 4096 for more.
+    /// write, except the last, which the vendor app zero-pads to one of two sizes.
     /// </summary>
     public static int WriteLength(int packetCount, int firstPacket)
     {
