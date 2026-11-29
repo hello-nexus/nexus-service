@@ -476,13 +476,17 @@ public sealed class RgbBridge : IDisposable
         _engine.OnFrame += newFrameHandler;
         _controller.DeviceListChanged += newDeviceListHandler;
 
-        var pendingStart = Task.Run(async () =>
+        // First-party frames do not wait on the daemon, which may never come up. Detached from
+        // pendingStart: shutdown awaits that task, and it must never queue behind the refresh semaphore.
+        _ = Task.Run(async () =>
         {
-            // First-party frames do not wait on the daemon, which may never come up.
             try
             { await RefreshDevicesAsync().ConfigureAwait(false); }
             catch (Exception ex) { ServiceLog.Warn($"[rgb-bridge] initial contributor publish failed: {ex.Message}"); }
+        });
 
+        var pendingStart = Task.Run(async () =>
+        {
             await Nexus.Service.Lifecycle.StartupDelayGate.WaitAsync().ConfigureAwait(false);
 
             // OpenRGB reaches DIMM RGB controllers over the SMBus through
@@ -560,6 +564,8 @@ public sealed class RgbBridge : IDisposable
             cts = _refreshCts;
             _refreshCts = null;
             _devices = Array.Empty<RgbDevice>();
+            // The next activation must not republish this session's OpenRGB frames before a daemon exists.
+            _bridgeFrameIds = new HashSet<string>(StringComparer.Ordinal);
             DisarmSettleStall();
             // Views counted the emptied list on the restart broadcast; the first refresh after Activate must re-announce even an unchanged set.
             _frameIdSignature = "";
@@ -1895,7 +1901,9 @@ public sealed class RgbBridge : IDisposable
 
     /// <summary>
     /// Re-query the device list from the controller and apply direct mode to
-    /// any new devices. Called on a timer and on initial connect.
+    /// any new devices. Called on a timer and on initial connect. While the
+    /// controller is not connected it only republishes first-party contributor
+    /// frames (see <see cref="PublishContributorFramesOnlyAsync"/>).
     /// </summary>
     private async Task RefreshDevicesAsync()
     {
@@ -2458,8 +2466,9 @@ public sealed class RgbBridge : IDisposable
     /// When the bridge is active but the controller is transiently
     /// disconnected, the request falls back to <see cref="ScheduleRefresh"/>
     /// so the rebuild is queued rather than dropped; if the controller is
-    /// still down when the debounce elapses, the reconnect path
-    /// (<see cref="EnsureConnectedAsync"/>) rebuilds frames from current
+    /// still down when the debounce elapses, that refresh republishes the
+    /// first-party contributor frames only, and the reconnect path
+    /// (<see cref="EnsureConnectedAsync"/>) rebuilds all frames from current
     /// settings as soon as the connection returns.
     /// </summary>
     public void RequestTopologyRefresh()
