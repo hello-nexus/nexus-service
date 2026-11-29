@@ -385,6 +385,10 @@ public class QSeriesLogcatExcerptTests
     [InlineData("E chromium: connect to 192.168.1.20:9400")]
     [InlineData("E chromium: BluetoothAdapter gone")]
     [InlineData("E chromium: bt_stack gone")]
+    [InlineData("E chromium: could not reach 192.168.1.20.")]
+    [InlineData("E chromium: connect to [fe80::1a2b:3cff:fe4d:5e6f]:9400 failed")]
+    [InlineData("E chromium: global 2601:646:8a00:1::23 failed")]
+    [InlineData("E chromium: id a1b2c3d4e5f6")]
     [InlineData("E chromium: hostapd restart")]
     public void FilterLogcat_DropsNetworkIdentityInEverySection(string line)
     {
@@ -411,5 +415,23 @@ public class QSeriesLogcatExcerptTests
     {
         var result = QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true);
         Assert.Equal(kept ? line : "", result);
+    }
+
+    [Theory]
+    [InlineData("11-28 12:00:00.123  4321  4321 I chromium: at 10:23:21.023 done")]
+    [InlineData("11-28 12:00:00.123  4321  4321 I chromium: bind [::1]:9400 and 127.0.0.1")]
+    [InlineData("11-28 12:00:00.123  4321  4321 I chromium: order 123456789012 placed")]
+    public void FilterLogcat_KeepsTimestampsAndLoopbackLines(string line)
+    {
+        Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
+    }
+
+    [Theory]
+    [InlineData("11-28 12:00:00.1  1  1 E vold: worker died")]
+    [InlineData("11-28 12:00:00.1  1  1 E SomeHal: debug dump failed")]
+    [InlineData("11-28 12:00:00.1  1  1 E SomeHal: FATAL ANR tombstone")]
+    public void FilterLogcat_ErrorsSectionDoesNotMatchMessageText(string line)
+    {
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
     }
 }

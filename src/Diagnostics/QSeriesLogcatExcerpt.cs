@@ -87,11 +87,46 @@ public static partial class QSeriesLogcatExcerpt
     private static partial Regex SensitiveSubstring();
 
     // Network and radio identity: network names, MACs and addresses other than loopback and the unspecified address.
-    [GeneratedRegex(@"ssid|wlan|wifi|wpa_|bluetooth|bt_|hostapd|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?<![\d.])(?!127\.0\.0\.1(?![\d.])|0\.0\.0\.0(?![\d.]))\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    [GeneratedRegex(@"ssid|wlan|wifi|wpa_|bluetooth|bt_|hostapd|(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?<!\d)(?<!\d\.)(?!127\.0\.0\.1(?!\d|\.\d)|0\.0\.0\.0(?!\d|\.\d))\d{1,3}(?:\.\d{1,3}){3}(?!\d|\.\d)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex NetworkIdentity();
 
-    // System-wide error lines worth keeping: the web stack, crashes, ANRs and process deaths. Everything else from other daemons is left out.
-    [GeneratedRegex(@"chromium|cr_|ReactNative|console|qshell|WebView|AndroidRuntime|FATAL|DEBUG|tombstone|libc|ActivityManager|ANR|died|renderer", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    [GeneratedRegex(@"(?<![0-9A-Za-z:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![0-9A-Za-z])", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex Ipv6Candidate();
+
+    [GeneratedRegex(@"(?<![0-9A-Za-z])[0-9A-Fa-f]{12}(?![0-9A-Za-z])", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex BareMacCandidate();
+
+    /// <summary>Network identity: names, MACs (separated or bare) and IPv4 or IPv6 addresses. A colon run counts as IPv6 only with a hex letter or a double colon, so clock times never match; loopback and the unspecified address are allowed.</summary>
+    internal static bool HasNetworkIdentity(string line)
+    {
+        if (NetworkIdentity().IsMatch(line))
+        {
+            return true;
+        }
+        foreach (Match m in Ipv6Candidate().Matches(line))
+        {
+            var v = m.Value;
+            if (v is "::" or "::1")
+            {
+                continue;
+            }
+            if (v.Contains("::") || v.Any(c => char.IsAsciiHexDigit(c) && !char.IsAsciiDigit(c)))
+            {
+                return true;
+            }
+        }
+        foreach (Match m in BareMacCandidate().Matches(line))
+        {
+            if (m.Value.Any(char.IsAsciiDigit) && m.Value.Any(char.IsAsciiLetter))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // System-wide error lines worth keeping, anchored on the threadtime tag field: the web stack, crashes, ANRs and process deaths. Message text never qualifies a line.
+    [GeneratedRegex(@"^\S+\s+\S+\s+\d+\s+\d+\s+[VDIWEF]\s+(?:chromium|cr_\w*|ReactNative\w*|WebView\w*|AndroidRuntime|DEBUG|libc|ActivityManager|\w*qshell\w*)\s*:", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex ErrorKeep();
 
     /// <summary>Lines worth keeping, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
@@ -110,7 +145,7 @@ public static partial class QSeriesLogcatExcerpt
             }
             // Match on a window past the cap so a secret straddling the cut is seen whole, yet every regex runs on bounded input.
             var line = full.Length > MaxLineChars + MatchWindowExtra ? full[..(MaxLineChars + MatchWindowExtra)] : full;
-            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || (errorsOnly && !ErrorKeep().IsMatch(Bracketed().Replace(line, ""))) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || NetworkIdentity().IsMatch(line) || HasOpaqueBlob(line))
+            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || (errorsOnly && !ErrorKeep().IsMatch(line)) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || HasNetworkIdentity(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
