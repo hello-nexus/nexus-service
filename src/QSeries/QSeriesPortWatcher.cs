@@ -700,6 +700,43 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return sent;
     }
 
+    /// <summary>Support-bundle excerpt per known Q-series panel, read through this watcher's adb client. Every call is bounded
+    /// and a failure becomes a note in that panel's text, so a wedged panel never blocks or fails the export. Skipped during a flash.</summary>
+    public async Task<IReadOnlyList<(string Serial, string Text)>> CollectSupportLogcatAsync(CancellationToken ct)
+    {
+        var result = new List<(string, string)>();
+        if (FlashActive)
+        {
+            return result;
+        }
+        foreach (var serial in SnapshotKnownSerials())
+        {
+            var device = new DeviceData { Serial = serial };
+            var sections = new List<(string Title, string? Body, string? Error)>();
+            async Task Section(string title, string command, Func<string, string> filter)
+            {
+                using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                cts.CancelAfter(Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.CallTimeout);
+                try
+                {
+                    var receiver = new ConsoleOutputReceiver();
+                    await _client.ExecuteShellCommandAsync(device, command, receiver, cts.Token);
+                    sections.Add((title, filter(receiver.ToString()), null));
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    sections.Add((title, null, ex is OperationCanceledException ? "timed out" : ex.GetType().Name));
+                }
+            }
+            await Section("qshell package", Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.QshellPackageCommand, Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.FilterPackageDump);
+            await Section("webview package", Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.WebViewPackageCommand, Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.FilterPackageDump);
+            await Section("resumed activity", Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.ActivityCommand, Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.FilterActivityDump);
+            await Section("logcat", Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.LogcatCommand, raw => Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.FilterLogcat(raw));
+            result.Add((serial, Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.Compose(serial, sections)));
+        }
+        return result;
+    }
+
     /// <summary>Snapshot for a caller off the tick thread. Copying without the
     /// lock races the tick loop's Add: HashSet.CopyTo captures the entries array
     /// once but re-reads the count per iteration, so a resize mid-copy throws or

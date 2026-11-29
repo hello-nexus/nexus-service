@@ -140,7 +140,7 @@ public static class DiagnosticsHealthRoutes
             BuildSystemResponse(pnp, events, IsRefresh(refresh)));
 
         // Everything a bug report needs, as one download; loopback-only like open-logs.
-        app.MapGet("/diagnostics/support-bundle/download", (
+        app.MapGet("/diagnostics/support-bundle/download", async (
             DiagnosticsHealthModel healthModel,
             EventLogMonitor events,
             SteamGameLibraryCache steamCache,
@@ -202,6 +202,19 @@ public static class DiagnosticsHealthRoutes
                 ServiceLog.Warn($"[support-bundle] fan channels unavailable: {ex.Message}");
             }
             var pcSetup = TryLoadPcSetup(() => sp.GetService<Nexus.Service.Lighting.Scene.LightingSceneStore>()?.Setup.Load());
+            IReadOnlyList<(string Serial, string Text)> qseriesLogcats = Array.Empty<(string, string)>();
+            if (sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>() is { } qWatcher)
+            {
+                try
+                {
+                    using var qCts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                    qseriesLogcats = await qWatcher.CollectSupportLogcatAsync(qCts.Token);
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Warn($"[support-bundle] q-series logcat unavailable: {ex.Message}");
+                }
+            }
             var zipBytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources
             {
                 LogsDirectory = ServiceLog.LogsDirectory,
@@ -239,6 +252,7 @@ public static class DiagnosticsHealthRoutes
                 Fans = fanChannels,
                 System = BuildSystemResponse(pnp, events),
                 UsbTopology = UsbTopology.Collect((vid, pid) => SupportBundleExtras.IsKnownUsbId(handlers, vid, pid)),
+                QSeriesLogcats = qseriesLogcats,
                 PcSetup = pcSetup,
                 UserNames = identity.UserNames,
                 AccountNames = identity.AccountNames,
