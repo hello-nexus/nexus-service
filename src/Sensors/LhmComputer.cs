@@ -164,6 +164,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         {
             Console.WriteLine("[lhm] GPU monitoring disabled by settings");
         }
+        // The storage probe at Open and on device-change resets composite USB devices that expose a mass-storage interface.
+        DiskInfoToolkit.Storage.ExcludeUsbDevices = true;
         _computer = new Computer
         {
             IsCpuEnabled = true,
