@@ -204,7 +204,21 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
         s.Devices.DisabledLightingDevices = new List<string>(set);
     });
 
+    // Lights just powered off through SetPower. Effect frames for them are dropped so one queued
+    // behind the off frame cannot replace it in the one-slot send queue. Guarded by _powerLock.
+    private readonly HashSet<string> _poweredOff = new(StringComparer.Ordinal);
+    private readonly object _powerLock = new();
+
     public void SetPower(string id, bool on)
+    {
+        lock (_powerLock)
+        {
+            if (on) _poweredOff.Remove(id); else _poweredOff.Add(id);
+            SetPowerCore(id, on);
+        }
+    }
+
+    private void SetPowerCore(string id, bool on)
     {
         _store.Update(s =>
         {
@@ -444,7 +458,16 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
                 ledBytes.Slice(0, len).CopyTo(zones);
             }
         }
-        AccumulateOrSubmit(id, new LightFrame(On: true, r, g, b, brightness01, zones));
+        lock (_powerLock)
+        {
+            if (_poweredOff.Contains(id))
+            {
+                // A re-enable from another route (preset) clears the latch here.
+                if (_store.Load().Devices.DisabledLightingDevices.Contains(id)) return;
+                _poweredOff.Remove(id);
+            }
+            AccumulateOrSubmit(id, new LightFrame(On: true, r, g, b, brightness01, zones));
+        }
     }
 
     /// <summary>True when the device takes one averaged color rather than per-zone colors.</summary>
@@ -556,9 +579,9 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
     public void MaintainStreamedStatic()
     {
         if (_streamedStatic.IsEmpty) return;
-        // Fresh settings per id: a snapshot taken before a power-off would push the old color and turn the strip back on.
+        var s = _store.Load();
         foreach (var id in _streamedStatic.Keys)
-            PushStaticFrom(id, _store.Load());
+            PushStaticFrom(id, s);
     }
 
     private void PushStatic(string id) => PushStaticFrom(id, _store.Load());

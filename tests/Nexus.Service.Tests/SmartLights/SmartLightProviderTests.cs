@@ -429,6 +429,30 @@ public class SmartLightProviderTests : IDisposable
     }
 
     [Fact]
+    public async Task EffectFrame_afterPowerOff_isDropped_soItCannotReplaceTheOffFrame()
+    {
+        await PairOneAsync();
+        _provider.BuildFrames(0);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var offSending = new TaskCompletionSource<LightFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _driver.SendGate = gate.Task;
+        _driver.OnSend = f => offSending.TrySetResult(f);
+
+        _provider.SetPower("fake:bridge:1", false);
+        var off = await offSending.Task.WaitAsync(TimeSpan.FromSeconds(2));   // the send loop is now held on the off frame
+        Assert.False(off.On);
+
+        _provider.SubmitEffectFrame("fake:bridge:1", new byte[16 * 3], 16, 1f);
+        Assert.Equal(0, _throttle.Queued("fake:bridge:1"));
+
+        // Powering on lets effect frames through again.
+        _provider.SetPower("fake:bridge:1", true);
+        _provider.SubmitEffectFrame("fake:bridge:1", new byte[16 * 3], 16, 1f);
+        Assert.Equal(1, _throttle.Queued("fake:bridge:1"));
+        gate.SetResult();
+    }
+
+    [Fact]
     public async Task SetBrightness_withAnimatePin_andNoEffectRunning_stillPushes()
     {
         await PairOneAsync();
@@ -803,6 +827,8 @@ public class SmartLightProviderTests : IDisposable
     {
         public LightFramePlan Plan = new(16, true);
         public Action<LightFrame>? OnSend;
+        // When set, every send waits on it, so a test can hold the send loop busy.
+        public Task? SendGate;
         public Action<byte, byte, byte>? OnAccumulate;
         public bool CanStreamResult;
         public bool PingResult = true;
@@ -824,8 +850,11 @@ public class SmartLightProviderTests : IDisposable
                 },
             });
         public LightFramePlan PlanFrames(SmartLight dev) => Plan;
-        public Task SendAsync(SmartLight dev, LightFrame frame, CancellationToken ct)
-        { OnSend?.Invoke(frame); return Task.CompletedTask; }
+        public async Task SendAsync(SmartLight dev, LightFrame frame, CancellationToken ct)
+        {
+            OnSend?.Invoke(frame);
+            if (SendGate is { } gate) await gate;
+        }
         public Task IdentifyAsync(SmartLight dev, CancellationToken ct) => Task.CompletedTask;
         public int MinIntervalMs(SmartLight dev) => 10;
         public string RateLimitKey(SmartLight dev) => dev.Id;

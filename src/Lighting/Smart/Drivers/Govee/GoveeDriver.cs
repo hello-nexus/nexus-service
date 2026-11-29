@@ -32,8 +32,10 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
     // Driver-owned probe while armed; the provider's reachability poll runs only with a dashboard open.
     private const int RazerProbeMs = 10_000;
     // UDP sends never fail, so frames alone cannot prove a strip is alive; it must also have replied this recently.
-    // Observed H6609 silent runs under streaming are 35 s or more.
-    private const int ReplyFreshMs = 120_000;
+    // Generous so a long silent run under streaming load never hides a live strip.
+    private const int ReplyFreshMs = 300_000;
+    // The strip is busy leaving the stream and UDP has no ack, so a power-off is sent twice this far apart.
+    private const int OffRepeatMs = 300;
     // One stray off reply mid-stream must not suppress an on strip.
     private const int RazerOffRepliesToSuppress = 2;
 
@@ -66,6 +68,8 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
     // Why the next cold entry happens, and when each device and kind last logged.
     private readonly ConcurrentDictionary<string, string> _coldReason = new();
     private readonly ConcurrentDictionary<string, long> _coldLoggedAt = new();
+    // Tick of each device's last real status reply, kept across entries so a reply seen before arming still counts.
+    private readonly ConcurrentDictionary<string, long> _lastReplyAt = new();
     private const int ColdLogMinGapMs = 30_000;
 
     // One instance per entry into realtime mode. Clears compare the instance, so a
@@ -73,8 +77,6 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
     private sealed class RazerEntry
     {
         public long LastFrameAt;
-        // Tick of the last real status reply; zero means it never replied.
-        public long LastReplyAt;
         // The strip reported itself off; frames are dropped until a status reply says on.
         public bool Suppressed;
         public readonly CancellationTokenSource Stop = new();
@@ -275,7 +277,7 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
             if (leftRealtime)
             {
                 // UDP has no ack and the strip is busy leaving the stream, so repeat once.
-                await Task.Delay(300, ct).ConfigureAwait(false);
+                await Task.Delay(OffRepeatMs, ct).ConfigureAwait(false);
                 await _client.TurnAsync(dev.Host, on: false, ct).ConfigureAwait(false);
             }
             return;
@@ -317,11 +319,12 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
         try { reply = await _client.StatusAsync(dev.Host, timeoutMs, ct).ConfigureAwait(false); }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch { reply = null; }
+        if (reply is not null)
+            _lastReplyAt[dev.Id] = Environment.TickCount64;
         if (entry is not null)
         {
             if (reply is not null)
             {
-                Volatile.Write(ref entry.LastReplyAt, Math.Max(1, Environment.TickCount64));
                 if (reply.OnOff == 0)
                 {
                     if (Interlocked.Increment(ref entry.OffReplies) >= RazerOffRepliesToSuppress
@@ -347,9 +350,8 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
         if (entry is not null && !Volatile.Read(ref entry.Suppressed))
         {
             var now = Environment.TickCount64;
-            var lastReply = Volatile.Read(ref entry.LastReplyAt);
             streaming = now - Volatile.Read(ref entry.LastFrameAt) <= _frameGapMs
-                && lastReply != 0 && now - lastReply <= _replyFreshMs;
+                && _lastReplyAt.TryGetValue(dev.Id, out var lastReply) && now - lastReply <= _replyFreshMs;
         }
         return reply is not null || streaming;
     }

@@ -284,15 +284,18 @@ public class GoveeDriverTests : IDisposable
             var packets = _device.RazerPackets.Count;
             var turns = _device.Turns.Count;
 
-            // Writer-tick keep-alives and reachability probes while off.
-            for (var i = 0; i < 10; i++)
-            {
-                provider.MaintainStreamedStatic();
-                await Task.Delay(40);
-            }
+            // Writer ticks (keep-alive with no effect, then with an effect running) and a reachability probe.
+            var submitted = throttle.SubmitCount;
+            var engine = new Nexus.Service.Lighting.Engine.LightingEngine();
+            var writer = new SmartLightFrameWriter(engine, provider, store);
+            writer.Tick();
+            engine.SetEffect(new NoopEffect());
+            engine.UpdateDevices(provider.BuildFrames(0).ToArray());
+            writer.Tick();
             var probed = await provider.GetSmartLightDtosAsync(CancellationToken.None);
-            await Task.Delay(200);
+            engine.Dispose();
 
+            Assert.Equal(submitted, throttle.SubmitCount);   // nothing was pushed toward the strip
             Assert.False(_device.OnOff);
             Assert.Equal(packets, _device.RazerPackets.Count);
             Assert.Equal(turns, _device.Turns.Count);
@@ -313,6 +316,7 @@ public class GoveeDriverTests : IDisposable
     {
         var dev = PairedDevice(RazerExtra);
         await _driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => _device.RazerPackets.Count >= 2);
         var packets = _device.RazerPackets.Count;
 
         await _driver.SendAsync(dev, new LightFrame(On: false, 0, 0, 0, 1f), CancellationToken.None);
@@ -352,6 +356,13 @@ public class GoveeDriverTests : IDisposable
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
+    }
+
+    private sealed class NoopEffect : Nexus.Service.Lighting.Engine.IEffect
+    {
+        public string Name => "noop";
+        public void RenderFrame(Nexus.Service.Lighting.Engine.CanvasBuffer canvas, double tickMs) { }
+        public void Dispose() { }
     }
 
     private int EnableCount() =>
@@ -423,7 +434,6 @@ public class GoveeDriverTests : IDisposable
     {
         var driver = FastDriver(frameGapMs: 800, probeMs: 10_000);
         var dev = PairedDevice(RazerExtra);
-        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // never armed, answers
         _device.LanEnabled = false;
         Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // never armed, silent
 
@@ -437,6 +447,17 @@ public class GoveeDriverTests : IDisposable
 
         await PassTimeAsync(1_000);
         Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // frames stopped past the gap
+    }
+
+    [Fact]
+    public async Task Ping_replyBeforeArming_countsAfterArming()
+    {
+        var driver = FastDriver(probeMs: 10_000);
+        var dev = PairedDevice(RazerExtra);
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // replied before any entry existed
+        _device.LanEnabled = false;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);      // arms, then the strip goes silent
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
     }
 
     [Fact]
