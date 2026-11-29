@@ -1837,7 +1837,15 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Lighting.Smart.Drivers.Govee.GoveeDriver>();
         services.AddSingleton<Nexus.Service.Lighting.Smart.ILightDriver>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.Smart.Drivers.Govee.GoveeDriver>());
-        services.AddSingleton<Nexus.Service.Lighting.Smart.SmartLightProvider>();
+        services.AddSingleton<Nexus.Service.Lighting.Smart.SmartLightProvider>(sp =>
+        {
+            var provider = new Nexus.Service.Lighting.Smart.SmartLightProvider(
+                sp.GetServices<Nexus.Service.Lighting.Smart.ILightDriver>(),
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Smart.NetworkSendThrottle>());
+            provider.EffectRunning = () => sp.GetRequiredService<LightingEngine>().CurrentEffect is not null;
+            return provider;
+        });
         services.AddSingleton<Nexus.Service.Lighting.ILightingFrameContributor>(
             sp => sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>());
         services.AddSingleton<Nexus.Service.Lighting.Zones.IDeviceStructureSource>(
@@ -2334,6 +2342,19 @@ public static class NexusServiceCollectionExtensions
         return services;
     }
 
+    /// <param name="root">Data root override for tests; defaults to the machine's Nexus root.</param>
+    public static IServiceCollection AddNexusReminders(this IServiceCollection services, string? root = null)
+    {
+        services.AddSingleton(sp =>
+        {
+            var reminders = new Nexus.Service.Reminders.ReminderService(root ?? Nexus.Service.Persistence.NexusDataPaths.NexusRoot());
+            var hub = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
+            reminders.Changed += () => Nexus.Service.Sockets.PanelTopics.BroadcastReminders(hub);
+            return reminders;
+        });
+        return services;
+    }
+
     public static IServiceCollection AddNexusStocks(this IServiceCollection services)
     {
         services.AddSingleton<Nexus.Service.Platform.Stocks.IStockQuoteProvider, Nexus.Service.Platform.Stocks.YahooStockQuoteProvider>();
@@ -2666,6 +2687,8 @@ public static class NexusServiceCollectionExtensions
 #else
         services.AddSingleton<IPawnIoProvider, StubPawnIoProvider>();
 #endif
+        services.AddSingleton<IPawnIoSystem, WindowsPawnIoSystem>();
+        services.AddSingleton<PawnIoGate>();
 
         // Extracted body of SystemRoutes.cs so the Stream Deck executor can
         // drive the same OS-level actions headless (no loopback HTTP call).
