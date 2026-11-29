@@ -225,4 +225,29 @@ public class QSeriesLogcatExcerptTests
         var line = "I/chromium: loading /data/app/com.hellonexus.qshell-1/base/assets/index-123/main/bundle/file";
         Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
     }
+
+    [Fact]
+    public async Task CollectAsync_ShellBlockingSynchronouslyIsStillBounded()
+    {
+        using var release = new ManualResetEventSlim();
+        var r = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
+            (s, c, t) =>
+            {
+                release.Wait();
+                return Task.FromResult("x");
+            },
+            System.TimeSpan.FromMilliseconds(100), System.TimeSpan.FromSeconds(30), false, CancellationToken.None);
+        Assert.Contains("skipped: timed out", Assert.Single(r).Text);
+        release.Set();
+    }
+
+    [Fact]
+    public void FilterLogcat_DropsSlashBase64KeepsPaths()
+    {
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat("I/chromium: v Qm9v/Zm9vYmFy+MTIzNDU2Nzg5MEFCQ0RFRkdISUo="));
+        var path = "I/chromium: /data/app/com.hellonexus.qshell-xyz/base.apk";
+        Assert.Equal(path, QSeriesLogcatExcerpt.FilterLogcat(path));
+        var hashPath = "I/chromium: /files/ab12cd34ef56ab12cd34ef56ab12cd34ef56/x";
+        Assert.Equal(hashPath, QSeriesLogcatExcerpt.FilterLogcat(hashPath));
+    }
 }

@@ -31,8 +31,33 @@ public static partial class QSeriesLogcatExcerpt
     [GeneratedRegex(@"mResumedActivity|topResumedActivity", RegexOptions.CultureInvariant, 2000)]
     private static partial Regex ResumedFields();
 
-    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|account|e-?mail|password|passwd|secret|bearer\s|authorization|\btoken\b(?!=)|eyJ[A-Za-z0-9_\-]{8,}\.|(?=[A-Za-z0-9+=_\-]*\d)[A-Za-z0-9+=_\-]{32,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|account|e-?mail|password|passwd|secret|bearer\s|authorization|\btoken\b(?!=)|eyJ[A-Za-z0-9_\-]{8,}\.", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex Drop();
+
+    [GeneratedRegex(@"[A-Za-z0-9+/=_\-]{32,}", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex BlobCandidate();
+
+    [GeneratedRegex(@"/[a-z]{3,}(?:/|$)", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex PathSegment();
+
+    /// <summary>A 32+ char base64, hex or id-like run holding a digit. A run with '/' counts only when it does not look like a path
+    /// (starts with '/', or has a plain lowercase word segment between slashes).</summary>
+    internal static bool HasOpaqueBlob(string line)
+    {
+        foreach (Match m in BlobCandidate().Matches(line))
+        {
+            var run = m.Value;
+            if (!run.Any(char.IsAsciiDigit))
+            {
+                continue;
+            }
+            if (!run.Contains('/') || (run[0] != '/' && !PathSegment().IsMatch(run)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     [GeneratedRegex("(" + SensitiveName + @"=)[^&\s""'#]*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex SensitiveQuery();
@@ -47,7 +72,7 @@ public static partial class QSeriesLogcatExcerpt
         var kept = new List<string>();
         foreach (var line in Lines(raw))
         {
-            if (!Keep().IsMatch(line) || Drop().IsMatch(line))
+            if (!Keep().IsMatch(line) || Drop().IsMatch(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
@@ -107,7 +132,8 @@ public static partial class QSeriesLogcatExcerpt
     /// <summary>Awaits <paramref name="work"/> but gives up at the token even when the call itself ignores it; a late fault of the abandoned task is observed.</summary>
     private static async Task<T> Bounded<T>(Func<CancellationToken, Task<T>> work, CancellationToken token)
     {
-        var task = work(token);
+        // Task.Run: work may block synchronously (a socket connect) before its first await, which WaitAsync alone cannot bound.
+        var task = Task.Run(() => work(token), CancellationToken.None);
         _ = task.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
         return await task.WaitAsync(token);
     }
