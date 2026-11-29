@@ -25,6 +25,43 @@ done
 export NEXUS_ENABLE_SMBUS
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+
+# Started without a terminal (file-manager "Launch"): every step below runs
+# through sudo, which cannot prompt without a tty. Reopen in a terminal window.
+# --update is the in-app updater inside a transient unit and must never relaunch.
+if [ ! -t 0 ] && [ "$NEXUS_UPDATE" = 0 ] && [ -z "${NEXUS_INSTALL_IN_TERMINAL:-}" ] \
+   && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+  # env carries the guard in the command itself: terminal servers (konsole,
+  # gnome-terminal) start the child from their own environment, not ours.
+  RELAUNCH=(env NEXUS_INSTALL_IN_TERMINAL=1 bash -c \
+    '"$@"; rc=$?; echo; read -r -p "Press Enter to close" _; exit "$rc"' \
+    _ bash "$HERE/$(basename "$0")" "$@")
+  launch_in_terminal() {
+    local term="$1"
+    shift
+    command -v "$term" >/dev/null 2>&1 || return 1
+    case "$(basename "$term")" in
+      konsole|alacritty|xterm|x-terminal-emulator) "$term" -e "$@" ;;
+      gnome-terminal|ptyxis) "$term" -- "$@" ;;
+      kgx) "$term" -e "$(printf '%q ' "$@")" ;;
+      xfce4-terminal) "$term" -x "$@" ;;
+      wezterm) "$term" start -- "$@" ;;
+      kitty|foot) "$term" "$@" ;;
+      *) "$term" -e "$@" ;;
+    esac
+  }
+  for term in "${TERMINAL:-}" konsole gnome-terminal ptyxis kgx xfce4-terminal \
+              kitty alacritty foot wezterm xterm x-terminal-emulator; do
+    [ -n "$term" ] || continue
+    if launch_in_terminal "$term" "${RELAUNCH[@]}"; then
+      exit 0
+    fi
+  done
+  command -v notify-send >/dev/null 2>&1 &&
+    notify-send "Nexus installer" "No terminal found. Open a terminal and run ./install.sh" || true
+  echo "No terminal found. Run ./install.sh from a terminal." >&2
+  exit 1
+fi
 APP_DIR=/opt/nexus
 UNIT=/etc/systemd/system/nexus.service
 # Under `sudo ./install.sh`, $HOME is root's - resolve the invoking user so the
