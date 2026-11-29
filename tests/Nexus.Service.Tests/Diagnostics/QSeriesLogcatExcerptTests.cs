@@ -247,8 +247,28 @@ public class QSeriesLogcatExcerptTests
         Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat("I/chromium: v Qm9v/Zm9vYmFy+MTIzNDU2Nzg5MEFCQ0RFRkdISUo="));
         var path = "I/chromium: /data/app/com.hellonexus.qshell-xyz/base.apk";
         Assert.Equal(path, QSeriesLogcatExcerpt.FilterLogcat(path));
-        var hashPath = "I/chromium: /files/ab12cd34ef56ab12cd34ef56ab12cd34ef56/x";
-        Assert.Equal(hashPath, QSeriesLogcatExcerpt.FilterLogcat(hashPath));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat("I/chromium: /files/ab12cd34ef56ab12cd34ef56ab12cd34ef56/x"));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(
+            "I/chromium: \"GET http://localhost:9400/cloud/profiles/0b5e3c1a-9f2d-4c7e-8a11-3d6f0e2b9c44/p1\" 404"));
+    }
+
+    [Fact]
+    public void FilterLogcat_DropsMixedCaseRunWithoutDigit_AndRedactsSpacedAssignments()
+    {
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat("I/chromium: v abcdefghijKLMNOPQRSTuvwxyzABCDEFGHIJklmnop"));
+        var spaced = QSeriesLogcatExcerpt.FilterLogcat("I/chromium: apiKey = ZZs1 and token = ZZs2");
+        Assert.DoesNotContain("ZZs1", spaced);
+        Assert.DoesNotContain("ZZs2", spaced);
+    }
+
+    [Fact]
+    public void FilterLogcat_StopsWhenBudgetIsCancelled()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var result = QSeriesLogcatExcerpt.FilterLogcat("I/chromium: a\nI/chromium: b", QSeriesLogcatExcerpt.MaxLogcatBytes, cts.Token);
+        Assert.Contains("truncated: export time limit", result);
+        Assert.DoesNotContain("chromium: a", result);
     }
 
     [Fact]

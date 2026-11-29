@@ -40,18 +40,28 @@ public static partial class QSeriesLogcatExcerpt
     [GeneratedRegex(@"/[a-z]{3,}(?:/|$)", RegexOptions.CultureInvariant, 2000)]
     private static partial Regex PathSegment();
 
-    /// <summary>A 32+ char base64, hex or id-like run holding a digit. A run with '/' counts only when it does not look like a path
-    /// (starts with '/', or has a plain lowercase word segment between slashes).</summary>
+    private const int MixedCaseBlobChars = 40;
+
+    /// <summary>True when the line carries an opaque secret-like run: a long base64, hex or id-like run holding a digit, or a longer
+    /// mixed-case run without one. Runs are also split on '/' so an id inside a URL path is caught, which means paths carrying such
+    /// a segment are dropped. A whole run containing '/' that does not look like a path also counts (base64 with slashes).</summary>
     internal static bool HasOpaqueBlob(string line)
     {
         foreach (Match m in BlobCandidate().Matches(line))
         {
             var run = m.Value;
-            if (!run.Any(char.IsAsciiDigit))
+            foreach (var segment in run.Split('/'))
             {
-                continue;
+                if (segment.Length >= 32 && segment.Any(char.IsAsciiDigit))
+                {
+                    return true;
+                }
+                if (segment.Length >= MixedCaseBlobChars && segment.Any(char.IsAsciiLetterUpper) && segment.Any(char.IsAsciiLetterLower))
+                {
+                    return true;
+                }
             }
-            if (!run.Contains('/') || (run[0] != '/' && !PathSegment().IsMatch(run)))
+            if (run.Contains('/') && run[0] != '/' && run.Any(char.IsAsciiDigit) && !PathSegment().IsMatch(run))
             {
                 return true;
             }
@@ -59,7 +69,7 @@ public static partial class QSeriesLogcatExcerpt
         return false;
     }
 
-    [GeneratedRegex("(" + SensitiveName + @"=)[^&\s""'#]*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    [GeneratedRegex("(" + SensitiveName + @"\s*=\s*)[^&\s""'#]*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex SensitiveQuery();
 
     // Key, optional closing quote (plain or backslash-escaped), colon, then a double-quoted, escaped-quote JSON, single-quoted or bare value.
@@ -67,17 +77,25 @@ public static partial class QSeriesLogcatExcerpt
     private static partial Regex SensitiveJson();
 
     /// <summary>Lines worth keeping, token query values blanked, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
-    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes)
+    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default)
     {
         var kept = new List<string>();
-        foreach (var line in Lines(raw))
+        var truncated = false;
+        foreach (var full in Lines(raw))
         {
+            if (budget.IsCancellationRequested)
+            {
+                truncated = true;
+                break;
+            }
+            // Cap first so every regex below runs on bounded input.
+            var line = full.Length > MaxLineChars ? full[..MaxLineChars] : full;
             if (!Keep().IsMatch(line) || Drop().IsMatch(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
             var clean = SensitiveJson().Replace(SensitiveQuery().Replace(line, "$1<redacted>"), "$1<redacted>");
-            kept.Add(clean.Length > MaxLineChars ? clean[..MaxLineChars] : clean);
+            kept.Add(clean);
         }
         var total = 0;
         var start = kept.Count;
@@ -91,7 +109,8 @@ public static partial class QSeriesLogcatExcerpt
             total += cost;
             start--;
         }
-        return string.Join("\n", kept.Skip(start));
+        var text = string.Join("\n", kept.Skip(start));
+        return truncated ? text + "\n(truncated: export time limit)" : text;
     }
 
     internal static string FilterPackageDump(string raw) => GrepLines(raw, PackageFields());
@@ -176,7 +195,7 @@ public static partial class QSeriesLogcatExcerpt
             ("qshell package", QshellPackageCommand, FilterPackageDump),
             ("webview package", WebViewPackageCommand, FilterPackageDump),
             ("resumed activity", ActivityCommand, FilterActivityDump),
-            ("logcat", LogcatCommand, raw => FilterLogcat(raw)),
+            ("logcat", LogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token)),
         };
         foreach (var serial in serials)
         {

@@ -141,6 +141,7 @@ public static class DiagnosticsHealthRoutes
 
         // Everything a bug report needs, as one download; loopback-only like open-logs.
         app.MapGet("/diagnostics/support-bundle/download", async (
+            CancellationToken requestAborted,
             DiagnosticsHealthModel healthModel,
             EventLogMonitor events,
             SteamGameLibraryCache steamCache,
@@ -207,7 +208,7 @@ public static class DiagnosticsHealthRoutes
             {
                 try
                 {
-                    qseriesLogcats = await qWatcher.CollectSupportLogcatAsync(CancellationToken.None);
+                    qseriesLogcats = await qWatcher.CollectSupportLogcatAsync(requestAborted);
                 }
                 catch (Exception ex)
                 {
