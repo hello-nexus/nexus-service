@@ -95,6 +95,34 @@ internal sealed class QSeriesCycleBackoff
         }
     }
 
+    /// <summary>How long a serial must stay off both adb and USB before its backoff is forgotten.</summary>
+    internal static readonly TimeSpan GoneConfirm = TimeSpan.FromSeconds(30);
+
+    private readonly Dictionary<string, TimeSpan> _goneSince = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Reports the serial absent from adb and USB. True once that has held for
+    /// <see cref="GoneConfirm"/> outside the service's own cycle window, where a slow
+    /// re-enumeration of our own reset looks the same.
+    /// </summary>
+    internal bool NoteGone(string serial, TimeSpan now, bool inOwnCycleWindow)
+    {
+        if (inOwnCycleWindow)
+        {
+            _goneSince.Remove(serial);
+            return false;
+        }
+        if (!_goneSince.TryGetValue(serial, out var since))
+        {
+            _goneSince[serial] = now;
+            return false;
+        }
+        return now - since >= GoneConfirm;
+    }
+
+    /// <summary>The serial is visible on adb or USB again.</summary>
+    internal void NoteNotGone(string serial) => _goneSince.Remove(serial);
+
     /// <summary>Serials with a standing backoff.</summary>
     internal IReadOnlyCollection<string> TrackedSerials => _cycles.Keys.ToList();
 
@@ -104,6 +132,7 @@ internal sealed class QSeriesCycleBackoff
         _cycles.Remove(serial);
         _lastCycle.Remove(serial);
         _loggedAtCycle.Remove(serial);
+        _goneSince.Remove(serial);
     }
 
 }
@@ -149,6 +178,12 @@ internal sealed class QSeriesUsbSwitchTracker
     private readonly Dictionary<string, (int Pid, DateTimeOffset At, bool Own)> _lastRemoval = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (int From, int To, DateTimeOffset At)> _lastSwitch = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset? _lastCoolerEvent;
+    private (int Pid, DateTimeOffset At, bool Own)? _coolerRemoval;
+
+    /// <summary>A reseat or hub bounce older than this is no evidence about the current fault.</summary>
+    internal static readonly TimeSpan ReseatMaxAge = TimeSpan.FromMinutes(10);
+
+    private static bool IsQSeriesCoolerPid(int pid) => pid is 0x0400 or 0x0403;
 
     /// <summary>Feeds one PnP USB interface event (<paramref name="link"/> is its symbolic link).</summary>
     internal void Observe(bool arrival, string link, DateTimeOffset now)
@@ -164,7 +199,20 @@ internal sealed class QSeriesUsbSwitchTracker
             if (vid == CoolerVendorId)
             {
                 _lastCoolerEvent = now;
-                if (!IsOwn(now)) _hubBounceAt = now;
+                if (!IsQSeriesCoolerPid(pid)) return;
+                if (!arrival)
+                {
+                    _coolerRemoval = (pid, now, IsOwn(now));
+                }
+                else if (_coolerRemoval is { } gone
+                    && gone.Pid == pid
+                    && !gone.Own
+                    && !IsOwn(now)
+                    && now - gone.At <= ReseatPairWindow)
+                {
+                    _hubBounceAt = now;
+                    _coolerRemoval = null;
+                }
                 return;
             }
             if (vid != PanelVendorId || serial.Length == 0) return;
@@ -200,19 +248,26 @@ internal sealed class QSeriesUsbSwitchTracker
         lock (_gate) { _lastOwnCycle = now; }
     }
 
+    internal bool InOwnCycleWindow(DateTimeOffset now)
+    {
+        lock (_gate) { return IsOwn(now); }
+    }
+
     private bool IsOwn(DateTimeOffset now) => _lastOwnCycle is { } own && now - own <= OwnCycleWindow;
 
     /// <summary>
     /// True once per physical reseat of <paramref name="serial"/>: a removal then same-PID arrival, or a
-    /// cooler event on the same hub, none of it within <see cref="OwnCycleWindow"/> of the service's own cycle.
+    /// removal then arrival of the Q-series cooler on the same hub, none of it within
+    /// <see cref="OwnCycleWindow"/> of the service's own cycle, newer than <paramref name="notBefore"/>
+    /// (the serial's last recorded cycle) and no older than <see cref="ReseatMaxAge"/>.
     /// </summary>
-    internal bool TakeReseat(string serial)
+    internal bool TakeReseat(string serial, DateTimeOffset notBefore, DateTimeOffset now)
     {
         lock (_gate)
         {
             _reseatAt.TryGetValue(serial, out var own);
             var latest = _hubBounceAt is { } hub && hub > own ? hub : own;
-            if (latest == default) return false;
+            if (latest == default || latest <= notBefore || now - latest > ReseatMaxAge) return false;
             if (_reseatConsumed.TryGetValue(serial, out var done) && done >= latest) return false;
             _reseatConsumed[serial] = latest;
             return true;

@@ -117,6 +117,23 @@ public class CycleBackoffTests
     }
 
     [Fact]
+    public void Gone_clear_needs_persistence_and_is_suppressed_in_the_own_cycle_window()
+    {
+        var b = new QSeriesCycleBackoff();
+        b.RecordCycle(S, Min(0), forced: false);
+
+        Assert.False(b.NoteGone(S, Min(1), inOwnCycleWindow: false));
+        Assert.False(b.NoteGone(S, Min(1) + TimeSpan.FromSeconds(10), inOwnCycleWindow: false));
+        Assert.True(b.NoteGone(S, Min(1) + TimeSpan.FromSeconds(31), inOwnCycleWindow: false));
+
+        // The own-cycle window restarts the persistence clock.
+        Assert.False(b.NoteGone(S, Min(2), inOwnCycleWindow: true));
+        Assert.False(b.NoteGone(S, Min(2) + TimeSpan.FromSeconds(10), inOwnCycleWindow: false));
+        b.NoteNotGone(S);
+        Assert.False(b.NoteGone(S, Min(3), inOwnCycleWindow: false));
+    }
+
+    [Fact]
     public void Serials_are_independent()
     {
         var b = new QSeriesCycleBackoff();
@@ -278,17 +295,58 @@ public class UsbSwitchTrackerTests
         t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0);
         t.Observe(true, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(8));
 
-        Assert.True(t.TakeReseat(Panel));
-        Assert.False(t.TakeReseat(Panel));
+        Assert.True(t.TakeReseat(Panel, T0, T0.AddSeconds(9)));
+        Assert.False(t.TakeReseat(Panel, T0, T0.AddSeconds(9)));
     }
 
     [Fact]
-    public void Cooler_bounce_is_a_reseat_for_the_panel()
+    public void Cooler_removal_and_arrival_pair_is_a_reseat_for_the_panel()
     {
         var t = new QSeriesUsbSwitchTracker();
         t.Observe(false, Link(0x3402, 0x0400, "208335A73432"), T0);
+        t.Observe(true, Link(0x3402, 0x0400, "208335A73432"), T0.AddSeconds(6));
 
-        Assert.True(t.TakeReseat(Panel));
+        Assert.True(t.TakeReseat(Panel, T0.AddSeconds(-1), T0.AddSeconds(7)));
+    }
+
+    [Fact]
+    public void Lone_cooler_arrival_or_removal_is_not_a_reseat()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(true, Link(0x3402, 0x0400, "208335A73432"), T0);
+        t.Observe(false, Link(0x3402, 0x0403, "208335A73432"), T0.AddMinutes(5));
+
+        Assert.False(t.TakeReseat(Panel, default, T0.AddMinutes(5)));
+    }
+
+    [Fact]
+    public void Chatty_non_cooler_hyte_pid_does_not_count()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x3402, 0x0501, "NP50"), T0);
+        t.Observe(true, Link(0x3402, 0x0501, "NP50"), T0.AddSeconds(2));
+
+        Assert.False(t.TakeReseat(Panel, default, T0.AddSeconds(3)));
+    }
+
+    [Fact]
+    public void Stale_bounce_is_ignored()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x3402, 0x0400, "208335A73432"), T0);
+        t.Observe(true, Link(0x3402, 0x0400, "208335A73432"), T0.AddSeconds(6));
+
+        Assert.False(t.TakeReseat(Panel, default, T0.AddHours(3)));
+    }
+
+    [Fact]
+    public void Reseat_older_than_the_last_cycle_is_ignored()
+    {
+        var t = new QSeriesUsbSwitchTracker();
+        t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0);
+        t.Observe(true, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(8));
+
+        Assert.False(t.TakeReseat(Panel, T0.AddSeconds(20), T0.AddSeconds(30)));
     }
 
     [Fact]
@@ -300,7 +358,7 @@ public class UsbSwitchTrackerTests
         t.Observe(true, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(4));
         t.Observe(false, Link(0x3402, 0x0400, "208335A73432"), T0.AddSeconds(5));
 
-        Assert.False(t.TakeReseat(Panel));
+        Assert.False(t.TakeReseat(Panel, default, T0.AddSeconds(100)));
     }
 
     [Fact]
@@ -311,7 +369,7 @@ public class UsbSwitchTrackerTests
         t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(90));
         t.Observe(true, Link(0x0E8D, 0x201D, Panel), T0.AddSeconds(95));
 
-        Assert.True(t.TakeReseat(Panel));
+        Assert.True(t.TakeReseat(Panel, default, T0.AddSeconds(100)));
     }
 
     [Fact]
@@ -320,7 +378,7 @@ public class UsbSwitchTrackerTests
         var t = new QSeriesUsbSwitchTracker();
         t.Observe(false, Link(0x0E8D, 0x201D, Panel), T0);
 
-        Assert.False(t.TakeReseat(Panel));
+        Assert.False(t.TakeReseat(Panel, default, T0.AddSeconds(100)));
     }
 }
 

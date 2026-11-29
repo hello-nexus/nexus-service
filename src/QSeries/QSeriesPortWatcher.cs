@@ -226,6 +226,17 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private readonly Dictionary<string, DateTimeOffset> _lastRecoveryByInstanceId = new(StringComparer.Ordinal);
     private readonly QSeriesCycleBackoff _cycleBackoff = new();
 
+    private readonly Dictionary<string, DateTimeOffset> _cycleWallAtBySerial = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Records one of our own port cycles with the backoff and the reseat tracker.</summary>
+    private int NoteOwnPortCycle(string serial, bool forced)
+    {
+        var wall = DateTimeOffset.UtcNow;
+        _cycleWallAtBySerial[serial] = wall;
+        QSeriesUsbSwitchTracker.Shared.NoteOwnCycle(wall);
+        return _cycleBackoff.RecordCycle(serial, MonotonicNow(), forced);
+    }
+
     private static TimeSpan MonotonicNow() => TimeSpan.FromMilliseconds(Environment.TickCount64);
 
     public QSeriesPortWatcher(int servicePort, HardwarePresence presence, PanelDeviceRegistry panelDevices, DeviceControlGate gate, IConfigStore configStore, IAdbDeviceRegistry? deviceRegistry = null, Nexus.Service.Panel.PanelTunnelMonitor? tunnelMonitor = null, Nexus.Service.Devices.Firmware.FlashGate? flashGate = null)
@@ -1166,8 +1177,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             }
 
             ConsumeLinkRepair();
-            _cycleBackoff.RecordCycle(serial, MonotonicNow(), force);
-            QSeriesUsbSwitchTracker.Shared.NoteOwnCycle(DateTimeOffset.UtcNow);
+            NoteOwnPortCycle(serial, force);
             ServiceLog.Info(
                 $"[qseries-port-watcher] {serial}: present on USB but absent from adb for {invisibleFor.TotalSeconds:F0}s, resetting USB {instanceId}");
             _lastRecoveryByInstanceId[instanceId] = now;
@@ -1204,7 +1214,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
         foreach (var tracked in _cycleBackoff.TrackedSerials)
         {
-            if (QSeriesUsbSwitchTracker.Shared.TakeReseat(tracked))
+            if (QSeriesUsbSwitchTracker.Shared.TakeReseat(
+                    tracked, _cycleWallAtBySerial.GetValueOrDefault(tracked), DateTimeOffset.UtcNow))
             {
                 _cycleBackoff.Clear(tracked);
                 ServiceLog.Info($"[qseries-port-watcher] {tracked}: physical reseat seen, port-cycle backoff cleared");
@@ -1304,8 +1315,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             }
 
             ConsumeLinkRepair();
-            var cycleNo = _cycleBackoff.RecordCycle(device.Serial, MonotonicNow(), forceThis);
-            QSeriesUsbSwitchTracker.Shared.NoteOwnCycle(DateTimeOffset.UtcNow);
+            var cycleNo = NoteOwnPortCycle(device.Serial, forceThis);
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: adb offline for {offlineFor.TotalSeconds:F0}s while the USB device is present (adb-protocol offline, not a link loss), resetting USB {instanceId} (reset {cycleNo} since last healthy period)");
             _lastRecoveryByInstanceId[instanceId] = now;
@@ -1343,7 +1353,12 @@ public sealed class QSeriesPortWatcher : BackgroundService
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var key in _cycleBackoff.TrackedSerials)
         {
-            if (!present.Contains(key) && !onUsb.Contains(key))
+            if (present.Contains(key) || onUsb.Contains(key))
+            {
+                _cycleBackoff.NoteNotGone(key);
+            }
+            else if (_cycleBackoff.NoteGone(
+                key, MonotonicNow(), QSeriesUsbSwitchTracker.Shared.InOwnCycleWindow(DateTimeOffset.UtcNow)))
             {
                 _cycleBackoff.Clear(key);
                 ServiceLog.Info($"[qseries-port-watcher] {key}: gone from adb and USB, port-cycle backoff cleared");
