@@ -290,11 +290,9 @@ public static class PanelRoutes
             PanelDeviceRegistry registry,
             Platform.Displays.DisplayTopologyService topology,
             Platform.Displays.TouchRoutingStatus touchRouting,
-            Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams,
-            Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
+            Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams) =>
         {
             var devices = registry.List().ToList();
-            screenRotation.Overlay(devices);
             // Streamed panels (Kraken LCD, D213) have no curated device and no display
             // behind them, so the list is the only place their presence can be reported.
             var streamed = streams.LivePanelDeviceIds();
@@ -334,7 +332,7 @@ public static class PanelRoutes
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
         }).AllowPanel();
 
-        app.MapGet("/panel/devices/{id}", (string id, HttpContext ctx, PanelDeviceRegistry registry, IServiceProvider sp, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
+        app.MapGet("/panel/devices/{id}", (string id, HttpContext ctx, PanelDeviceRegistry registry, IServiceProvider sp, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams) =>
         {
             var record = registry.Get(id);
             if (record is null)
@@ -342,7 +340,6 @@ public static class PanelRoutes
                 Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordMissing(ctx, sp, id);
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             }
-            screenRotation.Overlay([record]);
             // Persisted layout if present, else the surface-specific
             // starter. The starter isn't written back; it only persists once
             // the client posts an edit. Falls back to the y70 seed when the
@@ -425,7 +422,6 @@ public static class PanelRoutes
                 : registry.Patch(id, body);
             if (updated is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
-            screenRotation.Overlay([updated]);
             // Registry mutations go through _store.Update -> OnChanged ->
             // ProfileManager.MarkDirty, so a look edit reaches the active
             // profile's Panels data on the next flush with no explicit pulse.
@@ -567,14 +563,13 @@ public static class PanelRoutes
         // display binding, capabilities, and hardware-scoped settings
         // survive. Dashboard-only (service token), same trust level as
         // deleting the device.
-        app.MapPost("/panel/devices/{id}/reset", (string id, HttpContext ctx, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub, TokenService tokens, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
+        app.MapPost("/panel/devices/{id}/reset", (string id, HttpContext ctx, PanelDeviceRegistry registry, PanelBgLibrary bgLibrary, MultiplexHub hub, TokenService tokens) =>
         {
             if (!HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
             var reset = ResetPersonalization(registry, bgLibrary, id);
             if (reset is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
-            screenRotation.Overlay([reset]);
             BroadcastDeviceChanged(hub, id);
             return Results.Json(reset, AppJsonContext.Default.PanelDeviceRecord);
         });
@@ -720,10 +715,6 @@ public static class PanelRoutes
             }
             BroadcastDeviceChanged(hub, id);
             var updated = registry.Get(id);
-            if (updated is not null)
-            {
-                screenRotation.Overlay([updated]);
-            }
             return updated is null
                 ? Results.NotFound(ApiResponse.Fail("device not found"))
                 : Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);

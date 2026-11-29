@@ -6,6 +6,7 @@ using Nexus.Service.Peripherals.JpegPanels;
 using Nexus.Service.Peripherals.LianLiFlex;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
+using Nexus.Service.Sockets;
 
 namespace Nexus.Service.Panel.Streams;
 
@@ -17,11 +18,13 @@ public sealed class FanLcdPanelRotation
 {
     private readonly IConfigStore _store;
     private readonly StreamedPanelStore _streamed;
+    private readonly MultiplexHub? _hub;
 
-    public FanLcdPanelRotation(IConfigStore store, StreamedPanelStore streamed)
+    public FanLcdPanelRotation(IConfigStore store, StreamedPanelStore streamed, MultiplexHub? hub = null)
     {
         _store = store;
         _streamed = streamed;
+        _hub = hub;
     }
 
     /// <summary>The settings dictionary of a firmware-rotated family, or null for any other family.</summary>
@@ -48,15 +51,8 @@ public sealed class FanLcdPanelRotation
     {
         foreach (var (key, record) in streamed)
         {
-            if (!string.Equals(record.PanelDeviceId, panelDeviceId, StringComparison.Ordinal))
+            if (string.Equals(record.PanelDeviceId, panelDeviceId, StringComparison.Ordinal) && TrySplit(key, out family, out serial))
             {
-                continue;
-            }
-            var colon = key.IndexOf(':', StringComparison.Ordinal);
-            if (colon > 0 && PanelRotation.IsFirmwareRotatedFamily(key[..colon]))
-            {
-                family = key[..colon];
-                serial = key[(colon + 1)..];
                 return true;
             }
         }
@@ -65,31 +61,46 @@ public sealed class FanLcdPanelRotation
         return false;
     }
 
-    /// <summary>Sets the record's Rotation to the screen's firmware rotation in degrees; other families are left alone.</summary>
-    public void Overlay(IEnumerable<PanelDeviceRecord> records)
+    private static bool TrySplit(string key, out string family, out string serial)
     {
-        IReadOnlyDictionary<string, StreamedPanelRecord>? streamed = null;
-        DevicesSettings? devices = null;
-        foreach (var record in records)
+        var colon = key.IndexOf(':', StringComparison.Ordinal);
+        if (colon > 0 && PanelRotation.IsFirmwareRotatedFamily(key[..colon]))
         {
-            if (!PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family))
-            {
-                continue;
-            }
-            streamed ??= _streamed.Load();
-            devices ??= _store.Load().Devices;
-            if (TryLocate(streamed, record.Id, out var family, out var serial)
-                && SettingsOf(family, devices) is { } screens)
-            {
-                record.Rotation = (screens.TryGetValue(serial, out var screen) ? screen.Rotation & 3 : 0) * 90;
-            }
+            family = key[..colon];
+            serial = key[(colon + 1)..];
+            return true;
         }
+        family = "";
+        serial = "";
+        return false;
+    }
+
+    private bool TryLocate(string panelDeviceId, out string family, out string serial)
+    {
+        if (_streamed.TryFindKey(panelDeviceId, out var key))
+        {
+            return TrySplit(key, out family, out serial);
+        }
+        family = "";
+        serial = "";
+        return false;
+    }
+
+    /// <summary>The screen's firmware rotation in degrees for a panel record, or null when it is not a known firmware-rotated screen.</summary>
+    public int? DegreesOf(string panelDeviceId)
+    {
+        if (!TryLocate(panelDeviceId, out var family, out var serial)
+            || SettingsOf(family, _store.Load().Devices) is not { } screens)
+        {
+            return null;
+        }
+        return (screens.TryGetValue(serial, out var screen) ? screen.Rotation & 3 : 0) * 90;
     }
 
     /// <summary>False when the record's screen cannot be found.</summary>
     public bool Set(string panelDeviceId, int degrees)
     {
-        if (!TryLocate(_streamed.Load(), panelDeviceId, out var family, out var serial))
+        if (!TryLocate(panelDeviceId, out var family, out var serial))
         {
             return false;
         }
@@ -108,6 +119,23 @@ public sealed class FanLcdPanelRotation
             screen.Rotation = turns;
         });
         return true;
+    }
+
+    /// <summary>Tells an open panel page that a screen's rotation changed on its device page.</summary>
+    public void NotifyScreenRotated(string family, string serial)
+    {
+        if (_hub is null)
+        {
+            return;
+        }
+        foreach (var (key, record) in _streamed.Load())
+        {
+            if (string.Equals(key, $"{family}:{serial}", StringComparison.Ordinal))
+            {
+                PanelTopics.BroadcastPanelDevice(_hub, record.PanelDeviceId);
+                return;
+            }
+        }
     }
 
     /// <summary>Folds stored half turns into the firmware rotation once at startup; see <see cref="FanLcdHardwareRotationMigration"/>.</summary>

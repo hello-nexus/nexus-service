@@ -43,6 +43,52 @@ public sealed class StreamedPanelStore
     /// </summary>
     public Dictionary<string, StreamedPanelRecord> Load()
     {
+        lock (_cacheLock)
+        {
+            return new Dictionary<string, StreamedPanelRecord>(Cached(), StringComparer.Ordinal);
+        }
+    }
+
+    private readonly object _cacheLock = new();
+    private Dictionary<string, StreamedPanelRecord>? _cache;
+    private Dictionary<string, string>? _keyByPanelId;
+
+    // Only this class writes the file, so one disk read serves every later call.
+    private Dictionary<string, StreamedPanelRecord> Cached()
+    {
+        if (_cache is null)
+        {
+            _cache = LoadFromDisk();
+            _keyByPanelId = IndexByPanelId(_cache);
+        }
+        return _cache;
+    }
+
+    private static Dictionary<string, string> IndexByPanelId(Dictionary<string, StreamedPanelRecord> records)
+    {
+        var index = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, record) in records)
+        {
+            if (!string.IsNullOrEmpty(record.PanelDeviceId))
+            {
+                index[record.PanelDeviceId] = key;
+            }
+        }
+        return index;
+    }
+
+    /// <summary>The panel serial key a panel record id was minted for, from memory.</summary>
+    public bool TryFindKey(string panelDeviceId, out string key)
+    {
+        lock (_cacheLock)
+        {
+            Cached();
+            return _keyByPanelId!.TryGetValue(panelDeviceId, out key!);
+        }
+    }
+
+    private Dictionary<string, StreamedPanelRecord> LoadFromDisk()
+    {
         try
         {
             if (!File.Exists(_path))
@@ -74,8 +120,12 @@ public sealed class StreamedPanelStore
     /// </summary>
     public void Save(IReadOnlyDictionary<string, StreamedPanelRecord> records)
     {
-        var snapshot = records as Dictionary<string, StreamedPanelRecord>
-            ?? new Dictionary<string, StreamedPanelRecord>(records, StringComparer.Ordinal);
+        var snapshot = new Dictionary<string, StreamedPanelRecord>(records, StringComparer.Ordinal);
+        lock (_cacheLock)
+        {
+            _cache = snapshot;
+            _keyByPanelId = IndexByPanelId(snapshot);
+        }
         try
         {
             var dir = Path.GetDirectoryName(_path);

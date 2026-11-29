@@ -149,24 +149,44 @@ public class FanLcdHardwareRotationTests : IDisposable
 
     [Theory]
     [MemberData(nameof(Families))]
-    public void The_panel_orientation_reads_and_writes_the_screens_firmware_rotation(string family)
+    public void Every_registry_reader_sees_the_screens_firmware_rotation_in_degrees(string family)
     {
         var store = new InMemoryConfigStore();
         FanLcdPanelRotation.SettingsOf(family, store.Load().Devices)!["serial-1"] = new LianLiWirelessScreenSettings { Rotation = 3, NexusPanel = true };
         var streamedStore = new StreamedPanelStore(Path.Combine(_dir, "streamed.json"));
-        streamedStore.Save(Streamed(family));
         var rotation = new FanLcdPanelRotation(store, streamedStore);
+        var registry = new PanelDeviceRegistry(store) { FirmwareRotation = rotation.DegreesOf };
+        var allocated = registry.Allocate("Fan", Record(family).Capabilities);
+        streamedStore.Save(new Dictionary<string, StreamedPanelRecord>
+        {
+            [$"{family}:serial-1"] = new StreamedPanelRecord { PanelDeviceId = allocated.Id, MultiInstance = true },
+        });
 
-        var record = Record(family);
-        rotation.Overlay([record]);
-        Assert.Equal(270, record.Rotation);
+        Assert.Equal(270, registry.Get(allocated.Id)!.Rotation);
+        Assert.Equal(270, Assert.Single(registry.List()).Rotation);
 
-        Assert.True(rotation.Set("panel-1", 90));
+        Assert.True(rotation.Set(allocated.Id, 90));
         Assert.Equal(1, FanLcdPanelRotation.SettingsOf(family, store.Load().Devices)!["serial-1"].Rotation);
-        rotation.Overlay([record]);
-        Assert.Equal(90, record.Rotation);
+        Assert.Equal(90, registry.Get(allocated.Id)!.Rotation);
 
+        // A patch through the registry never stores the turn on the record; the screen stays the one value.
+        var patched = registry.Patch(allocated.Id, new PanelDevicePatch { Rotation = 180 })!;
+        Assert.Equal(90, patched.Rotation);
         Assert.False(rotation.Set("unknown", 90));
+        Assert.Null(rotation.DegreesOf("unknown"));
+    }
+
+    [Fact]
+    public void The_streamed_store_serves_lookups_from_memory_after_the_first_read()
+    {
+        var path = Path.Combine(_dir, "mem.json");
+        var store = new StreamedPanelStore(path);
+        store.Save(Streamed(JpegPanelModel.TlLcd.HandlerId));
+        File.Delete(path);
+
+        Assert.True(store.TryFindKey("panel-1", out var key));
+        Assert.Equal($"{JpegPanelModel.TlLcd.HandlerId}:serial-1", key);
+        Assert.Single(store.Load());
     }
 
     [Theory]

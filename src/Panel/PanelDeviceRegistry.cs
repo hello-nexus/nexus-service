@@ -27,6 +27,9 @@ public sealed class PanelDeviceRegistry
     /// <summary>The Windows overlay and the macOS helper can host a see-through kiosk; the Linux kiosk is opaque.</summary>
     internal bool SeeThroughHost { get; init; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
 
+    /// <summary>Panel record id to the firmware rotation of its screen in degrees; set once at startup so every clone carries it.</summary>
+    public Func<string, int?>? FirmwareRotation { get; set; }
+
     public PanelDeviceRegistry(IConfigStore store)
     {
         _store = store;
@@ -1312,7 +1315,11 @@ public sealed class PanelDeviceRegistry
     }
 
     // The response clone: DisplayFingerprint and SiblingDisplayIds stay in the store, off the wire.
-    private static PanelDeviceRecord Clone(PanelDeviceRecord r)
+    // A firmware-rotated screen keeps its rotation on its own settings, so a clone reads it from there.
+    private int? FirmwareRotationOf(PanelDeviceRecord r) =>
+        PanelRotation.IsFirmwareRotatedFamily(r.Capabilities?.Family) ? FirmwareRotation?.Invoke(r.Id) : null;
+
+    private PanelDeviceRecord Clone(PanelDeviceRecord r)
     {
         return new PanelDeviceRecord
         {
@@ -1363,7 +1370,7 @@ public sealed class PanelDeviceRegistry
             AutoOrient = r.AutoOrient,
             KeepCursorOff = r.KeepCursorOff,
             AlwaysOnTop = r.AlwaysOnTop,
-            Rotation = PanelRotation.Effective(r),
+            Rotation = FirmwareRotationOf(r) ?? PanelRotation.Effective(r),
             SupportedRotations = PanelRotation.SupportedFor(r.Capabilities),
             Mirror = r.Mirror,
             LcdBrightness = r.LcdBrightness,
