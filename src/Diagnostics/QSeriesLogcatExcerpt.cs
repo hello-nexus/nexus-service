@@ -129,6 +129,11 @@ public static partial class QSeriesLogcatExcerpt
         return "diagnostics/qseries-" + (safe.Length == 0 ? "unknown" : safe) + "-logcat.txt";
     }
 
+    /// <summary>Collect-only receiver. The default one throws on any output line ending in "permission denied", "not found" or
+    /// "No such file or directory", or containing "Unknown option", which ordinary app log lines do; the client wraps that as
+    /// ShellCommandUnresponsiveException and the probe would fail.</summary>
+    internal static AdvancedSharpAdbClient.Receivers.ConsoleOutputReceiver CreateReceiver() => new() { ParsesErrors = false };
+
     /// <summary>Awaits <paramref name="work"/> but gives up at the token even when the call itself ignores it; a late fault of the abandoned task is observed.</summary>
     private static async Task<T> Bounded<T>(Func<CancellationToken, Task<T>> work, CancellationToken token)
     {

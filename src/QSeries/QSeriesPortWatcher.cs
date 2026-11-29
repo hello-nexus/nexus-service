@@ -716,7 +716,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 .Select(d => d.Serial).Distinct(StringComparer.Ordinal).ToArray(),
             async (serial, command, token) =>
             {
-                var receiver = new ConsoleOutputReceiver();
+                var receiver = Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.CreateReceiver();
                 await _client.ExecuteShellCommandAsync(new DeviceData { Serial = serial }, command, receiver, token);
                 return receiver.ToString();
             },

@@ -250,4 +250,26 @@ public class QSeriesLogcatExcerptTests
         var hashPath = "I/chromium: /files/ab12cd34ef56ab12cd34ef56ab12cd34ef56/x";
         Assert.Equal(hashPath, QSeriesLogcatExcerpt.FilterLogcat(hashPath));
     }
+
+    [Fact]
+    public void CreateReceiver_KeepsLogcatWithErrorLookingLines()
+    {
+        var receiver = QSeriesLogcatExcerpt.CreateReceiver();
+        foreach (var line in new[]
+        {
+            "I/chromium( 1): start",
+            "E/chromium( 1): open failed: Permission denied",
+            "W/qshell( 1): helper: not found",
+            "W/qshell( 1): cfg: No such file or directory",
+            "W/WebView( 1): Unknown option x",
+            "I/chromium( 1): Aborting.",
+            "I/chromium( 1): end",
+        })
+        {
+            receiver.AddOutput(line);
+        }
+        receiver.Flush();
+        var result = QSeriesLogcatExcerpt.FilterLogcat(receiver.ToString());
+        Assert.Equal(7, result.Split('\n').Length);
+    }
 }
