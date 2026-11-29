@@ -710,21 +710,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             return Array.Empty<(string, string)>();
         }
-        string[] online;
-        try
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            cts.CancelAfter(Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.CallTimeout);
-            online = (await _client.GetDevicesAsync(cts.Token))
-                .Where(d => d.State == DeviceState.Online && known.Contains(d.Serial))
-                .Select(d => d.Serial).Distinct(StringComparer.Ordinal).ToArray();
-        }
-        catch (Exception) when (!ct.IsCancellationRequested)
-        {
-            return Array.Empty<(string, string)>();
-        }
         return await Nexus.Service.Diagnostics.QSeriesLogcatExcerpt.CollectAsync(
-            online,
+            async token => (IReadOnlyList<string>)(await _client.GetDevicesAsync(token))
+                .Where(d => d.State == DeviceState.Online && known.Contains(d.Serial))
+                .Select(d => d.Serial).Distinct(StringComparer.Ordinal).ToArray(),
             async (serial, command, token) =>
             {
                 var receiver = new ConsoleOutputReceiver();

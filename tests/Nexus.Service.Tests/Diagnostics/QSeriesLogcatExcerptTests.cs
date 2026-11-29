@@ -135,7 +135,7 @@ public class QSeriesLogcatExcerptTests
     [Fact]
     public async Task CollectAsync_PerCallTimeoutIsNotedAndOthersContinue()
     {
-        var r = await QSeriesLogcatExcerpt.CollectAsync(new[] { "S1" },
+        var r = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
             async (s, cmd, t) =>
             {
                 if (cmd == QSeriesLogcatExcerpt.LogcatCommand)
@@ -153,7 +153,7 @@ public class QSeriesLogcatExcerptTests
     [Fact]
     public async Task CollectAsync_TotalBudgetKeepsPartialResults()
     {
-        var r = await QSeriesLogcatExcerpt.CollectAsync(new[] { "S1", "S2" },
+        var r = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1", "S2"),
             async (s, cmd, t) =>
             {
                 if (s == "S2")
@@ -173,10 +173,56 @@ public class QSeriesLogcatExcerptTests
     {
         using var cts = new CancellationTokenSource();
         cts.Cancel();
-        await Assert.ThrowsAnyAsync<System.OperationCanceledException>(() => QSeriesLogcatExcerpt.CollectAsync(new[] { "S1" },
+        await Assert.ThrowsAnyAsync<System.OperationCanceledException>(() => QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
             (s, c, t) => Task.FromCanceled<string>(t), System.TimeSpan.FromSeconds(1), System.TimeSpan.FromSeconds(1), false, cts.Token));
-        var skipped = await QSeriesLogcatExcerpt.CollectAsync(new[] { "S1" },
+        var skipped = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
             (s, c, t) => Task.FromResult("x"), System.TimeSpan.FromSeconds(1), System.TimeSpan.FromSeconds(1), true, CancellationToken.None);
         Assert.Empty(skipped);
+    }
+
+    private static System.Func<CancellationToken, Task<IReadOnlyList<string>>> Ser(params string[] serials) =>
+        _ => Task.FromResult<IReadOnlyList<string>>(serials);
+
+    [Fact]
+    public async Task CollectAsync_ShellIgnoringTheTokenStillTimesOut()
+    {
+        var gate = new TaskCompletionSource<string>();
+        var r = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"), (s, c, t) => gate.Task,
+            System.TimeSpan.FromMilliseconds(100), System.TimeSpan.FromSeconds(30), false, CancellationToken.None);
+        Assert.Contains("skipped: timed out", Assert.Single(r).Text);
+        gate.SetException(new System.InvalidOperationException("late"));
+    }
+
+    [Fact]
+    public async Task CollectAsync_ListingIgnoringTheTokenIsBoundedAndNoted()
+    {
+        var gate = new TaskCompletionSource<IReadOnlyList<string>>();
+        var r = await QSeriesLogcatExcerpt.CollectAsync(_ => gate.Task, (s, c, t) => Task.FromResult("x"),
+            System.TimeSpan.FromMilliseconds(100), System.TimeSpan.FromSeconds(30), false, CancellationToken.None);
+        var entry = Assert.Single(r);
+        Assert.Contains("q-series logcat skipped: timed out", entry.Text);
+        var failed = await QSeriesLogcatExcerpt.CollectAsync(_ => Task.FromException<IReadOnlyList<string>>(new System.InvalidOperationException()),
+            (s, c, t) => Task.FromResult("x"), System.TimeSpan.FromSeconds(1), System.TimeSpan.FromSeconds(1), false, CancellationToken.None);
+        Assert.Contains("skipped: InvalidOperationException", Assert.Single(failed).Text);
+    }
+
+    [Theory]
+    [InlineData("I/chromium: apiKey: 'ZZa1b'", "ZZa1b")]
+    [InlineData("I/chromium: access_token: ZZb2c rest", "ZZb2c")]
+    [InlineData("I/chromium: {\"authToken\": \"ZZc3d\"}", "ZZc3d")]
+    [InlineData("I/chromium: {\"apiKey\":\"ab\\\"ZZd4e\"}", "ZZd4e")]
+    [InlineData("I/chromium: msg {\\\"authToken\\\":\\\"ZZe5f\\\"}", "ZZe5f")]
+    public void FilterLogcat_RedactsColonAndEscapedForms(string line, string secret)
+    {
+        var result = QSeriesLogcatExcerpt.FilterLogcat(line);
+        Assert.NotEmpty(result);
+        Assert.DoesNotContain(secret, result);
+    }
+
+    [Fact]
+    public void FilterLogcat_KeepsLongPathsDropsNothingForSlashes()
+    {
+        var line = "I/chromium: loading /data/app/com.hellonexus.qshell-1/base/assets/index-123/main/bundle/file";
+        Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
     }
 }

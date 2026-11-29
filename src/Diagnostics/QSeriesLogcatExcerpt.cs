@@ -31,13 +31,14 @@ public static partial class QSeriesLogcatExcerpt
     [GeneratedRegex(@"mResumedActivity|topResumedActivity", RegexOptions.CultureInvariant, 2000)]
     private static partial Regex ResumedFields();
 
-    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|account|e-?mail|password|passwd|secret|bearer\s|authorization|\btoken\b(?!=)|eyJ[A-Za-z0-9_\-]{8,}\.|(?=[A-Za-z0-9+/=_\-]*\d)[A-Za-z0-9+/=_\-]{32,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    [GeneratedRegex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}|account|e-?mail|password|passwd|secret|bearer\s|authorization|\btoken\b(?!=)|eyJ[A-Za-z0-9_\-]{8,}\.|(?=[A-Za-z0-9+=_\-]*\d)[A-Za-z0-9+=_\-]{32,}", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex Drop();
 
     [GeneratedRegex("(" + SensitiveName + @"=)[^&\s""'#]*", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex SensitiveQuery();
 
-    [GeneratedRegex(@"(""" + SensitiveName + @"""\s*:\s*"")[^""]*("")", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    // Key, optional closing quote (plain or backslash-escaped), colon, then a double-quoted, escaped-quote JSON, single-quoted or bare value.
+    [GeneratedRegex(@"(" + SensitiveName + @"(?:\\?[""'])?\s*:\s*)(?:""(?:\\.|[^""\\])*""|\\""(?:[^""\\]|\\(?!""))*\\""|'[^']*'|[^\s,;&}""'\\]+)", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex SensitiveJson();
 
     /// <summary>Lines worth keeping, token query values blanked, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
@@ -50,7 +51,7 @@ public static partial class QSeriesLogcatExcerpt
             {
                 continue;
             }
-            var clean = SensitiveJson().Replace(SensitiveQuery().Replace(line, "$1<redacted>"), "$1<redacted>$2");
+            var clean = SensitiveJson().Replace(SensitiveQuery().Replace(line, "$1<redacted>"), "$1<redacted>");
             kept.Add(clean.Length > MaxLineChars ? clean[..MaxLineChars] : clean);
         }
         var total = 0;
@@ -103,13 +104,21 @@ public static partial class QSeriesLogcatExcerpt
         return "diagnostics/qseries-" + (safe.Length == 0 ? "unknown" : safe) + "-logcat.txt";
     }
 
+    /// <summary>Awaits <paramref name="work"/> but gives up at the token even when the call itself ignores it; a late fault of the abandoned task is observed.</summary>
+    private static async Task<T> Bounded<T>(Func<CancellationToken, Task<T>> work, CancellationToken token)
+    {
+        var task = work(token);
+        _ = task.ContinueWith(t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        return await task.WaitAsync(token);
+    }
+
     /// <summary>A LAN address serial (ip:port) is never printed; only USB serials reach a bundle.</summary>
     private static string Label(string serial) => serial.Contains(':') ? "network" : serial;
 
     /// <summary>Runs the four probes per serial, each bounded by <paramref name="perCall"/>, the whole collection by <paramref name="total"/>.
     /// Hitting the total returns what was gathered and marks the rest skipped; only the caller's own cancellation propagates.</summary>
     internal static async Task<IReadOnlyList<(string Serial, string Text)>> CollectAsync(
-        IReadOnlyList<string> serials, Func<string, string, CancellationToken, Task<string>> shell,
+        Func<CancellationToken, Task<IReadOnlyList<string>>> listSerials, Func<string, string, CancellationToken, Task<string>> shell,
         TimeSpan perCall, TimeSpan total, bool flashing, CancellationToken ct)
     {
         var result = new List<(string, string)>();
@@ -119,6 +128,18 @@ public static partial class QSeriesLogcatExcerpt
         }
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(total);
+        IReadOnlyList<string> serials;
+        try
+        {
+            using var listCts = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+            listCts.CancelAfter(perCall);
+            serials = await Bounded(listSerials, listCts.Token);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            var reason = ex is OperationCanceledException ? "timed out" : ex.GetType().Name;
+            return new[] { ("unavailable", "q-series logcat skipped: " + reason + "\n") };
+        }
         var probes = new (string Title, string Command, Func<string, string> Filter)[]
         {
             ("qshell package", QshellPackageCommand, FilterPackageDump),
@@ -141,7 +162,7 @@ public static partial class QSeriesLogcatExcerpt
                 cts.CancelAfter(perCall);
                 try
                 {
-                    sections.Add((title, filter(await shell(serial, command, cts.Token)), null));
+                    sections.Add((title, filter(await Bounded(t => shell(serial, command, t), cts.Token)), null));
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
