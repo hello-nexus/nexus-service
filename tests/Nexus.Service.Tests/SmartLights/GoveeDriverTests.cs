@@ -259,7 +259,7 @@ public class GoveeDriverTests : IDisposable
     }
 
     [Fact]
-    public async Task SetPower_off_turnsStripOff_andNothingReArmsItUntilOn()
+    public async Task SetPower_off_keepAliveAndDisabledWriterTicksPushNothing_untilOn()
     {
         var dir = Path.Combine(Path.GetTempPath(), "nexus-gv-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);

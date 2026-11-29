@@ -437,19 +437,27 @@ public class SmartLightProviderTests : IDisposable
         var offSending = new TaskCompletionSource<LightFrame>(TaskCreationOptions.RunContinuationsAsynchronously);
         _driver.SendGate = gate.Task;
         _driver.OnSend = f => offSending.TrySetResult(f);
+        try
+        {
+            _provider.SetPower("fake:bridge:1", false);
+            var off = await offSending.Task.WaitAsync(TimeSpan.FromSeconds(2));   // the send loop is now held on the off frame
+            Assert.False(off.On);
 
-        _provider.SetPower("fake:bridge:1", false);
-        var off = await offSending.Task.WaitAsync(TimeSpan.FromSeconds(2));   // the send loop is now held on the off frame
-        Assert.False(off.On);
+            var before = _throttle.SubmitCount;
+            _provider.SubmitEffectFrame("fake:bridge:1", new byte[16 * 3], 16, 1f);
+            Assert.Equal(before, _throttle.SubmitCount);
+            Assert.Equal(0, _throttle.Queued("fake:bridge:1"));
 
-        _provider.SubmitEffectFrame("fake:bridge:1", new byte[16 * 3], 16, 1f);
-        Assert.Equal(0, _throttle.Queued("fake:bridge:1"));
-
-        // Powering on lets effect frames through again.
-        _provider.SetPower("fake:bridge:1", true);
-        _provider.SubmitEffectFrame("fake:bridge:1", new byte[16 * 3], 16, 1f);
-        Assert.Equal(1, _throttle.Queued("fake:bridge:1"));
-        gate.SetResult();
+            // Powering on lets effect frames through again.
+            _provider.SetPower("fake:bridge:1", true);
+            before = _throttle.SubmitCount;
+            _provider.SubmitEffectFrame("fake:bridge:1", new byte[16 * 3], 16, 1f);
+            Assert.Equal(before + 1, _throttle.SubmitCount);
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
     }
 
     [Fact]

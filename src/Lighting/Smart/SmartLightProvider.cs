@@ -211,15 +211,8 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
 
     public void SetPower(string id, bool on)
     {
-        lock (_powerLock)
-        {
-            if (on) _poweredOff.Remove(id); else _poweredOff.Add(id);
-            SetPowerCore(id, on);
-        }
-    }
-
-    private void SetPowerCore(string id, bool on)
-    {
+        // Store first, outside the lock: its change subscribers must not stall the writer. An effect
+        // frame that slips in before the latch is simply replaced by the off frame pushed below.
         _store.Update(s =>
         {
             var current = s.Devices.DisabledLightingDevices;
@@ -238,7 +231,16 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
                 s.Devices.DisabledLightingDevices = next;
             }
         });
-        PushStatic(id);
+        lock (_powerLock)
+        {
+            if (on) _poweredOff.Remove(id); else _poweredOff.Add(id);
+            PushStatic(id);
+        }
+    }
+
+    private void ForgetPowerLatch(string id)
+    {
+        lock (_powerLock) _poweredOff.Remove(id);
     }
 
     public void SetBrightness(string id, int brightness)
@@ -854,6 +856,7 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
         _cache.TryRemove(id, out _);
         _plans.TryRemove(id, out _);
         _streamedStatic.TryRemove(id, out _);
+        ForgetPowerLatch(id);
         FireChanged();
     }
 
@@ -943,6 +946,7 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
             _cache.TryRemove(id, out _);
             _plans.TryRemove(id, out _);
             _streamedStatic.TryRemove(id, out _);
+            ForgetPowerLatch(id);
         }
         if (pruned.Count > 0)
         {
