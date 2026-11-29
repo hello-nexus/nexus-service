@@ -556,9 +556,9 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
     public void MaintainStreamedStatic()
     {
         if (_streamedStatic.IsEmpty) return;
-        var s = _store.Load();
+        // Fresh settings per id: a snapshot taken before a power-off would push the old color and turn the strip back on.
         foreach (var id in _streamedStatic.Keys)
-            PushStaticFrom(id, s);
+            PushStaticFrom(id, _store.Load());
     }
 
     private void PushStatic(string id) => PushStaticFrom(id, _store.Load());

@@ -259,6 +259,69 @@ public class GoveeDriverTests : IDisposable
     }
 
     [Fact]
+    public async Task SetPower_off_turnsStripOff_andNothingReArmsItUntilOn()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nexus-gv-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        using var throttle = new NetworkSendThrottle();
+        try
+        {
+            var store = new JsonConfigStore(Path.Combine(dir, "settings.json"));
+            var provider = new SmartLightProvider(new ILightDriver[] { _driver }, store, throttle);
+            var pair = await provider.PairAsync(new Nexus.Service.Models.SmartLights.PairSmartLightBody
+            {
+                Brand = "govee", Host = "127.0.0.1", StableKey = _device.DeviceId, Name = "Govee H619A",
+            }, CancellationToken.None);
+            Assert.True(pair.Ok, pair.Message);
+            provider.SetBrandEnabled("govee", true);
+            var id = $"govee:{_device.DeviceId}";
+
+            provider.SetHue(id, 0.5f);
+            await TestWait.ForAsync(() => _device.RazerPackets.Count >= 2);
+
+            provider.SetPower(id, false);
+            await TestWait.ForAsync(() => !_device.OnOff && _device.Turns.Count >= 3);
+            var packets = _device.RazerPackets.Count;
+            var turns = _device.Turns.Count;
+
+            // Writer-tick keep-alives and reachability probes while off.
+            for (var i = 0; i < 10; i++)
+            {
+                provider.MaintainStreamedStatic();
+                await Task.Delay(40);
+            }
+            var probed = await provider.GetSmartLightDtosAsync(CancellationToken.None);
+            await Task.Delay(200);
+
+            Assert.False(_device.OnOff);
+            Assert.Equal(packets, _device.RazerPackets.Count);
+            Assert.Equal(turns, _device.Turns.Count);
+            Assert.False(_device.Turns.ToArray().Last());
+            Assert.True(Assert.Single(probed.Devices).Online);   // an off strip still answers devStatus
+
+            provider.SetPower(id, true);
+            await TestWait.ForAsync(() => _device.OnOff && EnableCount() == 2);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Send_powerOffWhileStreaming_skipsModeExit_andTurnsOff()
+    {
+        var dev = PairedDevice(RazerExtra);
+        await _driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        var packets = _device.RazerPackets.Count;
+
+        await _driver.SendAsync(dev, new LightFrame(On: false, 0, 0, 0, 1f), CancellationToken.None);
+
+        await TestWait.ForAsync(() => !_device.OnOff && _device.Turns.Count >= 3);
+        Assert.Equal(packets, _device.RazerPackets.Count);
+    }
+
+    [Fact]
     public async Task SetEnabled_false_stopsStreamingDisabledDevice()
     {
         var dir = Path.Combine(Path.GetTempPath(), "nexus-gv-" + Guid.NewGuid().ToString("N"));

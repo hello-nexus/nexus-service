@@ -258,16 +258,26 @@ public sealed class GoveeDriver : ILightDriver, IDisposable
         }
 
         // Static path - leave realtime mode first so colorwc shows again.
+        var leftRealtime = false;
         if (_razerEntries.TryRemove(dev.Id, out var left))
         {
-            _coldReason[dev.Id] = "static frame";
+            leftRealtime = true;
+            _coldReason[dev.Id] = !frame.On ? "power off" : "static frame";
             left.Stop.Cancel();
-            await _client.RazerAsync(dev.Host, GoveePackets.RazerModeBase64(enable: false), ct).ConfigureAwait(false);
+            // Power off skips the mode exit: the strip drops a turn that follows it and falls back to its stored color.
+            if (frame.On)
+                await _client.RazerAsync(dev.Host, GoveePackets.RazerModeBase64(enable: false), ct).ConfigureAwait(false);
         }
 
         if (!frame.On)
         {
             await _client.TurnAsync(dev.Host, on: false, ct).ConfigureAwait(false);
+            if (leftRealtime)
+            {
+                // UDP has no ack and the strip is busy leaving the stream, so repeat once.
+                await Task.Delay(300, ct).ConfigureAwait(false);
+                await _client.TurnAsync(dev.Host, on: false, ct).ConfigureAwait(false);
+            }
             return;
         }
         await _client.TurnAsync(dev.Host, on: true, ct).ConfigureAwait(false);
