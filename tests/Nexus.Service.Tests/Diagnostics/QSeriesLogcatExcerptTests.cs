@@ -434,4 +434,53 @@ public class QSeriesLogcatExcerptTests
     {
         Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
     }
+
+    private const string Prefix = "11-29 10:23:21.023  1234  1250 ";
+
+    [Theory]
+    [InlineData("E chromium: connect to [fe80::1a2b:3cff:fe4d:5e6f]:9400 failed")]
+    [InlineData("E chromium: peer addr:fe80::1a2b:3cff:fe4d:5e6f failed")]
+    [InlineData("E chromium: ip:2001:db8::5 refused")]
+    [InlineData("E chromium: host:fe80::1 refused")]
+    [InlineData("E chromium: could not reach 192.168.1.20.")]
+    [InlineData("E chromium: WebSocket to ws://10.0.0.7:9400 closed")]
+    [InlineData("E chromium: id a1b2c3d4e5f6")]
+    [InlineData("E chromium: peer aa:bb:cc:dd:ee:ff")]
+    [InlineData("E chromium: connected to SSID x")]
+    [InlineData("E chromium: NetworkChangeNotifier wlan0 up")]
+    public void Adversarial_NetworkIdentityLinesAreDroppedInEveryMode(string body)
+    {
+        var line = Prefix + body;
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
+    }
+
+    [Theory]
+    [InlineData("I chromium: [INFO:CONSOLE(12)] \"Panel mounted\", source: http://127.0.0.1:9400/panel (12)")]
+    [InlineData("E AndroidRuntime: FATAL EXCEPTION: main")]
+    [InlineData("E AndroidRuntime: java.lang.NullPointerException: Attempt to invoke virtual method on a null object reference")]
+    [InlineData("W chromium: [WARNING:render_frame_host.cc(512)] Frame reload requested")]
+    [InlineData("I qshell: widget tree ready in 412 ms")]
+    [InlineData("E chromium: [ERROR:CONSOLE(88)] \"Uncaught TypeError: Cannot read properties of undefined (reading 'width')\", source: http://127.0.0.1:9400/assets/index.js (88)")]
+    [InlineData("W ReactNativeJS: Running \"qshell\" with {\"rootTag\":1}")]
+    [InlineData("E chromium: [ERROR:gpu_process_host.cc(995)] GPU process exited unexpectedly: exit status 139")]
+    [InlineData("I ActivityManager: Start proc 1234:com.hellonexus.qshell/u0a54 for activity")]
+    [InlineData("W WebView: Loading http://127.0.0.1:9400/panel/phone finished")]
+    public void Adversarial_PlainWebStackLinesAreKeptInEveryMode(string body)
+    {
+        var line = Prefix + body;
+        Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
+        Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true));
+        Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
+    }
+
+    [Fact]
+    public void ErrorsOnly_FullPrefixLineKeptWithoutTheAddressAndDroppedWith()
+    {
+        var with = Prefix + "E chromium: connect to [fe80::1]:9400 failed";
+        var without = Prefix + "E chromium: connect failed";
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(with, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
+        Assert.Equal(without, QSeriesLogcatExcerpt.FilterLogcat(without, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
+    }
 }
