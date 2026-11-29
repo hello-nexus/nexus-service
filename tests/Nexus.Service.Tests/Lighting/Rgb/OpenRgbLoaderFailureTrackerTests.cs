@@ -32,7 +32,7 @@ public class OpenRgbLoaderFailureTrackerTests
     [Fact]
     public void GivesUpAfterConsecutiveLoaderFailures()
     {
-        var t = new OpenRgbLoaderFailureTracker();
+        var t = new OpenRgbLoaderFailureTracker(engaged: true);
         for (var i = 1; i < OpenRgbLoaderFailureTracker.MaxConsecutive; i++)
         {
             Assert.False(t.RecordExit(InvalidImageFormat));
@@ -46,7 +46,7 @@ public class OpenRgbLoaderFailureTrackerTests
     [Fact]
     public void FirstFailureOfARunIsFlaggedOnce()
     {
-        var t = new OpenRgbLoaderFailureTracker();
+        var t = new OpenRgbLoaderFailureTracker(engaged: true);
         t.RecordExit(DllNotFound);
         Assert.True(t.IsFirstInRun);
         t.RecordExit(DllNotFound);
@@ -56,7 +56,7 @@ public class OpenRgbLoaderFailureTrackerTests
     [Fact]
     public void OrdinaryExitBreaksTheRun()
     {
-        var t = new OpenRgbLoaderFailureTracker();
+        var t = new OpenRgbLoaderFailureTracker(engaged: true);
         t.RecordExit(InvalidImageFormat);
         t.RecordExit(InvalidImageFormat);
         Assert.False(t.RecordExit(1));
@@ -67,7 +67,7 @@ public class OpenRgbLoaderFailureTrackerTests
     [Fact]
     public void ResetReArmsRespawning()
     {
-        var t = new OpenRgbLoaderFailureTracker();
+        var t = new OpenRgbLoaderFailureTracker(engaged: true);
         for (var i = 0; i < OpenRgbLoaderFailureTracker.MaxConsecutive; i++)
         {
             t.RecordExit(InvalidImageFormat);
@@ -78,5 +78,16 @@ public class OpenRgbLoaderFailureTrackerTests
 
         Assert.False(t.GivenUp);
         Assert.False(t.RecordExit(InvalidImageFormat));
+    }
+
+    [Fact]
+    public void DisengagedTrackerNeverGivesUp()
+    {
+        var t = new OpenRgbLoaderFailureTracker(engaged: false);
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.False(t.RecordExit(InvalidImageFormat));
+        }
+        Assert.False(t.GivenUp);
     }
 }

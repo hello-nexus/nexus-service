@@ -116,9 +116,9 @@ ErrorExecutingProgram=Setup could not run this file:%n%1%n%n{#AntivirusCause}%n%
 Type: filesandordirs; Name: "{app}\tools\gamesync"
 
 [Files]
-; openrgb\PawnIOLib.dll and the openrgb-arm64 payload are split out below: the PawnIO 2.2.0
-; copy imports ntoskrnl.exe, which an emulated x64 OpenRGB-headless.exe cannot load on an
-; ARM64 OS (exit 0xC000007B), so ARM64 gets the ntdll-only stub in its place.
+; openrgb\PawnIOLib.dll and the openrgb-arm64 payload are split out below: the regular copy
+; imports from the native kernel image, which an emulated x64 OpenRGB-headless.exe cannot load
+; on an ARM64 OS, so ARM64 gets the user-mode-only stub in its place.
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "openrgb-arm64,openrgb\PawnIOLib.dll"; Flags: recursesubdirs createallsubdirs ignoreversion; BeforeInstall: UnlockTarget
 Source: "{#PublishDir}\openrgb\PawnIOLib.dll"; DestDir: "{app}\openrgb"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget; Check: not IsArm64
 Source: "{#PublishDir}\openrgb-arm64\PawnIOLib.dll"; DestDir: "{app}\openrgb"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget; Check: IsArm64

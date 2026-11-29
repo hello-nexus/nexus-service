@@ -1,9 +1,12 @@
 PawnIOLib.dll (4 KB loader stub) for OpenRGB-headless on Windows ARM64
 
 Source: dependencies/PawnIO/PawnIOLib.dll in the openrgb-headless repo
-        (nexus-rgb/openrgb-headless), the PawnIO user-mode wrapper
-        (https://github.com/namazso/PawnIO, GPL-2.0 with the linking exception
-        described in ..\pawnio\NOTICE).
+        (nexus-rgb/openrgb-headless), added in commit 30a250c7df4b38380b24eacd871eaa75d125b9b3
+        (May 2025) and unchanged since. It is the prebuilt user-mode PawnIOLib
+        namazso PawnIOLib (https://github.com/namazso/PawnIO), licensed
+        LGPL-2.1-or-later (see the header in dependencies/PawnIO/PawnIOLib.h).
+        The exact PawnIO release it was built from is not recorded in that
+        repo's history. Attribution for PawnIO itself is in ..\pawnio\NOTICE.
 
 Why: the 2.2.0 PawnIOLib.dll in ..\pawnio\ imports __chkstk from ntoskrnl.exe.
 On ARM64 Windows that is the native ARM64 kernel image, which the emulated x64

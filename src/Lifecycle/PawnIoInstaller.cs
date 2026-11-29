@@ -22,7 +22,7 @@ public enum PawnIoInstallResult
     UpgradeStagedPendingReboot,
     UserDenied,
     Failed,
-    NotApplicable, // non-Windows
+    NotApplicable, // non-Windows, or an ARM64 OS with no PawnIO driver
 }
 
 /// <summary>

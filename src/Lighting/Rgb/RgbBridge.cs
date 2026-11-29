@@ -1239,6 +1239,7 @@ public sealed class RgbBridge : IDisposable
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
             await Task.Delay(500).ConfigureAwait(false);
+            _proc.ResetLoaderFailures();
             _proc.Start();
             // The one deadline that notices a daemon which never lists its devices; the commit or a finished pass disarms it.
             if (Volatile.Read(ref _expectedDevices) > 0)
