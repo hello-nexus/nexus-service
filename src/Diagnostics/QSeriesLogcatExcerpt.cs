@@ -12,7 +12,9 @@ public static partial class QSeriesLogcatExcerpt
     /// <summary>Per-adb-call bound so a wedged panel never blocks the export.</summary>
     internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(8);
 
-    internal const string LogcatCommand = "logcat -d -t 2000";
+    internal const string PidCommand = "pidof com.hellonexus.qshell || ps -A | grep com.hellonexus.qshell";
+    internal const string ScopedLogcatCommandFormat = "logcat -d -v threadtime -t 2000 --pid={0}";
+    internal const string ErrorLogcatCommand = "logcat -d -v threadtime -t 300 '*:E'";
     internal const string QshellPackageCommand = "dumpsys package com.hellonexus.qshell";
     internal const string WebViewPackageCommand = "dumpsys package com.android.webview";
     internal const string ActivityCommand = "dumpsys activity activities";
@@ -20,6 +22,14 @@ public static partial class QSeriesLogcatExcerpt
     internal const int MaxLineChars = 400;
     internal static readonly TimeSpan TotalBudget = TimeSpan.FromSeconds(20);
 
+
+    // Per-frame and compositor chatter, which drowns the tail; matched anywhere in the line.
+    [GeneratedRegex(@"BufferQueueProducer|BufferQueueConsumer|BLASTBufferQueue|SurfaceFlinger|Choreographer|GraphicBuffer|OpenGLRenderer|HWUI|SurfaceView|ViewRootImpl", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex Noise();
+
+    // Bracketed surface and window names such as [com.hellonexus.qshell/...MainActivity#0] must never count as the process or tag.
+    [GeneratedRegex(@"\[[^\]]*\]", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex Bracketed();
 
     [GeneratedRegex(@"chromium|cr_|ReactNativeJS|ReactNative|console|qshell|WebView|AndroidRuntime|FATAL|ActivityManager.*qshell", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex Keep();
@@ -72,8 +82,13 @@ public static partial class QSeriesLogcatExcerpt
     [GeneratedRegex(@"(?<![A-Za-z])(?:token|key|sig|auth|code|secret|password)(?![a-z])|(?-i:(?<=[a-z])(?:Token|Key|Sig|Auth|Code|Secret|Password)(?![a-z]))", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex SensitiveName();
 
+    // One-word compounds (apikey, accesstoken, clientsecret) and cookies, matched anywhere in a word; false positives such as author are accepted.
+    [GeneratedRegex(@"token|secret|passw|cookie|apikey|credential|bearer|session|auth", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex SensitiveSubstring();
+
     /// <summary>Lines worth keeping, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
-    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default)
+    /// <param name="scoped">True for output already limited to the qshell process or to errors, where every non-noise line is kept; otherwise lines must match the relevant tags.</param>
+    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default, bool scoped = false)
     {
         var kept = new List<string>();
         var truncated = false;
@@ -86,7 +101,7 @@ public static partial class QSeriesLogcatExcerpt
             }
             // Match on a window past the cap so a secret straddling the cut is seen whole, yet every regex runs on bounded input.
             var line = full.Length > MaxLineChars + MatchWindowExtra ? full[..(MaxLineChars + MatchWindowExtra)] : full;
-            if (!Keep().IsMatch(line) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || HasOpaqueBlob(line))
+            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
@@ -207,38 +222,78 @@ public static partial class QSeriesLogcatExcerpt
             var reason = ex is OperationCanceledException ? "timed out" : ex.GetType().Name;
             return new[] { ("unavailable", "q-series logcat skipped: " + reason + "\n") };
         }
-        var probes = new (string Title, string Command, Func<string, string> Filter)[]
-        {
-            ("qshell package", QshellPackageCommand, FilterPackageDump),
-            ("webview package", WebViewPackageCommand, FilterPackageDump),
-            ("resumed activity", ActivityCommand, FilterActivityDump),
-            ("logcat", LogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token)),
-        };
         foreach (var serial in serials)
         {
             var sections = new List<(string Title, string? Body, string? Error)>();
-            foreach (var (title, command, filter) in probes)
+            async Task<string?> Probe(string title, string command, Func<string, string> filter)
             {
                 ct.ThrowIfCancellationRequested();
                 if (budget.IsCancellationRequested)
                 {
                     sections.Add((title, null, "export time limit"));
-                    continue;
+                    return null;
                 }
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
                 cts.CancelAfter(perCall);
                 try
                 {
-                    sections.Add((title, filter(await Bounded(t => shell(serial, command, t), cts.Token)), null));
+                    var raw = await Bounded(t => shell(serial, command, t), cts.Token);
+                    sections.Add((title, filter(raw), null));
+                    return raw;
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested)
                 {
                     sections.Add((title, null, budget.IsCancellationRequested ? "export time limit" : ex is OperationCanceledException ? "timed out" : ex.GetType().Name));
+                    return null;
                 }
             }
+            await Probe("qshell package", QshellPackageCommand, FilterPackageDump);
+            await Probe("webview package", WebViewPackageCommand, FilterPackageDump);
+            await Probe("resumed activity", ActivityCommand, FilterActivityDump);
+            string? pidRaw = null;
+            var pidTitle = "qshell process";
+            var pidIndex = sections.Count;
+            pidRaw = await Probe(pidTitle, PidCommand, raw => ParsePid(raw) is { } p ? "pid " + p : "");
+            if (pidRaw is not null)
+            {
+                sections.RemoveAt(pidIndex);
+                if (ParsePid(pidRaw) is { } pid)
+                {
+                    await Probe("logcat (qshell process)", string.Format(System.Globalization.CultureInfo.InvariantCulture, ScopedLogcatCommandFormat, pid),
+                        raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true));
+                }
+                else
+                {
+                    sections.Add(("logcat (qshell process)", null, "qshell is not running (no process id)"));
+                }
+            }
+            await Probe("logcat (system errors)", ErrorLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true));
             result.Add((serial, Compose(serial, sections)));
         }
         return result;
+    }
+
+
+    /// <summary>The first process id in <c>pidof</c> output, or in a <c>ps</c> row (second column) naming the package; null when none.</summary>
+    internal static int? ParsePid(string output)
+    {
+        foreach (var line in Lines(output))
+        {
+            var parts = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0)
+            {
+                continue;
+            }
+            if (parts.All(p => p.All(char.IsAsciiDigit)) && int.TryParse(parts[0], out var direct) && direct > 0)
+            {
+                return direct;
+            }
+            if (parts.Length > 1 && line.Contains("com.hellonexus.qshell", StringComparison.Ordinal) && int.TryParse(parts[1], out var column) && column > 0)
+            {
+                return column;
+            }
+        }
+        return null;
     }
 
     private static string GrepLines(string raw, Regex pattern) =>

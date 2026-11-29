@@ -115,7 +115,7 @@ public class QSeriesLogcatExcerptTests
         var r = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
             async (s, cmd, t) =>
             {
-                if (cmd == QSeriesLogcatExcerpt.LogcatCommand)
+                if (cmd == QSeriesLogcatExcerpt.ErrorLogcatCommand)
                 {
                     await Task.Delay(Timeout.Infinite, t);
                 }
@@ -141,7 +141,7 @@ public class QSeriesLogcatExcerptTests
             },
             System.TimeSpan.FromSeconds(30), System.TimeSpan.FromMilliseconds(150), false, CancellationToken.None);
         Assert.Equal(2, r.Count);
-        Assert.DoesNotContain("skipped", r[0].Text);
+        Assert.DoesNotContain("export time limit", r[0].Text);
         Assert.Contains("skipped: export time limit", r[1].Text);
     }
 
@@ -300,6 +300,77 @@ public class QSeriesLogcatExcerptTests
     [InlineData("I/qshell: unicode font loaded, keyboard ready, design signal ok")]
     [InlineData("E/AndroidRuntime: FATAL EXCEPTION: main")]
     public void FilterLogcat_KeepsPlainLines(string line)
+    {
+        Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
+    }
+
+    [Fact]
+    public void FilterLogcat_DropsFrameNoiseEvenOnQshellSurfaceLines()
+    {
+        var noise = "11-28 12:00:00.123  100  100 D BufferQueueProducer: queueBuffer: fps=55 [com.hellonexus.qshell/com.hellonexus.qshell.MainActivity#0]";
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(noise));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(noise, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true));
+        var surfaceOnly = "11-28 12:00:00.123  100  100 I Other: shown [com.hellonexus.qshell/Main#0]";
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(surfaceOnly));
+    }
+
+    [Fact]
+    public void FilterLogcat_ScopedKeepsChromiumConsoleLineAndPlainAppLines()
+    {
+        var raw = "11-28 12:00:00.123  4321  4321 I chromium: [INFO:CONSOLE(7)] \"panel loaded\", source: app (7)\n"
+            + "11-28 12:00:00.456  4321  4321 W SomeTag: app message";
+        Assert.Equal(2, QSeriesLogcatExcerpt.FilterLogcat(raw, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true).Split('\n').Length);
+    }
+
+    [Theory]
+    [InlineData("4321\n", 4321)]
+    [InlineData("u0_a12  4321  1 1000 500 0 0 S com.hellonexus.qshell", 4321)]
+    [InlineData("", null)]
+    [InlineData("com.hellonexus.qshell: not found", null)]
+    public void ParsePid_ReadsPidofOrPsOutput(string output, int? expected)
+    {
+        Assert.Equal(expected, QSeriesLogcatExcerpt.ParsePid(output));
+    }
+
+    [Fact]
+    public async Task CollectAsync_ScopesLogcatToThePidAndNotesAMissingPid()
+    {
+        var commands = new List<string>();
+        var r = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
+            (s, cmd, t) =>
+            {
+                commands.Add(cmd);
+                return Task.FromResult(cmd == QSeriesLogcatExcerpt.PidCommand ? "4321\n" : cmd.StartsWith("logcat") ? "11-28 12:00:00.1  4321  4321 I chromium: hello" : "");
+            },
+            System.TimeSpan.FromSeconds(1), System.TimeSpan.FromSeconds(5), false, CancellationToken.None);
+        Assert.Contains("logcat -d -v threadtime -t 2000 --pid=4321", commands);
+        Assert.Contains("chromium: hello", Assert.Single(r).Text);
+
+        var missing = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
+            (s, cmd, t) => Task.FromResult(cmd.StartsWith("logcat") ? "11-28 12:00:00.1  9  9 E Tag: boom" : ""),
+            System.TimeSpan.FromSeconds(1), System.TimeSpan.FromSeconds(5), false, CancellationToken.None);
+        var text = Assert.Single(missing).Text;
+        Assert.Contains("qshell is not running", text);
+        Assert.Contains("Tag: boom", text);
+    }
+
+    [Theory]
+    [InlineData("I/chromium: GET https://h/v1?apikey=Zx81kQ")]
+    [InlineData("I/chromium: AUTHTOKEN=v")]
+    [InlineData("I/chromium: accesstoken=v")]
+    [InlineData("I/chromium: clientsecret=v")]
+    [InlineData("I/chromium: Cookie: sid=v")]
+    [InlineData("I/chromium: Set-Cookie: x=y")]
+    public void FilterLogcat_DropsOneWordCompoundsAndCookies(string line)
+    {
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line));
+        Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(line, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true));
+    }
+
+    [Theory]
+    [InlineData("I/chromium: keyboard ready")]
+    [InlineData("I/chromium: unicode font loaded")]
+    public void FilterLogcat_KeepsKeyboardAndUnicodeLines(string line)
     {
         Assert.Equal(line, QSeriesLogcatExcerpt.FilterLogcat(line));
     }
