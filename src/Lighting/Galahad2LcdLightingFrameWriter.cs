@@ -105,7 +105,7 @@ public sealed class Galahad2LcdLightingFrameWriter : BackgroundService
             if (_engine.Live.Enabled)
             {
                 DeviceColorAdjust.For(pref).ApplyUnordered(src[0], src[1], src[2], brightness, out var lr, out var lg, out var lb);
-                DeviceColorAdjust.For(pref).ApplyUnordered(src[0], src[1], src[2], 1.0, out var pr, out var pg, out var pb);
+                DeviceColorAdjust.For(pref).ApplyUnordered(src[0], src[1], src[2], brightness > 0.0 ? 1.0 : 0.0, out var pr, out var pg, out var pb);
                 _engine.Live.ReportSolid(id, lr, lg, lb, frame.LedCount, pr, pg, pb);
             }
         }

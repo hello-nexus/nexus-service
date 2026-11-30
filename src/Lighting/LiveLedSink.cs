@@ -31,7 +31,7 @@ public sealed class LiveLedSink
         public int Length = -1;
         public long StampMs;
         public byte[] Staged = Array.Empty<byte>();
-        // The same LEDs with the color trim applied and no brightness, for the dashboard strip.
+        // The same LEDs with the color trim applied and no brightness (black while the multiplier is zero), for the dashboard strip.
         public byte[] Plain = Array.Empty<byte>();
         public byte[] StagedPlain = Array.Empty<byte>();
         public int StagedLength = -1;
@@ -104,7 +104,7 @@ public sealed class LiveLedSink
             else
             {
                 Compute(dst, src, count, mul, adjust, scale);
-                Compute(plain, src, count, 1.0, adjust, scale);
+                Compute(plain, src, count, mul > 0.0 ? 1.0 : 0.0, adjust, scale);
             }
             if (staged)
             {
