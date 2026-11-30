@@ -270,7 +270,11 @@ public sealed class CorsairLinkLcd
             var replacement = false;
             if (_poisoned.Count > 0)
             {
-                var resolved = ResolveReplacement(jpeg);
+                var resolved = ResolveReplacement(jpeg, out var skip);
+                if (skip)
+                {
+                    return true;
+                }
                 if (resolved is not null)
                 {
                     payload = resolved;
@@ -328,7 +332,7 @@ public sealed class CorsairLinkLcd
                 if (!wrote)
                 {
                     if (slowCount > 0) ReportStall(slowStartTs, slowTicks, total, slowChunk, slowCount, slowThread, ok: false, _device.LastWriteError);
-                    NoteWedgeSuspect(payload, replacement);
+                    if (_failedWrites == 0) NoteWedgeSuspect(payload, replacement);
                     if (++_failedWrites >= FailedWritesBeforeDrop) DropDevice();
                     return false;
                 }
@@ -343,7 +347,7 @@ public sealed class CorsairLinkLcd
                 NoteWedgeSuspect(payload, replacement);
                 ForgetLastSent();
             }
-            else
+            else if (_hostMode)
             {
                 RememberSent(payload);
             }
@@ -367,6 +371,7 @@ public sealed class CorsairLinkLcd
     private long _lastSentMs;
     // Hashes of JPEGs whose send failed or stalled; never put on the wire again.
     private readonly HashSet<string> _poisoned = new();
+    private readonly Queue<string> _poisonOrder = new();
     private readonly Dictionary<string, RetryState> _retries = new();
 
     private sealed class RetryState
@@ -398,9 +403,10 @@ public sealed class CorsairLinkLcd
     internal static string HashFrame(ReadOnlySpan<byte> jpeg) =>
         Convert.ToHexString(SHA256.HashData(jpeg).AsSpan(0, 8)).ToLowerInvariant();
 
-    // Null when this JPEG is fine to send as is.
-    private byte[]? ResolveReplacement(ReadOnlySpan<byte> jpeg)
+    // Null when this JPEG is fine to send as is; skip when no unpoisoned variant exists, so nothing is sent.
+    private byte[]? ResolveReplacement(ReadOnlySpan<byte> jpeg, out bool skip)
     {
+        skip = false;
         var hash = HashFrame(jpeg);
         if (!_poisoned.Contains(hash)) return null;
         if (!_retries.TryGetValue(hash, out var state))
@@ -411,8 +417,12 @@ public sealed class CorsairLinkLcd
         while (true)
         {
             state.Bytes ??= JpegRequality.Reencode(jpeg, RetryQualities[state.Step]);
-            if (state.Bytes is null) return null;
-            if (!_poisoned.Contains(HashFrame(state.Bytes)) || state.Step >= RetryQualities.Length - 1)
+            if (state.Bytes is null || (_poisoned.Contains(HashFrame(state.Bytes)) && state.Step >= RetryQualities.Length - 1))
+            {
+                skip = true;
+                return null;
+            }
+            if (!_poisoned.Contains(HashFrame(state.Bytes)))
             {
                 return state.Bytes;
             }
@@ -424,13 +434,17 @@ public sealed class CorsairLinkLcd
     private void NoteWedgeSuspect(ReadOnlySpan<byte> payload, bool replacement)
     {
         ForgetLastSent();
-        if (_poisoned.Count >= MaxTrackedFrames)
-        {
-            _poisoned.Clear();
-            _retries.Clear();
-        }
         var hash = HashFrame(payload);
-        _poisoned.Add(hash);
+        if (_poisoned.Add(hash))
+        {
+            _poisonOrder.Enqueue(hash);
+            while (_poisonOrder.Count > MaxTrackedFrames)
+            {
+                var oldest = _poisonOrder.Dequeue();
+                _poisoned.Remove(oldest);
+                _retries.Remove(oldest);
+            }
+        }
         string quality;
         if (replacement)
         {
