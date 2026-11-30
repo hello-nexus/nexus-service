@@ -1110,8 +1110,8 @@ public class JsonConfigStoreMigrationTests : IDisposable
     }
 
     /// <summary>
-    /// v33: a v32 file with the 4% firmware level and a 100% zone card (the case that looked dark on the
-    /// Lighting page) keeps the 4% the keyboard showed; the stored zone levels no longer matter.
+    /// v33: a v32 file with a dim firmware level and a full zone card (the case that looked dark on the
+    /// Lighting page) keeps the level the keyboard showed; the stored zone levels no longer matter.
     /// </summary>
     [Theory]
     [InlineData(4, 100, 100, 4)]
@@ -1123,6 +1123,7 @@ public class JsonConfigStoreMigrationTests : IDisposable
             $$"""
             {
               "schemaVersion": 32,
+              "featuresOnboardingCompleted": true,
               "keeb": { "firmwareLighting": { "animationMode": "Static", "speed": "Standard", "direction": "LeftToRight", "brightness": {{firmware}} } },
               "devices": { "lightingDevicePrefs": {
                 "keeb:2204A0001:keys": { "brightness": {{keys}}, "hue": 0, "saturation": 1 },
@@ -1150,7 +1151,7 @@ public class JsonConfigStoreMigrationTests : IDisposable
     public void Load_KeebSharedBrightness_ALevelChosenAfterTheFoldSurvivesARestart()
     {
         File.WriteAllText(_settingsPath,
-            """{ "schemaVersion": 32, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:2204A0001:keys": { "brightness": 50 } } } }""");
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:2204A0001:keys": { "brightness": 50 } } } }""");
 
         var first = new JsonConfigStore(_settingsPath);
         try
@@ -1171,6 +1172,24 @@ public class JsonConfigStoreMigrationTests : IDisposable
         finally
         {
             second.Dispose();
+        }
+    }
+
+    /// <summary>A keys card that was disabled never scaled the stream, so a firmware-animation user keeps the firmware level.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_ADisabledKeysCardDoesNotDimTheFirmwareLevel()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "disabledLightingDevices": ["keeb:2204A0001:keys"], "lightingDevicePrefs": { "keeb:2204A0001:keys": { "brightness": 0 } } } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(80, store.Load().Keeb.FirmwareLighting.Brightness);
+        }
+        finally
+        {
+            store.Dispose();
         }
     }
 

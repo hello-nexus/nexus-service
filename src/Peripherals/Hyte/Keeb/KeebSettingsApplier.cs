@@ -27,7 +27,7 @@ namespace Nexus.Service.Peripherals.Hyte.Keeb;
 /// changes the global master only (<see cref="HandleEncoderScroll"/>,
 /// <see cref="PollKnobToGlobal"/>): the level never flows into global.
 /// </summary>
-public sealed class KeebSettingsApplier
+public sealed class KeebSettingsApplier : IDisposable
 {
     private readonly KeebHub _hub;
     private readonly IConfigStore _store;
@@ -377,24 +377,90 @@ public sealed class KeebSettingsApplier
     public bool ApplyGated(Action<NexusSettings> mutate)
     {
         bool written;
+        bool changed;
         lock (_gate)
         {
+            var before = _store.Load().Keeb.FirmwareLighting.Brightness;
             _store.Update(mutate);
+            changed = _store.Load().Keeb.FirmwareLighting.Brightness != before;
             written = !_streaming && Apply();
         }
-        // The device page and the lighting cards read the same settings, so both refetch on this topic.
-        PanelTopics.BroadcastLighting(_panel);
+        if (changed) BroadcastBrightness();
         return written;
     }
 
+    /// <summary>Minimum spacing of the settings-page writes a brightness drag causes; the last value is always written.</summary>
+    internal int BrightnessWriteIntervalMs { get; set; } = 50;
+    private System.Threading.Timer? _brightTimer;
+    private bool _brightWritePending;
+    private bool _brightTimerArmed;
+    private long _lastBrightWriteMs = long.MinValue / 2;
+
     /// <summary>
     /// Set the keeb's one brightness from a lighting card: the same stored value and firmware byte the
-    /// device page slider writes (FirmwareLighting.Brightness), gated the same way against a stream.
+    /// device page slider writes (FirmwareLighting.Brightness), gated the same way against a stream. The value
+    /// is stored at once; the settings-page write is coalesced (the first goes out immediately, the rest of a
+    /// drag leave at a bounded rate, and the final value always lands). Nothing is stored, written or broadcast
+    /// when the value is unchanged, so a scope that names several keeb zones costs one write.
     /// </summary>
     public bool SetSharedBrightness(int percent)
     {
         var level = Math.Clamp(percent, 0, 100);
-        return ApplyGated(s => s.Keeb.FirmwareLighting.Brightness = level);
+        var written = false;
+        lock (_gate)
+        {
+            if (_store.Load().Keeb.FirmwareLighting.Brightness == level) return false;
+            _store.Update(s => s.Keeb.FirmwareLighting.Brightness = level);
+            var now = Clock();
+            var wait = _lastBrightWriteMs + BrightnessWriteIntervalMs - now;
+            if (wait <= 0 && !_brightTimerArmed)
+            {
+                _lastBrightWriteMs = now;
+                _brightWritePending = false;
+                written = !_streaming && Apply();
+            }
+            else
+            {
+                _brightWritePending = true;
+                if (!_brightTimerArmed)
+                {
+                    _brightTimerArmed = true;
+                    _brightTimer ??= new System.Threading.Timer(_ => FlushBrightnessWrite(), null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+                    _brightTimer.Change(Math.Max(wait, 1), System.Threading.Timeout.Infinite);
+                }
+            }
+        }
+        BroadcastBrightness();
+        return written;
+    }
+
+    /// <summary>The lighting cards and the device page both show the one brightness, each on its own topic.</summary>
+    private void BroadcastBrightness()
+    {
+        PanelTopics.BroadcastLighting(_panel);
+        PanelTopics.BroadcastKeeb(_panel);
+    }
+
+    /// <summary>Writes the settings page for a coalesced brightness change, unless a stream owns the device (the writer writes the page when it stops).</summary>
+    internal void FlushBrightnessWrite()
+    {
+        lock (_gate)
+        {
+            _brightTimerArmed = false;
+            if (!_brightWritePending) return;
+            _brightWritePending = false;
+            _lastBrightWriteMs = Clock();
+            if (!_streaming) Apply();
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            _brightTimer?.Dispose();
+            _brightTimer = null;
+        }
     }
 
     /// <summary>

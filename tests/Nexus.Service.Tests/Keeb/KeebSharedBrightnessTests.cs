@@ -14,7 +14,7 @@ public class KeebSharedBrightnessTests
 
     private static NexusSettings Settings(int firmware, int keys, int underglow)
     {
-        var s = new NexusSettings();
+        var s = new NexusSettings { FeaturesOnboardingCompleted = true };
         s.Keeb.FirmwareLighting.Brightness = firmware;
         s.Devices.LightingDevicePrefs[Hub + ":keys"] = new LightingDevicePreference { Brightness = keys };
         s.Devices.LightingDevicePrefs[Hub + ":underglow"] = new LightingDevicePreference { Brightness = underglow };
@@ -82,10 +82,107 @@ public class KeebSharedBrightnessTests
     [Fact]
     public void Fold_without_a_stored_keys_level_leaves_the_firmware_level()
     {
-        var doc = new NexusSettings();
+        var doc = new NexusSettings { FeaturesOnboardingCompleted = true };
         doc.Keeb.FirmwareLighting.Brightness = 55;
 
         Assert.False(KeebSharedBrightness.Apply(doc));
         Assert.Equal(55, doc.Keeb.FirmwareLighting.Brightness);
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("uncontrolled")]
+    [InlineData("lighting off")]
+    [InlineData("not onboarded")]
+    public void Fold_leaves_the_firmware_level_when_the_keys_zone_never_scaled_what_the_user_saw(string why)
+    {
+        var doc = Settings(firmware: 80, keys: 0, underglow: 100);
+        switch (why)
+        {
+            case "disabled": doc.Devices.DisabledLightingDevices.Add(Hub + ":keys"); break;
+            case "uncontrolled": doc.Devices.UncontrolledLightingDevices.Add(Hub + ":keys"); break;
+            case "lighting off": doc.Features.Lighting = false; break;
+            default: doc.FeaturesOnboardingCompleted = false; break;
+        }
+
+        KeebSharedBrightness.Apply(doc);
+
+        Assert.Equal(80, doc.Keeb.FirmwareLighting.Brightness);
+        Assert.Equal(100, doc.KeebSharedBrightnessFoldPercent);
+    }
+
+    [Fact]
+    public void A_controlled_keys_card_at_zero_folds_to_zero_because_the_keyboard_showed_black()
+    {
+        var doc = Settings(firmware: 80, keys: 0, underglow: 100);
+
+        KeebSharedBrightness.Apply(doc);
+
+        Assert.Equal(0, doc.Keeb.FirmwareLighting.Brightness);
+    }
+
+    [Fact]
+    public void Folding_twice_changes_nothing_the_second_time()
+    {
+        var doc = Settings(firmware: 80, keys: 50, underglow: 100);
+
+        Assert.True(KeebSharedBrightness.Apply(doc));
+        Assert.Equal(40, doc.Keeb.FirmwareLighting.Brightness);
+        Assert.Equal(100, doc.Devices.LightingDevicePrefs[Hub + ":keys"].Brightness);
+        Assert.Equal(50, doc.KeebSharedBrightnessFoldPercent);
+
+        Assert.False(KeebSharedBrightness.Apply(doc));
+        Assert.Equal(40, doc.Keeb.FirmwareLighting.Brightness);
+        Assert.Equal(50, doc.KeebSharedBrightnessFoldPercent);
+    }
+
+    [Fact]
+    public void Several_keys_prefs_fold_the_first_keeb_by_id_whatever_the_insertion_order()
+    {
+        var a = Settings(firmware: 80, keys: 100, underglow: 100);
+        a.Devices.LightingDevicePrefs.Clear();
+        a.Devices.LightingDevicePrefs["keeb:B:keys"] = new LightingDevicePreference { Brightness = 10 };
+        a.Devices.LightingDevicePrefs["keeb:A:keys"] = new LightingDevicePreference { Brightness = 50 };
+        var b = Settings(firmware: 80, keys: 100, underglow: 100);
+        b.Devices.LightingDevicePrefs.Clear();
+        b.Devices.LightingDevicePrefs["keeb:A:keys"] = new LightingDevicePreference { Brightness = 50 };
+        b.Devices.LightingDevicePrefs["keeb:B:keys"] = new LightingDevicePreference { Brightness = 10 };
+
+        KeebSharedBrightness.Apply(a);
+        KeebSharedBrightness.Apply(b);
+
+        Assert.Equal(40, a.Keeb.FirmwareLighting.Brightness);
+        Assert.Equal(40, b.Keeb.FirmwareLighting.Brightness);
+    }
+
+    [Fact]
+    public void A_custom_partition_folds_the_first_zone_that_covers_the_keys()
+    {
+        var doc = Settings(firmware: 80, keys: 10, underglow: 100);
+        doc.Devices.ZonePartitions[Hub] = new List<ZoneDef>
+        {
+            new() { Name = "Glow", Slices = { new ZoneSlice { Segment = 1, Start = 0, Count = KeebLayout.SurroundLedCount } } },
+            new() { Name = "Keys", Slices = { new ZoneSlice { Segment = 0, Start = 0, Count = 87 } } },
+        };
+        doc.Devices.LightingDevicePrefs[Hub + ":z0"] = new LightingDevicePreference { Brightness = 20 };
+        doc.Devices.LightingDevicePrefs[Hub + ":z1"] = new LightingDevicePreference { Brightness = 50 };
+
+        KeebSharedBrightness.Apply(doc);
+
+        Assert.Equal(40, doc.Keeb.FirmwareLighting.Brightness);
+    }
+
+    [Fact]
+    public void A_profile_file_folds_the_recorded_factor_once_and_a_stamped_file_is_left_alone()
+    {
+        var file = new NexusSettings { SchemaVersion = 32 };
+        file.Keeb.FirmwareLighting.Brightness = 80;
+
+        Assert.True(KeebSharedBrightness.ApplyProfile(file, 50));
+        Assert.Equal(40, file.Keeb.FirmwareLighting.Brightness);
+        Assert.Equal(NexusSettings.CurrentSchemaVersion, file.SchemaVersion);
+
+        Assert.False(KeebSharedBrightness.ApplyProfile(file, 50));
+        Assert.Equal(40, file.Keeb.FirmwareLighting.Brightness);
     }
 }

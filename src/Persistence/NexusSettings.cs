@@ -115,6 +115,9 @@ public sealed class NexusSettings
     /// <summary>One-time flag: profile files have had their keys zone level and firmware level folded into the one shared keeb brightness (<see cref="KeebSharedBrightness"/>). Workstation-level, not profile-scoped.</summary>
     public bool KeebSharedBrightnessProfilesMigrated { get; set; }
 
+    /// <summary>The keys zone level the workstation fold applied, kept so the profile files fold the same factor (<see cref="KeebSharedBrightness"/>). Full when nothing was folded.</summary>
+    public int KeebSharedBrightnessFoldPercent { get; set; } = 100;
+
     /// <summary>OTA self-update settings. NOT profile-scoped: workstation-level.</summary>
     public UpdateSettings Update { get; set; } = new();
 
