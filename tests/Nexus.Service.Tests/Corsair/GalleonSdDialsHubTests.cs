@@ -112,6 +112,41 @@ public class GalleonSdDialsHubTests
     }
 
     [Fact]
+    public void A_healthy_stream_sends_autonomous_off_once_and_never_again()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+
+        for (var i = 1; i <= 130; i++)
+        {
+            Advance(1);
+            hub.WriteFrame(Solid((byte)i));
+        }
+
+        Assert.Single(Sent(hid.Device, FakeLampArrayDevice.Ctrl));
+    }
+
+    [Fact]
+    public void A_failed_write_takes_the_lamps_again_on_the_next_frame()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Assert.Single(Sent(hid.Device, FakeLampArrayDevice.Ctrl));
+
+        hid.Device.FailSets = true;
+        Advance(1);
+        Assert.False(hub.WriteFrame(Solid(20)));
+        hid.Device.FailSets = false;
+        Advance(1);
+        Assert.True(hub.WriteFrame(Solid(30)));
+
+        Assert.Equal(2, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+    }
+
+    [Fact]
     public void Unchanged_frames_and_frames_inside_the_gap_are_not_resent()
     {
         var hid = new FakeLampArrayHid();
