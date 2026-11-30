@@ -319,3 +319,41 @@ public sealed class McpCalibrateFansResult
     public string? Fan { get; set; }
     public string Message { get; set; } = "";
 }
+
+/// <summary>One settable field of a device in the list_device_settings result.</summary>
+public sealed class McpDeviceSettingField
+{
+    public string Name { get; set; } = "";
+    /// <summary>"int", "bool" or "enum".</summary>
+    public string Type { get; set; } = "";
+    /// <summary>Current value as text: a number, "true"/"false", or one of <see cref="Options"/>.</summary>
+    public string Value { get; set; } = "";
+    public int? Min { get; set; }
+    public int? Max { get; set; }
+    public string? Unit { get; set; }
+    public List<string>? Options { get; set; }
+}
+
+/// <summary>One device in the list_device_settings result.</summary>
+public sealed class McpDeviceSettingsDevice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Family { get; set; } = "";
+    public List<McpDeviceSettingField> Fields { get; set; } = new();
+}
+
+/// <summary>Payload for the list_device_settings MCP tool.</summary>
+public sealed class McpDeviceSettingsListResult
+{
+    public List<McpDeviceSettingsDevice> Devices { get; set; } = new();
+}
+
+/// <summary>Payload for the set_device_setting MCP tool.</summary>
+public sealed class McpSetDeviceSettingResult
+{
+    public string DeviceId { get; set; } = "";
+    public string Field { get; set; } = "";
+    /// <summary>The value as applied, in the same text form list_device_settings reports.</summary>
+    public string Value { get; set; } = "";
+}
