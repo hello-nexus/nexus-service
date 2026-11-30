@@ -61,6 +61,16 @@ public sealed class MacStartupProviderTests : IDisposable
     }
 
     [Fact]
+    public void Built_plist_restarts_after_five_seconds_like_the_windows_recovery_delay()
+    {
+        var plist = MacStartupProvider.BuildPlist("/Applications/Nexus.app/Contents/MacOS/Nexus", "--service");
+
+        var throttle = ValueOf(RootDict(plist), "ThrottleInterval");
+        Assert.Equal("integer", throttle.Name.LocalName);
+        Assert.Equal("5", throttle.Value);
+    }
+
+    [Fact]
     public void Built_plist_escapes_the_executable_path()
     {
         var plist = MacStartupProvider.BuildPlist("/Apps/A&B <x>/Nexus", "");

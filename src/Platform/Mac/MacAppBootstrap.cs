@@ -55,7 +55,7 @@ internal static class MacAppBootstrap
                 if (!runLoopExited.Wait(RunLoopExitGrace))
                 {
                     Console.Error.WriteLine("[mac-app] run loop did not unwind after host stop; exiting");
-                    Environment.Exit(0);
+                    Environment.Exit(Nexus.Service.Lifecycle.HostFaultTracker.Shared.ExitCode);
                 }
             })
             { IsBackground = true, Name = "mac-exit-watchdog" };
@@ -180,7 +180,7 @@ internal static class MacAppBootstrap
 
         // After the run loop exits, wait for the web host to finish shutting down.
         // launchd relaunches only on a non-zero exit: a user Quit exits 0, a faulted host task exits 1.
-        // A host stopped by a failing background service still exits 0 and is not relaunched.
+        // A host stopped by a failing background service exits 1 too (HostFaultTracker).
         try { webTask.GetAwaiter().GetResult(); }
         catch (OperationCanceledException)
         {
@@ -191,6 +191,6 @@ internal static class MacAppBootstrap
             Console.Error.WriteLine($"[mac-app] web host failed: {ex.Message}");
             return 1;
         }
-        return 0;
+        return Nexus.Service.Lifecycle.HostFaultTracker.Shared.ExitCode;
     }
 }

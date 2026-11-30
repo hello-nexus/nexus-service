@@ -193,7 +193,12 @@ internal static class WindowsServiceHost
             try { s_appExitCode = s_appTask.GetAwaiter().GetResult(); }
             catch { s_appExitCode = -1; }
 
-            ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+            // A failed run must not report STOPPED: with failure actions on crash only, the
+            // SCM restarts a service whose process dies without having reported STOPPED.
+            if (s_appExitCode == 0)
+            {
+                ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+            }
         }
         finally
         {

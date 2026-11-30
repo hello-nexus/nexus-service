@@ -96,6 +96,8 @@ public sealed class MacStartupProvider : IStartupProvider
     <key>RunAtLoad</key>
     <true/>
     {KeepAliveCrashOnly}
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
     <key>ExitTimeOut</key>
     <integer>45</integer>
     <key>StandardOutPath</key>

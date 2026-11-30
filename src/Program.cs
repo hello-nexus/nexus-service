@@ -382,6 +382,7 @@ builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(o => o.Shut
 // entry. It is replaced with ServiceLog output so ILogger lines match the rest of the file; the other
 // registered provider, ErrorLoggerProvider, is kept.
 Nexus.Service.Platform.ServiceLogLoggerProvider.ReplaceConsoleProvider(builder.Logging);
+builder.Logging.AddProvider(new Nexus.Service.Lifecycle.HostFaultTracker.Provider(Nexus.Service.Lifecycle.HostFaultTracker.Shared));
 builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
 builder.Logging.AddFilter("System", LogLevel.Warning);
 builder.Logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Information);
@@ -963,7 +964,7 @@ if (serviceMode)
             catch (OperationCanceledException) { }
         }
         FastServiceShutdown(app);
-        return 0;
+        return Nexus.Service.Lifecycle.HostFaultTracker.Shared.ExitCode;
     });
 }
 #endif
