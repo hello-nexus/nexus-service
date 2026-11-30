@@ -1204,6 +1204,11 @@ static void OpenExistingServiceWindow(int servicePort)
             return;
         }
 
+        // macOS: the running instance owns the native flush window; a Chrome --app window is
+        // a titled browser window, so it is only the fallback when nothing answers.
+        if (OperatingSystem.IsMacOS() && ServiceLaunchIntent.TryOpenWindowViaRunningService(servicePort))
+            return;
+
         OpenInAppMode(ServiceLaunchIntent.LocalDashboardUrl(servicePort));
     }
     catch (Exception ex)

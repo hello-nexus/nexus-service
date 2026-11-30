@@ -65,6 +65,7 @@ internal static class MacAppBootstrap
         // Start web host on background thread - returns immediately.
         var webTask = app.RunAsync();
         MacAppWindow.ServicePort = servicePort;
+        Nexus.Service.Lifecycle.MacStartupProvider.EnsureCurrentPlist();
 
         var store = app.Services.GetRequiredService<IConfigStore>();
         var showIcon = store.Load().Monitoring.ShowMacStatusBarIcon;
@@ -110,6 +111,7 @@ internal static class MacAppBootstrap
             onQuit: () =>
             {
                 Console.WriteLine("[nexus-service] quit requested from status bar");
+                Nexus.Service.Lifecycle.MacStartupProvider.DetachFromLaunchdForQuit();
                 _ = app.StopAsync();
                 MacStatusBar.StopRunLoop();
             },
@@ -177,8 +179,18 @@ internal static class MacAppBootstrap
         runLoopExited.Set();
 
         // After the run loop exits, wait for the web host to finish shutting down.
+        // launchd relaunches only on a non-zero exit: a user Quit exits 0, a faulted host task exits 1.
+        // A host stopped by a failing background service still exits 0 and is not relaunched.
         try { webTask.GetAwaiter().GetResult(); }
-        catch { /* shutdown */ }
+        catch (OperationCanceledException)
+        {
+            // A stop that cancelled the host task is a clean exit.
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[mac-app] web host failed: {ex.Message}");
+            return 1;
+        }
         return 0;
     }
 }
