@@ -40,6 +40,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private const double LoopDimBrightnessSteps = 100;
     /// <summary>The ring applies an upload a few hundred ms after the request, so rendering starts past that.</summary>
     private const int LoopLeadMs = 300;
+    private const long LoopPreviewWarnIntervalMs = 60_000;
 
     /// <summary>A render-ahead starts only once the loop context has held this long, so a burst of edits uploads its final state once.</summary>
     internal const int LoopSettleMs = 600;
@@ -297,9 +298,9 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
         catch (Exception ex)
         {
-            // The dashboard preview must never abort the tick that drives the ring; warn at most once a minute.
+            // The dashboard preview must never abort the tick that drives the ring; its warning is throttled.
             var now = Environment.TickCount64;
-            if (_loopPreviewWarnedMs == long.MinValue || now - _loopPreviewWarnedMs >= 60_000)
+            if (_loopPreviewWarnedMs == long.MinValue || now - _loopPreviewWarnedMs >= LoopPreviewWarnIntervalMs)
             {
                 _loopPreviewWarnedMs = now;
                 ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] loop preview failed: {ex.Message}");
