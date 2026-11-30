@@ -730,6 +730,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
 
         public int ConsecutiveDeadSweeps => chip.ConsecutiveDeadSweeps;
 
+        public bool ControlsNeedReplay => chip.ControlsNeedReplay;
+
         public bool TryReinitialize(out string detail) => chip.TryReinitialize(out detail);
 
         public bool ReapplyControls() => chip.ReapplyControls();

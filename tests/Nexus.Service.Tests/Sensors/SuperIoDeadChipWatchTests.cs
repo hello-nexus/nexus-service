@@ -16,6 +16,7 @@ public class SuperIoDeadChipWatchTests
     {
         public string Id { get; } = id;
         public int ConsecutiveDeadSweeps { get; set; }
+        public bool ControlsNeedReplay { get; set; }
         public bool ReinitSucceeds { get; set; } = true;
         public bool ReapplySucceeds { get; set; } = true;
         public List<string> Calls { get; } = [];
@@ -34,6 +35,11 @@ public class SuperIoDeadChipWatchTests
         public bool ReapplyControls()
         {
             Calls.Add("reapply");
+            if (ConsecutiveDeadSweeps > 0)
+            {
+                return false;
+            }
+            ControlsNeedReplay = !ReapplySucceeds;
             return ReapplySucceeds;
         }
     }
@@ -204,6 +210,46 @@ public class SuperIoDeadChipWatchTests
     }
 
     [Fact]
+    public void A_chip_that_recovers_on_its_own_gets_its_dropped_duty_replayed()
+    {
+        var watch = NewWatch();
+        var chip = new FakeChip { ConsecutiveDeadSweeps = 1 };
+        Assert.Equal(SuperIoDeadChipWatch.Outcome.Waiting, watch.Observe(chip));
+
+        chip.ConsecutiveDeadSweeps = 0;
+        chip.ControlsNeedReplay = true;
+
+        Assert.Equal(SuperIoDeadChipWatch.Outcome.Recovered, watch.Observe(chip));
+        Assert.Equal(["reapply"], chip.Calls);
+        Assert.False(chip.ControlsNeedReplay);
+        Assert.Equal(SuperIoDeadChipWatch.Outcome.Healthy, watch.Observe(chip));
+        Assert.Single(chip.Calls);
+    }
+
+    [Fact]
+    public void A_replay_that_wrote_nothing_because_the_chip_died_again_is_not_reported_as_done()
+    {
+        var watch = NewWatch();
+
+        Assert.Equal(SuperIoDeadChipWatch.Outcome.ReapplyPending, watch.Observe(new DiesAfterReinitChip()));
+        Assert.Contains("replay pending", Assert.Single(_info));
+    }
+
+    private sealed class DiesAfterReinitChip : ISuperIoChip
+    {
+        public string Id => "/lpc/nct6701d/0";
+        public int ConsecutiveDeadSweeps => 3;
+        public bool ControlsNeedReplay => true;
+        public bool TryReinitialize(out string detail)
+        {
+            detail = "registers answer";
+            return true;
+        }
+
+        public bool ReapplyControls() => false;
+    }
+
+    [Fact]
     public void A_throwing_reinit_counts_as_a_failed_attempt()
     {
         var watch = NewWatch();
@@ -245,6 +291,7 @@ public class SuperIoDeadChipWatchTests
     {
         public string Id => "/lpc/nct6701d/0";
         public int ConsecutiveDeadSweeps => 3;
+        public bool ControlsNeedReplay => false;
         public bool TryReinitialize(out string detail) => throw new InvalidOperationException("port closed");
         public bool ReapplyControls() => true;
     }

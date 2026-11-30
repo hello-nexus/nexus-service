@@ -12,6 +12,9 @@ internal interface ISuperIoChip
     /// <summary>Consecutive updates in which every register read returned the idle pattern; zero while the chip answers.</summary>
     int ConsecutiveDeadSweeps { get; }
 
+    /// <summary>True when the chip was dead or a control write was dropped, so the controls must be written again once it answers.</summary>
+    bool ControlsNeedReplay { get; }
+
     bool TryReinitialize(out string detail);
 
     /// <summary>Writes the chip's controls back as the caller left them. False when nothing was written and it should be tried again.</summary>
@@ -100,14 +103,14 @@ internal sealed class SuperIoDeadChipWatch
                 _chips[chip.Id] = state;
             }
 
-            if (state.ReapplyPending)
-            {
-                return TryReapply(chip, state) ? Outcome.Recovered : Outcome.ReapplyPending;
-            }
-
             var dead = chip.ConsecutiveDeadSweeps;
             if (dead == 0)
             {
+                // Also the way back from a chip that recovered on its own: a steady curve never re-sends a duty that was dropped.
+                if (state.ReapplyPending || chip.ControlsNeedReplay)
+                {
+                    return TryReapply(chip, state) ? Outcome.Recovered : Outcome.ReapplyPending;
+                }
                 if (state.Attempts > 0)
                 {
                     state.HealthySinceMs ??= now;
@@ -165,7 +168,7 @@ internal sealed class SuperIoDeadChipWatch
         var done = Replay(chip, state);
         if (done)
         {
-            _info($"[superio] {chip.Id} controls re-applied (retry)");
+            _info($"[superio] {chip.Id} controls re-applied (deferred)");
         }
         return done;
     }
