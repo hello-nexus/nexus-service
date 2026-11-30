@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Devices.Detection;
+using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 using Nexus.Service.Platform;
 
 namespace Nexus.Service.Devices.Firmware;
@@ -130,7 +131,7 @@ public sealed class DfuRecoveryMonitor : BackgroundService
                         $"firmware={c.Identity?.FirmwareType ?? "-"}{(c.Reason.Length > 0 ? $" reason={c.Reason}" : "")}");
     }
 
-    private async Task<StrandedDfuDevice> IdentifyAsync(string serial, CancellationToken ct)
+    internal async Task<StrandedDfuDevice> IdentifyAsync(string serial, CancellationToken ct)
     {
         StrandedDfuDevice Unsupported(int? pid, string reason) => new(serial, StrandedDfuState.Unsupported, pid, null, reason);
 
@@ -144,10 +145,27 @@ public sealed class DfuRecoveryMonitor : BackgroundService
         if (slot is null) return Unsupported(null, "key read failed");
 
         var pid = DfuProductKey.ParseProductId(slot);
-        if (pid is null) return Unsupported(null, $"no product key ({Convert.ToHexString(slot)})");
-
-        var identity = DfuProductKey.IdentityForProductId(pid.Value);
-        if (identity is null) return Unsupported(pid, "unknown or ambiguous product key");
+        var identity = pid is int known ? DfuProductKey.IdentityForProductId(known) : null;
+        if (identity is null)
+        {
+            // 0x0901 stays ambiguous (NP50 vs Smart Hub); anything else with no usable
+            // key may still be a Q60 when the USB bus leaves no other candidate.
+            if (pid != DfuProductKey.AmbiguousProductId)
+            {
+                var basis = DfuProductKey.InferQ60FromPresence(_presence);
+                if (basis is not null)
+                {
+                    ServiceLog.Info($"[dfu-recovery] {serial}: key {(pid is int k ? $"0x{k:X4}" : $"none ({Convert.ToHexString(slot)})")} unknown; inferred HYTE Q60 from {basis}");
+                    identity = DfuProductKey.IdentityForProductId(QSeriesCoolerProtocol.Q60ProductId);
+                }
+            }
+            if (identity is null)
+            {
+                return pid is null
+                    ? Unsupported(null, $"no product key ({Convert.ToHexString(slot)})")
+                    : Unsupported(pid, "unknown or ambiguous product key");
+            }
+        }
         if (string.IsNullOrEmpty(_catalog.GetLatestVersion(identity.FirmwareType)))
             return Unsupported(pid, $"no bundled image for {identity.FirmwareType}");
 
