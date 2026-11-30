@@ -102,6 +102,9 @@ public class CorsairLinkLcdWedgeMitigationTests : IDisposable
 
         device.FailWrites = true;
         lcd.SendFrame(jpeg);
+        device.FailWrites = false;
+        lcd.SendFrame(NoisyJpeg(2));
+        device.FailWrites = true;
         lcd.SendFrame(jpeg);
         device.FailWrites = false;
         lcd.SendFrame(jpeg);
@@ -145,5 +148,45 @@ public class CorsairLinkLcdWedgeMitigationTests : IDisposable
             bytes.AddRange(w.AsSpan(8, len).ToArray());
         }
         return bytes.ToArray();
+    }
+}
+
+public class CorsairLinkLcdWedgeFollowupTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "nexus-wedge-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, true);
+    }
+
+    [Fact]
+    public void Writes_failing_on_a_gone_handle_do_not_poison_the_frames_behind_the_first_failure()
+    {
+        var (lcd, device) = CorsairLinkLcdPanelTests.AttachLcd();
+        lcd.WedgeDirectory = _dir;
+        device.FailWrites = true;
+
+        lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0x01 });
+        lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0x02 });
+        lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0x03 });
+
+        Assert.Single(Directory.GetFiles(_dir, CorsairLinkLcd.WedgeFilePattern));
+    }
+
+    [Fact]
+    public void A_poisoned_frame_that_cannot_be_re_encoded_is_never_resent()
+    {
+        var (lcd, device) = CorsairLinkLcdPanelTests.AttachLcd();
+        lcd.WedgeDirectory = _dir;
+        var junk = new byte[] { 0xFF, 0xD8, 0x01 };
+        device.FailWrites = true;
+        lcd.SendFrame(junk);
+        device.FailWrites = false;
+        var before = device.Writes.Count;
+
+        Assert.True(lcd.SendFrame(junk));
+
+        Assert.Equal(before, device.Writes.Count);
     }
 }

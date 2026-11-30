@@ -10,6 +10,18 @@ internal static class JpegRequality
     /// <summary>Null when the input does not decode.</summary>
     internal static byte[]? Reencode(ReadOnlySpan<byte> jpeg, int quality)
     {
+        try
+        {
+            return ReencodeCore(jpeg, quality);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? ReencodeCore(ReadOnlySpan<byte> jpeg, int quality)
+    {
         using var data = SKData.CreateCopy(jpeg);
         using var codec = SKCodec.Create(data);
         if (codec is null || codec.Info.Width <= 0 || codec.Info.Height <= 0)
