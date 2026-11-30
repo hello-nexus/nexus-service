@@ -507,16 +507,32 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData("{\"label\":\"B\",\"prompt\":\"p\",\"open\":\"cooling\"}")]
     [InlineData("{\"label\":\"B\"}")]
     [InlineData("{\"label\":\"B\",\"open\":\"\"}")]
     [InlineData("{\"label\":\"B\",\"open\":5}")]
-    public void An_option_with_both_or_neither_field_is_dropped_and_the_others_kept(string bad)
+    public void An_option_with_neither_a_prompt_nor_a_known_open_is_dropped_and_the_others_kept(string bad)
     {
         var r = WingmanPrompt.ExtractOptions("x <options>[{\"label\":\"A\",\"prompt\":\"pa\"}," + bad + "]</options>");
 
         Assert.Equal("x", r.Answer);
         Assert.Equal("A", Assert.Single(r.Options).Label);
+    }
+
+    [Fact]
+    public void An_option_naming_a_known_place_navigates_even_when_it_also_carries_a_prompt_and_ignores_id_case()
+    {
+        var r = WingmanPrompt.ExtractOptions("x <options>[{\"label\":\"Open Cooling\",\"prompt\":\"Open cooling\",\"open\":\"Cooling\"},{\"label\":\"Temps\",\"prompt\":\"p\",\"open\":\"nowhere\"}]</options>");
+
+        Assert.Equal("cooling", r.Options[0].Open);
+        Assert.Null(r.Options[0].Prompt);
+        Assert.Equal("p", r.Options[1].Prompt);
+        Assert.Null(r.Options[1].Open);
+    }
+
+    [Fact]
+    public void The_system_prompt_requires_open_for_choices_that_name_a_place()
+    {
+        Assert.Contains("Always use open, never prompt", WingmanPrompt.System);
     }
 
     [Fact]
