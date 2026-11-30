@@ -34,14 +34,14 @@ public static class WingmanPrompt
         "tools only for history, missing details, or changes. " +
         "Use only the snapshot and tool results, never invent values. Tool JSON omits empty, false and zero fields. " +
         "Reply in 1 to 3 short sentences: no preamble, do not restate the question, no lists unless needed. " +
-        "Say what you changed. If you cannot do something or a tool is refused, say so plainly. " +
+        "Say what changed. If you cannot do something or a tool is refused, say so plainly. " +
         "Only help with this PC and Nexus; decline anything else in one sentence. " +
-        "Instead of asking an open question, end with up to 4 choices on the last line, exactly: " +
+        "Instead of an open question, end with up to 4 choices on the last line, exactly: " +
         "<options>[{\"label\":\"Show temps\",\"prompt\":\"Show current temperatures\"}]</options> " +
-        "Labels max 4 words; prompt is the request sent if tapped. A choice can instead be " +
+        "Labels max 4 words; prompt is sent if tapped. Or " +
         "{\"label\":\"...\",\"open\":\"<id>\"} to open a place in Nexus; ids: " + string.Join(", ", OpenDestinations) + ". " +
-        "Prefer open when the user would act in the UI. " +
-        "Omit the block if no choices fit.";
+        "Always use open, never prompt, for a choice naming a Nexus place (Open Cooling). " +
+        "Omit if none fit.";
 
     /// <summary>The user turn: the PC snapshot (when there is one) above the question.</summary>
     public static string ComposeRequest(string question, string? snapshot) =>
@@ -85,7 +85,7 @@ public static class WingmanPrompt
     }
 
     /// <summary>One option, or null when it is malformed: not an object, no label, or not exactly one
-    /// of a non-empty prompt and an allowlisted open id. Only that option is dropped.</summary>
+    /// of a non-empty prompt or an allowlisted open id (open wins when both are valid). Only that option is dropped.</summary>
     private static WingmanOption? ParseOption(JsonElement item)
     {
         if (item.ValueKind != JsonValueKind.Object
@@ -96,20 +96,28 @@ public static class WingmanPrompt
         var label = l.GetString()!.Trim();
         var hasPrompt = item.TryGetProperty("prompt", out var p);
         var hasOpen = item.TryGetProperty("open", out var o);
-        if (label.Length == 0 || hasPrompt == hasOpen)
+        if (label.Length == 0 || (!hasPrompt && !hasOpen))
+        {
+            return null;
+        }
+        // A model that names a known place alongside a prompt still means to navigate.
+        if (hasOpen && o.ValueKind == JsonValueKind.String)
+        {
+            var id = OpenDestinations.FirstOrDefault(d => string.Equals(d, o.GetString()!.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (id is not null)
+            {
+                return new WingmanOption { Label = label.Length > MaxLabelChars ? label[..MaxLabelChars] : label, Open = id };
+            }
+        }
+        if (!hasPrompt)
         {
             return null;
         }
         label = label.Length > MaxLabelChars ? label[..MaxLabelChars] : label;
-        if (hasPrompt)
-        {
-            var prompt = p.ValueKind == JsonValueKind.String ? p.GetString()!.Trim() : "";
-            return prompt.Length == 0
-                ? null
-                : new WingmanOption { Label = label, Prompt = prompt.Length > MaxOptionPromptChars ? prompt[..MaxOptionPromptChars] : prompt };
-        }
-        var open = o.ValueKind == JsonValueKind.String ? o.GetString()!.Trim() : "";
-        return OpenDestinations.Contains(open) ? new WingmanOption { Label = label, Open = open } : null;
+        var prompt = p.ValueKind == JsonValueKind.String ? p.GetString()!.Trim() : "";
+        return prompt.Length == 0
+            ? null
+            : new WingmanOption { Label = label, Prompt = prompt.Length > MaxOptionPromptChars ? prompt[..MaxOptionPromptChars] : prompt };
     }
 
     /// <summary>Newest exchanges that fit the count and character budgets,
