@@ -45,6 +45,7 @@ public static class AiRoutes
                     if (caps.Lighting.HasValue) s.AiIntegration.AllowLighting = caps.Lighting.Value;
                     if (caps.Profiles.HasValue) s.AiIntegration.AllowProfiles = caps.Profiles.Value;
                     if (caps.History.HasValue) s.AiIntegration.AllowHistory = caps.History.Value;
+                    if (caps.Devices.HasValue) s.AiIntegration.AllowDevices = caps.Devices.Value;
                 }
             });
             var after = store.Load().AiIntegration;
@@ -117,6 +118,7 @@ public static class AiRoutes
                 Lighting = settings.AllowLighting,
                 Profiles = settings.AllowProfiles,
                 History = settings.AllowHistory,
+                Devices = settings.AllowDevices,
             },
         };
     }

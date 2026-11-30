@@ -18,6 +18,10 @@ public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
     private static readonly string[] Speeds = { "Rapid", "Energetic", "Standard", "Laidback", "Slow" };
     private static readonly string[] Directions = { "LeftToRight", "RightToLeft", "TopToBottom", "BottomToTop" };
 
+    private const string BrightnessDescription =
+        "The keyboard's built-in effect brightness. While Nexus is driving the keyboard's lighting, the " +
+        "brightness of its zones in the lighting-device family is the one that changes what the user sees.";
+
     private readonly IKeebProvider _keeb;
 
     public KeebFirmwareLightingAdapter(IKeebProvider keeb) { _keeb = keeb; }
@@ -41,7 +45,7 @@ public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Name = "brightness", Type = "int", Value = s.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent" },
+                    new McpDeviceSettingField { Name = "brightness", Type = "int", Value = s.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", Description = BrightnessDescription },
                     new McpDeviceSettingField { Name = "effect", Type = "enum", Value = s.AnimationMode, Options = new List<string>(Effects) },
                     new McpDeviceSettingField { Name = "speed", Type = "enum", Value = s.Speed, Options = new List<string>(Speeds) },
                     new McpDeviceSettingField { Name = "direction", Type = "enum", Value = s.Direction, Options = new List<string>(Directions) },

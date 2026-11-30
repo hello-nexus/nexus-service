@@ -332,6 +332,11 @@ public sealed class McpDeviceSettingField
     public int? Max { get; set; }
     public string? Unit { get; set; }
     public List<string>? Options { get; set; }
+    public string? Description { get; set; }
+
+    /// <summary>Consent domain that gates this field. Not on the wire.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Nexus.Service.Mcp.McpCapability Capability { get; set; } = Nexus.Service.Mcp.McpCapability.Lighting;
 }
 
 /// <summary>One device in the list_device_settings result.</summary>

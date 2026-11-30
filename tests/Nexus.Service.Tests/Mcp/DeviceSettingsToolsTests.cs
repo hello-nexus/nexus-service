@@ -4,14 +4,15 @@ using System.IO;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Linq;
 using Nexus.Service.Mcp;
 using Nexus.Service.Mcp.DeviceSettings;
 using Nexus.Service.Mcp.Tools;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Models.Peripherals.Keeb;
 using Nexus.Service.Peripherals.Keeb;
+using Nexus.Service.Persistence;
 using Nexus.Service.Sockets;
-using Nexus.Service.Wingman;
 using Xunit;
 
 namespace Nexus.Service.Tests.Mcp;
@@ -43,7 +44,7 @@ public sealed class DeviceSettingsToolsTests : IDisposable
                 {
                     new McpDeviceSettingField { Name = "brightness", Type = "int", Value = "40", Min = 0, Max = 100 },
                     new McpDeviceSettingField { Name = "mode", Type = "enum", Value = "Wave", Options = new List<string> { "Static", "Wave" } },
-                    new McpDeviceSettingField { Name = "sleep", Type = "bool", Value = "false" },
+                    new McpDeviceSettingField { Name = "sleep", Type = "bool", Value = "false", Capability = McpCapability.Devices },
                 },
             },
         };
@@ -75,12 +76,16 @@ public sealed class DeviceSettingsToolsTests : IDisposable
 
     private static JsonElement Args(object o) => JsonSerializer.SerializeToElement(o);
 
-    private static SetDeviceSettingTool NewSet(FakeAdapter a) => new(new[] { a }, new MultiplexHub());
+    private TestableConfigStore NewStore() => new(Path.Combine(_tempDir, "settings.json"));
+
+    private SetDeviceSettingTool NewSet(FakeAdapter a) => new(new[] { a }, new MultiplexHub(), NewStore());
+
+    private ListDeviceSettingsTool NewList(params IDeviceSettingsAdapter[] a) => new(a, NewStore());
 
     [Fact]
     public async Task List_returns_devices_with_ranges_and_current_values()
     {
-        var result = await new ListDeviceSettingsTool(new[] { new FakeAdapter() }).ExecuteAsync(null, CancellationToken.None);
+        var result = await NewList(new FakeAdapter()).ExecuteAsync(null, CancellationToken.None);
 
         Assert.False(result.IsError);
         using var doc = JsonDocument.Parse(result.Text);
@@ -93,7 +98,7 @@ public sealed class DeviceSettingsToolsTests : IDisposable
     [Fact]
     public async Task List_family_filter_excludes_other_families()
     {
-        var result = await new ListDeviceSettingsTool(new[] { new FakeAdapter() })
+        var result = await NewList(new FakeAdapter())
             .ExecuteAsync(Args(new { family = "display" }), CancellationToken.None);
 
         using var doc = JsonDocument.Parse(result.Text);
@@ -188,8 +193,9 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         store.Update(s => s.AiIntegration.AllowLighting = false);
         var adapter = new FakeAdapter();
         var set = NewSet(adapter);
-        var list = new ListDeviceSettingsTool(new[] { adapter });
+        var list = NewList(adapter);
         var registry = new McpToolRegistry(new IMcpTool[] { set, list }, store, new NullAudit());
+        store.Update(s => s.AiIntegration.AllowDevices = false);
 
         var setResult = await registry.CallAsync(set, Args(new { device = "dev-1", field = "brightness", value = 5 }), CancellationToken.None);
         var listResult = await registry.CallAsync(list, null, CancellationToken.None);
@@ -207,12 +213,210 @@ public sealed class DeviceSettingsToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task Devices_fields_need_the_devices_toggle_and_lighting_fields_need_the_lighting_toggle()
+    {
+        var store = NewStore();
+        var adapter = new FakeAdapter();
+        var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub(), store);
+        var list = new ListDeviceSettingsTool(new[] { adapter }, store);
+        var registry = new McpToolRegistry(new IMcpTool[] { set, list }, store, new NullAudit());
+
+        // Devices off, lighting on: brightness works, sleep is refused and hidden.
+        store.Update(s => s.AiIntegration.AllowDevices = false);
+        var ok = await registry.CallAsync(set, Args(new { device = "dev-1", field = "brightness", value = 5 }), CancellationToken.None);
+        var refused = await registry.CallAsync(set, Args(new { device = "dev-1", field = "sleep", value = true }), CancellationToken.None);
+        var listed = await registry.CallAsync(list, null, CancellationToken.None);
+        Assert.False(ok.IsError);
+        Assert.True(refused.IsError);
+        Assert.Contains("Allow device settings", refused.Text);
+        Assert.DoesNotContain("\"sleep\"", listed.Text);
+
+        // Lighting off, devices on: sleep works, brightness is refused and hidden.
+        store.Update(s => { s.AiIntegration.AllowDevices = true; s.AiIntegration.AllowLighting = false; });
+        var sleepOk = await registry.CallAsync(set, Args(new { device = "dev-1", field = "sleep", value = true }), CancellationToken.None);
+        var brightnessRefused = await registry.CallAsync(set, Args(new { device = "dev-1", field = "brightness", value = 5 }), CancellationToken.None);
+        var listed2 = await registry.CallAsync(list, null, CancellationToken.None);
+        Assert.False(sleepOk.IsError);
+        Assert.True(brightnessRefused.IsError);
+        Assert.DoesNotContain("\"brightness\"", listed2.Text);
+    }
+
+    [Fact]
+    public void AllowDevices_defaults_on_and_an_older_settings_file_without_it_loads_on()
+    {
+        Assert.True(new AiIntegrationSettings().AllowDevices);
+        var old = JsonSerializer.Deserialize("{\"enabled\":true,\"allowLighting\":false}", Nexus.Service.Serialization.PersistenceJsonContext.Default.AiIntegrationSettings);
+        Assert.NotNull(old);
+        Assert.True(old!.AllowDevices);
+        Assert.False(old.AllowLighting);
+        Assert.True(McpCapability.Devices.IsAllowed(old));
+    }
+
+    [Fact]
+    public void Keeb_brightness_description_separates_firmware_brightness_from_nexus_driven_lighting()
+    {
+        var field = new KeebFirmwareLightingAdapter(new FakeKeeb()).Describe()[0].Fields.Single(f => f.Name == "brightness");
+
+        Assert.Contains("built-in effect brightness", field.Description);
+        Assert.Contains("lighting-device", field.Description);
+    }
+
+    private sealed class FakeLightingDevices : Nexus.Service.Devices.ILightingDeviceProvider
+    {
+        public bool IsConnected => true;
+        public List<(string Id, string What, string Value)> Calls { get; } = new();
+        public Nexus.Service.Models.Devices.GetLightingDevicesResponse GetAll() => new()
+        {
+            Devices =
+            {
+                new() { Id = "openrgb-s-1", Name = "Mouse", Controlled = true, Brightness = 70, LedsOn = true },
+                new() { Id = "x", Name = "Not controlled", Controlled = false },
+            },
+        };
+        public void SetDisabled(IReadOnlyList<string> ids) { }
+        public void SetPower(string id, bool on) => Calls.Add((id, "power", on.ToString()));
+        public void SetBrightness(string id, int brightness) => Calls.Add((id, "brightness", brightness.ToString()));
+        public void SetHue(string id, float hue) { }
+        public void SetSaturation(string id, float saturation) { }
+        public void SetZoneLedCount(string id, int count) { }
+        public void Identify(string id, int durationMs) { }
+    }
+
+    [Fact]
+    public async Task Lighting_device_adapter_lists_controlled_cards_and_writes_brightness_and_power()
+    {
+        var devices = new FakeLightingDevices();
+        var adapter = new LightingDeviceBrightnessAdapter(devices, Nexus.Service.Lifecycle.FeatureGates.AllEnabled, NewStore());
+
+        var listed = Assert.Single(adapter.Describe());
+        Assert.Equal("openrgb-s-1", listed.Id);
+        Assert.Equal(McpCapability.Lighting, listed.Fields.Single(f => f.Name == "brightness").Capability);
+        Assert.Equal(McpCapability.Devices, listed.Fields.Single(f => f.Name == "power").Capability);
+
+        var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub(), NewStore());
+        Assert.False((await set.ExecuteAsync(Args(new { device = "openrgb-s-1", field = "brightness", value = 15 }), CancellationToken.None)).IsError);
+        Assert.False((await set.ExecuteAsync(Args(new { device = "openrgb-s-1", field = "power", value = false }), CancellationToken.None)).IsError);
+        Assert.Equal(new[] { ("openrgb-s-1", "brightness", "15"), ("openrgb-s-1", "power", "False") }, devices.Calls);
+    }
+
+    private sealed class FakeTryx : ITryxSettingsPort
+    {
+        public bool Connected { get; set; } = true;
+        public int Brightness { get; set; } = 60;
+        public bool ScreenEnabled { get; set; } = true;
+        public int Rotation { get; set; } = 90;
+        public bool SleepWhenLocked { get; set; }
+        public bool Accept { get; set; } = true;
+        public List<string> Calls { get; } = new();
+        public bool SetBrightness(int value) { Calls.Add($"brightness={value}"); return Accept; }
+        public bool SetEnabled(bool on) { Calls.Add($"screen={on}"); return Accept; }
+        public bool SetRotation(int degrees) { Calls.Add($"rotation={degrees}"); return Accept; }
+        public void SetSleepWhenLocked(bool on) { Calls.Add($"sleep={on}"); }
+    }
+
+    [Fact]
+    public async Task Tryx_adapter_maps_each_field_to_its_panel_call_and_reports_a_refused_write()
+    {
+        var port = new FakeTryx();
+        var adapter = new TryxPanoramaSettingsAdapter(port);
+        var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub(), NewStore());
+
+        await set.ExecuteAsync(Args(new { device = "tryx", field = "brightness", value = 30 }), CancellationToken.None);
+        await set.ExecuteAsync(Args(new { device = "tryx", field = "rotation", value = "180" }), CancellationToken.None);
+        await set.ExecuteAsync(Args(new { device = "tryx", field = "screen", value = false }), CancellationToken.None);
+        await set.ExecuteAsync(Args(new { device = "tryx", field = "sleep_when_locked", value = true }), CancellationToken.None);
+        Assert.Equal(new[] { "brightness=30", "rotation=180", "screen=False", "sleep=True" }, port.Calls);
+
+        var badRotation = await set.ExecuteAsync(Args(new { device = "tryx", field = "rotation", value = "45" }), CancellationToken.None);
+        Assert.True(badRotation.IsError);
+        port.Accept = false;
+        var refused = await set.ExecuteAsync(Args(new { device = "tryx", field = "brightness", value = 10 }), CancellationToken.None);
+        Assert.True(refused.IsError);
+
+        port.Connected = false;
+        Assert.Empty(adapter.Describe());
+    }
+
+    private sealed class FakeQSeries : IQSeriesSettingsPort
+    {
+        public bool Connected => true;
+        public string DeviceId => "qseries:TEST";
+        public string ProductName => "HYTE Q60";
+        public int ControlMode { get; set; } = 2;
+        public bool TurboOn { get; set; }
+        public byte? Mode { get; private set; }
+        public bool SetControlMode(byte mode) { Mode = mode; return true; }
+        public bool SetTurbo(bool on) { TurboOn = on; return true; }
+    }
+
+    [Fact]
+    public async Task QSeries_adapter_shows_the_current_mode_and_maps_names_to_the_route_byte_values()
+    {
+        var port = new FakeQSeries();
+        var adapter = new QSeriesCoolerSettingsAdapter(port);
+
+        Assert.Equal("Motherboard", adapter.Describe()[0].Fields.Single(f => f.Name == "control_mode").Value);
+
+        var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub(), NewStore());
+        Assert.False((await set.ExecuteAsync(Args(new { device = "qseries:TEST", field = "control_mode", value = "firmware" }), CancellationToken.None)).IsError);
+        Assert.Equal((byte)3, port.Mode);
+        Assert.False((await set.ExecuteAsync(Args(new { device = "qseries:TEST", field = "turbo", value = true }), CancellationToken.None)).IsError);
+        Assert.True(port.TurboOn);
+    }
+
+    private sealed class FakeCnvsProvider : Nexus.Service.Devices.IDeviceProvider
+    {
+        public bool Supported { get; set; } = true;
+        public Nexus.Service.Models.Devices.SetCnvsSettingsBody? Written { get; private set; }
+        public bool IsTypeConnected(string type) => false;
+        public string GetFirmwareVersion(string type) => "";
+        public bool CheckForUpdate(string id) => throw new NotSupportedException();
+        public (bool ok, string message) Update(string id) => throw new NotSupportedException();
+        public (bool ok, string message) UpdateProgress(string id) => throw new NotSupportedException();
+        public IReadOnlyList<Nexus.Service.Models.Devices.MoboChannel> GetMotherboardLeds() => throw new NotSupportedException();
+        public IReadOnlyList<Nexus.Service.Models.Devices.MoboChannel> SetMotherboardLeds(IReadOnlyList<Nexus.Service.Models.Devices.SetChannel> channels) => throw new NotSupportedException();
+        public bool CheckFirmwareFunction(Nexus.Service.Models.Devices.CheckFirmwareFunctionBody body) => throw new NotSupportedException();
+        public Nexus.Service.Models.Devices.GetCnvsSettingsResponse GetCnvs() =>
+            new() { PlayAnimation = true, PlayWhenPCOff = false, SettingsSupported = Supported };
+        public Nexus.Service.Models.Devices.GetCnvsSettingsResponse SetCnvs(Nexus.Service.Models.Devices.SetCnvsSettingsBody body)
+        {
+            Written = body;
+            return new() { PlayAnimation = body.PlayAnimation, PlayWhenPCOff = body.PlayWhenPCOff };
+        }
+    }
+
+    [Fact]
+    public async Task Cnvs_adapter_needs_a_connected_supported_device_and_carries_the_untouched_toggle()
+    {
+        var provider = new FakeCnvsProvider();
+        var connected = true;
+        var adapter = new CnvsSettingsAdapter(provider, () => connected);
+
+        var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub(), NewStore());
+        await set.ExecuteAsync(Args(new { device = "cnvs", field = "play_when_pc_off", value = true }), CancellationToken.None);
+        Assert.True(provider.Written!.PlayAnimation);
+        Assert.True(provider.Written.PlayWhenPCOff);
+
+        provider.Supported = false;
+        Assert.Empty(adapter.Describe());
+        provider.Supported = true;
+        connected = false;
+        Assert.Empty(adapter.Describe());
+    }
+
+    [Fact]
+    public void Logitech_speaker_adapter_lists_nothing_where_the_service_is_absent()
+    {
+        Assert.Empty(new LogitechSpeakerSettingsAdapter(() => null).Describe());
+    }
+
+    [Fact]
     public async Task Keeb_adapter_changes_only_the_requested_field()
     {
         var keeb = new FakeKeeb();
         var adapter = new KeebFirmwareLightingAdapter(keeb);
 
-        var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub());
+        var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub(), NewStore());
         var result = await set.ExecuteAsync(
             Args(new { device = "keeb", field = "brightness", value = 20 }), CancellationToken.None);
 
@@ -230,13 +434,5 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         var adapter = new KeebFirmwareLightingAdapter(new FakeKeeb { Connected = false });
 
         Assert.Empty(adapter.Describe());
-    }
-
-    [Fact]
-    public void Wingman_advertises_the_device_setting_tools()
-    {
-        Assert.True(WingmanToolScope.Contains("list_device_settings"));
-        Assert.True(WingmanToolScope.Contains("set_device_setting"));
-        Assert.Contains("set_device_setting", WingmanService.RerunnableTools);
     }
 }

@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Mcp.DeviceSettings;
 using Nexus.Service.Models.Mcp;
+using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
 
@@ -18,9 +19,11 @@ public sealed class SetDeviceSettingTool : IMcpTool
 {
     private readonly IReadOnlyList<IDeviceSettingsAdapter> _adapters;
     private readonly MultiplexHub _hub;
+    private readonly IConfigStore _store;
 
-    public SetDeviceSettingTool(IEnumerable<IDeviceSettingsAdapter> adapters, MultiplexHub hub)
+    public SetDeviceSettingTool(IEnumerable<IDeviceSettingsAdapter> adapters, MultiplexHub hub, IConfigStore store)
     {
+        _store = store;
         _adapters = adapters.ToList();
         _hub = hub;
     }
@@ -34,6 +37,8 @@ public sealed class SetDeviceSettingTool : IMcpTool
         "Value is a number, true/false, or one of the listed options.";
 
     public McpCapability Capability => McpCapability.Lighting;
+    public bool IsAllowed(AiIntegrationSettings settings) => DeviceSettingsConsent.AllowsAny(settings);
+    public string ConsentLabel => DeviceSettingsConsent.Label;
     public bool ReadOnly => false;
 
     public string InputSchemaJson =>
@@ -72,6 +77,12 @@ public sealed class SetDeviceSettingTool : IMcpTool
         }
 
         var spec = device.Fields.FirstOrDefault(f => string.Equals(f.Name, field, System.StringComparison.OrdinalIgnoreCase));
+        if (spec is not null && !spec.Capability.IsAllowed(_store.Load().AiIntegration))
+        {
+            return McpToolExecutionResult.Error(
+                $"{spec.Capability.ToggleLabel()} is turned off in AI Integration settings. Enable it to change '{spec.Name}' on '{device.Name}'.");
+        }
+
         if (spec is null)
         {
             return McpToolExecutionResult.Error(
