@@ -1620,6 +1620,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(McpApplyLightingScenarioResult))]
 [JsonSerializable(typeof(McpSetStaticColorResult))]
 [JsonSerializable(typeof(McpSetBrightnessResult))]
+[JsonSerializable(typeof(McpDeviceSettingsListResult))]
+[JsonSerializable(typeof(McpSetDeviceSettingResult))]
 [JsonSerializable(typeof(McpStopLightingResult))]
 [JsonSerializable(typeof(McpProfileListResult))]
 [JsonSerializable(typeof(McpProfileSummary))]
