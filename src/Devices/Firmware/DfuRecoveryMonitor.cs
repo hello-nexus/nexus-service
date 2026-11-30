@@ -109,7 +109,7 @@ public sealed class DfuRecoveryMonitor : BackgroundService
         if (cur is not null && cur.Serial == entry.Serial)
         {
             if (cur.State == StrandedDfuState.Ready) return;
-            if (cur.State == StrandedDfuState.Unsupported && (cur.ProductId is not null || now - _lastAttemptUtc < RetryUnreadable)) return;
+            if (cur.State == StrandedDfuState.Unsupported && (IsFinalUnsupported(cur) || now - _lastAttemptUtc < RetryUnreadable)) return;
         }
 
         if (!await _bus.WaitAsync(0, ct).ConfigureAwait(false)) return;
@@ -131,6 +131,10 @@ public sealed class DfuRecoveryMonitor : BackgroundService
                         $"firmware={c.Identity?.FirmwareType ?? "-"}{(c.Reason.Length > 0 ? $" reason={c.Reason}" : "")}");
     }
 
+    /// <summary>Unsupported for a reason a re-read cannot change; an unknown key can resolve once a Q60 display enumerates.</summary>
+    internal static bool IsFinalUnsupported(StrandedDfuDevice d) =>
+        d.ProductId is int p && (p == DfuProductKey.AmbiguousProductId || DfuProductKey.IdentityForProductId(p) is not null);
+
     internal async Task<StrandedDfuDevice> IdentifyAsync(string serial, CancellationToken ct)
     {
         StrandedDfuDevice Unsupported(int? pid, string reason) => new(serial, StrandedDfuState.Unsupported, pid, null, reason);
@@ -150,12 +154,12 @@ public sealed class DfuRecoveryMonitor : BackgroundService
         {
             // 0x0901 stays ambiguous (NP50 vs Smart Hub); anything else with no usable
             // key may still be a Q60 when the USB bus leaves no other candidate.
-            if (pid != DfuProductKey.AmbiguousProductId)
+            if (pid is int unknown && unknown != DfuProductKey.AmbiguousProductId)
             {
                 var basis = DfuProductKey.InferQ60FromPresence(_presence);
                 if (basis is not null)
                 {
-                    ServiceLog.Info($"[dfu-recovery] {serial}: key {(pid is int k ? $"0x{k:X4}" : $"none ({Convert.ToHexString(slot)})")} unknown; inferred HYTE Q60 from {basis}");
+                    ServiceLog.Info($"[dfu-recovery] {serial}: key 0x{unknown:X4} unknown; inferred HYTE Q60 from {basis}");
                     identity = DfuProductKey.IdentityForProductId(QSeriesCoolerProtocol.Q60ProductId);
                 }
             }
