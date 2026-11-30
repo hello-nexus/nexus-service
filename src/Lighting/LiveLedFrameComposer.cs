@@ -3,7 +3,7 @@ using Nexus.Service.Lighting.Engine;
 
 namespace Nexus.Service.Lighting;
 
-/// <summary>Builds the dashboard frame from an engine frame: same v3 layout, each device's LED section replaced by what its writer drives, zero-length when nothing is. A trailer repeats the engine's own sections (count byte, then the same per-device sections), which carry the colors before any brightness is applied.</summary>
+/// <summary>Builds the dashboard frame from an engine frame: same v3 layout, each device's LED section replaced by what its writer drives, zero-length when nothing is. A trailer follows with the same sections (count byte, then per device the index and LED count), carrying what each writer drives with the color trim but without brightness.</summary>
 public static class LiveLedFrameComposer
 {
     /// <summary>Composes into <paramref name="scratch"/> and returns an exact-size copy the caller may hold across an async send, or null when the frame is not v3.</summary>
@@ -33,10 +33,12 @@ public static class LiveLedFrameComposer
         }
         frame[..pos].CopyTo(dst);
         var count = frame[pos];
-        dst[pos] = count;
         var read = pos + 1;
         var write = pos + 1;
-        var plainCount = 0;
+        // The trailer is built past the end of the driven sections' worst case, then moved up against them.
+        var plainBase = frame.Length + 8;
+        var plainWrite = plainBase;
+        var sections = 0;
 
         for (var d = 0; d < count && d < devices.Length && read + 3 <= frame.Length; d++)
         {
@@ -47,19 +49,25 @@ public static class LiveLedFrameComposer
                 break;
             }
             dst[write] = frame[read];
+            dst[plainWrite] = frame[read];
             var body = write + 3;
-            var written = Math.Max(0, sink.CopyFresh(devices[d].Id, dst.AsSpan(body, sectionBytes)));
+            var plainBody = plainWrite + 3;
+            var written = Math.Max(0, sink.CopyFresh(devices[d].Id, dst.AsSpan(body, sectionBytes), dst.AsSpan(plainBody, sectionBytes)));
             written -= written % 3;
-            dst[write + 1] = (byte)((written / 3) & 0xFF);
-            dst[write + 2] = (byte)((written / 3) >> 8);
+            var leds = written / 3;
+            dst[write + 1] = (byte)(leds & 0xFF);
+            dst[write + 2] = (byte)(leds >> 8);
+            dst[plainWrite + 1] = (byte)(leds & 0xFF);
+            dst[plainWrite + 2] = (byte)(leds >> 8);
             write = body + written;
+            plainWrite = plainBody + written;
             read += 3 + sectionBytes;
-            plainCount++;
+            sections++;
         }
-        var plainStart = pos + 1;
-        dst[write++] = (byte)plainCount;
-        frame[plainStart..read].CopyTo(dst.AsSpan(write));
-        write += read - plainStart;
+        dst[pos] = (byte)sections;
+        dst[write++] = (byte)sections;
+        dst.AsSpan(plainBase, plainWrite - plainBase).CopyTo(dst.AsSpan(write));
+        write += plainWrite - plainBase;
         return write;
     }
 }
