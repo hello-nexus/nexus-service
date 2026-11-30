@@ -40,11 +40,19 @@ public class TryxPanoramaHubTests
         public Dictionary<string, byte[]> PanelFiles { get; } = new();
         public int PullChunkSize { get; set; } = 65536;
         public int Pulls { get; private set; }
+        public bool SupportsFilePull { get; set; } = true;
         // Answers this many pulls with an error reply first, like a stray reply to another frame.
         public int FailNextPulls { get; set; }
+        // Answers this many pulls with a timeout (null), the transient link failure.
+        public int TimeoutNextPulls { get; set; }
         public TryxMediaList.FilePullChunk? PullFileChunk(string deviceFileName, long offset, int timeoutMs)
         {
             Pulls++;
+            if (TimeoutNextPulls > 0)
+            {
+                TimeoutNextPulls--;
+                return null;
+            }
             if (FailNextPulls > 0)
             {
                 FailNextPulls--;
@@ -87,8 +95,11 @@ public class TryxPanoramaHubTests
         // drained its endpoint yet holds the write - and with it the hub's tx gate.
         public ManualResetEventSlim? WriteGate { get; set; }
         public ManualResetEventSlim WriteEntered { get; } = new(false);
+        // Every write throws, like a panel that was unplugged mid-session.
+        public bool FailWrites { get; set; }
         public void Write(ReadOnlySpan<byte> data)
         {
+            if (FailWrites) throw new System.IO.IOException("unplugged");
             Writes.Add(data.ToArray());
             if (WriteGate is { } gate)
             {
@@ -1019,6 +1030,95 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void SetRotation_persists_and_resends_the_overlay_in_the_rotated_frame()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("Package", "Temperature", 0f)] };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, sensors: sensors, configStore: store);
+        hub.EnsureConnected();
+        hub.SetOverlay(new TryxOverlayConfig
+        {
+            Items = [new TryxOverlaySensorItem { SensorId = "test/Package", Device = "cpu", Label = "CPU Temp", X = 0.25, Y = 0.5 }],
+            Color = "#ffffff",
+        });
+        recording.Writes.Clear();
+
+        hub.SetRotation(90);
+
+        Assert.Equal(90, store.Load().Tryx.ScreenRotation);
+        Assert.Equal(90, hub.State.Rotation);
+        var expected = TryxRkProtocol.BuildOverlay(
+            new[] { new TryxOverlayLine("CPU Temp", "0.0°C") }, new[] { (0.25, 0.5) },
+            colorRgb: 0xFFFFFF, fontName: "roboto-regular", sizePercent: 100, align: "left", rotation: 90);
+        Assert.Equal(expected, Assert.Single(recording.Writes));
+    }
+
+    [Fact]
+    public void SetRotation_succeeds_and_persists_even_when_the_overlay_push_fails()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Tryx.OverlayItems = [new TryxOverlaySensorItemSettings { SensorId = "test/Package", Device = "cpu", Label = "CPU Temp", X = 0.25, Y = 0.5 }]);
+        var recording = new RecordingTransport();
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("Package", "Temperature", 0f)] };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, sensors: sensors, configStore: store);
+        hub.EnsureConnected();
+        recording.FailWrites = true;
+        recording.Writes.Clear();
+
+        var ok = hub.SetRotation(180);
+
+        Assert.Empty(recording.Writes);
+        Assert.True(ok);
+        Assert.Equal(180, store.Load().Tryx.ScreenRotation);
+        Assert.Equal(180, hub.State.Rotation);
+    }
+
+    [Fact]
+    public void EnsureConnected_sends_the_overlay_in_the_persisted_rotation()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Tryx.ScreenRotation = 270;
+            s.Tryx.OverlayItems = [new TryxOverlaySensorItemSettings { SensorId = "test/Package", Device = "cpu", Label = "CPU Temp", X = 0.25, Y = 0.5 }];
+        });
+        var recording = new RecordingTransport();
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("Package", "Temperature", 0f)] };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, sensors: sensors, configStore: store);
+
+        hub.EnsureConnected();
+
+        var expected = TryxRkProtocol.BuildOverlay(
+            new[] { new TryxOverlayLine("CPU Temp", "0.0°C") }, new[] { (0.25, 0.5) },
+            colorRgb: 0xFFFFFF, fontName: "roboto-regular", sizePercent: 100, align: "left", rotation: 270);
+        Assert.Contains(recording.Writes, w => w.AsSpan().SequenceEqual(expected));
+    }
+
+    [Fact]
+    public void Rotation_is_loaded_from_settings_and_normalized()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Tryx.ScreenRotation = 450);
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => new RecordingTransport(), configStore: store);
+
+        Assert.Equal(90, hub.State.Rotation);
+    }
+
+    [Theory]
+    [InlineData(0, "scale=2240:1080:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc,format=yuv420p,fps=60")]
+    [InlineData(90, "scale=1080:2240:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc,transpose=1,format=yuv420p,fps=60")]
+    [InlineData(180, "scale=2240:1080:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc,hflip,vflip,format=yuv420p,fps=60")]
+    [InlineData(270, "scale=1080:2240:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc,transpose=2,format=yuv420p,fps=60")]
+    public void BuildTranscodeFilter_turns_the_scaled_frame_after_the_crop(int rotation, string expectedScale)
+    {
+        Assert.Equal(expectedScale, TryxPanoramaHub.BuildTranscodeFilter(null, rotation));
+        var cropped = TryxPanoramaHub.BuildTranscodeFilter(new TryxVideoCrop(0.1, 0.2, 0.5, 0.5), rotation);
+        Assert.EndsWith("," + expectedScale, cropped);
+        Assert.Contains("crop=in_w*0.5:in_h*0.5:in_w*0.1:in_h*0.2", cropped);
+    }
+
+    [Fact]
     public void SetBrightness_writes_rk_brightness_frame()
     {
         var store = new InMemoryConfigStore();
@@ -1307,6 +1407,154 @@ public class TryxPanoramaHubTests
         Assert.Equal(10, head.DurationSec);
         Assert.Equal(43, head.Keyframe.Slices[0].Length);
         Assert.True(recording.Pulls * 16 < file.Length, "stops pulling once the keyframe is complete");
+    }
+
+    [Fact]
+    public void FillDuration_stores_the_duration_of_a_clip_the_panel_holds_without_a_sidecar()
+    {
+        byte[] es =
+        [
+            0, 0, 0, 1, 0x67, 0x4D, 0x40, 0x32, 0xAA,
+            0, 0, 0, 1, 0x68, 0xEB, 0xCC,
+            0, 0, 0, 1, 0x65, 0x88, .. new byte[40],  0x11,
+            0, 0, 0, 1, 0x41, 0x9A, 0x44,
+            .. new byte[200],
+        ];
+        var name = $"kanali-dur-{Guid.NewGuid():N}.mp4.h264_2240x1080";
+        var recording = new RecordingTransport { PullChunkSize = 16 };
+        recording.PanelFiles[name] = TryxRkProtocol.WrapMediaContainer(es, fps: 30, width: 2240, height: 1080, frameCount: 600, magic: 1);
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        try
+        {
+            Assert.Equal(0, TryxThumbnailCache.ReadDuration(name));
+
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(20, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally
+        {
+            try { File.Delete(System.IO.Path.Combine(TryxThumbnailCache.CacheDir, name + ".dur")); } catch { }
+        }
+    }
+
+    private static byte[] HeaderOnlyFile(int frames)
+    {
+        var full = TryxRkProtocol.WrapMediaContainer([0, 0, 0, 1, 0x67, 0x4D, 0x40, 0x32], fps: 30, width: 2240, height: 1080, frameCount: frames, magic: 1);
+        var headerLen = (int)System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(full);
+        return full[..(4 + headerLen)];
+    }
+
+    private (TryxPanoramaHub Hub, RecordingTransport Transport, string Name) HubWithClip(byte[] file)
+    {
+        var name = $"kanali-dur-{Guid.NewGuid():N}.mp4.h264_2240x1080";
+        var recording = new RecordingTransport { PullChunkSize = 4096 };
+        recording.PanelFiles[name] = file;
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        return (hub, recording, name);
+    }
+
+    private static void DeleteDur(string name)
+    {
+        try { File.Delete(System.IO.Path.Combine(TryxThumbnailCache.CacheDir, name + ".dur")); } catch { }
+    }
+
+    [Fact]
+    public void FillDuration_reads_a_header_only_file_without_needing_a_keyframe()
+    {
+        var (hub, _, name) = HubWithClip(HeaderOnlyFile(frames: 450));
+        try
+        {
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(15, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally { DeleteDur(name); }
+    }
+
+    private static byte[] BareAnnexB() => [0, 0, 0, 1, 0x67, 0x4D, 0x40, 0x32, 0, 0, 0, 1, 0x68, 0xEB, 0xCC, .. new byte[64]];
+
+    [Fact]
+    public void FillDuration_uses_the_probed_kanali_original_when_the_panel_head_has_no_duration()
+    {
+        var (hub, _, name) = HubWithClip(BareAnnexB());
+        hub.KanaliOriginalPath = _ => "original.mp4";
+        hub.ProbeOriginalDuration = _ => 12.5;
+        try
+        {
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(12.5, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally { DeleteDur(name); }
+    }
+
+    [Fact]
+    public void FillDuration_stays_zero_when_the_head_has_no_duration_and_no_original_exists()
+    {
+        var (hub, _, name) = HubWithClip(BareAnnexB());
+        hub.KanaliOriginalPath = _ => null;
+        hub.ProbeOriginalDuration = _ => throw new InvalidOperationException("must not probe");
+        try
+        {
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(0, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally { DeleteDur(name); }
+    }
+
+    [Fact]
+    public void FillDuration_skips_the_pull_when_a_duration_is_already_stored()
+    {
+        var (hub, transport, name) = HubWithClip(HeaderOnlyFile(frames: 450));
+        try
+        {
+            TryxThumbnailCache.WriteDuration(name, 7);
+
+            hub.FillDuration(name, "dur|" + name);
+
+            Assert.Equal(0, transport.Pulls);
+            Assert.Equal(7, TryxThumbnailCache.ReadDuration(name));
+        }
+        finally { DeleteDur(name); }
+    }
+
+    [Fact]
+    public void TryEnqueueDuration_dedupes_a_clip_already_attempted()
+    {
+        var (hub, _, name) = HubWithClip(HeaderOnlyFile(frames: 450));
+
+        Assert.True(hub.TryEnqueueDuration(name, out _));
+        Assert.False(hub.TryEnqueueDuration(name, out _));
+    }
+
+    [Fact]
+    public void FillDuration_link_failures_are_retried_until_the_cap_then_left()
+    {
+        var (hub, transport, name) = HubWithClip(HeaderOnlyFile(frames: 450));
+        transport.TimeoutNextPulls = 100;
+        Assert.True(hub.TryEnqueueDuration(name, out var key));
+
+        hub.FillDuration(name, key);
+        Assert.True(hub.TryEnqueueDuration(name, out key));
+        hub.FillDuration(name, key);
+        Assert.True(hub.TryEnqueueDuration(name, out key));
+        hub.FillDuration(name, key);
+
+        Assert.False(hub.TryEnqueueDuration(name, out _));
+        Assert.Equal(0, TryxThumbnailCache.ReadDuration(name));
+    }
+
+    [Fact]
+    public void TryEnqueueDuration_is_skipped_when_the_transport_cannot_pull_files()
+    {
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => new RecordingTransport { SupportsFilePull = false });
+        hub.EnsureConnected();
+
+        Assert.False(hub.TryEnqueueDuration("clip.mp4.h264_2240x1080", out _));
     }
 
     [Fact]

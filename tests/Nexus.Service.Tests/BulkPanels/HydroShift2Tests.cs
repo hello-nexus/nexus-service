@@ -167,6 +167,28 @@ public class HydroShift2Tests
     }
 
     [Fact]
+    public void Connect_drains_a_stale_StopPlay_reply_left_by_the_previous_session()
+    {
+        var pipe = new FirmwarePipe();
+        pipe.Pending.Enqueue(Reply(HydroShift2Protocol.CommandStopPlay.ToString("X2") + "C8"));
+        var driver = new HydroShift2LcdDriver();
+
+        Assert.Equal((480, 480), driver.Connect(pipe, null));
+
+        Assert.Equal("lianlih2s_0001_0027", driver.Firmware);
+        Assert.Equal(2, pipe.ReadsBeforeFirstWrite);
+        Assert.Empty(pipe.Pending);
+    }
+
+    [Fact]
+    public void Connect_survives_a_transport_that_throws_while_draining()
+    {
+        var pipe = new FirmwarePipe { ThrowOnFirstRead = true };
+
+        Assert.Equal((480, 480), new HydroShift2LcdDriver().Connect(pipe, null));
+    }
+
+    [Fact]
     public void Connect_fails_when_the_panel_never_answers()
     {
         var pipe = new FirmwarePipe { Silent = true };
@@ -454,6 +476,85 @@ public class HydroShift2Tests
         Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
     }
 
+    private static (HydroShift2Aio Aio, FirmwarePipe Pipe) AttachedWith(Func<long> mark, Func<long, bool> settledSince)
+    {
+        var driver = new HydroShift2LcdDriver();
+        var hub = new BulkPanelHub(driver);
+        var pipe = new FirmwarePipe();
+        Assert.True(hub.Attach(pipe, null));
+        return (new HydroShift2Aio(hub, driver, _ => false, ownershipMark: mark, ownershipSettledSince: settledSince), pipe);
+    }
+
+    [Fact]
+    public void No_ring_goes_out_before_the_dongle_has_reported_but_the_pump_is_never_held()
+    {
+        var (aio, pipe) = AttachedWith(() => 0, _ => false);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.SetPumpDuty(60);
+
+        aio.Tick(10_000);
+        aio.Tick(12_000);
+        aio.Tick(10_000 + HydroShift2Aio.OwnershipWaitMaxMs - 1);
+
+        Assert.DoesNotContain(HydroShift2Protocol.CommandPushRgb, pipe.Commands);
+        Assert.Contains(HydroShift2Protocol.CommandSyncPumpFan, pipe.Commands);
+    }
+
+    [Fact]
+    public void A_wired_unit_gets_its_ring_once_ownership_is_settled()
+    {
+        var settled = false;
+        var (aio, pipe) = AttachedWith(() => 0, _ => settled);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_000);
+        settled = true;
+
+        aio.Tick(10_250);
+
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+    }
+
+    [Fact]
+    public void A_dongle_that_never_settles_cannot_hold_a_wired_ring_back_for_good()
+    {
+        var (aio, pipe) = AttachedWith(() => 0, _ => false);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_000);
+
+        aio.Tick(10_000 + HydroShift2Aio.OwnershipWaitMaxMs);
+
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+    }
+
+    [Fact]
+    public void A_unit_that_attaches_late_waits_for_a_confirm_window_after_its_own_attach()
+    {
+        long polls = 100;
+        var (aio, pipe) = AttachedWith(() => polls, mark => polls - mark >= 10);
+        aio.SetRing(Solid(255, 0, 0));
+
+        aio.Tick(10_000);
+        polls = 109;
+        aio.Tick(10_250);
+        Assert.DoesNotContain(HydroShift2Protocol.CommandPushRgb, pipe.Commands);
+
+        polls = 110;
+        aio.Tick(10_500);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+    }
+
+    [Fact]
+    public void A_driven_pump_keeps_being_resent_while_ownership_is_unsettled()
+    {
+        var (aio, pipe) = AttachedWith(() => 0, _ => false);
+        aio.SetPumpDuty(60);
+        aio.Tick(10_000);
+        aio.Tick(10_000 + 4_000);
+        aio.Tick(10_000 + 8_000);
+
+        Assert.Equal(3, pipe.SyncPumpFans.Count);
+    }
+
     [Fact]
     public void The_ring_is_reuploaded_once_the_firmware_has_left_the_wireless_link()
     {
@@ -570,6 +671,165 @@ public class HydroShift2Tests
     }
 
     [Fact]
+    public void The_overlay_is_wiped_again_once_after_the_first_reading_for_a_cold_boot()
+    {
+        var (aio, pipe) = Attached(_ => false);
+        aio.Tick(1_000);
+        aio.Tick(1_000 + HydroShift2Aio.ConnectRewipeMs - 1);
+        Assert.DoesNotContain(HydroShift2Protocol.CommandPushPng, pipe.Commands);
+
+        aio.Tick(1_000 + HydroShift2Aio.ConnectRewipeMs);
+        aio.Tick(30_000);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+    }
+
+    [Fact]
+    public void A_resume_wipes_the_overlay_again_once_the_display_settles()
+    {
+        var (aio, pipe) = Attached(_ => false);
+        aio.Tick(1_000);
+        aio.Tick(30_000);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+
+        aio.OnSystemResumed();
+        aio.Tick(40_000);
+        aio.Tick(40_000 + HydroShift2Aio.ResumeRewipeMs - 1);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+
+        aio.Tick(40_000 + HydroShift2Aio.ResumeRewipeMs);
+        aio.Tick(100_000);
+        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+    }
+
+    [Fact]
+    public void A_resume_forces_the_unchanged_ring_to_be_uploaded_again_once_the_display_settles()
+    {
+        var (aio, pipe) = Attached(_ => false);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(1_000);
+        aio.Tick(30_000);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+
+        aio.OnSystemResumed();
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(40_000);
+        aio.Tick(40_000 + HydroShift2Aio.ResumeRewipeMs - 1);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+
+        aio.Tick(40_000 + HydroShift2Aio.ResumeRewipeMs);
+        aio.Tick(100_000);
+        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+    }
+
+    [Fact]
+    public void A_resume_ring_upload_waits_for_an_unanswered_wipe_to_be_answered()
+    {
+        var (aio, pipe) = Attached(_ => false);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(1_000);
+        aio.Tick(30_000);
+        aio.OnSystemResumed();
+        aio.Tick(40_000);
+
+        pipe.Silent = true;
+        var t = 40_000 + HydroShift2Aio.ResumeRewipeMs;
+        aio.Tick(t);
+        aio.Tick(t + HydroShift2Aio.RewipeRetryMs);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+
+        pipe.Silent = false;
+        aio.Tick(t + 2 * HydroShift2Aio.RewipeRetryMs);
+        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+    }
+
+    [Fact]
+    public void A_resume_ring_upload_is_spaced_past_the_last_unanswered_wipe()
+    {
+        var (aio, pipe) = Attached(_ => false);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(1_000);
+        aio.Tick(30_000);
+        aio.OnSystemResumed();
+        aio.Tick(40_000);
+
+        pipe.Silent = true;
+        var t = 40_000 + HydroShift2Aio.ResumeRewipeMs;
+        for (var i = 0; i <= HydroShift2Aio.RewipeRetries; i++)
+        {
+            aio.Tick(t);
+            t += HydroShift2Aio.RewipeRetryMs;
+        }
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+
+        aio.Tick(t);
+        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+    }
+
+    [Fact]
+    public void A_resume_while_the_unit_is_disconnected_is_covered_by_the_connect_wipe_after_reconnect()
+    {
+        var driver = new HydroShift2LcdDriver();
+        var hub = new BulkPanelHub(driver);
+        Assert.True(hub.Attach(new FirmwarePipe(), null));
+        var aio = new HydroShift2Aio(hub, driver, _ => false);
+        aio.Tick(1_000);
+        hub.Detach();
+        aio.OnSystemResumed();
+        aio.Tick(2_000);
+
+        var pipe = new FirmwarePipe();
+        Assert.True(hub.Attach(pipe, null));
+        aio.Tick(3_000);
+        var before = pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng);
+        aio.Tick(3_000 + HydroShift2Aio.ConnectRewipeMs - 1);
+        Assert.Equal(before, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+
+        aio.Tick(3_000 + HydroShift2Aio.ConnectRewipeMs);
+        Assert.Equal(before + 1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+    }
+
+    [Fact]
+    public void An_unanswered_scheduled_wipe_is_retried_a_bounded_number_of_times()
+    {
+        var (aio, pipe) = Attached(_ => false);
+        aio.Tick(1_000);
+        pipe.Silent = true;
+        var t = 1_000 + HydroShift2Aio.ConnectRewipeMs;
+        for (var i = 0; i <= HydroShift2Aio.RewipeRetries + 2; i++)
+        {
+            aio.Tick(t);
+            t += HydroShift2Aio.RewipeRetryMs;
+        }
+
+        Assert.Equal(1 + HydroShift2Aio.RewipeRetries, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+    }
+
+    [Fact]
+    public void A_retried_wipe_stops_once_it_is_answered()
+    {
+        var (aio, pipe) = Attached(_ => false);
+        aio.Tick(1_000);
+        pipe.Silent = true;
+        var t = 1_000 + HydroShift2Aio.ConnectRewipeMs;
+        aio.Tick(t);
+        pipe.Silent = false;
+        aio.Tick(t + HydroShift2Aio.RewipeRetryMs);
+        aio.Tick(t + 10 * HydroShift2Aio.RewipeRetryMs);
+
+        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+    }
+
+    [Fact]
+    public void The_cold_boot_wipe_is_skipped_while_the_unit_shows_its_own_screen()
+    {
+        var (aio, pipe) = Attached(_ => true, _ => false);
+        aio.Tick(1_000);
+        aio.Tick(30_000);
+
+        Assert.DoesNotContain(HydroShift2Protocol.CommandPushPng, pipe.Commands);
+    }
+
+    [Fact]
     public void A_switch_acknowledged_before_the_first_reading_is_wiped_once_the_unit_is_read()
     {
         var (aio, pipe) = Attached(_ => true);
@@ -578,6 +838,24 @@ public class HydroShift2Tests
         Assert.DoesNotContain(HydroShift2Protocol.CommandPushPng, pipe.Commands);
 
         aio.Tick(1_000);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+    }
+
+    [Fact]
+    public void A_wake_wipe_waits_out_its_settle_then_pushes_once()
+    {
+        var (aio, pipe) = Attached();
+        var start = Environment.TickCount64;
+        aio.Tick(start);
+        aio.ClearScreenOverlay(HydroShift2Aio.WakeOverlaySettleMs);
+
+        aio.Tick(start + HydroShift2Aio.WakeOverlaySettleMs - 500);
+        Assert.DoesNotContain(HydroShift2Protocol.CommandPushPng, pipe.Commands);
+
+        aio.Tick(start + HydroShift2Aio.WakeOverlaySettleMs + 1_000);
+        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
+
+        aio.Tick(start + HydroShift2Aio.WakeOverlaySettleMs + 2_000);
         Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
     }
 
@@ -632,6 +910,8 @@ public class HydroShift2Tests
         public Queue<byte[]> Pending { get; } = new();
         public bool Silent { get; set; }
         public int ProductId { get; set; } = HydroShift2Protocol.ProductIdSquare;
+        public bool ThrowOnFirstRead { get; set; }
+        public int ReadsBeforeFirstWrite { get; private set; }
 
         public byte[] Commands => Writes.Select(w => Decrypt(w)[0]).ToArray();
 
@@ -662,6 +942,15 @@ public class HydroShift2Tests
 
         public int Read(Span<byte> buffer, int timeoutMs)
         {
+            if (Writes.Count == 0)
+            {
+                ReadsBeforeFirstWrite++;
+            }
+            if (ThrowOnFirstRead)
+            {
+                ThrowOnFirstRead = false;
+                throw new InvalidOperationException("transport fault");
+            }
             if (!Pending.TryDequeue(out var reply))
             {
                 return 0;

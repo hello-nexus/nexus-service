@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using Nexus.Service.Peripherals.Hid;
@@ -15,15 +16,18 @@ namespace Nexus.Service.Peripherals.JpegPanels;
 ///
 /// The vendor app opens with <c>conn</c> and <c>power</c> (resume), then its screen-on
 /// exchange: <c>waterBlockScreen</c> (enable), <c>devStateGet</c>, <c>realtimeDisplay</c>
-/// (enable). It then streams frames with no further control traffic. Interrupt-IN was not
-/// captured, so replies are unseen: the attach waits for each one long enough to cover the
-/// vendor's own spacing between messages, logs it, and carries on when none comes.
+/// (enable). It then streams frames with no further control traffic. The attach waits for
+/// each reply long enough to cover the vendor's own spacing between messages, logs it, and
+/// carries on when none comes.
 ///
-/// The enable is the one message a frame stream depends on, so <see cref="BeforeFrame"/>
-/// re-sends it a few times at a low rate until a reply says OK. Steady-state traffic never
+/// The enable is the one message a frame stream depends on, and the panel's status reports a
+/// short timeout after which it falls back to its stock animation. So the attach does not send
+/// it: <see cref="BeforeFrame"/> sends it with the first frame and again with any frame that
+/// follows a gap, then re-sends it a few times at a low rate until a reply says OK. Steady-state traffic never
 /// waits on a reply: replies are drained without blocking on the frame path, and only the
-/// attach waits, with the hub's lock released for the wait itself. Replies are matched to
-/// messages by SeqNumber, else by command name.
+/// attach waits, with the hub's lock released for the wait itself. The panel's replies carry
+/// no command and no SeqNumber; they carry AckNumber, one more than the SeqNumber of the
+/// message they answer. Replies are matched by that, else by SeqNumber, else by command name.
 /// </summary>
 public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBrightness, IJpegPanelSession
 {
@@ -34,6 +38,9 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
     private const int ReadSliceMs = 50;
 
     private const long EnableRetryMs = 5_000;
+
+    /// <summary>A frame after a gap this long re-arms the display; it stays below the timeout the panel reports.</summary>
+    private const long RearmGapMs = 3_000;
     private const int MaxEnableResends = 3;
     private const int ReplyLogChars = 240;
     private const int MaxOutstanding = 16;
@@ -47,6 +54,7 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
     private bool _enableConfirmed;
     private int _enableResends;
     private long _lastEnableMs;
+    private long _lastFrameMs = -1;
     private object? _gate;
     private CancellationToken _cancel;
 
@@ -84,13 +92,13 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
         _sequence = 0;
         _enableConfirmed = false;
         _enableResends = 0;
+        _lastFrameMs = -1;
         _outstanding.Clear();
 
         if (!Exchange(device, reportLength, "conn", null, out var conn)
             || !Exchange(device, reportLength, "power", "{\"event\":\"resume\"}", out _)
             || !Exchange(device, reportLength, "waterBlockScreen", "{\"enable\":true}", out _)
-            || !Exchange(device, reportLength, "devStateGet", null, out _)
-            || !Exchange(device, reportLength, "realtimeDisplay", "{\"enable\":true}", out _))
+            || !Exchange(device, reportLength, "devStateGet", null, out _))
         {
             ServiceLog.Warn("[asus-slc4-lcd] start sequence write rejected; dropping the handle");
             return false;
@@ -99,14 +107,8 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
         {
             ServiceLog.Info("[asus-slc4-lcd] connect reply does not report a finished boot");
         }
-        _lastEnableMs = Environment.TickCount64;
-        if (!_enableConfirmed)
-        {
-            ServiceLog.Warn("[asus-slc4-lcd] realtime display enable was not acknowledged; it is re-sent a few times while frames stream");
-        }
-        // The vendor app sends brightness only on a user change, so a panel that was never
-        // told one keeps its own.
-        return _brightness < 0 || ApplyBrightness(device, reportLength);
+        // Brightness follows the enable on each arm, in the vendor's order, so it is not sent here.
+        return true;
     }
 
     /// <summary>
@@ -130,6 +132,23 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
                 break;
             }
             Dispatch(_drain.AsSpan(0, read).ToArray());
+        }
+        bool rearm = _lastFrameMs < 0 || nowMs - _lastFrameMs >= RearmGapMs;
+        _lastFrameMs = nowMs;
+        if (rearm)
+        {
+            _enableConfirmed = false;
+            _enableResends = 0;
+            _lastEnableMs = nowMs;
+            // Only one enable is ever awaited; stale entries would otherwise fill the table.
+            foreach (var key in _outstanding.Where(p => p.Value == "realtimeDisplay").Select(p => p.Key).ToList())
+            {
+                _outstanding.Remove(key);
+            }
+            Write(device, reportLength, "realtimeDisplay", "{\"enable\":true}");
+            // A panel entering realtime mode may drop its backlight, so the current value follows the enable.
+            ApplyBrightness(device, reportLength);
+            return true;
         }
         if (!_enableConfirmed && nowMs - _lastEnableMs >= EnableRetryMs)
         {
@@ -264,8 +283,9 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
     }
 
     /// <summary>
-    /// Matches a reply to the message it answers by SeqNumber, else by command name, logs it and
-    /// returns the command; an unmatched reply is logged and returns null, and confirms nothing.
+    /// Matches a reply to the message it answers by AckNumber (one more than its SeqNumber); a reply
+    /// without AckNumber falls back to SeqNumber, then command name. Logs it and returns the
+    /// command; an unmatched reply is logged and returns null, and confirms nothing.
     /// </summary>
     private string? Dispatch(byte[] reply)
     {
@@ -273,12 +293,23 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
         string text = decoded.Length > 0 ? Encoding.ASCII.GetString(decoded) : Printable(reply);
         string? command = null;
         int key = -1;
-        if (TryParseSequence(text, out int sequence) && _outstanding.TryGetValue(sequence, out var bySeq))
+        if (TryParseNumber(text, "AckNumber=", out int ack))
         {
-            command = bySeq;
-            key = sequence;
+            if (_outstanding.TryGetValue(ack - 1, out var byAck))
+            {
+                command = byAck;
+                key = ack - 1;
+            }
         }
-        else if (!TryParseSequence(text, out _))
+        else if (TryParseNumber(text, "SeqNumber=", out int sequence))
+        {
+            if (_outstanding.TryGetValue(sequence, out var bySeq))
+            {
+                command = bySeq;
+                key = sequence;
+            }
+        }
+        else
         {
             foreach (var pair in _outstanding)
             {
@@ -303,10 +334,9 @@ public sealed class AsusSlc4LcdHandshake : IJpegPanelHandshake, IJpegPanelBright
         return command;
     }
 
-    private static bool TryParseSequence(string text, out int sequence)
+    private static bool TryParseNumber(string text, string tag, out int sequence)
     {
         sequence = 0;
-        const string tag = "SeqNumber=";
         int at = text.IndexOf(tag, StringComparison.Ordinal);
         if (at < 0)
         {
