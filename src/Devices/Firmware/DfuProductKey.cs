@@ -28,6 +28,8 @@ public static class DfuProductKey
     public const int SlotLength = 16;
     private const byte DfuFlag = 0xDD;
     private const int PanelVendorId = 0x0E8D;
+    // App-mode cooler PIDs, including the legacy ones QSeriesHandler lists.
+    private static readonly int[] CoolerProductIds = { 0x0400, 0x0403, 0x0600, 0x0603 };
 
     /// <summary>The NP50 PID and the Smart Hub's key, so never inferred past.</summary>
     public const int AmbiguousProductId = 0x0901;
@@ -40,8 +42,16 @@ public static class DfuProductKey
     /// </summary>
     public static string? InferQ60FromPresence(HardwarePresence presence)
     {
-        if (presence.UsbPresent(QSeriesCoolerProtocol.VendorId, QSeriesCoolerProtocol.Q60ProductId, QSeriesCoolerProtocol.Q80ProductId))
-            return null;
+        foreach (var e in presence.UsbEntriesFor(QSeriesCoolerProtocol.VendorId))
+        {
+            if (e.ProductId == DfuRecoveryMonitor.DfuProductId) continue;
+            if (CoolerProductIds.Contains(e.ProductId)
+                || e.Name.Contains("Q60", StringComparison.OrdinalIgnoreCase)
+                || e.Name.Contains("Q80", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+        }
 
         var panels = presence.UsbEntriesFor(PanelVendorId);
         if (panels.Any(e => e.Name.Contains("Q80", StringComparison.OrdinalIgnoreCase))) return null;

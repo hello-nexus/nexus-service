@@ -57,6 +57,42 @@ public sealed class DfuRecoveryInferenceTests : IDisposable
         Assert.Null(DfuProductKey.InferQ60FromPresence(new HardwarePresence(usb)));
     }
 
+    [Theory]
+    [InlineData(0x0600)]
+    [InlineData(0x0603)]
+    public void Refuses_when_a_legacy_cooler_pid_is_enumerated(int pid)
+    {
+        var usb = new FakeUsb(new() { Q60Display(), new UsbDeviceEntry { VendorId = 0x3402, ProductId = pid, Name = "HYTE Device" } });
+        Assert.Null(DfuProductKey.InferQ60FromPresence(new HardwarePresence(usb)));
+    }
+
+    [Theory]
+    [InlineData("HYTE THICC Q60")]
+    [InlineData("HYTE Q80 Cooler")]
+    public void Refuses_when_a_hyte_entry_with_another_pid_is_named_q_series(string name)
+    {
+        var usb = new FakeUsb(new() { Q60Display(), new UsbDeviceEntry { VendorId = 0x3402, ProductId = 0x0777, Name = name } });
+        Assert.Null(DfuProductKey.InferQ60FromPresence(new HardwarePresence(usb)));
+    }
+
+    [Fact]
+    public void The_bootloader_entry_itself_does_not_block_inference()
+    {
+        var dfu = new UsbDeviceEntry { VendorId = 0x3402, ProductId = 0x0A00, Name = "DFU Bootloader" };
+        Assert.NotNull(DfuProductKey.InferQ60FromPresence(new HardwarePresence(new FakeUsb(new() { Q60Display(), dfu }))));
+    }
+
+    [Theory]
+    [InlineData(0x2F00, false)]
+    [InlineData(null, false)]
+    [InlineData(0x0901, true)]
+    [InlineData(0x0400, true)]
+    public void Only_unknown_or_missing_keys_are_retried(int? pid, bool final)
+    {
+        var d = new StrandedDfuDevice("S", StrandedDfuState.Unsupported, pid, null, "r");
+        Assert.Equal(final, DfuRecoveryMonitor.IsFinalUnsupported(d));
+    }
+
     [Fact]
     public void Refuses_without_a_q_series_display()
     {
@@ -83,12 +119,13 @@ public sealed class DfuRecoveryInferenceTests : IDisposable
     {
         var script = Path.Combine(_dir, "dfu-util");
         var found = string.Concat(Enumerable.Repeat("echo 'Found DFU: [3402:0a00] ver=0200, devnum=1'\n", dfuCount));
-        var hex = Convert.ToHexString(slot);
+        var slotFile = Path.Combine(_dir, "slot.bin");
+        File.WriteAllBytes(slotFile, slot);
         File.WriteAllText(script,
             "#!/bin/sh\n" +
             "if [ \"$1\" = \"-l\" ]; then\n" + found + "exit 0\nfi\n" +
             "while [ $# -gt 0 ]; do if [ \"$1\" = \"-U\" ]; then out=\"$2\"; fi; shift; done\n" +
-            $"printf '%b' \"$(echo {hex} | sed 's/../\\\\x&/g')\" > \"$out\"\n");
+            $"cp '{slotFile}' \"$out\"\n");
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return new DfuRecoveryMonitor(new HardwarePresence(new FakeUsb(usb)), new FlashGate(),
             new DfuUtil(script), new WinUsbDriverInstaller(), new BundledFirmwareCatalog());
@@ -125,12 +162,13 @@ public sealed class DfuRecoveryInferenceTests : IDisposable
     }
 
     [Fact]
-    public async Task Erased_slot_with_a_lone_q60_display_is_inferred_as_q60()
+    public async Task Erased_slot_is_never_inferred()
     {
         if (OperatingSystem.IsWindows()) return;
         var d = await Monitor(new() { Q60Display() }, 1, Slot()).IdentifyAsync("S", CancellationToken.None);
+        Assert.Equal(StrandedDfuState.Unsupported, d.State);
         Assert.Null(d.ProductId);
-        AssertInferredQ60(d);
+        Assert.StartsWith("no product key", d.Reason);
     }
 
     [Fact]
