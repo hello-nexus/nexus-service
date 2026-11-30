@@ -3074,17 +3074,17 @@
       "type": null
     },
     {
-      "name": "Corsair Dark Core RGB Pro SE (Wired)",
+      "name": "Corsair Dark Core RGB Pro (Wired)",
       "vid": "0x1B1C",
-      "pid": "0x1B7E",
+      "pid": "0x1B80",
       "controller": "CorsairPeripheralV2Controller",
       "kind": "hid",
       "type": "mouse"
     },
     {
-      "name": "Corsair Dark Core RGB Pro (Wired)",
+      "name": "Corsair Dark Core RGB Pro SE (Wired)",
       "vid": "0x1B1C",
-      "pid": "0x1B80",
+      "pid": "0x1B7E",
       "controller": "CorsairPeripheralV2Controller",
       "kind": "hid",
       "type": "mouse"
