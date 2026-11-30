@@ -31,14 +31,18 @@ public sealed class PowerEventListener : IHostedService, IDisposable
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? _curve;
     private readonly Nexus.Service.Lifecycle.ResumeSelfRestart? _selfRestart;
     private readonly Nexus.Service.Cooling.CurveEngine? _curveEngine;
+    private readonly Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub? _galleon;
+    private readonly Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? _galleonDials;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _aio;
 #if WINDOWS
     private bool _subscribed;
 #endif
 
-    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null)
+    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdHub? galleon = null, Nexus.Service.Peripherals.Corsair.Galleon.GalleonSdDialsHub? galleonDials = null)
     {
         _curveEngine = curveEngine;
+        _galleon = galleon;
+        _galleonDials = galleonDials;
         _selfRestart = selfRestart;
         _curve = curve;
         _aio = aio;
@@ -108,6 +112,8 @@ public sealed class PowerEventListener : IHostedService, IDisposable
             _bridge.OnSystemResume();
             _lianLi?.OnSystemResumed();
             _slv3?.OnSystemResumed();
+            _galleon?.OnSystemResumed();
+            _galleonDials?.OnSystemResumed();
             try { _curve?.OnSystemResumed(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II Curve resume failed: {ex.Message}"); }
             try { _aio?.OnSystemResumed(); }

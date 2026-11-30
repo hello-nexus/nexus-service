@@ -50,6 +50,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public bool HasLast { get; set; }
         public bool ModeTouched { get; set; }
         public bool SoftwareMode { get; set; }
+        public long NextReassertStamp { get; set; }
         public bool SavedMode { get; set; }
         public bool HardwareHeld { get; set; }
         public bool ProbeDone { get; set; }
@@ -84,6 +85,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     private const double MinFrameGapMs = 50;
     private const double KeepAliveMs = 10_000;
     private const double StatsWindowSec = 30;
+    private const double ReassertMinGapMs = 30_000;
     private const double ProbeBudgetMs = 1200;
     private const int OpenReplyMs = 300;
     private const int MinProbeWaitMs = 20;
@@ -271,7 +273,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
                 }
                 if (!slot.SoftwareMode)
                 {
-                    // Handle 0 was refused earlier; try it again so a host that let go is noticed.
+                    // Handle 0 was refused earlier; retried only when software mode is re-entered (failure, refused start or resume), so a healthy stream on a foreign handle does not retry it on its own.
                     if (slot.ForeignHandle && slot.HandleSettled && slot.Handle != 0) slot.HandleSettled = false;
                     if (!EnterSoftwareLocked(slot)) return RecordFailureLocked(slot, "software-mode");
                 }
@@ -757,8 +759,8 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         var doublings = Math.Clamp(slot.NegotiationFailures - HandbackAfterFailures + 1, 0, MaxBackoffDoublings);
         var backoffMs = Math.Min(MaxRejectBackoffMs, RejectBackoffMs * (1 << doublings));
         slot.NextNegotiateStamp = now + (long)(backoffMs * Stopwatch.Frequency / 1000);
-        // A refused start is the sign the board left software mode; re-enter it once the backoff ends. Never on a timer: each mode write reaches Windows as input.
-        slot.SoftwareMode = false;
+        // A refused start is the sign the board left software mode; re-enter it once the backoff ends.
+        RequestReassertLocked(slot, now);
         if (slot.ErrorLogs++ < MaxErrorLogs)
         {
             ServiceLog.Error($"[galleon-sd] start tx rejected (parsed={last.Parsed} status={last.Status:X2} raw={(slot.LastReplyHex.Length == 0 ? "(no reply)" : slot.LastReplyHex)}); frame skipped, failures={slot.NegotiationFailures}");
@@ -869,10 +871,30 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         slot.WindowSilent = 0;
     }
 
+    // Each mode write reaches Windows as input, so evidence-driven re-entry is limited to one per gap.
+    private void RequestReassertLocked(Slot slot, long now)
+    {
+        if (now < slot.NextReassertStamp) return;
+        slot.SoftwareMode = false;
+        slot.NextReassertStamp = now + (long)(ReassertMinGapMs * Stopwatch.Frequency / 1000);
+    }
+
+    /// <summary>System resumed from sleep: the board may have reset to hardware mode without any error, so enter software mode again on the next frame.</summary>
+    public void OnSystemResumed()
+    {
+        lock (_io)
+        {
+            var slot = _slot;
+            if (slot is null) return;
+            slot.SoftwareMode = false;
+            slot.NextReassertStamp = 0;
+        }
+    }
+
     private bool RecordFailureLocked(Slot slot, string where)
     {
         var n = ++slot.Failures;
-        slot.SoftwareMode = false;
+        RequestReassertLocked(slot, _clock());
         Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteFailure(slot.Info.DeviceId, GalleonSdProtocol.HandlerId);
         if (n >= ConsecutiveWriteFailureThreshold)
         {

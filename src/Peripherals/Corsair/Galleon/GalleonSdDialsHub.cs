@@ -66,6 +66,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         public int[] LampIds { get; }
         public bool HasLast { get; set; }
         public bool Taken { get; set; }
+        public bool NeedsRetake { get; set; }
         public long LastSentStamp { get; set; }
         public int Failures { get; set; }
         public int Sends { get; set; }
@@ -226,6 +227,15 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         return new Slot(new GalleonSdDialsAttached(serial, info.Path, lamps), dev, ids.Value, attrs);
     }
 
+    /// <summary>System resumed from sleep: send autonomous-off again with the next frame.</summary>
+    public void OnSystemResumed()
+    {
+        lock (_io)
+        {
+            if (_slot is { Taken: true } slot) slot.NeedsRetake = true;
+        }
+    }
+
     public void Disconnect()
     {
         lock (_io) CloseLocked();
@@ -251,12 +261,13 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             }
             try
             {
-                if (!slot.Taken)
+                if (!slot.Taken || slot.NeedsRetake)
                 {
                     var ok = slot.Device.SetFeature(LampArrayProtocol.BuildControl(slot.Ids, autonomous: false));
                     if (slot.Sends < ProbeSends || !ok) Log($"autonomous off ok={ok}");
                     if (!ok) return RecordFailureLocked(slot, "control");
                     slot.Taken = true;
+                    slot.NeedsRetake = false;
                 }
                 if (!SendColorsLocked(slot, frame)) return RecordFailureLocked(slot, "update");
                 frame.CopyTo(slot.Last);
@@ -367,8 +378,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private bool RecordFailureLocked(Slot slot, string where)
     {
         var n = ++slot.Failures;
-        // A failed write may mean the device reset; take the lamps again on the next frame instead of on a timer.
-        if (n < ConsecutiveFailureThreshold) slot.Taken = false;
+        slot.NeedsRetake = true;
         if (n >= ConsecutiveFailureThreshold)
         {
             Log($"{n} consecutive IO failures ({where}), dropping interface");
