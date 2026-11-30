@@ -49,14 +49,17 @@ public class KeebZoneCardsTests
     }
 
     [Fact]
-    public void Default_partition_keeps_per_card_prefs_and_power()
+    public void Default_partition_keeps_per_card_power_and_shows_the_shared_brightness()
     {
         var settings = new NexusSettings();
         settings.Devices.DisabledLightingDevices.Add(HubId + ":underglow");
-        settings.Devices.LightingDevicePrefs[HubId + ":keys"] = new LightingDevicePreference { Brightness = 42 };
+        settings.Devices.LightingDevicePrefs[HubId + ":keys"] = new LightingDevicePreference { Brightness = 20, Hue = 0.25f };
+        settings.Keeb.FirmwareLighting.Brightness = 42;
 
         var cards = KeebLightingDeviceProvider.BuildCards(HubId, KeebKeyMap.Ansi, settings);
         Assert.Equal(42, cards[0].Brightness);
+        Assert.Equal(42, cards[1].Brightness);
+        Assert.Equal(0.25f, cards[0].Hue);
         Assert.True(cards[0].LedsOn);
         Assert.False(cards[1].LedsOn);
     }

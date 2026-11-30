@@ -159,4 +159,51 @@ public class ProfileManagerKeebBrightnessTests : IDisposable
             store.Dispose();
         }
     }
+
+    /// <summary>
+    /// The shared keeb brightness fold also reaches profile files: zone levels are workstation settings,
+    /// not profile data, so each file folds the workstation's keys zone level into its own firmware level
+    /// once, and a profile that does not share Device lands the value the user saw, not the raw byte.
+    /// </summary>
+    [Fact]
+    public void An_upgrade_folds_each_profile_files_keys_level_into_its_firmware_level_once()
+    {
+        File.WriteAllText(Path.Combine(_dir, "profiles.json"), """
+        { "activeProfileId": "p1", "profiles": [
+          { "id": "p1", "name": "p1", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" },
+          { "id": "p2", "name": "p2", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" } ] }
+        """);
+        File.WriteAllText(Path.Combine(_dir, "profile-p1.json"),
+            """{ "keeb": { "firmwareLighting": { "brightness": 4 } } }""");
+        File.WriteAllText(Path.Combine(_dir, "profile-p2.json"),
+            """{ "keeb": { "firmwareLighting": { "brightness": 80 } } }""");
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "deviceCategorySeeded": true, "keebBrightnessProfilesMigrated": true, "keeb": { "firmwareLighting": { "brightness": 4 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        var pm = new ProfileManager(store);
+        try
+        {
+            pm.Initialize();
+
+            Assert.Equal(2, BrightnessIn(Path.Combine(_dir, "profile-p1.json")));
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p2.json")));
+            Assert.True(store.Load().KeebSharedBrightnessProfilesMigrated);
+
+            // Device is a shared category by default, so a switch takes the primary's folded value.
+            pm.SwitchProfile("p2");
+            Assert.Equal(2, store.Load().Keeb.FirmwareLighting.Brightness);
+            pm.SwitchProfile("p1");
+            Assert.Equal(2, store.Load().Keeb.FirmwareLighting.Brightness);
+
+            // A second boot never folds again.
+            pm.Initialize();
+            Assert.Equal(2, BrightnessIn(Path.Combine(_dir, "profile-p1.json")));
+        }
+        finally
+        {
+            pm.Dispose();
+            store.Dispose();
+        }
+    }
 }

@@ -109,16 +109,16 @@ public class KeebProviderSettingsTests
     }
 
     [Theory]
-    [InlineData(100, 1.0)]
-    [InlineData(30, 0.3)]
-    [InlineData(0, 0.0)]
-    [InlineData(250, 1.0)]
-    [InlineData(-5, 0.0)]
-    public void Keeb_stream_is_scaled_by_its_own_firmware_level(int level, double expected)
+    [InlineData(100, 100)]
+    [InlineData(30, 30)]
+    [InlineData(0, 0)]
+    [InlineData(250, 100)]
+    [InlineData(-5, 0)]
+    public void The_shared_keeb_brightness_is_the_firmware_level_clamped(int level, int expected)
     {
         var store = new InMemoryConfigStore();
         store.Update(s => s.Keeb.FirmwareLighting.Brightness = level);
-        Assert.Equal(expected, Nexus.Service.Lighting.KeebLightingFrameWriter.KeebStreamLevel(store.Load()), 3);
+        Assert.Equal(expected, Nexus.Service.Persistence.KeebSharedBrightness.Percent(store.Load()));
     }
 
     private static Nexus.Service.Persistence.NexusSettings Parse(string json) =>
