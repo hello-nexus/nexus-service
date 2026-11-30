@@ -174,11 +174,11 @@ public class ProfileManagerKeebBrightnessTests : IDisposable
           { "id": "p2", "name": "p2", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" } ] }
         """);
         File.WriteAllText(Path.Combine(_dir, "profile-p1.json"),
-            """{ "keeb": { "firmwareLighting": { "brightness": 4 } } }""");
+            """{ "schemaVersion": 32, "keeb": { "firmwareLighting": { "brightness": 4 } } }""");
         File.WriteAllText(Path.Combine(_dir, "profile-p2.json"),
-            """{ "keeb": { "firmwareLighting": { "brightness": 80 } } }""");
+            """{ "schemaVersion": 32, "keeb": { "firmwareLighting": { "brightness": 80 } } }""");
         File.WriteAllText(_settingsPath,
-            """{ "schemaVersion": 32, "deviceCategorySeeded": true, "keebBrightnessProfilesMigrated": true, "keeb": { "firmwareLighting": { "brightness": 4 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } } }""");
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "deviceCategorySeeded": true, "keebBrightnessProfilesMigrated": true, "keeb": { "firmwareLighting": { "brightness": 4 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } } }""");
 
         var store = new JsonConfigStore(_settingsPath);
         var pm = new ProfileManager(store);
@@ -199,6 +199,76 @@ public class ProfileManagerKeebBrightnessTests : IDisposable
             // A second boot never folds again.
             pm.Initialize();
             Assert.Equal(2, BrightnessIn(Path.Combine(_dir, "profile-p1.json")));
+        }
+        finally
+        {
+            pm.Dispose();
+            store.Dispose();
+        }
+    }
+
+    private void WriteTwoProfilesForFold()
+    {
+        File.WriteAllText(Path.Combine(_dir, "profiles.json"), """
+        { "activeProfileId": "p1", "profiles": [
+          { "id": "p1", "name": "p1", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" },
+          { "id": "p2", "name": "p2", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" } ] }
+        """);
+        File.WriteAllText(Path.Combine(_dir, "profile-p1.json"),
+            """{ "schemaVersion": 32, "keeb": { "firmwareLighting": { "brightness": 80 } } }""");
+        File.WriteAllText(Path.Combine(_dir, "profile-p2.json"),
+            """{ "schemaVersion": 32, "keeb": { "firmwareLighting": { "brightness": 80 } } }""");
+    }
+
+    /// <summary>A restored backup can bring the one-shot marker back as false; the stamped files must not fold again.</summary>
+    [Fact]
+    public void A_restored_marker_does_not_fold_the_profile_files_a_second_time()
+    {
+        WriteTwoProfilesForFold();
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "deviceCategorySeeded": true, "keebBrightnessProfilesMigrated": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        var pm = new ProfileManager(store);
+        try
+        {
+            pm.Initialize();
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p2.json")));
+
+            store.Update(s =>
+            {
+                s.KeebSharedBrightnessProfilesMigrated = false;
+                s.KeebSharedBrightnessFoldPercent = 50;
+            });
+            pm.Initialize();
+
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p1.json")));
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p2.json")));
+        }
+        finally
+        {
+            pm.Dispose();
+            store.Dispose();
+        }
+    }
+
+    /// <summary>The device seed copies the already folded workstation value into the files before the fold pass runs.</summary>
+    [Fact]
+    public void A_device_seed_that_copies_the_folded_value_is_not_folded_again()
+    {
+        WriteTwoProfilesForFold();
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keebBrightnessProfilesMigrated": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        var pm = new ProfileManager(store);
+        try
+        {
+            pm.Initialize();
+
+            Assert.Equal(40, store.Load().Keeb.FirmwareLighting.Brightness);
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p1.json")));
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p2.json")));
         }
         finally
         {

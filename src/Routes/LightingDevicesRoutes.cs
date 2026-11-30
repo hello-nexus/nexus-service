@@ -134,6 +134,7 @@ public static partial class DevicesRoutes
             // copy cannot rewrite the outgoing preset on the way past.
             preset.DevicePins = DeepCopyPins(s.Lighting.DevicePins);
             preset.DevicePrefs = DeepCopyDevicePrefs(s.Devices.LightingDevicePrefs);
+            RecordKeebBrightness(preset.DevicePrefs, s);
         });
     }
 
@@ -234,6 +235,22 @@ public static partial class DevicesRoutes
         }
         preset.DevicePins = DeepCopyPins(settings.Lighting.DevicePins);
         preset.DevicePrefs = DeepCopyDevicePrefs(settings.Devices.LightingDevicePrefs);
+        RecordKeebBrightness(preset.DevicePrefs, settings);
+    }
+
+    /// <summary>The keeb has one brightness, so a preset records it as every keeb zone's level.</summary>
+    private static void RecordKeebBrightness(
+        Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> prefs,
+        Nexus.Service.Persistence.NexusSettings settings)
+    {
+        var shared = Nexus.Service.Persistence.KeebSharedBrightness.Percent(settings);
+        foreach (var kv in prefs)
+        {
+            if (Nexus.Service.Persistence.KeebSharedBrightness.IsKeebZoneId(kv.Key))
+            {
+                kv.Value.Brightness = shared;
+            }
+        }
     }
 
     private static Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> DeepCopyDevicePrefs(

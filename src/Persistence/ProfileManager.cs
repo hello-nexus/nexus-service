@@ -252,16 +252,24 @@ public sealed partial class ProfileManager : IDisposable
         });
 
         // Same one-shot shape for the shared keeb brightness: each profile file folds the workstation's
-        // keys zone level into its firmware level, so a profile switch lands the value the user saw.
+        // recorded keys zone factor into its firmware level, so a profile switch lands the value the user
+        // saw. A file stamped current is skipped, so a re-run (a restored backup that clears the marker, a
+        // device seed that copied the folded workstation value) never folds twice. Files that arrive after
+        // this pass (import, cloud import, an older export) are not folded: zone levels never travel with a profile.
         RunSeedStep("keeb shared brightness migration", () =>
         {
             if (!root.KeebSharedBrightnessProfilesMigrated)
             {
+                var factor = _store.Load().KeebSharedBrightnessFoldPercent;
                 foreach (var p in _manifest.Profiles)
                 {
-                    TryWriteProfile(p.Id, "keeb shared brightness migration", () => MigrateProfileKeebSharedBrightness(p.Id));
+                    TryWriteProfile(p.Id, "keeb shared brightness migration", () => MigrateProfileKeebSharedBrightness(p.Id, factor));
                 }
-                _store.Update(s => s.KeebSharedBrightnessProfilesMigrated = true);
+                _store.Update(s =>
+                {
+                    s.KeebSharedBrightnessProfilesMigrated = true;
+                    s.KeebSharedBrightnessFoldPercent = 100;
+                });
             }
         });
     }
@@ -1258,11 +1266,11 @@ public sealed partial class ProfileManager : IDisposable
         WriteAtomic(ProfileFilePath(profileId), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
     }
 
-    /// <summary>Folds the workstation's keys zone level (zone levels are not profile data) into a profile file's keeb firmware level, rewriting the file only when it changed.</summary>
-    private void MigrateProfileKeebSharedBrightness(string profileId)
+    /// <summary>Folds the workstation's recorded keys zone factor into a profile file's keeb firmware level, rewriting the file only when it changed.</summary>
+    private void MigrateProfileKeebSharedBrightness(string profileId, int factorPercent)
     {
         var data = ReadProfileFile(profileId);
-        if (data is null || !KeebSharedBrightness.Apply(data, _store.Load()))
+        if (!KeebSharedBrightness.ApplyProfile(data, factorPercent))
         {
             return;
         }
@@ -1295,6 +1303,7 @@ public sealed partial class ProfileManager : IDisposable
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(target);
         Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(target, _store.Load().UsbMonitorPanelPairs);
         Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(target, _store.Load().Ui.LightingDashboardMode);
+        KeebSharedBrightness.ApplyProfile(target, _store.Load().KeebSharedBrightnessFoldPercent);
 
         foreach (var cat in categories)
         {
