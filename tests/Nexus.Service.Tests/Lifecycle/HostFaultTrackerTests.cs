@@ -14,6 +14,16 @@ public sealed class HostFaultTrackerTests
             throw new InvalidOperationException("boom");
     }
 
+    private sealed class ThrowsOnStopService : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            try { await Task.Delay(Timeout.Infinite, stoppingToken); }
+            catch (OperationCanceledException) { }
+            throw new ObjectDisposedException("teardown");
+        }
+    }
+
     private sealed class IdleService : BackgroundService
     {
         protected override Task ExecuteAsync(CancellationToken stoppingToken) => Task.CompletedTask;
@@ -31,6 +41,8 @@ public sealed class HostFaultTrackerTests
             })
             .ConfigureServices(s => s.AddHostedService<TService>())
             .Build();
+
+        tracker.LatchOnStopping(host.Services.GetRequiredService<IHostApplicationLifetime>());
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await host.StartAsync(timeout.Token);
@@ -53,6 +65,15 @@ public sealed class HostFaultTrackerTests
 
         Assert.True(tracker.Faulted);
         Assert.Equal(1, tracker.ExitCode);
+    }
+
+    [Fact]
+    public async Task Service_that_throws_while_a_deliberate_stop_tears_it_down_exits_zero()
+    {
+        var tracker = await RunHostAsync<ThrowsOnStopService>(stopDeliberately: true);
+
+        Assert.False(tracker.Faulted);
+        Assert.Equal(0, tracker.ExitCode);
     }
 
     [Fact]

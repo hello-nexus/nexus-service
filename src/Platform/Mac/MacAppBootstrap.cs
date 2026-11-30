@@ -63,6 +63,7 @@ internal static class MacAppBootstrap
         });
 
         // Start web host on background thread - returns immediately.
+        Nexus.Service.Lifecycle.HostFaultTracker.Shared.LatchOnStopping(app.Lifetime);
         var webTask = app.RunAsync();
         MacAppWindow.ServicePort = servicePort;
         Nexus.Service.Lifecycle.MacStartupProvider.EnsureCurrentPlist();

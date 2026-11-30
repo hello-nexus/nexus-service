@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Nexus.Service.Lifecycle;
@@ -15,13 +16,28 @@ internal sealed class HostFaultTracker
     private const int BackgroundServiceStoppingHostEventId = 10;
 
     private volatile bool _faulted;
+    private volatile bool _stopping;
 
     public bool Faulted => _faulted;
 
     public int ExitCode => _faulted ? 1 : 0;
 
+    /// <summary>
+    /// Freezes the verdict. A service that throws while a deliberate stop tears it down logs the same
+    /// entry as a real fault; a real fault logs it before StopApplication, so it is already recorded.
+    /// </summary>
+    internal void BeginStopping() => _stopping = true;
+
+    internal void LatchOnStopping(IHostApplicationLifetime lifetime) =>
+        lifetime.ApplicationStopping.Register(BeginStopping);
+
     internal void Observe(string category, LogLevel level, EventId eventId)
     {
+        if (_stopping)
+        {
+            return;
+        }
+
         if (level == LogLevel.Critical && eventId.Id == BackgroundServiceStoppingHostEventId && category == HostCategory)
         {
             _faulted = true;

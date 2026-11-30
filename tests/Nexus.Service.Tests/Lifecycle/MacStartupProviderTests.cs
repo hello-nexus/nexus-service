@@ -61,7 +61,7 @@ public sealed class MacStartupProviderTests : IDisposable
     }
 
     [Fact]
-    public void Built_plist_restarts_after_five_seconds_like_the_windows_recovery_delay()
+    public void Built_plist_throttles_relaunches_to_the_windows_recovery_delay_at_most()
     {
         var plist = MacStartupProvider.BuildPlist("/Applications/Nexus.app/Contents/MacOS/Nexus", "--service");
 
