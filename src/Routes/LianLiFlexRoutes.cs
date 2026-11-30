@@ -281,6 +281,7 @@ public static partial class LianLiFlexRoutes
                     Position = -1,
                     Label = screens.PanelName(screen.Serial),
                     Order = settings.Order,
+                    FpsCap = FanLcdClipTiming.CapOf(settings.FpsCap),
                     Brightness = settings.Brightness,
                     SleepWhenLocked = settings.SleepWhenLocked,
                     Rotation = settings.Rotation,
@@ -300,7 +301,7 @@ public static partial class LianLiFlexRoutes
             return Results.Json(response, AppJsonContext.Default.Slv3LcdScreensResponse);
         });
 
-        app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store) =>
+        app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             if (string.IsNullOrWhiteSpace(body.Serial))
             {
@@ -317,6 +318,10 @@ public static partial class LianLiFlexRoutes
             if (body.Rotation is > 3)
             {
                 return Results.Json(ApiResponse.Fail("rotation must be 0-3"), AppJsonContext.Default.ApiResponse);
+            }
+            if (body.FpsCap is < 0)
+            {
+                return Results.Json(ApiResponse.Fail("frame rate must be 0 or more"), AppJsonContext.Default.ApiResponse);
             }
             var current = store.Load().Devices.FlexLcdScreens.TryGetValue(body.Serial, out var cur) ? cur : new LianLiWirelessScreenSettings();
             if (body.Brightness.HasValue && !lcd.Hub.IsLockSleeping(body.Serial, () => current.SleepWhenLocked))
@@ -346,7 +351,15 @@ public static partial class LianLiFlexRoutes
                 {
                     Slv3LcdRoutes.ApplyNexusPanel(screen, nexusPanel);
                 }
+                if (body.FpsCap is { } fpsCap)
+                {
+                    screen.FpsCap = FanLcdClipTiming.ToStored(fpsCap);
+                }
             });
+            if (body.Rotation.HasValue)
+            {
+                screenRotation.NotifyScreenRotated(FlexScreens.PanelFamilyId, body.Serial);
+            }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 

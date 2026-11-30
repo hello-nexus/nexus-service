@@ -34,8 +34,10 @@ public static partial class DevicesRoutes
         MapLianLiEndpoints(app);
         MapLianLiTlEndpoints(app);
         MapGalahad2Endpoints(app);
+        MapGalahad2LcdEndpoints(app);
         MapGlacialLcdEndpoints(app);
         MapDeepCoolMystiqueEndpoints(app);
+        MapRyujinEndpoints(app);
         MapDeepCoolMystiqueMediaEndpoints(app);
         MapHydroShift2Endpoints(app);
         MapHydroShift2CurveEndpoints(app);
@@ -45,6 +47,7 @@ public static partial class DevicesRoutes
         MapStrimerEndpoints(app);
         MapNollieEndpoints(app);
         MapAsiahorseUmbraEndpoints(app);
+        MapLogitechSpeakerEndpoints(app);
     }
 
     /// <summary>

@@ -312,7 +312,9 @@ public static class LightingDevicesCatalog
         // Tryx - PIDs from src/Peripherals/Tryx/Panorama. All are LCD-screen AIOs.
         Native("Tryx",    "Panorama",               "aio",      "0x391A", "0x1011", screen: true),
         Native("Tryx",    "Panorama SE",            "aio",      "0x391A", "0x1021", screen: true),
+        Native("Tryx",    "Panorama SE",            "aio",      "0x391A", "0x1061", screen: true),
         Native("Tryx",    "Panorama WaterBlock",    "aio",      "0x391A", "0x1031", screen: true),
+        Native("Tryx",    "Panorama WaterBlock",    "aio",      "0x391A", "0x10A1", screen: true),
         Native("Tryx",    "Panorama v2",            "aio",      "0x391A", "0x10B1", screen: true),
 
         // Corsair Galleon 100 SD keyboard - IDs from src/Peripherals/Corsair/Galleon.
@@ -324,6 +326,21 @@ public static class LightingDevicesCatalog
         Native("Corsair", "iCUE LINK System Hub",   "fan",      "0x1B1C", "0x0C3F"),
         Native("Corsair", "iCUE LINK LCD",          "aio",      "0x1B1C", "0x0C4E", screen: true),
         Native("Corsair", "iCUE LINK XD5 Elite LCD","aio",      "0x1B1C", "0x0C43", screen: true),
+
+        // Corsair HXi and RMi PSUs: fan control only, IDs from src/Peripherals/Corsair/Psu.
+        Native("Corsair", "HX550i PSU", "fan", "0x1B1C", "0x1C03", rgb: false),
+        Native("Corsair", "HX650i PSU", "fan", "0x1B1C", "0x1C04", rgb: false),
+        Native("Corsair", "HX750i PSU", "fan", "0x1B1C", "0x1C05", rgb: false),
+        Native("Corsair", "HX850i PSU", "fan", "0x1B1C", "0x1C06", rgb: false),
+        Native("Corsair", "HX1000i PSU", "fan", "0x1B1C", "0x1C07", rgb: false),
+        Native("Corsair", "HX1000i PSU", "fan", "0x1B1C", "0x1C1E", rgb: false),
+        Native("Corsair", "HX1200i PSU", "fan", "0x1B1C", "0x1C08", rgb: false),
+        Native("Corsair", "HX1500i PSU", "fan", "0x1B1C", "0x1C1F", rgb: false),
+        Native("Corsair", "RM550i PSU", "fan", "0x1B1C", "0x1C09", rgb: false),
+        Native("Corsair", "RM650i PSU", "fan", "0x1B1C", "0x1C0A", rgb: false),
+        Native("Corsair", "RM750i PSU", "fan", "0x1B1C", "0x1C0B", rgb: false),
+        Native("Corsair", "RM850i PSU", "fan", "0x1B1C", "0x1C0C", rgb: false),
+        Native("Corsair", "RM1000i PSU", "fan", "0x1B1C", "0x1C0D", rgb: false),
 
         // NZXT Kraken - PIDs from src/Peripherals/Nzxt/KrakenModel.cs. The 2023 Kraken and
         // Kraken Elite carry an LCD but no addressable LEDs anywhere, so they are screen-only.
@@ -359,6 +376,7 @@ public static class LightingDevicesCatalog
         // where Windows has bound WinUSB, and likewise untested.
         Native("Thermalright", "Vision LCD",        "aio",      "0x87AD", "0x70DB", screen: true, rgb: false),
         Native("ASUS",       "Ryujin LCD",          "aio",      "0x0B05", "0x1AA2", screen: true, rgb: false),
+        Native("ASUS",       "ROG Ryujin III Extreme", "aio", "0x0B05", "0x1BCB", screen: false, rgb: false),
         Native("Lian Li",    "Universal Screen 8.8","light",    "0x1CBE", "0xA088", screen: true, rgb: false),
         Native("ASUS",       "ROG Crosshair X870E Glacial LCD", "light", "0x0B05", "0x1D93", screen: true, rgb: false),
         Native("DeepCool",   "Mystique",            "aio",      "0x3633", "0x0009", screen: true, rgb: false),

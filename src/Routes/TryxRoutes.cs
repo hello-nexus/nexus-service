@@ -58,6 +58,8 @@ public sealed class TryxStatusResponse
     public TryxOverlaySnapshot? Overlay { get; set; }
     public TryxSlideshowSnapshot? Slideshow { get; set; }
     public bool SleepWhenLocked { get; set; }
+    // The signed-in user's resolved 12h clock, which the overlay "system" time format follows.
+    public bool SystemClock12h { get; set; }
 }
 
 public sealed class TryxMediaImportResponse
@@ -130,6 +132,11 @@ public sealed class TryxBrightnessRequest
     public int Value { get; set; }
 }
 
+public sealed class TryxRotationRequest
+{
+    public int Degrees { get; set; }
+}
+
 public sealed class TryxPresetRequest
 {
     public string Id { get; set; } = "";
@@ -199,6 +206,7 @@ public static class TryxRoutes
                 },
                 Slideshow = BuildSlideshowSnapshot(hub.Slideshow),
                 SleepWhenLocked = hub.SleepWhenLocked,
+                SystemClock12h = TryxUserClockFormat.SystemUses12Hour(),
             };
             return Results.Json(resp, AppJsonContext.Default.TryxStatusResponse);
         });
@@ -236,6 +244,18 @@ public static class TryxRoutes
                     AppJsonContext.Default.TryxAckResponse);
             }
             var ok = hub.SetBrightness(body.Value);
+            return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
+        });
+
+        app.MapPost("/tryx/rotation", (TryxRotationRequest body, TryxPanoramaHub hub) =>
+        {
+            if (!IsValidRotation(body.Degrees))
+            {
+                return Results.Json(
+                    new TryxAckResponse { Ok = false, Msg = "degrees must be 0, 90, 180 or 270" },
+                    AppJsonContext.Default.TryxAckResponse);
+            }
+            var ok = hub.SetRotation(body.Degrees);
             return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
         });
 
@@ -342,11 +362,13 @@ public static class TryxRoutes
                 {
                     label ??= TryxKanaliData.DisplayName(name);
                 }
+                var durationSec = TryxThumbnailCache.ReadDuration(name);
+                if (durationSec <= 0) hub.QueueDuration(name);
                 resp.Media.Add(new TryxMediaItem
                 {
                     Name = name,
                     Thumb = thumb,
-                    DurationSec = TryxThumbnailCache.ReadDuration(name),
+                    DurationSec = durationSec,
                     Label = label,
                 });
             }
@@ -550,6 +572,9 @@ public static class TryxRoutes
         }
         return items;
     }
+
+    /// <summary>Screen rotation is a quarter turn: 0, 90, 180 or 270 degrees.</summary>
+    public static bool IsValidRotation(int degrees) => degrees is 0 or 90 or 180 or 270;
 
     private static TryxVideoCrop? ParseCrop(string raw)
     {

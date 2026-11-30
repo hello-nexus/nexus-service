@@ -207,6 +207,20 @@ public sealed class KeebLightingFrameWriter : IHostedService, IDisposable
     internal static double KeebStreamLevel(NexusSettings settings) =>
         Math.Clamp(settings.Keeb.FirmwareLighting.Brightness, 0, 100) / 100.0;
 
+    private long _noFramesLoggedTicks;
+    private static readonly long NoFramesLogIntervalTicks = TimeSpan.FromMinutes(1).Ticks;
+
+    private void LogNoFrames(long nowTicks)
+    {
+        if (_noFramesLoggedTicks != 0 && nowTicks - _noFramesLoggedTicks < NoFramesLogIntervalTicks)
+        {
+            return;
+        }
+        _noFramesLoggedTicks = nowTicks;
+        var what = _engine.CurrentEffectName != "none" ? "no frames" : "no keeb frames";
+        Nexus.Service.Platform.ServiceLog.Info($"[keeb-lighting-writer] streaming but the engine has {what}; nothing to paint");
+    }
+
     private void TickFrames(NexusSettings settings, KeebKeyMap keys, DeviceFrame[] devices)
     {
         var disabled = settings.Devices.DisabledLightingDevices;
@@ -220,7 +234,12 @@ public sealed class KeebLightingFrameWriter : IHostedService, IDisposable
         var keebLevel = KeebStreamLevel(settings);
         var nowTicks = DateTime.UtcNow.Ticks;
 
-        if (devices.Length == 0) return;
+        if (devices.Length == 0)
+        {
+            LogNoFrames(nowTicks);
+            return;
+        }
+        _noFramesLoggedTicks = 0;
 
         var hubId = _hub.DeviceId;
         if (string.IsNullOrEmpty(hubId)) return;
@@ -229,7 +248,7 @@ public sealed class KeebLightingFrameWriter : IHostedService, IDisposable
         var zones = Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(structure, settings);
         Nexus.Service.Lighting.Zones.SegmentFrameComposer.EnsureBuffers(structure, ref _segmentBuffers);
         var touched = Nexus.Service.Lighting.Zones.SegmentFrameComposer.Compose(
-            structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, keebLevel, nowTicks, _identify, _segmentBuffers);
+            structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, keebLevel, nowTicks, _identify, _segmentBuffers, _engine.Live, segmentGated: true);
 
         // Keys and underglow stream over separate HID reports, so each segment
         // can be handed back to firmware independently: a fully uncontrolled

@@ -115,7 +115,7 @@ if (!testHost && Nexus.Service.Common.ClientCredential.IsOfficial)
 // run, so a driver installed or repaired this boot is visible to SuperIO
 // enumeration immediately. Armed only where WireAppWindowAndPawnIo will
 // signal it; the test host and non-Windows platforms never wait.
-if (OperatingSystem.IsWindows() && !testHost)
+if (OperatingSystem.IsWindows() && !testHost && Nexus.Service.Lifecycle.PawnIoPlatform.IsApplicableHere())
     Nexus.Service.Lifecycle.PawnIoBootGate.Arm();
 
 // Root system daemon (full hardware access) adopts the active user's session
@@ -515,6 +515,8 @@ builder.Services.AddNexusLifecycle();
 Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusLifecycle");
 builder.Services.AddNexusWeather();
 Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusWeather");
+builder.Services.AddNexusCalendar();
+builder.Services.AddNexusReminders();
 builder.Services.AddNexusStocks();
 Nexus.Service.Lifecycle.BootTimer.Mark("DI: AddNexusStocks");
 builder.Services.AddNexusWidgets();
@@ -579,6 +581,12 @@ if (!testHost)
 if (!testHost)
 {
     _ = app.Services.GetRequiredService<Nexus.Service.Deck.ListedAppIds>();
+}
+
+// Before the fan screens' workers start, so a folded half turn is never shown as the old rotation first.
+if (!testHost)
+{
+    app.Services.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>().FoldStoredHalfTurns();
 }
 
 // Connect the session D-Bus once here - single-threaded, BEFORE hosted services
@@ -782,6 +790,8 @@ app.MapPanelDeckEndpoints();
 app.MapStreamedPanelEndpoints();
 app.MapOverlayEndpoints();
 app.MapWeatherEndpoints();
+app.MapCalendarEndpoints();
+app.MapReminderEndpoints();
 app.MapStockEndpoints();
 app.MapAppEndpoints();
 app.MapConflictEndpoints();

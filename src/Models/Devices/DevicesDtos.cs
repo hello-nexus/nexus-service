@@ -235,6 +235,15 @@ public class LightingDevice
     public bool LedsOn { get; set; }
     /// <summary>False when the user marked this device not controlled: Nexus stops pushing frames to it entirely so firmware/vendor lighting can take over. Distinct from <see cref="LedsOn"/> (power off still streams black).</summary>
     public bool Controlled { get; set; } = true;
+    /// <summary>True when the device can hold its colors in onboard memory (Galleon 100 SD keyboard). The web shows the "Save colors to the keyboard" toggle only then; omitted from the wire otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SaveToDeviceSupported { get; set; }
+    /// <summary>True while the toggle is on: the board stays in hardware mode and Nexus streams no live frames. Phase 1 applies no colors and saves nothing to the board, so it shows its own onboard profile; omitted when false.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SavedToDevice { get; set; }
+    /// <summary>Set while the toggle is on (<see cref="SavedToDevice"/> stays true) but the keyboard cannot hold the colors, so Nexus streams live instead: "foreign-host" (another program holds the command interface), "write-failed" (writes gave up) or "write-cap" (write limit reached). Omitted otherwise.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SavedToDeviceReason { get; set; }
     public int Brightness { get; set; }
     public float Hue { get; set; }
     public float Saturation { get; set; }
@@ -244,6 +253,8 @@ public class LightingDevice
     public int? MaxRateHz { get; set; }
     /// <summary>How the card's LEDs read the canvas: "led" (a small spot, the default), "nearest", "rows" or "columns" (the mean of the LED's nearest-LED cell, the last two with the cells stretched into bands).</summary>
     public string Sampling { get; set; } = Nexus.Service.Lighting.Engine.SamplingModes.Led;
+    /// <summary>How the card's LED combines the canvas pixels it reads: "standard" (plain mean, the default), "vivid" (linear-light mean) or "ignore-black" (mean of the non-near-black pixels).</summary>
+    public string ColorSampling { get; set; } = Nexus.Service.Lighting.Engine.ColorSamplings.Standard;
     /// <summary>Area sampling cells: one polygon per LED (exactly <see cref="LedCount"/> entries), each <c>[u,v,u,v,...]</c> vertices in order in the card's normalized unrotated frame space, v down. Empty for a disabled LED or one past the draft count. Null when <see cref="Sampling"/> is "led".</summary>
     public float[][]? AreaCells { get; set; }
     public int LedCount { get; set; }
@@ -318,6 +329,13 @@ public class SetLightingDeviceSamplingBody
     public string Mode { get; set; } = "";
 }
 
+/// <summary>POST /devices/lighting-devices/color-sampling. <see cref="Mode"/> is one of "standard", "vivid", "ignore-black".</summary>
+public class SetLightingDeviceColorSamplingBody
+{
+    public string Id { get; set; } = "";
+    public string Mode { get; set; } = "";
+}
+
 /// <summary>Whole-list replace for the user-made groups; the client owns order and membership.</summary>
 public class SetDeviceGroupsBody
 {
@@ -333,6 +351,8 @@ public class SetDeviceStacksBody
 public class SetDisabledLedsBody { public List<string> Devices { get; set; } = new(); }
 public class SetLightingDevicePowerBody { public string Id { get; set; } = ""; public bool On { get; set; } }
 public class SetLightingDeviceControlledBody { public string Id { get; set; } = ""; public bool Controlled { get; set; } }
+/// <summary>POST /devices/lighting-devices/save-to-device. <see cref="Id"/> is the owning device id (the card's <c>deviceId</c>).</summary>
+public class SetLightingDeviceSaveToDeviceBody { public string Id { get; set; } = ""; public bool Enabled { get; set; } }
 /// <summary>Rename one lighting card. An empty name clears the rename and the card falls back to its hardware name.</summary>
 public class SetLightingDeviceNameBody { public string Id { get; set; } = ""; public string Name { get; set; } = ""; }
 public class SetLightingDeviceBrightness { public string Id { get; set; } = ""; public int Brightness { get; set; } }
