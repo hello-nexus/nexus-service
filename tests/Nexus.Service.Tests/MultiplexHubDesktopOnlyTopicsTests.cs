@@ -34,6 +34,24 @@ public sealed class MultiplexHubDesktopOnlyTopicsTests
     }
 
     [Fact]
+    public async Task Phone_session_socket_cannot_subscribe_to_the_studio_compile_topic()
+    {
+        var hub = new MultiplexHub();
+        using var cts = new CancellationTokenSource();
+        var phone = new ScriptedWebSocket("{\"sub\":[\"" + Nexus.Service.Lighting.CustomEffects.StudioCompileBroker.Topic + "\",\"volume\"]}");
+
+        var loop = hub.HandleClientAsync(phone, "sess-phone", MultiplexHub.ClientTransport.Relay, cts.Token);
+        await WaitUntilAsync(() => hub.TopicHasSubscribers("volume"), TimeSpan.FromSeconds(5),
+            "the phone's ordinary subscription never registered");
+
+        Assert.False(hub.TopicHasSubscribers(Nexus.Service.Lighting.CustomEffects.StudioCompileBroker.Topic));
+
+        cts.Cancel();
+        phone.Unblock();
+        await loop;
+    }
+
+    [Fact]
     public async Task Phone_session_socket_can_subscribe_to_the_app_data_topics_including_reset()
     {
         var hub = new MultiplexHub();

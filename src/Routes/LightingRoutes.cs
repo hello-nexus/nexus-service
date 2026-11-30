@@ -318,6 +318,7 @@ public static class LightingRoutes
         }).AllowPanel();
         MapCustomEffects(app);
         MapStudioLive(app);
+        StudioCompileRoutes.Map(app);
 #if DEV_TOOLS
         EffectMarketRoutes.Map(app);
 #endif
