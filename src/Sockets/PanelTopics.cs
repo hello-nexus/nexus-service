@@ -16,6 +16,8 @@ public static class PanelTopics
     /// <summary>Revision ping when GET /monitoring/smart-poll's <c>active</c> flips; subscribers refetch it.</summary>
     public const string SmartPoll = "smart-poll";
     public const string Lighting = "lighting";
+    /// <summary>Revision ping when the keeb's one brightness changes; the device page refetches GET /keeb/settings.</summary>
+    public const string Keeb = "keeb";
     public const string Cooling = "cooling";
     public const string Volume = "volume";
     /// <summary>
@@ -37,6 +39,13 @@ public static class PanelTopics
     /// /gallery/items, which carries both.
     /// </summary>
     public const string Gallery = "gallery";
+    /// <summary>
+    /// Calendar sources, settings or synced events changed. A revision ping only;
+    /// subscribers refetch the calendar routes (no event data on the wire).
+    /// </summary>
+    public const string Calendar = "calendar";
+    /// <summary>Reminder lists or items changed. A revision ping only; subscribers refetch GET /api/reminders.</summary>
+    public const string Reminders = "reminders";
     public const string CoolingWarnings = "cooling/warnings";
     /// <summary>Restricted mode (active while Windows is in OOBE), payload <c>{ "restricted": bool }</c>; snapshot on subscribe, broadcast on change.</summary>
     public const string SystemSession = "system/session";
@@ -131,6 +140,21 @@ public static class PanelTopics
         _ = hub.BroadcastTopicAsync(SystemCase, env);
     }
 
+    /// <summary>Sensor threshold alert states, carried inline; sent on state transitions and rule changes only, never per evaluation tick.</summary>
+    public const string SensorAlerts = "diagnostics/alerts";
+
+    public static ReadOnlyMemory<byte> BuildSensorAlerts(System.Collections.Generic.List<Diagnostics.Alerts.SensorAlertState> states) =>
+        WsEnvelope.Build(SensorAlerts, new Diagnostics.Alerts.SensorAlertsFrame { States = states }, AppJsonContext.Default.SensorAlertsFrame);
+
+    public static void BroadcastSensorAlerts(MultiplexHub hub, System.Collections.Generic.List<Diagnostics.Alerts.SensorAlertState> states)
+    {
+        if (!hub.TopicHasSubscribers(SensorAlerts))
+            return;
+        var frame = new Diagnostics.Alerts.SensorAlertsFrame { States = states };
+        var env = WsEnvelope.Build(SensorAlerts, frame, AppJsonContext.Default.SensorAlertsFrame);
+        _ = hub.BroadcastTopicAsync(SensorAlerts, env);
+    }
+
     public static void BroadcastCloudAccounts(MultiplexHub hub)
     {
         if (!hub.TopicHasSubscribers(CloudAccounts))
@@ -174,6 +198,15 @@ public static class PanelTopics
         var frame = new PrefsChangedFrame { Revision = Now() };
         var env = WsEnvelope.Build(Prefs, frame, AppJsonContext.Default.PrefsChangedFrame);
         _ = hub.BroadcastTopicAsync(Prefs, env);
+    }
+
+    public static void BroadcastKeeb(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(Keeb))
+            return;
+        var frame = new PrefsChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(Keeb, frame, AppJsonContext.Default.PrefsChangedFrame);
+        _ = hub.BroadcastTopicAsync(Keeb, env);
     }
 
     public static void BroadcastLighting(MultiplexHub hub)
@@ -258,6 +291,24 @@ public static class PanelTopics
         var frame = new GalleryChangedFrame { Revision = Now() };
         var env = WsEnvelope.Build(Gallery, frame, AppJsonContext.Default.GalleryChangedFrame);
         _ = hub.BroadcastTopicAsync(Gallery, env);
+    }
+
+    public static void BroadcastReminders(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(Reminders))
+            return;
+        var frame = new Models.Reminders.ReminderChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(Reminders, frame, AppJsonContext.Default.ReminderChangedFrame);
+        _ = hub.BroadcastTopicAsync(Reminders, env);
+    }
+
+    public static void BroadcastCalendar(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(Calendar))
+            return;
+        var frame = new Models.Calendar.CalendarChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(Calendar, frame, AppJsonContext.Default.CalendarChangedFrame);
+        _ = hub.BroadcastTopicAsync(Calendar, env);
     }
 
     /// <summary>

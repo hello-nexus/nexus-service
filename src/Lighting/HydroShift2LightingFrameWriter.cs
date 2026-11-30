@@ -40,6 +40,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private const double LoopDimBrightnessSteps = 100;
     /// <summary>The ring applies an upload a few hundred ms after the request, so rendering starts past that.</summary>
     private const int LoopLeadMs = 300;
+    private const long LoopPreviewWarnIntervalMs = 60_000;
+
+    /// <summary>A render-ahead starts only once the loop context has held this long, so a burst of edits uploads its final state once.</summary>
+    internal const int LoopSettleMs = 600;
 
     private readonly LightingEngine _engine;
     private readonly HydroShift2Aio _aio;
@@ -51,6 +55,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private AheadRequest? _loopRequest;
     private string? _loopRequestContext;
     private string? _loopContext;
+    private string? _settlingContext;
+    private long _settlingSince;
 
     public HydroShift2LightingFrameWriter(
         LightingEngine engine, HydroShift2Aio aio, IConfigStore store, Np50IdentifyTracker identify, FeatureGates? gates = null)
@@ -109,6 +115,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             _effectSignature = null;
             DropLoop();
             Array.Fill(_ring, (byte)255);
+            _engine.Live.ReportSolid(id, 255, 255, 255, _ring.Length / 3);
             _aio.SetRing(_ring);
             return;
         }
@@ -146,6 +153,16 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         if (!settings.Devices.DisabledLightingDevices.Contains(id))
         {
             ToRing(settings, id, frame.LedBytes, _ring);
+            if (_engine.Live.Enabled)
+            {
+                settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
+                _engine.Live.Report(id, frame.LedBytes, _ring.Length / 3,
+                    MasterBrightness.Resolve(settings).Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0), DeviceColorAdjust.For(pref), LiveScale.Adjust);
+            }
+        }
+        else if (_engine.Live.Enabled)
+        {
+            _engine.Live.ReportSolid(id, 0, 0, 0, _ring.Length / 3);
         }
         _aio.SetRing(_ring);
     }
@@ -153,6 +170,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     /// <summary>Renders the effect ahead once per change of effect, layout or colour settings, and uploads it as a loop.</summary>
     private void TickLoop(NexusSettings settings, string id, string[] ids)
     {
+        ReportLoop(id);
         var context = LoopContext(settings, id);
         if (_loopRequest is { } request)
         {
@@ -165,9 +183,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             {
                 return;
             }
-            var source = new List<byte[]>(request.Frames.Length);
-            var frames = new List<byte[]>(request.Frames.Length);
-            var master = LoopMasterBrightness(settings);
+            var raw = new List<byte[]>(request.Frames.Length);
             foreach (var rendered in request.Frames)
             {
                 var ring = Array.Find(rendered, d => d.Id == id);
@@ -176,19 +192,26 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                     // The ring left the engine's device list mid-render; the next tick asks again.
                     return;
                 }
-                source.Add(ring.LedBytes.ToArray());
-                var bytes = new byte[_ring.Length];
-                ToRing(settings, id, ring.LedBytes, bytes, master);
-                frames.Add(bytes);
+                raw.Add(ring.LedBytes.ToArray());
             }
-            var (packed, count) = FitLoop(source, frames);
-            var (upload, uploadCount, interval) = FitUpload(packed, count, LoopIntervalTicks);
-            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {uploadCount} frames from {frames.Count} rendered");
-            _aio.SetRingAnimation(upload, uploadCount, interval);
+            var built = BuildLoop(settings, id, raw, LoopMasterBrightness(settings));
+            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {built.Count} frames from {raw.Count} rendered");
+            var queued = _aio.SetRingAnimation(built.Upload, built.Count, built.Interval);
+            var hadLoop = _loopLive is not null;
+            _loopLive = built.Driven;
+            _loopLivePlain = built.Plain;
+            _loopLiveCount = built.Count;
+            _loopLiveFrameMs = built.Interval * HydroShift2Protocol.RingTickMs;
+            _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
             _loopContext = context;
             return;
         }
         if (_loopContext == context)
+        {
+            _settlingContext = null;
+            return;
+        }
+        if (!HasSettled(ref _settlingContext, ref _settlingSince, context, Environment.TickCount64))
         {
             return;
         }
@@ -208,8 +231,118 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         _loopRequestContext = context;
     }
 
+    /// <summary>True once <paramref name="context"/> has been seen unchanged for <see cref="LoopSettleMs"/>; any change restarts the wait.</summary>
+    internal static bool HasSettled(ref string? pending, ref long since, string context, long now)
+    {
+        if (pending != context)
+        {
+            pending = context;
+            since = now;
+            return false;
+        }
+        return now - since >= LoopSettleMs;
+    }
+
+    /// <summary>An identical upload is not re-sent, so the loop already running keeps its phase; a new loop starts now.</summary>
+    internal static long LoopPhaseStart(bool queued, bool hadLoop, long current, long now) => queued || !hadLoop ? now : current;
+
+    private byte[]? _loopLive;
+    private byte[]? _loopLivePlain;
+    private int _loopLiveCount;
+    private double _loopLiveFrameMs;
+    private long _loopLiveStartMs;
+
+    /// <summary>Fits the rendered frames into an upload, plus the preview copies indexed by playback time: what the ring plays before the channel swap, and the same without brightness, decimated exactly as the upload.</summary>
+    internal static (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) BuildLoop(
+        NexusSettings settings, string id, IReadOnlyList<byte[]> source, MasterLevel master)
+    {
+        var frames = new List<byte[]>(source.Count);
+        var plainFrames = new List<byte[]>(source.Count);
+        foreach (var raw in source)
+        {
+            var bytes = new byte[HydroShift2Protocol.RingLedCount * 3];
+            ToRing(settings, id, raw, bytes, master);
+            frames.Add(bytes);
+            var plainBytes = new byte[bytes.Length];
+            ToRing(settings, id, raw, plainBytes, master, false);
+            plainFrames.Add(plainBytes);
+        }
+        var (packed, count) = FitLoop(source, frames);
+        // The plain copy is never uploaded; it follows the driven loop's decimation frame for frame.
+        byte[]? plainUpload = FitLoop(source, plainFrames).Frames;
+        var (upload, uploadCount, interval) = FitUpload(packed, count, LoopIntervalTicks, ref plainUpload);
+        settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
+        var driven = (byte[])upload.Clone();
+        Unorder(pref?.ColorOrder, driven);
+        // A follower that did not survive decimation leaves the preview on the driven bytes.
+        var plain = plainUpload is null ? driven : (byte[])plainUpload.Clone();
+        if (plainUpload is not null)
+        {
+            Unorder(pref?.ColorOrder, plain);
+        }
+        return (upload, uploadCount, interval, driven, plain);
+    }
+
+    private long _loopPreviewWarnedMs = long.MinValue;
+
+    // The ring loops the uploaded frames from the upload on; the phase is the upload time, since the unit does not report where it is in the loop.
+    private void ReportLoop(string id)
+    {
+        if (_loopLive is not { } frames || !_engine.Live.Enabled)
+        {
+            return;
+        }
+        try
+        {
+            ReportLoopFrame(_engine.Live, id, frames, _loopLivePlain, _loopLiveCount, _loopLiveFrameMs, Environment.TickCount64 - _loopLiveStartMs);
+        }
+        catch (Exception ex)
+        {
+            // The dashboard preview must never abort the tick that drives the ring; its warning is throttled.
+            var now = Environment.TickCount64;
+            if (_loopPreviewWarnedMs == long.MinValue || now - _loopPreviewWarnedMs >= LoopPreviewWarnIntervalMs)
+            {
+                _loopPreviewWarnedMs = now;
+                ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] loop preview failed: {ex.Message}");
+            }
+        }
+    }
+
+    internal static void ReportLoopFrame(LiveLedSink live, string id, byte[] frames, byte[]? plainFrames, int count, double frameMs, long elapsedMs)
+    {
+        var size = frames.Length / count;
+        var index = count <= 1 ? 0 : (int)(elapsedMs / frameMs % count);
+        var driven = frames.AsSpan(index * size, size);
+        if (plainFrames is not null && plainFrames.Length == frames.Length)
+        {
+            live.ReportPair(id, driven, plainFrames.AsSpan(index * size, size), size / 3);
+        }
+        else
+        {
+            live.Report(id, driven, size / 3, 1.0, DeviceColorAdjust.Identity, LiveScale.Direct);
+        }
+    }
+
+    /// <summary>Undoes <see cref="DeviceColorAdjust.ReorderChannels"/> for <paramref name="order"/> on packed RGB.</summary>
+    internal static void Unorder(string? order, Span<byte> rgb)
+    {
+        byte a = 0, b = 1, c = 2;
+        DeviceColorAdjust.ReorderChannels(order, ref a, ref b, ref c);
+        Span<byte> original = stackalloc byte[3];
+        for (var i = 0; i + 2 < rgb.Length; i += 3)
+        {
+            original[a] = rgb[i];
+            original[b] = rgb[i + 1];
+            original[c] = rgb[i + 2];
+            original.CopyTo(rgb.Slice(i, 3));
+        }
+    }
+
     private void DropLoop()
     {
+        _loopLive = null;
+        _loopLivePlain = null;
+        _settlingContext = null;
         _loopRequest?.Abandon();
         _loopRequest = null;
         _loopContext = null;
@@ -272,10 +405,11 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, byte[] ring) =>
         ToRing(settings, id, src, ring, MasterBrightness.Resolve(settings));
 
-    private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, byte[] ring, MasterLevel master)
+    private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, byte[] ring, MasterLevel master, bool dimmed = true)
     {
         settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
-        var brightness = master.Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0);
+        var level = master.Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0);
+        var brightness = dimmed ? level : level > 0.0 ? 1.0 : 0.0;
         var adjust = DeviceColorAdjust.For(pref);
         for (int i = 0; i + 2 < ring.Length && i + 2 < src.Length; i += 3)
         {
@@ -339,7 +473,19 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     /// <summary>Halves the frame rate of a loop whose upload would not fit the ring's decompressor, keeping its length in time.</summary>
     internal static (byte[] Frames, int Count, byte IntervalTicks) FitUpload(byte[] frames, int count, int intervalTicks)
     {
+        byte[]? none = null;
+        return FitUpload(frames, count, intervalTicks, ref none);
+    }
+
+    /// <summary>As above, also decimating <paramref name="follower"/> (same frame size and count, never compressed) with the same stride and halving.</summary>
+    internal static (byte[] Frames, int Count, byte IntervalTicks) FitUpload(byte[] frames, int count, int intervalTicks, ref byte[]? follower)
+    {
         var size = frames.Length / count;
+        // A follower that does not line up with the frames is dropped before any copy, so it can never throw here.
+        if (follower is not null && follower.Length != frames.Length)
+        {
+            follower = null;
+        }
         while (true)
         {
             try
@@ -351,13 +497,19 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             {
                 var halved = (count + 1) / 2;
                 var next = new byte[halved * size];
+                var nextFollower = follower is null ? null : new byte[halved * size];
                 // Past the longest interval a tick byte holds, the loop is cut short instead.
                 var stride = intervalTicks * 2 <= byte.MaxValue ? 2 : 1;
                 for (int k = 0; k < halved; k++)
                 {
                     Array.Copy(frames, k * stride * size, next, k * size, size);
+                    if (follower is not null && nextFollower is not null)
+                    {
+                        Array.Copy(follower, k * stride * size, nextFollower, k * size, size);
+                    }
                 }
                 frames = next;
+                follower = nextFollower;
                 count = halved;
                 intervalTicks *= stride;
             }

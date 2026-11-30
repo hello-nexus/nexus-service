@@ -21,6 +21,7 @@ public sealed class Galahad2LcdLightingFrameWriter : BackgroundService
     private readonly Np50IdentifyTracker _identify;
     private readonly FeatureGates _gates;
     private int _last = -1;
+    private bool _effectApplied;
 
     public Galahad2LcdLightingFrameWriter(
         LightingEngine engine, Galahad2LcdAio aio, IConfigStore store, Np50IdentifyTracker identify, FeatureGates? gates = null)
@@ -60,12 +61,23 @@ public sealed class Galahad2LcdLightingFrameWriter : BackgroundService
     {
         var id = Galahad2LcdLightingProvider.RingZoneId;
         var settings = _store.Load();
+        var uncontrolled = settings.Devices.UncontrolledLightingDevices.Contains(id);
         // Uncontrolled: stop writing so the ring keeps whatever it last showed.
-        if (!_gates.Lighting || !_aio.IsConnected || settings.Devices.UncontrolledLightingDevices.Contains(id))
+        if (!_gates.Lighting || !_aio.IsConnected || uncontrolled)
         {
             _last = -1;
+            // The ring forgets a firmware animation across a reconnect or restart, so play the saved one once per connection.
+            if (!_aio.IsConnected)
+            {
+                _effectApplied = false;
+            }
+            else if (_gates.Lighting && uncontrolled && !_effectApplied)
+            {
+                _effectApplied = Galahad2LcdRingEffects.Apply(_aio, settings.Devices.Galahad2LcdRingEffect);
+            }
             return;
         }
+        _effectApplied = false;
         DeviceFrame? frame = null;
         foreach (var candidate in _engine.Devices)
         {
@@ -79,6 +91,10 @@ public sealed class Galahad2LcdLightingFrameWriter : BackgroundService
         if (_identify.TryGetActive(id, DateTime.UtcNow.Ticks, out _))
         {
             r = g = b = 255;
+            if (_engine.Live.Enabled)
+            {
+                _engine.Live.ReportSolid(id, 255, 255, 255, frame.LedCount);
+            }
         }
         else if (!settings.Devices.DisabledLightingDevices.Contains(id))
         {
@@ -86,6 +102,16 @@ public sealed class Galahad2LcdLightingFrameWriter : BackgroundService
             var brightness = MasterBrightness.Resolve(settings).Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0);
             var src = frame.LedBytes;
             DeviceColorAdjust.For(pref).Apply(src[0], src[1], src[2], brightness, out r, out g, out b);
+            if (_engine.Live.Enabled)
+            {
+                DeviceColorAdjust.For(pref).ApplyUnordered(src[0], src[1], src[2], brightness, out var lr, out var lg, out var lb);
+                DeviceColorAdjust.For(pref).ApplyUnordered(src[0], src[1], src[2], brightness > 0.0 ? 1.0 : 0.0, out var pr, out var pg, out var pb);
+                _engine.Live.ReportSolid(id, lr, lg, lb, frame.LedCount, pr, pg, pb);
+            }
+        }
+        else if (_engine.Live.Enabled)
+        {
+            _engine.Live.ReportSolid(id, 0, 0, 0, frame.LedCount);
         }
         var color = (r << 16) | (g << 8) | b;
         if (color == _last)

@@ -37,6 +37,16 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
     // Last software-commanded pump duty, echoed when toggling turbo or switching
     // to software so the pump isn't reset by an unrelated fan-channel write.
     private int _lastPumpDuty = 50;
+    // Set while Nexus holds the pump on the cooler's stored curve (wire scale, sent as is);
+    // null whenever _lastPumpDuty drives it. Cleared by any user duty and on mode change.
+    private byte? _curvePumpWire;
+    private int _firmwareCurveVersion;
+
+    /// <summary>Bumped when the stored firmware curve is rewritten, so cached copies go stale.</summary>
+    public int FirmwareCurveVersion => Volatile.Read(ref _firmwareCurveVersion);
+
+    private byte PumpWireFor(bool turboOn) => _curvePumpWire
+        ?? QSeriesCoolerProtocol.MapPumpDutyToWire(_lastPumpDuty, turboOn);
     // Last channel topology the INF log line reported, so a poll that finds no
     // model/LED-count change stays silent. Null until the first successful parse,
     // so an initially empty channel still logs "(none)" once.
@@ -48,6 +58,8 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
     // on process start, so a restored profile drives normally. Mirrors the NP50
     // hub's DesiredCoolingMode.
     private byte? _desiredControlMode;
+    // Per link port: the blank frame already went out for an empty chain. Cleared on disconnect.
+    private readonly bool[] _linkBlankSent = new bool[3];
 
     public QSeriesCoolerHub(IQSeriesCoolerPortDiscovery discovery, Func<Np50PortInfo, INp50Transport> transportFactory)
     {
@@ -56,6 +68,10 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
     }
 
     public QSeriesCoolerState State { get; } = new();
+
+    /// <summary>Raw bytes of the last Port-0 and fan-channel (port 2) polls, for diagnostics.</summary>
+    public byte[] LastPort0Raw { get; private set; } = Array.Empty<byte>();
+    public byte[] LastFanChannelRaw { get; private set; } = Array.Empty<byte>();
     public bool IsConnected => _transport is { IsOpen: true };
 
     /// <summary>"q60" / "q80" once connected, else empty. Used as the firmware-catalog key.</summary>
@@ -161,8 +177,12 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
             if (t is null) return;
             try
             {
+                // An empty chain (a fan with no LEDs) gets one blank frame, not one per tick: a
+                // stream of 0xEE frames to the fan port has no use once the port is dark.
+                if (leds.IsEmpty && _linkBlankSent[port]) return;
                 AssertSoftwareRgbControlLocked(t);
                 t.Write(QSeriesCoolerProtocol.BuildLightingStream(port, leds));
+                _linkBlankSent[port] = leds.IsEmpty;
             }
             catch (Exception ex)
             {
@@ -226,6 +246,7 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
             {
                 t.Write(QSeriesCoolerProtocol.BuildSetRgbControlMode(QSeriesCoolerProtocol.RgbModeMotherboard));
                 _rgbInSwControl = false;
+                Array.Clear(_linkBlankSent);
                 return true;
             }
             catch (Exception ex)
@@ -299,6 +320,8 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
             _transport = null;
             _rgbInSwControl = false;
             _portName = "";
+            _curvePumpWire = null;
+            Array.Clear(_linkBlankSent);
         }
     }
 
@@ -370,6 +393,7 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
                 if (!QSeriesCoolerProtocol.TryParsePort0PumpRpm(buf.AsSpan(0, n), out var pumpRpm))
                     return false;
                 State.PumpRpm = pumpRpm;
+                LastPort0Raw = buf.AsSpan(0, n).ToArray();
                 State.ControlMode = QSeriesCoolerProtocol.ControlModeOf(buf);
                 State.TurboOn = QSeriesCoolerProtocol.TurboOnOf(buf);
                 (State.CoolantTempInC, State.CoolantTempOutC) = QSeriesCoolerProtocol.CoolantTempsOf(buf);
@@ -402,6 +426,7 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
         var n = transport.Read(buf, FanReadTimeoutMs);
         if (!QSeriesCoolerProtocol.TryParseChannelDevices(buf.AsSpan(0, n), out var devices)) return;
         setDevices(devices);
+        if (channel == QSeriesCoolerProtocol.FanChannel) LastFanChannelRaw = buf.AsSpan(0, n).ToArray();
 
         if (lastLogged is not null && SameTopology(devices, lastLogged)) return;
         lastLogged = devices;
@@ -418,6 +443,10 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
         }
         return true;
     }
+
+    // Caller holds _lock. Logs only real mode transitions (callers write when the mode differs).
+    private static void LogModeWrite(byte[] port0, byte to) =>
+        ServiceLog.Info($"[qseries-cooler] control mode 0x{QSeriesCoolerProtocol.ControlModeOf(port0):X2} -> 0x{to:X2}");
 
     // Caller holds _lock. Reads the 20-byte Port-0 status into buf; false on a
     // short / mis-framed reply. A control write echoes buf's fw-animation bytes.
@@ -456,15 +485,63 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
                 // mode in the speed frame resets the pump, so only switch when the
                 // hub isn't already in software control.
                 if (QSeriesCoolerProtocol.ControlModeOf(port0) != QSeriesCoolerProtocol.ControlModeSoftware)
+                {
+                    LogModeWrite(port0, QSeriesCoolerProtocol.ControlModeSoftware);
                     t.Write(QSeriesCoolerProtocol.BuildSetControl(QSeriesCoolerProtocol.ControlModeSoftware, wire, turboByte, port0));
+                }
                 t.Write(QSeriesCoolerProtocol.BuildSetControl(QSeriesCoolerProtocol.ControlModeKeep, wire, turboByte, port0));
                 _lastPumpDuty = Math.Clamp(dutyPercent, 0, 100);
+                _curvePumpWire = null;
                 State.ControlMode = QSeriesCoolerProtocol.ControlModeSoftware;
                 return true;
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[qseries-cooler] set pump speed failed: {ex.GetType().Name}: {ex.Message}");
+                Disconnect();
+                return false;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Hold the pump in software mode at the wire byte the cooler's stored <paramref name="curve"/>
+    /// gives at <paramref name="coolantC"/>. Writes only when that byte changes or the hub is not
+    /// yet in software mode. <paramref name="shouldHold"/> runs under the hub lock (like the
+    /// hand-back's check), together with the pin check, so a concurrent release or pin is not undone.
+    /// False when nothing was held.
+    /// </summary>
+    public bool HoldPumpOnCurve(QSeriesFirmwareCurvePoint[] curve, float? coolantC, Func<bool> shouldHold)
+    {
+        var wire = (byte)QSeriesCoolerProtocol.StoredCurvePumpWire(curve, coolantC);
+        lock (_lock)
+        {
+            if (_desiredControlMode is byte pinned && pinned != QSeriesCoolerProtocol.ControlModeSoftware) return false;
+            if (!shouldHold()) return false;
+            if (!EnsureConnected()) return false;
+            var t = _transport;
+            if (t is null) return false;
+            if (_curvePumpWire == wire && State.ControlMode == QSeriesCoolerProtocol.ControlModeSoftware) return true;
+            try
+            {
+                var port0 = new byte[QSeriesCoolerProtocol.Port0ResponseLength];
+                if (!ReadPort0(port0)) return false;
+                _curvePumpWire = wire;
+                var turboOn = QSeriesCoolerProtocol.TurboOnOf(port0);
+                var sent = PumpWireFor(turboOn);
+                var turboByte = turboOn ? QSeriesCoolerProtocol.TurboOnByte : QSeriesCoolerProtocol.TurboOffByte;
+                if (QSeriesCoolerProtocol.ControlModeOf(port0) != QSeriesCoolerProtocol.ControlModeSoftware)
+                {
+                    LogModeWrite(port0, QSeriesCoolerProtocol.ControlModeSoftware);
+                    t.Write(QSeriesCoolerProtocol.BuildSetControl(QSeriesCoolerProtocol.ControlModeSoftware, sent, turboByte, port0));
+                }
+                t.Write(QSeriesCoolerProtocol.BuildSetControl(QSeriesCoolerProtocol.ControlModeKeep, sent, turboByte, port0));
+                State.ControlMode = QSeriesCoolerProtocol.ControlModeSoftware;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[qseries-cooler] hold pump on curve failed: {ex.GetType().Name}: {ex.Message}");
                 Disconnect();
                 return false;
             }
@@ -479,6 +556,12 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
     /// </summary>
     public byte? DesiredControlMode => _desiredControlMode;
 
+    /// <summary>Runs <paramref name="action"/> holding the hub lock (re-entrant with the hub's own writes).</summary>
+    public void RunLocked(Action action)
+    {
+        lock (_lock) action();
+    }
+
     /// <summary>Record the pinned mode without re-issuing a control write (the duty setters assert software live).</summary>
     public void MarkDesiredControlMode(byte? mode)
     {
@@ -489,10 +572,11 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
     /// Drive every fan on one Nexus Link channel (1 or 2) at the given per-slot duties
     /// under software control. Ensures the hub is in software mode first (preserving the
     /// pump's last duty), caps each duty for turbo the same way the pump does, then writes
-    /// the full per-slot frame - callers resend all slots on every call since the wire
+    /// the full per-slot frame (or, with <paramref name="allowModeSwitch"/> false, writes nothing
+    /// when the live mode is not software) - callers resend all slots on every call since the wire
     /// frame has no "leave unchanged" option.
     /// </summary>
-    public bool SetChannelFanSpeeds(byte channel, IReadOnlyList<QSeriesCoolerProtocol.QSeriesFanSlotDuty> slotDuties)
+    public bool SetChannelFanSpeeds(byte channel, IReadOnlyList<QSeriesCoolerProtocol.QSeriesFanSlotDuty> slotDuties, bool allowModeSwitch = true)
     {
         lock (_lock)
         {
@@ -518,9 +602,13 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
                 // stall it while bringing the fan channel under control.
                 if (QSeriesCoolerProtocol.ControlModeOf(port0) != QSeriesCoolerProtocol.ControlModeSoftware)
                 {
-                    var pumpWire = QSeriesCoolerProtocol.MapPumpDutyToWire(_lastPumpDuty, turboOn);
+                    if (!allowModeSwitch) return false;
+                    var pumpWire = PumpWireFor(turboOn);
                     var turboByte = turboOn ? QSeriesCoolerProtocol.TurboOnByte : QSeriesCoolerProtocol.TurboOffByte;
+                    LogModeWrite(port0, QSeriesCoolerProtocol.ControlModeSoftware);
                     t.Write(QSeriesCoolerProtocol.BuildSetControl(QSeriesCoolerProtocol.ControlModeSoftware, pumpWire, turboByte, port0));
+                    // The pump speed only takes effect in a second frame with the mode byte cleared.
+                    t.Write(QSeriesCoolerProtocol.BuildSetControl(QSeriesCoolerProtocol.ControlModeKeep, pumpWire, turboByte, port0));
                 }
                 t.Write(QSeriesCoolerProtocol.BuildSetChannelFanSpeeds(channel, capped));
                 State.ControlMode = QSeriesCoolerProtocol.ControlModeSoftware;
@@ -557,12 +645,18 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
                 if (!ReadPort0(port0)) return false;
                 if (QSeriesCoolerProtocol.ControlModeOf(port0) != mode)
                 {
-                    t.Write(QSeriesCoolerProtocol.BuildSetControl(
-                        mode, 0,
-                        QSeriesCoolerProtocol.TurboOnOf(port0) ? QSeriesCoolerProtocol.TurboOnByte : QSeriesCoolerProtocol.TurboOffByte,
-                        port0));
+                    var turboOn = QSeriesCoolerProtocol.TurboOnOf(port0);
+                    var turboByte = turboOn ? QSeriesCoolerProtocol.TurboOnByte : QSeriesCoolerProtocol.TurboOffByte;
+                    var software = mode == QSeriesCoolerProtocol.ControlModeSoftware;
+                    LogModeWrite(port0, mode);
+                    var pumpWire = software ? PumpWireFor(turboOn) : (byte)0;
+                    t.Write(QSeriesCoolerProtocol.BuildSetControl(mode, pumpWire, turboByte, port0));
+                    // Software mode takes the pump speed from a second frame with the mode byte cleared.
+                    if (software)
+                        t.Write(QSeriesCoolerProtocol.BuildSetControl(QSeriesCoolerProtocol.ControlModeKeep, pumpWire, turboByte, port0));
                 }
                 State.ControlMode = mode;
+                if (mode != QSeriesCoolerProtocol.ControlModeSoftware) _curvePumpWire = null;
                 if (pin) _desiredControlMode = mode; // pin: a user-chosen mode the engine must not override
                 // The live control byte alone doesn't engage the onboard curve;
                 // firmware mode also needs the EEPROM default flipped to Temperature
@@ -637,7 +731,7 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
                 var port0 = new byte[QSeriesCoolerProtocol.Port0ResponseLength];
                 if (!ReadPort0(port0)) return false;
                 var mode = QSeriesCoolerProtocol.ControlModeOf(port0);
-                var wire = QSeriesCoolerProtocol.MapPumpDutyToWire(_lastPumpDuty, on);
+                var wire = PumpWireFor(on);
                 var turboByte = on ? QSeriesCoolerProtocol.TurboOnByte : QSeriesCoolerProtocol.TurboOffByte;
                 t.Write(QSeriesCoolerProtocol.BuildSetControl(mode, wire, turboByte, port0));
                 t.Write(QSeriesCoolerProtocol.BuildSetTurboMcu(turboByte));
@@ -717,7 +811,7 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
                 var turboOn = QSeriesCoolerProtocol.TurboOnOf(port0);
                 t.Write(QSeriesCoolerProtocol.BuildSetControlWithAnimation(
                     QSeriesCoolerProtocol.ControlModeOf(port0),
-                    QSeriesCoolerProtocol.MapPumpDutyToWire(_lastPumpDuty, turboOn),
+                    PumpWireFor(turboOn),
                     turboOn ? QSeriesCoolerProtocol.TurboOnByte : QSeriesCoolerProtocol.TurboOffByte,
                     animation, r, g, b, brightness));
                 t.Write(QSeriesCoolerProtocol.BuildWriteFirmwareAnimation(animation, r, g, b, brightness));
@@ -813,6 +907,7 @@ public sealed class QSeriesCoolerHub : IDisposable, IDfuFlashTarget
                 if (hasCurrent && CurveEquals(current, arr)) return true;
                 var mode = hasCurrent ? currentMode : QSeriesCoolerProtocol.FwDefaultModeMotherboard;
                 t.Write(QSeriesCoolerProtocol.BuildSetFirmwareMode(mode, arr));
+                Interlocked.Increment(ref _firmwareCurveVersion);
                 return true;
             }
             catch (Exception ex)

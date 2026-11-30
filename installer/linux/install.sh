@@ -25,6 +25,42 @@ done
 export NEXUS_ENABLE_SMBUS
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
+
+# Started without a terminal (file-manager "Launch"): every step below runs
+# through sudo, which prompts on /dev/tty and cannot without one. Reopen in a
+# terminal window. --update is the in-app updater inside a transient unit and
+# must never relaunch.
+if ! { : </dev/tty; } 2>/dev/null && [ "$NEXUS_UPDATE" = 0 ] && [ -z "${NEXUS_INSTALL_IN_TERMINAL:-}" ] \
+   && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+  # The guard stops a relaunch loop if the new terminal still lacks a tty.
+  # The wrapper exits 0: a waiting terminal passes the child status through,
+  # and a failed install must not fall through to the next terminal.
+  RELAUNCH=(env NEXUS_INSTALL_IN_TERMINAL=1 bash -c \
+    '"$@"; echo; read -r -p "Press Enter to close" _; exit 0' \
+    _ bash "$HERE/$(basename "$0")" "$@")
+  launch_in_terminal() {
+    local term="$1"
+    shift
+    command -v "$term" >/dev/null 2>&1 || return 1
+    case "$(basename "$term")" in
+      konsole|alacritty|xterm|x-terminal-emulator) "$term" -e "$@" ;;
+      gnome-terminal|ptyxis|kgx) "$term" -- "$@" ;;
+      xfce4-terminal) "$term" -x "$@" ;;
+      wezterm) "$term" start -- "$@" ;;
+      kitty|foot) "$term" "$@" ;;
+    esac
+  }
+  for term in konsole gnome-terminal ptyxis kgx xfce4-terminal \
+              kitty alacritty foot wezterm xterm x-terminal-emulator; do
+    if launch_in_terminal "$term" "${RELAUNCH[@]}"; then
+      exit 0
+    fi
+  done
+  command -v notify-send >/dev/null 2>&1 &&
+    notify-send "Nexus installer" "No terminal found. Open a terminal and run ./install.sh" || true
+  echo "No terminal found. Run ./install.sh from a terminal." >&2
+  exit 1
+fi
 APP_DIR=/opt/nexus
 UNIT=/etc/systemd/system/nexus.service
 # Under `sudo ./install.sh`, $HOME is root's - resolve the invoking user so the
@@ -187,6 +223,18 @@ if [ -n "$MISSING_LIBS" ]; then
   echo "  Debian/Ubuntu/Mint: sudo apt install libhidapi-hidraw0 libusb-1.0-0"
   echo "  Fedora/Bazzite:     sudo dnf install hidapi libusb1"
   echo "  Arch:               sudo pacman -S hidapi libusb"
+fi
+# openrgb-headless dlopen()s libhidapi-libusb, so ldd above cannot see it; the
+# HID devices only libusb can reach (HyperX Quadcast S, DuoCast) need it.
+LDCONFIG="$(command -v ldconfig || echo /sbin/ldconfig)"
+# Captured first: grep -q exits on the first match, and under pipefail the
+# SIGPIPE it leaves ldconfig would read as "not installed".
+LDCACHE="$([ -x "$LDCONFIG" ] && "$LDCONFIG" -p 2>/dev/null || true)"
+if [ -n "$LDCACHE" ] && ! grep -q 'libhidapi-libusb\.so\(\.0\)\? ' <<<"$LDCACHE"; then
+  echo "WARNING: libhidapi-libusb is not installed, so some USB RGB devices (e.g. HyperX Quadcast S) will not be detected:"
+  echo "  Debian/Ubuntu/Mint: sudo apt install libhidapi-libusb0"
+  echo "  Fedora/Bazzite:     sudo dnf install hidapi"
+  echo "  Arch:               sudo pacman -S hidapi"
 fi
 MISSING_RENDER_LIBS="$(ldd "$APP_DIR/libSkiaSharp.so" 2>/dev/null | awk '/not found/ {print $1}' | sort -u || true)"
 if [ -n "$MISSING_RENDER_LIBS" ]; then

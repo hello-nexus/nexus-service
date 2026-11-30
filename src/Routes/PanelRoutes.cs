@@ -371,14 +371,18 @@ public static class PanelRoutes
             return Results.Ok(ApiResponse.Ok("previewed"));
         }).AllowPanel();
 
-        app.MapPost("/panel/devices/{id}", (string id, PanelDevicePatch body, HttpContext ctx, PanelDeviceRegistry registry, MultiplexHub hub, TokenService tokens, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams, Nexus.Service.Deck.ListedAppIds listed, Nexus.Service.Telemetry.ITelemetry telemetry) =>
+        app.MapPost("/panel/devices/{id}", (string id, PanelDevicePatch body, HttpContext ctx, PanelDeviceRegistry registry, MultiplexHub hub, TokenService tokens, Nexus.Service.Panel.Streams.StreamedPanelCoordinator streams, Nexus.Service.Deck.ListedAppIds listed, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             // A panel session may rearrange or remove the deck keys it has, but
             // authoring a key that opens a file, sends a key chord, types text or
             // plays an audio file is desktop-only: PanelDeckRoutes executes those
             // in the user's session on the panel's behalf.
             if (body.Layout is not null && !HasServiceToken(ctx, tokens)
-                && Nexus.Service.Deck.DeckLayoutPolicy.IntroducesPrivilegedActions(body.Layout, registry.Get(id)?.Layout, listed.Snapshot()))
+                && Nexus.Service.Deck.DeckLayoutPolicy.IntroducesPrivilegedActions(
+                    body.Layout,
+                    // A patch that also turns the glass lands in the other orientation's slot, which this layout is not compared against.
+                    body.Rotation.HasValue || body.Flip180.HasValue || body.Portrait.HasValue ? null : registry.Get(id)?.Layout,
+                    listed.Snapshot()))
             {
                 return Results.Json(ApiResponse.Fail("deck_action_requires_desktop"), AppJsonContext.Default.ApiResponse, statusCode: 403);
             }
@@ -388,7 +392,36 @@ public static class PanelRoutes
             {
                 return Results.Json(ApiResponse.Fail("invalid_font"), AppJsonContext.Default.ApiResponse, statusCode: 400);
             }
-            var layoutBefore = body.Layout is null ? null : registry.Get(id)?.Layout;
+            if (body.SkinOverrides is not null && Nexus.Service.Panel.PanelSkinOverrides.Validate(body.SkinOverrides) is { } skinOverridesError)
+            {
+                return Results.Json(ApiResponse.Fail(skinOverridesError), AppJsonContext.Default.ApiResponse, statusCode: 400);
+            }
+            if (body.Skin is not null && !Nexus.Service.Panel.PanelSkinValue.TryNormalize(body.Skin, out _))
+            {
+                return Results.Json(ApiResponse.Fail("invalid_skin"), AppJsonContext.Default.ApiResponse, statusCode: 400);
+            }
+            PanelDeviceRecord? before = null;
+            if (body.Rotation.HasValue || body.Flip180.HasValue || body.Portrait.HasValue)
+            {
+                before = registry.Get(id);
+                if (before is not null)
+                {
+                    if (!PanelRotation.TryResolve(before, body, out var resolved))
+                    {
+                        return Results.Json(ApiResponse.Fail("invalid_rotation"), AppJsonContext.Default.ApiResponse, statusCode: 400);
+                    }
+                    // A firmware-rotated screen takes the turn on its own settings; the record never stores it.
+                    if (PanelRotation.IsFirmwareRotatedFamily(before.Capabilities?.Family)
+                        && resolved is { } degrees
+                        && degrees != before.Rotation
+                        && !screenRotation.Set(id, degrees))
+                    {
+                        return Results.Json(ApiResponse.Fail("screen_unavailable"), AppJsonContext.Default.ApiResponse, statusCode: 409);
+                    }
+                }
+            }
+            before ??= registry.Get(id);
+            var layoutsBefore = body.Layout is null ? null : registry.StoredLayouts(id);
             var updated = body.LcdBrightness.HasValue
                 ? streams.CommitBrightness(id, () => registry.Patch(id, body))
                 : registry.Patch(id, body);
@@ -402,11 +435,21 @@ public static class PanelRoutes
                 streams.ApplySecondaryMonitor(updated.Id);
                 streams.Wake();
             }
-            if (body.FpsCap.HasValue)
+            // A glass turned into or out of the quarter class renders at another size: the next discovery pass re-mints its session.
+            if (body.FpsCap.HasValue
+                || (before is not null && PanelLayoutSlots.UsesPortraitSlot(before) != PanelLayoutSlots.UsesPortraitSlot(updated)))
+            {
                 streams.Wake();
+            }
             BroadcastDeviceChanged(hub, id);
             if (body.Layout is not null)
-                Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, layoutBefore, updated.Layout);
+            {
+                // Compared slot to slot: a patch that also turns the glass lands in the other slot.
+                var slotBefore = layoutsBefore is { } stored
+                    ? (PanelLayoutSlots.UsesPortraitSlot(updated) ? stored.Portrait : stored.Landscape)
+                    : null;
+                Nexus.Service.Telemetry.AppLifecycleTelemetry.LayoutChanged(telemetry, slotBefore, updated.Layout);
+            }
             return Results.Json(updated, AppJsonContext.Default.PanelDeviceRecord);
         }).AllowPanel();
 
@@ -601,6 +644,14 @@ public static class PanelRoutes
             if (record is null)
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>()?.ApplySecondaryMonitor(id);
+            var screenRotation = sp.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>();
+            if (PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family))
+            {
+                if (screenRotation.Set(id, 0))
+                {
+                    BroadcastDeviceChanged(hub, id);
+                }
+            }
 
             var surface = record.Capabilities?.Surface;
             var family = record.Capabilities?.Family;

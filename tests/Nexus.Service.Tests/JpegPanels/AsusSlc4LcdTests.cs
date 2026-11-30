@@ -160,9 +160,10 @@ public class AsusSlc4LcdTests
         transport.Write(frame);
 
         // What went out is the re-encoded, smaller frame.
-        Assert.InRange(device.Writes.Count, 1, 255);
-        Assert.True(device.Writes.Count < defaultChunks);
-        Assert.Equal(device.Writes.Count, device.Writes[0][6]);
+        var chunks = device.Writes.Where(w => w[1] == 0x5C).ToList();
+        Assert.InRange(chunks.Count, 1, 255);
+        Assert.True(chunks.Count < defaultChunks);
+        Assert.Equal(chunks.Count, chunks[0][6]);
     }
 
     [Fact]
@@ -211,18 +212,127 @@ public class AsusSlc4LcdTests
 
         Assert.True(hub.Attach(device));
 
-        // conn and power, then the vendor's screen-on exchange.
+        // conn and power, then the vendor's screen-on exchange. The realtime enable is left to the
+        // first frame so the panel keeps its own animation until Nexus streams.
         Assert.Equal(
-            new[]
-            {
-                "POST conn 1", "POST power 1", "POST waterBlockScreen 1",
-                "POST devStateGet 1", "POST realtimeDisplay 1",
-            },
+            new[] { "POST conn 1", "POST power 1", "POST waterBlockScreen 1", "POST devStateGet 1" },
             Requests(device.Writes));
         Assert.Contains("{\"event\":\"resume\"}", Text(device.Writes[1]));
         Assert.Contains("{\"enable\":true}", Text(device.Writes[2]));
-        Assert.Contains("SeqNumber=4", Text(device.Writes[4]));
-        Assert.Contains("{\"enable\":true}", Text(device.Writes[4]));
+    }
+
+    // Steps well inside the re-arm gap, so only the retry timer can send.
+    private static void Stream(AsusSlc4LcdHandshake handshake, RecordingHidDevice device, long from, long to)
+    {
+        for (long t = from; t <= to; t += 1_000)
+        {
+            Assert.True(handshake.BeforeFrame(device, 1025, t));
+        }
+    }
+
+    [Fact]
+    public void The_first_frame_sends_the_enable_and_steady_frames_do_not_repeat_it()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice { Responder = AllOk };
+        Assert.True(handshake.OnAttach(device, 1025));
+        device.Writes.Clear();
+        long now = Environment.TickCount64;
+
+        handshake.BeforeFrame(device, 1025, now);
+        Assert.Equal(new[] { "POST realtimeDisplay 1" }, Requests(device.Writes));
+        Assert.Contains("SeqNumber=4", Text(device.Writes[0]));
+        Assert.Contains("{\"enable\":true}", Text(device.Writes[0]));
+
+        Stream(handshake, device, now + 1_000, now + 60_000);
+        Assert.Single(device.Writes);
+    }
+
+    [Fact]
+    public void A_frame_after_a_long_gap_rearms_the_display_even_when_the_last_enable_was_acknowledged()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice { Responder = AllOk };
+        Assert.True(handshake.OnAttach(device, 1025));
+        long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
+        Stream(handshake, device, now + 1_000, now + 2_000);
+        device.Writes.Clear();
+
+        handshake.BeforeFrame(device, 1025, now + 2_000 + 3_000);
+
+        Assert.Equal(new[] { "POST realtimeDisplay 1" }, Requests(device.Writes));
+        Assert.Contains("{\"enable\":true}", Text(device.Writes[0]));
+    }
+
+    [Fact]
+    public void Every_arm_sends_the_enable_then_the_brightness_when_one_is_set()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        handshake.SetBrightness(40);
+        var device = new RecordingHidDevice { Responder = AllOk };
+        Assert.True(handshake.OnAttach(device, 1025));
+        Assert.DoesNotContain("POST brightness 1", Requests(device.Writes));
+        long now = Environment.TickCount64;
+
+        handshake.BeforeFrame(device, 1025, now);
+        handshake.BeforeFrame(device, 1025, now + 10_000);
+
+        Assert.Equal(
+            new[] { "POST conn 1", "POST power 1", "POST waterBlockScreen 1", "POST devStateGet 1",
+                "POST realtimeDisplay 1", "POST brightness 1", "POST realtimeDisplay 1", "POST brightness 1" },
+            Requests(device.Writes));
+        Assert.Contains("{\"value\":40}", Text(device.Writes[5]));
+    }
+
+    [Fact]
+    public void A_late_ok_for_an_earlier_episodes_enable_does_not_confirm_the_new_episode()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice { Responder = AllOk };
+        Assert.True(handshake.OnAttach(device, 1025));
+        device.Responder = null;
+        long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
+        handshake.BeforeFrame(device, 1025, now + 10_000);
+        device.Writes.Clear();
+
+        // The first episode's enable (sequence 4) is answered only now; the new one (sequence 5) is not.
+        device.Replies.Enqueue(Framed(Reply(200, 4)));
+        Stream(handshake, device, now + 11_000, now + 15_000);
+
+        Assert.Equal(new[] { "POST realtimeDisplay 1" }, Requests(device.Writes));
+    }
+
+    [Fact]
+    public void A_gap_just_under_the_threshold_does_not_rearm()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice { Responder = AllOk };
+        Assert.True(handshake.OnAttach(device, 1025));
+        long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
+        device.Writes.Clear();
+
+        handshake.BeforeFrame(device, 1025, now + 2_999);
+
+        Assert.Empty(device.Writes);
+    }
+
+    [Fact]
+    public void Reattaching_arms_again_on_the_next_frame()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice { Responder = AllOk };
+        long now = Environment.TickCount64;
+        Assert.True(handshake.OnAttach(device, 1025));
+        handshake.BeforeFrame(device, 1025, now);
+        Assert.True(handshake.OnAttach(device, 1025));
+        device.Writes.Clear();
+
+        handshake.BeforeFrame(device, 1025, now + 500);
+
+        Assert.Equal(new[] { "POST realtimeDisplay 1" }, Requests(device.Writes));
     }
 
     [Fact]
@@ -231,11 +341,78 @@ public class AsusSlc4LcdTests
         var handshake = new AsusSlc4LcdHandshake();
         var device = new RecordingHidDevice { Responder = AllOk };
         Assert.True(handshake.OnAttach(device, 1025));
+        long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
         device.Writes.Clear();
 
-        Assert.True(handshake.BeforeFrame(device, 1025, Environment.TickCount64 + 60_000));
+        Stream(handshake, device, now + 1_000, now + 60_000);
 
         Assert.Empty(device.Writes);
+    }
+
+    // The panel's own reply shape from a support log: no command, no SeqNumber, AckNumber one above the request's.
+    private static string PanelReply(int status, int sequence) =>
+        $"1 {status}\r\nAckNumber={sequence + 1}\r\n\r\n";
+
+    [Fact]
+    public void Replies_keyed_by_ack_number_match_without_waiting_out_the_timeout()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice { Responder = (c, n) => PanelReply(200, n) };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        Assert.True(handshake.OnAttach(device, 1025));
+
+        Assert.True(clock.ElapsedMilliseconds < 5000, $"attach took {clock.ElapsedMilliseconds} ms");
+        Assert.Equal(4, device.Writes.Count);
+        device.Writes.Clear();
+        long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
+        Assert.Single(device.Writes);
+        device.Writes.Clear();
+        Stream(handshake, device, now + 1_000, now + 60_000);
+        Assert.Empty(device.Writes);
+    }
+
+    [Fact]
+    public void An_ack_number_reply_confirms_the_enable_only_for_the_message_it_answers()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        // Only the enable goes unanswered during attach, then its reply lands late.
+        var device = new RecordingHidDevice { Responder = (c, n) => c == "realtimeDisplay" ? null : PanelReply(200, n) };
+        Assert.True(handshake.OnAttach(device, 1025));
+        device.Responder = null;
+        device.Writes.Clear();
+
+        long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
+        Assert.Single(device.Writes);
+        device.Writes.Clear();
+
+        // A reply for the already answered devStateGet confirms nothing, so the retry still fires.
+        device.Replies.Enqueue(Framed(PanelReply(200, 3)));
+        Stream(handshake, device, now + 1_000, now + 6_000);
+        Assert.Single(device.Writes);
+
+        device.Writes.Clear();
+        device.Replies.Enqueue(Framed(PanelReply(200, 4)));
+        Stream(handshake, device, now + 7_000, now + 60_000);
+        Assert.Empty(device.Writes);
+    }
+
+    [Fact]
+    public void An_ack_number_error_status_does_not_confirm_the_enable()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice { Responder = (c, n) => PanelReply(c == "realtimeDisplay" ? 500 : 200, n) };
+        Assert.True(handshake.OnAttach(device, 1025));
+        device.Writes.Clear();
+
+        long now = Environment.TickCount64;
+        Stream(handshake, device, now, now + 6_000);
+
+        // The enable, then one retry: the 500 confirmed nothing.
+        Assert.Equal(2, device.Writes.Count);
     }
 
     private static string Reply(int status, int sequence) =>
@@ -253,23 +430,42 @@ public class AsusSlc4LcdTests
         var handshake = new AsusSlc4LcdHandshake();
         var device = new RecordingHidDevice { Responder = AllFail };
         Assert.True(handshake.OnAttach(device, 1025));
-        device.Responder = null;
         device.Writes.Clear();
         long now = Environment.TickCount64;
 
-        handshake.BeforeFrame(device, 1025, now + 1_000);
-        Assert.Empty(device.Writes);
+        handshake.BeforeFrame(device, 1025, now);
+        Assert.Single(device.Writes);
+
+        Stream(handshake, device, now + 1_000, now + 4_000);
+        Assert.Single(device.Writes);
 
         for (int i = 1; i <= 3; i++)
         {
-            handshake.BeforeFrame(device, 1025, now + 6_000 * i);
-            Assert.Equal(i, device.Writes.Count);
+            Stream(handshake, device, now + 5_000 * i, now + 5_000 * i);
+            Assert.Equal(1 + i, device.Writes.Count);
             Assert.Equal("POST realtimeDisplay 1", Requests(device.Writes)[^1]);
+            Stream(handshake, device, now + 5_000 * i + 1_000, now + 5_000 * i + 4_000);
         }
 
-        handshake.BeforeFrame(device, 1025, now + 60_000);
-        handshake.BeforeFrame(device, 1025, now + 120_000);
-        Assert.Equal(3, device.Writes.Count);
+        Stream(handshake, device, now + 20_000, now + 120_000);
+        Assert.Equal(4, device.Writes.Count);
+    }
+
+    [Fact]
+    public void A_gap_starts_a_fresh_bounded_retry_episode_after_the_retries_were_given_up()
+    {
+        var handshake = new AsusSlc4LcdHandshake();
+        var device = new RecordingHidDevice { Responder = AllFail };
+        Assert.True(handshake.OnAttach(device, 1025));
+        long now = Environment.TickCount64;
+        Stream(handshake, device, now, now + 60_000);
+        device.Writes.Clear();
+
+        handshake.BeforeFrame(device, 1025, now + 70_000);
+        Assert.Single(device.Writes);
+        Stream(handshake, device, now + 71_000, now + 130_000);
+
+        Assert.Equal(4, device.Writes.Count);
     }
 
     [Fact]
@@ -279,20 +475,20 @@ public class AsusSlc4LcdTests
         // The enable (sequence 4) goes unanswered; everything before it is answered.
         var device = new RecordingHidDevice { Responder = (c, n) => c == "realtimeDisplay" ? null : Reply(200, n) };
         Assert.True(handshake.OnAttach(device, 1025));
-        device.Responder = null;
         device.Writes.Clear();
         long now = Environment.TickCount64;
-
-        // A stray OK for devStateGet (sequence 3), already answered, is unmatched.
-        device.Replies.Enqueue(Framed(Reply(200, 3)));
-        handshake.BeforeFrame(device, 1025, now + 6_000);
+        handshake.BeforeFrame(device, 1025, now);
         Assert.Single(device.Writes);
+
+        // A stray OK for devStateGet (sequence 3), already answered, is unmatched: the retry still fires.
+        device.Replies.Enqueue(Framed(Reply(200, 3)));
+        Stream(handshake, device, now + 1_000, now + 5_000);
+        Assert.Equal(2, device.Writes.Count);
 
         // The real answer, matched by sequence, confirms it and stops the retries.
         device.Replies.Enqueue(Framed(Reply(200, 4)));
-        handshake.BeforeFrame(device, 1025, now + 7_000);
-        handshake.BeforeFrame(device, 1025, now + 60_000);
-        Assert.Single(device.Writes);
+        Stream(handshake, device, now + 6_000, now + 60_000);
+        Assert.Equal(2, device.Writes.Count);
     }
 
     [Fact]
@@ -301,12 +497,13 @@ public class AsusSlc4LcdTests
         var handshake = new AsusSlc4LcdHandshake();
         var device = new RecordingHidDevice { Responder = (c, n) => c == "realtimeDisplay" ? null : Reply(200, n) };
         Assert.True(handshake.OnAttach(device, 1025));
-        device.Responder = null;
+        device.Writes.Clear();
+        long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
         device.Writes.Clear();
 
         device.Replies.Enqueue(Framed("HTTP/1.1 200 OK\r\nrealtimeDisplay\r\n\r\n"));
-        handshake.BeforeFrame(device, 1025, Environment.TickCount64);
-        handshake.BeforeFrame(device, 1025, Environment.TickCount64 + 60_000);
+        Stream(handshake, device, now + 1_000, now + 60_000);
 
         Assert.Empty(device.Writes);
     }
@@ -317,14 +514,15 @@ public class AsusSlc4LcdTests
         var handshake = new AsusSlc4LcdHandshake();
         var device = new RecordingHidDevice { Responder = (c, n) => c == "realtimeDisplay" ? null : Reply(200, n) };
         Assert.True(handshake.OnAttach(device, 1025));
-        device.Responder = null;
+        device.Writes.Clear();
+        long now = Environment.TickCount64;
+        handshake.BeforeFrame(device, 1025, now);
         device.Writes.Clear();
 
         var raw = new byte[1024];
         Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nSeqNumber=4\r\nrealtimeDisplay\r\n").CopyTo(raw, 0);
         device.Replies.Enqueue(raw);
-        handshake.BeforeFrame(device, 1025, Environment.TickCount64);
-        handshake.BeforeFrame(device, 1025, Environment.TickCount64 + 60_000);
+        Stream(handshake, device, now + 1_000, now + 60_000);
 
         Assert.Empty(device.Writes);
     }
@@ -338,12 +536,12 @@ public class AsusSlc4LcdTests
             Responder = (c, n) => c == "realtimeDisplay" ? "HTTP/1.1 500 ERR\r\nSeqNumber=" + n + "\r\nnote 200 \r\n\r\n" : Reply(200, n),
         };
         Assert.True(handshake.OnAttach(device, 1025));
-        device.Responder = null;
         device.Writes.Clear();
 
-        handshake.BeforeFrame(device, 1025, Environment.TickCount64 + 6_000);
+        long now = Environment.TickCount64;
+        Stream(handshake, device, now, now + 6_000);
 
-        Assert.Single(device.Writes);
+        Assert.Equal(2, device.Writes.Count);
     }
 
     [Fact]
@@ -355,9 +553,9 @@ public class AsusSlc4LcdTests
 
         Assert.True(hub.Attach(device));
 
-        // Five messages, each waited for in full.
-        Assert.True(clock.ElapsedMilliseconds >= 5 * 1400, $"attach returned after {clock.ElapsedMilliseconds} ms");
-        Assert.Equal(5, device.Writes.Count);
+        // Four messages, each waited for in full.
+        Assert.True(clock.ElapsedMilliseconds >= 4 * 1400, $"attach returned after {clock.ElapsedMilliseconds} ms");
+        Assert.Equal(4, device.Writes.Count);
         Assert.True(hub.IsConnected);
     }
 
@@ -387,7 +585,7 @@ public class AsusSlc4LcdTests
     }
 
     [Fact]
-    public void Brightness_sends_the_captured_value_message_and_is_reasserted_on_attach()
+    public void Brightness_sends_the_captured_value_message_and_is_reasserted_on_the_first_frame_after_attach()
     {
         using var hub = new JpegPanelHub(JpegPanelModel.AsusSlc4Lcd with { Handshake = new AsusSlc4LcdHandshake() });
         var device = new RecordingHidDevice { Responder = AllOk };
@@ -401,7 +599,11 @@ public class AsusSlc4LcdTests
 
         var second = new RecordingHidDevice { Responder = AllOk };
         hub.Attach(second);
-        Assert.Equal("POST brightness 1", Requests(second.Writes)[^1]);
+        Assert.DoesNotContain(Requests(second.Writes), r => r.Contains("brightness"));
+        Assert.True(hub.SendFrame(CapturedFrameShapedJpeg()));
+        // The value follows the enable, in the vendor's order.
+        var controls = Requests(second.Writes.Where(w => w[1] == 0x5A).ToList());
+        Assert.Equal(new[] { "POST realtimeDisplay 1", "POST brightness 1" }, controls[^2..]);
     }
 
     [Fact]
@@ -439,8 +641,11 @@ public class AsusSlc4LcdTests
 
         Assert.True(hub.SendFrame(CapturedFrameShapedJpeg()));
 
-        Assert.Equal(68, device.Writes.Count);
-        Assert.All(device.Writes, w =>
+        // The first frame arms the display, then one report per chunk.
+        Assert.Equal("POST realtimeDisplay 1", Requests(device.Writes)[0]);
+        var chunks = device.Writes.Skip(1).ToList();
+        Assert.Equal(68, chunks.Count);
+        Assert.All(chunks, w =>
         {
             Assert.Equal(1025, w.Length);
             Assert.Equal(0x00, w[0]);

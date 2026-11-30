@@ -37,9 +37,9 @@ public sealed class McpToolRegistry
     public async Task<McpToolExecutionResult> CallAsync(IMcpTool tool, JsonElement? args, CancellationToken ct)
     {
         var settings = _store.Load().AiIntegration;
-        if (!tool.Capability.IsAllowed(settings))
+        if (!tool.IsAllowed(settings))
         {
-            var message = $"{tool.Capability.ToggleLabel()} is turned off in AI Integration settings. " +
+            var message = $"{tool.ConsentLabel} is turned off in AI Integration settings. " +
                            $"Enable it to use the {tool.Name} tool.";
             if (!tool.ReadOnly)
             {

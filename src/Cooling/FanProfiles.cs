@@ -16,7 +16,7 @@ namespace Nexus.Service.Cooling;
 /// Applying Silent / Balanced / Turbo / Max ensures a single shared "preset
 /// curve" exists with id `preset-{name}`, attaches every non-pinned fan to
 /// it, and detaches those fans from any user curve. User curves are NOT
-/// deleted. Pinned channels (pumps by default, or any channel the user
+/// deleted. Pinned channels (pumps and GPU fans by default, or any channel the user
 /// pinned via <see cref="IsPinned"/>) are exempt and keep whatever already
 /// drives them.
 ///
@@ -50,14 +50,17 @@ public static class FanProfiles
     /// <item>GPU fans, because a preset curve reads a CPU temperature sensor
     /// (<see cref="PreferredInput"/>), so pointing it at the graphics card's
     /// fans tracks the wrong die.</item>
-    /// <item>Every channel on an AIO, radiator fans included - the cooler ships
-    /// its own curve and owns the loop.</item>
+    /// <item>HydroShift II fans, which share one frame with the pump.</item>
     /// </list>
-    /// Each of these keeps whatever already drives it; the user can still pin
-    /// or unlock any of them from the fan card.
+    /// Every other fan channel, including hub, AIO radiator and Q-series fan
+    /// ports, follows the active preset. Each pinned channel keeps whatever
+    /// already drives it; the user can still pin or unlock any channel from the
+    /// fan card.
     /// </summary>
     public static bool IsPinnedByDefault(FanChannel ch) =>
-        ch.Kind == FanKinds.Pump || ch.IsGpu || ch.IsAio;
+        ch.Kind == FanKinds.Pump || ch.IsGpu
+        // HydroShift II sends the pump and fans in one frame, so driving a fan changes the pump.
+        || HydroShift2CoolingProvider.IsHydroShift2Id(ch.Id);
 
     /// <summary>
     /// Write ch's pin override, collapsing to "no entry" when the requested
@@ -398,7 +401,13 @@ public static class FanProfiles
     /// any other fan.
     /// </summary>
     public static string DerivePresetFromCurves(IConfigStore store, IFanControlProvider fans)
-        => DerivePresetFromCurves(store.Load().Cooling, fans.GetFanChannels());
+    {
+        var channels = fans.GetFanChannels();
+        var derived = "custom";
+        // Update mutators reshape Curves/Outputs under the store lock; reading the shared document outside it races them.
+        store.Read(s => derived = DerivePresetFromCurves(s.Cooling, channels));
+        return derived;
+    }
 
     public static string DerivePresetFromCurves(CoolingSettings cooling, IReadOnlyList<FanChannel> channels)
     {
@@ -509,6 +518,7 @@ public static class FanProfiles
     /// </summary>
     public static bool SeedDefaultPresetCurves(IFanControlProvider fans, IConfigStore store)
     {
+        MigratePriorPresetResponseTimes(store);
         if (store.Load().Cooling.CurvesSeeded) return false;
         var inputSensor = PreferredInput(fans.GetTemperatureSources());
         var seeded = false;
@@ -539,8 +549,47 @@ public static class FanProfiles
     public static bool IsPresetCurveAtDefaults(CurveDocument c)
     {
         if (c.Preset is null) return false;
-        var d = PresetDefaults.For(c.Preset);
-        if (IsFlatPreset(c.Preset))
+        // A curve still on the prior template reads as default before the migration reaches it.
+        return MatchesPresetTemplate(c, PresetDefaults.For(c.Preset)) || IsOnPriorPresetTemplate(c);
+    }
+
+    /// <summary>Response times silent and balanced shipped with before their current defaults.</summary>
+    private static readonly Dictionary<string, double> PriorPresetResponseTimes = new()
+    {
+        ["silent"] = 3.0,
+        ["balanced"] = 1.5,
+    };
+
+    /// <summary>Moves a preset curve still on its previously shipped template to the current response time; idempotent.</summary>
+    internal static bool MigratePriorPresetResponseTimes(IConfigStore store)
+    {
+        if (!store.Load().Cooling.Curves.Any(IsOnPriorPresetTemplate)) return false;
+        var changed = false;
+        store.Update(s =>
+        {
+            foreach (var curve in s.Cooling.Curves.Where(IsOnPriorPresetTemplate))
+            {
+                var prior = PriorPresetResponseTimes[curve.Preset!];
+                var current = PresetDefaults.For(curve.Preset!).ResponseTime;
+                curve.Graph!.ResponseTime = current;
+                // The Linear block is the seeded fallback for a type switch; it moves only if it still holds the prior value.
+                if (curve.Linear is { } linear && linear.ResponseTime == prior) linear.ResponseTime = current;
+                changed = true;
+            }
+        });
+        return changed;
+    }
+
+    private static bool IsOnPriorPresetTemplate(CurveDocument? c)
+    {
+        if (c?.Preset is not { } name || !PriorPresetResponseTimes.TryGetValue(name, out var prior)) return false;
+        var d = PresetDefaults.For(name);
+        return d.ResponseTime != prior && MatchesPresetTemplate(c, d with { ResponseTime = prior });
+    }
+
+    private static bool MatchesPresetTemplate(CurveDocument c, PresetCurveDefaults d)
+    {
+        if (IsFlatPreset(c.Preset!))
         {
             // A different duty, or a switch to a temperature-driven type, is an edit.
             return c.Type == "Flat" && c.Flat is not null && c.Flat.Speed == FlatPresetSpeed(d);

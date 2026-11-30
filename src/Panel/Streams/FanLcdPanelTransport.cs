@@ -36,7 +36,12 @@ public sealed class FanLcdPanelTransport : IStreamedPanelTransport, IOrientableP
 
     public bool IsOpen => !_disposed && Attached();
 
-    public void BindOrientation(Func<(bool Flip180, bool Mirror)> source) => _orientation.Bind(source);
+    /// <summary>
+    /// The mirror is applied to the frame in panel mode. The rotation is the screen's firmware rotation,
+    /// which the content worker writes, so no turn is applied to the frame here.
+    /// </summary>
+    public void BindOrientation(Func<(int Rotation, bool Mirror)> source) =>
+        _orientation.Bind(() => (0, source().Mirror));
 
     public void Open()
     {

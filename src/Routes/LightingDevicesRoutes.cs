@@ -134,6 +134,7 @@ public static partial class DevicesRoutes
             // copy cannot rewrite the outgoing preset on the way past.
             preset.DevicePins = DeepCopyPins(s.Lighting.DevicePins);
             preset.DevicePrefs = DeepCopyDevicePrefs(s.Devices.LightingDevicePrefs);
+            RecordKeebBrightness(preset.DevicePrefs, s);
         });
     }
 
@@ -234,6 +235,22 @@ public static partial class DevicesRoutes
         }
         preset.DevicePins = DeepCopyPins(settings.Lighting.DevicePins);
         preset.DevicePrefs = DeepCopyDevicePrefs(settings.Devices.LightingDevicePrefs);
+        RecordKeebBrightness(preset.DevicePrefs, settings);
+    }
+
+    /// <summary>The keeb has one brightness, so a preset records it as every keeb zone's level.</summary>
+    private static void RecordKeebBrightness(
+        Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> prefs,
+        Nexus.Service.Persistence.NexusSettings settings)
+    {
+        var shared = Nexus.Service.Persistence.KeebSharedBrightness.Percent(settings);
+        foreach (var kv in prefs)
+        {
+            if (Nexus.Service.Persistence.KeebSharedBrightness.IsKeebZoneId(kv.Key))
+            {
+                kv.Value.Brightness = shared;
+            }
+        }
     }
 
     private static Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> DeepCopyDevicePrefs(
@@ -822,6 +839,36 @@ public static partial class DevicesRoutes
             bridge?.RequestTopologyRefresh();
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
+        // Per-device "Save colors to the keyboard" (Galleon 100 SD keyboard only). On keeps the board in
+        // hardware mode with no live frames; off returns to the live software-mode stream on the next
+        // writer tick. Keyed by the owning device id; broadcasts `lighting` so the card refetches.
+        app.MapPost("/devices/lighting-devices/save-to-device", (
+            SetLightingDeviceSaveToDeviceBody body,
+            Nexus.Service.Persistence.IConfigStore store,
+            FeatureGates gates,
+            Nexus.Service.Sockets.MultiplexHub hub) =>
+        {
+            if (!gates.Lighting)
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
+            }
+            if (!Nexus.Service.Lighting.GalleonSdLightingDeviceProvider.IsKeyboardId(body.Id))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Device does not support saving colors."));
+            }
+            store.Update(s =>
+            {
+                var next = new List<string>(s.Devices.SaveToDeviceLightingDevices);
+                next.RemoveAll(x => x == body.Id);
+                if (body.Enabled)
+                {
+                    next.Add(body.Id);
+                }
+                s.Devices.SaveToDeviceLightingDevices = next;
+            });
+            Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
+            return Results.Ok(ApiResponse.Ok());
+        });
         app.MapPost("/devices/lighting-devices/brightness", (SetLightingDeviceBrightness body, ILightingDeviceProvider ld, FeatureGates gates) =>
         {
             if (!gates.Lighting)
@@ -1033,6 +1080,46 @@ public static partial class DevicesRoutes
                 s.Devices.SamplingModes = modes;
             });
             engine.SetSamplingModes(store.Load().Devices.SamplingModes);
+            Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
+            return Results.Ok(ApiResponse.Ok());
+        }).AllowPanel();
+
+        // How a card's LED combines the canvas pixels it reads. Broadcasts `lighting` so the card refetches.
+        app.MapPost("/devices/lighting-devices/color-sampling", (
+            SetLightingDeviceColorSamplingBody body,
+            ILightingDeviceProvider ld,
+            Nexus.Service.Persistence.IConfigStore store,
+            Nexus.Service.Lighting.Engine.LightingEngine engine,
+            FeatureGates gates,
+            Nexus.Service.Sockets.MultiplexHub hub) =>
+        {
+            if (!gates.Lighting)
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
+            }
+            if (!Nexus.Service.Lighting.Engine.ColorSamplings.TryParse(body.Mode, out var mode))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Invalid mode."));
+            }
+            // Back to "standard" needs no listed card, so a stale id of an unplugged device can still be cleared.
+            if (string.IsNullOrEmpty(body.Id) || (mode != Nexus.Service.Lighting.Engine.ColorSampling.Standard && !ld.GetAll().Devices.Any(c => c.Id == body.Id)))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Invalid id."));
+            }
+            store.Update(s =>
+            {
+                var modes = new Dictionary<string, string>(s.Devices.ColorSamplingModes);
+                if (mode == Nexus.Service.Lighting.Engine.ColorSampling.Standard)
+                {
+                    modes.Remove(body.Id);
+                }
+                else
+                {
+                    modes[body.Id] = body.Mode;
+                }
+                s.Devices.ColorSamplingModes = modes;
+            });
+            engine.SetColorSamplingModes(store.Load().Devices.ColorSamplingModes);
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();

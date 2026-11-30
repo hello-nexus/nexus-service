@@ -77,6 +77,11 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
     // DevicesChanged (which forces a full topology rebuild).
     public event Action? OnlineChanged;
 
+    /// <summary>True while the lighting engine runs an effect, whose frames the
+    /// writer streams with the per-device brightness applied. Set at wire-up;
+    /// null in hosts without an engine.</summary>
+    public Func<bool>? EffectRunning { get; set; }
+
     public SmartLightProvider(IEnumerable<ILightDriver> drivers, IConfigStore store, NetworkSendThrottle throttle)
     {
         _drivers = new Dictionary<string, ILightDriver>(StringComparer.OrdinalIgnoreCase);
@@ -199,8 +204,15 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
         s.Devices.DisabledLightingDevices = new List<string>(set);
     });
 
+    // Lights just powered off through SetPower. Effect frames for them are dropped so one queued
+    // behind the off frame cannot replace it in the one-slot send queue. Guarded by _powerLock.
+    private readonly HashSet<string> _poweredOff = new(StringComparer.Ordinal);
+    private readonly object _powerLock = new();
+
     public void SetPower(string id, bool on)
     {
+        // Store first, outside the lock: its change subscribers must not stall the writer. An effect
+        // frame that slips in before the latch is simply replaced by the off frame pushed below.
         _store.Update(s =>
         {
             var current = s.Devices.DisabledLightingDevices;
@@ -219,7 +231,16 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
                 s.Devices.DisabledLightingDevices = next;
             }
         });
-        PushStatic(id);
+        lock (_powerLock)
+        {
+            if (on) _poweredOff.Remove(id); else _poweredOff.Add(id);
+            PushStatic(id);
+        }
+    }
+
+    private void ForgetPowerLatch(string id)
+    {
+        lock (_powerLock) _poweredOff.Remove(id);
     }
 
     public void SetBrightness(string id, int brightness)
@@ -230,6 +251,9 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
             { pref = new LightingDevicePreference(); s.Devices.LightingDevicePrefs[id] = pref; }
             pref.Brightness = Math.Clamp(brightness, 0, 100);
         });
+        // While an effect runs the writer applies the stored brightness to engine frames each
+        // tick; a static push here would paint the hue/saturation prefs over the effect.
+        if (EffectRunning?.Invoke() == true) return;
         PushStatic(id);
     }
 
@@ -436,8 +460,20 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
                 ledBytes.Slice(0, len).CopyTo(zones);
             }
         }
-        AccumulateOrSubmit(id, new LightFrame(On: true, r, g, b, brightness01, zones));
+        lock (_powerLock)
+        {
+            if (_poweredOff.Contains(id))
+            {
+                // A re-enable from another route (preset) clears the latch here.
+                if (_store.Load().Devices.DisabledLightingDevices.Contains(id)) return;
+                _poweredOff.Remove(id);
+            }
+            AccumulateOrSubmit(id, new LightFrame(On: true, r, g, b, brightness01, zones));
+        }
     }
+
+    /// <summary>True when the device takes one averaged color rather than per-zone colors.</summary>
+    internal bool AveragesToSingle(string id) => !(_plans.TryGetValue(id, out var plan) && !plan.AverageToSingle);
 
     internal static (byte r, byte g, byte b) AverageRgb(ReadOnlySpan<byte> leds, int ledCount)
     {
@@ -820,6 +856,7 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
         _cache.TryRemove(id, out _);
         _plans.TryRemove(id, out _);
         _streamedStatic.TryRemove(id, out _);
+        ForgetPowerLatch(id);
         FireChanged();
     }
 
@@ -909,6 +946,7 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
             _cache.TryRemove(id, out _);
             _plans.TryRemove(id, out _);
             _streamedStatic.TryRemove(id, out _);
+            ForgetPowerLatch(id);
         }
         if (pruned.Count > 0)
         {
@@ -989,6 +1027,8 @@ public sealed class SmartLightProvider : ILightingDeviceProvider, ILightingFrame
                     return false;
             }
             _online[id] = online;
+            if (wasOnline != online)
+                ServiceLog.Info($"[smart-lights] {id}: {(online ? "online" : "offline")} (misses {_probeState[id].Misses})");
             return wasOnline != online;
         }
     }
