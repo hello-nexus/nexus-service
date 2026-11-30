@@ -185,4 +185,53 @@ public class KeebSharedBrightnessTests
         Assert.False(KeebSharedBrightness.ApplyProfile(file, 50));
         Assert.Equal(40, file.Keeb.FirmwareLighting.Brightness);
     }
+
+    [Fact]
+    public void A_profile_file_is_gated_on_the_fold_schema_not_on_the_current_one()
+    {
+        var future = new NexusSettings { SchemaVersion = NexusSettings.CurrentSchemaVersion + 1 };
+        future.Keeb.FirmwareLighting.Brightness = 80;
+        var old = new NexusSettings { SchemaVersion = KeebSharedBrightness.SchemaVersion - 1 };
+        old.Keeb.FirmwareLighting.Brightness = 80;
+
+        Assert.False(KeebSharedBrightness.ApplyProfile(future, 50));
+        Assert.Equal(80, future.Keeb.FirmwareLighting.Brightness);
+        Assert.True(KeebSharedBrightness.ApplyProfile(old, 50));
+        Assert.Equal(KeebSharedBrightness.SchemaVersion, old.SchemaVersion);
+    }
+
+    [Fact]
+    public void A_preset_folds_its_own_keys_level_with_the_firmware_level_and_every_keeb_entry_follows()
+    {
+        var doc = Settings(firmware: 80, keys: 100, underglow: 100);
+        doc.Lighting.LayoutPresets.Add(new LayoutPreset
+        {
+            Id = "a",
+            Name = "A",
+            DevicePrefs = new Dictionary<string, LightingDevicePreference>
+            {
+                [Hub + ":keys"] = new() { Brightness = 50 },
+                [Hub + ":underglow"] = new() { Brightness = 10 },
+                ["dev-1"] = new() { Brightness = 30 },
+            },
+        });
+        doc.Lighting.LayoutPresets.Add(new LayoutPreset
+        {
+            Id = "b",
+            Name = "B",
+            DisabledDevices = new List<string> { Hub + ":keys" },
+            DevicePrefs = new Dictionary<string, LightingDevicePreference>
+            {
+                [Hub + ":keys"] = new() { Brightness = 0 },
+            },
+        });
+
+        KeebSharedBrightness.Apply(doc);
+
+        var a = doc.Lighting.LayoutPresets[0].DevicePrefs!;
+        Assert.Equal(40, a[Hub + ":keys"].Brightness);
+        Assert.Equal(40, a[Hub + ":underglow"].Brightness);
+        Assert.Equal(30, a["dev-1"].Brightness);
+        Assert.Equal(80, doc.Lighting.LayoutPresets[1].DevicePrefs![Hub + ":keys"].Brightness);
+    }
 }

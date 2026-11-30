@@ -276,4 +276,48 @@ public class ProfileManagerKeebBrightnessTests : IDisposable
             store.Dispose();
         }
     }
+
+    /// <summary>A failed file write keeps the factor and the marker unset, so the next boot folds only the file still below the fold schema.</summary>
+    [Fact]
+    public void A_failed_profile_write_is_retried_on_the_next_boot_with_the_same_factor()
+    {
+        WriteTwoProfilesForFold();
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "deviceCategorySeeded": true, "panelsCategorySeeded": true, "panelsSharedByDefaultApplied": true, "keebBrightnessProfilesMigrated": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } } }""");
+        var obstacle = Path.Combine(_dir, "profile-p2.json.tmp");
+        Directory.CreateDirectory(obstacle);
+
+        var store = new JsonConfigStore(_settingsPath);
+        var pm = new ProfileManager(store);
+        try
+        {
+            pm.Initialize();
+
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p1.json")));
+            Assert.Equal(80, BrightnessIn(Path.Combine(_dir, "profile-p2.json")));
+            Assert.False(store.Load().KeebSharedBrightnessProfilesMigrated);
+            Assert.Equal(50, store.Load().KeebSharedBrightnessFoldPercent);
+        }
+        finally
+        {
+            pm.Dispose();
+        }
+
+        Directory.Delete(obstacle);
+        var second = new ProfileManager(store);
+        try
+        {
+            second.Initialize();
+
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p1.json")));
+            Assert.Equal(40, BrightnessIn(Path.Combine(_dir, "profile-p2.json")));
+            Assert.True(store.Load().KeebSharedBrightnessProfilesMigrated);
+            Assert.Equal(100, store.Load().KeebSharedBrightnessFoldPercent);
+        }
+        finally
+        {
+            second.Dispose();
+            store.Dispose();
+        }
+    }
 }

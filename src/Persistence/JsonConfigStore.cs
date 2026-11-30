@@ -516,7 +516,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             Nexus.Service.Panel.PanelLayoutSlotsMigration.ClampRectangular(doc);
             Nexus.Service.Panel.PanelLayoutSlotsMigration.Apply(doc);
         }
-        if (doc.SchemaVersion < 33)
+        if (doc.SchemaVersion < KeebSharedBrightness.SchemaVersion)
         {
             KeebSharedBrightness.Apply(doc);
         }

@@ -1193,6 +1193,29 @@ public class JsonConfigStoreMigrationTests : IDisposable
         }
     }
 
+    /// <summary>A preset captured before v33 holds per-zone keeb levels; the migration rewrites them to the shared value so activating it does not jump the keyboard.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_RewritesEachPresetsKeebLevels()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } }, "lighting": { "layoutPresets": [ { "id": "a", "name": "A", "devicePrefs": { "keeb:K1:keys": { "brightness": 25 }, "keeb:K1:underglow": { "brightness": 90 }, "openrgb-s-1": { "brightness": 70 } } } ] } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = store.Load();
+            Assert.Equal(40, s.Keeb.FirmwareLighting.Brightness);
+            var prefs = s.Lighting.LayoutPresets[0].DevicePrefs!;
+            Assert.Equal(20, prefs["keeb:K1:keys"].Brightness);
+            Assert.Equal(20, prefs["keeb:K1:underglow"].Brightness);
+            Assert.Equal(70, prefs["openrgb-s-1"].Brightness);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
     /// <summary>A v22 file runs both the Game Sync removal (v23) and the render backend move (v24).</summary>
     [Fact]
     public void Load_V22File_RunsBothMigrations()

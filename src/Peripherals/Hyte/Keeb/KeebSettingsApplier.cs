@@ -394,22 +394,17 @@ public sealed class KeebSettingsApplier : IDisposable
     private System.Threading.Timer? _brightTimer;
     private bool _brightWritePending;
     private bool _brightTimerArmed;
+    private bool _disposed;
     private long _lastBrightWriteMs = long.MinValue / 2;
 
-    /// <summary>
-    /// Set the keeb's one brightness from a lighting card: the same stored value and firmware byte the
-    /// device page slider writes (FirmwareLighting.Brightness), gated the same way against a stream. The value
-    /// is stored at once; the settings-page write is coalesced (the first goes out immediately, the rest of a
-    /// drag leave at a bounded rate, and the final value always lands). Nothing is stored, written or broadcast
-    /// when the value is unchanged, so a scope that names several keeb zones costs one write.
-    /// </summary>
+    /// <summary>Stores the card brightness at once and coalesces the page write (first immediate, final value always lands); an unchanged value does nothing.</summary>
     public bool SetSharedBrightness(int percent)
     {
         var level = Math.Clamp(percent, 0, 100);
         var written = false;
         lock (_gate)
         {
-            if (_store.Load().Keeb.FirmwareLighting.Brightness == level) return false;
+            if (_disposed || _store.Load().Keeb.FirmwareLighting.Brightness == level) return false;
             _store.Update(s => s.Keeb.FirmwareLighting.Brightness = level);
             var now = Clock();
             var wait = _lastBrightWriteMs + BrightnessWriteIntervalMs - now;
@@ -447,7 +442,7 @@ public sealed class KeebSettingsApplier : IDisposable
         lock (_gate)
         {
             _brightTimerArmed = false;
-            if (!_brightWritePending) return;
+            if (_disposed || !_brightWritePending) return;
             _brightWritePending = false;
             _lastBrightWriteMs = Clock();
             if (!_streaming) Apply();
@@ -458,6 +453,7 @@ public sealed class KeebSettingsApplier : IDisposable
     {
         lock (_gate)
         {
+            _disposed = true;
             _brightTimer?.Dispose();
             _brightTimer = null;
         }
