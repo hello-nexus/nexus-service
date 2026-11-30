@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Platform;
@@ -40,6 +41,7 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     private readonly object _exchangeLock = new();
     private INp50Transport? _transport;
     private bool _disposed;
+    private long _lastDisconnectMs;
 
     public Np50Hub(INp50PortDiscovery discovery, Func<Np50PortInfo, INp50Transport> transportFactory)
     {
@@ -83,7 +85,7 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
         {
             DesiredStaticSpeedPercent = (byte)Math.Clamp((int)sp, 0, 100);
         }
-        if (mode is byte m) SetCoolingMode(m);
+        if (mode is byte m) SetCoolingMode(m, "desired-change");
     }
 
     /// <summary>
@@ -158,6 +160,8 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
                     _transport = t;
                     State.Serial = port.Serial;
                     ServiceLog.Info($"[np50] connected to {port.PortName} (serial={port.Serial})");
+                    var downMs = _lastDisconnectMs == 0 ? -1 : Environment.TickCount64 - _lastDisconnectMs;
+                    Np50Diag.Info($"connected {port.PortName}; down for {downMs} ms (-1 = first connect)");
                     return true;
                 }
                 catch (Exception ex)
@@ -165,17 +169,30 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
                     // Port enumeration found something but open failed (in use,
                     // permission denied, etc). Move on; next tick tries again.
                     Console.Error.WriteLine($"[np50] open {port.PortName} failed: {ex.GetType().Name}: {ex.Message}");
+                    if (Np50Diag.Allow("open-failed", 10_000, out var openSup))
+                    {
+                        Np50Diag.Warn($"open {port.PortName} failed: {ex.GetType().Name}: {ex.Message} (+{openSup} suppressed)");
+                    }
                 }
+            }
+            if (Np50Diag.Allow("connect-none", 10_000, out var noneSup))
+            {
+                Np50Diag.Info($"EnsureConnected found no openable NP50 port (+{noneSup} suppressed)");
             }
             return false;
         }
     }
 
     /// <summary>Drop the transport (used when a read/write fails so the next tick re-discovers).</summary>
-    public void Disconnect()
+    public void Disconnect([CallerMemberName] string caller = "")
     {
         lock (_lock)
         {
+            if (_transport is not null)
+            {
+                _lastDisconnectMs = Environment.TickCount64;
+                Np50Diag.Warn($"Disconnect from {caller}; open={_transport.IsOpen} pollFailures={_pollFailures.Consecutive} writeFailures={_consecutiveWriteFailures}");
+            }
             try { _transport?.Dispose(); } catch { /* best effort */ }
             _transport = null;
             // The reported mode is stale once the port is gone; resetting it
@@ -189,12 +206,19 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     /// <summary>Send the heartbeat ("Get NP50 Info") and parse the response into state.</summary>
     public bool PollHubInfo()
     {
-        return Exchange(
+        var modeBefore = State.HubInfo.CoolingMode;
+        var ok = Exchange(
             "hub-info",
             Np50Protocol.BuildGetInfo(),
             expectedLength: 20,
             timeoutMs: 250,
             response => Np50Protocol.ParseHubInfo(response, State.HubInfo));
+        var modeAfter = State.HubInfo.CoolingMode;
+        if (ok && !string.Equals(modeBefore, modeAfter, StringComparison.Ordinal))
+        {
+            Np50Diag.Warn($"hub-reported cooling mode changed {modeBefore} -> {modeAfter}; desired={DesiredCoolingMode?.ToString() ?? "none"}; {Clock() - Volatile.Read(ref _lastModeSendMs)} ms since last mode frame");
+        }
+        return ok;
     }
 
     /// <summary>Poll one port's connected fan list.</summary>
@@ -285,8 +309,9 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
         return Clock() - Volatile.Read(ref _lastModeSendMs) >= ModeResendMinMs;
     }
 
-    public bool SetCoolingMode(byte mode)
+    public bool SetCoolingMode(byte mode, string reason = "direct")
     {
+        Np50Diag.Warn($"SetCoolingMode mode={mode} reason={reason}; hub reports {State.HubInfo.CoolingMode}; desired={DesiredCoolingMode?.ToString() ?? "none"}; {Clock() - Volatile.Read(ref _lastModeSendMs)} ms since previous mode frame");
         Volatile.Write(ref _lastModeSendMs, Clock());
         // v2 mode-switch wants every parameter filled - pass through the
         // current firmware-animation state so changing cooling mode doesn't
@@ -319,7 +344,12 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
         // never send an older duty after this one.
         lock (_exchangeLock)
         {
-            _desiredLegacyDuty = Math.Clamp(percent, 0, 100);
+            var newDuty = Math.Clamp(percent, 0, 100);
+            if (_desiredLegacyDuty != newDuty && Np50Diag.Allow("legacy-duty-change", 5_000, out var dutySup))
+            {
+                Np50Diag.Info($"legacy duty set {_desiredLegacyDuty?.ToString() ?? "none"} -> {newDuty} (+{dutySup} suppressed)");
+            }
+            _desiredLegacyDuty = newDuty;
             _lastLegacyDutyMs = Clock();
             return SendOnly(Np50Protocol.BuildSetLegacyFanSpeed(percent));
         }
@@ -348,6 +378,10 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
             // A mode frame just went out; the duty follows on a later tick, not back to back.
             if (nowMs - Volatile.Read(ref _lastModeSendMs) < ModeSettleMs) return false;
             _lastLegacyDutyMs = nowMs;
+            if (Np50Diag.Allow("legacy-reassert", 30_000, out var reSup))
+            {
+                Np50Diag.Info($"legacy duty re-assert duty={duty}; hub reports {State.HubInfo.CoolingMode} (+{reSup} earlier re-asserts suppressed)");
+            }
             return SendOnly(Np50Protocol.BuildSetLegacyFanSpeed(duty));
         }
     }
@@ -498,7 +532,20 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     }
 
     public bool WriteLighting(int port, ReadOnlySpan<RgbColor> leds)
-        => SendOnly(Np50Protocol.BuildLightingStream(port, leds), serialize: false);
+    {
+        var request = Np50Protocol.BuildLightingStream(port, leds);
+        var ok = false;
+        Np50Diag.LedBegin();
+        try
+        {
+            ok = SendOnly(request, serialize: false);
+            return ok;
+        }
+        finally
+        {
+            Np50Diag.LedEnd(ok);
+        }
+    }
 
     public void Dispose()
     {
@@ -522,28 +569,43 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
             // Re-read under the lock: the exchange we waited on may have dropped the port.
             var transport = _transport;
             if (transport is null) return false;
-            if (!SendRequest(transport, operation, request)) return false;
+            var probe = Np50Diag.ControlBegin();
+            if (!SendRequest(transport, operation, request))
+            {
+                Np50Diag.ControlEnd(probe, operation, "request write failed", default);
+                return false;
+            }
 
+            var buf = new byte[expectedLength];
+            var n = 0;
             try
             {
-                var buf = new byte[expectedLength];
-                var n = transport.Read(buf, timeoutMs);
+                n = transport.Read(buf, timeoutMs);
                 if (n < 2)
                 {
+                    Np50Diag.ControlEnd(probe, operation, $"short read ({n} bytes)", buf.AsSpan(0, Math.Max(n, 0)));
                     return FailPoll(operation, $"short read ({n} bytes)");
                 }
                 parse(buf.AsSpan(0, n));
                 State.LastPollMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 _pollFailures.Reset();
+                Np50Diag.ControlEnd(probe, operation, null, default);
                 return true;
             }
             catch (ObjectDisposedException)
             {
                 // Port was torn down by Dispose/Disconnect from another thread.
+                if (Np50Diag.Allow("exchange-disposed", 5_000, out var dispSup))
+                {
+                    Np50Diag.Warn($"{operation} read aborted, transport disposed mid-exchange (+{dispSup} suppressed)");
+                }
+                Np50Diag.ControlEnd(probe, operation, "transport disposed mid-exchange", default);
                 return false;
             }
             catch (Exception ex)
             {
+                var header = ex is InvalidOperationException && ex.Message.Contains("unexpected header", StringComparison.Ordinal);
+                Np50Diag.ControlEnd(probe, operation, $"{(header ? "unexpected header: " : string.Empty)}{ex.GetType().Name}: {ex.Message}", buf.AsSpan(0, Math.Max(n, 0)));
                 return FailPoll(operation, $"{ex.GetType().Name}: {ex.Message}");
             }
         }
@@ -590,7 +652,14 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
 
     private bool SendOnly(byte[] request, bool serialize = true)
     {
-        if (!EnsureConnected()) return false;
+        if (!EnsureConnected())
+        {
+            if (Np50Diag.Allow("sendonly-disconnected", 5_000, out var discSup))
+            {
+                Np50Diag.Warn($"SendOnly dropped, not connected: {DescribeRequest(request)} (+{discSup} suppressed)");
+            }
+            return false;
+        }
         var transport = _transport!;
         try
         {
@@ -599,7 +668,17 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
                 lock (_exchangeLock)
                 {
                     transport = _transport ?? throw new ObjectDisposedException(nameof(Np50Hub));
-                    transport.Write(request);
+                    var probe = Np50Diag.ControlBegin();
+                    try
+                    {
+                        transport.Write(request);
+                    }
+                    catch (Exception ex)
+                    {
+                        Np50Diag.ControlEnd(probe, "send:" + DescribeRequest(request), ex.GetType().Name + ": " + ex.Message, default);
+                        throw;
+                    }
+                    Np50Diag.ControlEnd(probe, "send:" + DescribeRequest(request), null, default);
                 }
             }
             else
@@ -614,6 +693,10 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
         {
             // Port was torn down by Dispose/Disconnect from another thread.
             // Don't double-disconnect; just report the write failed.
+            if (Np50Diag.Allow("sendonly-disposed", 5_000, out var dispSup))
+            {
+                Np50Diag.Warn($"SendOnly write lost, transport disposed: {DescribeRequest(request)} serialize={serialize} (+{dispSup} suppressed)");
+            }
             return false;
         }
         catch (Exception ex)
@@ -627,6 +710,11 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
             var n = Interlocked.Increment(ref _consecutiveWriteFailures);
             Nexus.Service.Lighting.LightingWriteHealth.Shared.NoteFailure(DeviceId, "np50");
             Console.Error.WriteLine($"[np50] write failed (#{n}): {ex.GetType().Name}: {ex.Message}");
+            Np50Diag.NoteWriteFailure();
+            if (n == 1 || Np50Diag.Allow("sendonly-failed", 1_000, out _))
+            {
+                Np50Diag.Warn($"write failed (#{n}): {DescribeRequest(request)} led={!serialize} ports={State.Ports.Count}: {ex.GetType().Name}: {ex.Message}; {Np50Diag.MsSinceLastLedOk():F0} ms since last successful LED frame");
+            }
             if (n >= ConsecutiveWriteFailureThreshold)
             {
                 Console.Error.WriteLine($"[np50] {n} consecutive write failures - dropping transport so next tick rediscovers");
@@ -635,6 +723,13 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
             }
             return false;
         }
+    }
+
+    // Failure path only: first bytes of the frame identify which command was lost.
+    private static string DescribeRequest(byte[] request)
+    {
+        var head = Math.Min(request.Length, 4);
+        return $"len={request.Length} head={Convert.ToHexString(request, 0, head)}";
     }
 
     private readonly PollFailureTracker _pollFailures = new("np50");

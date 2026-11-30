@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -39,6 +40,47 @@ public sealed class Np50LightingFrameWriter : IHostedService, IDisposable
     /// "turn off" silently strands the hub at its last lit state.
     /// </summary>
     private const int TickPeriodMs = 33;
+
+    private const double TickGapWarnMs = 100;
+
+    private enum DiagState { Unknown, Running, GateOff, Disconnected, NoDevices, AllUncontrolled }
+
+    private DiagState _diagState;
+    private readonly int[] _diagPortTotals = new int[Np50Protocol.LightingCyclePortCount];
+    private bool _diagTotalsKnown;
+
+    // Logs only when the tick's outcome class changes, never per tick.
+    private void NoteDiagState(DiagState state, string detail)
+    {
+        if (state == _diagState) return;
+        var previous = _diagState;
+        _diagState = state;
+        _diagTotalsKnown = false;
+        Np50Diag.Info($"writer tick state {previous} -> {state}: {detail}");
+    }
+
+    private void NoteDiagPortTotals(int port, int total)
+    {
+        if (_diagTotalsKnown && _diagPortTotals[port - 1] == total) return;
+        _diagPortTotals[port - 1] = total;
+        _diagTotalsDirty = true;
+    }
+
+    private bool _diagTotalsDirty;
+
+    private void FlushDiagPortTotals()
+    {
+        if (!_diagTotalsDirty) return;
+        _diagTotalsDirty = false;
+        var wasKnown = _diagTotalsKnown;
+        _diagTotalsKnown = true;
+        var emptyPorts = new List<int>();
+        for (var i = 0; i < _diagPortTotals.Length; i++)
+        {
+            if (_diagPortTotals[i] == 0) emptyPorts.Add(i + 1);
+        }
+        Np50Diag.Info($"writer port LED totals [{string.Join(", ", _diagPortTotals)}] logo={(_logoFrame is not null)} sent as empty 7-byte header: [{string.Join(", ", emptyPorts)}] (first={!wasKnown})");
+    }
 
     private readonly LightingEngine _engine;
     private readonly Np50Hub _hub;
@@ -86,13 +128,31 @@ public sealed class Np50LightingFrameWriter : IHostedService, IDisposable
     private async Task RunAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(TickPeriodMs));
+        var lastStartTs = 0L;
+        var lastDurMs = 0.0;
         while (!ct.IsCancellationRequested)
         {
+            var startTs = Stopwatch.GetTimestamp();
+            if (lastStartTs != 0)
+            {
+                var gapMs = Stopwatch.GetElapsedTime(lastStartTs, startTs).TotalMilliseconds;
+                if (gapMs > TickGapWarnMs && Np50Diag.Allow("writer-gap", 1_000, out var gapSup))
+                {
+                    Np50Diag.Warn($"writer tick gap {gapMs:F0} ms (previous tick body took {lastDurMs:F0} ms; period {TickPeriodMs} ms) (+{gapSup} suppressed)");
+                }
+            }
+            lastStartTs = startTs;
+            Np50Diag.MaybeSummary();
             try { Tick(); }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[np50-lighting-writer] tick exception: {ex.GetType().Name}: {ex.Message}");
+                if (Np50Diag.Allow("writer-exception", 5_000, out var exSup))
+                {
+                    Np50Diag.Warn($"writer tick exception: {ex.GetType().Name}: {ex.Message} (+{exSup} suppressed)");
+                }
             }
+            lastDurMs = Stopwatch.GetElapsedTime(startTs).TotalMilliseconds;
             try { if (!await timer.WaitForNextTickAsync(ct).ConfigureAwait(false)) break; }
             catch (OperationCanceledException) { break; }
         }
@@ -109,10 +169,22 @@ public sealed class Np50LightingFrameWriter : IHostedService, IDisposable
 
     internal void Tick()
     {
-        if (!_gates.Lighting) return;
-        if (!_hub.IsConnected) return;
+        if (!_gates.Lighting)
+        {
+            NoteDiagState(DiagState.GateOff, "lighting feature gate off");
+            return;
+        }
+        if (!_hub.IsConnected)
+        {
+            NoteDiagState(DiagState.Disconnected, "hub not connected");
+            return;
+        }
         var devices = _engine.Devices;
-        if (devices.Length == 0) return;
+        if (devices.Length == 0)
+        {
+            NoteDiagState(DiagState.NoDevices, "engine device array is empty");
+            return;
+        }
 
         var settings = _store.Load();
         var disabled = settings.Devices.DisabledLightingDevices;
@@ -145,7 +217,19 @@ public sealed class Np50LightingFrameWriter : IHostedService, IDisposable
 
         // Every zone uncontrolled: leave the hub alone entirely so firmware /
         // vendor lighting can take over. No port writes at all this tick.
-        if (anyNp50Frame && hubFullyUncontrolled) return;
+        if (anyNp50Frame && hubFullyUncontrolled)
+        {
+            NoteDiagState(DiagState.AllUncontrolled, "every NP50 zone uncontrolled, no writes");
+            return;
+        }
+        if (!anyNp50Frame)
+        {
+            NoteDiagState(DiagState.NoDevices, "engine array holds no NP50 frames; all ports sent as empty headers");
+        }
+        else
+        {
+            NoteDiagState(DiagState.Running, "writing");
+        }
 
         // Always emit the full 4-port cycle (HYTE's CoolingHubBaseController.SendToHardware
         // iterates devicePort 0..3 regardless of which channels are populated).
@@ -159,6 +243,7 @@ public sealed class Np50LightingFrameWriter : IHostedService, IDisposable
             if (p == 1 && _logoFrame is not null) total += Np50LightingDeviceProvider.LogoLedCount;
             if (strips is not null) foreach (var s in strips) total += s.LedCount;
 
+            if (p <= _diagPortTotals.Length) NoteDiagPortTotals(p, total);
             if (total > 0)
             {
                 EnsurePortCapacity(p, total);
@@ -189,6 +274,7 @@ public sealed class Np50LightingFrameWriter : IHostedService, IDisposable
                 _hub.WriteLighting(p, ReadOnlySpan<RgbColor>.Empty);
             }
         }
+        FlushDiagPortTotals();
     }
 
     private void CopyIntoBuffer(RgbColor[] dst, int dstStart, DeviceFrame frame, int writeLen,

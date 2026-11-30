@@ -50,6 +50,9 @@ public sealed class FocusModeEffects : IHostedService
 
     private void OnActiveChanged(FocusModeSettings? mode)
     {
+        Nexus.Service.Peripherals.Hyte.Np50.Np50Diag.Info(mode is null
+            ? "focus mode ended; lighting engine and lighting writers untouched by focus modes"
+            : $"focus mode '{mode.Name}' activated; touches notifications={mode.HoldNotifications} network={mode.HoldBackgroundTraffic} panelsOff={mode.TurnPanelDisplaysOff} staticPanelBackgrounds={mode.StaticPanelBackgrounds}; lighting engine and lighting writers untouched by focus modes");
         Apply(mode);
         PanelTopics.BroadcastFocus(_hub);
     }

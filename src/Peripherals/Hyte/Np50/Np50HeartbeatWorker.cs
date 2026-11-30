@@ -140,8 +140,12 @@ public sealed class Np50HeartbeatWorker : BackgroundService
                 var rateLimitElapsed = nowMs - _lastModeAssertMs >= ModeAssertCooldownMs;
                 if (firstSeen || rateLimitElapsed)
                 {
-                    _hub.SetCoolingMode(desired);
+                    _hub.SetCoolingMode(desired, firstSeen ? "first-seen" : "drift");
                     _lastModeAssertMs = nowMs;
+                }
+                else if (Np50Diag.Allow("mode-drift-held", 10_000, out var heldSup))
+                {
+                    Np50Diag.Info($"mode drift held by cooldown: hub reports {_hub.State.HubInfo.CoolingMode}, desired={desired} (+{heldSup} suppressed)");
                 }
             }
             else

@@ -169,6 +169,7 @@ public sealed partial class LightingEngine : IDisposable
     }
     public void UpdateDevices(DeviceFrame[] devices)
     {
+        Nexus.Service.Peripherals.Hyte.Np50.Np50Diag.NoteDeviceSwap(_devices, devices);
         _devices = devices;
         PruneAreaCaches(devices);
         EnsureNewFramesPublish(devices);
