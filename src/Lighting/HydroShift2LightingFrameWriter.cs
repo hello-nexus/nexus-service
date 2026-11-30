@@ -184,6 +184,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             }
             var source = new List<byte[]>(request.Frames.Length);
             var frames = new List<byte[]>(request.Frames.Length);
+            var plainFrames = new List<byte[]>(request.Frames.Length);
             var master = LoopMasterBrightness(settings);
             foreach (var rendered in request.Frames)
             {
@@ -197,9 +198,14 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 var bytes = new byte[_ring.Length];
                 ToRing(settings, id, ring.LedBytes, bytes, master);
                 frames.Add(bytes);
+                var plainBytes = new byte[_ring.Length];
+                ToRing(settings, id, ring.LedBytes, plainBytes, master, false);
+                plainFrames.Add(plainBytes);
             }
             var (packed, count) = FitLoop(source, frames);
             var (upload, uploadCount, interval) = FitUpload(packed, count, LoopIntervalTicks);
+            var (plainPacked, plainCount) = FitLoop(source, plainFrames);
+            var (plainUpload, _, _) = FitUpload(plainPacked, plainCount, LoopIntervalTicks);
             ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {uploadCount} frames from {frames.Count} rendered");
             var queued = _aio.SetRingAnimation(upload, uploadCount, interval);
             // What the ring plays, before the channel swap, to index by playback time.
@@ -207,6 +213,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             var hadLoop = _loopLive is not null;
             _loopLive = (byte[])upload.Clone();
             Unorder(loopPref?.ColorOrder, _loopLive);
+            _loopLivePlain = (byte[])plainUpload.Clone();
+            Unorder(loopPref?.ColorOrder, _loopLivePlain);
             _loopLiveCount = uploadCount;
             _loopLiveFrameMs = interval * HydroShift2Protocol.RingTickMs;
             _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
@@ -254,6 +262,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     internal static long LoopPhaseStart(bool queued, bool hadLoop, long current, long now) => queued || !hadLoop ? now : current;
 
     private byte[]? _loopLive;
+    private byte[]? _loopLivePlain;
     private int _loopLiveCount;
     private double _loopLiveFrameMs;
     private long _loopLiveStartMs;
@@ -261,13 +270,13 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     // The ring loops the uploaded frames from the upload on; the phase is the upload time, since the unit does not report where it is in the loop.
     private void ReportLoop(string id)
     {
-        if (_loopLive is not { } frames || !_engine.Live.Enabled)
+        if (_loopLive is not { } frames || _loopLivePlain is not { } plainFrames || !_engine.Live.Enabled)
         {
             return;
         }
         var size = frames.Length / _loopLiveCount;
         var index = _loopLiveCount <= 1 ? 0 : (int)((Environment.TickCount64 - _loopLiveStartMs) / _loopLiveFrameMs % _loopLiveCount);
-        _engine.Live.Report(id, frames.AsSpan(index * size, size), size / 3, 1.0, DeviceColorAdjust.Identity, LiveScale.Direct);
+        _engine.Live.ReportPair(id, frames.AsSpan(index * size, size), plainFrames.AsSpan(index * size, size), size / 3);
     }
 
     /// <summary>Undoes <see cref="DeviceColorAdjust.ReorderChannels"/> for <paramref name="order"/> on packed RGB.</summary>
@@ -288,6 +297,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private void DropLoop()
     {
         _loopLive = null;
+        _loopLivePlain = null;
         _settlingContext = null;
         _loopRequest?.Abandon();
         _loopRequest = null;
@@ -351,10 +361,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, byte[] ring) =>
         ToRing(settings, id, src, ring, MasterBrightness.Resolve(settings));
 
-    private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, byte[] ring, MasterLevel master)
+    private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, byte[] ring, MasterLevel master, bool dimmed = true)
     {
         settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
-        var brightness = master.Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0);
+        var brightness = dimmed ? master.Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0) : 1.0;
         var adjust = DeviceColorAdjust.For(pref);
         for (int i = 0; i + 2 < ring.Length && i + 2 < src.Length; i += 3)
         {
