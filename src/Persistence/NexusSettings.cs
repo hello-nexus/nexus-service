@@ -245,6 +245,8 @@ public sealed class AiIntegrationSettings
     public bool AllowLighting { get; set; } = true;
     public bool AllowProfiles { get; set; } = true;
     public bool AllowHistory { get; set; } = true;
+    /// <summary>Consent for the device-settings tools that change a device's own settings outside lighting (power, pump mode, sleep, speaker acoustics). Brightness and effect fields stay under <see cref="AllowLighting"/>.</summary>
+    public bool AllowDevices { get; set; } = true;
 
     /// <summary>Active local assistant model id (e.g. "qwen3.5:4b"), or "" when
     /// none is selected. Runtime install state is derived, not persisted; only

@@ -3224,6 +3224,24 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.KeebFirmwareLightingAdapter>();
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.LightingDeviceBrightnessAdapter>();
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.DisplayBrightnessAdapter>();
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
+            new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(
+                new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(
+                    sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>(),
+                    sp.GetRequiredService<IConfigStore>())));
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
+            new Nexus.Service.Mcp.DeviceSettings.QSeriesCoolerSettingsAdapter(
+                new Nexus.Service.Mcp.DeviceSettings.QSeriesHubSettingsPort(
+                    sp.GetRequiredService<Nexus.Service.Peripherals.Hyte.QSeriesCooler.QSeriesCoolerHub>(),
+                    sp.GetRequiredService<IConfigStore>())));
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
+            new Nexus.Service.Mcp.DeviceSettings.CnvsSettingsAdapter(
+                sp.GetRequiredService<IDeviceProvider>(),
+                () => sp.GetRequiredService<DeviceManager>().GetAll()
+                    .Exists(d => d.Id == Nexus.Service.Mcp.DeviceSettings.CnvsSettingsAdapter.DeviceId && d.Connected)));
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
+            new Nexus.Service.Mcp.DeviceSettings.LogitechSpeakerSettingsAdapter(
+                () => sp.GetService<Nexus.Service.Peripherals.LogitechAudio.LogitechSpeakerService>()));
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ListDeviceSettingsTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetDeviceSettingTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ListProfilesTool>();

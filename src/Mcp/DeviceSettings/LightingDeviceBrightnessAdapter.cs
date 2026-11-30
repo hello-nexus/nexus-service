@@ -5,6 +5,8 @@ using System.Linq;
 using Nexus.Service.Devices;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Models.Mcp;
+using Nexus.Service.Persistence;
+using Nexus.Service.Routes;
 
 namespace Nexus.Service.Mcp.DeviceSettings;
 
@@ -15,9 +17,11 @@ public sealed class LightingDeviceBrightnessAdapter : IDeviceSettingsAdapter
 {
     private readonly ILightingDeviceProvider _devices;
     private readonly FeatureGates _gates;
+    private readonly IConfigStore _store;
 
-    public LightingDeviceBrightnessAdapter(ILightingDeviceProvider devices, FeatureGates gates)
+    public LightingDeviceBrightnessAdapter(ILightingDeviceProvider devices, FeatureGates gates, IConfigStore store)
     {
+        _store = store;
         _devices = devices;
         _gates = gates;
     }
@@ -41,6 +45,7 @@ public sealed class LightingDeviceBrightnessAdapter : IDeviceSettingsAdapter
                 Fields =
                 {
                     new McpDeviceSettingField { Name = "brightness", Type = "int", Value = d.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent" },
+                    new McpDeviceSettingField { Name = "power", Type = "bool", Value = d.LedsOn ? "true" : "false", Capability = McpCapability.Devices, Description = "Whether this device's LEDs are on." },
                 },
             })
             .ToList();
@@ -53,7 +58,20 @@ public sealed class LightingDeviceBrightnessAdapter : IDeviceSettingsAdapter
             return Task.FromResult<string?>("Lighting is turned off in Nexus.");
         }
 
-        _devices.SetBrightness(deviceId, int.Parse(value, System.Globalization.CultureInfo.InvariantCulture));
+        switch (field)
+        {
+            case "brightness":
+                _devices.SetBrightness(deviceId, int.Parse(value, System.Globalization.CultureInfo.InvariantCulture));
+                break;
+            case "power":
+                // Same pair the power route makes: the provider call, then the active layout preset records it.
+                _devices.SetPower(deviceId, value == "true");
+                DevicesRoutes.CaptureDeviceStateIntoActive(_store);
+                break;
+            default:
+                return Task.FromResult<string?>($"Unknown field '{field}'.");
+        }
+
         return Task.FromResult<string?>(null);
     }
 }
