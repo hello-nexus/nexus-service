@@ -339,6 +339,50 @@ public class GalleonSdHubTests
     }
 
     [Fact]
+    public void A_healthy_stream_never_rewrites_software_mode_after_the_first_frame()
+    {
+        _clock = 20_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hid.Device.OnWrite = RejectStarts(() => false);
+        hub.WriteFrame(Frame);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+
+        for (var i = 1; i <= 130; i++)
+        {
+            _clock += System.Diagnostics.Stopwatch.Frequency;
+            hub.WriteFrame(Enumerable.Repeat(new RgbColor((byte)i, 0, 0), GalleonSdProtocol.LedCount).ToArray());
+        }
+
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+        Assert.NotEmpty(Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst));
+    }
+
+    [Fact]
+    public void A_refused_start_re_enters_software_mode_after_the_backoff()
+    {
+        _clock = 21_000_000_000;
+        var hid = new ScriptedHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        var rejecting = false;
+        hid.Device.OnWrite = RejectStarts(() => rejecting);
+        hub.WriteFrame(Frame);
+        Assert.Single(Commands(hid.Device, GalleonSdProtocol.CmdSet));
+
+        rejecting = true;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 11;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(1, 1, 1), GalleonSdProtocol.LedCount).ToArray());
+        rejecting = false;
+        _clock += System.Diagnostics.Stopwatch.Frequency * 3;
+        hub.WriteFrame(Enumerable.Repeat(new RgbColor(2, 2, 2), GalleonSdProtocol.LedCount).ToArray());
+
+        Assert.Equal(2, Commands(hid.Device, GalleonSdProtocol.CmdSet).Count());
+        Assert.NotEmpty(Commands(hid.Device, GalleonSdProtocol.CmdBlockFirst));
+    }
+
+    [Fact]
     public void Repeated_failed_negotiations_hand_the_board_back_and_stop_reasserting_software_mode()
     {
         _clock = 9_000_000_000;

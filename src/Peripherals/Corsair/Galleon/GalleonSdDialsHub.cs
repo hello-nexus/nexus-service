@@ -67,7 +67,6 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         public bool HasLast { get; set; }
         public bool Taken { get; set; }
         public long LastSentStamp { get; set; }
-        public long LastControlStamp { get; set; }
         public int Failures { get; set; }
         public int Sends { get; set; }
     }
@@ -77,7 +76,6 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private const int LogBudget = 200;
     private const double MinFrameGapMs = 50;
     private const double KeepAliveMs = 10_000;
-    private const double ControlReassertMs = 30_000;
 
     private readonly IHidEnumerator _hid;
     private readonly Func<long> _clock;
@@ -253,13 +251,12 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             }
             try
             {
-                if (!slot.Taken || StampsToMs(now - slot.LastControlStamp) >= ControlReassertMs)
+                if (!slot.Taken)
                 {
                     var ok = slot.Device.SetFeature(LampArrayProtocol.BuildControl(slot.Ids, autonomous: false));
                     if (slot.Sends < ProbeSends || !ok) Log($"autonomous off ok={ok}");
                     if (!ok) return RecordFailureLocked(slot, "control");
                     slot.Taken = true;
-                    slot.LastControlStamp = now;
                 }
                 if (!SendColorsLocked(slot, frame)) return RecordFailureLocked(slot, "update");
                 frame.CopyTo(slot.Last);
@@ -370,6 +367,8 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     private bool RecordFailureLocked(Slot slot, string where)
     {
         var n = ++slot.Failures;
+        // A failed write may mean the device reset; take the lamps again on the next frame instead of on a timer.
+        if (n < ConsecutiveFailureThreshold) slot.Taken = false;
         if (n >= ConsecutiveFailureThreshold)
         {
             Log($"{n} consecutive IO failures ({where}), dropping interface");
