@@ -91,6 +91,33 @@ public class HydroShift2LoopTests
     }
 
     [Fact]
+    public void A_follower_is_decimated_with_the_loop_and_stays_frame_aligned()
+    {
+        const int total = 320;
+        var packed = new byte[total * FrameBytes];
+        new Random(3).NextBytes(packed);
+        // Each follower frame is filled with its own index, so any misalignment shows.
+        byte[]? follower = new byte[total * FrameBytes];
+        for (var k = 0; k < total; k++)
+        {
+            Array.Fill(follower, (byte)(k % 251), k * FrameBytes, FrameBytes);
+        }
+        var original = (byte[])follower.Clone();
+
+        var (frames, count, interval) = HydroShift2LightingFrameWriter.FitUpload(packed, total, HydroShift2LightingFrameWriter.LoopIntervalTicks, ref follower);
+
+        Assert.True(count < total);
+        Assert.NotNull(follower);
+        Assert.Equal(frames.Length, follower!.Length);
+        var stride = interval / HydroShift2LightingFrameWriter.LoopIntervalTicks;
+        for (var k = 0; k < count; k++)
+        {
+            Assert.Equal(original[k * stride * FrameBytes], follower[k * FrameBytes]);
+            Assert.Equal(packed[k * stride * FrameBytes], frames[k * FrameBytes]);
+        }
+    }
+
+    [Fact]
     public void The_longest_loop_of_random_colours_fits_one_upload()
     {
         var random = new Random(7);

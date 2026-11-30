@@ -342,13 +342,25 @@ public class LiveLedColorsTests
     }
 
     [Fact]
-    public void Composer_TrailerKeepsTheColorWhenBrightnessIsZero()
+    public void Composer_TrailerIsBlackWhenTheMultiplierIsZero()
     {
         var src = Source();
         var sink = new LiveLedSink { Enabled = true };
         sink.Report("f", src, Leds, 0.0, DeviceColorAdjust.Identity);
         var (dst, length) = ComposeOne(FrameWith(src), sink);
         Assert.Equal(new byte[Leds * 3], Parse(dst, length)[0]);
+        Assert.Equal(new byte[Leds * 3], ParsePlain(dst, length)[0]);
+    }
+
+    [Fact]
+    public void Composer_TrailerKeepsTheColorWhenTheDrivenBytesRoundToZero()
+    {
+        var src = new byte[] { 3, 2, 1 };
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Report("f", src, 1, 0.01, DeviceColorAdjust.Identity);
+        var device = new DeviceFrame(0, "f", 1);
+        var (dst, length) = ComposeOne(device, sink);
+        Assert.Equal(new byte[3], Parse(dst, length)[0]);
         Assert.Equal(src, ParsePlain(dst, length)[0]);
     }
 
