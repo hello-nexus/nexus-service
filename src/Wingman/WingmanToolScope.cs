@@ -14,11 +14,11 @@ public static class WingmanToolScope
     {
         // Reads
         "get_system_overview", "get_sensors", "get_cooling_state", "get_lighting_state", "list_profiles",
-        "get_system_specs", "get_health", "get_storage_health", "get_gpu_health", "get_conflicts", "get_update_status",
+        "get_system_specs", "list_device_settings", "get_health", "get_storage_health", "get_gpu_health", "get_conflicts", "get_update_status",
         "get_incidents", "get_temperature_history", "get_history_summary", "query_sensor_history", "query_events",
         "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_studio_authoring_guide",
         // Writes
-        "set_static_color", "set_brightness", "stop_lighting", "apply_lighting_scenario", "create_studio_effect",
+        "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "create_studio_effect",
         "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile",
     };
 
@@ -58,7 +58,9 @@ public static class WingmanToolScope
         ["set_fan_curve"] = "Creates or updates a temperature-to-speed curve and attaches it to fan channels (ids from get_cooling_state). Reusing a 'name' updates that curve.",
         ["calibrate_fans"] = "Starts a background pass that learns each fan's RPM range, for every fan or one channel. Errors if one is running; read get_cooling_state after.",
         ["set_static_color"] = "Fills every synced RGB device with one flat color (e.g. red, #ff8800). For a named animated look use apply_lighting_scenario.",
-        ["set_brightness"] = "Sets the master brightness cap for every synced RGB device, in percent.",
+        ["set_brightness"] = "Sets the master brightness cap for every synced RGB device, in percent. For one device (keyboard, mouse, monitor) use set_device_setting.",
+        ["list_device_settings"] = "Settings Nexus itself can change on each connected device (keyboard brightness and effect, per-device brightness, monitor brightness): id, field, range or options, current value. Call before set_device_setting. Not held in a vendor app.",
+        ["set_device_setting"] = "Sets one device setting by device id and field from list_device_settings, e.g. keyboard brightness 20. Value is a number, true/false or a listed option.",
         ["stop_lighting"] = "Stops every lighting effect and turns the LEDs off.",
         ["apply_lighting_scenario"] = "Starts a shipped animated effect on every synced RGB device. For one flat color use set_static_color.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",

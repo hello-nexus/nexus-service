@@ -1,0 +1,75 @@
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Nexus.Service.Models.Mcp;
+using Nexus.Service.Models.Peripherals.Keeb;
+using Nexus.Service.Peripherals.Keeb;
+
+namespace Nexus.Service.Mcp.DeviceSettings;
+
+/// <summary>The keyboard's own (firmware) lighting page: effect, speed, direction and brightness, written
+/// through the same IKeebProvider.SetFirmwareLighting call POST /keeb/firmware/lighting makes.
+/// Key remapping, macros, rotary and game mode are not exposed.</summary>
+public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
+{
+    public const string DeviceId = "keeb";
+
+    private static readonly string[] Effects = { "Static", "Breathe", "Rainbow", "Wave", "Flow", "PingPong" };
+    private static readonly string[] Speeds = { "Rapid", "Energetic", "Standard", "Laidback", "Slow" };
+    private static readonly string[] Directions = { "LeftToRight", "RightToLeft", "TopToBottom", "BottomToTop" };
+
+    private readonly IKeebProvider _keeb;
+
+    public KeebFirmwareLightingAdapter(IKeebProvider keeb) { _keeb = keeb; }
+
+    public string Family => "keeb";
+
+    public IReadOnlyList<McpDeviceSettingsDevice> Describe()
+    {
+        if (!_keeb.GetState(0).IsConnected)
+        {
+            return System.Array.Empty<McpDeviceSettingsDevice>();
+        }
+
+        var s = _keeb.GetSettings();
+        return new[]
+        {
+            new McpDeviceSettingsDevice
+            {
+                Id = DeviceId,
+                Name = "Keyboard",
+                Family = Family,
+                Fields =
+                {
+                    new McpDeviceSettingField { Name = "brightness", Type = "int", Value = s.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent" },
+                    new McpDeviceSettingField { Name = "effect", Type = "enum", Value = s.AnimationMode, Options = new List<string>(Effects) },
+                    new McpDeviceSettingField { Name = "speed", Type = "enum", Value = s.Speed, Options = new List<string>(Speeds) },
+                    new McpDeviceSettingField { Name = "direction", Type = "enum", Value = s.Direction, Options = new List<string>(Directions) },
+                },
+            },
+        };
+    }
+
+    public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
+    {
+        var s = _keeb.GetSettings();
+        var body = new SetFirmwareLightingBody
+        {
+            AnimationMode = s.AnimationMode,
+            Speed = s.Speed,
+            Direction = s.Direction,
+            Brightness = s.Brightness,
+        };
+        switch (field)
+        {
+            case "brightness": body.Brightness = int.Parse(value, System.Globalization.CultureInfo.InvariantCulture); break;
+            case "effect": body.AnimationMode = value; break;
+            case "speed": body.Speed = value; break;
+            case "direction": body.Direction = value; break;
+            default: return Task.FromResult<string?>($"Unknown field '{field}'.");
+        }
+
+        _keeb.SetFirmwareLighting(body);
+        return Task.FromResult<string?>(null);
+    }
+}

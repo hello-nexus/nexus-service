@@ -101,7 +101,7 @@ public sealed class WingmanService
     /// <summary>The mutating tools an Actions-panel entry may re-run. Read-only tools are history only.</summary>
     public static readonly IReadOnlySet<string> RerunnableTools = new HashSet<string>(StringComparer.Ordinal)
     {
-        "set_static_color", "set_brightness", "stop_lighting", "apply_lighting_scenario", "set_global_fan_speed",
+        "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "set_global_fan_speed",
         "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile",
     };
 
