@@ -301,7 +301,7 @@ public static partial class LianLiFlexRoutes
             return Results.Json(response, AppJsonContext.Default.Slv3LcdScreensResponse);
         });
 
-        app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store) =>
+        app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             if (string.IsNullOrWhiteSpace(body.Serial))
             {
@@ -356,6 +356,10 @@ public static partial class LianLiFlexRoutes
                     screen.FpsCap = FanLcdClipTiming.ToStored(fpsCap);
                 }
             });
+            if (body.Rotation.HasValue)
+            {
+                screenRotation.NotifyScreenRotated(FlexScreens.PanelFamilyId, body.Serial);
+            }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 

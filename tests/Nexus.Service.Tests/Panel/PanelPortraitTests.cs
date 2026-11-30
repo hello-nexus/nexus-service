@@ -60,7 +60,6 @@ public class PanelPortraitTests : IDisposable
     // Kept at the half turn.
     [InlineData("hydroshift2 curved", PanelSurfaces.LcdWide, HydroShift2CurveLcdDriver.Id, 1920, 462, "0,180", null, null)]
     [InlineData("apex oled", PanelSurfaces.LcdWide, ApexOledPanelDiscovery.Id, 128, 40, "0,180", null, null)]
-    [InlineData("fan tl", PanelSurfaces.LcdRound, "lianli-tl-lcd", 400, 400, "0,180", null, null)]
     [InlineData("corsair link", PanelSurfaces.LcdRound, CorsairLinkLcd.DeviceId, 480, 480, "0,180", null, null)]
     // The strip renegotiates its own geometry.
     [InlineData("screen88", PanelSurfaces.Monitor, UniversalScreen88Driver.Id, 1920, 480, "0,90,180,270", 1920, 480)]

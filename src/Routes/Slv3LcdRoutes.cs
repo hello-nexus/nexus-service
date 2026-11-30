@@ -190,7 +190,7 @@ public static class Slv3LcdRoutes
             return Results.Json(response, AppJsonContext.Default.Slv3LcdScreensResponse);
         });
 
-        app.MapPost("/devices/lianli-wireless/screen/settings", (Slv3LcdSettingsRequest body, Slv3LcdHub hub, IConfigStore store) =>
+        app.MapPost("/devices/lianli-wireless/screen/settings", (Slv3LcdSettingsRequest body, Slv3LcdHub hub, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             if (string.IsNullOrWhiteSpace(body.Serial))
             {
@@ -230,6 +230,7 @@ public static class Slv3LcdRoutes
                 if (body.FpsCap is { } fpsCap) screen.FpsCap = FanLcdClipTiming.ToStored(fpsCap);
                 s.Devices.LianLiWireless.Screens[body.Serial] = screen;
             });
+            if (body.Rotation.HasValue) screenRotation.NotifyScreenRotated(Slv3LcdScreens.PanelFamilyId, body.Serial);
 
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });

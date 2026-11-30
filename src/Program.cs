@@ -583,6 +583,12 @@ if (!testHost)
     _ = app.Services.GetRequiredService<Nexus.Service.Deck.ListedAppIds>();
 }
 
+// Before the fan screens' workers start, so a folded half turn is never shown as the old rotation first.
+if (!testHost)
+{
+    app.Services.GetRequiredService<Nexus.Service.Panel.Streams.FanLcdPanelRotation>().FoldStoredHalfTurns();
+}
+
 // Connect the session D-Bus once here - single-threaded, BEFORE hosted services
 // (curve engine etc.) start. A root daemon drops euid for this socket connect
 // (LinuxSession.ConnectAsSessionUser); doing it now keeps that process-wide euid
