@@ -429,7 +429,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
             if (!_noBrowserLogged)
             {
                 _noBrowserLogged = true;
-                Console.Error.WriteLine("[panel-kiosk] no supported browser found; monitor panels need a Chromium-family browser or Firefox installed");
+                Console.Error.WriteLine("[panel-kiosk] no supported browser found; monitor panels need a Chromium-family browser, Firefox or a Firefox fork (Zen, LibreWolf, Floorp, Waterfox) installed");
             }
             return;
         }

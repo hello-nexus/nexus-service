@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 
 namespace Nexus.Service.Platform.Linux;
 
@@ -112,8 +113,37 @@ internal static class LinuxBrowsers
 
     private static readonly string[] FirefoxNames = { "firefox", "firefox-esr" };
 
-    /// <summary>Kiosk fallback when no Chromium-family browser exists; most distros ship Firefox by default.</summary>
+    // Gecko forks: probed only after every real Firefox path, so a fork never
+    // wins over an installed Firefox.
+    private static readonly string[] FirefoxForkNames =
+    {
+        "zen-browser", "librewolf", "floorp", "cachy-browser", "waterfox",
+    };
+
+    private static readonly string[] FirefoxForkFlatpakIds =
+    {
+        "app.zen_browser.zen", "io.gitlab.librewolf-community", "one.ablaze.floorp",
+        "net.waterfox.waterfox",
+    };
+
+    /// <summary>Kiosk fallback when no Chromium-family browser exists: Firefox first, then its forks.</summary>
     public static string[] FirefoxFamily()
+    {
+        var forkCurated = new List<string>();
+        foreach (var id in FirefoxForkFlatpakIds)
+        {
+            forkCurated.Add(Path.Combine(UserFlatpakBinDir(), id));
+            forkCurated.Add(SysFlatpakBin + "/" + id);
+        }
+        var forks = Candidates(forkCurated, SearchDirs(), FirefoxForkNames);
+        return FirefoxOnly().Concat(forks).Distinct(StringComparer.Ordinal).ToArray();
+    }
+
+    private static string UserFlatpakBinDir() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".local", "share", "flatpak", "exports", "bin");
+
+    private static string[] FirefoxOnly()
     {
         var userFlatpakBin = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
