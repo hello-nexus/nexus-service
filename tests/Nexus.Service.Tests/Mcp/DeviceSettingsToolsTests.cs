@@ -385,6 +385,51 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         Assert.DoesNotContain("turbo", list.Text);
     }
 
+    private sealed class HungAdapter : IDeviceSettingsAdapter
+    {
+        private readonly ManualResetEventSlim _release = new(false);
+        private int _calls;
+        public string Family => "hung";
+        public int Calls => Volatile.Read(ref _calls);
+        public void Release() => _release.Set();
+        public bool Owns(string deviceId) { Interlocked.Increment(ref _calls); _release.Wait(); return false; }
+        public IReadOnlyList<McpDeviceSettingsDevice> Describe() { Interlocked.Increment(ref _calls); _release.Wait(); return Array.Empty<McpDeviceSettingsDevice>(); }
+        public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct) => Task.FromResult<string?>(null);
+    }
+
+    [Fact]
+    public async Task A_timed_out_adapter_is_skipped_until_its_call_ends_and_set_says_it_could_not_check()
+    {
+        var hung = new HungAdapter();
+        var previous = DeviceSettingsAdapterCalls.Budget;
+        DeviceSettingsAdapterCalls.Budget = TimeSpan.FromMilliseconds(50);
+        try
+        {
+            var list = NewList(hung);
+
+            var first = await list.ExecuteAsync(null, CancellationToken.None);
+            Assert.False(first.IsError);
+            Assert.Contains("did not answer in time", first.Text);
+
+            var second = await list.ExecuteAsync(null, CancellationToken.None);
+            Assert.Contains("an earlier request is still running", second.Text);
+            Assert.Equal(1, hung.Calls);
+
+            var set = new SetDeviceSettingTool(new IDeviceSettingsAdapter[] { hung }, new MultiplexHub(), NewStore());
+            var result = await set.ExecuteAsync(Args(new { device = "dev-1", field = "brightness", value = 5 }), CancellationToken.None);
+            Assert.True(result.IsError);
+            Assert.Contains("could not be checked", result.Text);
+            Assert.Contains("list_device_settings", result.Text);
+            Assert.DoesNotContain("No settable device", result.Text);
+            Assert.Equal(1, hung.Calls);
+        }
+        finally
+        {
+            hung.Release();
+            DeviceSettingsAdapterCalls.Budget = previous;
+        }
+    }
+
     [Fact]
     public async Task Unknown_field_error_names_only_fields_the_consent_allows()
     {

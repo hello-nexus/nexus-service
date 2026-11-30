@@ -15,8 +15,9 @@ public interface IDeviceSettingsAdapter
     /// <summary>Stable family key, e.g. "keeb".</summary>
     string Family { get; }
 
-    /// <summary>True when this family owns the id. Must be a cheap check that never queries hardware, so the
-    /// set tool can pick one adapter before any device is described.</summary>
+    /// <summary>True when this family owns the id. Cheap and free of device I/O for most families (the display
+    /// family enumerates displays). Runs under a time budget and the single-flight rule of
+    /// <c>DeviceSettingsAdapterCalls</c>, so the set tool can pick one adapter before any device is described.</summary>
     bool Owns(string deviceId);
 
     /// <summary>Devices of this family that are present and settable, with current values. Empty when none.</summary>

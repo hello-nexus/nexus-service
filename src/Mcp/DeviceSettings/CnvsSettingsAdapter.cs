@@ -60,9 +60,7 @@ public sealed class CnvsSettingsAdapter : IDeviceSettingsAdapter
 
     public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
     {
-        // The route writes both toggles at once, so the untouched one is carried over. The provider has no
-        // partial update, so the lock only orders concurrent AI calls; a dashboard write landing between the
-        // read and the write can still be overwritten with its older value.
+        // No partial update exists, so the untouched toggle is carried over; the lock orders AI calls only.
         lock (_writeLock)
         {
             var current = _provider.GetCnvs();

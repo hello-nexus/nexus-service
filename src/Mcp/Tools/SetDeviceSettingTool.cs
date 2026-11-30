@@ -59,14 +59,26 @@ public sealed class SetDeviceSettingTool : IMcpTool
         }
 
         IDeviceSettingsAdapter? owner = null;
+        var unavailable = new List<string>();
         foreach (var adapter in _adapters)
         {
-            var (owns, _) = await DeviceSettingsAdapterCalls.RunAsync(adapter, () => adapter.Owns(deviceId), ct);
-            if (owns)
+            var (owns, ownsError) = await DeviceSettingsAdapterCalls.RunAsync(adapter, () => adapter.Owns(deviceId), ct);
+            if (ownsError is not null)
+            {
+                unavailable.Add(ownsError);
+            }
+            else if (owns)
             {
                 owner = adapter;
                 break;
             }
+        }
+
+        if (owner is null && unavailable.Count > 0)
+        {
+            return McpToolExecutionResult.Error(
+                $"'{deviceId}' could not be checked ({string.Join("; ", unavailable)}). Retry, or call list_device_settings."
+            );
         }
 
         if (owner is null)
@@ -124,8 +136,7 @@ public sealed class SetDeviceSettingTool : IMcpTool
             return McpToolExecutionResult.Error(error);
         }
 
-        // Only the pages that listen for a topic get one: the Lighting page for its cards and the display
-        // brightness hook for monitors. The other device pages poll or load on open and have no topic.
+        // Only pages that listen for a topic get one; the other device pages poll or load on open.
         switch (owner.Family)
         {
             case "lighting-device": PanelTopics.BroadcastLighting(_hub); break;

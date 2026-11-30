@@ -59,8 +59,7 @@ public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
 
     public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
     {
-        // The provider takes all four fields at once and has no partial update, so the lock only orders
-        // concurrent AI calls; a dashboard write between the read and the write can still be overwritten.
+        // No partial update exists, so the other three fields are carried over; the lock orders AI calls only.
         lock (_writeLock)
         {
             var s = _keeb.GetSettings();
