@@ -131,6 +131,102 @@ public sealed class OllamaClientTests
         Assert.Equal("Your CPU is at 45C.", response.Message.Content);
     }
 
+    [Fact]
+    public async Task DeleteModelAsync_uses_the_DELETE_verb_on_api_delete()
+    {
+        HttpMethod? method = null;
+        string? path = null;
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            method = req.Method;
+            path = req.RequestUri!.AbsolutePath;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        })), Port);
+
+        await client.DeleteModelAsync("gemma4:26b-a4b-it-qat", CancellationToken.None);
+
+        Assert.Equal(HttpMethod.Delete, method);
+        Assert.Equal("/api/delete", path);
+    }
+
+    [Fact]
+    public async Task ChatAsync_never_sends_think()
+    {
+        string? sent = null;
+        var body = "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}";
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            sent = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json(HttpStatusCode.OK, body);
+        })), Port);
+
+        await client.ChatAsync("m", new[] { new OllamaChatMessage { Role = "user", Content = "hi" } }, tools: null, CancellationToken.None);
+
+        Assert.DoesNotContain("think", sent, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ChatAsync_requests_the_wide_context_window()
+    {
+        string? sent = null;
+        var body = "{\"model\":\"qwen3.5:4b\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}";
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            sent = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json(HttpStatusCode.OK, body);
+        })), Port);
+
+        await client.ChatAsync(
+            "qwen3.5:4b", new[] { new OllamaChatMessage { Role = "user", Content = "hi" } }, tools: null, CancellationToken.None);
+
+        Assert.Contains("\"options\":{\"num_ctx\":" + OllamaClient.ChatContextTokens + "}", sent, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ChatAsync_sends_the_same_keep_alive_the_warm_load_uses()
+    {
+        string? chat = null;
+        string? generate = null;
+        var body = "{\"model\":\"m\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}";
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            var text = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (req.RequestUri!.AbsolutePath == "/api/chat")
+            {
+                chat = text;
+                return Json(HttpStatusCode.OK, body);
+            }
+            generate = text;
+            return Json(HttpStatusCode.OK, "{}");
+        })), Port);
+
+        await client.ChatAsync("m", new[] { new OllamaChatMessage { Role = "user", Content = "hi" } }, tools: null, CancellationToken.None);
+        await client.LoadModelAsync("m", CancellationToken.None);
+
+        Assert.Equal("-1m", OllamaClient.ChatKeepAlive);
+        Assert.Contains("\"keep_alive\":\"-1m\"", chat, StringComparison.Ordinal);
+        Assert.Equal("{\"model\":\"m\",\"prompt\":\"\",\"stream\":false,\"keep_alive\":\"-1m\",\"options\":{\"num_ctx\":" + OllamaClient.ChatContextTokens + "}}", generate);
+        Assert.Contains("\"options\":{\"num_ctx\":" + OllamaClient.ChatContextTokens + "}", chat, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task UnloadModelAsync_sends_an_empty_generate_with_keep_alive_zero()
+    {
+        string? sent = null;
+        string? path = null;
+        var client = new OllamaClient(new HttpClient(new RouteHandler(req =>
+        {
+            path = req.RequestUri!.AbsolutePath;
+            sent = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return Json(HttpStatusCode.OK, "{}");
+        })), Port);
+
+        await client.UnloadModelAsync("m", CancellationToken.None);
+
+        Assert.Equal("/api/generate", path);
+        Assert.Equal("{\"model\":\"m\",\"prompt\":\"\",\"stream\":false,\"keep_alive\":\"0s\"}", sent);
+    }
+
     private static HttpResponseMessage Json(HttpStatusCode status, string body) =>
         new(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
 

@@ -68,6 +68,26 @@ public sealed class OllamaChatRequest
     public List<OllamaChatMessage> Messages { get; set; } = new();
     public List<OllamaToolDef>? Tools { get; set; }
     public bool Stream { get; set; }
+    public OllamaChatOptions? Options { get; set; }
+    /// <summary>How long Ollama keeps the model resident after the request, as a duration string.</summary>
+    public string? KeepAlive { get; set; }
+}
+
+/// <summary>An empty-prompt POST /api/generate: loads the model (non-zero keep_alive) or evicts it ("0s").</summary>
+public sealed class OllamaGenerateRequest
+{
+    public string Model { get; set; } = "";
+    public string Prompt { get; set; } = "";
+    public bool Stream { get; set; }
+    public string? KeepAlive { get; set; }
+    public OllamaChatOptions? Options { get; set; }
+}
+
+/// <summary>Per-request model options. Ollama's default context window is far smaller than
+/// the tool definitions plus system prompt, and it truncates silently from the front.</summary>
+public sealed class OllamaChatOptions
+{
+    public int NumCtx { get; set; }
 }
 
 public sealed class OllamaChatMessage
@@ -124,6 +144,8 @@ public sealed class OllamaChatResponse
 [JsonSerializable(typeof(OllamaPullStatus))]
 [JsonSerializable(typeof(OllamaDeleteRequest))]
 [JsonSerializable(typeof(OllamaChatRequest))]
+[JsonSerializable(typeof(OllamaGenerateRequest))]
+[JsonSerializable(typeof(OllamaChatOptions))]
 [JsonSerializable(typeof(OllamaChatMessage))]
 [JsonSerializable(typeof(List<OllamaChatMessage>))]
 [JsonSerializable(typeof(OllamaToolCall))]

@@ -32,12 +32,12 @@ public sealed class WingmanServiceTests : IDisposable
             new WingmanStreamStore(Path.Combine(_dir, "stream.json")));
 
     [Fact]
-    public void Defaults_to_the_first_ollama_provider_at_medium_with_its_default_model()
+    public async Task Defaults_to_the_first_ollama_provider_at_medium_with_its_default_model()
     {
         var store = NewStore();
         var service = NewService(store, new FakeProvider("cloud", "claude-haiku-5-5"), new FakeProvider("ollama", "qwen3.5:4b"));
 
-        var status = service.GetStatus();
+        var status = (await service.GetStatusAsync());
 
         Assert.Equal("ollama", status.Provider);
         Assert.Equal("qwen3.5:4b", status.Model);
@@ -46,14 +46,14 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Fact]
-    public void Switching_provider_selects_that_providers_default_model_and_persists()
+    public async Task Switching_provider_selects_that_providers_default_model_and_persists()
     {
         var store = NewStore();
         var service = NewService(store, new FakeProvider("ollama", "qwen3.5:4b"), new FakeProvider("claude-cli", "claude-haiku-5-5"));
 
         Assert.Null(service.SetConfig(new WingmanConfigRequest { Provider = "claude-cli", Effort = "low" }));
 
-        var status = NewService(store, new FakeProvider("ollama", "qwen3.5:4b"), new FakeProvider("claude-cli", "claude-haiku-5-5")).GetStatus();
+        var status = await NewService(store, new FakeProvider("ollama", "qwen3.5:4b"), new FakeProvider("claude-cli", "claude-haiku-5-5")).GetStatusAsync();
         Assert.Equal("claude-cli", status.Provider);
         Assert.Equal("claude-haiku-5-5", status.Model);
         Assert.Equal("low", status.Effort);
@@ -95,7 +95,7 @@ public sealed class WingmanServiceTests : IDisposable
         Assert.Equal(WingmanAskKind.Done, outcome.Kind);
         Assert.Equal(0, local.Calls);
         Assert.Equal(1, cloud.Calls);
-        Assert.Equal(0.6, outcome.Exchange!.Usage!.CostUsd, 6);
+        Assert.Equal(3.0, outcome.Exchange!.Usage!.CostUsd, 6);
         Assert.Equal("cloud", outcome.Exchange.Provider);
         Assert.Equal(outcome.Exchange.Id, Assert.Single(service.Stream.Page(10, null).Exchanges).Id);
     }
@@ -130,14 +130,127 @@ public sealed class WingmanServiceTests : IDisposable
 
         var first = service.AskAsync("one", CancellationToken.None);
         await provider.Started.Task;
-        Assert.True(service.GetStatus().Busy);
+        Assert.True((await service.GetStatusAsync()).Busy);
         var second = await service.AskAsync("two", CancellationToken.None);
         gate.SetResult();
         await first;
 
         Assert.Equal(WingmanAskKind.Busy, second.Kind);
-        Assert.False(service.GetStatus().Busy);
+        Assert.False((await service.GetStatusAsync()).Busy);
         Assert.Equal(1, provider.Calls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Cancel_stops_the_ask_releases_the_lock_and_records_a_stopped_exchange(bool providerReturnsStopped)
+    {
+        var store = NewStore();
+        var provider = new FakeProvider("ollama", "m") { WaitForCancel = true, ReturnStoppedOnCancel = providerReturnsStopped };
+        provider.Result.Actions.Add(new WingmanAction { Tool = "set_brightness", Ok = true, Summary = "done" });
+        provider.Result.Error = "should be cleared";
+        provider.Result.Answer = "partial";
+        var service = NewService(store, provider);
+
+        var first = service.AskAsync("one", CancellationToken.None, "ask-1");
+        await provider.Started.Task;
+        await service.CancelAskAsync("ask-1");
+        var outcome = await first.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(WingmanAskKind.Done, outcome.Kind);
+        var exchange = outcome.Exchange!;
+        Assert.True(exchange.Stopped);
+        Assert.Null(exchange.Error);
+        Assert.Equal("", exchange.Answer);
+        Assert.Equal(providerReturnsStopped ? 1 : 0, exchange.Actions.Count);
+        Assert.Single(service.Stream.Recent(10));
+        Assert.False((await service.GetStatusAsync()).Busy);
+        Assert.Null((await service.GetStatusAsync()).Pending);
+
+        provider.WaitForCancel = false;
+        provider.Result = new WingmanJobResult { Answer = "ok" };
+        var second = await service.AskAsync("two", CancellationToken.None);
+        Assert.Equal(WingmanAskKind.Done, second.Kind);
+        Assert.False(second.Exchange!.Stopped);
+    }
+
+    [Fact]
+    public async Task Cancel_with_nothing_running_is_a_noop_and_does_not_poison_the_next_ask()
+    {
+        var service = NewService(NewStore(), new FakeProvider("ollama", "m"));
+
+        await service.CancelAskAsync("ask-1");
+        var outcome = await service.AskAsync("one", CancellationToken.None);
+
+        Assert.Equal(WingmanAskKind.Done, outcome.Kind);
+        Assert.False(outcome.Exchange!.Stopped);
+    }
+
+    [Theory]
+    [InlineData("other-ask")]
+    [InlineData("")]
+    [InlineData(null)]
+    public async Task Cancel_naming_another_ask_or_no_ask_leaves_the_running_ask_alone(string? askId)
+    {
+        var provider = new FakeProvider("ollama", "m") { WaitForCancel = true };
+        var service = NewService(NewStore(), provider);
+
+        var running = service.AskAsync("one", CancellationToken.None, "ask-1");
+        await provider.Started.Task;
+        await service.CancelAskAsync(askId);
+
+        Assert.False(running.IsCompleted);
+        Assert.Equal("ask-1", (await service.GetStatusAsync()).Pending!.Id);
+        await service.CancelAskAsync("ask-1");
+        Assert.True((await running.WaitAsync(TimeSpan.FromSeconds(5))).Exchange!.Stopped);
+    }
+
+    [Fact]
+    public async Task A_late_cancel_for_a_finished_ask_does_not_stop_the_next_ask()
+    {
+        var provider = new FakeProvider("ollama", "m");
+        var service = NewService(NewStore(), provider);
+        await service.AskAsync("one", CancellationToken.None, "ask-1");
+
+        provider.WaitForCancel = true;
+        var next = service.AskAsync("two", CancellationToken.None, "ask-2");
+        for (var i = 0; i < 500 && provider.Calls < 2; i++)
+        {
+            await Task.Delay(10);
+        }
+        Assert.Equal(2, provider.Calls);
+        await service.CancelAskAsync("ask-1");
+
+        Assert.False(next.IsCompleted);
+        await service.CancelAskAsync("ask-2");
+        Assert.True((await next.WaitAsync(TimeSpan.FromSeconds(5))).Exchange!.Stopped);
+    }
+
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("has space", false)]
+    [InlineData("abc-123_X", true)]
+    public void ResolveAskId_keeps_only_short_plain_client_ids(string? requested, bool kept)
+    {
+        var id = WingmanService.ResolveAskId(requested);
+        Assert.Equal(kept, id == requested);
+        Assert.NotEmpty(id);
+    }
+
+    [Fact]
+    public async Task Ask_text_over_the_prompt_limit_is_refused_before_any_provider_call()
+    {
+        var provider = new FakeProvider("ollama", "m");
+        var service = NewService(NewStore(), provider);
+
+        var tooLong = await service.AskAsync(new string('a', WingmanPrompt.MaxPromptChars + 1), CancellationToken.None);
+        Assert.Equal(WingmanAskKind.Invalid, tooLong.Kind);
+        Assert.Contains("too long", tooLong.Reason);
+        Assert.Equal(0, provider.Calls);
+
+        var atLimit = await service.AskAsync(new string('a', WingmanPrompt.MaxPromptChars), CancellationToken.None);
+        Assert.Equal(WingmanAskKind.Done, atLimit.Kind);
     }
 
     [Fact]
@@ -147,7 +260,9 @@ public sealed class WingmanServiceTests : IDisposable
         Assert.Equal(WingmanAskKind.Invalid, (await NewService(NewStore(), provider).AskAsync("  ", CancellationToken.None)).Kind);
         Assert.Equal(WingmanAskKind.Invalid, (await NewService(NewStore(enabled: false), provider).AskAsync("hi", CancellationToken.None)).Kind);
         provider.Available = false;
-        Assert.Equal(WingmanAskKind.Invalid, (await NewService(NewStore(), provider).AskAsync("hi", CancellationToken.None)).Kind);
+        var unavailable = await NewService(NewStore(), provider).AskAsync("hi", CancellationToken.None);
+        Assert.Equal(WingmanAskKind.Unavailable, unavailable.Kind);
+        Assert.Equal(WingmanReasons.ProviderUnavailable, unavailable.Code);
         Assert.Equal(0, provider.Calls);
     }
 
@@ -158,7 +273,7 @@ public sealed class WingmanServiceTests : IDisposable
         var providers = new[] { new FakeProvider("ollama", "m"), new FakeProvider("cloud", "c") };
         var service = NewService(store, providers);
 
-        var off = service.GetStatus();
+        var off = (await service.GetStatusAsync());
         Assert.False(off.Enabled);
         Assert.False(off.Available);
         Assert.All(off.Providers, p => Assert.True(p.Available));
@@ -171,7 +286,7 @@ public sealed class WingmanServiceTests : IDisposable
         }
 
         store.Update(s => s.AiIntegration.Enabled = true);
-        var on = service.GetStatus();
+        var on = (await service.GetStatusAsync());
         Assert.True(on.Enabled);
         Assert.True(on.Available);
     }
@@ -186,7 +301,7 @@ public sealed class WingmanServiceTests : IDisposable
 
         Assert.Equal(WingmanAskKind.Done, outcome.Kind);
         Assert.Contains("boom", outcome.Exchange!.Error);
-        Assert.False(service.GetStatus().Busy);
+        Assert.False((await service.GetStatusAsync()).Busy);
     }
 
     [Fact]
@@ -196,13 +311,13 @@ public sealed class WingmanServiceTests : IDisposable
         var byCount = WingmanPrompt.BuildContext(many);
         Assert.Equal(WingmanPrompt.MaxContextExchanges, byCount.Count);
         Assert.Equal("q30", byCount[^1].Question);
-        Assert.Equal("q21", byCount[0].Question);
+        Assert.Equal("q28", byCount[0].Question);
 
         var big = Enumerable.Range(1, 5).Select(i => new WingmanExchange { Question = "q" + i, Answer = new string('x', 700) }).ToList();
         big.AddRange(Enumerable.Range(6, 5).Select(i => new WingmanExchange { Question = new string('y', 3000) + i, Answer = "a" }));
         var byChars = WingmanPrompt.BuildContext(big);
         Assert.True(byChars.Sum(t => t.Question.Length + t.Answer.Length) <= WingmanPrompt.ContextCharBudget + 3100);
-        Assert.True(byChars.Count < 10);
+        Assert.Single(byChars);
     }
 
     [Fact]
@@ -218,19 +333,71 @@ public sealed class WingmanServiceTests : IDisposable
         var turn = Assert.Single(WingmanPrompt.BuildContext(new[] { ex }));
 
         Assert.EndsWith("[actions: apply_cooling_preset ok]", turn.Answer);
-        Assert.True(turn.Answer.Length < 900);
+        Assert.True(turn.Answer.Length < 400);
     }
 
     [Theory]
-    [InlineData("claude-haiku-5-5", 1_000_000, 1_000_000, 0, 0, 0.60)]
-    [InlineData("claude-sonnet-5-5", 1_000_000, 1_000_000, 1_000_000, 0, 12.20)]
-    [InlineData("claude-opus-5-5", 500_000, 100_000, 0, 0, 4.00)]
-    [InlineData("qwen3.5:4b", 9_999, 9_999, 0, 0, 0)]
-    public void Pricing_follows_the_per_million_table(string model, long inTok, long outTok, long cacheRead, long cacheWrite, double expected)
+    [InlineData("claude-haiku-5-5", 100_000, 100_000, 0, 0, 0, 0.06)]
+    [InlineData("claude-sonnet-5-5", 1_000_000, 1_000_000, 1_000_000, 0, 0, 12.10)]
+    [InlineData("claude-sonnet-5-5", 0, 0, 0, 1_000_000, 0, 2.50)]
+    [InlineData("claude-sonnet-5-5", 0, 0, 0, 1_000_000, 1_000_000, 4.00)]
+    [InlineData("claude-opus-5-5", 500_000, 100_000, 0, 0, 0, 4.00)]
+    [InlineData("claude-opus-5-5", 0, 0, 0, 1_000_000, 400_000, 6.20)]
+    [InlineData("claude-sonnet-5", 0, 0, 1_000_000, 0, 0, 0.20)]
+    [InlineData("claude-opus-5", 1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000, 40.50)]
+    [InlineData("claude-haiku-4-5", 1_000_000, 1_000_000, 0, 0, 0, 6.00)]
+    [InlineData("claude-fable-5-1", 1_000_000, 0, 1_000_000, 1_000_000, 0, 22.75)]
+    [InlineData("claude-haiku-5-5", 50_000, 0, 50_000, 0, 0, 0.0055)]
+    public void Pricing_follows_the_per_million_table(string model, long inTok, long outTok, long cacheRead, long cacheWrite, long cacheWrite1h, double expected)
     {
-        var usage = new WingmanUsage { InputTokens = inTok, OutputTokens = outTok, CacheReadTokens = cacheRead, CacheWriteTokens = cacheWrite };
+        var usage = new WingmanUsage { InputTokens = inTok, OutputTokens = outTok, CacheReadTokens = cacheRead, CacheWriteTokens = cacheWrite, CacheWrite1hTokens = cacheWrite1h };
 
-        Assert.Equal(expected, WingmanPricing.CostUsd(model, usage), 6);
+        Assert.Equal(expected, WingmanPricing.CostUsd(model, usage)!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData("qwen3.5:4b")]
+    [InlineData("claude-future-9")]
+    public void Pricing_is_null_for_an_unknown_model(string model)
+    {
+        Assert.Null(WingmanPricing.CostUsd(model, new WingmanUsage { InputTokens = 9_999, OutputTokens = 9_999 }));
+    }
+
+    [Fact]
+    public void Pricing_matches_the_measured_haiku_ask()
+    {
+        var usage = new WingmanUsage { InputTokens = 6, CacheReadTokens = 40_335, CacheWriteTokens = 9_447, OutputTokens = 783 };
+
+        Assert.Equal(0.0020, WingmanPricing.CostUsd("claude-haiku-5-5", usage)!.Value, 4);
+    }
+
+    [Fact]
+    public void Haiku_5_5_long_prompt_tier_counts_cache_tokens_and_applies_per_request()
+    {
+        var shortReq = new WingmanUsage { InputTokens = 1_000, CacheReadTokens = 99_000, OutputTokens = 1_000 };
+        var longReq = new WingmanUsage { InputTokens = 1_000, CacheReadTokens = 99_001, OutputTokens = 1_000 };
+
+        Assert.Equal(0.0001 + 0.00099 + 0.0005, WingmanPricing.CostUsd("claude-haiku-5-5", shortReq)!.Value, 8);
+        Assert.Equal(0.0005 + 0.00495005 + 0.0025, WingmanPricing.CostUsd("claude-haiku-5-5", longReq)!.Value, 8);
+
+        var total = new WingmanUsage
+        {
+            InputTokens = 2_000, CacheReadTokens = 198_001, OutputTokens = 2_000,
+            Requests = new() { shortReq, longReq },
+        };
+        var perRequest = WingmanPricing.CostUsd("claude-haiku-5-5", shortReq)!.Value + WingmanPricing.CostUsd("claude-haiku-5-5", longReq)!.Value;
+
+        Assert.Equal(perRequest, WingmanPricing.CostUsd("claude-haiku-5-5", total)!.Value, 8);
+    }
+
+    [Fact]
+    public void Stored_usage_without_the_new_fields_still_loads()
+    {
+        var usage = System.Text.Json.JsonSerializer.Deserialize("""{"inputTokens":5,"outputTokens":6,"cacheReadTokens":7,"cacheWriteTokens":8,"costUsd":0.1}""", Nexus.Service.Serialization.AppJsonContext.Default.WingmanUsage)!;
+
+        Assert.Equal(8, usage.CacheWriteTokens);
+        Assert.Equal(0, usage.CacheWrite1hTokens);
+        Assert.Null(usage.ProviderCostUsd);
     }
 
     [Fact]
@@ -239,17 +406,17 @@ public sealed class WingmanServiceTests : IDisposable
         var gate = new TaskCompletionSource();
         var provider = new FakeProvider("ollama", "m") { Gate = gate.Task };
         var service = NewService(NewStore(), provider);
-        Assert.Null(service.GetStatus().Pending);
+        Assert.Null((await service.GetStatusAsync()).Pending);
 
         var running = service.AskAsync(" fix my fans ", CancellationToken.None);
         await provider.Started.Task;
-        var pending = service.GetStatus().Pending;
+        var pending = (await service.GetStatusAsync()).Pending;
         gate.SetResult();
         await running;
 
         Assert.Equal("fix my fans", pending!.Question);
         Assert.True(pending.StartedAt <= DateTimeOffset.UtcNow);
-        Assert.Null(service.GetStatus().Pending);
+        Assert.Null((await service.GetStatusAsync()).Pending);
         Assert.Single(service.Stream.Page(10, null).Exchanges);
     }
 
@@ -264,8 +431,8 @@ public sealed class WingmanServiceTests : IDisposable
         var outcome = await service.AskAsync("hi", CancellationToken.None);
 
         Assert.NotNull(outcome.Exchange!.Error);
-        Assert.Null(service.GetStatus().Pending);
-        Assert.False(service.GetStatus().Busy);
+        Assert.Null((await service.GetStatusAsync()).Pending);
+        Assert.False((await service.GetStatusAsync()).Busy);
     }
 
     [Fact]
@@ -319,6 +486,66 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Fact]
+    public void A_valid_open_option_is_parsed_with_no_prompt()
+    {
+        var r = WingmanPrompt.ExtractOptions("Try the studio. <options>[{\"label\":\"Open studio\",\"open\":\"lighting.studio\"},{\"label\":\"Temps\",\"prompt\":\"Show temps\"}]</options>");
+
+        Assert.Equal("Try the studio.", r.Answer);
+        Assert.Equal(2, r.Options.Count);
+        Assert.Equal("lighting.studio", r.Options[0].Open);
+        Assert.Null(r.Options[0].Prompt);
+        Assert.Null(r.Options[1].Open);
+        Assert.Equal("Show temps", r.Options[1].Prompt);
+    }
+
+    [Fact]
+    public void An_unknown_open_id_drops_only_that_option()
+    {
+        var r = WingmanPrompt.ExtractOptions("x <options>[{\"label\":\"A\",\"prompt\":\"pa\"},{\"label\":\"B\",\"open\":\"http://evil\"},{\"label\":\"C\",\"open\":\"cooling\"}]</options>");
+
+        Assert.Equal(new[] { "A", "C" }, r.Options.Select(o => o.Label).ToArray());
+    }
+
+    [Theory]
+    [InlineData("{\"label\":\"B\",\"prompt\":\"p\",\"open\":\"cooling\"}")]
+    [InlineData("{\"label\":\"B\"}")]
+    [InlineData("{\"label\":\"B\",\"open\":\"\"}")]
+    [InlineData("{\"label\":\"B\",\"open\":5}")]
+    public void An_option_with_both_or_neither_field_is_dropped_and_the_others_kept(string bad)
+    {
+        var r = WingmanPrompt.ExtractOptions("x <options>[{\"label\":\"A\",\"prompt\":\"pa\"}," + bad + "]</options>");
+
+        Assert.Equal("x", r.Answer);
+        Assert.Equal("A", Assert.Single(r.Options).Label);
+    }
+
+    [Fact]
+    public void The_open_options_serialize_and_round_trip_through_the_wire_and_persistence_contexts()
+    {
+        var exchange = new WingmanExchange { Id = "e", Options = { new WingmanOption { Label = "L", Open = "cooling" }, new WingmanOption { Label = "P", Prompt = "go" } } };
+
+        var wire = System.Text.Json.JsonSerializer.Serialize(new WingmanAskResponse { Exchange = exchange }, Nexus.Service.Serialization.AppJsonContext.Default.WingmanAskResponse);
+        Assert.Contains("{\"label\":\"L\",\"open\":\"cooling\"}", wire);
+        Assert.Contains("{\"label\":\"P\",\"prompt\":\"go\"}", wire);
+
+        var persisted = System.Text.Json.JsonSerializer.Serialize(
+            new List<WingmanExchange> { exchange }, Nexus.Service.Serialization.PersistenceJsonContext.Default.ListWingmanExchange);
+        var back = System.Text.Json.JsonSerializer.Deserialize(persisted, Nexus.Service.Serialization.PersistenceJsonContext.Default.ListWingmanExchange)!;
+        Assert.Equal("cooling", back[0].Options[0].Open);
+        Assert.Equal("go", back[0].Options[1].Prompt);
+    }
+
+    [Fact]
+    public void The_system_prompt_lists_every_open_destination_and_the_scope_line()
+    {
+        foreach (var id in WingmanPrompt.OpenDestinations)
+        {
+            Assert.Contains(id, WingmanPrompt.System);
+        }
+        Assert.Contains("Only help with this PC and Nexus; decline anything else in one sentence.", WingmanPrompt.System);
+    }
+
+    [Fact]
     public void The_system_prompt_stays_within_its_size_budget_and_teaches_the_options_format()
     {
         Assert.True(WingmanPrompt.System.Length <= WingmanPrompt.MaxPromptChars, $"{WingmanPrompt.System.Length} chars");
@@ -351,6 +578,8 @@ public sealed class WingmanServiceTests : IDisposable
         public WingmanJobResult Result { get; set; } = new() { Answer = "ok" };
         public Task? Gate { get; set; }
         public bool Throw { get; set; }
+        public bool WaitForCancel { get; set; }
+        public bool ReturnStoppedOnCancel { get; set; }
         public int Calls { get; private set; }
         public WingmanJob? LastJob { get; private set; }
         public TaskCompletionSource Started { get; } = new();
@@ -367,6 +596,18 @@ public sealed class WingmanServiceTests : IDisposable
             if (Gate is not null)
             {
                 await Gate;
+            }
+            if (WaitForCancel)
+            {
+                try
+                {
+                    await Task.Delay(Timeout.Infinite, ct);
+                }
+                catch (OperationCanceledException) when (ReturnStoppedOnCancel)
+                {
+                    Result.Stopped = true;
+                    return Result;
+                }
             }
             return Result;
         }

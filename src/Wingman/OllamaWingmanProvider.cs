@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -36,6 +37,38 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
     public string Label => "Local (Ollama)";
     public bool IsAvailable => _runtime.State == AssistantRuntimeState.Running && _runtime.Client is not null;
 
+    public async Task<string?> UnavailableReasonAsync(string model, CancellationToken ct)
+    {
+        var snap = _runtime.GetSnapshot();
+        var pulling = _runtime.QueuedPullModel is not null || snap.BusyKind == OllamaRuntimeManager.BusyKindPullingModel;
+        if (snap.State != AssistantRuntimeState.Running || _runtime.Client is null)
+        {
+            return snap.State switch
+            {
+                AssistantRuntimeState.Downloading => WingmanReasons.RuntimeInstalling,
+                AssistantRuntimeState.Installed or AssistantRuntimeState.Starting => WingmanReasons.RuntimeStarting,
+                AssistantRuntimeState.Error => WingmanReasons.RuntimeError,
+                // A queued pull installs the runtime first, so NotInstalled while queued is an install in flight.
+                _ => pulling ? WingmanReasons.RuntimeInstalling : WingmanReasons.RuntimeNotInstalled,
+            };
+        }
+        // A failed /api/tags is not "not installed": the runtime is up but not answering.
+        var installed = await _runtime.TryListInstalledModelsAsync(ct).ConfigureAwait(false);
+        if (installed is null)
+        {
+            return WingmanReasons.RuntimeUnreachable;
+        }
+        if (installed.Any(m => string.Equals(OllamaRuntimeManager.LoadedId(m), model, StringComparison.Ordinal)))
+        {
+            return null;
+        }
+        if (pulling)
+        {
+            return WingmanReasons.ModelDownloading;
+        }
+        return installed.Count == 0 ? WingmanReasons.NoModel : WingmanReasons.ModelNotInstalled;
+    }
+
     public string DefaultModel
     {
         get
@@ -70,14 +103,29 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(JobTimeout);
 
-        var tools = BuildToolDefs(job.Tools);
+        // One model stays resident: a model left loaded by an earlier selection is evicted before this one loads.
+        try
+        {
+            await _runtime.UnloadOtherModelsAsync(job.Model, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            result.Stopped = true;
+            return result;
+        }
+
+        // A tool that is mid-change must finish: a user cancel is honored between calls, only the job timeout cuts one.
+        using var toolCts = new CancellationTokenSource(JobTimeout);
+
+        var advertised = job.ToolsToAdvertise;
+        var tools = BuildToolDefs(advertised);
         var messages = new List<OllamaChatMessage> { new() { Role = "system", Content = job.SystemPrompt } };
         foreach (var turn in job.History)
         {
             messages.Add(new OllamaChatMessage { Role = "user", Content = turn.Question });
             messages.Add(new OllamaChatMessage { Role = "assistant", Content = turn.Answer });
         }
-        messages.Add(new OllamaChatMessage { Role = "user", Content = job.Question });
+        messages.Add(new OllamaChatMessage { Role = "user", Content = job.RequestText });
 
         var usage = new WingmanUsage();
         result.Usage = usage;
@@ -96,7 +144,8 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
                     messages.Add(msg);
                     foreach (var call in calls)
                     {
-                        var (text, ok) = await RunToolCallAsync(job.Tools, call, cts.Token).ConfigureAwait(false);
+                        ct.ThrowIfCancellationRequested();
+                        var (text, ok) = await RunToolCallAsync(job.Tools, advertised, call, toolCts.Token).ConfigureAwait(false);
                         result.Actions.Add(new WingmanAction
                         {
                             Tool = call.Function.Name,
@@ -121,7 +170,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         }
         catch (OperationCanceledException)
         {
-            result.Error = "The request was cancelled.";
+            result.Stopped = true;
             return result;
         }
         catch (Exception ex)
@@ -140,17 +189,18 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         return flat.Length > SummaryChars ? flat[..SummaryChars] : flat;
     }
 
-    private static async Task<(string Text, bool Ok)> RunToolCallAsync(McpToolRegistry registry, OllamaToolCall call, CancellationToken ct)
+    private static async Task<(string Text, bool Ok)> RunToolCallAsync(
+        McpToolRegistry registry, IReadOnlyList<IMcpTool> advertised, OllamaToolCall call, CancellationToken ct)
     {
         var name = call.Function.Name;
-        if (!registry.TryGetTool(name, out var tool))
+        if (!registry.TryGetTool(name, out var tool) || !advertised.Contains(tool))
         {
             return ($"Unknown tool '{name}'.", false);
         }
         try
         {
             var result = await registry.CallAsync(tool, call.Function.Arguments, ct).ConfigureAwait(false);
-            return (result.Text, !result.IsError);
+            return (WingmanToolResult.Compact(tool, result), !result.IsError);
         }
         catch (McpToolExecutionException ex)
         {
@@ -158,10 +208,10 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
         }
     }
 
-    private static List<OllamaToolDef> BuildToolDefs(McpToolRegistry registry)
+    private static List<OllamaToolDef> BuildToolDefs(IReadOnlyList<IMcpTool> advertised)
     {
         var defs = new List<OllamaToolDef>();
-        foreach (var tool in registry.Tools)
+        foreach (var tool in advertised)
         {
             using var doc = JsonDocument.Parse(tool.InputSchemaJson);
             defs.Add(new OllamaToolDef
@@ -170,7 +220,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
                 Function = new OllamaFunctionDef
                 {
                     Name = tool.Name,
-                    Description = tool.Description,
+                    Description = WingmanToolScope.DescriptionFor(tool),
                     Parameters = doc.RootElement.Clone(),
                 },
             });

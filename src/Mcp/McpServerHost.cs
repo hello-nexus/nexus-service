@@ -37,6 +37,11 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 {
     public const string LatestProtocolVersion = "2025-11-25";
 
+    /// <summary>The same server as /mcp, narrowed for Wingman: tools/list advertises only
+    /// <see cref="Nexus.Service.Wingman.WingmanToolScope"/> (a client re-reads every schema on each model call),
+    /// tools/call refuses the rest, and read-only results are compacted.</summary>
+    public const string WingmanScopePath = "/mcp/wingman";
+
     private static readonly HashSet<string> SupportedProtocolVersions = new(StringComparer.Ordinal)
     {
         "2025-03-26", "2025-06-18", LatestProtocolVersion,
@@ -122,8 +127,11 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             });
 
             app = builder.Build();
-            app.MapPost("/mcp", HandlePostAsync);
+            app.MapPost("/mcp", ctx => HandlePostAsync(ctx, wingmanScope: false));
+            app.MapPost(WingmanScopePath, ctx => HandlePostAsync(ctx, wingmanScope: true));
             app.MapMethods("/mcp", new[] { "GET", "DELETE" },
+                () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed));
+            app.MapMethods(WingmanScopePath, new[] { "GET", "DELETE" },
                 () => Results.StatusCode(StatusCodes.Status405MethodNotAllowed));
 
             await app.StartAsync(ct).ConfigureAwait(false);
@@ -224,7 +232,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
 
     public async ValueTask DisposeAsync() => await StopListenerAsync().ConfigureAwait(false);
 
-    private async Task HandlePostAsync(HttpContext ctx)
+    private async Task HandlePostAsync(HttpContext ctx, bool wingmanScope)
     {
         var origin = ctx.Request.Headers.Origin.ToString();
         if (!string.IsNullOrEmpty(origin) && !IsLoopbackOrigin(origin))
@@ -301,10 +309,10 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
                     }).ConfigureAwait(false);
                     return;
                 case "tools/list":
-                    await WriteToolsListResultAsync(ctx, id).ConfigureAwait(false);
+                    await WriteToolsListResultAsync(ctx, id, wingmanScope).ConfigureAwait(false);
                     return;
                 case "tools/call":
-                    await HandleToolsCallAsync(ctx, id, paramsElement, ctx.RequestAborted).ConfigureAwait(false);
+                    await HandleToolsCallAsync(ctx, id, paramsElement, wingmanScope, ctx.RequestAborted).ConfigureAwait(false);
                     return;
                 default:
                     await McpJsonRpc.WriteErrorAsync(ctx, id, -32601, $"Method not found: {method}").ConfigureAwait(false);
@@ -345,18 +353,18 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             writer.WriteEndObject();
         });
 
-    private Task WriteToolsListResultAsync(HttpContext ctx, JsonElement id) =>
+    private Task WriteToolsListResultAsync(HttpContext ctx, JsonElement id, bool wingmanScope) =>
         McpJsonRpc.WriteResultAsync(ctx, id, writer =>
         {
             writer.WriteStartObject();
             writer.WritePropertyName("tools");
             writer.WriteStartArray();
-            foreach (var tool in _registry.Tools)
+            foreach (var tool in wingmanScope ? Nexus.Service.Wingman.WingmanToolScope.Select(_registry) : _registry.Tools)
             {
                 writer.WriteStartObject();
                 writer.WriteString("name", tool.Name);
                 writer.WriteString("title", tool.Title);
-                writer.WriteString("description", tool.Description);
+                writer.WriteString("description", wingmanScope ? Nexus.Service.Wingman.WingmanToolScope.DescriptionFor(tool) : tool.Description);
                 writer.WritePropertyName("inputSchema");
                 writer.WriteRawValue(tool.InputSchemaJson);
                 writer.WritePropertyName("annotations");
@@ -370,7 +378,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             writer.WriteEndObject();
         });
 
-    private async Task HandleToolsCallAsync(HttpContext ctx, JsonElement id, JsonElement paramsElement, CancellationToken ct)
+    private async Task HandleToolsCallAsync(HttpContext ctx, JsonElement id, JsonElement paramsElement, bool wingmanScope, CancellationToken ct)
     {
         if (paramsElement.ValueKind != JsonValueKind.Object
             || !paramsElement.TryGetProperty("name", out var nameElement)
@@ -381,7 +389,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         }
 
         var name = nameElement.GetString()!;
-        if (!_registry.TryGetTool(name, out var tool))
+        if (!_registry.TryGetTool(name, out var tool) || (wingmanScope && !Nexus.Service.Wingman.WingmanToolScope.Contains(name)))
         {
             await McpJsonRpc.WriteErrorAsync(ctx, id, -32602, $"Unknown tool: {name}").ConfigureAwait(false);
             return;
@@ -403,6 +411,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             return;
         }
 
+        var text = wingmanScope ? Nexus.Service.Wingman.WingmanToolResult.Compact(tool, result) : result.Text;
         await McpJsonRpc.WriteResultAsync(ctx, id, writer =>
         {
             writer.WriteStartObject();
@@ -410,7 +419,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             writer.WriteStartArray();
             writer.WriteStartObject();
             writer.WriteString("type", "text");
-            writer.WriteString("text", result.Text);
+            writer.WriteString("text", text);
             writer.WriteEndObject();
             writer.WriteEndArray();
             writer.WriteBoolean("isError", result.IsError);

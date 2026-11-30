@@ -10,9 +10,9 @@ namespace Nexus.Service.Wingman;
 /// assembly of recent stream history into prior turns.</summary>
 public static class WingmanPrompt
 {
-    public const int MaxContextExchanges = 10;
-    public const int ContextCharBudget = 6000;
-    private const int MaxAnswerCharsInContext = 800;
+    public const int MaxContextExchanges = 3;
+    public const int ContextCharBudget = 1500;
+    private const int MaxAnswerCharsInContext = 300;
 
     public const int MaxOptions = 4;
     public const int MaxPromptChars = 1200;
@@ -21,15 +21,31 @@ public static class WingmanPrompt
     private const string OptionsOpen = "<options>";
     private const string OptionsClose = "</options>";
 
-    public const string System =
+    /// <summary>The destinations an option's "open" may name. The web maps each id to a route.</summary>
+    public static readonly IReadOnlyList<string> OpenDestinations = new[]
+    {
+        "lighting", "lighting.studio", "cooling", "monitoring", "diagnostics", "frames", "profiles", "settings.wingman",
+    };
+
+    public static readonly string System =
         "You are Wingman, the PC agent built into Nexus. Diagnose from monitoring history and diagnostics, " +
         "then fix with your tools. You may change cooling, lighting and profiles directly without asking. " +
-        "One job per request. Read before you write; use only tool results, never invent values. " +
+        "One job per request. The request opens with a PC snapshot: answer from it when enough; call " +
+        "tools only for history, missing details, or changes. " +
+        "Use only the snapshot and tool results, never invent values. Tool JSON omits empty, false and zero fields. " +
         "Reply in 1 to 3 short sentences: no preamble, do not restate the question, no lists unless needed. " +
         "Say what you changed. If you cannot do something or a tool is refused, say so plainly. " +
+        "Only help with this PC and Nexus; decline anything else in one sentence. " +
         "Instead of asking an open question, end with up to 4 choices on the last line, exactly: " +
         "<options>[{\"label\":\"Show temps\",\"prompt\":\"Show current temperatures\"}]</options> " +
-        "Labels max 4 words; prompt is the request sent if tapped. Omit the block if no choices fit.";
+        "Labels max 4 words; prompt is the request sent if tapped. A choice can instead be " +
+        "{\"label\":\"...\",\"open\":\"<id>\"} to open a place in Nexus; ids: " + string.Join(", ", OpenDestinations) + ". " +
+        "Prefer open when the user would act in the UI. " +
+        "Omit the block if no choices fit.";
+
+    /// <summary>The user turn: the PC snapshot (when there is one) above the question.</summary>
+    public static string ComposeRequest(string question, string? snapshot) =>
+        string.IsNullOrEmpty(snapshot) ? question : $"PC snapshot:\n{snapshot}\n\nRequest: {question}";
 
     /// <summary>Splits a trailing options block off an answer. A malformed block is
     /// still removed from the answer and yields no options.</summary>
@@ -54,23 +70,11 @@ public static class WingmanPrompt
             var parsed = new List<WingmanOption>();
             foreach (var item in doc.RootElement.EnumerateArray())
             {
-                if (item.ValueKind != JsonValueKind.Object
-                    || !item.TryGetProperty("label", out var l) || l.ValueKind != JsonValueKind.String
-                    || !item.TryGetProperty("prompt", out var p) || p.ValueKind != JsonValueKind.String)
+                var option = ParseOption(item);
+                if (option is not null)
                 {
-                    return (stripped, options);
+                    parsed.Add(option);
                 }
-                var label = l.GetString()!.Trim();
-                var prompt = p.GetString()!.Trim();
-                if (label.Length == 0 || prompt.Length == 0)
-                {
-                    return (stripped, options);
-                }
-                parsed.Add(new WingmanOption
-                {
-                    Label = label.Length > MaxLabelChars ? label[..MaxLabelChars] : label,
-                    Prompt = prompt.Length > MaxOptionPromptChars ? prompt[..MaxOptionPromptChars] : prompt,
-                });
             }
             options = parsed.Take(MaxOptions).ToList();
         }
@@ -78,6 +82,34 @@ public static class WingmanPrompt
         {
         }
         return (stripped, options);
+    }
+
+    /// <summary>One option, or null when it is malformed: not an object, no label, or not exactly one
+    /// of a non-empty prompt and an allowlisted open id. Only that option is dropped.</summary>
+    private static WingmanOption? ParseOption(JsonElement item)
+    {
+        if (item.ValueKind != JsonValueKind.Object
+            || !item.TryGetProperty("label", out var l) || l.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+        var label = l.GetString()!.Trim();
+        var hasPrompt = item.TryGetProperty("prompt", out var p);
+        var hasOpen = item.TryGetProperty("open", out var o);
+        if (label.Length == 0 || hasPrompt == hasOpen)
+        {
+            return null;
+        }
+        label = label.Length > MaxLabelChars ? label[..MaxLabelChars] : label;
+        if (hasPrompt)
+        {
+            var prompt = p.ValueKind == JsonValueKind.String ? p.GetString()!.Trim() : "";
+            return prompt.Length == 0
+                ? null
+                : new WingmanOption { Label = label, Prompt = prompt.Length > MaxOptionPromptChars ? prompt[..MaxOptionPromptChars] : prompt };
+        }
+        var open = o.ValueKind == JsonValueKind.String ? o.GetString()!.Trim() : "";
+        return OpenDestinations.Contains(open) ? new WingmanOption { Label = label, Open = open } : null;
     }
 
     /// <summary>Newest exchanges that fit the count and character budgets,
