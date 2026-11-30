@@ -19,8 +19,8 @@ public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
     private static readonly string[] Directions = { "LeftToRight", "RightToLeft", "TopToBottom", "BottomToTop" };
 
     private const string BrightnessDescription =
-        "The keyboard's built-in effect brightness. While Nexus is driving the keyboard's lighting, the " +
-        "brightness of its zones in the lighting-device family is the one that changes what the user sees.";
+        "The keyboard's one brightness, shared by the device page slider and every keyboard zone card on the " +
+        "Lighting page. Setting it here or through the lighting-device zones is the same thing.";
 
     private readonly IKeebProvider _keeb;
     private readonly object _writeLock = new();
