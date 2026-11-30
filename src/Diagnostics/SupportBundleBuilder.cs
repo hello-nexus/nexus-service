@@ -56,6 +56,8 @@ public static class SupportBundleBuilder
         public List<FanChannel>? Fans { get; init; }
         public SystemDiagnosticsResponse? System { get; init; }
         public UsbTopologyReport? UsbTopology { get; init; }
+        /// <summary>Per attached Q-series panel, the composed logcat excerpt text keyed by adb serial.</summary>
+        public IReadOnlyList<(string Serial, string Text)> QSeriesLogcats { get; init; } = Array.Empty<(string, string)>();
         /// <summary>The saved PC setup record, shaped like GET /system/setup; written with free-text item names blanked.</summary>
         public Models.Lighting.PcSetupResponse? PcSetup { get; init; }
         /// <summary>OS account names whose home paths are rewritten to a placeholder in every text file.</summary>
@@ -154,6 +156,17 @@ public static class SupportBundleBuilder
             if (src.System is not null) WriteJson(zip, r, "diagnostics/system.json", src.System, AppJsonContext.Default.SystemDiagnosticsResponse);
             if (src.UsbTopology is not null) WriteJson(zip, r, "diagnostics/usb-topology.json", src.UsbTopology, AppJsonContext.Default.UsbTopologyReport);
             if (src.PcSetup is not null) WriteJson(zip, r, "diagnostics/pc-setup.json", RedactPcSetup(src.PcSetup), AppJsonContext.Default.PcSetupResponse);
+            var logcatNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (serial, text) in src.QSeriesLogcats)
+            {
+                var baseName = QSeriesLogcatExcerpt.EntryName(serial);
+                var name = baseName;
+                for (var n = 2; !logcatNames.Add(name); n++)
+                {
+                    name = baseName.Replace("-logcat.txt", $"-{n}-logcat.txt");
+                }
+                WriteText(zip, r, name, text);
+            }
             var budget = src.LogBudgetBytes;
             if (src.JournalText.Length > 0)
             {
