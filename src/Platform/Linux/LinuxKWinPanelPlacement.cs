@@ -183,6 +183,9 @@ internal static class LinuxKWinPanelPlacement
                 while (true)
                 {
                     DBusMessage? signal = null;
+                    // A bus change wakes the loop even when the waiter was armed on a connection that had just dropped.
+                    var change = BusChanges.WaitAfterAsync(seen);
+                    if (await Task.WhenAny(next, change) == change) break;
                     try { signal = await next; }
                     catch (TimeoutException) { }
                     next = dbus.WaitForSignalAsync(BusPath, "NameOwnerChanged", WatchRearmMs);
@@ -194,7 +197,9 @@ internal static class LinuxKWinPanelPlacement
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[panel-kiosk] KWin watch interrupted: {ex.Message}");
-                next = null;
+                // Only a dead-connection waiter is dropped; a live one is reused so its timeout cannot remove a replacement.
+                if (next is { IsFaulted: true } && next.Exception?.InnerException is not TimeoutException)
+                    next = null;
                 matchedFor = -1;
                 await BusChanges.WaitAfterAsync(seen);
             }

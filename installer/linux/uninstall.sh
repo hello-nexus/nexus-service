@@ -19,7 +19,7 @@ rm -f "$TARGET_HOME/.local/share/applications/nexus.desktop"
 # Written by the service, not this installer (the nexus:// scheme handler).
 rm -f "$TARGET_HOME/.local/share/applications/nexus-url-handler.desktop"
 rm -f "$TARGET_HOME/.local/share/icons/hicolor/512x512/apps/nexus.png"
-# Written by the root daemon and enabled by default, so they are not the invoking user's to remove and KWin would keep loading them at every login.
+# Written by the root daemon (nexus-focus stays root-owned) and enabled by default, so KWin would keep loading them at every login.
 sudo rm -rf "$TARGET_HOME/.local/share/kwin/scripts/nexus-panel-y70" "$TARGET_HOME/.local/share/kwin/scripts/nexus-focus"
 
 echo "Nexus removed. Settings, profiles and media were left in /var/lib/nexus;"
