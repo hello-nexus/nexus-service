@@ -549,6 +549,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
 
     // Prefs that would otherwise open a welcome, privacy-notice, default-browser,
     // restore-session or safe-mode page over the panel. user.js re-applies them every start.
+    // resistFingerprinting (on by default in LibreWolf) forces UTC and a light scheme on widgets.
     internal const string FirefoxUserJs = """
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
