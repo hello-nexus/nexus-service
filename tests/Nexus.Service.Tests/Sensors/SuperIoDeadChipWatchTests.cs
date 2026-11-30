@@ -227,6 +227,22 @@ public class SuperIoDeadChipWatchTests
     }
 
     [Fact]
+    public void A_live_chip_never_loops_the_replay_across_walks()
+    {
+        var watch = NewWatch();
+        var chip = new FakeChip { ConsecutiveDeadSweeps = 0, ControlsNeedReplay = true };
+
+        Assert.Equal(SuperIoDeadChipWatch.Outcome.Recovered, watch.Observe(chip));
+        for (var i = 0; i < 5; i++)
+        {
+            Assert.Equal(SuperIoDeadChipWatch.Outcome.Healthy, watch.Observe(chip));
+        }
+
+        Assert.Equal(["reapply"], chip.Calls);
+        Assert.Single(_info);
+    }
+
+    [Fact]
     public void A_replay_that_wrote_nothing_because_the_chip_died_again_is_not_reported_as_done()
     {
         var watch = NewWatch();
