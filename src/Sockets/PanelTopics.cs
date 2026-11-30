@@ -16,6 +16,8 @@ public static class PanelTopics
     /// <summary>Revision ping when GET /monitoring/smart-poll's <c>active</c> flips; subscribers refetch it.</summary>
     public const string SmartPoll = "smart-poll";
     public const string Lighting = "lighting";
+    /// <summary>Revision ping when the keeb's one brightness changes; the device page refetches GET /keeb/settings.</summary>
+    public const string Keeb = "keeb";
     public const string Cooling = "cooling";
     public const string Volume = "volume";
     /// <summary>
@@ -196,6 +198,15 @@ public static class PanelTopics
         var frame = new PrefsChangedFrame { Revision = Now() };
         var env = WsEnvelope.Build(Prefs, frame, AppJsonContext.Default.PrefsChangedFrame);
         _ = hub.BroadcastTopicAsync(Prefs, env);
+    }
+
+    public static void BroadcastKeeb(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(Keeb))
+            return;
+        var frame = new PrefsChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(Keeb, frame, AppJsonContext.Default.PrefsChangedFrame);
+        _ = hub.BroadcastTopicAsync(Keeb, env);
     }
 
     public static void BroadcastLighting(MultiplexHub hub)
