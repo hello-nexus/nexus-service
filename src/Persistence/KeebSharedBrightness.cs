@@ -12,6 +12,9 @@ namespace Nexus.Service.Persistence;
 /// </summary>
 public static class KeebSharedBrightness
 {
+    /// <summary>The schema version that carries the fold; a profile file below it is unfolded.</summary>
+    public const int SchemaVersion = 33;
+
     private const string HubPrefix = "keeb:";
     private const string KeysSuffix = ":keys";
 
@@ -36,30 +39,24 @@ public static class KeebSharedBrightness
         return first;
     }
 
-    /// <summary>
-    /// The level the keys zone scaled what the user saw, as a percent. Only the software stream was ever
-    /// scaled by it, so a zone that is disabled or uncontrolled, or a Lighting feature that is off, means
-    /// the zone level never showed and the firmware level stands alone.
-    /// </summary>
+    /// <summary>The keys zone level that scaled the stream; a zone that never showed (disabled, uncontrolled, Lighting off) counts as full.</summary>
     public static int KeysZoneLevel(NexusSettings settings) =>
-        FindKeysZone(settings) is { } zone ? zone.Level : 100;
+        FindKeysZone(settings.Devices.LightingDevicePrefs, settings) is { } zone ? zone.Level : 100;
 
-    /// <summary>
-    /// One-time fold of the old zone level into the shared one: the keys zone level times the firmware
-    /// level, which is the product the keyboard showed while streaming. The underglow zone had its own
-    /// level; one shared value cannot keep both, and the keys are what the user judges. The matched zone
-    /// level is then reset to full and the factor kept in
-    /// <see cref="NexusSettings.KeebSharedBrightnessFoldPercent"/> for the profile files, so running the
-    /// fold again is a no-op. True when anything changed.
-    /// </summary>
+    /// <summary>One-time fold of the keys zone level into the shared one; the zone is then reset to full and the factor kept for profile files, so a re-run is a no-op.</summary>
     public static bool Apply(NexusSettings? doc)
     {
-        if (doc is null || FindKeysZone(doc) is not { } zone)
+        if (doc is null)
         {
             return false;
         }
-        var changed = false;
-        if (zone.Level != 100 && FeatureGates.LightingOf(doc) && !IsOff(doc, zone.Id))
+        var firmware = Math.Clamp(doc.Keeb.FirmwareLighting.Brightness, 0, 100);
+        var changed = FoldPresets(doc, firmware);
+        if (FindKeysZone(doc.Devices.LightingDevicePrefs, doc) is not { } zone)
+        {
+            return changed;
+        }
+        if (zone.Level != 100 && Scaled(doc, doc.Devices.DisabledLightingDevices, doc.Devices.UncontrolledLightingDevices, zone.Id))
         {
             changed |= Fold(doc, zone.Level);
             doc.KeebSharedBrightnessFoldPercent = zone.Level;
@@ -72,20 +69,43 @@ public static class KeebSharedBrightness
         return changed;
     }
 
-    /// <summary>
-    /// Folds <paramref name="factorPercent"/> into a profile file. Zone levels never travel with a profile, so
-    /// the factor is the one the workstation fold recorded. A file stamped at the current schema already
-    /// holds a folded value (the stamp is written by the fold and by every rewrite of the file) and is left
-    /// alone. True when the file changed.
-    /// </summary>
+    /// <summary>A preset holds its own per-zone levels, so each one gets the same fold the settings get: its keys level times the firmware level when that zone scaled the stream, else the firmware level.</summary>
+    private static bool FoldPresets(NexusSettings doc, int firmware)
+    {
+        var changed = false;
+        foreach (var preset in doc.Lighting.LayoutPresets)
+        {
+            if (preset.DevicePrefs is not { } prefs || FirstKeebZoneId(prefs.Keys) is null)
+            {
+                continue;
+            }
+            var value = firmware;
+            if (FindKeysZone(prefs, doc) is { } zone
+                && Scaled(doc, preset.DisabledDevices ?? [], preset.UncontrolledDevices ?? [], zone.Id))
+            {
+                value = (int)Math.Round(zone.Level * firmware / 100.0);
+            }
+            foreach (var kv in prefs)
+            {
+                if (kv.Value is not null && IsKeebZoneId(kv.Key) && kv.Value.Brightness != value)
+                {
+                    kv.Value.Brightness = value;
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>Folds the recorded factor into a profile file below <see cref="SchemaVersion"/> and stamps it; zone levels never travel with a profile.</summary>
     public static bool ApplyProfile(NexusSettings? data, int factorPercent)
     {
-        if (data is null || data.SchemaVersion >= NexusSettings.CurrentSchemaVersion)
+        if (data is null || data.SchemaVersion >= SchemaVersion)
         {
             return false;
         }
         Fold(data, Math.Clamp(factorPercent, 0, 100));
-        data.SchemaVersion = NexusSettings.CurrentSchemaVersion;
+        data.SchemaVersion = SchemaVersion;
         return true;
     }
 
@@ -101,29 +121,23 @@ public static class KeebSharedBrightness
         return true;
     }
 
-    private static bool IsOff(NexusSettings settings, string zoneId) =>
-        settings.Devices.DisabledLightingDevices.Contains(zoneId)
-        || settings.Devices.UncontrolledLightingDevices.Contains(zoneId);
+    private static bool Scaled(NexusSettings settings, System.Collections.Generic.List<string> disabled, System.Collections.Generic.List<string> uncontrolled, string zoneId) =>
+        FeatureGates.LightingOf(settings) && !disabled.Contains(zoneId) && !uncontrolled.Contains(zoneId);
 
     private readonly record struct KeysZone(string Id, LightingDevicePreference Pref)
     {
         public int Level => Math.Clamp(Pref.Brightness, 0, 100);
     }
 
-    /// <summary>
-    /// The keys zone of the keeb the settings describe: no hub is connected while settings load, so the keeb
-    /// is the first one by ordinal id among those with a stored partition or keys zone level, and its keys
-    /// zone is the first zone of its partition that covers the keys segment (the default keys card without
-    /// a partition). Null when that zone has no stored level.
-    /// </summary>
-    private static KeysZone? FindKeysZone(NexusSettings settings)
+    /// <summary>No hub is connected while settings load, so the keeb is the first by ordinal id among those with a partition or keys level, and its keys zone is the first partition zone over the keys segment (the default keys card without one).</summary>
+    private static KeysZone? FindKeysZone(System.Collections.Generic.Dictionary<string, LightingDevicePreference> prefs, NexusSettings settings)
     {
         string? hub = null;
         foreach (var id in settings.Devices.ZonePartitions.Keys)
         {
             Consider(id, ref hub);
         }
-        foreach (var id in settings.Devices.LightingDevicePrefs.Keys)
+        foreach (var id in prefs.Keys)
         {
             if (id.EndsWith(KeysSuffix, StringComparison.Ordinal))
             {
@@ -151,7 +165,7 @@ public static class KeebSharedBrightness
             }
         }
         if (zoneId is null
-            || !settings.Devices.LightingDevicePrefs.TryGetValue(zoneId, out var pref) || pref is null)
+            || !prefs.TryGetValue(zoneId, out var pref) || pref is null)
         {
             return null;
         }

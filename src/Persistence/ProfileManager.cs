@@ -251,25 +251,25 @@ public sealed partial class ProfileManager : IDisposable
             }
         });
 
-        // Same one-shot shape for the shared keeb brightness: each profile file folds the workstation's
-        // recorded keys zone factor into its firmware level, so a profile switch lands the value the user
-        // saw. A file stamped current is skipped, so a re-run (a restored backup that clears the marker, a
-        // device seed that copied the folded workstation value) never folds twice. Files that arrive after
-        // this pass (import, cloud import, an older export) are not folded: zone levels never travel with a profile.
+        // Files below the fold schema fold once and files that arrive later (import, older export) are not folded; the marker waits for every file so a failed write retries.
         RunSeedStep("keeb shared brightness migration", () =>
         {
             if (!root.KeebSharedBrightnessProfilesMigrated)
             {
                 var factor = _store.Load().KeebSharedBrightnessFoldPercent;
+                var allWritten = true;
                 foreach (var p in _manifest.Profiles)
                 {
-                    TryWriteProfile(p.Id, "keeb shared brightness migration", () => MigrateProfileKeebSharedBrightness(p.Id, factor));
+                    allWritten &= TryWriteProfile(p.Id, "keeb shared brightness migration", () => MigrateProfileKeebSharedBrightness(p.Id, factor));
                 }
-                _store.Update(s =>
+                if (allWritten)
                 {
-                    s.KeebSharedBrightnessProfilesMigrated = true;
-                    s.KeebSharedBrightnessFoldPercent = 100;
-                });
+                    _store.Update(s =>
+                    {
+                        s.KeebSharedBrightnessProfilesMigrated = true;
+                        s.KeebSharedBrightnessFoldPercent = 100;
+                    });
+                }
             }
         });
     }
@@ -286,15 +286,17 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    private static void TryWriteProfile(string profileId, string what, Action write)
+    private static bool TryWriteProfile(string profileId, string what, Action write)
     {
         try
         {
             write();
+            return true;
         }
         catch (Exception ex)
         {
             Nexus.Service.Platform.ServiceLog.Error($"[profiles] {what} failed for {profileId}: {ex.GetType().Name}: {ex.Message}");
+            return false;
         }
     }
 

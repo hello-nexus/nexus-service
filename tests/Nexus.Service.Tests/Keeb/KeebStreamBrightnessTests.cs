@@ -50,6 +50,9 @@ public class KeebStreamBrightnessTests
         /// <summary>Settings-page writes the device has received.</summary>
         public int SettingsWrites;
 
+        /// <summary>Set by every settings-page write, so a test waits on the write itself.</summary>
+        public readonly ManualResetEventSlim SettingsWritten = new(false);
+
         public bool SetFeature(ReadOnlySpan<byte> report)
         {
             lock (_sync)
@@ -73,6 +76,7 @@ public class KeebStreamBrightnessTests
                 {
                     BrightByte = report[4];
                     Interlocked.Increment(ref SettingsWrites);
+                    SettingsWritten.Set();
                 }
                 else if (_lastFeature.AsSpan().SequenceEqual(KeebProtocol.KeyboardStreamFeature))
                 {
@@ -227,6 +231,7 @@ public class KeebStreamBrightnessTests
 
         public void Dispose()
         {
+            Applier.Dispose();
             Engine.Dispose();
             Hub.Dispose();
         }
@@ -340,6 +345,38 @@ public class KeebStreamBrightnessTests
 
         rig.Applier.FlushBrightnessWrite();
         Assert.Equal(before + 2, rig.Hid.Device.SettingsWrites);
+    }
+
+    [Fact]
+    public void The_real_timer_writes_the_final_value_of_a_drag()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        rig.Applier.BrightnessWriteIntervalMs = 40;
+
+        rig.Applier.SetSharedBrightness(90);
+        rig.Hid.Device.SettingsWritten.Reset();
+        rig.Applier.SetSharedBrightness(30);
+
+        Assert.True(rig.Hid.Device.SettingsWritten.Wait(5000));
+        Assert.Equal((int)Math.Round(0.30 * 255), rig.Hid.Device.BrightByte);
+    }
+
+    [Fact]
+    public void A_write_or_a_flush_after_dispose_stores_and_writes_nothing()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        rig.Applier.BrightnessWriteIntervalMs = 3_600_000;
+        rig.Applier.Clock = () => 0;
+        rig.Applier.SetSharedBrightness(90);
+        rig.Applier.SetSharedBrightness(60);
+        var before = rig.Hid.Device.SettingsWrites;
+
+        rig.Applier.Dispose();
+        rig.Applier.FlushBrightnessWrite();
+        Assert.False(rig.Applier.SetSharedBrightness(20));
+
+        Assert.Equal(before, rig.Hid.Device.SettingsWrites);
+        Assert.Equal(60, rig.Level);
     }
 
     [Fact]
