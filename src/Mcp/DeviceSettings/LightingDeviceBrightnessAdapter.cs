@@ -46,8 +46,8 @@ public sealed class LightingDeviceBrightnessAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "brightness", Type = "int", Value = d.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent" },
-                    new McpDeviceSettingField { Name = "power", Type = "bool", Value = d.LedsOn ? "true" : "false", Capability = McpCapability.Lighting, Description = "Whether this device's LEDs are on." },
+                    new McpDeviceSettingField(McpCapability.Lighting) { Name = "brightness", Type = "int", Value = d.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent" },
+                    new McpDeviceSettingField(McpCapability.Lighting) { Name = "power", Type = "bool", Value = d.LedsOn ? "true" : "false", Description = "Whether this device's LEDs are on." },
                 },
             })
             .ToList();

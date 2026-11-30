@@ -51,8 +51,8 @@ public sealed class CnvsSettingsAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Name = "disable_connection_animation", Type = "bool", Value = s.PlayAnimation ? "true" : "false", Capability = McpCapability.Devices, Description = "True turns off the animation the CNVS plays when it connects." },
-                    new McpDeviceSettingField { Name = "play_when_pc_off", Type = "bool", Value = s.PlayWhenPCOff ? "true" : "false", Capability = McpCapability.Devices, Description = "Keep the LEDs on while the PC is off." },
+                    new McpDeviceSettingField(McpCapability.Devices) { Name = "disable_connection_animation", Type = "bool", Value = s.PlayAnimation ? "true" : "false", Description = "True turns off the animation the CNVS plays when it connects." },
+                    new McpDeviceSettingField(McpCapability.Devices) { Name = "play_when_pc_off", Type = "bool", Value = s.PlayWhenPCOff ? "true" : "false", Description = "Keep the LEDs on while the PC is off." },
                 },
             },
         };

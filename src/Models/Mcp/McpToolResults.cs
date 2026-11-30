@@ -336,7 +336,10 @@ public sealed class McpDeviceSettingField
 
     /// <summary>Consent domain that gates this field. Not on the wire.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public required Nexus.Service.Mcp.McpCapability Capability { get; set; }
+    public Nexus.Service.Mcp.McpCapability Capability { get; }
+
+    /// <summary>The consent domain is a constructor argument so no field can be built without choosing one.</summary>
+    public McpDeviceSettingField(Nexus.Service.Mcp.McpCapability capability) { Capability = capability; }
 
     /// <summary>A second domain the field also needs, e.g. a pump mode that is cooling control on a device. Not on the wire.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

@@ -48,10 +48,10 @@ public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "brightness", Type = "int", Value = s.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", Description = BrightnessDescription },
-                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "effect", Type = "enum", Value = s.AnimationMode, Options = new List<string>(Effects) },
-                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "speed", Type = "enum", Value = s.Speed, Options = new List<string>(Speeds) },
-                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "direction", Type = "enum", Value = s.Direction, Options = new List<string>(Directions) },
+                    new McpDeviceSettingField(McpCapability.Lighting) { Name = "brightness", Type = "int", Value = s.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", Description = BrightnessDescription },
+                    new McpDeviceSettingField(McpCapability.Lighting) { Name = "effect", Type = "enum", Value = s.AnimationMode, Options = new List<string>(Effects) },
+                    new McpDeviceSettingField(McpCapability.Lighting) { Name = "speed", Type = "enum", Value = s.Speed, Options = new List<string>(Speeds) },
+                    new McpDeviceSettingField(McpCapability.Lighting) { Name = "direction", Type = "enum", Value = s.Direction, Options = new List<string>(Directions) },
                 },
             },
         };

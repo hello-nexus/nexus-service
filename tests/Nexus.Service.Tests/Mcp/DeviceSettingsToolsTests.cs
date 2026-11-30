@@ -45,9 +45,9 @@ public sealed class DeviceSettingsToolsTests : IDisposable
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "brightness", Type = "int", Value = "40", Min = 0, Max = 100 },
-                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "mode", Type = "enum", Value = "Wave", Options = new List<string> { "Static", "Wave" } },
-                    new McpDeviceSettingField { Name = "sleep", Type = "bool", Value = "false", Capability = McpCapability.Devices },
+                    new McpDeviceSettingField(McpCapability.Lighting) { Name = "brightness", Type = "int", Value = "40", Min = 0, Max = 100 },
+                    new McpDeviceSettingField(McpCapability.Lighting) { Name = "mode", Type = "enum", Value = "Wave", Options = new List<string> { "Static", "Wave" } },
+                    new McpDeviceSettingField(McpCapability.Devices) { Name = "sleep", Type = "bool", Value = "false", },
                 },
             },
         };

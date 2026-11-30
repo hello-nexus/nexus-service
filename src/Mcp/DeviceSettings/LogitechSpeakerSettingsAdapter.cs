@@ -39,11 +39,11 @@ public sealed class LogitechSpeakerSettingsAdapter : IDeviceSettingsAdapter
         var device = new McpDeviceSettingsDevice { Id = DeviceId, Name = s.Name ?? "Logitech speaker", Family = Family };
         if (s.SubwooferLevel is { } sub)
         {
-            device.Fields.Add(new McpDeviceSettingField { Name = "subwoofer", Type = "int", Value = sub.ToString(CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", Capability = McpCapability.Devices });
+            device.Fields.Add(new McpDeviceSettingField(McpCapability.Devices) { Name = "subwoofer", Type = "int", Value = sub.ToString(CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", });
         }
 
-        device.Fields.Add(new McpDeviceSettingField { Name = "eq", Type = "bool", Value = s.EqEnabled ? "true" : "false", Capability = McpCapability.Devices, Description = "The ten-band equalizer on or off; band values are not changed." });
-        device.Fields.Add(new McpDeviceSettingField { Name = "surround", Type = "bool", Value = s.SurroundEnabled ? "true" : "false", Capability = McpCapability.Devices });
+        device.Fields.Add(new McpDeviceSettingField(McpCapability.Devices) { Name = "eq", Type = "bool", Value = s.EqEnabled ? "true" : "false", Description = "The ten-band equalizer on or off; band values are not changed." });
+        device.Fields.Add(new McpDeviceSettingField(McpCapability.Devices) { Name = "surround", Type = "bool", Value = s.SurroundEnabled ? "true" : "false", });
         return new[] { device };
     }
 

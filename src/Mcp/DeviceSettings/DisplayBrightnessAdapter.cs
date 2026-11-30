@@ -31,7 +31,7 @@ public sealed class DisplayBrightnessAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField
+                    new McpDeviceSettingField(McpCapability.Lighting)
                     {
                         Name = "brightness",
                         Type = "int",
@@ -39,7 +39,6 @@ public sealed class DisplayBrightnessAdapter : IDeviceSettingsAdapter
                         Min = d.BrightnessControl.Min,
                         Max = d.BrightnessControl.Max,
                         Unit = "percent",
-                        Capability = McpCapability.Lighting,
                     },
                 },
             })
