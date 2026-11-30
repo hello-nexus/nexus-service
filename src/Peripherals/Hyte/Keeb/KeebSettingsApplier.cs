@@ -19,10 +19,11 @@ namespace Nexus.Service.Peripherals.Hyte.Keeb;
 /// The one exception is device-initiated changes the host can't otherwise see -
 /// the firmware rotary cycles the effect and moves the brightness byte without a
 /// host callback - which <see cref="SyncFromDevice"/> reads back.
-/// FirmwareLighting.Brightness is the keeb's own level. With the firmware
+/// FirmwareLighting.Brightness is the keeb's one brightness (<see cref="KeebSharedBrightness"/>),
+/// shown by the device page slider and every zone card. With the firmware
 /// animation showing, the knob moves it on the device and
 /// <see cref="SyncFromDevice"/> adopts the byte. While the frame writer streams, it
-/// scales the keeb stream by that level on top of the global master, and the knob
+/// applies that level once as every zone's level, and the knob
 /// changes the global master only (<see cref="HandleEncoderScroll"/>,
 /// <see cref="PollKnobToGlobal"/>): the level never flows into global.
 /// </summary>
@@ -375,11 +376,25 @@ public sealed class KeebSettingsApplier
     /// </summary>
     public bool ApplyGated(Action<NexusSettings> mutate)
     {
+        bool written;
         lock (_gate)
         {
             _store.Update(mutate);
-            return !_streaming && Apply();
+            written = !_streaming && Apply();
         }
+        // The device page and the lighting cards read the same settings, so both refetch on this topic.
+        PanelTopics.BroadcastLighting(_panel);
+        return written;
+    }
+
+    /// <summary>
+    /// Set the keeb's one brightness from a lighting card: the same stored value and firmware byte the
+    /// device page slider writes (FirmwareLighting.Brightness), gated the same way against a stream.
+    /// </summary>
+    public bool SetSharedBrightness(int percent)
+    {
+        var level = Math.Clamp(percent, 0, 100);
+        return ApplyGated(s => s.Keeb.FirmwareLighting.Brightness = level);
     }
 
     /// <summary>

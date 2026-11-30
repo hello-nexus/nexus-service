@@ -13,8 +13,8 @@ using Xunit;
 namespace Nexus.Service.Tests.Keeb;
 
 /// <summary>
-/// The keeb stream is min(global, zone) x the keeb's own firmware level. The slider moves
-/// the level only; the knob moves global only; neither feeds the other, including across
+/// The keeb stream is global joined to the keeb's one shared level (the device page slider and every
+/// zone card write it, once). The slider moves the level only; the knob moves global only; neither feeds the other, including across
 /// a stream stop and start. Real writer, applier and hub over a fake device that stores the
 /// settings brightness byte like the firmware does.
 /// </summary>
@@ -243,6 +243,73 @@ public class KeebStreamBrightnessTests
         Assert.InRange(rig.Hid.Device.MaxKeyByte, Expected(global, level) - 2, Expected(global, level) + 2);
         Assert.Equal(global, rig.Global);
         Assert.Equal(level, rig.Level);
+    }
+
+    [Fact]
+    public void A_stored_zone_level_is_not_applied_on_top_of_the_shared_level()
+    {
+        // The old model multiplied this zone level in as well: 20% x 50% would stream at 10%.
+        using var rig = new Rig(level: 50, global: 1.0f);
+        rig.Store.Update(s => s.Devices.LightingDevicePrefs[rig.KeysId] = new LightingDevicePreference { Brightness = 20 });
+        rig.StartStream();
+        rig.Pump(20);
+        Assert.InRange(rig.Hid.Device.MaxKeyByte, Expected(1.0f, 50) - 2, Expected(1.0f, 50) + 2);
+    }
+
+    [Fact]
+    public void A_zone_card_write_moves_the_shared_level_and_the_firmware_byte_and_the_stream()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        var provider = new KeebLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker(), rig.Applier);
+
+        provider.SetBrightness(rig.KeysId, 40);
+
+        Assert.Equal(40, rig.Level);
+        Assert.Equal((int)Math.Round(0.40 * 255), rig.Hid.Device.BrightByte);
+        foreach (var card in provider.GetAll().Devices)
+        {
+            Assert.Equal(40, card.Brightness);
+        }
+        rig.StartStream();
+        rig.Pump(20);
+        Assert.InRange(rig.Hid.Device.MaxKeyByte, Expected(1.0f, 40) - 2, Expected(1.0f, 40) + 2);
+    }
+
+    [Fact]
+    public void The_device_page_write_moves_every_zone_card()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        var provider = new KeebLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker(), rig.Applier);
+        var keeb = new Nexus.Service.Peripherals.Keeb.RealKeebProvider(rig.Store, rig.Hub, rig.Applier);
+
+        keeb.SetFirmwareLighting(new Nexus.Service.Models.Peripherals.Keeb.SetFirmwareLightingBody
+        {
+            AnimationMode = "Static", Speed = "Standard", Direction = "LeftToRight", Brightness = 4,
+        });
+
+        Assert.Equal(2, provider.GetAll().Devices.Count);
+        foreach (var card in provider.GetAll().Devices)
+        {
+            Assert.Equal(4, card.Brightness);
+        }
+    }
+
+    [Fact]
+    public void A_zone_card_write_while_streaming_is_stored_and_reaches_the_byte_when_the_stream_ends()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        var provider = new KeebLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker(), rig.Applier);
+        rig.StartStream();
+        rig.Pump(6);
+
+        provider.SetBrightness(rig.KeysId, 25);
+        rig.Pump(10);
+        Assert.Equal(25, rig.Level);
+        Assert.InRange(rig.Hid.Device.MaxKeyByte, Expected(1.0f, 25) - 2, Expected(1.0f, 25) + 2);
+
+        rig.Engine.Stop();
+        rig.Pump(4);
+        Assert.Equal((int)Math.Round(0.25 * 255), rig.Hid.Device.BrightByte);
     }
 
     [Fact]

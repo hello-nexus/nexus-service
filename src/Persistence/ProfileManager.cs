@@ -250,6 +250,20 @@ public sealed partial class ProfileManager : IDisposable
                 _store.Update(s => s.KeebBrightnessProfilesMigrated = true);
             }
         });
+
+        // Same one-shot shape for the shared keeb brightness: each profile file folds the workstation's
+        // keys zone level into its firmware level, so a profile switch lands the value the user saw.
+        RunSeedStep("keeb shared brightness migration", () =>
+        {
+            if (!root.KeebSharedBrightnessProfilesMigrated)
+            {
+                foreach (var p in _manifest.Profiles)
+                {
+                    TryWriteProfile(p.Id, "keeb shared brightness migration", () => MigrateProfileKeebSharedBrightness(p.Id));
+                }
+                _store.Update(s => s.KeebSharedBrightnessProfilesMigrated = true);
+            }
+        });
     }
 
     private static void RunSeedStep(string what, Action step)
@@ -1238,6 +1252,17 @@ public sealed partial class ProfileManager : IDisposable
     {
         var data = ReadProfileFile(profileId);
         if (data is null || !KeebBrightnessMigration.Apply(data.Keeb?.FirmwareLighting))
+        {
+            return;
+        }
+        WriteAtomic(ProfileFilePath(profileId), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
+    }
+
+    /// <summary>Folds the workstation's keys zone level (zone levels are not profile data) into a profile file's keeb firmware level, rewriting the file only when it changed.</summary>
+    private void MigrateProfileKeebSharedBrightness(string profileId)
+    {
+        var data = ReadProfileFile(profileId);
+        if (data is null || !KeebSharedBrightness.Apply(data, _store.Load()))
         {
             return;
         }

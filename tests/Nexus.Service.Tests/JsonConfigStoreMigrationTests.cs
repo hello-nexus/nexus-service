@@ -1109,6 +1109,71 @@ public class JsonConfigStoreMigrationTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// v33: a v32 file with the 4% firmware level and a 100% zone card (the case that looked dark on the
+    /// Lighting page) keeps the 4% the keyboard showed; the stored zone levels no longer matter.
+    /// </summary>
+    [Theory]
+    [InlineData(4, 100, 100, 4)]
+    [InlineData(80, 50, 100, 40)]
+    [InlineData(100, 100, 30, 100)]
+    public void Load_KeebSharedBrightness_FoldsKeysZoneAndFirmwareIntoOneValue(int firmware, int keys, int underglow, int expected)
+    {
+        File.WriteAllText(_settingsPath,
+            $$"""
+            {
+              "schemaVersion": 32,
+              "keeb": { "firmwareLighting": { "animationMode": "Static", "speed": "Standard", "direction": "LeftToRight", "brightness": {{firmware}} } },
+              "devices": { "lightingDevicePrefs": {
+                "keeb:2204A0001:keys": { "brightness": {{keys}}, "hue": 0, "saturation": 1 },
+                "keeb:2204A0001:underglow": { "brightness": {{underglow}}, "hue": 0, "saturation": 1 },
+                "openrgb-s-1": { "brightness": 70, "hue": 0, "saturation": 1 }
+              } }
+            }
+            """);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = store.Load();
+            Assert.Equal(expected, s.Keeb.FirmwareLighting.Brightness);
+            Assert.Equal(70, s.Devices.LightingDevicePrefs["openrgb-s-1"].Brightness);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    /// <summary>The fold runs once: a level chosen afterwards survives the next load.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_ALevelChosenAfterTheFoldSurvivesARestart()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:2204A0001:keys": { "brightness": 50 } } } }""");
+
+        var first = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(40, first.Load().Keeb.FirmwareLighting.Brightness);
+            first.Update(s => s.Keeb.FirmwareLighting.Brightness = 90);
+        }
+        finally
+        {
+            first.Dispose();
+        }
+
+        var second = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(90, second.Load().Keeb.FirmwareLighting.Brightness);
+        }
+        finally
+        {
+            second.Dispose();
+        }
+    }
+
     /// <summary>A v22 file runs both the Game Sync removal (v23) and the render backend move (v24).</summary>
     [Fact]
     public void Load_V22File_RunsBothMigrations()
