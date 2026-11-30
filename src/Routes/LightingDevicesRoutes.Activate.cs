@@ -86,6 +86,11 @@ public static partial class DevicesRoutes
                 smart.RestoreStatic(reEnabled);
             }
         }
+        // The keeb's brightness is one shared value, so the preset's level for it goes through the provider once.
+        if (devicePrefs is not null && Nexus.Service.Persistence.KeebSharedBrightness.FirstKeebZoneId(devicePrefs.Keys) is { } keebId)
+        {
+            lightingProvider.SetBrightness(keebId, devicePrefs[keebId].Brightness);
+        }
         MirrorLayoutsToEngine(layouts, lightingProvider, engine);
         if (look is not null)
         {

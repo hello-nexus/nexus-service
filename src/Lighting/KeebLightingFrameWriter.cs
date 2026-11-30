@@ -204,9 +204,6 @@ public sealed class KeebLightingFrameWriter : IHostedService, IDisposable
         return frames;
     }
 
-    internal static double KeebStreamLevel(NexusSettings settings) =>
-        Math.Clamp(settings.Keeb.FirmwareLighting.Brightness, 0, 100) / 100.0;
-
     private long _noFramesLoggedTicks;
     private static readonly long NoFramesLogIntervalTicks = TimeSpan.FromMinutes(1).Ticks;
 
@@ -227,11 +224,12 @@ public sealed class KeebLightingFrameWriter : IHostedService, IDisposable
         var uncontrolled = settings.Devices.UncontrolledLightingDevices;
         var prefs = settings.Devices.LightingDevicePrefs;
         var globalBrightness = MasterBrightness.Resolve(settings);
-        // The keeb software stream brightness is the master joined to the per-zone level
+        // The keeb software stream brightness is the master joined to a full zone level
         // (MasterLevel.Combine: capped, or multiplied when the master scales devices), scaled by the
-        // keeb's own firmware level (the Settings slider). The level never feeds
+        // keeb's one shared level (the device page slider and every zone card). The stored per-zone level
+        // is replaced by full, so the shared level is applied once. The level never feeds
         // global, and the knob moves global only, so the two never compound.
-        var keebLevel = KeebStreamLevel(settings);
+        var keebLevel = KeebSharedBrightness.Percent(settings) / 100.0;
         var nowTicks = DateTime.UtcNow.Ticks;
 
         if (devices.Length == 0)
@@ -248,7 +246,7 @@ public sealed class KeebLightingFrameWriter : IHostedService, IDisposable
         var zones = Nexus.Service.Lighting.Zones.ZoneResolution.Resolve(structure, settings);
         Nexus.Service.Lighting.Zones.SegmentFrameComposer.EnsureBuffers(structure, ref _segmentBuffers);
         var touched = Nexus.Service.Lighting.Zones.SegmentFrameComposer.Compose(
-            structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, keebLevel, nowTicks, _identify, _segmentBuffers, _engine.Live, segmentGated: true);
+            structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, keebLevel, nowTicks, _identify, _segmentBuffers, _engine.Live, segmentGated: true, zoneBrightness: 100);
 
         // Keys and underglow stream over separate HID reports, so each segment
         // can be handed back to firmware independently: a fully uncontrolled
