@@ -82,8 +82,7 @@ public class LinuxBrowsersTests
     {
         var family = LinuxBrowsers.FirefoxFamily();
         var lastFirefox = Array.FindLastIndex(family, p => System.IO.Path.GetFileName(p) is "firefox" or "firefox-esr" or "org.mozilla.firefox");
-        foreach (var fork in new[] { "zen-browser", "librewolf", "floorp", "cachy-browser", "waterfox",
-                     "app.zen_browser.zen", "io.gitlab.librewolf-community", "one.ablaze.floorp", "net.waterfox.waterfox" })
+        foreach (var fork in LinuxBrowsers.FirefoxForkNames.Concat(LinuxBrowsers.FirefoxForkFlatpakIds))
         {
             var first = Array.FindIndex(family, p => System.IO.Path.GetFileName(p) == fork);
             Assert.True(first > lastFirefox, fork);

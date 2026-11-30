@@ -113,14 +113,12 @@ internal static class LinuxBrowsers
 
     private static readonly string[] FirefoxNames = { "firefox", "firefox-esr" };
 
-    // Gecko forks: probed only after every real Firefox path, so a fork never
-    // wins over an installed Firefox.
-    private static readonly string[] FirefoxForkNames =
+    internal static readonly string[] FirefoxForkNames =
     {
-        "zen-browser", "librewolf", "floorp", "cachy-browser", "waterfox",
+        "zen-browser", "zen", "librewolf", "floorp", "cachy-browser", "waterfox",
     };
 
-    private static readonly string[] FirefoxForkFlatpakIds =
+    internal static readonly string[] FirefoxForkFlatpakIds =
     {
         "app.zen_browser.zen", "io.gitlab.librewolf-community", "one.ablaze.floorp",
         "net.waterfox.waterfox",
@@ -129,19 +127,27 @@ internal static class LinuxBrowsers
     /// <summary>Kiosk fallback when no Chromium-family browser exists: Firefox first, then its forks.</summary>
     public static string[] FirefoxFamily()
     {
+        var userFlatpakBin = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".local", "share", "flatpak", "exports", "bin");
         var forkCurated = new List<string>();
         foreach (var id in FirefoxForkFlatpakIds)
         {
-            forkCurated.Add(Path.Combine(UserFlatpakBinDir(), id));
+            forkCurated.Add(Path.Combine(userFlatpakBin, id));
             forkCurated.Add(SysFlatpakBin + "/" + id);
         }
-        var forks = Candidates(forkCurated, SearchDirs(), FirefoxForkNames);
-        return FirefoxOnly().Concat(forks).Distinct(StringComparer.Ordinal).ToArray();
+        // Forks are appended after every real Firefox path, never merged into one
+        // sweep: the sweep is directory-major, so a fork in /usr/bin would otherwise
+        // beat firefox in /usr/local/bin.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var ordered = new List<string>();
+        foreach (var path in FirefoxOnly().Concat(Candidates(forkCurated, SearchDirs(), FirefoxForkNames)))
+        {
+            if (seen.Add(path))
+                ordered.Add(path);
+        }
+        return ordered.ToArray();
     }
-
-    private static string UserFlatpakBinDir() => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".local", "share", "flatpak", "exports", "bin");
 
     private static string[] FirefoxOnly()
     {

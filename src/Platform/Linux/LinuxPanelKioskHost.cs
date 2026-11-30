@@ -429,7 +429,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
             if (!_noBrowserLogged)
             {
                 _noBrowserLogged = true;
-                Console.Error.WriteLine("[panel-kiosk] no supported browser found; monitor panels need a Chromium-family browser, Firefox or a Firefox fork (Zen, LibreWolf, Floorp, Waterfox) installed");
+                Console.Error.WriteLine("[panel-kiosk] no supported browser found; monitor panels need a Chromium-family browser, Firefox or a Firefox fork (Zen, LibreWolf, Floorp, CachyOS browser, Waterfox) installed");
             }
             return;
         }
@@ -559,6 +559,9 @@ user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
 user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("toolkit.startup.max_resumed_crashes", -1);
 user_pref("browser.tabs.warnOnClose", false);
+user_pref("zen.welcome-screen.seen", true);
+user_pref("floorp.browser.welcome.page.shown", true);
+user_pref("privacy.resistFingerprinting", false);
 
 """;
 
