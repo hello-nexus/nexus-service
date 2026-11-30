@@ -336,7 +336,22 @@ public sealed class McpDeviceSettingField
 
     /// <summary>Consent domain that gates this field. Not on the wire.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public Nexus.Service.Mcp.McpCapability Capability { get; set; } = Nexus.Service.Mcp.McpCapability.Lighting;
+    public required Nexus.Service.Mcp.McpCapability Capability { get; set; }
+
+    /// <summary>A second domain the field also needs, e.g. a pump mode that is cooling control on a device. Not on the wire.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Nexus.Service.Mcp.McpCapability? AlsoRequires { get; set; }
+
+    /// <summary>The first consent domain the live settings withhold from this field, or null when it is allowed.</summary>
+    public Nexus.Service.Mcp.McpCapability? DeniedBy(Nexus.Service.Persistence.AiIntegrationSettings s)
+    {
+        if (!Nexus.Service.Mcp.McpCapabilityExtensions.IsAllowed(Capability, s))
+        {
+            return Capability;
+        }
+
+        return AlsoRequires is { } also && !Nexus.Service.Mcp.McpCapabilityExtensions.IsAllowed(also, s) ? also : null;
+    }
 }
 
 /// <summary>One device in the list_device_settings result.</summary>
@@ -352,6 +367,8 @@ public sealed class McpDeviceSettingsDevice
 public sealed class McpDeviceSettingsListResult
 {
     public List<McpDeviceSettingsDevice> Devices { get; set; } = new();
+    /// <summary>Families that could not be listed (error or timeout), one line each; the rest are still returned.</summary>
+    public List<string> Skipped { get; set; } = new();
 }
 
 /// <summary>Payload for the set_device_setting MCP tool.</summary>

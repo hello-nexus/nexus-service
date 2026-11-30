@@ -21,6 +21,8 @@ public sealed class LogitechSpeakerSettingsAdapter : IDeviceSettingsAdapter
 
     public string Family => "logitech-speaker";
 
+    public bool Owns(string deviceId) => deviceId == DeviceId;
+
     public IReadOnlyList<McpDeviceSettingsDevice> Describe()
     {
         if (_speaker() is not { } speaker)

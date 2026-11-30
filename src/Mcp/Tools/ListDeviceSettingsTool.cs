@@ -43,7 +43,7 @@ public sealed class ListDeviceSettingsTool : IMcpTool
         "\"family\":{\"type\":\"string\",\"description\":\"Optional filter, e.g. keeb, lighting-device, display, tryx, qseries, cnvs or logitech-speaker.\"}" +
         "},\"additionalProperties\":false}";
 
-    public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
+    public async Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
         var family = McpArgs.StringArg(args, "family");
         var consent = _store.Load().AiIntegration;
@@ -55,10 +55,17 @@ public sealed class ListDeviceSettingsTool : IMcpTool
                 continue;
             }
 
-            result.Devices.AddRange(DeviceSettingsConsent.Filter(adapter.Describe(), consent));
+            var (devices, error) = await DeviceSettingsAdapterCalls.RunAsync(adapter, adapter.Describe, ct);
+            if (error is not null)
+            {
+                result.Skipped.Add(error);
+                continue;
+            }
+
+            result.Devices.AddRange(DeviceSettingsConsent.Filter(devices!, consent));
         }
 
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpDeviceSettingsListResult);
-        return Task.FromResult(McpToolExecutionResult.Ok(json));
+        return McpToolExecutionResult.Ok(json);
     }
 }

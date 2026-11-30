@@ -28,6 +28,8 @@ public sealed class LightingDeviceBrightnessAdapter : IDeviceSettingsAdapter
 
     public string Family => "lighting-device";
 
+    public bool Owns(string deviceId) => _gates.Lighting && _devices.GetAll().Devices.Any(d => d.Controlled && d.Id == deviceId);
+
     public IReadOnlyList<McpDeviceSettingsDevice> Describe()
     {
         if (!_gates.Lighting)
@@ -44,8 +46,8 @@ public sealed class LightingDeviceBrightnessAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Name = "brightness", Type = "int", Value = d.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent" },
-                    new McpDeviceSettingField { Name = "power", Type = "bool", Value = d.LedsOn ? "true" : "false", Capability = McpCapability.Devices, Description = "Whether this device's LEDs are on." },
+                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "brightness", Type = "int", Value = d.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent" },
+                    new McpDeviceSettingField { Name = "power", Type = "bool", Value = d.LedsOn ? "true" : "false", Capability = McpCapability.Lighting, Description = "Whether this device's LEDs are on." },
                 },
             })
             .ToList();

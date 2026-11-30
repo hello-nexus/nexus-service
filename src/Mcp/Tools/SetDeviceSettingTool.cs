@@ -59,34 +59,48 @@ public sealed class SetDeviceSettingTool : IMcpTool
         }
 
         IDeviceSettingsAdapter? owner = null;
-        McpDeviceSettingsDevice? device = null;
         foreach (var adapter in _adapters)
         {
-            device = adapter.Describe().FirstOrDefault(d => string.Equals(d.Id, deviceId, System.StringComparison.Ordinal));
-            if (device is not null)
+            var (owns, _) = await DeviceSettingsAdapterCalls.RunAsync(adapter, () => adapter.Owns(deviceId), ct);
+            if (owns)
             {
                 owner = adapter;
                 break;
             }
         }
 
-        if (owner is null || device is null)
+        if (owner is null)
         {
             return McpToolExecutionResult.Error(
                 $"No settable device '{deviceId}'. Call list_device_settings for the connected devices and their ids.");
         }
 
-        var spec = device.Fields.FirstOrDefault(f => string.Equals(f.Name, field, System.StringComparison.OrdinalIgnoreCase));
-        if (spec is not null && !spec.Capability.IsAllowed(_store.Load().AiIntegration))
+        var (described, describeError) = await DeviceSettingsAdapterCalls.RunAsync(owner, owner.Describe, ct);
+        if (describeError is not null)
+        {
+            return McpToolExecutionResult.Error($"Could not read '{deviceId}': {describeError}.");
+        }
+
+        var device = described!.FirstOrDefault(d => string.Equals(d.Id, deviceId, System.StringComparison.Ordinal));
+        if (device is null)
         {
             return McpToolExecutionResult.Error(
-                $"{spec.Capability.ToggleLabel()} is turned off in AI Integration settings. Enable it to change '{spec.Name}' on '{device.Name}'.");
+                $"No settable device '{deviceId}'. Call list_device_settings for the connected devices and their ids.");
+        }
+
+        var consent = _store.Load().AiIntegration;
+        var spec = device.Fields.FirstOrDefault(f => string.Equals(f.Name, field, System.StringComparison.OrdinalIgnoreCase));
+        if (spec is not null && spec.DeniedBy(consent) is { } denied)
+        {
+            return McpToolExecutionResult.Error(
+                $"{denied.ToggleLabel()} is turned off in AI Integration settings. Enable it to change '{spec.Name}' on '{device.Name}'.");
         }
 
         if (spec is null)
         {
+            var settable = DeviceSettingsConsent.Filter(new[] { device }, consent).FirstOrDefault()?.Fields.Select(f => f.Name) ?? Enumerable.Empty<string>();
             return McpToolExecutionResult.Error(
-                $"'{device.Name}' has no setting '{field}'. Settable: {string.Join(", ", device.Fields.Select(f => f.Name))}.");
+                $"'{device.Name}' has no setting '{field}'. Settable: {string.Join(", ", settable)}.");
         }
 
         var canonical = Canonicalize(spec, raw, out var problem);
@@ -95,13 +109,29 @@ public sealed class SetDeviceSettingTool : IMcpTool
             return McpToolExecutionResult.Error(problem);
         }
 
-        var error = await owner.ApplyAsync(deviceId, spec.Name, canonical, ct);
+        string? error;
+        try
+        {
+            error = await owner.ApplyAsync(deviceId, spec.Name, canonical, ct);
+        }
+        catch (System.Exception ex) when (ex is not System.OperationCanceledException)
+        {
+            error = $"{owner.Family}: {ex.Message}";
+        }
+
         if (error is not null)
         {
             return McpToolExecutionResult.Error(error);
         }
 
-        PanelTopics.BroadcastLighting(_hub);
+        // Only the pages that listen for a topic get one: the Lighting page for its cards and the display
+        // brightness hook for monitors. The other device pages poll or load on open and have no topic.
+        switch (owner.Family)
+        {
+            case "lighting-device": PanelTopics.BroadcastLighting(_hub); break;
+            case "display": PanelTopics.BroadcastDisplays(_hub); break;
+        }
+
         var json = JsonSerializer.Serialize(
             new McpSetDeviceSettingResult { DeviceId = deviceId, Field = spec.Name, Value = canonical },
             AppJsonContext.Default.McpSetDeviceSettingResult);

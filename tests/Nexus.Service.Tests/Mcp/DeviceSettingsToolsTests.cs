@@ -32,8 +32,11 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         public string Family => "fake";
         public List<(string Device, string Field, string Value)> Applied { get; } = new();
         public string? Failure { get; set; }
+        public bool DescribeThrows { get; set; }
 
-        public IReadOnlyList<McpDeviceSettingsDevice> Describe() => new[]
+        public bool Owns(string deviceId) => deviceId == "dev-1";
+
+        public IReadOnlyList<McpDeviceSettingsDevice> Describe() => DescribeThrows ? throw new InvalidOperationException("helper down") : new[]
         {
             new McpDeviceSettingsDevice
             {
@@ -42,8 +45,8 @@ public sealed class DeviceSettingsToolsTests : IDisposable
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Name = "brightness", Type = "int", Value = "40", Min = 0, Max = 100 },
-                    new McpDeviceSettingField { Name = "mode", Type = "enum", Value = "Wave", Options = new List<string> { "Static", "Wave" } },
+                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "brightness", Type = "int", Value = "40", Min = 0, Max = 100 },
+                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "mode", Type = "enum", Value = "Wave", Options = new List<string> { "Static", "Wave" } },
                     new McpDeviceSettingField { Name = "sleep", Type = "bool", Value = "false", Capability = McpCapability.Devices },
                 },
             },
@@ -291,7 +294,7 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         var listed = Assert.Single(adapter.Describe());
         Assert.Equal("openrgb-s-1", listed.Id);
         Assert.Equal(McpCapability.Lighting, listed.Fields.Single(f => f.Name == "brightness").Capability);
-        Assert.Equal(McpCapability.Devices, listed.Fields.Single(f => f.Name == "power").Capability);
+        Assert.Equal(McpCapability.Lighting, listed.Fields.Single(f => f.Name == "power").Capability);
 
         var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub(), NewStore());
         Assert.False((await set.ExecuteAsync(Args(new { device = "openrgb-s-1", field = "brightness", value = 15 }), CancellationToken.None)).IsError);
@@ -364,6 +367,57 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         Assert.True(port.TurboOn);
     }
 
+    [Fact]
+    public async Task QSeries_pump_fields_also_need_cooling_consent()
+    {
+        var port = new FakeQSeries();
+        var adapter = new QSeriesCoolerSettingsAdapter(port);
+        var store = NewStore();
+        store.Update(s => s.AiIntegration.AllowCooling = false);
+
+        var set = new SetDeviceSettingTool(new[] { adapter }, new MultiplexHub(), store);
+        var result = await set.ExecuteAsync(Args(new { device = "qseries:TEST", field = "turbo", value = true }), CancellationToken.None);
+        Assert.True(result.IsError);
+        Assert.Contains("Allow cooling control", result.Text);
+        Assert.False(port.TurboOn);
+
+        var list = await new ListDeviceSettingsTool(new[] { adapter }, store).ExecuteAsync(null, CancellationToken.None);
+        Assert.DoesNotContain("turbo", list.Text);
+    }
+
+    [Fact]
+    public async Task Unknown_field_error_names_only_fields_the_consent_allows()
+    {
+        var store = NewStore();
+        store.Update(s => s.AiIntegration.AllowDevices = false);
+        var set = new SetDeviceSettingTool(new IDeviceSettingsAdapter[] { new FakeAdapter() }, new MultiplexHub(), store);
+
+        var result = await set.ExecuteAsync(Args(new { device = "dev-1", field = "nope", value = 1 }), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("brightness", result.Text);
+        Assert.DoesNotContain("sleep", result.Text);
+    }
+
+    [Fact]
+    public async Task A_failing_adapter_is_skipped_in_the_list_and_does_not_block_a_set_on_another_family()
+    {
+        var broken = new FakeAdapter { DescribeThrows = true };
+        var healthy = new FakeKeeb();
+        var keeb = new KeebFirmwareLightingAdapter(healthy);
+
+        var list = await new ListDeviceSettingsTool(new IDeviceSettingsAdapter[] { broken, keeb }, NewStore()).ExecuteAsync(null, CancellationToken.None);
+        Assert.False(list.IsError);
+        using var doc = JsonDocument.Parse(list.Text);
+        Assert.Equal("keeb", doc.RootElement.GetProperty("devices")[0].GetProperty("family").GetString());
+        Assert.Contains("helper down", doc.RootElement.GetProperty("skipped")[0].GetString());
+
+        var set = new SetDeviceSettingTool(new IDeviceSettingsAdapter[] { broken, keeb }, new MultiplexHub(), NewStore());
+        var result = await set.ExecuteAsync(Args(new { device = "keeb", field = "brightness", value = 30 }), CancellationToken.None);
+        Assert.False(result.IsError);
+        Assert.Equal(30, healthy.Last!.Brightness);
+    }
+
     private sealed class FakeCnvsProvider : Nexus.Service.Devices.IDeviceProvider
     {
         public bool Supported { get; set; } = true;
@@ -396,6 +450,13 @@ public sealed class DeviceSettingsToolsTests : IDisposable
         await set.ExecuteAsync(Args(new { device = "cnvs", field = "play_when_pc_off", value = true }), CancellationToken.None);
         Assert.True(provider.Written!.PlayAnimation);
         Assert.True(provider.Written.PlayWhenPCOff);
+
+        // The provider's PlayAnimation is the firmware's suppress flag: true means the connection animation is OFF.
+        var listed = adapter.Describe()[0].Fields.Single(f => f.Name == "disable_connection_animation");
+        Assert.Equal("true", listed.Value);
+        await set.ExecuteAsync(Args(new { device = "cnvs", field = "disable_connection_animation", value = false }), CancellationToken.None);
+        Assert.False(provider.Written.PlayAnimation);
+        Assert.False(provider.Written.PlayWhenPCOff);
 
         provider.Supported = false;
         Assert.Empty(adapter.Describe());

@@ -21,7 +21,7 @@ internal static class DeviceSettingsConsent
                 Id = d.Id,
                 Name = d.Name,
                 Family = d.Family,
-                Fields = d.Fields.Where(f => f.Capability.IsAllowed(s)).ToList(),
+                Fields = d.Fields.Where(f => f.DeniedBy(s) is null).ToList(),
             })
             .Where(d => d.Fields.Count > 0)
             .ToList();

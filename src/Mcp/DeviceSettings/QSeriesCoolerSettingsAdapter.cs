@@ -63,6 +63,8 @@ public sealed class QSeriesCoolerSettingsAdapter : IDeviceSettingsAdapter
 
     public string Family => "qseries";
 
+    public bool Owns(string deviceId) => _port.Connected && deviceId == _port.DeviceId;
+
     public IReadOnlyList<McpDeviceSettingsDevice> Describe()
     {
         if (!_port.Connected || string.IsNullOrEmpty(_port.DeviceId))
@@ -80,8 +82,8 @@ public sealed class QSeriesCoolerSettingsAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Name = "control_mode", Type = "enum", Value = mode, Options = new List<string>(Modes), Capability = McpCapability.Devices, Description = "Who drives the pump: Software (Nexus), Motherboard (PWM), Firmware (onboard curve) or Mix." },
-                    new McpDeviceSettingField { Name = "turbo", Type = "bool", Value = _port.TurboOn ? "true" : "false", Capability = McpCapability.Devices, Description = "Unlocks the pump's full speed range." },
+                    new McpDeviceSettingField { Name = "control_mode", Type = "enum", Value = mode, Options = new List<string>(Modes), Capability = McpCapability.Devices, AlsoRequires = McpCapability.Cooling, Description = "Who drives the pump: Software (Nexus), Motherboard (PWM), Firmware (onboard curve) or Mix." },
+                    new McpDeviceSettingField { Name = "turbo", Type = "bool", Value = _port.TurboOn ? "true" : "false", Capability = McpCapability.Devices, AlsoRequires = McpCapability.Cooling, Description = "Unlocks the pump's full speed range." },
                 },
             },
         };

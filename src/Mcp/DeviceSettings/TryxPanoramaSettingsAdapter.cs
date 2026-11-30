@@ -57,6 +57,8 @@ public sealed class TryxPanoramaSettingsAdapter : IDeviceSettingsAdapter
 
     public string Family => "tryx";
 
+    public bool Owns(string deviceId) => deviceId == DeviceId;
+
     public IReadOnlyList<McpDeviceSettingsDevice> Describe()
     {
         if (!_port.Connected)
@@ -73,7 +75,7 @@ public sealed class TryxPanoramaSettingsAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Name = "brightness", Type = "int", Value = _port.Brightness.ToString(CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", Description = "Screen brightness." },
+                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "brightness", Type = "int", Value = _port.Brightness.ToString(CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", Description = "Screen brightness." },
                     new McpDeviceSettingField { Name = "screen", Type = "bool", Value = _port.ScreenEnabled ? "true" : "false", Capability = McpCapability.Devices, Description = "Screen on or off." },
                     new McpDeviceSettingField { Name = "rotation", Type = "enum", Value = _port.Rotation.ToString(CultureInfo.InvariantCulture), Options = new List<string>(Rotations), Unit = "degrees", Capability = McpCapability.Devices, Description = "Clockwise degrees Nexus turns the overlay and new uploads for a rotated mount." },
                     new McpDeviceSettingField { Name = "sleep_when_locked", Type = "bool", Value = _port.SleepWhenLocked ? "true" : "false", Capability = McpCapability.Devices, Description = "Dim the screen while the PC is locked." },

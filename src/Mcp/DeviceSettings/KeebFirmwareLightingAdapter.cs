@@ -23,10 +23,13 @@ public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
         "brightness of its zones in the lighting-device family is the one that changes what the user sees.";
 
     private readonly IKeebProvider _keeb;
+    private readonly object _writeLock = new();
 
     public KeebFirmwareLightingAdapter(IKeebProvider keeb) { _keeb = keeb; }
 
     public string Family => "keeb";
+
+    public bool Owns(string deviceId) => deviceId == DeviceId;
 
     public IReadOnlyList<McpDeviceSettingsDevice> Describe()
     {
@@ -45,10 +48,10 @@ public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Name = "brightness", Type = "int", Value = s.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", Description = BrightnessDescription },
-                    new McpDeviceSettingField { Name = "effect", Type = "enum", Value = s.AnimationMode, Options = new List<string>(Effects) },
-                    new McpDeviceSettingField { Name = "speed", Type = "enum", Value = s.Speed, Options = new List<string>(Speeds) },
-                    new McpDeviceSettingField { Name = "direction", Type = "enum", Value = s.Direction, Options = new List<string>(Directions) },
+                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "brightness", Type = "int", Value = s.Brightness.ToString(System.Globalization.CultureInfo.InvariantCulture), Min = 0, Max = 100, Unit = "percent", Description = BrightnessDescription },
+                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "effect", Type = "enum", Value = s.AnimationMode, Options = new List<string>(Effects) },
+                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "speed", Type = "enum", Value = s.Speed, Options = new List<string>(Speeds) },
+                    new McpDeviceSettingField { Capability = McpCapability.Lighting, Name = "direction", Type = "enum", Value = s.Direction, Options = new List<string>(Directions) },
                 },
             },
         };
@@ -56,24 +59,30 @@ public sealed class KeebFirmwareLightingAdapter : IDeviceSettingsAdapter
 
     public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
     {
-        var s = _keeb.GetSettings();
-        var body = new SetFirmwareLightingBody
+        // The provider takes all four fields at once and has no partial update, so the lock only orders
+        // concurrent AI calls; a dashboard write between the read and the write can still be overwritten.
+        lock (_writeLock)
         {
-            AnimationMode = s.AnimationMode,
-            Speed = s.Speed,
-            Direction = s.Direction,
-            Brightness = s.Brightness,
-        };
-        switch (field)
-        {
-            case "brightness": body.Brightness = int.Parse(value, System.Globalization.CultureInfo.InvariantCulture); break;
-            case "effect": body.AnimationMode = value; break;
-            case "speed": body.Speed = value; break;
-            case "direction": body.Direction = value; break;
-            default: return Task.FromResult<string?>($"Unknown field '{field}'.");
+            var s = _keeb.GetSettings();
+            var body = new SetFirmwareLightingBody
+            {
+                AnimationMode = s.AnimationMode,
+                Speed = s.Speed,
+                Direction = s.Direction,
+                Brightness = s.Brightness,
+            };
+            switch (field)
+            {
+                case "brightness": body.Brightness = int.Parse(value, System.Globalization.CultureInfo.InvariantCulture); break;
+                case "effect": body.AnimationMode = value; break;
+                case "speed": body.Speed = value; break;
+                case "direction": body.Direction = value; break;
+                default: return Task.FromResult<string?>($"Unknown field '{field}'.");
+            }
+
+            _keeb.SetFirmwareLighting(body);
         }
 
-        _keeb.SetFirmwareLighting(body);
         return Task.FromResult<string?>(null);
     }
 }

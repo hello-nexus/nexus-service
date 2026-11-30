@@ -17,6 +17,7 @@ public sealed class CnvsSettingsAdapter : IDeviceSettingsAdapter
 
     private readonly IDeviceProvider _provider;
     private readonly Func<bool> _isConnected;
+    private readonly object _writeLock = new();
 
     public CnvsSettingsAdapter(IDeviceProvider provider, Func<bool> isConnected)
     {
@@ -25,6 +26,8 @@ public sealed class CnvsSettingsAdapter : IDeviceSettingsAdapter
     }
 
     public string Family => "cnvs";
+
+    public bool Owns(string deviceId) => deviceId == DeviceId;
 
     public IReadOnlyList<McpDeviceSettingsDevice> Describe()
     {
@@ -48,7 +51,7 @@ public sealed class CnvsSettingsAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField { Name = "play_animation", Type = "bool", Value = s.PlayAnimation ? "true" : "false", Capability = McpCapability.Devices, Description = "The firmware's boot animation." },
+                    new McpDeviceSettingField { Name = "disable_connection_animation", Type = "bool", Value = s.PlayAnimation ? "true" : "false", Capability = McpCapability.Devices, Description = "True turns off the animation the CNVS plays when it connects." },
                     new McpDeviceSettingField { Name = "play_when_pc_off", Type = "bool", Value = s.PlayWhenPCOff ? "true" : "false", Capability = McpCapability.Devices, Description = "Keep the LEDs on while the PC is off." },
                 },
             },
@@ -57,17 +60,23 @@ public sealed class CnvsSettingsAdapter : IDeviceSettingsAdapter
 
     public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
     {
-        // The route writes both toggles at once, so the untouched one is carried over.
-        var current = _provider.GetCnvs();
-        var body = new SetCnvsSettingsBody { PlayAnimation = current.PlayAnimation, PlayWhenPCOff = current.PlayWhenPCOff };
-        switch (field)
+        // The route writes both toggles at once, so the untouched one is carried over. The provider has no
+        // partial update, so the lock only orders concurrent AI calls; a dashboard write landing between the
+        // read and the write can still be overwritten with its older value.
+        lock (_writeLock)
         {
-            case "play_animation": body.PlayAnimation = value == "true"; break;
-            case "play_when_pc_off": body.PlayWhenPCOff = value == "true"; break;
-            default: return Task.FromResult<string?>($"Unknown field '{field}'.");
+            var current = _provider.GetCnvs();
+            var body = new SetCnvsSettingsBody { PlayAnimation = current.PlayAnimation, PlayWhenPCOff = current.PlayWhenPCOff };
+            switch (field)
+            {
+                case "disable_connection_animation": body.PlayAnimation = value == "true"; break;
+                case "play_when_pc_off": body.PlayWhenPCOff = value == "true"; break;
+                default: return Task.FromResult<string?>($"Unknown field '{field}'.");
+            }
+
+            _provider.SetCnvs(body);
         }
 
-        _provider.SetCnvs(body);
         return Task.FromResult<string?>(null);
     }
 }
