@@ -262,10 +262,10 @@ public class CorsairLinkLcdTests
 
         // One miss keeps the handle; a run of them drops it.
         device.Gone = true;
-        Assert.False(lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0xFF }));
+        Assert.False(lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0xFE }));
         Assert.True(lcd.HasDevice);
-        Assert.False(lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0xFF }));
-        Assert.False(lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0xFF }));
+        Assert.False(lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0xFD }));
+        Assert.False(lcd.SendFrame(new byte[] { 0xFF, 0xD8, 0xFC }));
         Assert.False(lcd.HasDevice);
 
         // Re-enumerated: attach again, and the first frame turns host mode back on.

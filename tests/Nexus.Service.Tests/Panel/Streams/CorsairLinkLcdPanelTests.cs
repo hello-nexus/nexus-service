@@ -178,6 +178,7 @@ public class CorsairLinkLcdPanelTests
     {
         public List<byte[]> Writes { get; } = new();
         public List<byte[]> Features { get; } = new();
+        public bool FailWrites { get; set; }
 
         public int VendorId => CorsairLinkLcd.LcdVendorId;
         public int ProductId => CorsairLinkLcd.AioPid;
@@ -193,6 +194,7 @@ public class CorsairLinkLcdPanelTests
         }
         public bool Write(ReadOnlySpan<byte> report)
         {
+            if (FailWrites) return false;
             Writes.Add(report.ToArray());
             return true;
         }
