@@ -279,7 +279,7 @@ public class LiveLedColorsTests
             sections.Add(frame[pos..(pos + n)]);
             pos += n;
         }
-        Assert.Equal(length, pos);
+        Assert.True(pos <= length);
         return sections;
     }
 
@@ -304,6 +304,23 @@ public class LiveLedColorsTests
         // No writer reports for these, so the dashboard gets a zero-length section.
         Assert.Empty(parsed[1]);
         Assert.Empty(parsed[2]);
+    }
+
+    [Fact]
+    public void Composer_TrailerCarriesTheEngineColorsBeforeBrightness()
+    {
+        var src = Source();
+        var driven = FrameWith(src);
+        var devices = new[] { driven };
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Report("f", driven.LedBytes, Leds, 0.5, DeviceColorAdjust.Identity);
+
+        var dst = Array.Empty<byte>();
+        var length = LiveLedFrameComposer.Compose(WireFrame(devices, new byte[3]), devices, sink, ref dst);
+        var driveEnd = 5 + 3 + 1 + 3 + (Parse(dst, length)[0].Length);
+        Assert.Equal(1, dst[driveEnd]);
+        Assert.Equal(src, dst[(driveEnd + 4)..length]);
+        Assert.NotEqual(src, Parse(dst, length)[0]);
     }
 
     [Fact]
