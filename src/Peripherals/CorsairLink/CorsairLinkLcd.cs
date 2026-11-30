@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.Security.Cryptography;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Platform;
 
@@ -175,6 +177,7 @@ public sealed class CorsairLinkLcd
             _device = opened;
             _serial = lcdDev.Serial;
             _attached = true;
+            ForgetLastSent();
             System.Threading.Interlocked.Increment(ref _attachGeneration);
         }
     }
@@ -217,6 +220,7 @@ public sealed class CorsairLinkLcd
         _serial = null;
         _claimed = false;
         _hostMode = false;
+        ForgetLastSent();
     }
 
     /// <summary>
@@ -243,6 +247,7 @@ public sealed class CorsairLinkLcd
             }
             _claimed = false;
             _hostMode = false;
+            ForgetLastSent();
             _device.Dispose();
             _device = null;
             _attached = false;
@@ -261,6 +266,26 @@ public sealed class CorsairLinkLcd
         {
             if (_device is null) return false;
 
+            var payload = jpeg;
+            var replacement = false;
+            if (_poisoned.Count > 0)
+            {
+                var resolved = ResolveReplacement(jpeg);
+                if (resolved is not null)
+                {
+                    payload = resolved;
+                    replacement = true;
+                }
+            }
+            // The glass already shows these bytes; a repeat only risks the wedge. The periodic
+            // resend stays well inside the firmware's own-screen fallback.
+            if (_lastSentLength == payload.Length
+                && NowMs() - _lastSentMs < KeepaliveResendMs
+                && payload.SequenceEqual(_lastSent.AsSpan(0, _lastSentLength)))
+            {
+                return true;
+            }
+
             _claimed = true;
             if (!_hostMode)
             {
@@ -268,7 +293,7 @@ public sealed class CorsairLinkLcd
             }
             var lcdSlice = _writeBuffer.AsSpan(0, LcdBufferSize);
             var offset = 0;
-            var total = jpeg.Length;
+            var total = payload.Length;
             var chunkIndex = 0;
             var slowChunk = -1;
             var slowTicks = 0L;
@@ -284,7 +309,7 @@ public sealed class CorsairLinkLcd
 
                 lcdSlice.Clear();
                 FillChunkHeader(lcdSlice, chunkIndex, chunkSize, isLast);
-                jpeg.Slice(offset, chunkSize).CopyTo(lcdSlice.Slice(LcdHeaderSize));
+                payload.Slice(offset, chunkSize).CopyTo(lcdSlice.Slice(LcdHeaderSize));
 
                 var writeStart = Stopwatch.GetTimestamp();
                 var wrote = _device.Write(_writeBuffer);
@@ -303,6 +328,7 @@ public sealed class CorsairLinkLcd
                 if (!wrote)
                 {
                     if (slowCount > 0) ReportStall(slowStartTs, slowTicks, total, slowChunk, slowCount, slowThread, ok: false, _device.LastWriteError);
+                    NoteWedgeSuspect(payload, replacement);
                     if (++_failedWrites >= FailedWritesBeforeDrop) DropDevice();
                     return false;
                 }
@@ -312,7 +338,132 @@ public sealed class CorsairLinkLcd
                 chunkIndex++;
             }
             if (slowCount > 0) ReportStall(slowStartTs, slowTicks, total, slowChunk, slowCount, slowThread, ok: true, 0);
+            if (slowTicks >= FatalStallTicks)
+            {
+                NoteWedgeSuspect(payload, replacement);
+                ForgetLastSent();
+            }
+            else
+            {
+                RememberSent(payload);
+            }
             return true;
+        }
+    }
+
+    /// <summary>A JPEG byte-identical to the last one sent is skipped until this long has passed, then sent again as a keepalive.</summary>
+    internal const long KeepaliveResendMs = 5000;
+    // One write blocking this long is the wedge's signature even when it eventually completes.
+    private static readonly long FatalStallTicks = Stopwatch.Frequency;
+    private const int MaxTrackedFrames = 16;
+    internal const int MaxSavedFrames = 5;
+    internal const string WedgeFilePrefix = "corsair-lcd-wedge-";
+    internal const string WedgeFilePattern = WedgeFilePrefix + "*.b64.txt";
+    // Each step down changes every entropy-coded byte, so a content-dependent wedge is not repeated.
+    internal static readonly int[] RetryQualities = { 80, 75, 70, 65, 60 };
+
+    private byte[] _lastSent = Array.Empty<byte>();
+    private int _lastSentLength;
+    private long _lastSentMs;
+    // Hashes of JPEGs whose send failed or stalled; never put on the wire again.
+    private readonly HashSet<string> _poisoned = new();
+    private readonly Dictionary<string, RetryState> _retries = new();
+
+    private sealed class RetryState
+    {
+        public int Step;
+        public byte[]? Bytes;
+    }
+
+    /// <summary>Clock for the keepalive resend; tests replace it.</summary>
+    internal Func<long> NowMs { get; set; } = static () => Environment.TickCount64;
+
+    /// <summary>Where failing frames are saved; null means the service log folder, which the support bundle collects.</summary>
+    internal string? WedgeDirectory { get; set; }
+
+    private void RememberSent(ReadOnlySpan<byte> payload)
+    {
+        if (_lastSent.Length < payload.Length)
+        {
+            _lastSent = new byte[payload.Length];
+        }
+        payload.CopyTo(_lastSent);
+        _lastSentLength = payload.Length;
+        _lastSentMs = NowMs();
+    }
+
+    // What the glass shows is unknown after a failure, a re-open or a screen select, so the next frame goes out.
+    private void ForgetLastSent() => _lastSentLength = 0;
+
+    internal static string HashFrame(ReadOnlySpan<byte> jpeg) =>
+        Convert.ToHexString(SHA256.HashData(jpeg).AsSpan(0, 8)).ToLowerInvariant();
+
+    // Null when this JPEG is fine to send as is.
+    private byte[]? ResolveReplacement(ReadOnlySpan<byte> jpeg)
+    {
+        var hash = HashFrame(jpeg);
+        if (!_poisoned.Contains(hash)) return null;
+        if (!_retries.TryGetValue(hash, out var state))
+        {
+            state = new RetryState();
+            _retries[hash] = state;
+        }
+        while (true)
+        {
+            state.Bytes ??= JpegRequality.Reencode(jpeg, RetryQualities[state.Step]);
+            if (state.Bytes is null) return null;
+            if (!_poisoned.Contains(HashFrame(state.Bytes)) || state.Step >= RetryQualities.Length - 1)
+            {
+                return state.Bytes;
+            }
+            state.Step++;
+            state.Bytes = null;
+        }
+    }
+
+    private void NoteWedgeSuspect(ReadOnlySpan<byte> payload, bool replacement)
+    {
+        ForgetLastSent();
+        if (_poisoned.Count >= MaxTrackedFrames)
+        {
+            _poisoned.Clear();
+            _retries.Clear();
+        }
+        var hash = HashFrame(payload);
+        _poisoned.Add(hash);
+        string quality;
+        if (replacement)
+        {
+            quality = "retry";
+        }
+        else
+        {
+            quality = "src";
+            _retries[hash] = new RetryState();
+        }
+        SaveFailedFrame(payload, hash, quality);
+    }
+
+    private void SaveFailedFrame(ReadOnlySpan<byte> payload, string hash, string quality)
+    {
+        try
+        {
+            var dir = WedgeDirectory ?? ServiceLog.LogsDirectory;
+            Directory.CreateDirectory(dir);
+            var name = $"{WedgeFilePrefix}{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}-{payload.Length}B-q{quality}-{hash}.b64.txt";
+            var path = Path.Combine(dir, name);
+            File.WriteAllText(path, Convert.ToBase64String(payload));
+            var files = Directory.GetFiles(dir, WedgeFilePattern);
+            Array.Sort(files, StringComparer.Ordinal);
+            for (var i = 0; i < files.Length - MaxSavedFrames; i++)
+            {
+                File.Delete(files[i]);
+            }
+            ServiceLog.Warn($"[corsair-lcd] frame {hash} ({payload.Length} B, q={quality}) failed or stalled; saved to {path}, its next send is re-encoded");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ServiceLog.Warn($"[corsair-lcd] frame {hash} ({payload.Length} B) failed or stalled; could not save it: {ex.Message}");
         }
     }
 
@@ -358,6 +509,7 @@ public sealed class CorsairLinkLcd
         {
             if (_device is null) return false;
             _claimed = true;
+            ForgetLastSent();
             return _device.SetFeature(BuildRotationReport(value));
         }
     }
@@ -378,6 +530,7 @@ public sealed class CorsairLinkLcd
         {
             if (_device is null) return false;
             _storing = true;
+            ForgetLastSent();
             try
             {
                 return StoreImageLocked(_device, file);
@@ -426,6 +579,7 @@ public sealed class CorsairLinkLcd
         {
             if (_device is null) return false;
             ShowsStoredImage = storedImage;
+            ForgetLastSent();
             var painting = _hostMode;
             var source = storedImage ? (byte)0x00 : (byte)0x01;
             var ok = _device.SetFeature(HostModeOn)

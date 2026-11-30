@@ -269,7 +269,7 @@ public static class SupportBundleExtras
     internal const string InstallerAppId = "8F2E3A4D-9C5B-4E7A-B1F8-3C2A5E9D0F12";
 
     /// <summary>Non-.log diagnostics that land in the logs dir. helper-disable.txt is not here: <see cref="OverrideFiles"/> already carries it.</summary>
-    internal static readonly string[] ExtraLogPatterns = { "qseries-home-diag-*.txt", "lighting-bench-*.json", "lighting-bench-*.txt" };
+    internal static readonly string[] ExtraLogPatterns = { "qseries-home-diag-*.txt", "lighting-bench-*.json", "lighting-bench-*.txt", Peripherals.CorsairLink.CorsairLinkLcd.WedgeFilePattern };
 
     internal static bool IsExtraLogCandidate(string path) => !path.EndsWith(".child.json", StringComparison.OrdinalIgnoreCase);
 
