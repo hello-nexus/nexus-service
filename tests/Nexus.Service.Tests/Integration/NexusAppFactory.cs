@@ -27,6 +27,7 @@ namespace Nexus.Service.Tests.Integration;
 public class NexusAppFactory : WebApplicationFactory<Program>
 {
     private readonly string _configDir;
+    public string ConfigDir => _configDir;
 
     /// <summary>Per-factory settings.json path (temp). Survives for the host's lifetime.</summary>
     public string SettingsPath { get; }
@@ -101,6 +102,17 @@ public class NexusAppFactory : WebApplicationFactory<Program>
             // Wingman's stream lives under the machine data root; keep it in the temp dir too.
             services.RemoveAll<Nexus.Service.Wingman.WingmanStreamStore>();
             services.AddSingleton(new Nexus.Service.Wingman.WingmanStreamStore(Path.Combine(_configDir, "wingman", "stream.json")));
+
+            // Calendar sources and cache live under the data root and its sync would reach the network.
+            services.RemoveAll<Nexus.Service.Calendar.ICalendarFetcher>();
+            services.RemoveAll<Nexus.Service.Calendar.CalendarService>();
+            services.AddSingleton<Calendar.FakeCalendarFetcher>();
+            services.AddSingleton<Nexus.Service.Calendar.ICalendarFetcher>(sp => sp.GetRequiredService<Calendar.FakeCalendarFetcher>());
+            services.AddSingleton(sp => new Nexus.Service.Calendar.CalendarService(_configDir, sp.GetRequiredService<Nexus.Service.Calendar.ICalendarFetcher>()));
+
+            // Reminders persist under the data root.
+            services.RemoveAll<Nexus.Service.Reminders.ReminderService>();
+            Nexus.Service.DependencyInjection.NexusServiceCollectionExtensions.AddNexusReminders(services, _configDir);
 
             // Isolate config (the auth token + all settings) to a per-factory
             // temp file so integration tests never read or mutate the

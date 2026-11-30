@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
+using Nexus.Service.Lighting.Engine.Effects;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
 using Xunit;
@@ -98,6 +100,97 @@ public class Slv3LightingFrameWriterTests
 
         // Header packet sent 4x plus at least one data packet.
         Assert.True(RgbSyncFrames(tx).Count >= 5);
+    }
+
+    // An engine with an effect set holds a chain whose frame is unrendered. The loop renders its first tick and then
+    // sleeps for the long period, so frames the test swaps in stay exactly as the rebuild left them.
+    private static async Task StartActiveEngine(LightingEngine engine)
+    {
+        engine.FrameIntervalMs = 600_000;
+        var first = new TaskCompletionSource<bool>();
+        engine.FramePublished += () => first.TrySetResult(true);
+        engine.SetEffect(new FlatColorEffect(0, 0, 0));
+        await Task.WhenAny(first.Task, Task.Delay(5000));
+        Assert.True(first.Task.IsCompletedSuccessfully);
+    }
+
+    [Fact]
+    public async Task Tick_does_not_upload_black_for_a_chain_with_no_engine_frame()
+    {
+        var (_, _, tx, _, engine, writer, frames) = CreateBoundSetup();
+        try
+        {
+            await StartActiveEngine(engine);
+            // The engine's device list lacks this chain's frame (a rebuild is pending).
+            engine.UpdateDevices(new[] { new DeviceFrame(0, "other-device", 4) });
+            frames[0].Fill(159, 0, 113);
+            frames[0].Publish();
+
+            writer.Tick();
+
+            Assert.Empty(RgbSyncFrames(tx));
+        }
+        finally
+        {
+            engine.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task Tick_holds_a_chain_whose_rebuilt_frame_lands_before_the_engine_paints_it()
+    {
+        var (_, _, tx, _, engine, writer, frames) = CreateBoundSetup();
+        try
+        {
+            await StartActiveEngine(engine);
+            FillAll(frames, 159, 0, 113);
+            writer.Tick();
+            var sent = RgbSyncFrames(tx).Count;
+            Assert.True(sent > 0);
+
+            // A neighbor left and rejoined: the chain's frame is rebuilt zeroed and unpublished.
+            var fresh = frames.ConvertAll(f => new DeviceFrame(f.Index, f.Id, f.LedCount));
+            engine.UpdateDevices(fresh.ToArray());
+            writer.Tick();
+            writer.Tick();
+            Assert.Equal(sent, RgbSyncFrames(tx).Count);
+
+            // Once the engine paints it, the new color streams.
+            FillAll(fresh, 0, 255, 0);
+            writer.Tick();
+            Assert.True(RgbSyncFrames(tx).Count > sent);
+        }
+        finally
+        {
+            engine.Stop();
+        }
+    }
+
+    [Fact]
+    public void Tick_streams_black_to_a_new_chain_while_lighting_is_off()
+    {
+        var (_, _, tx, _, engine, writer, frames) = CreateBoundSetup();
+        // No effect (lighting Off): a chain that binds now gets black, as before.
+        engine.UpdateDevices(frames.ConvertAll(f => new DeviceFrame(f.Index, f.Id, f.LedCount)).ToArray());
+
+        writer.Tick();
+
+        Assert.True(RgbSyncFrames(tx).Count > 0);
+    }
+
+    [Fact]
+    public void Tick_still_sends_a_published_black_frame()
+    {
+        var (_, _, tx, _, _, writer, frames) = CreateBoundSetup();
+        FillAll(frames, 159, 0, 113);
+        writer.Tick();
+        var sent = RgbSyncFrames(tx).Count;
+
+        // The engine's suspend fade and a user-chosen black both publish zeros.
+        FillAll(frames, 0, 0, 0);
+        writer.Tick();
+
+        Assert.True(RgbSyncFrames(tx).Count > sent);
     }
 
     [Fact]
@@ -238,7 +331,10 @@ public class Slv3LightingFrameWriterTests
         var store = new InMemoryConfigStore();
         var provider = new Slv3LightingDeviceProvider(hub, store, identify);
         var engine = new LightingEngine();
-        engine.UpdateDevices(provider.BuildFrames(0).ToArray());
+        var frames = provider.BuildFrames(0).ToArray();
+        // The engine has rendered a first (black) frame by the time the writer streams from it.
+        foreach (var frame in frames) frame.Publish();
+        engine.UpdateDevices(frames);
         var writer = new Slv3LightingFrameWriter(engine, hub, store, identify, provider, clock);
         return (hub, tx, store, engine, writer);
     }
@@ -494,6 +590,65 @@ public class Slv3LightingFrameWriterTests
         Assert.True(tx.SentFrames.Count > countAfterFirst);
     }
 
+    [Theory]
+    [InlineData(1, 132, 1, 700)]
+    [InlineData(5, 702, 5, 3699)]
+    [InlineData(8, 798, 6, 4391)]
+    public void WindowPlan_sizes_the_round_to_half_the_air_budget(int chains, int leds, int stretch, int cycleMs)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
+        Assert.Equal(stretch, plan.Stretch);
+        Assert.Equal(cycleMs, plan.CycleMs, 0);
+    }
+
+    [Theory]
+    [InlineData(1, 3, 2)]
+    [InlineData(2, 2, 1)]
+    [InlineData(3, 1, 1)]
+    public void Window_lead_and_safety_keep_their_time_as_the_interval_stretches(int stretch, int lead, int safety)
+    {
+        Assert.Equal(lead, Slv3LightingFrameWriter.LeadFramesFor(stretch));
+        Assert.Equal(safety, Slv3LightingFrameWriter.SafetyFramesFor(stretch));
+    }
+
+    [Fact]
+    public void Tick_pushes_one_live_chain_per_tick_and_serves_the_longest_waiting_next()
+    {
+        var now = 0L;
+        var (hub, net, tx) = Slv3TestHub.CreateConnected();
+        var macs = new[] { "AA0000000001", "AA0000000002", "AA0000000003" };
+        foreach (var mac in macs)
+        {
+            net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = Convert.FromHexString(mac), MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
+        }
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        var provider = new Slv3LightingDeviceProvider(hub, store, identify);
+        var frames = new List<DeviceFrame>(provider.BuildFrames(0));
+        var engine = new LightingEngine();
+        engine.UpdateDevices(frames.ToArray());
+        var writer = new Slv3LightingFrameWriter(engine, hub, store, identify, provider, () => now);
+
+        var counts = new List<int>();
+        for (var tick = 0; tick < 3; tick++)
+        {
+            FillAll(frames, (byte)(10 + tick), 20, 30);
+            now += 1000 * TimeSpan.TicksPerMillisecond;
+            writer.Tick();
+            counts.Add(RgbSyncFrames(tx).Count);
+        }
+        var perPush = counts[0];
+        Assert.True(perPush > 0);
+        Assert.Equal(new[] { perPush, 2 * perPush, 3 * perPush }, counts);
+        var payloads = ReassembleRfPayloads(tx);
+        foreach (var mac in macs)
+        {
+            var bytes = Convert.FromHexString(mac);
+            Assert.Contains(payloads, p => p.AsSpan().IndexOf(bytes) >= 0);
+        }
+    }
+
     [Fact]
     public void Tick_rate_limits_rapid_pushes_on_the_shared_rf_link()
     {
@@ -588,5 +743,194 @@ public class Slv3LightingFrameWriterTests
 
         writer.Tick();
         Assert.True(tx.SentFrames.Count > countAfterFirst);
+    }
+
+    // Smooth gradients with noise: the shape of a plasma window, which barely compresses.
+    private static byte[] NoisyGradientWindow(int leds)
+    {
+        var rng = new Random(11);
+        var data = new byte[Slv3LightingFrameWriter.WindowFrames * leds * 3];
+        for (var i = 0; i < data.Length; i++)
+        {
+            data[i] = (byte)(((i / 3) * 5 + i / (leds * 3) * 17 + rng.Next(0, 160)) & 0xFF);
+        }
+        return data;
+    }
+
+    [Fact]
+    public void ReduceWindow_keeps_the_loop_span_and_places_each_group_in_its_slot()
+    {
+        const int Leds = 2;
+        const long First = 1001;
+        var full = new byte[Slv3LightingFrameWriter.WindowFrames * Leds * 3];
+        for (var j = 0; j < Slv3LightingFrameWriter.WindowFrames; j++)
+        {
+            Array.Fill(full, (byte)j, Slv3LightingFrameWriter.WindowSlot(First + j) * Leds * 3, Leds * 3);
+        }
+
+        var reduced = Slv3LightingFrameWriter.ReduceWindow(full, Leds, First, 2);
+
+        Assert.Equal(15 * Leds * 3, reduced.Length);
+        for (var group = 501L; group < 501 + 15; group++)
+        {
+            var sourceFrame = group * 2;
+            var expected = (byte)(sourceFrame - First);
+            Assert.Equal(expected, reduced[(int)(group % 15) * Leds * 3]);
+        }
+    }
+
+    [Fact]
+    public async Task A_plasma_like_174_led_window_steps_down_uploads_and_is_remembered()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var full = NoisyGradientWindow(174);
+        Assert.Throws<InvalidOperationException>(() => TinyUz.Compress(full));
+
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 174, 1001, 1, 53);
+        Assert.True(await st.Upload);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, st.UploadResult);
+        Assert.Equal(2, st.UploadDivisor);
+
+        st.UploadStretch = 1;
+        st.UploadFirstFrame = 1001;
+        writer.CollectUpload(mac, st);
+        Assert.Equal(1002, st.WindowFirstFrame);
+        Assert.False(st.Failing);
+    }
+
+    [Fact]
+    public async Task A_small_chain_window_uploads_unchanged()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        Assert.True(await writer.UploadWindowAsync(Convert.ToHexString(FanMac), st, new byte[30 * 40 * 3], 40, 1001, 1, 53));
+        Assert.Equal(1, st.UploadDivisor);
+    }
+
+    [Fact]
+    public async Task A_size_refusal_at_the_floor_is_not_a_write_failure()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var chainKey = Slv3LightingDeviceProvider.DeviceIdFor(mac);
+        LightingWriteHealth.Shared.Forget(chainKey);
+        var full = new byte[Slv3LightingFrameWriter.WindowFrames * 800 * 3];
+        new Random(3).NextBytes(full);
+
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 800, 1001, 1, 53);
+        Assert.False(await st.Upload);
+        Assert.Equal(Slv3Hub.WindowUploadResult.TooLarge, st.UploadResult);
+        writer.CollectUpload(mac, st);
+
+        Assert.False(st.Failing);
+        Assert.Equal(long.MinValue, st.WindowFirstFrame);
+        Assert.False(LightingWriteHealth.Shared.IsFailing(chainKey));
+    }
+
+    [Fact]
+    public void ReduceWindow_by_three_samples_the_group_midpoint_and_clamps_at_the_window_ends()
+    {
+        const long First = 1000;
+        var full = new byte[Slv3LightingFrameWriter.WindowFrames * 3];
+        for (var j = 0; j < Slv3LightingFrameWriter.WindowFrames; j++)
+        {
+            Array.Fill(full, (byte)j, Slv3LightingFrameWriter.WindowSlot(First + j) * 3, 3);
+        }
+
+        var reduced = Slv3LightingFrameWriter.ReduceWindow(full, 1, First, 3);
+
+        Assert.Equal(10 * 3, reduced.Length);
+        // The first group samples its midpoint frame; the last group runs past the window and clamps to its final frame.
+        Assert.Equal(3, reduced[(int)(334 % 10) * 3]);
+        Assert.Equal(29, reduced[(int)(343 % 10) * 3]);
+    }
+
+    private static Slv3LightingFrameWriter.ChainRolling Joinable(double lastUploadMs, double retryAtMs = 0) =>
+        new() { Joinable = true, LastUploadStartMs = lastUploadMs, RetryAtMs = retryAtMs };
+
+    [Fact]
+    public void An_oversized_chain_waiting_out_its_retry_never_holds_the_upload_turn()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var oversized = Joinable(0, retryAtMs: 10_000);
+        var rolling = new[] { oversized, Joinable(100), Joinable(200), Joinable(300) };
+        for (var i = 0; i < rolling.Length; i++) writer._rolling["m" + i] = rolling[i];
+
+        // The three normal chains take the turn in order of waiting even though the oversized one waited longest.
+        Assert.True(writer.IsNextToUpload(rolling[1], 1000));
+        Assert.False(writer.IsNextToUpload(rolling[2], 1000));
+        rolling[1].LastUploadStartMs = 1000;
+        Assert.True(writer.IsNextToUpload(rolling[2], 1000));
+        rolling[2].LastUploadStartMs = 1100;
+        Assert.True(writer.IsNextToUpload(rolling[3], 1000));
+        rolling[3].LastUploadStartMs = 1200;
+        Assert.True(writer.IsNextToUpload(rolling[1], 1300));
+
+        // Once the retry time passes it competes again, as the longest waiting.
+        Assert.True(writer.IsNextToUpload(oversized, 20_000));
+        Assert.False(writer.IsNextToUpload(rolling[1], 20_000));
+    }
+
+    [Fact]
+    public async Task The_learned_divisor_resets_on_a_content_change_and_probes_one_step_lower_periodically()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var full = NoisyGradientWindow(174);
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 174, 1001, 1, 53);
+        await st.Upload;
+        st.UploadStretch = 1;
+        writer.CollectUpload(mac, st);
+        Assert.Equal(2, writer.StartDivisor(mac, st, 0));
+
+        // Within the probe period the remembered divisor is used; once due, one step lower is tried once.
+        var probeAt = st.ProbeAtMs;
+        Assert.Equal(2, writer.StartDivisor(mac, st, probeAt - 1));
+        Assert.Equal(1, writer.StartDivisor(mac, st, probeAt));
+        Assert.Equal(2, writer.StartDivisor(mac, st, probeAt + 1));
+
+        writer.ResetWindowDivisor(mac, st);
+        Assert.Equal(1, writer.StartDivisor(mac, st, probeAt + 2));
+    }
+
+    [Theory]
+    [InlineData(1000)]
+    [InlineData(1001)]
+    [InlineData(1002)]
+    [InlineData(1003)]
+    [InlineData(1004)]
+    [InlineData(1005)]
+    public void The_safety_margin_start_covers_every_divisor_an_upload_may_land_on(long first)
+    {
+        var latest = Slv3LightingFrameWriter.LatestLoopStart(first);
+        for (var d = 1; d <= Slv3LightingFrameWriter.MaxWindowDivisor; d++)
+        {
+            Assert.True(latest >= (first + d - 1) / d * d);
+        }
+    }
+
+    [Fact]
+    public async Task A_refused_probe_steps_back_up_to_the_remembered_divisor_within_the_same_call()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var full = NoisyGradientWindow(174);
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 174, 1001, 1, 53);
+        await st.Upload;
+        st.UploadStretch = 1;
+        writer.CollectUpload(mac, st);
+
+        var probeStart = writer.StartDivisor(mac, st, st.ProbeAtMs);
+        Assert.Equal(1, probeStart);
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 174, 1001, probeStart, 53);
+        Assert.True(await st.Upload);
+        Assert.Equal(2, st.UploadDivisor);
+        writer.CollectUpload(mac, st);
+        Assert.Equal(2, writer.StartDivisor(mac, st, 0));
     }
 }

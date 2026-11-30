@@ -355,6 +355,164 @@ public class FanProfilesTests : IDisposable
         Assert.Equal(defaults.MaxSpeed, preset.Linear.MaxSpeed);
     }
 
+    [Theory]
+    [InlineData("silent", 5.0)]
+    [InlineData("balanced", 3.0)]
+    [InlineData("turbo", 0.5)]
+    public void PresetCurve_SeedsShippedResponseTime(string preset, double seconds)
+    {
+        Assert.Equal(seconds, FanProfiles.PresetDefaults.For(preset).ResponseTime);
+        var curve = FanProfiles.BuildPresetCurve(preset, null);
+        Assert.Equal(seconds, curve.Graph!.ResponseTime);
+        Assert.Equal(seconds, curve.Linear!.ResponseTime);
+    }
+
+    private static CurveDocument PriorTemplate(string preset, double priorSeconds)
+    {
+        var curve = FanProfiles.BuildPresetCurve(preset, null);
+        curve.Graph!.ResponseTime = priorSeconds;
+        curve.Linear!.ResponseTime = priorSeconds;
+        return curve;
+    }
+
+    [Theory]
+    [InlineData("silent", 3.0, 5.0)]
+    [InlineData("balanced", 1.5, 3.0)]
+    public void UntouchedPriorPresetCurve_MovesToTheNewResponseTime(string preset, double prior, double current)
+    {
+        _store.Update(s => { s.Cooling.CurvesSeeded = true; s.Cooling.Curves.Add(PriorTemplate(preset, prior)); });
+
+        FanProfiles.SeedDefaultPresetCurves(_fans, _store);
+
+        var curve = Assert.Single(_store.Load().Cooling.Curves);
+        Assert.Equal(current, curve.Graph!.ResponseTime);
+        Assert.Equal(current, curve.Linear!.ResponseTime);
+        Assert.True(FanProfiles.IsPresetCurveAtDefaults(curve));
+    }
+
+    [Fact]
+    public void EditedPriorPresetCurves_AreLeftAsTheyAre()
+    {
+        var moved = PriorTemplate("balanced", 1.5);
+        moved.Graph!.Points[2].Speed += 5;
+        var slower = PriorTemplate("silent", 3.0);
+        slower.Graph!.ResponseTime = 2.0;
+        _store.Update(s => { s.Cooling.CurvesSeeded = true; s.Cooling.Curves.Add(moved); s.Cooling.Curves.Add(slower); });
+
+        Assert.False(FanProfiles.MigratePriorPresetResponseTimes(_store));
+
+        var curves = _store.Load().Cooling.Curves;
+        Assert.Equal(1.5, curves.Single(c => c.Preset == "balanced").Graph!.ResponseTime);
+        Assert.Equal(2.0, curves.Single(c => c.Preset == "silent").Graph!.ResponseTime);
+    }
+
+    [Fact]
+    public void PriorTemplateCurve_ReadsAsDefault_BeforeTheMigrationRuns()
+    {
+        var c = new CoolingSettings { CurvesSeeded = true };
+        c.Curves.Add(PriorTemplate("silent", 3.0));
+        c.Curves.Add(PriorTemplate("balanced", 1.5));
+
+        Assert.All(c.Curves, curve => Assert.True(FanProfiles.IsPresetCurveAtDefaults(curve), curve.Preset));
+        Assert.True(Nexus.Service.Migration.Nexus2RecommendedPreset.IsUntouched(c, "balanced"));
+    }
+
+    [Fact]
+    public void PriorPresetMigration_LeavesALinearBlockWithAnotherValue()
+    {
+        var curve = PriorTemplate("balanced", 1.5);
+        curve.Linear!.ResponseTime = 2.5;
+        _store.Update(s => { s.Cooling.CurvesSeeded = true; s.Cooling.Curves.Add(curve); });
+
+        Assert.True(FanProfiles.MigratePriorPresetResponseTimes(_store));
+
+        var stored = Assert.Single(_store.Load().Cooling.Curves);
+        Assert.Equal(3.0, stored.Graph!.ResponseTime);
+        Assert.Equal(2.5, stored.Linear!.ResponseTime);
+    }
+
+    [Fact]
+    public void InactiveProfileOnThePriorTemplate_MigratesWhenItBecomesActive()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_tempDir, "switch")).FullName;
+        var store = new JsonConfigStore(Path.Combine(dir, "settings.json"));
+        var pm = new ProfileManager(store);
+        try
+        {
+            pm.Initialize();
+            var first = pm.GetActiveEntry()!.Id;
+            var second = pm.CreateProfile("Second").Id;
+            pm.SwitchProfile(second);
+            store.Update(s =>
+            {
+                s.Cooling.CurvesSeeded = true;
+                s.Cooling.Curves.Clear();
+                s.Cooling.Curves.Add(PriorTemplate("silent", 3.0));
+            });
+            pm.SwitchProfile(first);
+            FanProfiles.SeedDefaultPresetCurves(_fans, store);
+            Assert.Equal(3.0, pm.ExportProfile(second)!.Cooling.Curves.Single().Graph!.ResponseTime);
+
+            // The profile-switch path runs the same seed (AppBootstrap.ReapplyAfterProfileSwitch).
+            pm.SwitchProfile(second);
+            FanProfiles.SeedDefaultPresetCurves(_fans, store);
+
+            Assert.Equal(5.0, store.Load().Cooling.Curves.Single().Graph!.ResponseTime);
+        }
+        finally
+        {
+            pm.Dispose();
+            store.Dispose();
+        }
+    }
+
+    [Fact]
+    public void PriorPresetMigration_IsIdempotent()
+    {
+        _store.Update(s => { s.Cooling.CurvesSeeded = true; s.Cooling.Curves.Add(PriorTemplate("silent", 3.0)); });
+
+        Assert.True(FanProfiles.MigratePriorPresetResponseTimes(_store));
+        Assert.False(FanProfiles.MigratePriorPresetResponseTimes(_store));
+        Assert.Equal(5.0, _store.Load().Cooling.Curves[0].Graph!.ResponseTime);
+    }
+
+    [Fact]
+    public void UpgradedInstall_KeepsPresetsDefault_AndStaysUntouchedForNexus2Import()
+    {
+        var dir = Directory.CreateDirectory(Path.Combine(_tempDir, "upgrade")).FullName;
+        foreach (var file in Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Fixtures", "upgrade", "v32-main-t1"), "*.json"))
+        {
+            File.Copy(file, Path.Combine(dir, Path.GetFileName(file)));
+        }
+        var store = new JsonConfigStore(Path.Combine(dir, "settings.json"));
+        var pm = new ProfileManager(store);
+        try
+        {
+            pm.Initialize();
+            var before = store.Load().Cooling.Curves;
+            Assert.Equal(3.0, before.Single(c => c.Preset == "silent").Graph!.ResponseTime);
+            Assert.Equal(1.5, before.Single(c => c.Preset == "balanced").Graph!.ResponseTime);
+
+            FanProfiles.SeedDefaultPresetCurves(_fans, store);
+
+            var cooling = store.Load().Cooling;
+            Assert.Equal(5.0, cooling.Curves.Single(c => c.Preset == "silent").Graph!.ResponseTime);
+            Assert.Equal(3.0, cooling.Curves.Single(c => c.Preset == "balanced").Graph!.ResponseTime);
+            Assert.All(cooling.Curves, c => Assert.True(FanProfiles.IsPresetCurveAtDefaults(c), c.Preset));
+            Assert.True(Nexus.Service.Migration.Nexus2RecommendedPreset.IsUntouched(cooling, cooling.ActivePreset!));
+        }
+        finally
+        {
+            pm.Dispose();
+            store.Dispose();
+        }
+
+        using var reopened = new JsonConfigStore(Path.Combine(dir, "settings.json"));
+        var persisted = reopened.Load().Cooling.Curves;
+        Assert.Equal(5.0, persisted.Single(c => c.Preset == "silent").Graph!.ResponseTime);
+        Assert.Equal(3.0, persisted.Single(c => c.Preset == "balanced").Graph!.ResponseTime);
+    }
+
     [Fact]
     public void DerivePresetFromCurves_ReturnsActivePresetWhenCovering()
     {
@@ -378,6 +536,37 @@ public class FanProfilesTests : IDisposable
             });
         });
         Assert.Equal("custom", FanProfiles.DerivePresetFromCurves(_store, _fans));
+    }
+
+    [Fact]
+    public async Task DerivePresetFromCurves_ReadsUnderTheStoreLockWhileCurvesAreEdited()
+    {
+        FanProfiles.Apply("balanced", _fans, _store);
+        using var stop = new CancellationTokenSource();
+        var writer = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                _store.Update(s =>
+                {
+                    var curve = s.Cooling.Curves.First(c => c.Preset == "balanced");
+                    curve.Outputs.RemoveAll(o => o.Id == "fan1");
+                    curve.Outputs.Add(new CurveOutputDocument { Id = "fan1", Type = "Fan" });
+                });
+            }
+        });
+        try
+        {
+            for (var i = 0; i < 3000; i++)
+            {
+                FanProfiles.DerivePresetFromCurves(_store, _fans);
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            await writer;
+        }
     }
 
     [Fact]
@@ -843,13 +1032,59 @@ public class FanProfilesTests : IDisposable
     }
 
     [Fact]
-    public void IsPinnedByDefault_CoversPumpsGpuFansAndAioChannels()
+    public void IsPinnedByDefault_CoversPumpsAndGpuFansOnly()
     {
         Assert.False(FanProfiles.IsPinnedByDefault(new FanChannel { Id = "case" }));
         Assert.True(FanProfiles.IsPinnedByDefault(new FanChannel { Id = "pump", Kind = FanKinds.Pump }));
         Assert.True(FanProfiles.IsPinnedByDefault(new FanChannel { Id = "gpu", IsGpu = true }));
-        // A radiator fan is an ordinary Fan; it is the AIO membership that locks it.
-        Assert.True(FanProfiles.IsPinnedByDefault(new FanChannel { Id = "rad", IsAio = true }));
+        // A radiator or hub fan port is an ordinary Fan and follows the preset.
+        Assert.False(FanProfiles.IsPinnedByDefault(new FanChannel { Id = "rad", IsAio = true }));
+    }
+
+    [Fact]
+    public void IsPinnedByDefault_PinsHydroShiftIiPumpAndFans_ButNotQSeriesFanPorts()
+    {
+        Assert.True(FanProfiles.IsPinnedByDefault(new FanChannel { Id = "lianli-hydroshift2:fan1", Kind = FanKinds.Fan }));
+        Assert.True(FanProfiles.IsPinnedByDefault(new FanChannel { Id = "lianli-hydroshift2:pump", Kind = FanKinds.Pump }));
+        Assert.False(FanProfiles.IsPinnedByDefault(new FanChannel { Id = "qseries:S1:p2:1", Kind = FanKinds.Fan, IsAio = true }));
+    }
+
+    [Fact]
+    public void ExplicitPinOverride_KeepsAnAioFanPinned_AndCollapsesWhenEqualToDefault()
+    {
+        var rad = new FanChannel { Id = "rad", IsAio = true };
+        Assert.False(FanProfiles.IsPinned(rad, new Dictionary<string, bool>()));
+        Assert.True(FanProfiles.IsPinned(rad, new Dictionary<string, bool> { ["rad"] = true }));
+
+        FanProfiles.SetPinOverride(rad, true, _store);
+        Assert.True(_store.Load().Cooling.FanPinOverrides["rad"]);
+        FanProfiles.SetPinOverride(rad, false, _store);
+        Assert.DoesNotContain("rad", _store.Load().Cooling.FanPinOverrides.Keys);
+    }
+
+    [Theory]
+    [InlineData("silent")]
+    [InlineData("balanced")]
+    [InlineData("turbo")]
+    [InlineData("max")]
+    public void Apply_IncludesAioFanPorts_ButNotPumpsOrGpuFans_AndKeepsAnExplicitPin(string preset)
+    {
+        var fans = new FakeFanProvider(
+            channels: new List<FanChannel>
+            {
+                new() { Id = "case1", Name = "Case Fan 1" },
+                new() { Id = "pump1", Name = "Pump", Kind = FanKinds.Pump, IsAio = true },
+                new() { Id = "rad1", Name = "AIO Fan", IsAio = true },
+                new() { Id = "rad2", Name = "AIO Fan 2", IsAio = true },
+                new() { Id = "gpu1", Name = "GPU Fan 1", IsGpu = true },
+            },
+            temps: new List<TemperatureSource> { new() { Id = "cpu-package", Name = "CPU Package", Category = "CPU" } });
+        FanProfiles.SetPinOverride(fans.GetFanChannels().First(c => c.Id == "rad2"), true, _store);
+
+        FanProfiles.Apply(preset, fans, _store);
+
+        var curve = _store.Load().Cooling.Curves.First(c => c.Preset == preset);
+        Assert.Equal(new[] { "case1", "rad1" }, curve.Outputs.Select(o => o.Id).OrderBy(x => x).ToArray());
     }
 
     [Fact]
@@ -886,8 +1121,7 @@ public class FanProfilesTests : IDisposable
             {
                 new() { Id = "case1", Name = "Case Fan 1" },
                 new() { Id = "pump1", Name = "Pump", Kind = FanKinds.Pump },
-                // Radiator fan on the same cooler: an ordinary Fan, pinned by
-                // its AIO membership rather than by its kind.
+                // Radiator fan on the same cooler: an ordinary Fan that follows presets.
                 new() { Id = "rad1", Name = "AIO Fan", IsAio = true },
                 // The provider decides this from the hardware it enumerated the
                 // channel from, not from the name.
@@ -899,7 +1133,7 @@ public class FanProfilesTests : IDisposable
 
         var turbo = _store.Load().Cooling.Curves.First(c => c.Preset == "turbo");
         // A preset curve reads a CPU sensor, so it must not claim the card's fans.
-        Assert.Equal(new[] { "case1" }, turbo.Outputs.Select(o => o.Id).ToArray());
+        Assert.Equal(new[] { "case1", "rad1" }, turbo.Outputs.Select(o => o.Id).OrderBy(x => x).ToArray());
 
         // An explicit unlock is the user overriding that default, and it sticks.
         var gpu = fans.GetFanChannels().First(c => c.Id == "gpu1");
@@ -909,7 +1143,6 @@ public class FanProfilesTests : IDisposable
         turbo = _store.Load().Cooling.Curves.First(c => c.Preset == "turbo");
         Assert.Contains(turbo.Outputs, o => o.Id == "gpu1");
         Assert.DoesNotContain(turbo.Outputs, o => o.Id == "pump1");
-        Assert.DoesNotContain(turbo.Outputs, o => o.Id == "rad1");
     }
 
     [Fact]

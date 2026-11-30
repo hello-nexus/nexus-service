@@ -53,11 +53,21 @@ public sealed class NetworkSendThrottle : IDisposable
         int hostIntervalMs = 0)
     {
         if (_disposed) return;
+        Interlocked.Increment(ref _submitCount);
         var chan = _channels.GetOrAdd(id, key =>
             CreateChannel(key, Math.Max(1, minIntervalMs), send, hostKey, hostIntervalMs));
         // Capacity-1 DropOldest: a new frame replaces an unsent one (latest wins).
         chan.Ch.Writer.TryWrite(frame);
     }
+
+    private long _submitCount;
+    internal long SubmitCount => Interlocked.Read(ref _submitCount);
+
+    /// <summary>Frames waiting in the device's one-slot queue.</summary>
+    internal int Queued(string id) => _channels.TryGetValue(id, out var chan) ? chan.Ch.Reader.Count : 0;
+
+    /// <summary>True once a frame was ever submitted for the device.</summary>
+    internal bool HasChannel(string id) => _channels.ContainsKey(id);
 
     /// <summary>Stop and forget a device's loop (on unpair / disable).</summary>
     public void Remove(string id)

@@ -43,6 +43,98 @@ public sealed class StreamedPanelStore
     /// </summary>
     public Dictionary<string, StreamedPanelRecord> Load()
     {
+        lock (_cacheLock)
+        {
+            var copy = new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal);
+            foreach (var (key, record) in Cached())
+            {
+                copy[key] = CopyOf(record);
+            }
+            return copy;
+        }
+    }
+
+    private static StreamedPanelRecord CopyOf(StreamedPanelRecord r) => new()
+    {
+        PanelDeviceId = r.PanelDeviceId,
+        MultiInstance = r.MultiInstance,
+        ProfileKind = r.ProfileKind,
+        Fps = r.Fps,
+        BitrateKbps = r.BitrateKbps,
+        WriteBatchFrames = r.WriteBatchFrames,
+    };
+
+    private readonly object _cacheLock = new();
+    private Dictionary<string, StreamedPanelRecord>? _cache;
+    private Dictionary<string, string>? _firmwareKeyByPanelId;
+    private (long Ticks, long Length) _stamp;
+    private long _nextCheckMs;
+
+    /// <summary>How often the file is stat'd for a hand edit; the cache serves every call in between.</summary>
+    internal int RecheckMs { get; set; } = 1000;
+
+    private (long Ticks, long Length) StampOfFile()
+    {
+        try
+        {
+            var info = new FileInfo(_path);
+            return info.Exists ? (info.LastWriteTimeUtc.Ticks, info.Length) : (0, -1);
+        }
+        catch (IOException)
+        {
+            return (0, -1);
+        }
+    }
+
+    // The file is also edited by hand (fps and bitrate overrides), so a changed write time or length drops the cache.
+    private Dictionary<string, StreamedPanelRecord> Cached()
+    {
+        var now = Environment.TickCount64;
+        if (_cache is not null && now >= _nextCheckMs)
+        {
+            _nextCheckMs = now + RecheckMs;
+            if (StampOfFile() != _stamp)
+            {
+                _cache = null;
+            }
+        }
+        if (_cache is null)
+        {
+            _stamp = StampOfFile();
+            _cache = LoadFromDisk();
+            _firmwareKeyByPanelId = FanLcdPanelRotation.IndexFirmwareKeys(_cache);
+            _nextCheckMs = now + RecheckMs;
+        }
+        return _cache;
+    }
+
+    /// <summary>The streamed key of a firmware-rotated screen's panel record, from memory.</summary>
+    public bool TryFindFirmwareKey(string panelDeviceId, out string key)
+    {
+        lock (_cacheLock)
+        {
+            Cached();
+            return _firmwareKeyByPanelId!.TryGetValue(panelDeviceId, out key!);
+        }
+    }
+
+    /// <summary>The panel record id stored under a streamed key.</summary>
+    public bool TryGetPanelId(string key, out string panelDeviceId)
+    {
+        lock (_cacheLock)
+        {
+            if (Cached().TryGetValue(key, out var record) && !string.IsNullOrEmpty(record.PanelDeviceId))
+            {
+                panelDeviceId = record.PanelDeviceId;
+                return true;
+            }
+        }
+        panelDeviceId = "";
+        return false;
+    }
+
+    private Dictionary<string, StreamedPanelRecord> LoadFromDisk()
+    {
         try
         {
             if (!File.Exists(_path))
@@ -74,8 +166,11 @@ public sealed class StreamedPanelStore
     /// </summary>
     public void Save(IReadOnlyDictionary<string, StreamedPanelRecord> records)
     {
-        var snapshot = records as Dictionary<string, StreamedPanelRecord>
-            ?? new Dictionary<string, StreamedPanelRecord>(records, StringComparer.Ordinal);
+        var snapshot = new Dictionary<string, StreamedPanelRecord>(StringComparer.Ordinal);
+        foreach (var (key, record) in records)
+        {
+            snapshot[key] = CopyOf(record);
+        }
         try
         {
             var dir = Path.GetDirectoryName(_path);
@@ -87,6 +182,13 @@ public sealed class StreamedPanelStore
                 snapshot,
                 PersistenceJsonContext.Default.DictionaryStringStreamedPanelRecord);
             AtomicJsonFile.Write(_path, json);
+            lock (_cacheLock)
+            {
+                _cache = snapshot;
+                _firmwareKeyByPanelId = FanLcdPanelRotation.IndexFirmwareKeys(snapshot);
+                _stamp = StampOfFile();
+                _nextCheckMs = Environment.TickCount64 + RecheckMs;
+            }
         }
         catch (Exception ex)
         {
