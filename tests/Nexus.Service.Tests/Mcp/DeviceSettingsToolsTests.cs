@@ -256,11 +256,11 @@ public sealed class DeviceSettingsToolsTests : IDisposable
     }
 
     [Fact]
-    public void Keeb_brightness_description_separates_firmware_brightness_from_nexus_driven_lighting()
+    public void Keeb_brightness_description_says_it_is_the_one_shared_brightness()
     {
         var field = new KeebFirmwareLightingAdapter(new FakeKeeb()).Describe()[0].Fields.Single(f => f.Name == "brightness");
 
-        Assert.Contains("built-in effect brightness", field.Description);
+        Assert.Contains("one brightness", field.Description);
         Assert.Contains("lighting-device", field.Description);
     }
 
