@@ -299,6 +299,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             if (pushed)
             {
                 _lastSent[pushMac] = (pushHash, sentEffectIndexHex);
+                _presetBaseSent.Remove(pushMac);
             }
         }
         // Only the chain actually pushed (or already showing the same bytes) publishes; the rest keep their last output on show.
@@ -464,6 +465,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public bool BusyHoldLogged;
         // Set when the chain went through a live interlude (an effect, setting or identify change), cleared when its next upload starts.
         public bool IntentPending;
+        // Whether the master level was zero on the last rolling tick; a change either way is user intent, not a brightness step.
+        public bool MasterWasZero;
         // Compressed size of the last window this chain fit, to tell a hopeless probe before compressing for it.
         public int LastCompressedBytes;
         public int WindowDivisor = 1;
@@ -1008,15 +1011,20 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // A reduced loop starts on a frame group boundary.
             var d = st.UploadDivisor;
             st.WindowFirstFrame = st.UploadStretch == _windowStretch && st.UploadFrames == Frames ? (st.UploadFirstFrame + d - 1) / d * d : long.MinValue;
+            st.IntentPending = false;
             st.WindowPayload = st.UploadPayload;
             st.WindowLedCount = st.UploadLedCount;
             st.WindowDivisor = d;
             // The chain now plays the window, so the next live frame must go out even if it matches the last one sent.
             _lastSent.Remove(macHex);
+            _presetBaseSent.Remove(macHex);
         }
         else
         {
             _healthUploadsFailed++;
+            // The upload paused the chain's playback, so it is not known to loop a window; retry as intent, under the existing backoff.
+            st.WindowFirstFrame = long.MinValue;
+            st.IntentPending = true;
             if (!st.Failing) Console.Error.WriteLine($"[lianli-wireless-lighting-writer] {macHex} window upload failed");
         }
         st.Failing = !ok;
@@ -1091,6 +1099,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             return false;
         }
         st.InInterlude = false;
+        NoteMasterLevel(st, globalBrightness.Level);
         st.Joinable = _windowFrames is not null && CoversChain(ids);
         st.BusyDeferred = ShouldDeferForBusy(st, nowMs);
         foreach (var id in ids)
@@ -1112,7 +1121,6 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             st.UploadedWindowId = _windowId;
             _windowStartedId = _windowId;
-            st.IntentPending = false;
             st.LastUploadStartMs = nowMs;
             st.UploadPriority = st.ForcePriority;
             LastStartForced = st.ForceResend;
@@ -1158,6 +1166,18 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         return covered;
     }
 
+    /// <summary>Master brightness reaching or leaving zero is user intent (power-like); other steps stay a held brightness step.</summary>
+    internal static void NoteMasterLevel(ChainRolling st, float level)
+    {
+        var zero = level <= 0f;
+        if (zero == st.MasterWasZero)
+        {
+            return;
+        }
+        st.MasterWasZero = zero;
+        st.IntentPending = true;
+    }
+
     /// <summary>
     /// Lets a reverted chain take the next window ahead of the normal order, with its late passes exempt from the air
     /// budget. An oversize or refusal backoff still pending is kept, since the resend would hit the same refusal; the
@@ -1165,9 +1185,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// </summary>
     internal static void RequestResend(ChainRolling st, double nowMs, bool priority = true)
     {
+        st.WindowFirstFrame = long.MinValue;
+        st.IntentPending = true;
         if (nowMs < st.RetryAtMs)
         {
-            st.WindowFirstFrame = long.MinValue;
             return;
         }
         st.ForceResend = true;
@@ -1276,6 +1297,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         if (_hub.SendRgbFrame(macHex, colors, PassThroughBrightnessPercent, IntervalMs, out var effectIndexHex))
         {
             _lastSent[macHex] = (ComputeHash(colors), effectIndexHex);
+            _presetBaseSent.Remove(macHex);
             _lastPushTicks[macHex] = _nowTicks();
         }
     }

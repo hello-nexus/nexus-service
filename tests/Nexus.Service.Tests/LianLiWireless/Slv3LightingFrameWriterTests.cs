@@ -1501,4 +1501,90 @@ public class Slv3LightingFrameWriterTests
         writer.Tick();
         Assert.True(tx.SentFrames.Count > sent);
     }
+
+    private static Slv3LightingFrameWriter NewWriter(out string mac)
+    {
+        var now = 1_000_000 * TimeSpan.TicksPerMillisecond;
+        var (hub, _, _) = Slv3TestHub.CreateConnected(() => now / TimeSpan.TicksPerMillisecond);
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        mac = Convert.ToHexString(FanMac);
+        return new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => now);
+    }
+
+    [Fact]
+    public void A_failed_upload_drops_the_window_and_counts_as_intent_so_a_retry_is_not_held()
+    {
+        var writer = NewWriter(out var mac);
+        var st = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 5, Upload = Task.FromResult(false) };
+
+        writer.CollectUpload(mac, st);
+
+        Assert.Equal(long.MinValue, st.WindowFirstFrame);
+        Assert.True(st.IntentPending);
+        Assert.False(writer.ChainCovered(st, 1_001_000));
+    }
+
+    [Fact]
+    public void A_successful_upload_clears_intent()
+    {
+        var writer = NewWriter(out var mac);
+        var st = new Slv3LightingFrameWriter.ChainRolling
+        {
+            IntentPending = true,
+            UploadPayload = new byte[3],
+            UploadLedCount = 1,
+            UploadDivisor = 1,
+            Upload = Task.FromResult(true),
+        };
+
+        writer.CollectUpload(mac, st);
+
+        Assert.False(st.IntentPending);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(5_000.0)]
+    public void A_resend_always_drops_the_window_and_marks_intent(double retryAtMs)
+    {
+        var st = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 5, RetryAtMs = retryAtMs };
+
+        Slv3LightingFrameWriter.RequestResend(st, 1000);
+
+        Assert.Equal(long.MinValue, st.WindowFirstFrame);
+        Assert.True(st.IntentPending);
+    }
+
+    [Fact]
+    public void Master_brightness_reaching_or_leaving_zero_is_intent_but_other_steps_are_not()
+    {
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+
+        Slv3LightingFrameWriter.NoteMasterLevel(st, 0.5f);
+        Assert.False(st.IntentPending);
+        Slv3LightingFrameWriter.NoteMasterLevel(st, 0.25f);
+        Assert.False(st.IntentPending);
+        Slv3LightingFrameWriter.NoteMasterLevel(st, 0f);
+        Assert.True(st.IntentPending);
+        st.IntentPending = false;
+        Slv3LightingFrameWriter.NoteMasterLevel(st, 0f);
+        Assert.False(st.IntentPending);
+        Slv3LightingFrameWriter.NoteMasterLevel(st, 0.25f);
+        Assert.True(st.IntentPending);
+    }
+
+    [Fact]
+    public void A_window_upload_forgets_the_preset_base_signature()
+    {
+        var writer = NewWriter(out var mac);
+        var field = typeof(Slv3LightingFrameWriter).GetField("_presetBaseSent", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var bases = (Dictionary<string, int>)field.GetValue(writer)!;
+        bases[mac] = 7;
+        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPayload = new byte[3], UploadLedCount = 1, UploadDivisor = 1, Upload = Task.FromResult(true) };
+
+        writer.CollectUpload(mac, st);
+
+        Assert.False(bases.ContainsKey(mac));
+    }
 }
