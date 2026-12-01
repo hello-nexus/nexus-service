@@ -735,8 +735,18 @@ public class RebootRequestTargetingTests
         q.Add("USB1", "install", Now);
         Assert.True(q.TryTake("USB1", Now, Same, out var reason));
         Assert.Equal("install", reason);
-        Assert.True(q.TryTake("USB1", Now, Same, out var next));
-        Assert.Equal("user", next);
+        // One reboot satisfies the user restart too; it must not reboot the panel again on reattach.
+        Assert.False(q.TryTake("USB1", Now, Same, out _));
+    }
+
+    [Fact]
+    public void Restart_clicked_then_flash_on_one_panel_is_one_reboot()
+    {
+        var q = new RebootRequestQueue();
+        q.Add(null, "user", Now);
+        q.Add("USB1", "install", Now.AddSeconds(30));
+        Assert.True(q.TryTake("USB1", Now.AddSeconds(31), Same, out _));
+        Assert.False(q.TryTake("USB1", Now.AddSeconds(60), Same, out _));
     }
 
     [Fact]

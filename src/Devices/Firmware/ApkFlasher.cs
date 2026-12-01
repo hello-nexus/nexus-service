@@ -161,9 +161,12 @@ public sealed class ApkFlasher
         status.Message = "Preparing...";
         status.Success = false;
         status.Error = "";
-        _ = Task.Run(() => RunAsync(device, factoryReset, CancellationToken.None));
+        LastRun = Task.Run(() => RunAsync(device, factoryReset, CancellationToken.None));
         return true;
     }
+
+    /// <summary>The most recent flash task, so a test can wait for it to finish past its finally.</summary>
+    internal Task? LastRun { get; private set; }
 
     private async Task RunAsync(IAdbDeviceTarget device, bool factoryReset, CancellationToken ct)
     {

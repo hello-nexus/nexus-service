@@ -544,6 +544,19 @@ public class QSeriesLogcatExcerptTests
     }
 
     [Fact]
+    public void EventsFilter_WithASpentBudgetStillKeepsTheNewestEventAndNotTheOldest()
+    {
+        var lines = Enumerable.Range(1, 50)
+            .Select(i => $"11-30 12:00:{i:00}.000  1000  1100 I am_kill: [0,{i},com.hellonexus.qshell,0,remove task]");
+        using var spent = new CancellationTokenSource();
+        spent.Cancel();
+        var text = QSeriesLogcatExcerpt.FilterLogcat(string.Join("\n", lines), QSeriesLogcatExcerpt.MaxLogcatBytes, spent.Token, scoped: true, eventsOnly: true);
+        Assert.Contains("12:00:50.000", text);
+        Assert.DoesNotContain("12:00:01.000", text);
+        Assert.Contains("truncated: export time limit", text);
+    }
+
+    [Fact]
     public async Task CollectAsync_ReadsTheEventsBeforeTheHeavyLogcats()
     {
         var order = new System.Collections.Generic.List<string>();

@@ -146,11 +146,12 @@ public static partial class QSeriesLogcatExcerpt
     {
         var kept = new List<string>();
         var truncated = false;
-        // The events buffer is read newest first, so a spent budget drops the oldest lines, as the byte cap does.
+        // logcat prints oldest first; the events filter walks newest first so a spent budget drops the oldest lines, as the byte cap does.
         var source = eventsOnly ? Lines(raw).Reverse() : Lines(raw);
         foreach (var full in source)
         {
-            if (budget.IsCancellationRequested)
+            // An events read keeps its newest match even when the budget is already spent.
+            if (budget.IsCancellationRequested && (!eventsOnly || kept.Count > 0))
             {
                 truncated = true;
                 break;

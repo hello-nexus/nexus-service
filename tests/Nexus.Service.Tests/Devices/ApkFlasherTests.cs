@@ -216,7 +216,7 @@ public class ApkFlasherTests : IDisposable
 
         flasher.TryStart(ApkFlasher.DeviceTypeKey, "", out _);
         await WaitForPhaseAsync(gate.Status, "failed");
-        await WaitUntilAsync(() => !gate.IsFlashing);
+        await flasher.LastRun!.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(0, Volatile.Read(ref reboots));
     }
 

@@ -2163,7 +2163,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     }
 
     private readonly RebootRequestQueue _rebootRequests = new();
-    private readonly object _rebootRequestLock = new();
+    private readonly object _recordMissingLock = new();
 
     /// <summary>
     /// Queues a reboot for the tick thread, which owns the transport and the per-serial reboot dictionaries;
@@ -2200,7 +2200,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         && tunnelLastPageSocketMs < firstSeenAtMs
         && nowMs - firstSeenAtMs >= (long)StaleSessionGrace.TotalMilliseconds;
 
-    /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_rebootRequestLock"/>.</summary>
+    /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_recordMissingLock"/>.</summary>
     private (string Id, DateTimeOffset At)? _recordMissingSighting;
 
     /// <summary>Time a panel keeps answering after <c>adb reboot</c> returns (measured 1-2 s on a Q60).</summary>
@@ -2214,7 +2214,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     private void NoteRecordMissing(string id)
     {
-        lock (_rebootRequestLock)
+        lock (_recordMissingLock)
         {
             var first = _recordMissingSighting is null;
             _recordMissingSighting = (id, DateTimeOffset.UtcNow);
@@ -2243,7 +2243,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
         string? reason = null;
         (string Id, DateTimeOffset At)? missing;
-        lock (_rebootRequestLock) missing = _recordMissingSighting;
+        lock (_recordMissingLock) missing = _recordMissingSighting;
         // A sighting from the old page landing in the seconds a reboot takes
         // to go down survives the clear; ignore that window.
         if (missing is { } sighting && sighting.At >= firstSeenAt
@@ -2289,7 +2289,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>Every reboot path calls this: a sighting surviving the reboot would bounce the fresh session.</summary>
     private void ClearStaleSessionState()
     {
-        lock (_rebootRequestLock) _recordMissingSighting = null;
+        lock (_recordMissingLock) _recordMissingSighting = null;
     }
 
     private bool TakeRebootRequest(string deviceSerial, out string reason) =>

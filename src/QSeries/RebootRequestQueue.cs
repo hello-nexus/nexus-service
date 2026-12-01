@@ -50,6 +50,8 @@ internal sealed class RebootRequestQueue
             {
                 reason = _byPanel[match].Reason;
                 _byPanel.Remove(match);
+                // One reboot satisfies a pending user restart too; leaving it would reboot the panel again on reattach.
+                _anyPanel = null;
                 return true;
             }
             if (_anyPanel is { } pending)
