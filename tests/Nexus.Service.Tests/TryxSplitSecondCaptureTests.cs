@@ -204,8 +204,9 @@ public sealed class TryxSplitSecondCaptureTests
     [Fact]
     public void Normal_badges_keep_kanalis_size_and_gpu_offset()
     {
+        // The right area carries no badge, so the badge bytes can only come from the left one.
         var area = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", CpuName, GpuName);
-        var frame = TryxRkProtocol.BuildSplitOverlay(area, Right());
+        var frame = TryxRkProtocol.BuildSplitOverlay(area, new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, null));
         Assert.True(Contains(frame, 0x48, 30));
         Assert.True(Contains(frame, 0x20, 20));
         Assert.False(Contains(frame, 0x48, 45));

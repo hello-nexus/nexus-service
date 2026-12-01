@@ -2703,14 +2703,14 @@ public class TryxPanoramaHubTests
         Assert.Equal(Convert.FromHexString("54525958050000000a00ca0c00"), recording.Writes[1]);
     }
 
-    private static byte[] SplitBadgeWrite(StubSensors sensors)
+    private static byte[] SplitBadgeWrite(StubSensors sensors, string badgeSize = "normal")
     {
         var recording = new RecordingTransport();
         var hub = BuildHub(sensors: sensors, discovery: new StubDiscovery(), transportFactory: _ => recording);
         hub.EnsureConnected();
         hub.SetSplitMedia(1, SplitLeftClip);
         hub.SetSplitMedia(2, SplitRightClip);
-        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { GpuBadge = true });
+        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { GpuBadge = true, BadgeSize = badgeSize });
         recording.Writes.Clear();
         Assert.True(hub.SetSplitEnabled(true));
         return recording.Writes[1];
@@ -2792,6 +2792,23 @@ public class TryxPanoramaHubTests
         Assert.Equal("left", right.Align);
         Assert.Equal("roboto-regular", right.Font);
         Assert.True(right.CpuBadge);
+    }
+
+    [Fact]
+    public void Stored_large_badge_size_reaches_the_written_split_overlay_frame()
+    {
+        var sensors = new StubSensors
+        {
+            GpuList = [new GpuReadout { Name = "NVIDIA GeForce RTX 4080", Integrated = false }],
+        };
+
+        var frame = SplitBadgeWrite(sensors, "large");
+
+        var left = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, "NVIDIA GeForce RTX 4080", true);
+        Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), frame);
+        Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x48, 45 }) >= 0);
+        Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x20, 30 }) >= 0);
+        Assert.NotEqual(SplitBadgeWrite(sensors), frame);
     }
 
     [Theory]

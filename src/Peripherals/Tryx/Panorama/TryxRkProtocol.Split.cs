@@ -176,7 +176,7 @@ public static partial class TryxRkProtocol
         return elem.ToArray();
     }
 
-    // elem { f1 id, f4?, f5 3, f6 from, f7 to, f8 font, f9 30, f10 0xDCDCDC, f11 "  name  " }
+    // elem { f1 id, f4?, f5 3, f6 from, f7 to, f8 font, f9 size, f10 0xDCDCDC, f11 "  name  " }
     private static byte[] SplitBadgeElement(int id, int f4, int from, int to, string name, int size)
     {
         var elem = new List<byte>();
