@@ -2827,11 +2827,15 @@ public class TryxPanoramaHubTests
         public InMemoryConfigStore Store { get; } = new();
         public long Now { get; set; } = 1000;
         public TryxPanoramaHub Hub { get; }
+        public Nexus.Service.Lighting.LcdLockState Lock { get; } = new();
 
         public SplitShowRig(string left, string right)
         {
             Hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => Recording, configStore: Store);
             Hub.TestNowMs = () => Now;
+            Hub.FadeClock = () => Now;
+            Hub.FadeRunner.AutoRun = false;
+            Hub.BindLockSleep(Lock);
             Hub.EnsureConnected();
             Hub.SetSplitMedia(1, left);
             Hub.SetSplitMedia(2, right);
@@ -2971,16 +2975,15 @@ public class TryxPanoramaHubTests
         var rig = new SplitShowRig(SplitClipA, SplitClipB);
         rig.Hub.AssignUploadedSplitClip(2, SplitClipC);
         rig.Hub.SetSplitMedia(1, SplitClipA);
-        rig.Hub.SetSplitMedia(2, SplitClipB);
-        rig.Hub.SetSplitSlideshow(1, Show());
-        rig.Recording.Writes.Clear();
 
         // The left section is A and B; C is tagged right, so the left cycle skips it.
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
         rig.TickAt(5000);
-        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipB));
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
         rig.TickAt(5000);
-        Assert.Equal(1, rig.PresetWrites(SplitClipA, SplitClipB));
-        Assert.Equal(0, rig.PresetWrites(SplitClipC, SplitClipB));
+        Assert.Equal(1, rig.PresetWrites(SplitClipA, SplitClipC));
+        Assert.Equal(0, rig.PresetWrites(SplitClipC, SplitClipC));
     }
 
     [Fact]
@@ -3009,6 +3012,157 @@ public class TryxPanoramaHubTests
 
         Assert.False(rig.Store.Load().Tryx.Split.MediaAreas.ContainsKey(SplitClipC));
         Assert.Empty(rig.Recording.Writes);
+    }
+
+    private static TryxSlideshowConfig LongShow() => new() { Enabled = true, IntervalSec = 60, FinishVideos = false };
+
+    [Fact]
+    public void Split_hold_restarts_when_the_screen_comes_back_on()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.TickAt(4000);
+        rig.Hub.SetEnabled(false);
+        rig.Hub.SetEnabled(true);
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(4000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+        rig.TickAt(1000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_hold_restarts_when_the_unlock_ramp_begins()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, LongShow());
+        rig.Lock.Set(true);
+        rig.Now += 5000;
+        rig.Hub.StepFade();
+        rig.Now += 60_000;
+        rig.Lock.Set(false);
+        rig.Now += 5000;
+        rig.Hub.StepFade();
+        rig.Now += 5000;
+        rig.Hub.StepFade();
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.SendHeartbeatTick();
+
+        Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_hold_restarts_on_reconnect()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.TickAt(4000);
+        rig.Hub.Disconnect();
+        rig.Now += 10_000;
+        rig.Hub.EnsureConnected();
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.SendHeartbeatTick();
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+        rig.TickAt(5000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_tick_with_a_failed_send_keeps_the_old_state_and_retries_later()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.FailWrites = true;
+
+        rig.TickAt(5000);
+        Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+        Assert.Equal(SplitClipA, rig.Store.Load().Tryx.Split.LeftMedia);
+
+        // The failed write dropped the link; once the panel is back the same pick comes round again.
+        rig.Recording.FailWrites = false;
+        rig.Hub.EnsureConnected();
+        rig.Recording.Writes.Clear();
+        rig.TickAt(5000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+        Assert.Equal(SplitClipB, rig.Store.Load().Tryx.Split.LeftMedia);
+    }
+
+    [Fact]
+    public void Split_tick_never_picks_a_clip_deleted_but_not_yet_dropped_from_the_panel_list()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Recording.PanelSerial = "sn";
+        rig.Hub.SetSplitSlideshow(1, Show());
+        Assert.True(rig.Hub.RemoveDeviceMedia(SplitClipB));
+        Assert.DoesNotContain(SplitClipB, rig.Hub.ListSplitMedia());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+        Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+    }
+
+    [Fact]
+    public void Split_areas_never_land_on_the_same_clip_when_there_is_another_choice()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        Assert.Equal(1, rig.PresetWrites(SplitClipC, SplitClipB));
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipB));
+    }
+
+    [Fact]
+    public void Split_area_showing_a_clip_outside_its_section_moves_to_the_sections_first_clip()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipC);
+        // A manual pick from the right section; the left section holds only A.
+        rig.Hub.SetSplitMedia(1, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        Assert.Equal(1, rig.PresetWrites(SplitClipA, SplitClipC));
+    }
+
+    [Fact]
+    public void Split_tags_of_clips_the_panel_no_longer_lists_are_pruned_without_a_send()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(1, SplitClipC);
+        rig.Recording.AvailableCustomMediaFilenames = [SplitClipA, SplitClipB];
+        rig.Recording.MediaListVersion++;
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.SendHeartbeatTick();
+
+        Assert.False(rig.Store.Load().Tryx.Split.MediaAreas.ContainsKey(SplitClipC));
+        Assert.Equal(0, rig.PresetWrites(SplitClipC, SplitClipB));
+    }
+
+    [Fact]
+    public void Split_tick_queues_the_selected_clips_duration_read()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+
+        rig.TickAt(5000);
+
+        Assert.Equal(SplitClipB, rig.Hub.Split.LeftMedia);
+        // Already queued by the tick, so a second request is refused; an untouched clip is not.
+        Assert.False(rig.Hub.TryEnqueueDuration(SplitClipB, out _));
+        Assert.True(rig.Hub.TryEnqueueDuration(SplitClipA, out _));
     }
 
     [Fact]

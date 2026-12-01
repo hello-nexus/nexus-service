@@ -184,6 +184,7 @@ public static class TryxSplitRoutes
         {
             hub.RefreshMediaList();
             var resp = new TryxMediaListResponse();
+            var areas = hub.Split.MediaAreas;
             foreach (var name in hub.ListSplitMedia())
             {
                 var thumb = TryxThumbnailCache.ReadDataUrl(name);
@@ -191,7 +192,6 @@ public static class TryxSplitRoutes
                 if (thumb is null) hub.QueueThumbnail(name);
                 var durationSec = TryxThumbnailCache.ReadDuration(name);
                 if (durationSec <= 0) hub.QueueDuration(name);
-                var areas = hub.Split.MediaAreas;
                 resp.Media.Add(new TryxMediaItem
                 {
                     Name = name,
