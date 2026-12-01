@@ -1575,6 +1575,33 @@ public sealed class TryxSettings
     public bool SlideshowFinishVideos { get; set; } = true;
     /// <summary>Turn the Panorama screen off while the PC is locked and restore its prior state on unlock.</summary>
     public bool SleepWhenLocked { get; set; } = true;
+    /// <summary>Screen Splitting (two 1120x1080 areas); see <see cref="TryxSplitSettings"/>.</summary>
+    public TryxSplitSettings Split { get; set; } = new();
+}
+
+/// <summary>Persisted Screen Splitting state. <see cref="Enabled"/> is the Full Screen / Split switch;
+/// the area clips are 1:1 panel file names and stay stored while the switch is off.</summary>
+public sealed class TryxSplitSettings
+{
+    public bool Enabled { get; set; }
+    public string LeftMedia { get; set; } = "";
+    public string RightMedia { get; set; } = "";
+    public TryxSplitAreaSettings Left { get; set; } = new();
+    public TryxSplitAreaSettings Right { get; set; } = new();
+}
+
+/// <summary>Overlay of one split area. <see cref="Sensors"/> are catalog ids
+/// (<see cref="Nexus.Service.Peripherals.Tryx.Panorama.TryxSplitSensors"/>), at most three.</summary>
+public sealed class TryxSplitAreaSettings
+{
+    public List<string> Sensors { get; set; } = new();
+    /// <summary>"white" or "black".</summary>
+    public string Color { get; set; } = "white";
+    /// <summary>"left", "center", or "right".</summary>
+    public string Align { get; set; } = "left";
+    public string Font { get; set; } = Nexus.Service.Peripherals.Tryx.Panorama.TryxSplitSensors.DefaultFont;
+    public bool CpuBadge { get; set; }
+    public bool GpuBadge { get; set; }
 }
 
 /// <summary>One NZXT Kraken channel's firmware animation. <see cref="Colors"/> holds

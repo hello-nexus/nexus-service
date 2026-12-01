@@ -82,6 +82,7 @@ public sealed class TryxPanoramaHub : IDisposable
         _overlay.Size = saved.OverlaySize;
         State.CurrentMedia = saved.CurrentMedia;
         State.CurrentMediaIsCustom = saved.CurrentMediaIsCustom;
+        _split = NormalizeSplit(saved.Split);
         _slideshow.Configure(new TryxSlideshowConfig
         {
             Enabled = saved.SlideshowEnabled,
@@ -112,13 +113,11 @@ public sealed class TryxPanoramaHub : IDisposable
                 State.CurrentMedia = "";
                 State.CurrentMediaIsCustom = false;
             }
-            if (!string.IsNullOrEmpty(State.CurrentMedia))
+            if (!string.IsNullOrEmpty(State.CurrentMedia) || _split.Enabled)
             {
-                SendReliable(TryxRkProtocol.BuildPreset(State.CurrentMedia, Wire(State.ScreenEnabled), State.Brightness));
+                SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
             }
-            SendReliable(TryxRkProtocol.BuildOverlay(
-                BuildOverlayLines(), BuildOverlayPositions(), ParseHexColorRgb(_overlay.Color),
-                _overlay.Font, _overlay.Size, _overlay.Align, State.Rotation));
+            SendReliable(OverlayFrame());
             _fps.SetDemand(FpsDemandSource, OverlayUsesFps());
         }
     }
@@ -447,7 +446,14 @@ public sealed class TryxPanoramaHub : IDisposable
     /// legacy adb firmware's /sdcard/pcMedia listing is not part of it.</summary>
     public List<string> ListCustomMedia()
         => (MediaListReceived ? AvailableCustomMediaFilenames : TryxThumbnailCache.ListCustomMedia())
-            .Where(n => !IsCloudDownload(n))
+            .Where(n => !IsCloudDownload(n) && !TryxRkProtocol.IsSplitMediaFile(n))
+            .Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>The 1:1 (1120x1080) clips on the panel, which only the split areas play; kept out of
+    /// <see cref="ListCustomMedia"/> so full screen and the slideshow never pick one.</summary>
+    public List<string> ListSplitMedia()
+        => (MediaListReceived ? AvailableCustomMediaFilenames : TryxThumbnailCache.ListCustomMedia())
+            .Where(TryxRkProtocol.IsSplitMediaFile)
             .Distinct(StringComparer.Ordinal).ToList();
 
     private bool MediaListReceived => _transport is { MediaListVersion: > 0 };
@@ -947,13 +953,11 @@ public sealed class TryxPanoramaHub : IDisposable
             // not re-pushed here - only built-in presets, which are one cheap selection.
             if (!string.IsNullOrEmpty(State.CurrentMedia) && !State.CurrentMediaIsCustom)
             {
-                transport.Write(TryxRkProtocol.BuildPreset(State.CurrentMedia, Wire(State.ScreenEnabled), State.Brightness));
+                transport.Write(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
             }
-            if (_overlay.Items.Count > 0)
+            if (OverlayActive)
             {
-                transport.Write(TryxRkProtocol.BuildOverlay(
-                    BuildOverlayLines(), BuildOverlayPositions(), ParseHexColorRgb(_overlay.Color),
-                    _overlay.Font, _overlay.Size, _overlay.Align, State.Rotation));
+                transport.Write(OverlayFrame());
             }
             _slideshow.Rearm(State.CurrentMedia, NowMs());
             if (State.CurrentMediaIsCustom) QueueDuration(State.CurrentMedia);
@@ -1014,14 +1018,14 @@ public sealed class TryxPanoramaHub : IDisposable
         }
     }
 
-    private bool OverlayUsesFps() => _overlay.Items.Any(i => i.Device == "fps");
+    private bool OverlayUsesFps() => !_split.Enabled && _overlay.Items.Any(i => i.Device == "fps");
 
     // Runs on the heartbeat under _txGate. SelectCustomMedia re-arms the hold on success;
     // on failure the pacer has already pushed the deadline out one interval. A select turns
     // the screen on, so a screen the user switched off is left alone.
     private void AdvanceSlideshowIfDue()
     {
-        if (!State.ScreenEnabled || _lockDimmed || FadeActive) return;
+        if (!State.ScreenEnabled || _lockDimmed || FadeActive || _split.Enabled) return;
         var next = _slideshow.Tick(ListCustomMedia, NowMs());
         if (next is null) return;
         if (!SelectCustomMedia(next))
@@ -1032,13 +1036,11 @@ public sealed class TryxPanoramaHub : IDisposable
 
     public bool SendStateAll()
     {
-        if (_overlay.Items.Count == 0)
+        if (!OverlayActive)
         {
             return true;
         }
-        return SendOnly(TryxRkProtocol.BuildOverlay(
-            BuildOverlayLines(), BuildOverlayPositions(), ParseHexColorRgb(_overlay.Color),
-            _overlay.Font, _overlay.Size, _overlay.Align, State.Rotation));
+        return SendOnly(OverlayFrame());
     }
 
     public bool SetEnabled(bool enable)
@@ -1072,11 +1074,9 @@ public sealed class TryxPanoramaHub : IDisposable
         var rotation = TryxRkProtocol.NormalizeRotation(degrees);
         State.Rotation = rotation;
         _configStore.Update(s => s.Tryx.ScreenRotation = rotation);
-        if (_overlay.Items.Count > 0)
+        if (OverlayActive)
         {
-            SendReliable(TryxRkProtocol.BuildOverlay(
-                BuildOverlayLines(), BuildOverlayPositions(), ParseHexColorRgb(_overlay.Color),
-                _overlay.Font, _overlay.Size, _overlay.Align, rotation));
+            SendReliable(OverlayFrame(rotation));
         }
         return true;
     }
@@ -1102,7 +1102,7 @@ public sealed class TryxPanoramaHub : IDisposable
         // cannot land between them and leave State pointing at a clip the panel left.
         lock (_txGate)
         {
-            var ok = SendReliable(TryxRkProtocol.BuildPreset(wallpaperMedia, Wire(State.ScreenEnabled), State.Brightness));
+            var ok = SendReliable(PresetFrame(wallpaperMedia, Wire(State.ScreenEnabled)));
             if (ok)
             {
                 State.CurrentMedia = wallpaperMedia;
@@ -1116,6 +1116,196 @@ public sealed class TryxPanoramaHub : IDisposable
             }
             return ok;
         }
+    }
+
+    // Screen Splitting. The settings object is replaced whole on every change and never mutated in
+    // place, so the heartbeat reads a consistent snapshot without taking the send gate.
+    private volatile TryxSplitSettings _split = new();
+
+    /// <summary>The current Screen Splitting state; treat as read-only.</summary>
+    public TryxSplitSettings Split => _split;
+
+    private bool OverlayActive
+        => _split.Enabled
+            ? SplitAreaHasOverlay(_split.Left) || SplitAreaHasOverlay(_split.Right)
+            : _overlay.Items.Count > 0;
+
+    private static bool SplitAreaHasOverlay(TryxSplitAreaSettings a) => a.Sensors.Count > 0 || a.CpuBadge || a.GpuBadge;
+
+    // The f200 select for the current mode. The split files always ride along (Kanali keeps sending the
+    // last f4/f5 after returning to full screen); the f1 flag is what picks split. With nothing chosen
+    // for full screen yet, split still needs an f3, so the first built-in wallpaper stands in.
+    private byte[] PresetFrame(string fullMedia, bool screenOn)
+    {
+        var split = _split;
+        var full = string.IsNullOrEmpty(fullMedia) && split.Enabled ? TryxRkProtocol.PresetMediaFile(1) : fullMedia;
+        return TryxRkProtocol.BuildPreset(full, split.Enabled, split.LeftMedia, split.RightMedia, screenOn, State.Brightness);
+    }
+
+    private byte[] OverlayFrame(int? rotation = null)
+        => _split.Enabled
+            ? BuildSplitOverlayFrame(_split)
+            : TryxRkProtocol.BuildOverlay(
+                BuildOverlayLines(), BuildOverlayPositions(), ParseHexColorRgb(_overlay.Color),
+                _overlay.Font, _overlay.Size, _overlay.Align, rotation ?? State.Rotation);
+
+    private byte[] BuildSplitOverlayFrame(TryxSplitSettings split)
+    {
+        TryxSensorReadout? readout = null;
+        if (split.Left.Sensors.Count > 0 || split.Right.Sensors.Count > 0)
+        {
+            readout = ReadSensors();
+        }
+        var now = DateTime.Now;
+        var units = _configStore.Load().Units;
+        var twelve = units.TimeFormat == "system" && TryxUserClockFormat.SystemUses12Hour();
+        var cpu = split.Left.CpuBadge || split.Right.CpuBadge ? _sensors.GetCpuModel() : "";
+        var gpuModels = split.Left.GpuBadge || split.Right.GpuBadge ? _sensors.GetGpuModels() : Array.Empty<string>();
+        var gpu = gpuModels.Count > 0 ? gpuModels[0] : "";
+        return TryxRkProtocol.BuildSplitOverlay(
+            BuildSplitArea(split.Left, readout, now, units, twelve, cpu, gpu),
+            BuildSplitArea(split.Right, readout, now, units, twelve, cpu, gpu));
+    }
+
+    private static TryxSplitAreaOverlay BuildSplitArea(
+        TryxSplitAreaSettings area, TryxSensorReadout? r, DateTime now,
+        Nexus.Service.Persistence.UnitsSettings units, bool systemTwelve, string cpuName, string gpuName)
+    {
+        var stats = new List<TryxSplitStat>(area.Sensors.Count);
+        foreach (var id in area.Sensors)
+        {
+            var index = TryxSplitSensors.IndexOf(id);
+            if (index < 0 || r is null) continue;
+            var item = TryxSplitSensors.Catalog[index];
+            var label = item.Label;
+            var value = SplitStatValue(index, r.Value);
+            if (id == "datetime")
+            {
+                // One two-line widget: the date as the label, the time as the value (inferred).
+                label = FormatClockValue("date", now, units.TimeFormat, units.DateFormat);
+                value = FormatClockValue("time", now, units.TimeFormat, units.DateFormat, systemTwelve);
+            }
+            stats.Add(new TryxSplitStat(index, label, value, item.Unit));
+        }
+        return new TryxSplitAreaOverlay(
+            stats, area.Color == "white", area.Align, area.Font,
+            area.CpuBadge ? cpuName : null, area.GpuBadge ? gpuName : null);
+    }
+
+    private static string SplitStatValue(int catalogIndex, TryxSensorReadout r)
+    {
+        var v = catalogIndex switch
+        {
+            0 => r.CpuTemp,
+            1 => r.CpuClock,
+            2 => r.CpuLoad,
+            3 => r.CpuPower,
+            4 => r.GpuTemp,
+            5 => r.GpuClock,
+            6 => r.GpuLoad,
+            7 => r.GpuPower,
+            8 => r.MemClock,
+            9 => r.MemLoad,
+            _ => 0,
+        };
+        return v.ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Cleans a stored or requested split state: only 1:1 clip names, catalog sensors in menu
+    /// order (at most three, no repeats), black or white text, a known alignment and font.</summary>
+    internal static TryxSplitSettings NormalizeSplit(TryxSplitSettings? s)
+    {
+        s ??= new TryxSplitSettings();
+        return new TryxSplitSettings
+        {
+            Enabled = s.Enabled,
+            LeftMedia = TryxRkProtocol.IsSplitMediaFile(s.LeftMedia) ? s.LeftMedia : "",
+            RightMedia = TryxRkProtocol.IsSplitMediaFile(s.RightMedia) ? s.RightMedia : "",
+            Left = NormalizeSplitArea(s.Left),
+            Right = NormalizeSplitArea(s.Right),
+        };
+    }
+
+    internal static TryxSplitAreaSettings NormalizeSplitArea(TryxSplitAreaSettings? a)
+    {
+        a ??= new TryxSplitAreaSettings();
+        var indexes = new SortedSet<int>();
+        foreach (var id in a.Sensors ?? new List<string>())
+        {
+            var i = TryxSplitSensors.IndexOf(id);
+            if (i >= 0) indexes.Add(i);
+        }
+        var sensors = new List<string>();
+        foreach (var i in indexes)
+        {
+            if (sensors.Count >= TryxSplitSensors.MaxPerArea) break;
+            sensors.Add(TryxSplitSensors.Catalog[i].Id);
+        }
+        return new TryxSplitAreaSettings
+        {
+            Sensors = sensors,
+            Color = a.Color == "black" ? "black" : "white",
+            Align = a.Align is "center" or "right" ? a.Align : "left",
+            Font = TryxSplitSensors.IsValidFont(a.Font) ? a.Font : TryxSplitSensors.DefaultFont,
+            CpuBadge = a.CpuBadge,
+            GpuBadge = a.GpuBadge,
+        };
+    }
+
+    private static TryxSplitSettings CloneSplit(TryxSplitSettings s) => NormalizeSplit(s);
+
+    // Stores the new state, then pushes f200 + f201 together as Kanali does. Off split, nothing goes
+    // to the panel: the choice is only remembered for the next switch to split.
+    private bool CommitSplit(TryxSplitSettings next, bool sendEvenIfOff = false)
+    {
+        lock (_txGate)
+        {
+            _split = next;
+            _configStore.Update(s => s.Tryx.Split = CloneSplit(next));
+            _fps.SetDemand(FpsDemandSource, OverlayUsesFps() && IsConnected);
+            if (!next.Enabled && !sendEvenIfOff)
+            {
+                return true;
+            }
+            var presetOk = SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
+            var overlayOk = SendReliable(OverlayFrame());
+            return presetOk && overlayOk;
+        }
+    }
+
+    /// <summary>Full Screen / Split switch. Both directions send f200 + f201; leaving split resends the
+    /// full-screen overlay, which is the empty f201 when it has no items.</summary>
+    public bool SetSplitEnabled(bool enabled)
+    {
+        var cur = _split;
+        var next = CloneSplit(cur);
+        next.Enabled = enabled;
+        return CommitSplit(next, sendEvenIfOff: cur.Enabled && !enabled);
+    }
+
+    /// <summary>Assigns a 1:1 clip to area 1 (left) or 2 (right); empty clears it.</summary>
+    public bool SetSplitMedia(int area, string name)
+    {
+        var next = CloneSplit(_split);
+        if (area == 1) next.LeftMedia = name; else next.RightMedia = name;
+        return CommitSplit(NormalizeSplit(next));
+    }
+
+    /// <summary>Exchanges the two clips (f4 and f5). The overlay stays with its area.</summary>
+    public bool SwapSplitMedia()
+    {
+        var next = CloneSplit(_split);
+        (next.LeftMedia, next.RightMedia) = (next.RightMedia, next.LeftMedia);
+        return CommitSplit(next);
+    }
+
+    /// <summary>Replaces one area's overlay (1 = left, 2 = right) after normalizing it.</summary>
+    public bool SetSplitOverlay(int area, TryxSplitAreaSettings overlay)
+    {
+        var next = CloneSplit(_split);
+        var clean = NormalizeSplitArea(overlay);
+        if (area == 1) next.Left = clean; else next.Right = clean;
+        return CommitSplit(next);
     }
 
     public bool SetOverlay(TryxOverlayConfig overlay)
@@ -1143,9 +1333,7 @@ public sealed class TryxPanoramaHub : IDisposable
             s.Tryx.OverlaySize = overlay.Size;
             s.Tryx.OverlayDocked = overlay.Docked;
         });
-        return SendReliable(TryxRkProtocol.BuildOverlay(
-            BuildOverlayLines(), BuildOverlayPositions(), ParseHexColorRgb(overlay.Color),
-            overlay.Font, overlay.Size, overlay.Align, State.Rotation));
+        return SendReliable(OverlayFrame());
     }
 
     private static List<TryxOverlaySensorItem> ToRuntimeItems(List<TryxOverlaySensorItemSettings> saved)
@@ -1189,8 +1377,38 @@ public sealed class TryxPanoramaHub : IDisposable
     /// (ok, message); message is empty on success or on a pre-existing failure mode, and
     /// carries the stable <see cref="InsufficientSpaceMsg"/> marker when the capacity check
     /// rejects the transfer. <paramref name="label"/> is the name the library shows for it.</summary>
-    public async Task<(bool Ok, string Msg)> ImportAndPlayVideoAsync(
+    public Task<(bool Ok, string Msg)> ImportAndPlayVideoAsync(
         string localPath, string label, TryxVideoCrop? crop, int targetWidth, int targetHeight, CancellationToken ct)
+        => ImportClipAsync(
+            localPath, label, crop, PanelWidth, PanelHeight, State.Rotation,
+            deviceFileName =>
+            {
+                // Same f200 config that selects a built-in preset; wallpaper = the pushed file.
+                if (!SendReliable(PresetFrame(deviceFileName, Wire(State.ScreenEnabled))))
+                {
+                    return false;
+                }
+                State.CurrentMedia = deviceFileName;
+                State.CurrentMediaIsCustom = true;
+                State.ScreenEnabled = true;
+                _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = true; });
+                return true;
+            },
+            fullScreen: true, ct);
+
+    /// <summary>Same pipeline for a 1120x1080 split clip: encodes it, registers it in Kanali's library
+    /// with the 1:1 ratio and assigns it to <paramref name="area"/> (1 = left, 2 = right), applying the
+    /// split immediately when split mode is on. Rotation does not apply to split areas.</summary>
+    public Task<(bool Ok, string Msg)> ImportSplitClipAsync(
+        int area, string localPath, string label, TryxVideoCrop? crop, CancellationToken ct)
+        => ImportClipAsync(
+            localPath, label, crop, TryxRkProtocol.SplitAreaWidth, PanelHeight, 0,
+            deviceFileName => SetSplitMedia(area, deviceFileName),
+            fullScreen: false, ct);
+
+    private async Task<(bool Ok, string Msg)> ImportClipAsync(
+        string localPath, string label, TryxVideoCrop? crop, int width, int height, int rotation,
+        Func<string, bool> select, bool fullScreen, CancellationToken ct)
     {
         var ffmpegPath = FfmpegResolver.Path;
         if (ffmpegPath is null)
@@ -1202,12 +1420,12 @@ public sealed class TryxPanoramaHub : IDisposable
 
         // Kanali's naming: <local timestamp>.mp4 for the clip, + .h264_WxH on the panel.
         var stamp = TryxKanaliStore.Timestamp(DateTime.Now);
-        var deviceFileName = $"{stamp}.mp4.h264_{PanelWidth}x{PanelHeight}";
+        var deviceFileName = $"{stamp}.mp4.h264_{width}x{height}";
         var mp4Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nexus-tryx-{Guid.NewGuid():N}.mp4");
         await _importGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!await TranscodeToPanelMp4Async(ffmpegPath, localPath, crop, mp4Path, ct))
+            if (!await TranscodeToPanelMp4Async(ffmpegPath, localPath, crop, mp4Path, width, height, rotation, ct))
             {
                 return (false, "");
             }
@@ -1221,7 +1439,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 return (false, "");
             }
             var frames = CountH264Frames(h264);
-            var container = TryxRkProtocol.WrapMediaContainer(h264, PanelFps, PanelWidth, PanelHeight, frames, TryxRkProtocol.MediaHeaderMagic);
+            var container = TryxRkProtocol.WrapMediaContainer(h264, PanelFps, width, height, frames, TryxRkProtocol.MediaHeaderMagic);
 
             if (!HasSpaceFor(container.Length))
             {
@@ -1238,15 +1456,10 @@ public sealed class TryxPanoramaHub : IDisposable
             // The library lists the panel's own file list once received; re-read it so the new
             // file joins it (and the slideshow) without waiting for a media poll.
             RefreshMediaList(waitForGate: true);
-            // Same f200 config that selects a built-in preset; wallpaper = the pushed file.
-            if (!SendReliable(TryxRkProtocol.BuildPreset(deviceFileName, Wire(State.ScreenEnabled), State.Brightness)))
+            if (!select(deviceFileName))
             {
                 return (false, "");
             }
-            State.CurrentMedia = deviceFileName;
-            State.CurrentMediaIsCustom = true;
-            State.ScreenEnabled = true;
-            _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = true; });
 
             // Thumbnail from the cropped transcode, so it matches what the panel plays.
             try { TryxThumbnailCache.Write(ffmpegPath, mp4Path, deviceFileName); } catch { }
@@ -1255,10 +1468,10 @@ public sealed class TryxPanoramaHub : IDisposable
             try { TryxThumbnailCache.WriteDuration(deviceFileName, durationSec); } catch { }
             if (TryxKanaliData.DataDir() is { } kanaliDir)
             {
-                RegisterWithKanali(kanaliDir, ffmpegPath, localPath, mp4Path, durationSec, stamp, deviceFileName);
+                RegisterWithKanali(kanaliDir, ffmpegPath, localPath, mp4Path, durationSec, stamp, deviceFileName, fullScreen ? "2:1" : "1:1");
             }
             // After the duration sidecar exists, so a "finish videos" hold is computed from it.
-            _slideshow.Rearm(deviceFileName, NowMs());
+            if (fullScreen) _slideshow.Rearm(deviceFileName, NowMs());
             return (true, "");
         }
         finally
@@ -1272,7 +1485,7 @@ public sealed class TryxPanoramaHub : IDisposable
     // frame in media\thumb, then the store.json entry that stops Kanali deleting the panel file.
     private void RegisterWithKanali(
         string kanaliDir, string ffmpegPath, string sourcePath, string clipMp4, double durationSec,
-        string stamp, string deviceFileName)
+        string stamp, string deviceFileName, string ratio)
     {
         try
         {
@@ -1284,7 +1497,7 @@ public sealed class TryxPanoramaHub : IDisposable
             string? thumbPath = System.IO.Path.Combine(thumbDir, TryxKanaliStore.Timestamp(DateTime.Now) + ".png");
             if (!TryxThumbnailCache.ExtractFullFrameTo(ffmpegPath, sourcePath, durationSec / 2, thumbPath)) thumbPath = null;
             TryxKanaliStore.Register(kanaliDir, new TryxKanaliStore.Upload(
-                mediaPath, thumbPath, new FileInfo(mediaPath).Length, deviceFileName, PanelSerial));
+                mediaPath, thumbPath, new FileInfo(mediaPath).Length, deviceFileName, PanelSerial, ratio));
         }
         catch (Exception ex)
         {
@@ -1411,7 +1624,7 @@ public sealed class TryxPanoramaHub : IDisposable
         RefreshMediaList(waitForGate: true);
         lock (_txGate)
         {
-            if (!SendReliable(TryxRkProtocol.BuildPreset(deviceFileName, Wire(State.ScreenEnabled), State.Brightness))) return false;
+            if (!SendReliable(PresetFrame(deviceFileName, Wire(State.ScreenEnabled)))) return false;
             State.CurrentMedia = deviceFileName;
             State.CurrentMediaIsCustom = false;
             _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = false; });
@@ -1471,12 +1684,12 @@ public sealed class TryxPanoramaHub : IDisposable
     }
 
     private async Task<bool> TranscodeToPanelMp4Async(
-        string ffmpegPath, string input, TryxVideoCrop? crop, string outputMp4, CancellationToken ct)
+        string ffmpegPath, string input, TryxVideoCrop? crop, string outputMp4, int width, int height, int rotation, CancellationToken ct)
     {
         var source = TryxKanaliEncode.ProbeSource(ffmpegPath, input);
-        var vf = BuildTranscodeFilter(crop, State.Rotation);
+        var vf = BuildTranscodeFilter(crop, rotation, width, height);
         var args = $"-nostdin -hide_banner -loglevel error -y -i \"{input}\" -an " +
-                   $"-vf \"{vf}\" -c:v libx264 {TryxKanaliEncode.X264Options(source, PanelWidth, PanelHeight, PanelFps)} " +
+                   $"-vf \"{vf}\" -c:v libx264 {TryxKanaliEncode.X264Options(source, width, height, PanelFps)} " +
                    $"-movflags +faststart \"{outputMp4}\"";
         using var p = Process.Start(new ProcessStartInfo
         {
@@ -1515,10 +1728,11 @@ public sealed class TryxPanoramaHub : IDisposable
     /// frame and then turned clockwise onto the landscape panel; 180 scales landscape and turns it.
     /// The rotation stacks after the crop, so the cropper's own orientation (<see cref="TryxVideoCrop.Rotate"/>)
     /// still applies to the source first.</summary>
-    internal static string BuildTranscodeFilter(TryxVideoCrop? crop, int rotation)
+    internal static string BuildTranscodeFilter(
+        TryxVideoCrop? crop, int rotation, int panelWidth = PanelWidth, int panelHeight = PanelHeight)
     {
         rotation = TryxRkProtocol.NormalizeRotation(rotation);
-        var (w, h) = rotation is 90 or 270 ? (PanelHeight, PanelWidth) : (PanelWidth, PanelHeight);
+        var (w, h) = rotation is 90 or 270 ? (panelHeight, panelWidth) : (panelWidth, panelHeight);
         var turn = rotation switch
         {
             90 => ",transpose=1",
@@ -1615,7 +1829,7 @@ public sealed class TryxPanoramaHub : IDisposable
         if (!TryxThumbnailCache.IsSafeDeviceName(deviceFileName)) return false;
         lock (_txGate)
         {
-            if (!SendReliable(TryxRkProtocol.BuildPreset(deviceFileName, screenOn: Wire(true), State.Brightness))) return false;
+            if (!SendReliable(PresetFrame(deviceFileName, Wire(true)))) return false;
             State.CurrentMedia = deviceFileName;
             State.CurrentMediaIsCustom = true;
             State.ScreenEnabled = true;

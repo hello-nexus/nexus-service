@@ -13,6 +13,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Reminders.ReminderStoreFile))]
 [JsonSerializable(typeof(CoolingSettings))]
 [JsonSerializable(typeof(TryxSettings))]
+[JsonSerializable(typeof(TryxSplitSettings))]
+[JsonSerializable(typeof(TryxSplitAreaSettings))]
 [JsonSerializable(typeof(TryxOverlaySensorItemSettings))]
 [JsonSerializable(typeof(List<TryxOverlaySensorItemSettings>))]
 [JsonSerializable(typeof(LianLiSettings))]
