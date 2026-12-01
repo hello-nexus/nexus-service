@@ -173,4 +173,20 @@ public sealed class TryxSplitProtocolTests
         Assert.False(TryxRkProtocol.IsSplitMediaFile(Full));
         Assert.False(TryxRkProtocol.IsSplitMediaFile(null));
     }
+
+    private static bool Contains(byte[] haystack, params byte[] needle)
+        => haystack.AsSpan().IndexOf(needle) >= 0;
+
+    [Fact]
+    public void Rotation_180_mirrors_the_box_and_flips_left_right_alignment()
+    {
+        var left = Area(false, "left", "roboto-regular", null, null, Stat(0, "46"));
+
+        var upright = TryxRkProtocol.BuildSplitOverlay(left, Empty);
+        var turned = TryxRkProtocol.BuildSplitOverlay(left, Empty, rotation: 180);
+
+        // x 60 and y 170 upright; x 1180 and y 750 with f6 = 3 once mirrored onto the right area.
+        Assert.True(Contains(upright, 0x10, 0x3c, 0x18, 0xaa, 0x01, 0x20, 0xe8, 0x07, 0x28, 0xa0, 0x01, 0x30, 0x01));
+        Assert.True(Contains(turned, 0x10, 0x9c, 0x09, 0x18, 0xee, 0x05, 0x20, 0xe8, 0x07, 0x28, 0xa0, 0x01, 0x30, 0x03));
+    }
 }

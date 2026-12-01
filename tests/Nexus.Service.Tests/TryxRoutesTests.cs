@@ -378,6 +378,7 @@ public class TryxRoutesTests
         var back = JsonSerializer.Deserialize(json, AppJsonContext.Default.TryxSplitSnapshot)!;
 
         Assert.True(back.Enabled);
+        Assert.True(back.WaitingForClips);
         Assert.Equal("a.mp4.h264_1120x1080", back.LeftMedia);
         Assert.Equal(["gpu-temp"], back.Right.Sensors);
         Assert.Equal(11, back.Sensors.Length);

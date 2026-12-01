@@ -32,6 +32,8 @@ public sealed class TryxSplitSensorInfo
 public sealed class TryxSplitSnapshot
 {
     public bool Enabled { get; set; }
+    /// <summary>True while split is on but an area has no clip: the panel stays on full screen until both have one.</summary>
+    public bool WaitingForClips { get; set; }
     public string LeftMedia { get; set; } = "";
     public string RightMedia { get; set; } = "";
     public TryxSplitAreaDto Left { get; set; } = new();
@@ -76,6 +78,7 @@ public static class TryxSplitRoutes
         return new TryxSplitSnapshot
         {
             Enabled = s.Enabled,
+            WaitingForClips = s.Enabled && (s.LeftMedia.Length == 0 || s.RightMedia.Length == 0),
             LeftMedia = s.LeftMedia,
             RightMedia = s.RightMedia,
             Left = ToDto(s.Left),

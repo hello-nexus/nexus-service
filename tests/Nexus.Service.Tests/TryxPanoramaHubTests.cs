@@ -2755,6 +2755,8 @@ public class TryxPanoramaHubTests
         var recording = new RecordingTransport();
         var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
         hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
         hub.SetSplitEnabled(true);
         recording.Writes.Clear();
 
@@ -2765,5 +2767,91 @@ public class TryxPanoramaHubTests
         recording.Writes.Clear();
         hub.SendStateAll();
         Assert.Single(recording.Writes);
+    }
+
+    [Fact]
+    public void Split_stays_on_the_full_screen_frame_until_both_areas_hold_a_clip()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        recording.Writes.Clear();
+
+        hub.SetSplitEnabled(true);
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), true, hub.State.Brightness),
+            recording.Writes[0]);
+
+        recording.Writes.Clear();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), split: false, SplitLeftClip, "", true, hub.State.Brightness),
+            recording.Writes[0]);
+
+        hub.SetSplitMedia(2, SplitRightClip);
+        recording.Writes.Clear();
+        hub.SetSplitMedia(2, "");
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), split: false, SplitLeftClip, "", true, hub.State.Brightness),
+            recording.Writes[0]);
+        Assert.True(hub.Split.Enabled);
+    }
+
+    [Fact]
+    public void Concurrent_split_edits_do_not_lose_each_other()
+    {
+        for (var round = 0; round < 40; round++)
+        {
+            var hub = BuildHub();
+            Parallel.Invoke(
+                () => hub.SetSplitMedia(1, SplitLeftClip),
+                () => hub.SetSplitOverlay(2, new TryxSplitAreaSettings { Sensors = ["cpu-temp"] }),
+                () => hub.SetSplitMedia(2, SplitRightClip));
+            Assert.Equal(SplitLeftClip, hub.Split.LeftMedia);
+            Assert.Equal(SplitRightClip, hub.Split.RightMedia);
+            Assert.Equal(["cpu-temp"], hub.Split.Right.Sensors);
+        }
+    }
+
+    [Fact]
+    public void Turning_split_off_through_a_profile_reload_sends_a_full_screen_select_with_no_media_chosen()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Tryx.Split.Enabled = true;
+            s.Tryx.Split.LeftMedia = SplitLeftClip;
+            s.Tryx.Split.RightMedia = SplitRightClip;
+        });
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        store.Update(s => s.Tryx.Split.Enabled = false);
+        recording.Writes.Clear();
+
+        hub.ReloadFromSettings();
+
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), false, SplitLeftClip, SplitRightClip, true, hub.State.Brightness),
+            recording.Writes[0]);
+    }
+
+    [Fact]
+    public void A_180_degree_mount_swaps_the_areas_on_the_wire()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetRotation(180);
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        recording.Writes.Clear();
+
+        hub.SetSplitEnabled(true);
+
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), true, SplitRightClip, SplitLeftClip, true, hub.State.Brightness),
+            recording.Writes[0]);
+        Assert.Equal(SplitLeftClip, hub.Split.LeftMedia);
     }
 }

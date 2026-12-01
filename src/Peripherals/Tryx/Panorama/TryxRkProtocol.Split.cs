@@ -20,7 +20,7 @@ public sealed record TryxSplitAreaOverlay(
 
 public static partial class TryxRkProtocol
 {
-    /// <summary>Suffix of a 1120x1080 split clip on the panel.</summary>
+    /// <summary>Suffix that marks a split-area clip on the panel.</summary>
     public const string SplitMediaSuffix = ".h264_1120x1080";
 
     public const int SplitAreaWidth = 1120;
@@ -28,8 +28,7 @@ public static partial class TryxRkProtocol
     public static bool IsSplitMediaFile(string? name)
         => name is not null && name.EndsWith(SplitMediaSuffix, StringComparison.Ordinal);
 
-    // Geometry captured from Kanali: stat widgets sit 60 right of the area origin, 1000 wide, 160
-    // tall, 280 apart from y 170. The badge widget sits 70 in from the origin and the top.
+    // Geometry as captured from Kanali; stat widgets are inset from their area origin, the badge more so.
     private const int SplitStatInsetX = 60;
     private const int SplitStatFirstY = 170;
     private const int SplitStatStepY = 280;
@@ -40,10 +39,9 @@ public static partial class TryxRkProtocol
     private const int SplitValueSize = 160;
     private const int SplitUnitSize = 36;
     private const int SplitLabelRoboto = 26;
-    // Text colors: Kanali's black swatch sends no f10; white is 0xDCDCDC. The badge text is always
-    // 0xDCDCDC, even on the area whose stats are black.
+    // Kanali's black swatch sends no f10. The badge text is always the light color, even on a black area.
     private const int SplitWhiteRgb = 0xDCDCDC;
-    // Badge gradient ends (f6 start, f7 end) and the GPU element's f4, as captured.
+    // Badge gradient ends (f6 start, f7 end) and the GPU element's f4, copied from the capture.
     private const int SplitCpuBadgeFrom = 0xA92F2C, SplitCpuBadgeTo = 0xCB6236;
     private const int SplitGpuBadgeFrom = 0x629A00, SplitGpuBadgeTo = 0x79AB51;
     private const int SplitGpuBadgeF4 = 20;
@@ -57,26 +55,29 @@ public static partial class TryxRkProtocol
     /// f201 for the two split areas: per area its stat widgets then its badge widget (the order Kanali
     /// sends). Alignment only changes the widget's f6, never its box (captured for right; center and
     /// left are inferred the same way). Both areas empty gives the empty f201 that clears the overlay.
+    /// For <paramref name="rotation"/> 180 every box is mirrored across the panel, left/right alignment
+    /// swaps and the areas trade sides, as the full-screen overlay does (inferred, not captured).
     /// </summary>
-    public static byte[] BuildSplitOverlay(TryxSplitAreaOverlay left, TryxSplitAreaOverlay right)
+    public static byte[] BuildSplitOverlay(TryxSplitAreaOverlay left, TryxSplitAreaOverlay right, int rotation = 0)
     {
+        var mirror = NormalizeRotation(rotation) == 180;
         var body = new List<byte>();
-        AppendSplitArea(body, area: 1, left);
-        AppendSplitArea(body, area: 2, right);
+        AppendSplitArea(body, area: 1, left, mirror);
+        AppendSplitArea(body, area: 2, right, mirror);
         var payload = new List<byte>();
         WriteLengthDelimited(payload, fieldNumber: 1, Array.Empty<byte>());
         WriteLengthDelimited(payload, fieldNumber: 201, body.ToArray());
         return WrapFrame(payload);
     }
 
-    private static void AppendSplitArea(List<byte> f201Body, int area, TryxSplitAreaOverlay cfg)
+    private static void AppendSplitArea(List<byte> f201Body, int area, TryxSplitAreaOverlay cfg, bool mirror)
     {
         var originX = (area - 1) * SplitAreaWidth;
         var alignF6 = cfg.Align switch
         {
             "center" => OverlayAlignCenterF6,
-            "right" => OverlayAlignRightF6,
-            _ => OverlayAlignLeftF6,
+            "right" => mirror ? OverlayAlignLeftF6 : OverlayAlignRightF6,
+            _ => mirror ? OverlayAlignRightF6 : OverlayAlignLeftF6,
         };
         var colorRgb = cfg.WhiteText ? SplitWhiteRgb : -1;
         var roboto = cfg.Font.StartsWith("roboto", StringComparison.Ordinal);
@@ -86,8 +87,14 @@ public static partial class TryxRkProtocol
             var stat = cfg.Stats[slot];
             var widget = new List<byte>();
             WriteVarintField(widget, 1, (ulong)(100 * area + stat.SensorIndex));
-            WriteVarintField(widget, 2, (ulong)(originX + SplitStatInsetX));
-            WriteVarintField(widget, 3, (ulong)(SplitStatFirstY + slot * SplitStatStepY));
+            var statX = originX + SplitStatInsetX;
+            var statY = SplitStatFirstY + slot * SplitStatStepY;
+            if (mirror)
+            {
+                (statX, statY) = (OverlayPanelWidth - (statX + SplitStatWidth), OverlayPanelHeight - (statY + SplitStatHeight));
+            }
+            WriteVarintField(widget, 2, (ulong)statX);
+            WriteVarintField(widget, 3, (ulong)statY);
             WriteVarintField(widget, 4, SplitStatWidth);
             WriteVarintField(widget, 5, SplitStatHeight);
             WriteVarintField(widget, 6, (ulong)alignF6);
@@ -103,14 +110,21 @@ public static partial class TryxRkProtocol
         {
             return;
         }
-        // The right area's badge ids (400 series) were never captured; they follow the left's 300 series.
+        // Inferred: the right area's badge ids were never captured and continue the left's series.
         var badgeId = SplitBadgeWidgetId + (area - 1) * SplitBadgeWidgetStep;
         var badge = new List<byte>();
         WriteVarintField(badge, 1, (ulong)badgeId);
-        WriteVarintField(badge, 2, (ulong)(originX + SplitBadgeInset));
-        WriteVarintField(badge, 3, SplitBadgeInset);
+        var badgeX = originX + SplitBadgeInset;
+        var badgeY = SplitBadgeInset;
+        if (mirror)
+        {
+            // The badge has no captured height, so only its origin is mirrored.
+            (badgeX, badgeY) = (OverlayPanelWidth - (badgeX + SplitStatWidth), OverlayPanelHeight - badgeY);
+        }
+        WriteVarintField(badge, 2, (ulong)badgeX);
+        WriteVarintField(badge, 3, (ulong)badgeY);
         WriteVarintField(badge, 4, SplitStatWidth);
-        WriteVarintField(badge, 6, OverlayAlignLeftF6);
+        WriteVarintField(badge, 6, (ulong)(mirror ? OverlayAlignRightF6 : OverlayAlignLeftF6));
         WriteVarintField(badge, 7, SplitBadgeWidgetF7);
         if (cfg.CpuBadge is not null)
         {

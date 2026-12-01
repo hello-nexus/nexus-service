@@ -102,6 +102,7 @@ public sealed class TryxPanoramaHub : IDisposable
         var saved = _configStore.Load().Tryx;
         lock (_txGate)
         {
+            var wasSplit = _split.Enabled;
             LoadContent(saved, ListCustomMedia());
             if (!IsConnected || _importInProgress)
             {
@@ -113,7 +114,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 State.CurrentMedia = "";
                 State.CurrentMediaIsCustom = false;
             }
-            if (!string.IsNullOrEmpty(State.CurrentMedia) || _split.Enabled)
+            if (!string.IsNullOrEmpty(State.CurrentMedia) || _split.Enabled || wasSplit)
             {
                 SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
             }
@@ -1019,7 +1020,7 @@ public sealed class TryxPanoramaHub : IDisposable
         }
     }
 
-    private bool OverlayUsesFps() => !_split.Enabled && _overlay.Items.Any(i => i.Device == "fps");
+    private bool OverlayUsesFps() => !SplitActive && _overlay.Items.Any(i => i.Device == "fps");
 
     // Runs on the heartbeat under _txGate. SelectCustomMedia re-arms the hold on success;
     // on failure the pacer has already pushed the deadline out one interval. A select turns
@@ -1075,6 +1076,10 @@ public sealed class TryxPanoramaHub : IDisposable
         var rotation = TryxRkProtocol.NormalizeRotation(degrees);
         State.Rotation = rotation;
         _configStore.Update(s => s.Tryx.ScreenRotation = rotation);
+        if (SplitActive)
+        {
+            SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
+        }
         if (OverlayActive)
         {
             SendReliable(OverlayFrame(rotation));
@@ -1126,31 +1131,39 @@ public sealed class TryxPanoramaHub : IDisposable
     /// <summary>The current Screen Splitting state; treat as read-only.</summary>
     public TryxSplitSettings Split => _split;
 
+    // The panel only shows split once both areas hold a clip; until then it stays on full screen.
+    private bool SplitActive => SplitReady(_split);
+
+    private static bool SplitReady(TryxSplitSettings s)
+        => s.Enabled && s.LeftMedia.Length > 0 && s.RightMedia.Length > 0;
+
     private bool OverlayActive
-        => _split.Enabled
+        => SplitActive
             ? SplitAreaHasOverlay(_split.Left) || SplitAreaHasOverlay(_split.Right)
             : _overlay.Items.Count > 0;
 
     private static bool SplitAreaHasOverlay(TryxSplitAreaSettings a) => a.Sensors.Count > 0 || a.CpuBadge || a.GpuBadge;
 
     // The f200 select for the current mode. The split files always ride along (Kanali keeps sending the
-    // last f4/f5 after returning to full screen); the f1 flag is what picks split. With nothing chosen
-    // for full screen yet, split still needs an f3, so the first built-in wallpaper stands in.
+    // last f4/f5 after returning to full screen); the f1 flag is what picks split, and it is never sent
+    // without both clips. Split needs an f3, so with no full-screen clip the first built-in stands in.
+    // Inferred, no capture: a 180 degree mount swaps the two areas on the wire.
     private byte[] PresetFrame(string fullMedia, bool screenOn)
     {
         var split = _split;
-        var full = string.IsNullOrEmpty(fullMedia) && split.Enabled ? TryxRkProtocol.PresetMediaFile(1) : fullMedia;
-        return TryxRkProtocol.BuildPreset(full, split.Enabled, split.LeftMedia, split.RightMedia, screenOn, State.Brightness);
+        var full = string.IsNullOrEmpty(fullMedia) ? TryxRkProtocol.PresetMediaFile(1) : fullMedia;
+        var (left, right) = State.Rotation == 180 ? (split.RightMedia, split.LeftMedia) : (split.LeftMedia, split.RightMedia);
+        return TryxRkProtocol.BuildPreset(full, SplitReady(split), left, right, screenOn, State.Brightness);
     }
 
     private byte[] OverlayFrame(int? rotation = null)
-        => _split.Enabled
-            ? BuildSplitOverlayFrame(_split)
+        => SplitActive
+            ? BuildSplitOverlayFrame(_split, rotation ?? State.Rotation)
             : TryxRkProtocol.BuildOverlay(
                 BuildOverlayLines(), BuildOverlayPositions(), ParseHexColorRgb(_overlay.Color),
                 _overlay.Font, _overlay.Size, _overlay.Align, rotation ?? State.Rotation);
 
-    private byte[] BuildSplitOverlayFrame(TryxSplitSettings split)
+    private byte[] BuildSplitOverlayFrame(TryxSplitSettings split, int rotation)
     {
         TryxSensorReadout? readout = null;
         if (split.Left.Sensors.Count > 0 || split.Right.Sensors.Count > 0)
@@ -1165,7 +1178,8 @@ public sealed class TryxPanoramaHub : IDisposable
         var gpu = gpuModels.Count > 0 ? gpuModels[0] : "";
         return TryxRkProtocol.BuildSplitOverlay(
             BuildSplitArea(split.Left, readout, now, units, twelve, cpu, gpu),
-            BuildSplitArea(split.Right, readout, now, units, twelve, cpu, gpu));
+            BuildSplitArea(split.Right, readout, now, units, twelve, cpu, gpu),
+            rotation);
     }
 
     private static TryxSplitAreaOverlay BuildSplitArea(
@@ -1255,16 +1269,21 @@ public sealed class TryxPanoramaHub : IDisposable
 
     private static TryxSplitSettings CloneSplit(TryxSplitSettings s) => NormalizeSplit(s);
 
-    // Stores the new state, then pushes f200 + f201 together as Kanali does. Off split, nothing goes
-    // to the panel: the choice is only remembered for the next switch to split.
-    private bool CommitSplit(TryxSplitSettings next, bool sendEvenIfOff = false)
+    // Reads, changes and stores the state under the send gate, so concurrent edits and uploads cannot
+    // lose each other's change, then pushes f200 + f201 together as Kanali does. With split off before
+    // and after, nothing goes to the panel: the choice is only remembered for the next switch.
+    private bool CommitSplit(Action<TryxSplitSettings> change)
     {
         lock (_txGate)
         {
+            var cur = _split;
+            var next = CloneSplit(cur);
+            change(next);
+            next = NormalizeSplit(next);
             _split = next;
             _configStore.Update(s => s.Tryx.Split = CloneSplit(next));
             _fps.SetDemand(FpsDemandSource, OverlayUsesFps() && IsConnected);
-            if (!next.Enabled && !sendEvenIfOff)
+            if (!cur.Enabled && !next.Enabled)
             {
                 return true;
             }
@@ -1275,50 +1294,37 @@ public sealed class TryxPanoramaHub : IDisposable
     }
 
     /// <summary>Full Screen / Split switch. Both directions send f200 + f201; leaving split resends the
-    /// full-screen overlay, which is the empty f201 when it has no items.</summary>
-    public bool SetSplitEnabled(bool enabled)
-    {
-        var cur = _split;
-        var next = CloneSplit(cur);
-        next.Enabled = enabled;
-        return CommitSplit(next, sendEvenIfOff: cur.Enabled && !enabled);
-    }
+    /// full-screen overlay, which is the empty f201 when it has no items. Split shows on the panel once
+    /// both areas hold a clip.</summary>
+    public bool SetSplitEnabled(bool enabled) => CommitSplit(n => n.Enabled = enabled);
 
     /// <summary>Assigns a 1:1 clip to area 1 (left) or 2 (right); empty clears it.</summary>
-    public bool SetSplitMedia(int area, string name)
+    public bool SetSplitMedia(int area, string name) => CommitSplit(n =>
     {
-        var next = CloneSplit(_split);
-        if (area == 1) next.LeftMedia = name; else next.RightMedia = name;
-        return CommitSplit(NormalizeSplit(next));
-    }
+        if (area == 1) n.LeftMedia = name; else n.RightMedia = name;
+    });
 
     /// <summary>Exchanges the two clips (f4 and f5). The overlay stays with its area.</summary>
-    public bool SwapSplitMedia()
-    {
-        var next = CloneSplit(_split);
-        (next.LeftMedia, next.RightMedia) = (next.RightMedia, next.LeftMedia);
-        return CommitSplit(next);
-    }
+    public bool SwapSplitMedia() => CommitSplit(n => (n.LeftMedia, n.RightMedia) = (n.RightMedia, n.LeftMedia));
 
     // A deleted clip leaves its area empty instead of pointing at a file the panel no longer holds.
     private void ForgetSplitMedia(string name)
     {
         var cur = _split;
         if (cur.LeftMedia != name && cur.RightMedia != name) return;
-        var next = CloneSplit(cur);
-        if (next.LeftMedia == name) next.LeftMedia = "";
-        if (next.RightMedia == name) next.RightMedia = "";
-        CommitSplit(next);
+        CommitSplit(n =>
+        {
+            if (n.LeftMedia == name) n.LeftMedia = "";
+            if (n.RightMedia == name) n.RightMedia = "";
+        });
     }
 
     /// <summary>Replaces one area's overlay (1 = left, 2 = right) after normalizing it.</summary>
-    public bool SetSplitOverlay(int area, TryxSplitAreaSettings overlay)
+    public bool SetSplitOverlay(int area, TryxSplitAreaSettings overlay) => CommitSplit(n =>
     {
-        var next = CloneSplit(_split);
         var clean = NormalizeSplitArea(overlay);
-        if (area == 1) next.Left = clean; else next.Right = clean;
-        return CommitSplit(next);
-    }
+        if (area == 1) n.Left = clean; else n.Right = clean;
+    });
 
     public bool SetOverlay(TryxOverlayConfig overlay)
     {
@@ -1410,11 +1416,11 @@ public sealed class TryxPanoramaHub : IDisposable
 
     /// <summary>Same pipeline for a 1120x1080 split clip: encodes it, registers it in Kanali's library
     /// with the 1:1 ratio and assigns it to <paramref name="area"/> (1 = left, 2 = right), applying the
-    /// split immediately when split mode is on. Rotation does not apply to split areas.</summary>
+    /// split immediately when split mode is on. Rotation is applied as for full screen (inferred, not captured).</summary>
     public Task<(bool Ok, string Msg)> ImportSplitClipAsync(
         int area, string localPath, string label, TryxVideoCrop? crop, CancellationToken ct)
         => ImportClipAsync(
-            localPath, label, crop, TryxRkProtocol.SplitAreaWidth, PanelHeight, 0,
+            localPath, label, crop, TryxRkProtocol.SplitAreaWidth, PanelHeight, State.Rotation,
             deviceFileName => SetSplitMedia(area, deviceFileName),
             fullScreen: false, ct);
 
