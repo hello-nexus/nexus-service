@@ -15,6 +15,7 @@ public static partial class QSeriesLogcatExcerpt
     internal const string PidCommand = "pidof com.hellonexus.qshell || ps -A | grep com.hellonexus.qshell";
     internal const string ScopedLogcatCommandFormat = "logcat -d -v threadtime -t 2000 --pid={0}";
     internal const string ErrorLogcatCommand = "logcat -d -v threadtime -t 300 '*:E'";
+    internal const string EventsLogcatCommand = "logcat -d -b events -v threadtime -t 300";
     internal const string QshellPackageCommand = "dumpsys package com.hellonexus.qshell";
     internal const string WebViewPackageCommand = "dumpsys package com.android.webview";
     internal const string ActivityCommand = "dumpsys activity activities";
@@ -129,10 +130,18 @@ public static partial class QSeriesLogcatExcerpt
     [GeneratedRegex(@"^\S+\s+\S+\s+\d+\s+\d+\s+[VDIWEF]\s+(?:chromium|cr_\w*|ReactNative\w*|WebView\w*|AndroidRuntime|DEBUG|libc|ActivityManager|\w*qshell\w*)\s*:", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex ErrorKeep();
 
+    // Renderer lifecycle in the events buffer: process start, death and kill, and system_server wtf, about the WebView, its sandboxed renderer or qshell.
+    [GeneratedRegex(@"(?<![A-Za-z_])(?:am_proc_start|am_proc_died|am_kill|am_wtf)(?![A-Za-z_])", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex EventTag();
+
+    [GeneratedRegex(@"com\.android\.webview|sandboxed_process|SandboxedProcessService|com\.hellonexus\.qshell", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex RendererSubject();
+
     /// <summary>Lines worth keeping, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
     /// <param name="errorsOnly">True for the system-wide error tail: only the web stack, crash, ANR and process-death lines are kept.</param>
+    /// <param name="eventsOnly">True for the events buffer: only process start, death, kill and wtf lines about the WebView, its sandboxed renderer or qshell are kept.</param>
     /// <param name="scoped">True for output already limited to the qshell process or to errors, where every non-noise line is kept; otherwise lines must match the relevant tags.</param>
-    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default, bool scoped = false, bool errorsOnly = false)
+    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default, bool scoped = false, bool errorsOnly = false, bool eventsOnly = false)
     {
         var kept = new List<string>();
         var truncated = false;
@@ -145,7 +154,7 @@ public static partial class QSeriesLogcatExcerpt
             }
             // Match on a window past the cap so a secret straddling the cut is seen whole, yet every regex runs on bounded input.
             var line = full.Length > MaxLineChars + MatchWindowExtra ? full[..(MaxLineChars + MatchWindowExtra)] : full;
-            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || (errorsOnly && !ErrorKeep().IsMatch(line)) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || HasNetworkIdentity(line) || HasOpaqueBlob(line))
+            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || (errorsOnly && !ErrorKeep().IsMatch(line)) || (eventsOnly && !(EventTag().IsMatch(line) && RendererSubject().IsMatch(line))) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || HasNetworkIdentity(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
@@ -312,6 +321,7 @@ public static partial class QSeriesLogcatExcerpt
                 }
             }
             await Probe("logcat (system errors)", ErrorLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true, errorsOnly: true));
+            await Probe("renderer lifecycle (events)", EventsLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true, eventsOnly: true));
             result.Add((serial, Compose(serial, sections)));
         }
         return result;

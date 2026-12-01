@@ -105,7 +105,8 @@ public class ApkFlasherTests : IDisposable
         ManifestFetcher? manifest = null,
         ApkDownloader? downloader = null,
         AdbInstallRunner? installRunner = null,
-        AdbUninstallRunner? uninstallRunner = null)
+        AdbUninstallRunner? uninstallRunner = null,
+        Action? requestPanelReboot = null)
     {
         manifest ??= _ => Task.FromResult<ToolVersion?>(
             new ToolVersion { Version = "2.0.0", VersionCode = 20, FileName = "qshell-2.0.0.apk" });
@@ -116,7 +117,8 @@ public class ApkFlasherTests : IDisposable
             manifestFetcher: manifest,
             apkDownloader: downloader,
             installRunner: installRunner,
-            uninstallRunner: uninstallRunner);
+            uninstallRunner: uninstallRunner,
+            requestPanelReboot: requestPanelReboot);
     }
 
     // Polls until the phase lands, so this only bounds a genuine stall and has
@@ -155,6 +157,38 @@ public class ApkFlasherTests : IDisposable
         await WaitForPhaseAsync(gate.Status, "done");
         Assert.True(gate.Status.Success);
         Assert.Equal(1, runnerCalled);
+    }
+
+    [Fact]
+    public async Task SuccessfulInstall_RequestsOnePanelReboot()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        registry.Register(MakeDevice(oldCode: 10, newCode: 20));
+        var reboots = 0;
+        var flasher = MakeFlasher(registry, gate,
+            installRunner: (adb, serial, apk) => (true, "Success"),
+            requestPanelReboot: () => reboots++);
+
+        flasher.TryStart(ApkFlasher.DeviceTypeKey, "", out _);
+        await WaitForPhaseAsync(gate.Status, "done");
+        Assert.Equal(1, reboots);
+    }
+
+    [Fact]
+    public async Task FailedInstall_RequestsNoPanelReboot()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        registry.Register(MakeDevice(oldCode: 10, newCode: 20));
+        var reboots = 0;
+        var flasher = MakeFlasher(registry, gate,
+            installRunner: (adb, serial, apk) => (false, "Failure [INSTALL_FAILED_OLDER_SDK]"),
+            requestPanelReboot: () => reboots++);
+
+        flasher.TryStart(ApkFlasher.DeviceTypeKey, "", out _);
+        await WaitForPhaseAsync(gate.Status, "failed");
+        Assert.Equal(0, reboots);
     }
 
     [Fact]

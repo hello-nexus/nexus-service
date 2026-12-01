@@ -485,4 +485,46 @@ public class QSeriesLogcatExcerptTests
         Assert.Equal("", QSeriesLogcatExcerpt.FilterLogcat(with, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
         Assert.Equal(without, QSeriesLogcatExcerpt.FilterLogcat(without, QSeriesLogcatExcerpt.MaxLogcatBytes, default, scoped: true, errorsOnly: true));
     }
+
+    private const string EventsSample =
+        "11-30 12:00:01.100  1000  1100 I am_kill: [0,4321,sandboxed_process0:com.android.webview/u0i1,0,isolated not needed]\n" +
+        "11-30 12:00:02.200  1000  1100 I am_proc_died: [0,4321,com.hellonexus.qshell,0]\n" +
+        "11-30 12:00:03.300  1000  1100 I am_proc_start: [0,5555,10010,com.hellonexus.qshell,activity,com.hellonexus.qshell/.MainActivity]\n" +
+        "11-30 12:00:04.400  1000  1100 I am_wtf: [0,1000,system_server,-1,ActivityManager,Binding service SandboxedProcessService0 without owner]\n" +
+        "11-30 12:00:05.500  1000  1100 I am_kill: [0,777,com.example.other,0,remove task]\n" +
+        "11-30 12:00:06.600  1000  1100 I am_proc_start: [0,888,10020,com.example.other,activity,com.example.other/.Main]\n" +
+        "11-30 12:00:07.700  1000  1100 I am_create_activity: [0,1,2,com.hellonexus.qshell/.MainActivity]\n" +
+        "11-30 12:00:08.800  1000  1100 I am_kill: [0,4321,com.hellonexus.qshell,0,bearer abcdef]\n" +
+        "11-30 12:00:09.900  1000  1100 I am_proc_died: [0,5,sandboxed_process0:com.android.webview/u0i1,0] 192.168.1.20";
+
+    [Fact]
+    public void EventsFilter_KeepsRendererLifecycleLinesAboutWebViewAndQshellOnly()
+    {
+        var text = QSeriesLogcatExcerpt.FilterLogcat(EventsSample, scoped: true, eventsOnly: true);
+        Assert.Contains("isolated not needed", text);
+        Assert.Contains("am_proc_died: [0,4321,com.hellonexus.qshell", text);
+        Assert.Contains("am_proc_start: [0,5555", text);
+        Assert.Contains("without owner", text);
+        Assert.DoesNotContain("com.example.other", text);
+        Assert.DoesNotContain("am_create_activity", text);
+    }
+
+    [Fact]
+    public void EventsFilter_StillFailsClosedOnCredentialAndNetworkLines()
+    {
+        var text = QSeriesLogcatExcerpt.FilterLogcat(EventsSample, scoped: true, eventsOnly: true);
+        Assert.DoesNotContain("bearer", text);
+        Assert.DoesNotContain("192.168", text);
+    }
+
+    [Fact]
+    public async Task CollectAsync_AddsTheRendererEventsSection()
+    {
+        var r = await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
+            (s, cmd, t) => Task.FromResult(cmd == QSeriesLogcatExcerpt.EventsLogcatCommand ? EventsSample : "versionName=1"),
+            System.TimeSpan.FromSeconds(5), System.TimeSpan.FromSeconds(30), false, CancellationToken.None);
+        var text = Assert.Single(r).Text;
+        Assert.Contains("## renderer lifecycle (events)", text);
+        Assert.Contains("isolated not needed", text);
+    }
 }

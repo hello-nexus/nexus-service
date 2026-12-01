@@ -60,10 +60,12 @@ public sealed class ApkFlasher
     private readonly AdbInstallRunner _installRunner;
     private readonly AdbUninstallRunner? _uninstallRunner;
     private readonly FlashGate _flashGate;
+    private readonly Action? _requestPanelReboot;
 
     /// <summary>Production constructor.</summary>
-    public ApkFlasher(IAdbDeviceRegistry deviceRegistry, ExternalToolManager toolManager, FlashGate flashGate)
+    public ApkFlasher(IAdbDeviceRegistry deviceRegistry, ExternalToolManager toolManager, FlashGate flashGate, Nexus.Service.QSeries.QSeriesPortWatcher? watcher = null)
     {
+        _requestPanelReboot = watcher is null ? null : watcher.RequestReboot;
         _deviceRegistry = deviceRegistry;
         _fetchManifest = ct => toolManager.GetLatestAsync(QshellSpec, ct);
         _downloadApk = ct => toolManager.ResolveAsync(QshellSpec, ct);
@@ -78,8 +80,10 @@ public sealed class ApkFlasher
         ManifestFetcher manifestFetcher,
         ApkDownloader apkDownloader,
         AdbInstallRunner? installRunner = null,
-        AdbUninstallRunner? uninstallRunner = null)
+        AdbUninstallRunner? uninstallRunner = null,
+        Action? requestPanelReboot = null)
     {
+        _requestPanelReboot = requestPanelReboot;
         _deviceRegistry = deviceRegistry;
         _flashGate = flashGate;
         _fetchManifest = manifestFetcher;
@@ -295,6 +299,12 @@ public sealed class ApkFlasher
                     : $"Install failed: {installOutput}");
                 return;
             }
+
+            // Killing qshell (install or uninstall) leaves Android unable to start a WebView renderer
+            // until the panel reboots, so qshell would sit on its splash. The watcher reboots on the
+            // next tick after the flash gate releases, through its own reboot bookkeeping.
+            _requestPanelReboot?.Invoke();
+            ServiceLog.Info($"[apk-flash] {device.Serial}: install succeeded; panel reboot requested so the WebView renderer restarts");
 
             // cmd package set-home-activity prints "Success" on API 30+ (empty on
             // some builds); a real failure prints an error (e.g. the APK declares no
