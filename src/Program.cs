@@ -671,6 +671,31 @@ foreach (var origin in allowedOrigins)
 // loopback origin (matches the loose HTTP CORS above). Token-based auth on
 // the query string still gates authenticated endpoints.
 #endif
+if (panelTunnelMonitor.IsActive)
+{
+    // Diagnostic trail of what the Q-series WebView requests over its tunnel; method, path and status only.
+    app.Use(async (ctx, next) =>
+    {
+        if (!panelTunnelMonitor.IsTunnelRequest(ctx))
+        {
+            await next(ctx);
+            return;
+        }
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            await next(ctx);
+        }
+        finally
+        {
+            panelTunnelMonitor.RequestLog.Record(
+                ctx.Request.Method,
+                ctx.Request.Path.Value ?? "/",
+                ctx.Response.StatusCode,
+                (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+    });
+}
 app.UseWebSockets(wsOptions);
 
 app.UseNexusSecurityHeaders();

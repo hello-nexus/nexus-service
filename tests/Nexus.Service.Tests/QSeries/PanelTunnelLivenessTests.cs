@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System;
 using System.IO.Pipelines;
 using System.Threading.Tasks;
@@ -83,27 +84,50 @@ public class PanelContactedSinceTests
 {
     private const long FirstSeen = 1_000_000;
 
+    private static PanelTunnelMonitor Monitor() => new(9401);
+
     [Fact]
-    public void Tunnel_active_with_activity_since_first_seen_is_alive()
+    public void Tunnel_active_with_a_page_socket_is_alive()
     {
-        Assert.True(QSeriesPortWatcher.PanelContactedSince(FirstSeen + 1, null, FirstSeen));
-        Assert.True(QSeriesPortWatcher.PanelContactedSince(FirstSeen, null, FirstSeen));
+        var monitor = Monitor();
+        monitor.SocketOpened();
+        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 0));
+        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, FirstSeen));
     }
 
     [Fact]
-    public void Tunnel_active_with_stale_activity_is_dead()
+    public void Tunnel_active_with_a_socket_that_came_and_went_since_first_seen_is_alive()
     {
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(FirstSeen - 1, null, FirstSeen));
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(0, null, FirstSeen));
+        var monitor = Monitor();
+        monitor.SocketOpened();
+        monitor.SocketClosed();
+        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 0));
+    }
+
+    [Fact]
+    public void Shell_bytes_and_authorized_calls_without_a_page_socket_are_not_alive()
+    {
+        // qshell's ping, pair and allocate retries: bytes and an authorized request, never a socket.
+        var monitor = Monitor();
+        monitor.MarkInboundActivity();
+        Assert.False(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
+    }
+
+    [Fact]
+    public void Tunnel_active_with_a_socket_older_than_first_seen_is_dead()
+    {
+        var monitor = Monitor();
+        monitor.SocketOpened();
+        monitor.SocketClosed();
+        Assert.False(QSeriesPortWatcher.PanelContactedSince(monitor, null, monitor.LastPageSocketUnixMs + 1));
     }
 
     [Fact]
     public void Tunnel_active_ignores_record_last_seen()
     {
-        // The masking bug this replaces: a fresh record LastSeenAt (desktop
-        // dashboard GETs) must not count as panel liveness when the tunnel
-        // signal is available.
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(0, FirstSeen + 500, FirstSeen));
+        // A fresh record LastSeenAt (qshell allocate, desktop dashboard GETs) must not
+        // count as panel liveness when the tunnel signal is available.
+        Assert.False(QSeriesPortWatcher.PanelContactedSince(Monitor(), FirstSeen + 500, FirstSeen));
     }
 
     [Fact]
@@ -155,7 +179,7 @@ public class StaleSessionDetectedTests
     private static readonly long Grace = (long)QSeriesPortWatcher.StaleSessionGrace.TotalMilliseconds;
 
     [Fact]
-    public void Contacted_but_never_authenticated_past_the_grace_is_stale()
+    public void Contacted_but_no_page_socket_past_the_grace_is_stale()
     {
         Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, FirstSeen, FirstSeen + Grace));
         Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 1, 0, FirstSeen, FirstSeen + Grace + 1));
@@ -169,7 +193,7 @@ public class StaleSessionDetectedTests
     }
 
     [Fact]
-    public void Bootstrap_allocate_or_socket_upgrade_counts_as_authenticated()
+    public void A_page_socket_since_first_sighting_is_not_stale()
     {
         Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen + 3_000, 0, FirstSeen, FirstSeen + Grace));
         Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen, 0, FirstSeen, FirstSeen + Grace));
@@ -267,5 +291,101 @@ public class TunnelActivityPipeReaderTests
         reader.AdvanceTo(canceled.Buffer.Start, canceled.Buffer.Start);
         await reader.CompleteAsync();
         await pipe.Writer.CompleteAsync();
+    }
+}
+
+public class PanelBootTimeSwitchTests
+{
+    [Theory]
+    [InlineData(14.0, true)]
+    [InlineData(0.5, true)]
+    [InlineData(89.9, true)]
+    [InlineData(90.0, false)]
+    [InlineData(3600.0, false)]
+    [InlineData(-1.0, false)]
+    public void Uptime_inside_the_boot_window_is_the_panel_s_own_switch(double uptime, bool expected)
+    {
+        Assert.Equal(expected, QSeriesPortWatcher.IsPanelBootTimeSwitch(uptime));
+    }
+
+    [Fact]
+    public void Unreadable_uptime_keeps_the_reseat_behavior()
+    {
+        Assert.False(QSeriesPortWatcher.IsPanelBootTimeSwitch(null));
+    }
+
+    [Theory]
+    [InlineData("14.52 54.20\n", 14.52)]
+    [InlineData("  3600.00   100.00", 3600.0)]
+    public void Parses_the_first_proc_uptime_field(string output, double expected)
+    {
+        Assert.Equal(expected, QSeriesPortWatcher.ParseUptimeSeconds(output));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("cat: /proc/uptime: Permission denied")]
+    [InlineData("NaN 1")]
+    public void Unreadable_output_parses_to_null(string? output)
+    {
+        Assert.Null(QSeriesPortWatcher.ParseUptimeSeconds(output));
+    }
+}
+
+public class TunnelRequestLogTests
+{
+    private static (TunnelRequestLog Log, List<string> Lines, Func<DateTimeOffset> Clock, Action<TimeSpan> Advance) Make()
+    {
+        var now = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+        var lines = new List<string>();
+        var log = new TunnelRequestLog(() => now, lines.Add);
+        return (log, lines, () => now, d => now += d);
+    }
+
+    [Fact]
+    public void Logs_method_path_status_and_duration_only()
+    {
+        var (log, lines, _, _) = Make();
+        log.Record("GET", "/panel/abc", 200, 12);
+        Assert.Equal("[panel-tunnel] GET /panel/abc -> 200 in 12ms", Assert.Single(lines));
+    }
+
+    [Fact]
+    public void Path_with_control_characters_cannot_forge_a_line()
+    {
+        var (log, lines, _, _) = Make();
+        log.Record("GET", "/a\r\n[panel-tunnel] POST /x -> 200", 404, 1);
+        var line = Assert.Single(lines);
+        Assert.DoesNotContain('\n', line);
+        Assert.DoesNotContain('\r', line);
+    }
+
+    [Fact]
+    public void Caps_per_request_lines_then_summarizes_at_most_once_per_interval()
+    {
+        var (log, lines, _, advance) = Make();
+        for (var i = 0; i < TunnelRequestLog.Budget + 5; i++) log.Record("GET", "/ping", 200, 1);
+        Assert.Equal(TunnelRequestLog.Budget, lines.Count);
+
+        advance(TunnelRequestLog.SummaryInterval);
+        log.Record("GET", "/pair", 500, 1);
+        Assert.Equal(TunnelRequestLog.Budget + 1, lines.Count);
+        Assert.Contains("6 further requests: 5 ok, 0 4xx, 1 5xx", lines[^1]);
+
+        log.Record("GET", "/ping", 200, 1);
+        Assert.Equal(TunnelRequestLog.Budget + 1, lines.Count);
+    }
+
+    [Fact]
+    public void Rearm_restores_the_per_request_budget()
+    {
+        var (log, lines, _, _) = Make();
+        for (var i = 0; i < TunnelRequestLog.Budget + 3; i++) log.Record("GET", "/ping", 200, 1);
+        log.Rearm();
+        lines.Clear();
+        log.Record("GET", "/pair", 200, 1);
+        Assert.Equal("[panel-tunnel] GET /pair -> 200 in 1ms", Assert.Single(lines));
     }
 }

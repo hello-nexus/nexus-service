@@ -385,7 +385,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // No bytes at all this run anchors on run start: a shutdown moments
         // after service start must not reboot a panel whose reconnect is still
         // in flight (Windows Update restart chains).
-        var last = _tunnelMonitor.LastInboundActivityUnixMs;
+        // Silence of the page, not the shell: qshell's own retries put bytes through
+        // the tunnel while the page never loaded.
+        if (_tunnelMonitor.AuthenticatedSockets > 0) return;
+        var last = _tunnelMonitor.LastPageSocketUnixMs;
         var referenceMs = last > 0 ? last : _runStartedAt.ToUnixTimeMilliseconds();
         var silenceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - referenceMs;
         if (silenceMs < ShutdownRebootSilence.TotalMilliseconds) return;
@@ -2180,10 +2183,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     internal static readonly TimeSpan StaleSessionGrace = TimeSpan.FromSeconds(120);
 
-    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastAuthorizedMs, int authenticatedSockets, long firstSeenAtMs, long nowMs) =>
+    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketMs, int authenticatedSockets, long firstSeenAtMs, long nowMs) =>
         authenticatedSockets == 0
         && tunnelLastInboundMs >= firstSeenAtMs
-        && tunnelLastAuthorizedMs < firstSeenAtMs
+        && tunnelLastPageSocketMs < firstSeenAtMs
         && nowMs - firstSeenAtMs >= (long)StaleSessionGrace.TotalMilliseconds;
 
     /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_rebootRequestLock"/>.</summary>
@@ -2239,7 +2242,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
         else if (StaleSessionDetected(
                      _tunnelMonitor.LastInboundActivityUnixMs,
-                     _tunnelMonitor.LastAuthorizedUnixMs,
+                     _tunnelMonitor.LastPageSocketUnixMs,
                      _tunnelMonitor.AuthenticatedSockets,
                      firstSeenAt.ToUnixTimeMilliseconds(),
                      now.ToUnixTimeMilliseconds()))
@@ -2482,6 +2485,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             _qshellFirstSeenThisRun.Add(device.Serial);
             _firstSeenAtBySerial[device.Serial] = DateTimeOffset.UtcNow;
+            _tunnelMonitor?.RequestLog.Rearm();
             _escalationSuppressLogged.Remove(device.Serial);
             // One authoritative read per attach: anchors the escalation gate before
             // EscalationGrace can elapse, and records the app version. The focus
@@ -3187,6 +3191,20 @@ public sealed class QSeriesPortWatcher : BackgroundService
             return false;
         }
 
+        // The panel adds MTP to its own gadget shortly after boot, and that re-enumeration
+        // can keep the same PID. A panel that has only just booted is making its own switch,
+        // so a reseat verdict there reboots it for nothing (including right after a service
+        // upgrade, when the previous process's reboot is not remembered). An unreadable
+        // uptime keeps the reseat behavior.
+        var uptime = await ReadDeviceUptimeSecondsAsync(device, ct);
+        if (IsPanelBootTimeSwitch(uptime))
+        {
+            _qshellFirstSeenThisRun.Remove(device.Serial);
+            ServiceLog.Info(
+                $"[qseries-port-watcher] {device.Serial}: transport id {lastTransportId} -> {transportId} {uptime:F0}s after panel boot; treating as its own USB function switch, not a reseat, no reboot");
+            return false;
+        }
+
         _lastQshellRebootBySerial[device.Serial] = now;
         try
         {
@@ -3202,6 +3220,42 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 $"[qseries-port-watcher] {device.Serial}: reseat reboot failed: {ex.GetType().Name}: {ex.Message}; re-arming first-sighting handling");
             _qshellFirstSeenThisRun.Remove(device.Serial);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Panel uptime window in which a same-PID transport change is the panel's own boot-time
+    /// USB function switch (adding MTP was observed about 14 s after boot), with margin for a
+    /// slow boot.
+    /// </summary>
+    internal static readonly TimeSpan PanelBootSwitchWindow = TimeSpan.FromSeconds(90);
+
+    internal static bool IsPanelBootTimeSwitch(double? uptimeSeconds) =>
+        uptimeSeconds is double up && up >= 0 && up < PanelBootSwitchWindow.TotalSeconds;
+
+    /// <summary>First field of <c>/proc/uptime</c> in seconds; null when absent or not a number.</summary>
+    internal static double? ParseUptimeSeconds(string? output)
+    {
+        var first = output?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return first is not null
+            && double.TryParse(first, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+            && double.IsFinite(seconds)
+            ? seconds
+            : null;
+    }
+
+    private async Task<double?> ReadDeviceUptimeSecondsAsync(DeviceData device, CancellationToken ct)
+    {
+        try
+        {
+            var receiver = new ConsoleOutputReceiver();
+            await _client.ExecuteShellCommandAsync(device, "cat /proc/uptime", receiver, ct);
+            return ParseUptimeSeconds(receiver.ToString());
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: uptime unreadable ({ex.GetType().Name}); treating reseat as a reseat");
+            return null;
         }
     }
 
@@ -3418,7 +3472,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // started watching it this run. A reboot here would bounce a recovered panel
         // through the splash.
         if (PanelContactedSince(
-                _tunnelMonitor?.IsActive == true ? _tunnelMonitor.LastInboundActivityUnixMs : null,
+                _tunnelMonitor?.IsActive == true ? _tunnelMonitor : null,
                 QSeriesPanelLastSeenUtcMs(),
                 firstSeenAt.ToUnixTimeMilliseconds()))
         {
@@ -3576,17 +3630,19 @@ public sealed class QSeriesPortWatcher : BackgroundService
     }
 
     /// <summary>
-    /// Escalation liveness decision. When the tunnel monitor is active
-    /// (<paramref name="tunnelLastInboundMs"/> non-null), only tunnel activity
-    /// counts - the record's <c>LastSeenAt</c> is ignored because any local
-    /// client's GET bumps it (the desktop dashboard masking a stranded panel is
-    /// the failure this replaces). Legacy fallback compares the record instead.
+    /// Escalation liveness decision. When the tunnel monitor is active, only the loaded
+    /// page counts (a multiplex socket open or opened since first sighting). Bytes and HTTP
+    /// calls on the tunnel do not: qshell's own ping, pair and allocate retries produce them
+    /// while the page never loads, and the record's <c>LastSeenAt</c> is ignored for the same
+    /// reason (qshell's allocate touches it, as does any local client's GET, e.g. the desktop
+    /// dashboard). The legacy fallback, used only when the tunnel listener could not bind,
+    /// compares the record instead.
     /// </summary>
-    internal static bool PanelContactedSince(long? tunnelLastInboundMs, long? recordLastSeenMs, long firstSeenAtMs)
+    internal static bool PanelContactedSince(Nexus.Service.Panel.PanelTunnelMonitor? tunnel, long? recordLastSeenMs, long firstSeenAtMs)
     {
-        if (tunnelLastInboundMs is long tunnelMs)
+        if (tunnel is not null)
         {
-            return tunnelMs >= firstSeenAtMs;
+            return tunnel.PageLiveSince(firstSeenAtMs);
         }
         return recordLastSeenMs is long recordMs && recordMs >= firstSeenAtMs;
     }

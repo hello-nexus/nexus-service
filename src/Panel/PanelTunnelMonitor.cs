@@ -55,9 +55,27 @@ public sealed class PanelTunnelMonitor
             Interlocked.Exchange(ref _lastAuthorizedUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
+    private long _lastPageSocketUnixMs;
+
+    /// <summary>
+    /// Unix ms of the last multiplex socket open or close on the tunnel listener; 0 when none
+    /// since service start. Only the loaded Nexus page opens <c>/ws</c>: qshell's own calls
+    /// (ping, pair, allocate) and its retries never do, and the desktop editor previewing the
+    /// panel page reaches the main port, not this listener. Byte and HTTP activity on the
+    /// tunnel therefore says the shell is alive, while this says the page is.
+    /// </summary>
+    public long LastPageSocketUnixMs => Interlocked.Read(ref _lastPageSocketUnixMs);
+
+    /// <summary>True when the page holds a socket now or opened or dropped one at or after <paramref name="sinceUnixMs"/>.</summary>
+    public bool PageLiveSince(long sinceUnixMs) => AuthenticatedSockets > 0 || LastPageSocketUnixMs >= sinceUnixMs;
+
+    /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>
+    public TunnelRequestLog RequestLog { get; } = new();
+
     public void SocketOpened()
     {
         Interlocked.Increment(ref _authenticatedSockets);
+        Interlocked.Exchange(ref _lastPageSocketUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Interlocked.Exchange(ref _lastAuthorizedUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
@@ -65,6 +83,7 @@ public sealed class PanelTunnelMonitor
     public void SocketClosed()
     {
         Interlocked.Decrement(ref _authenticatedSockets);
+        Interlocked.Exchange(ref _lastPageSocketUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         Interlocked.Exchange(ref _lastAuthorizedUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 }
