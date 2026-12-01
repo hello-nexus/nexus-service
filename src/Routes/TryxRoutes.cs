@@ -60,6 +60,7 @@ public sealed class TryxStatusResponse
     public bool SleepWhenLocked { get; set; }
     // The signed-in user's resolved 12h clock, which the overlay "system" time format follows.
     public bool SystemClock12h { get; set; }
+    public TryxSplitSnapshot? Split { get; set; }
 }
 
 public sealed class TryxMediaImportResponse
@@ -207,6 +208,7 @@ public static class TryxRoutes
                 Slideshow = BuildSlideshowSnapshot(hub.Slideshow),
                 SleepWhenLocked = hub.SleepWhenLocked,
                 SystemClock12h = TryxUserClockFormat.SystemUses12Hour(),
+                Split = TryxSplitRoutes.BuildSnapshot(hub.Split),
             };
             return Results.Json(resp, AppJsonContext.Default.TryxStatusResponse);
         });
@@ -507,6 +509,8 @@ public static class TryxRoutes
                 try { File.Delete(tempInput); } catch { /* best effort */ }
             }
         }).DisableAntiforgery();
+
+        app.MapTryxSplitEndpoints();
     }
 
     private static readonly HashSet<string> ValidOverlayAligns = new(StringComparer.Ordinal) { "left", "center", "right" };
@@ -576,7 +580,7 @@ public static class TryxRoutes
     /// <summary>Screen rotation is a quarter turn: 0, 90, 180 or 270 degrees.</summary>
     public static bool IsValidRotation(int degrees) => degrees is 0 or 90 or 180 or 270;
 
-    private static TryxVideoCrop? ParseCrop(string raw)
+    internal static TryxVideoCrop? ParseCrop(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var parts = raw.Split(',');

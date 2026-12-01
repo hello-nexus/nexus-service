@@ -139,6 +139,12 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayItem))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayItem[]))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSnapshot))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitAreaDto))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSensorInfo))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitModeRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitMediaRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitOverlayRequest))]
 
 // Fan control
 [JsonSerializable(typeof(FanChannel))]

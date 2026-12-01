@@ -598,6 +598,7 @@ public sealed class TryxPanoramaHub : IDisposable
         if (ok)
         {
             RecordMediaDeleted(deviceFileName);
+            ForgetSplitMedia(deviceFileName);
             if (TryxKanaliData.DataDir() is { } kanaliDir) TryxKanaliStore.Unregister(kanaliDir, deviceFileName);
             // Re-fetch so the panel's list (and the per-file sizes) drop the removed file
             // authoritatively, not just via the local delta.
@@ -1297,6 +1298,17 @@ public sealed class TryxPanoramaHub : IDisposable
         var next = CloneSplit(_split);
         (next.LeftMedia, next.RightMedia) = (next.RightMedia, next.LeftMedia);
         return CommitSplit(next);
+    }
+
+    // A deleted clip leaves its area empty instead of pointing at a file the panel no longer holds.
+    private void ForgetSplitMedia(string name)
+    {
+        var cur = _split;
+        if (cur.LeftMedia != name && cur.RightMedia != name) return;
+        var next = CloneSplit(cur);
+        if (next.LeftMedia == name) next.LeftMedia = "";
+        if (next.RightMedia == name) next.RightMedia = "";
+        CommitSplit(next);
     }
 
     /// <summary>Replaces one area's overlay (1 = left, 2 = right) after normalizing it.</summary>

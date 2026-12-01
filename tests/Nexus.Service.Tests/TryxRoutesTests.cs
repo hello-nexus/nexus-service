@@ -352,4 +352,35 @@ public class TryxRoutesTests
         using var doc = JsonDocument.Parse(json);
         Assert.Equal(90, doc.RootElement.GetProperty("state").GetProperty("rotation").GetInt32());
     }
+
+    [Theory]
+    [InlineData("left", 1)]
+    [InlineData("right", 2)]
+    [InlineData("Left", 0)]
+    [InlineData("", 0)]
+    [InlineData(null, 0)]
+    public void ParseArea_maps_left_and_right_only(string? area, int expected)
+    {
+        Assert.Equal(expected, TryxSplitRoutes.ParseArea(area));
+    }
+
+    [Fact]
+    public void Split_snapshot_round_trips_through_the_source_generated_context()
+    {
+        var snapshot = TryxSplitRoutes.BuildSnapshot(new Nexus.Service.Persistence.TryxSplitSettings
+        {
+            Enabled = true,
+            LeftMedia = "a.mp4.h264_1120x1080",
+            Right = new Nexus.Service.Persistence.TryxSplitAreaSettings { Sensors = ["gpu-temp"], Align = "right", CpuBadge = true },
+        });
+
+        var json = JsonSerializer.Serialize(snapshot, AppJsonContext.Default.TryxSplitSnapshot);
+        var back = JsonSerializer.Deserialize(json, AppJsonContext.Default.TryxSplitSnapshot)!;
+
+        Assert.True(back.Enabled);
+        Assert.Equal("a.mp4.h264_1120x1080", back.LeftMedia);
+        Assert.Equal(["gpu-temp"], back.Right.Sensors);
+        Assert.Equal(11, back.Sensors.Length);
+        Assert.Equal(3, back.MaxSensors);
+    }
 }
