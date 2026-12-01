@@ -629,7 +629,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
     }
 
     private string? AmdBlockedFor(IHardware hw) =>
-        hw.HardwareType == HardwareType.GpuAmd && (AdlxGpuFans.LatchedOff || _amdRecovery.IsRecovering(hw.Identifier.ToString()))
+        hw.HardwareType == HardwareType.GpuAmd && ((AdlxGpuFans.LatchedOff && hw is GenericGpu { DeviceId: var pnp } && AmdGpuGeneration.IsRdna(pnp)) || _amdRecovery.IsRecovering(hw.Identifier.ToString()))
             && hw.Sensors.Any(s => s.SensorType == SensorType.Fan)
             ? FanControlBlocks.AmdDriverUnavailable : null;
 
