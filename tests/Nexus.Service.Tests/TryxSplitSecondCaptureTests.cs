@@ -215,7 +215,7 @@ public sealed class TryxSplitSecondCaptureTests
     public void Large_badges_grow_the_text_and_scale_the_second_badge_offset()
     {
         var area = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", CpuName, GpuName, true);
-        var frame = TryxRkProtocol.BuildSplitOverlay(area, Right());
+        var frame = TryxRkProtocol.BuildSplitOverlay(area, new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, null));
         Assert.True(Contains(frame, 0x48, 45));
         Assert.True(Contains(frame, 0x20, 30));
         Assert.False(Contains(frame, 0x48, 30));
