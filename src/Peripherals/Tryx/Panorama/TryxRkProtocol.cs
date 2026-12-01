@@ -15,7 +15,7 @@ public readonly record struct TryxOverlayLine(string Label, string Value);
 /// against the physical panel. The heartbeat, brightness, and overlay layout commands
 /// are decoded; the rest of the schema is unknown, so this class exposes nothing else.
 /// </summary>
-public static class TryxRkProtocol
+public static partial class TryxRkProtocol
 {
     private static readonly byte[] FrameMagic = Encoding.ASCII.GetBytes("TRYX");
 
@@ -126,6 +126,16 @@ public static class TryxRkProtocol
     /// along in the same config so the panel keeps them.
     /// </summary>
     public static byte[] BuildPreset(string wallpaperMedia, bool screenOn, int brightnessPercent)
+        => BuildPreset(wallpaperMedia, split: false, leftMedia: "", rightMedia: "", screenOn, brightnessPercent);
+
+    /// <summary>
+    /// Same f200 select with the split block. <paramref name="split"/> sets the wallpaper block's
+    /// f1 flag (omitted = full screen); f3 is always the full-screen file, f4 the left 1:1 clip and
+    /// f5 the right one. An empty left or right is left out. Kanali keeps sending the last f4/f5
+    /// after going back to full screen, so a caller passes them in either mode.
+    /// </summary>
+    public static byte[] BuildPreset(
+        string wallpaperMedia, bool split, string leftMedia, string rightMedia, bool screenOn, int brightnessPercent)
     {
         var clamped = Math.Clamp(brightnessPercent, 0, 100);
 
@@ -137,7 +147,19 @@ public static class TryxRkProtocol
         WriteLengthDelimited(standby, fieldNumber: 2, Encoding.UTF8.GetBytes(PresetStandbyMedia));
 
         var wallpaper = new List<byte>();
+        if (split)
+        {
+            WriteVarintField(wallpaper, fieldNumber: 1, 1);
+        }
         WriteLengthDelimited(wallpaper, fieldNumber: 3, Encoding.UTF8.GetBytes(wallpaperMedia));
+        if (!string.IsNullOrEmpty(leftMedia))
+        {
+            WriteLengthDelimited(wallpaper, fieldNumber: 4, Encoding.UTF8.GetBytes(leftMedia));
+        }
+        if (!string.IsNullOrEmpty(rightMedia))
+        {
+            WriteLengthDelimited(wallpaper, fieldNumber: 5, Encoding.UTF8.GetBytes(rightMedia));
+        }
 
         var selector = new List<byte>();
         if (screenOn)
