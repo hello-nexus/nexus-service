@@ -985,7 +985,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
             // Consumed after the flash guard above, so a reboot requested mid-flash
             // waits for the transport instead of aborting the flash.
-            if (TakeRebootRequest() && await RebootOnRequestAsync(device, "reboot requested by user", ct))
+            if (TakeRebootRequest(device.Serial, out var rebootReason) && await RebootOnRequestAsync(device, rebootReason, ct))
             {
                 continue; // rebooting; the reverse/qshell passes would race the shutdown
             }
@@ -2163,27 +2163,27 @@ public sealed class QSeriesPortWatcher : BackgroundService
     }
 
     /// <summary>
-    /// When a user reboot was requested, else null. Stamped rather than a bare
-    /// flag: a factory reset drops the panel off adb, so an unconsumed request
-    /// would otherwise latch and reboot the panel unprompted whenever it next
-    /// attaches. Read and written only under <see cref="_rebootRequestLock"/>.
+    /// A queued reboot. Stamped rather than a bare flag: a factory reset drops the panel off adb, so an
+    /// unconsumed request would otherwise latch and reboot the panel unprompted whenever it next attaches.
+    /// <c>Serial</c> null targets whichever panel the tick reaches first (the user Restart panel route).
+    /// Read and written only under <see cref="_rebootRequestLock"/>.
     /// </summary>
-    private DateTimeOffset? _rebootRequestedAt;
+    private (DateTimeOffset At, string? Serial, string Reason)? _rebootRequest;
     private readonly object _rebootRequestLock = new();
 
     /// <summary>How long a queued reboot request stays valid.</summary>
     private static readonly TimeSpan RebootRequestWindow = TimeSpan.FromMinutes(2);
+    internal static TimeSpan RebootRequestWindowForTests => RebootRequestWindow;
 
     /// <summary>
-    /// Called from POST /devices/qseries/reboot. The reboot runs on the tick
-    /// thread, which owns the transport and the per-serial reboot dictionaries;
-    /// issuing it from the request thread would mutate those unsynchronised.
-    /// Not per-serial: a host drives one Q-series panel, so the first panel the
-    /// tick reaches consumes the flag.
+    /// Queues a reboot for the tick thread, which owns the transport and the per-serial reboot dictionaries;
+    /// issuing it from the caller's thread would mutate those unsynchronised. Callers are the Restart panel
+    /// route (no serial) and the post-install reboot (the installed panel's serial, matching a USB serial
+    /// and its promoted TCP alias).
     /// </summary>
-    internal void RequestReboot()
+    internal void RequestReboot(string? serial = null, string reason = "reboot requested by user")
     {
-        lock (_rebootRequestLock) _rebootRequestedAt = DateTimeOffset.UtcNow;
+        lock (_rebootRequestLock) _rebootRequest = (DateTimeOffset.UtcNow, serial, reason);
         try { _wake.Release(); }
         catch (SemaphoreFullException) { }
     }
@@ -2302,21 +2302,52 @@ public sealed class QSeriesPortWatcher : BackgroundService
         lock (_rebootRequestLock) _recordMissingSighting = null;
     }
 
-    /// <summary>Takes a pending reboot request if one is still within its window.</summary>
-    private bool TakeRebootRequest()
+    internal enum RebootRequestOutcome { Take, Expired, OtherPanel }
+
+    /// <summary>A request expires after its window and is taken by the panel it targets, or by any panel when it names none.</summary>
+    internal static RebootRequestOutcome EvaluateRebootRequest(
+        DateTimeOffset requestedAt, string? requestedSerial, DateTimeOffset now, string deviceSerial, Func<string, string, bool> sameTransport)
     {
+        if (now - requestedAt > RebootRequestWindow) return RebootRequestOutcome.Expired;
+        if (requestedSerial is not null && !sameTransport(requestedSerial, deviceSerial)) return RebootRequestOutcome.OtherPanel;
+        return RebootRequestOutcome.Take;
+    }
+
+    /// <summary>
+    /// Takes the pending reboot request when it targets <paramref name="deviceSerial"/> (or any panel) and is
+    /// still within its window. A request for another serial stays queued for that panel's pass.
+    /// </summary>
+    private bool TakeRebootRequest(string deviceSerial, out string reason)
+    {
+        reason = "";
         lock (_rebootRequestLock)
         {
-            if (_rebootRequestedAt is not { } at) return false;
-            _rebootRequestedAt = null;
-            if (DateTimeOffset.UtcNow - at > RebootRequestWindow)
+            if (_rebootRequest is not { } req) return false;
+            var now = DateTimeOffset.UtcNow;
+            switch (EvaluateRebootRequest(req.At, req.Serial, now, deviceSerial, SameTransport))
             {
-                ServiceLog.Info($"[qseries-port-watcher] discarding a reboot request queued {(DateTimeOffset.UtcNow - at).TotalSeconds:F0}s ago");
-                return false;
+                case RebootRequestOutcome.Expired:
+                    _rebootRequest = null;
+                    ServiceLog.Info($"[qseries-port-watcher] discarding a reboot request queued {(now - req.At).TotalSeconds:F0}s ago");
+                    return false;
+                case RebootRequestOutcome.OtherPanel:
+                    return false;
+                default:
+                    _rebootRequest = null;
+                    reason = req.Reason;
+                    return true;
             }
-            return true;
         }
     }
+
+    /// <summary>True for the same serial, or a USB serial and the TCP serial it was promoted to.</summary>
+    private bool SameTransport(string a, string b) =>
+        IsSameTransport(a, b, _promoted.ToDictionary(kv => kv.Key, kv => $"{kv.Value.IpAddress}:{kv.Value.Port}", StringComparer.Ordinal));
+
+    internal static bool IsSameTransport(string a, string b, IReadOnlyDictionary<string, string> tcpByUsbSerial) =>
+        string.Equals(a, b, StringComparison.Ordinal)
+        || (tcpByUsbSerial.TryGetValue(a, out var tcpA) && string.Equals(tcpA, b, StringComparison.Ordinal))
+        || (tcpByUsbSerial.TryGetValue(b, out var tcpB) && string.Equals(tcpB, a, StringComparison.Ordinal));
 
     /// <summary>A timed-out reboot call may still have rebooted the panel, so callers count it as attempted.</summary>
     internal static bool RebootMayHaveHappened(Exception ex) => ex is TimeoutException;

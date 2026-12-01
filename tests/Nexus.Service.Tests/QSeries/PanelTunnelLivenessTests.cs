@@ -687,3 +687,42 @@ public class QshellVersionReprobeTests
         Assert.True(QSeriesPortWatcher.ShouldReprobeQshellVersion(5, TimeSpan.Zero, true));
     }
 }
+
+public class RebootRequestTargetingTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+    private static readonly Dictionary<string, string> Promoted = new() { ["USB1"] = "10.0.0.5:5555" };
+    private static bool Same(string a, string b) => QSeriesPortWatcher.IsSameTransport(a, b, Promoted);
+
+    [Fact]
+    public void A_request_without_a_serial_is_taken_by_whichever_panel_asks_first()
+    {
+        Assert.Equal(QSeriesPortWatcher.RebootRequestOutcome.Take,
+            QSeriesPortWatcher.EvaluateRebootRequest(Now, null, Now, "USB2", Same));
+    }
+
+    [Fact]
+    public void A_request_for_one_panel_is_left_for_that_panel()
+    {
+        Assert.Equal(QSeriesPortWatcher.RebootRequestOutcome.OtherPanel,
+            QSeriesPortWatcher.EvaluateRebootRequest(Now, "USB1", Now, "USB2", Same));
+        Assert.Equal(QSeriesPortWatcher.RebootRequestOutcome.Take,
+            QSeriesPortWatcher.EvaluateRebootRequest(Now, "USB1", Now, "USB1", Same));
+    }
+
+    [Fact]
+    public void A_usb_serial_and_its_promoted_tcp_alias_are_the_same_panel_in_either_direction()
+    {
+        Assert.True(Same("USB1", "10.0.0.5:5555"));
+        Assert.True(Same("10.0.0.5:5555", "USB1"));
+        Assert.False(Same("USB2", "10.0.0.5:5555"));
+    }
+
+    [Fact]
+    public void An_old_request_expires_instead_of_rebooting_later()
+    {
+        var late = Now + QSeriesPortWatcher.RebootRequestWindowForTests + TimeSpan.FromSeconds(1);
+        Assert.Equal(QSeriesPortWatcher.RebootRequestOutcome.Expired,
+            QSeriesPortWatcher.EvaluateRebootRequest(Now, "USB1", late, "USB1", Same));
+    }
+}

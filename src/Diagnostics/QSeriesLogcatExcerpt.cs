@@ -15,7 +15,8 @@ public static partial class QSeriesLogcatExcerpt
     internal const string PidCommand = "pidof com.hellonexus.qshell || ps -A | grep com.hellonexus.qshell";
     internal const string ScopedLogcatCommandFormat = "logcat -d -v threadtime -t 2000 --pid={0}";
     internal const string ErrorLogcatCommand = "logcat -d -v threadtime -t 300 '*:E'";
-    internal const string EventsLogcatCommand = "logcat -d -b events -v threadtime -t 300";
+    /// <summary>The whole events buffer, bounded by the filter and the byte cap. A reboot clears it, so after a recovery reboot only the new boot is visible.</summary>
+    internal const string EventsLogcatCommand = "logcat -d -b events -v threadtime";
     internal const string QshellPackageCommand = "dumpsys package com.hellonexus.qshell";
     internal const string WebViewPackageCommand = "dumpsys package com.android.webview";
     internal const string ActivityCommand = "dumpsys activity activities";

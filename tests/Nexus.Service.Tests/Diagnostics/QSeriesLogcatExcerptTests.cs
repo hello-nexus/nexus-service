@@ -495,7 +495,9 @@ public class QSeriesLogcatExcerptTests
         "11-30 12:00:06.600  1000  1100 I am_proc_start: [0,888,10020,com.example.other,activity,com.example.other/.Main]\n" +
         "11-30 12:00:07.700  1000  1100 I am_create_activity: [0,1,2,com.hellonexus.qshell/.MainActivity]\n" +
         "11-30 12:00:08.800  1000  1100 I am_kill: [0,4321,com.hellonexus.qshell,0,bearer abcdef]\n" +
-        "11-30 12:00:09.900  1000  1100 I am_proc_died: [0,5,sandboxed_process0:com.android.webview/u0i1,0] 192.168.1.20";
+        "11-30 12:00:09.900  1000  1100 I am_proc_died: [0,5,sandboxed_process0:com.android.webview/u0i1,0] 192.168.1.20\n" +
+        "11-30 12:00:10.100  1000  1100 I am_proc_start: [0,6001,99001,com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,webview_service,com.hellonexus.qshell/org.chromium.content.app.SandboxedProcessService0:0]\n" +
+        "11-30 12:00:11.200  1000  1100 I am_kill: [0,6001,com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]";
 
     [Fact]
     public void EventsFilter_KeepsRendererLifecycleLinesAboutWebViewAndQshellOnly()
@@ -505,6 +507,8 @@ public class QSeriesLogcatExcerptTests
         Assert.Contains("am_proc_died: [0,4321,com.hellonexus.qshell", text);
         Assert.Contains("am_proc_start: [0,5555", text);
         Assert.Contains("without owner", text);
+        Assert.Contains("am_proc_start: [0,6001,99001,com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,webview_service,com.hellonexus.qshell/org.chromium.content.app.SandboxedProcessService0:0]", text);
+        Assert.Contains("am_kill: [0,6001,com.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0,0,isolated not needed]", text);
         Assert.DoesNotContain("com.example.other", text);
         Assert.DoesNotContain("am_create_activity", text);
     }

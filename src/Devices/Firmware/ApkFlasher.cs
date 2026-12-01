@@ -60,12 +60,12 @@ public sealed class ApkFlasher
     private readonly AdbInstallRunner _installRunner;
     private readonly AdbUninstallRunner? _uninstallRunner;
     private readonly FlashGate _flashGate;
-    private readonly Action? _requestPanelReboot;
+    private readonly Action<string>? _requestPanelReboot;
 
     /// <summary>Production constructor.</summary>
     public ApkFlasher(IAdbDeviceRegistry deviceRegistry, ExternalToolManager toolManager, FlashGate flashGate, Nexus.Service.QSeries.QSeriesPortWatcher? watcher = null)
     {
-        _requestPanelReboot = watcher is null ? null : watcher.RequestReboot;
+        _requestPanelReboot = watcher is null ? null : serial => watcher.RequestReboot(serial, "reboot after qshell install");
         _deviceRegistry = deviceRegistry;
         _fetchManifest = ct => toolManager.GetLatestAsync(QshellSpec, ct);
         _downloadApk = ct => toolManager.ResolveAsync(QshellSpec, ct);
@@ -81,7 +81,7 @@ public sealed class ApkFlasher
         ApkDownloader apkDownloader,
         AdbInstallRunner? installRunner = null,
         AdbUninstallRunner? uninstallRunner = null,
-        Action? requestPanelReboot = null)
+        Action<string>? requestPanelReboot = null)
     {
         _requestPanelReboot = requestPanelReboot;
         _deviceRegistry = deviceRegistry;
@@ -167,6 +167,7 @@ public sealed class ApkFlasher
 
     private async Task RunAsync(IAdbDeviceTarget device, bool factoryReset, CancellationToken ct)
     {
+        var rebootAfterRelease = false;
         try
         {
             Set("preparing", 5, "Preparing...");
@@ -301,10 +302,9 @@ public sealed class ApkFlasher
             }
 
             // Killing qshell (install or uninstall) leaves Android unable to start a WebView renderer
-            // until the panel reboots, so qshell would sit on its splash. The watcher reboots on the
-            // next tick after the flash gate releases, through its own reboot bookkeeping.
-            _requestPanelReboot?.Invoke();
-            ServiceLog.Info($"[apk-flash] {device.Serial}: install succeeded; panel reboot requested so the WebView renderer restarts");
+            // until the panel reboots. Requested once the gate is released: a slow activation tail on a
+            // degraded link could otherwise outlast the request's validity window.
+            rebootAfterRelease = true;
 
             // cmd package set-home-activity prints "Success" on API 30+ (empty on
             // some builds); a real failure prints an error (e.g. the APK declares no
@@ -344,6 +344,11 @@ public sealed class ApkFlasher
         finally
         {
             _flashGate.Release();
+            if (rebootAfterRelease)
+            {
+                _requestPanelReboot?.Invoke(device.Serial);
+                ServiceLog.Info($"[apk-flash] {device.Serial}: install succeeded; panel reboot requested so the WebView renderer restarts");
+            }
         }
     }
 
