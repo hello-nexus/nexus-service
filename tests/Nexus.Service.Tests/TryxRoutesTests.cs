@@ -384,4 +384,11 @@ public class TryxRoutesTests
         Assert.Equal(11, back.Sensors.Length);
         Assert.Equal(3, back.MaxSensors);
     }
+
+    [Fact]
+    public void BuildSlideshowSnapshot_reports_the_held_state()
+    {
+        Assert.False(TryxRoutes.BuildSlideshowSnapshot(new TryxSlideshowConfig { Enabled = true }).Paused);
+        Assert.True(TryxRoutes.BuildSlideshowSnapshot(new TryxSlideshowConfig { Enabled = true }, paused: true).Paused);
+    }
 }

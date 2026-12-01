@@ -1132,7 +1132,6 @@ public sealed class TryxPanoramaHub : IDisposable
     /// <summary>The current Screen Splitting state; treat as read-only.</summary>
     public TryxSplitSettings Split => _split;
 
-    // The panel only shows split once both areas hold a clip; until then it stays on full screen.
     // Full-screen play mode the panel runs itself (wallpaper f2); split plays single only.
     private volatile int _playMode;
 
@@ -1159,12 +1158,15 @@ public sealed class TryxPanoramaHub : IDisposable
         {
             _playMode = PlayModeFromName(mode);
             _configStore.Update(s => s.Tryx.PlayMode = mode);
+            // The host slideshow sat paused while the panel ran its own mode; back on single it gets a fresh hold.
+            if (_playMode == TryxRkProtocol.PlayModeSingle) _slideshow.Rearm(State.CurrentMedia, NowMs());
             var presetOk = SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
             var overlayOk = SendReliable(OverlayFrame());
             return presetOk && overlayOk;
         }
     }
 
+    // The panel only shows split once both areas hold a clip; until then it stays on full screen.
     private bool SplitActive => SplitReady(_split);
 
     private static bool SplitReady(TryxSplitSettings s)
@@ -1478,7 +1480,7 @@ public sealed class TryxPanoramaHub : IDisposable
         }
         if (!EnsureConnected()) return (false, "");
 
-        // Kanali's naming: <local timestamp>.mp4 for the clip, + .h264_WxH on the panel.
+        // Kanali's naming: <local timestamp>.<ext> for the clip, + .h264_WxH on the panel.
         var stamp = TryxKanaliStore.Timestamp(DateTime.Now);
         // A split clip is named for its source type (picture or video) at 30 fps, and a picture is one
         // frame with its own media type; both as Kanali does. Full screen keeps the existing mp4 naming.

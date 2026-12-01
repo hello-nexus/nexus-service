@@ -43,6 +43,8 @@ public sealed class TryxSlideshowSnapshot
     public int IntervalSec { get; set; } = TryxSlideshowConfig.DefaultIntervalSec;
     public bool Shuffle { get; set; }
     public bool FinishVideos { get; set; } = true;
+    /// <summary>Status only: the host slideshow is held while the panel plays Loop/Shuffle or split is on; ignored in a request.</summary>
+    public bool Paused { get; set; }
 }
 
 public sealed class TryxStatusResponse
@@ -212,7 +214,7 @@ public static class TryxRoutes
                     Align = ov.Align,
                     Docked = ov.Docked,
                 },
-                Slideshow = BuildSlideshowSnapshot(hub.Slideshow),
+                Slideshow = BuildSlideshowSnapshot(hub.Slideshow, hub.PlayMode != "single" || hub.Split.Enabled),
                 SleepWhenLocked = hub.SleepWhenLocked,
                 SystemClock12h = TryxUserClockFormat.SystemUses12Hour(),
                 Split = TryxSplitRoutes.BuildSnapshot(hub.Split),
@@ -570,12 +572,13 @@ public static class TryxRoutes
         };
     }
 
-    internal static TryxSlideshowSnapshot BuildSlideshowSnapshot(TryxSlideshowConfig slideshow) => new()
+    internal static TryxSlideshowSnapshot BuildSlideshowSnapshot(TryxSlideshowConfig slideshow, bool paused = false) => new()
     {
         Enabled = slideshow.Enabled,
         IntervalSec = slideshow.IntervalSec,
         Shuffle = slideshow.Shuffle,
         FinishVideos = slideshow.FinishVideos,
+        Paused = paused,
     };
 
     internal static TryxOverlayItem[] BuildOverlayItems(TryxOverlayConfig overlay)

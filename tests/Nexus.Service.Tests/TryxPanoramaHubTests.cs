@@ -2875,4 +2875,22 @@ public class TryxPanoramaHubTests
         Assert.Equal("shuffle", store.Load().Tryx.PlayMode);
         Assert.Equal("shuffle", BuildHub(configStore: store).PlayMode);
     }
+
+    [Fact]
+    public void Brightness_and_screen_changes_in_a_panel_play_mode_never_resend_the_wallpaper()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        hub.SetPlayMode("loop");
+        recording.Writes.Clear();
+
+        hub.SetBrightness(55);
+        hub.SetEnabled(false);
+
+        Assert.Equal(
+            [TryxRkProtocol.BuildConfig(true, 55), TryxRkProtocol.BuildConfig(false, 55)],
+            recording.Writes);
+    }
 }
