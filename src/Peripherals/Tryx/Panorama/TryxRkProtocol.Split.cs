@@ -16,7 +16,8 @@ public sealed record TryxSplitAreaOverlay(
     string Align,
     string Font,
     string? CpuBadge,
-    string? GpuBadge);
+    string? GpuBadge,
+    bool LargeBadge = false);
 
 public static partial class TryxRkProtocol
 {
@@ -51,6 +52,7 @@ public static partial class TryxRkProtocol
     private const int SplitBadgeWidgetId = 300;
     private const int SplitBadgeWidgetStep = 100;
     private const int SplitBadgeSize = 30;
+    private const int SplitBadgeSizeLarge = 45;
     // The badge keeps this font whatever font the area uses.
     private const string SplitBadgeFont = "roboto-regular";
 
@@ -124,6 +126,7 @@ public static partial class TryxRkProtocol
         {
             return;
         }
+        var badgeSize = cfg.LargeBadge ? SplitBadgeSizeLarge : SplitBadgeSize;
         var badgeId = SplitBadgeWidgetId + (area - 1) * SplitBadgeWidgetStep;
         var badge = new List<byte>();
         WriteVarintField(badge, 1, (ulong)badgeId);
@@ -141,11 +144,11 @@ public static partial class TryxRkProtocol
         WriteVarintField(badge, 7, SplitBadgeWidgetF7);
         if (cfg.CpuBadge is not null)
         {
-            WriteLengthDelimited(badge, 8, SplitBadgeElement(badgeId + 1, 0, SplitCpuBadgeFrom, SplitCpuBadgeTo, cfg.CpuBadge));
+            WriteLengthDelimited(badge, 8, SplitBadgeElement(badgeId + 1, 0, SplitCpuBadgeFrom, SplitCpuBadgeTo, cfg.CpuBadge, badgeSize));
         }
         if (cfg.GpuBadge is not null)
         {
-            WriteLengthDelimited(badge, 8, SplitBadgeElement(badgeId + 2, SplitGpuBadgeF4, SplitGpuBadgeFrom, SplitGpuBadgeTo, cfg.GpuBadge));
+            WriteLengthDelimited(badge, 8, SplitBadgeElement(badgeId + 2, SplitGpuBadgeF4 * badgeSize / SplitBadgeSize, SplitGpuBadgeFrom, SplitGpuBadgeTo, cfg.GpuBadge, badgeSize));
         }
         WriteLengthDelimited(f201Body, 1, badge.ToArray());
     }
@@ -174,7 +177,7 @@ public static partial class TryxRkProtocol
     }
 
     // elem { f1 id, f4?, f5 3, f6 from, f7 to, f8 font, f9 30, f10 0xDCDCDC, f11 "  name  " }
-    private static byte[] SplitBadgeElement(int id, int f4, int from, int to, string name)
+    private static byte[] SplitBadgeElement(int id, int f4, int from, int to, string name, int size)
     {
         var elem = new List<byte>();
         WriteVarintField(elem, 1, (ulong)id);
@@ -186,7 +189,7 @@ public static partial class TryxRkProtocol
         WriteVarintField(elem, 6, (ulong)from);
         WriteVarintField(elem, 7, (ulong)to);
         WriteLengthDelimited(elem, 8, Encoding.UTF8.GetBytes(SplitBadgeFont));
-        WriteVarintField(elem, 9, SplitBadgeSize);
+        WriteVarintField(elem, 9, (ulong)size);
         WriteVarintField(elem, 10, SplitWhiteRgb);
         WriteLengthDelimited(elem, 11, Encoding.UTF8.GetBytes("  " + name + "  "));
         return elem.ToArray();

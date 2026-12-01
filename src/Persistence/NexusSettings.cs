@@ -1604,6 +1604,8 @@ public sealed class TryxSplitAreaSettings
     public string Font { get; set; } = Nexus.Service.Peripherals.Tryx.Panorama.TryxSplitSensors.DefaultFont;
     public bool CpuBadge { get; set; }
     public bool GpuBadge { get; set; }
+    /// <summary>"normal" (Kanali's size) or "large".</summary>
+    public string BadgeSize { get; set; } = "normal";
 }
 
 /// <summary>One NZXT Kraken channel's firmware animation. <see cref="Colors"/> holds

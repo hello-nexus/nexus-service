@@ -20,6 +20,8 @@ public sealed class TryxSplitAreaDto
     public string Font { get; set; } = TryxSplitSensors.DefaultFont;
     public bool CpuBadge { get; set; }
     public bool GpuBadge { get; set; }
+    /// <summary>"normal" or "large".</summary>
+    public string BadgeSize { get; set; } = "normal";
 }
 
 public sealed class TryxSplitSensorInfo
@@ -104,6 +106,7 @@ public static class TryxSplitRoutes
         Font = a.Font,
         CpuBadge = a.CpuBadge,
         GpuBadge = a.GpuBadge,
+        BadgeSize = a.BadgeSize,
     };
 
     internal static TryxSplitAreaSettings FromDto(TryxSplitAreaDto? d) => new()
@@ -114,6 +117,7 @@ public static class TryxSplitRoutes
         Font = d?.Font ?? TryxSplitSensors.DefaultFont,
         CpuBadge = d?.CpuBadge ?? false,
         GpuBadge = d?.GpuBadge ?? false,
+        BadgeSize = d?.BadgeSize ?? "normal",
     };
 
     /// <summary>1 for "left", 2 for "right", 0 for anything else.</summary>

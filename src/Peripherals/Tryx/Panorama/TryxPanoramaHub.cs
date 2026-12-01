@@ -1246,7 +1246,8 @@ public sealed class TryxPanoramaHub : IDisposable
         }
         return new TryxSplitAreaOverlay(
             stats, area.Color == "white", area.Align, area.Font,
-            area.CpuBadge ? cpuName : null, area.GpuBadge ? gpuName : null);
+            area.CpuBadge ? cpuName : null, area.GpuBadge ? gpuName : null,
+            area.BadgeSize == "large");
     }
 
     private static string SplitStatValue(int catalogIndex, TryxSensorReadout r)
@@ -1306,6 +1307,7 @@ public sealed class TryxPanoramaHub : IDisposable
             Font = TryxSplitSensors.IsValidFont(a.Font) ? a.Font : TryxSplitSensors.DefaultFont,
             CpuBadge = a.CpuBadge,
             GpuBadge = a.GpuBadge,
+            BadgeSize = a.BadgeSize == "large" ? "large" : "normal",
         };
     }
 

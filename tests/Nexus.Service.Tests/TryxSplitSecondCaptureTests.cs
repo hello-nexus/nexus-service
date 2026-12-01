@@ -198,6 +198,30 @@ public sealed class TryxSplitSecondCaptureTests
     private static TryxSplitAreaOverlay Right(params TryxSplitStat[] stats)
         => new(stats, true, "right", "BitcountSingle-Regular", CpuName, GpuName);
 
+    private static bool Contains(byte[] haystack, params byte[] needle)
+        => haystack.AsSpan().IndexOf(needle) >= 0;
+
+    [Fact]
+    public void Normal_badges_keep_kanalis_size_and_gpu_offset()
+    {
+        var area = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", CpuName, GpuName);
+        var frame = TryxRkProtocol.BuildSplitOverlay(area, Right());
+        Assert.True(Contains(frame, 0x48, 30));
+        Assert.True(Contains(frame, 0x20, 20));
+        Assert.False(Contains(frame, 0x48, 45));
+    }
+
+    [Fact]
+    public void Large_badges_grow_the_text_and_scale_the_second_badge_offset()
+    {
+        var area = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", CpuName, GpuName, true);
+        var frame = TryxRkProtocol.BuildSplitOverlay(area, Right());
+        Assert.True(Contains(frame, 0x48, 45));
+        Assert.True(Contains(frame, 0x20, 30));
+        Assert.False(Contains(frame, 0x48, 30));
+        Assert.False(Contains(frame, 0x20, 20));
+    }
+
     [Fact]
     public void Right_badge_and_two_stats_match_the_capture()
     {

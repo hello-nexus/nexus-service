@@ -2794,6 +2794,29 @@ public class TryxPanoramaHubTests
         Assert.True(right.CpuBadge);
     }
 
+    [Theory]
+    [InlineData("large", "large")]
+    [InlineData("normal", "normal")]
+    [InlineData("huge", "normal")]
+    [InlineData(null, "normal")]
+    public void Split_badge_size_is_stored_and_unknown_values_fall_back_to_normal(string? sent, string stored)
+    {
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(configStore: store);
+
+        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { CpuBadge = true, BadgeSize = sent! });
+
+        Assert.Equal(stored, store.Load().Tryx.Split.Left.BadgeSize);
+    }
+
+    [Fact]
+    public void Split_area_dto_carries_the_badge_size_both_ways()
+    {
+        var dto = new TryxSplitAreaDto { BadgeSize = "large" };
+        Assert.Equal("large", TryxSplitRoutes.FromDto(dto).BadgeSize);
+        Assert.Equal("normal", TryxSplitRoutes.FromDto(null).BadgeSize);
+    }
+
     [Fact]
     public void Split_state_survives_a_restart()
     {
