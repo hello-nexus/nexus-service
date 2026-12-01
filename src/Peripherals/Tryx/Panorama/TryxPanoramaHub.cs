@@ -1156,13 +1156,20 @@ public sealed class TryxPanoramaHub : IDisposable
         if (mode is not ("single" or "loop" or "shuffle")) return false;
         lock (_txGate)
         {
+            var previous = _playMode;
             _playMode = PlayModeFromName(mode);
+            // The frames read the new mode; a failed send puts the previous one back and stores nothing.
+            var ok = SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)))
+                && SendReliable(OverlayFrame());
+            if (!ok)
+            {
+                _playMode = previous;
+                return false;
+            }
             _configStore.Update(s => s.Tryx.PlayMode = mode);
             // The host slideshow sat paused while the panel ran its own mode; back on single it gets a fresh hold.
             if (_playMode == TryxRkProtocol.PlayModeSingle) _slideshow.Rearm(State.CurrentMedia, NowMs());
-            var presetOk = SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
-            var overlayOk = SendReliable(OverlayFrame());
-            return presetOk && overlayOk;
+            return true;
         }
     }
 

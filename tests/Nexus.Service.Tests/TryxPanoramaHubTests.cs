@@ -2893,4 +2893,20 @@ public class TryxPanoramaHubTests
             [TryxRkProtocol.BuildConfig(true, 55), TryxRkProtocol.BuildConfig(false, 55)],
             recording.Writes);
     }
+
+    [Fact]
+    public void A_failed_play_mode_send_leaves_the_previous_mode_and_stores_nothing()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        hub.SetPlayMode("loop");
+        recording.FailWrites = true;
+
+        Assert.False(hub.SetPlayMode("shuffle"));
+
+        Assert.Equal("loop", hub.PlayMode);
+        Assert.Equal("loop", store.Load().Tryx.PlayMode);
+    }
 }
