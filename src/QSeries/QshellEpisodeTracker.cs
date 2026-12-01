@@ -5,55 +5,99 @@ using System.Linq;
 namespace Nexus.Service.QSeries;
 
 /// <summary>
-/// Tracks the qshell process per panel so a restart that leaves USB alone (install -r, force-stop, a crash)
-/// is noticed. Two clocks are kept apart. The liveness anchor moves on every restart: a socket the old page
-/// opened and closed must not prove the new one live. The episode clock (grace windows, the last-resort
-/// bound) is the watcher's first-sighting time, and a restart resets it only when the page had been proven
-/// live since the previous anchor, so a crash loop never resets the clock that ends in a reboot.
+/// Tracks the qshell process and the page's liveness per panel, sampled once per tick. Two clocks are kept
+/// apart. The liveness anchor moves on every detected restart (a socket the old page opened and closed must
+/// not prove the new one live) and is set to the previous observation time, since the restart happened after
+/// it. The episode clock (grace windows, the last-resort bound) is the watcher's first-sighting time; a
+/// restart resets it only when the page was seen live at a tick since the previous anchor, so a crash loop
+/// cannot keep postponing the reboot, and a kill after a long healthy run starts a fresh episode.
 /// </summary>
 internal sealed class QshellEpisodeTracker
 {
     internal enum Change
     {
-        /// <summary>No restart seen, or the pid could not be read.</summary>
+        /// <summary>No restart seen, or no pid to compare.</summary>
         None,
-        /// <summary>The process restarted without the page having been live: only the liveness anchor moved.</summary>
+        /// <summary>The process restarted and the page had not been live: only the liveness anchor moved.</summary>
         AnchorMoved,
         /// <summary>The process restarted after the page had been live: a fresh episode.</summary>
         NewEpisode,
+        /// <summary>A restart that would start a fresh episode, held to anchor-only because episodes keep restarting.</summary>
+        LoopBounded,
     }
 
-    private readonly Dictionary<string, int> _pidBySerial = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, long> _anchorBySerial = new(StringComparer.Ordinal);
+    /// <summary>Fresh episodes allowed per <see cref="LoopWindow"/> before restarts stop resetting the episode clock.</summary>
+    internal const int MaxEpisodesPerWindow = 3;
 
-    /// <summary>The first pid after any re-arm of first sighting is a baseline, never a restart.</summary>
-    public void Baseline(string serial, int? pid, long nowMs)
+    internal static readonly TimeSpan LoopWindow = TimeSpan.FromMinutes(10);
+
+    private sealed class State
     {
-        if (pid is { } p) _pidBySerial[serial] = p;
-        else _pidBySerial.Remove(serial);
-        _anchorBySerial[serial] = nowMs;
+        public int? Pid;
+        public long AnchorMs;
+        public long LastObservedMs;
+        public bool Restarted;
+        public bool SeenLive;
+        public long LastLiveMs;
+        public readonly List<long> EpisodeStartsMs = new();
     }
 
-    public long AnchorMs(string serial, long fallbackMs) => _anchorBySerial.TryGetValue(serial, out var ms) ? ms : fallbackMs;
+    private readonly Dictionary<string, State> _states = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// One pid read. <paramref name="lastSocketOpenedMs"/> is when the page last opened its socket; at or after the
-    /// previous anchor it proves the page live since then.
+    /// The first pid after any re-arm of first sighting is a baseline, never a restart. <paramref name="anchorMs"/>
+    /// is the first-sighting time taken before the pid read, so a socket opened meanwhile counts.
     /// </summary>
-    public Change Observe(string serial, int? pid, long nowMs, long lastSocketOpenedMs)
+    public void Baseline(string serial, int? pid, long anchorMs)
     {
+        var episodes = _states.TryGetValue(serial, out var old) ? old.EpisodeStartsMs : new List<long>();
+        _states[serial] = new State { Pid = pid, AnchorMs = anchorMs, LastObservedMs = anchorMs };
+        _states[serial].EpisodeStartsMs.AddRange(episodes);
+    }
+
+    public bool Has(string serial) => _states.ContainsKey(serial);
+
+    public long AnchorMs(string serial, long fallbackMs) => _states.TryGetValue(serial, out var s) ? s.AnchorMs : fallbackMs;
+
+    /// <summary>True when the page was seen live within <paramref name="windowMs"/>: a dropped socket's reconnect gap is not a dead page.</summary>
+    public bool RecentlyLive(string serial, long nowMs, long windowMs) =>
+        _states.TryGetValue(serial, out var s) && s.LastLiveMs > 0 && nowMs - s.LastLiveMs < windowMs;
+
+    /// <summary>
+    /// One tick. <paramref name="socketOpen"/> and <paramref name="lastSocketOpenedMs"/> are the tunnel's page-socket
+    /// state; after a restart only a socket opened since the anchor counts, since an open one is the old page's
+    /// lingering socket.
+    /// </summary>
+    public Change Observe(string serial, int? pid, long nowMs, bool socketOpen, long lastSocketOpenedMs)
+    {
+        if (!_states.TryGetValue(serial, out var s)) return Change.None;
+        var live = (lastSocketOpenedMs > 0 && lastSocketOpenedMs >= s.AnchorMs) || (!s.Restarted && socketOpen);
+        if (live)
+        {
+            s.SeenLive = true;
+            s.LastLiveMs = nowMs;
+        }
+        var previousObservedMs = s.LastObservedMs;
+        s.LastObservedMs = nowMs;
         if (pid is not { } current) return Change.None;
-        var last = _pidBySerial.TryGetValue(serial, out var p) ? p : (int?)null;
-        _pidBySerial[serial] = current;
+        var last = s.Pid;
+        s.Pid = current;
         if (last is null || last == current) return Change.None;
-        var previousAnchor = AnchorMs(serial, 0);
-        _anchorBySerial[serial] = nowMs;
-        return lastSocketOpenedMs > 0 && lastSocketOpenedMs >= previousAnchor ? Change.NewEpisode : Change.AnchorMoved;
+
+        s.AnchorMs = previousObservedMs;
+        s.Restarted = true;
+        s.LastLiveMs = 0;
+        var wasLive = s.SeenLive;
+        s.SeenLive = false;
+        if (!wasLive) return Change.AnchorMoved;
+        s.EpisodeStartsMs.RemoveAll(t => nowMs - t >= (long)LoopWindow.TotalMilliseconds);
+        if (s.EpisodeStartsMs.Count >= MaxEpisodesPerWindow) return Change.LoopBounded;
+        s.EpisodeStartsMs.Add(nowMs);
+        return Change.NewEpisode;
     }
 
     public void Prune(HashSet<string> seen)
     {
-        foreach (var key in _pidBySerial.Keys.Where(k => !seen.Contains(k)).ToList()) _pidBySerial.Remove(key);
-        foreach (var key in _anchorBySerial.Keys.Where(k => !seen.Contains(k)).ToList()) _anchorBySerial.Remove(key);
+        foreach (var key in _states.Keys.Where(k => !seen.Contains(k)).ToList()) _states.Remove(key);
     }
 }

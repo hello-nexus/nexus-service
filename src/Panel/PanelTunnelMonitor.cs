@@ -23,7 +23,16 @@ public sealed class PanelTunnelMonitor
 {
     private long _lastInboundActivityUnixMs;
 
-    public PanelTunnelMonitor(int? port) => Port = port;
+    private readonly Func<long> _nowMs;
+
+    public PanelTunnelMonitor(int? port) : this(port, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) { }
+
+    /// <summary>Test seam: the clock every stamp reads.</summary>
+    internal PanelTunnelMonitor(int? port, Func<long> nowMs)
+    {
+        Port = port;
+        _nowMs = nowMs;
+    }
 
     /// <summary>Tunnel listener port; null when the bind was unavailable
     /// (port taken, non-Windows, test host) - consumers then fall back to the
@@ -37,7 +46,7 @@ public sealed class PanelTunnelMonitor
     public long LastInboundActivityUnixMs => Interlocked.Read(ref _lastInboundActivityUnixMs);
 
     public void MarkInboundActivity() =>
-        Interlocked.Exchange(ref _lastInboundActivityUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Interlocked.Exchange(ref _lastInboundActivityUnixMs, _nowMs());
 
     private long _lastPageSocketUnixMs;
     private long _lastBundleRequestUnixMs;
@@ -86,7 +95,7 @@ public sealed class PanelTunnelMonitor
     public long BundleRequestStarted()
     {
         var id = Interlocked.Increment(ref _bundleRequestSeq);
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = _nowMs();
         _bundleInFlight[id] = now;
         Interlocked.Exchange(ref _lastBundleRequestUnixMs, now);
         return id;
@@ -96,7 +105,7 @@ public sealed class PanelTunnelMonitor
     public void BundleRequestEnded(long id, bool succeeded)
     {
         _bundleInFlight.TryRemove(id, out _);
-        if (succeeded) Interlocked.Exchange(ref _lastBundleRequestUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        if (succeeded) Interlocked.Exchange(ref _lastBundleRequestUnixMs, _nowMs());
     }
 
     /// <summary>
@@ -132,7 +141,7 @@ public sealed class PanelTunnelMonitor
     public long LastQshellRecoveringUnixMs => Interlocked.Read(ref _lastQshellRecoveringUnixMs);
 
     public void MarkQshellRecovering() =>
-        Interlocked.Exchange(ref _lastQshellRecoveringUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Interlocked.Exchange(ref _lastQshellRecoveringUnixMs, _nowMs());
 
     /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>
     public TunnelRequestLog RequestLog { get; } = new();
@@ -142,7 +151,7 @@ public sealed class PanelTunnelMonitor
     public void SocketOpened()
     {
         Interlocked.Increment(ref _authenticatedSockets);
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var now = _nowMs();
         Interlocked.Exchange(ref _lastPageSocketOpenedUnixMs, now);
         Interlocked.Exchange(ref _lastPageSocketUnixMs, now);
     }
@@ -150,7 +159,7 @@ public sealed class PanelTunnelMonitor
     /// <summary>Stamps before decrementing so a reader never sees zero sockets with a stale stamp for a page that just dropped.</summary>
     public void SocketClosed()
     {
-        Interlocked.Exchange(ref _lastPageSocketUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Interlocked.Exchange(ref _lastPageSocketUnixMs, _nowMs());
         Interlocked.Decrement(ref _authenticatedSockets);
     }
 }
