@@ -43,7 +43,8 @@ public static class PanelRotation
         {
             return HalfTurn;
         }
-        if (caps.Surface is not (PanelSurfaces.LcdRound or PanelSurfaces.LcdSquare or PanelSurfaces.LcdWide))
+        if (caps.Surface is not (PanelSurfaces.LcdRound or PanelSurfaces.LcdSquare or PanelSurfaces.LcdWide)
+            && !IsPushedFrameMonitorFamily(caps.Family))
         {
             return None;
         }
@@ -71,6 +72,11 @@ public static class PanelRotation
             || string.Equals(family, Peripherals.LianLiFlex.FlexScreens.PanelFamilyId, StringComparison.Ordinal)
             || string.Equals(family, Peripherals.LianLiWireless.Slv3LcdScreens.PanelFamilyId, StringComparison.Ordinal)
             || string.Equals(family, Peripherals.CorsairLink.CorsairLinkLcd.DeviceId, StringComparison.Ordinal));
+
+    // A bulk bar screen that lays out a page of widgets as a monitor but takes pushed frames like the cooler glass,
+    // so its transport turns a quarter-turned render back to the native layout.
+    private static bool IsPushedFrameMonitorFamily(string? family) =>
+        string.Equals(family, Peripherals.BulkPanels.TrofeoVisionPanelDriver.Id, StringComparison.Ordinal);
 
     /// <summary>True when the rotation is one of the four mount turns.</summary>
     public static bool IsValid(int rotation) => rotation is 0 or 90 or 180 or 270;

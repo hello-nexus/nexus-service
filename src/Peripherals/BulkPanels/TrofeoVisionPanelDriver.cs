@@ -13,6 +13,8 @@ namespace Nexus.Service.Peripherals.BulkPanels;
 /// </summary>
 public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
 {
+    public const string Id = "thermalright-trofeo-vision";
+
     private const int InitAttempts = 3;
     private const int InitReplyTimeoutMs = 1000;
     private const int AckTimeoutMs = 500;
@@ -40,7 +42,7 @@ public sealed class TrofeoVisionPanelDriver : IBulkPanelDriver
     private int _failedResends;
     private long _lastReinitMs;
 
-    public string HandlerId => "thermalright-trofeo-vision";
+    public string HandlerId => Id;
     public string Name => "Thermalright Trofeo Vision 9.16";
     public int VendorId => TrofeoVisionProtocol.VendorId;
     public IReadOnlyList<int> ProductIds { get; } = new[] { TrofeoVisionProtocol.ProductId };
