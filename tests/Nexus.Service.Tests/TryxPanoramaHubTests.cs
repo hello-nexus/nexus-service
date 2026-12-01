@@ -145,8 +145,13 @@ public class TryxPanoramaHubTests
         public (bool Healthy, float DistanceToTJMax) GetCpuHealth() => (true, 20f);
         public IReadOnlyList<string> GetGpuModels() => Array.Empty<string>();
         public IReadOnlyList<HardwareSensor> GetGpuSensors() => GpuSensors;
+        public IReadOnlyList<GpuReadout>? GpuList { get; init; }
         public IReadOnlyList<GpuReadout> GetGpus()
         {
+            if (GpuList is not null)
+            {
+                return GpuList;
+            }
             if (GpuSensors.Count == 0)
             {
                 return Array.Empty<GpuReadout>();
@@ -2696,6 +2701,51 @@ public class TryxPanoramaHubTests
             TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(2), false, SplitLeftClip, SplitRightClip, true, hub.State.Brightness),
             recording.Writes[0]);
         Assert.Equal(Convert.FromHexString("54525958050000000a00ca0c00"), recording.Writes[1]);
+    }
+
+    private static byte[] SplitBadgeWrite(StubSensors sensors)
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(sensors: sensors, discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { GpuBadge = true });
+        recording.Writes.Clear();
+        Assert.True(hub.SetSplitEnabled(true));
+        return recording.Writes[1];
+    }
+
+    [Fact]
+    public void Split_gpu_badge_names_the_discrete_card_when_the_igpu_is_listed_first()
+    {
+        var sensors = new StubSensors
+        {
+            GpuList =
+            [
+                new GpuReadout { Name = "AMD Radeon(TM) Graphics", Integrated = true },
+                new GpuReadout { Name = "NVIDIA GeForce RTX 4080", Integrated = false },
+            ],
+        };
+
+        var left = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, "NVIDIA GeForce RTX 4080");
+        Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), SplitBadgeWrite(sensors));
+    }
+
+    [Fact]
+    public void Split_gpu_badge_never_falls_back_to_the_igpu_name_when_the_discrete_card_has_no_name()
+    {
+        var sensors = new StubSensors
+        {
+            GpuList =
+            [
+                new GpuReadout { Name = "AMD Radeon(TM) Graphics", Integrated = true },
+                new GpuReadout { Name = "", Integrated = false },
+            ],
+        };
+
+        var left = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, "");
+        Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), SplitBadgeWrite(sensors));
     }
 
     [Fact]

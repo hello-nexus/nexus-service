@@ -1963,8 +1963,7 @@ public sealed class TryxPanoramaHub : IDisposable
         var memSensors = _sensors.GetMemorySensors();
         var moboSensors = _sensors.GetMotherboardSensors();
 
-        // AMD parts expose no "Package" temperature (Tctl/Tdie, CCD), so the shared pick falls back
-        // to the first temperature sensor instead of reading 0.
+        // Shared with the summary, AW5 and Lian Li so AMD's Tctl is picked.
         var cpuTemp = (int)Math.Round(SummarySensors.PickCpuTemp(cpuSensors)?.Value ?? 0f);
         var cpuLoad = RoundSensor(cpuSensors, "Load", "CPU Total");
         var cpuClock = RoundSensor(cpuSensors, "Clock", "Core Max");
@@ -2256,17 +2255,8 @@ public sealed class TryxPanoramaHub : IDisposable
     private IReadOnlyList<HardwareSensor> GetPrimaryGpuSensors()
         => SummarySensors.PrimaryGpu(_sensors)?.Sensors ?? (IReadOnlyList<HardwareSensor>)Array.Empty<HardwareSensor>();
 
-    // Same adapter as the GPU sensors, so the badge never names the iGPU while the readings are the card's.
-    private string PrimaryGpuName()
-    {
-        var gpu = SummarySensors.PrimaryGpu(_sensors);
-        if (gpu is not null && gpu.Name.Length > 0)
-        {
-            return gpu.Name;
-        }
-        var models = _sensors.GetGpuModels();
-        return models.Count > 0 ? models[0] : "";
-    }
+    // The chosen adapter's own name, so the badge never names the iGPU; empty when it has none.
+    private string PrimaryGpuName() => SummarySensors.PrimaryGpu(_sensors)?.Name ?? "";
 
     private static int RoundSensor(IReadOnlyList<HardwareSensor> sensors, string type, string? nameContains)
         => (int)Math.Round(FindSensor(sensors, type, nameContains)?.Value ?? 0f);
