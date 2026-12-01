@@ -81,4 +81,51 @@ public class AdlxRecoveryTrackerTests
         Assert.True(t.TakeReinit());
         Assert.False(t.TakeReinit());
     }
+
+    [Fact]
+    public void RefusedWriteUpdatesRedriveTargetAndLatestWins()
+    {
+        var t = new AdlxRecoveryTracker();
+        t.NoteDuty(Card, 40);
+        t.NoteDuty(Card, 70);
+        Assert.Equal(70, t.TakeRedrive(Card, softwareControlled: true, leased: false));
+        Assert.Null(t.TakeRedrive(Card, softwareControlled: true, leased: false));
+    }
+
+    [Fact]
+    public void HandBackClearsRedriveTarget()
+    {
+        var t = new AdlxRecoveryTracker();
+        t.NoteDuty(Card, 55);
+        t.ClearDuty(Card);
+        Assert.Null(t.TakeRedrive(Card, softwareControlled: true, leased: false));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void RedriveSuppressedWithoutSoftwareControlOrUnderLease(bool software, bool leased)
+    {
+        var t = new AdlxRecoveryTracker();
+        t.NoteDuty(Card, 0);
+        Assert.Null(t.TakeRedrive(Card, software, leased));
+        Assert.Null(t.TakeRedrive(Card, softwareControlled: true, leased: false));
+    }
+
+    [Fact]
+    public void EnterRecoveryLiftsColdCapWithoutResettingCount()
+    {
+        var t = new AdlxRecoveryTracker();
+        long now = 0;
+        for (var i = 0; i < AdlxRecoveryTracker.MaxColdAttempts; i++)
+        {
+            t.Attempt(Card, now);
+            now += AdlxRecoveryTracker.MaxRetryMs;
+        }
+        Assert.False(t.ShouldAttempt(Card, now));
+        t.EnterRecovery(Card);
+        Assert.True(t.ShouldAttempt(Card, now));
+        Assert.True(t.IsRecovering(Card));
+    }
 }

@@ -58,11 +58,10 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
     private readonly Dictionary<string, (ChannelMapping Mapping, ControlMode Mode, float Value)> _calibrationLease = new(StringComparer.Ordinal);
     private readonly object _calibrationLock = new();
 
-    // AMD cards whose fan ADLX drives, by LHM hardware identifier. Opening retries a few times
-    // per card: a service that autostarts can run before the AMD driver's ADLX is ready.
+    // AMD cards whose fan ADLX drives, by LHM hardware identifier. A card that never opened retries a few
+    // times (a service that autostarts can run before ADLX is ready); a card that lost its fan retries without a cap.
     private readonly Dictionary<string, (AdlxGpuFan Fan, long OpenedAtMs)> _amdFans = new(StringComparer.Ordinal);
     private readonly AdlxRecoveryTracker _amdRecovery = new();
-    private readonly Dictionary<string, int> _amdRedrive = new(StringComparer.Ordinal);
     private AdlxGpuFans? _adlx;
     private static readonly TimeSpan AmdReleaseWait = TimeSpan.FromSeconds(2);
 
@@ -254,7 +253,11 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         {
             try
             {
-                if (m.AmdFan is not { } amd) m.ControlSensor.Control.SetDefault();
+                if (m.IsGpu && m.DeviceId is { } card) _amdRecovery.ClearDuty(card);
+                if (m.AmdFan is not { } amd)
+                {
+                    if (m.AmdBlocked is null) m.ControlSensor.Control.SetDefault();
+                }
                 else if (!amd.TryRelease(AmdReleaseWait)) ServiceLog.Warn($"[fan-control] {m.Id}: ADLX busy, release skipped");
             }
             catch { /* swallow */ }
@@ -391,7 +394,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
             // the fan and persist that over a valid calibration.
             if (!_calibrationLease.ContainsKey(mapping.Id))
                 throw new OperationCanceledException($"calibration lease revoked for {mapping.Id}");
-            if (!WriteDuty(mapping, Math.Clamp(duty, 0, 100))) throw new CalibrationWriteRefusedException();
+            if (!WriteDuty(mapping, Math.Clamp(duty, 0, 100), remember: false)) throw new CalibrationWriteRefusedException();
         }
     }
 
@@ -399,19 +402,24 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
 
     private sealed class CalibrationStaleReadException : Exception;
 
-    private static bool WriteDuty(ChannelMapping mapping, float duty)
+    private bool WriteDuty(ChannelMapping mapping, float duty, bool remember = true)
     {
         if (mapping.AmdFan is { } amd) return amd.SetDuty((int)MathF.Round(duty));
-        // A write through the Overdrive5 path is ignored by this card, so report it as refused and let the caller retry.
-        if (mapping.AmdBlocked is not null) return false;
+        if (mapping.AmdBlocked is not null)
+        {
+            // The Overdrive5 path is ignored by this card: refuse, and keep the latest request for the reopen.
+            if (remember && mapping.DeviceId is { } card) _amdRecovery.NoteDuty(card, (int)MathF.Round(duty));
+            return false;
+        }
         mapping.ControlSensor.Control.SetSoftware(duty);
         return true;
     }
 
-    private static void WriteDefault(ChannelMapping mapping)
+    private void WriteDefault(ChannelMapping mapping)
     {
+        if (mapping.IsGpu && mapping.DeviceId is { } card) _amdRecovery.ClearDuty(card);
         if (mapping.AmdFan is { } amd) amd.Release();
-        else mapping.ControlSensor.Control.SetDefault();
+        else if (mapping.AmdBlocked is null) mapping.ControlSensor.Control.SetDefault();
     }
 
     private static (ControlMode Mode, float Value) ReadControlState(ChannelMapping mapping)
@@ -507,7 +515,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         }
 
         _lhm.Update();
-        if (_amdRecovery.TakeReinit()) ReinitAdlx("system resume");
+        if (_amdRecovery.TakeReinit() && (_adlx is not null || _amdFans.Count > 0)) ReinitAdlx("system resume");
         var result = new List<ChannelMapping>();
         // Per-chip raw tach/control layout, logged only when the channel set
         // changes (below). This is the diagnostic for a tach/PWM index
@@ -561,7 +569,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
             }
             // A fresh ADLX reopens the card, and its persisted takeover is handed back on open.
             _amdFans.Remove(key);
-            if (cached.Fan.Duty is int last) _amdRedrive[key] = last;
+            if (cached.Fan.Duty is int last) _amdRecovery.NoteDuty(key, last);
             _amdRecovery.Died(key, cached.OpenedAtMs, now);
             ServiceLog.Warn($"[amd-fan] '{key}': ADLX instance lost; reinitializing ADLX and retaking the fan");
             // A retired fan was already replaced by a reinit that covered every card.
@@ -575,22 +583,35 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         _adlx ??= AdlxGpuFans.TryCreate(OnControlBlockChanged);
         AdlxGpuFan? fan = null;
         var pnpMatched = false;
-        if (_adlx is not null) fan = _adlx.Find(gpu.DeviceId, out pnpMatched);
+        var tunable = false;
+        if (_adlx is not null) fan = _adlx.Find(gpu.DeviceId, out pnpMatched, out tunable);
         if (fan is not null)
         {
             _amdFans[key] = (fan, now);
             if (_amdRecovery.Opened(key) is int attempts)
             {
-                var duty = _amdRedrive.Remove(key, out var redrive) ? redrive : (int?)null;
+                var controls = hw.Sensors.Where(s => s.SensorType == SensorType.Control).Select(s => s.Identifier.ToString()).ToArray();
+                bool software;
+                lock (_softwareLock) { software = controls.Any(_softwareControlled.Contains); }
+                bool leased;
+                lock (_calibrationLock) { leased = controls.Any(_calibrationLease.ContainsKey); }
+                var duty = _amdRecovery.TakeRedrive(key, software, leased);
                 var driven = duty is int d && fan.SetDuty(d);
                 ServiceLog.Info($"[amd-fan] '{key}': ADLX recovered after {attempts} attempt(s); {(driven ? $"fan retaken at {duty}%" : "waiting for the next duty write")}");
                 OnControlBlockChanged();
             }
         }
-        // ADLX enumerated before the driver brought this card up; the next attempt re-enumerates.
-        else if (_adlx is not null && !pnpMatched)
+        else
         {
-            _adlx = null;
+            // ADLX can tune this fan, so the Overdrive5 path is no fallback while the open keeps failing.
+            if (tunable) _amdRecovery.EnterRecovery(key);
+            // A stale enumeration (card brought up after ADLX, or reopened from an orphaned snapshot) needs a fresh system,
+            // but never while another card's healthy fan is served by this one.
+            if (_adlx is not null && (!pnpMatched || _amdRecovery.IsRecovering(key)) && !_amdFans.Any(kv => kv.Key != key && !kv.Value.Fan.Dead))
+            {
+                _adlx.Shutdown();
+                _adlx = null;
+            }
         }
         return fan;
     }
@@ -601,14 +622,16 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         ServiceLog.Info($"[amd-fan] reinitializing ADLX ({reason})");
         foreach (var (key, entry) in _amdFans)
         {
-            if (entry.Fan.Duty is int duty) _amdRedrive[key] = duty;
+            if (entry.Fan.Duty is int duty) _amdRecovery.NoteDuty(key, duty);
         }
         _adlx?.Shutdown();
         _adlx = null;
     }
 
     private string? AmdBlockedFor(IHardware hw) =>
-        hw.HardwareType == HardwareType.GpuAmd && _amdRecovery.IsRecovering(hw.Identifier.ToString()) ? FanControlBlocks.AmdDriverUnavailable : null;
+        hw.HardwareType == HardwareType.GpuAmd && (AdlxGpuFans.LatchedOff || _amdRecovery.IsRecovering(hw.Identifier.ToString()))
+            && hw.Sensors.Any(s => s.SensorType == SensorType.Fan)
+            ? FanControlBlocks.AmdDriverUnavailable : null;
 
     // Engine writes fire no route mutation, so the change is pushed here for open pages to refetch.
     private void OnControlBlockChanged() => PanelTopics.BroadcastCooling(_hub);

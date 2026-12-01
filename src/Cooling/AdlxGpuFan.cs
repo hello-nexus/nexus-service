@@ -36,6 +36,9 @@ internal sealed unsafe class AdlxGpuFans
     private static bool _initialized;
     private static bool _latchWarned;
 
+    /// <summary>True once the crash guard kept ADLX off for this run; no ADLX fan can be driven.</summary>
+    internal static volatile bool LatchedOff;
+
     private AdlxGpuFans(nint tuning, List<Gpu> gpus, Action blockChanged)
     {
         _tuning = tuning;
@@ -60,6 +63,7 @@ internal sealed unsafe class AdlxGpuFans
             {
                 var until = latch == AdlxInitGuard.Latch.UntilDriverUpdate ? "until the driver is updated" : "for this boot";
                 var why = key is null && latch == AdlxInitGuard.Latch.UntilDriverUpdate ? "the driver version is unreadable, so the persistent latch stays" : "a previous run died inside an ADLX call";
+                LatchedOff = true;
                 if (!_latchWarned) ServiceLog.Warn($"[amd-fan] ADLX off {until}: {why} ({key ?? "no driver key"})");
                 _latchWarned = true;
                 return null;
@@ -165,7 +169,8 @@ internal sealed unsafe class AdlxGpuFans
         _initialized = false;
         if (_terminateFn == 0) return;
         var rc = ((delegate* unmanaged[Cdecl]<int>)_terminateFn)();
-        if (!Adlx.Succeeded(rc)) ServiceLog.Warn($"[amd-fan] ADLXTerminate failed ({Adlx.Name(rc)})");
+        // ORPHAN_OBJECTS is the normal answer: the interfaces taken from the system are never released.
+        if (!Adlx.Succeeded(rc) && !Adlx.IsDead(rc)) ServiceLog.Warn($"[amd-fan] ADLXTerminate failed ({Adlx.Name(rc)})");
     }
 
     /// <summary>Drops this instance and terminates ADLX under the crash guard; open fans refuse writes from here on.</summary>
@@ -188,7 +193,7 @@ internal sealed unsafe class AdlxGpuFans
     }
 
     /// <summary>The fan writer for the GPU whose PNP id LibreHardwareMonitor reports, or null when ADLX cannot tune its fan.</summary>
-    public AdlxGpuFan? Find(string lhmPnp, out bool pnpMatched)
+    public AdlxGpuFan? Find(string lhmPnp, out bool pnpMatched, out bool tunable)
     {
         lock (Sync)
         {
@@ -196,6 +201,7 @@ internal sealed unsafe class AdlxGpuFans
             {
                 var gpu = _gpus.FirstOrDefault(g => PnpMatches(g.Pnp, lhmPnp));
                 pnpMatched = gpu is not null;
+                tunable = gpu is { FanTuning: true };
                 if (gpu is null || !gpu.FanTuning)
                 {
                     ServiceLog.Info($"[amd-fan] no ADLX fan tuning for {lhmPnp} ({(gpu is null ? "no PNP match" : $"'{gpu.Name}' unsupported")}); keeping the Overdrive5 path");
