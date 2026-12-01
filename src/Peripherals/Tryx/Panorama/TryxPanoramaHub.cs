@@ -464,6 +464,14 @@ public sealed class TryxPanoramaHub : IDisposable
             .Where(TryxRkProtocol.IsSplitMediaFile)
             .Distinct(StringComparer.Ordinal).ToList();
 
+    /// <summary>The 1:1 clips one area's section holds (1 = left, 2 = right): those tagged to it plus the untagged ones.</summary>
+    public List<string> ListSplitMediaFor(int area)
+    {
+        var want = area == 1 ? "left" : "right";
+        var tags = _split.MediaAreas;
+        return ListSplitMedia().Where(n => !tags.TryGetValue(n, out var t) || t == want).ToList();
+    }
+
     private bool MediaListReceived => _transport is { MediaListVersion: > 0 };
 
     // Cloud themes are named download_<materialId> by both Kanali's and Nexus's install paths.
@@ -1054,8 +1062,8 @@ public sealed class TryxPanoramaHub : IDisposable
         var cur = _split;
         if (!cur.Left.SlideshowEnabled && !cur.Right.SlideshowEnabled) return;
         var now = NowMs();
-        var left = _splitShows[0].Tick(ListSplitMedia, now);
-        var right = _splitShows[1].Tick(ListSplitMedia, now);
+        var left = _splitShows[0].Tick(() => ListSplitMediaFor(1), now);
+        var right = _splitShows[1].Tick(() => ListSplitMediaFor(2), now);
         if (left is null && right is null) return;
         if (!CommitSplit(n =>
             {
@@ -1311,6 +1319,9 @@ public sealed class TryxPanoramaHub : IDisposable
             RightMedia = TryxRkProtocol.IsSplitMediaFile(s.RightMedia) ? s.RightMedia : "",
             Left = NormalizeSplitArea(s.Left),
             Right = NormalizeSplitArea(s.Right),
+            MediaAreas = (s.MediaAreas ?? new Dictionary<string, string>())
+                .Where(kv => TryxRkProtocol.IsSplitMediaFile(kv.Key) && kv.Value is "left" or "right")
+                .ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal),
         };
     }
 
@@ -1385,12 +1396,32 @@ public sealed class TryxPanoramaHub : IDisposable
 
     /// <summary>Exchanges the two clips (f4 and f5). The overlay and the slideshow settings stay with their
     /// area; both areas cycle the same gallery, so there is no per-area playlist to exchange.</summary>
-    public bool SwapSplitMedia() => CommitSplit(n => (n.LeftMedia, n.RightMedia) = (n.RightMedia, n.LeftMedia));
+    public bool SwapSplitMedia() => CommitSplit(n =>
+    {
+        (n.LeftMedia, n.RightMedia) = (n.RightMedia, n.LeftMedia);
+        // The sections trade contents: a clip tagged to one side moves to the other.
+        foreach (var name in n.MediaAreas.Keys.ToList())
+        {
+            n.MediaAreas[name] = n.MediaAreas[name] == "left" ? "right" : "left";
+        }
+    });
 
     // A deleted clip leaves its area empty instead of pointing at a file the panel no longer holds.
-    private void ForgetSplitMedia(string name)
+    internal void ForgetSplitMedia(string name)
     {
         var cur = _split;
+        if (cur.MediaAreas.ContainsKey(name))
+        {
+            // Dropping a tag changes no clip on the panel, so it is stored without a send.
+            lock (_txGate)
+            {
+                var next = CloneSplit(_split);
+                next.MediaAreas.Remove(name);
+                _split = next;
+                _configStore.Update(s => s.Tryx.Split = CloneSplit(next));
+            }
+            cur = _split;
+        }
         if (cur.LeftMedia != name && cur.RightMedia != name) return;
         CommitSplit(n =>
         {
@@ -1433,9 +1464,8 @@ public sealed class TryxPanoramaHub : IDisposable
 
     private void ConfigureSplitShows(TryxSplitSettings s)
     {
-        var library = ListSplitMedia();
-        _splitShows[0].Configure(SplitSlideshowConfig(s.Left), s.LeftMedia, library, NowMs());
-        _splitShows[1].Configure(SplitSlideshowConfig(s.Right), s.RightMedia, library, NowMs());
+        _splitShows[0].Configure(SplitSlideshowConfig(s.Left), s.LeftMedia, ListSplitMediaFor(1), NowMs());
+        _splitShows[1].Configure(SplitSlideshowConfig(s.Right), s.RightMedia, ListSplitMediaFor(2), NowMs());
     }
 
     // After every split commit: a changed slideshow setting reconfigures that area's pacer; otherwise a
@@ -1443,7 +1473,6 @@ public sealed class TryxPanoramaHub : IDisposable
     // hold, so the cycle continues from what is on screen with a full interval.
     private void SyncSplitShows(TryxSplitSettings cur, TryxSplitSettings next)
     {
-        var library = (IReadOnlyList<string>?)null;
         SyncArea(0, cur.Left, next.Left, cur.LeftMedia, next.LeftMedia);
         SyncArea(1, cur.Right, next.Right, cur.RightMedia, next.RightMedia);
 
@@ -1453,8 +1482,7 @@ public sealed class TryxPanoramaHub : IDisposable
             var nc = SplitSlideshowConfig(n);
             if (cc.Enabled != nc.Enabled || cc.IntervalSec != nc.IntervalSec || cc.Shuffle != nc.Shuffle || cc.FinishVideos != nc.FinishVideos)
             {
-                library ??= ListSplitMedia();
-                _splitShows[i].Configure(nc, nextMedia, library, NowMs());
+                _splitShows[i].Configure(nc, nextMedia, ListSplitMediaFor(i + 1), NowMs());
             }
             else if (curMedia != nextMedia || (next.Enabled && !cur.Enabled))
             {
@@ -1559,8 +1587,16 @@ public sealed class TryxPanoramaHub : IDisposable
         int area, string localPath, string label, TryxVideoCrop? crop, CancellationToken ct)
         => ImportClipAsync(
             localPath, label, crop, TryxRkProtocol.SplitAreaWidth, PanelHeight, State.Rotation,
-            deviceFileName => SetSplitMedia(area, deviceFileName),
+            deviceFileName => AssignUploadedSplitClip(area, deviceFileName),
             fullScreen: false, ct);
+
+    /// <summary>Puts a freshly uploaded 1:1 clip on <paramref name="area"/> and files it under that area's
+    /// gallery section. A manual pick of a clip from the other section through the API keeps its tag.</summary>
+    internal bool AssignUploadedSplitClip(int area, string name) => CommitSplit(n =>
+    {
+        if (area == 1) n.LeftMedia = name; else n.RightMedia = name;
+        n.MediaAreas[name] = area == 1 ? "left" : "right";
+    });
 
     // The source's own type names a split clip: a picture or GIF keeps its extension, anything else is a video.
     private static string SplitSourceExtension(string path)

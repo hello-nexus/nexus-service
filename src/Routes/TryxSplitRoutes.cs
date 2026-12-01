@@ -191,7 +191,15 @@ public static class TryxSplitRoutes
                 if (thumb is null) hub.QueueThumbnail(name);
                 var durationSec = TryxThumbnailCache.ReadDuration(name);
                 if (durationSec <= 0) hub.QueueDuration(name);
-                resp.Media.Add(new TryxMediaItem { Name = name, Thumb = thumb, DurationSec = durationSec, Label = label });
+                var areas = hub.Split.MediaAreas;
+                resp.Media.Add(new TryxMediaItem
+                {
+                    Name = name,
+                    Thumb = thumb,
+                    DurationSec = durationSec,
+                    Label = label,
+                    Area = areas.TryGetValue(name, out var tagged) ? tagged : null,
+                });
             }
             return Results.Json(resp, AppJsonContext.Default.TryxMediaListResponse);
         });

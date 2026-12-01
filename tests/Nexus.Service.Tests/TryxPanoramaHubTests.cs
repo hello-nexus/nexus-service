@@ -2954,6 +2954,64 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void Split_upload_tags_the_clip_to_its_area_and_untagged_clips_belong_to_both()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        Assert.True(rig.Hub.AssignUploadedSplitClip(1, SplitClipC));
+
+        var tags = rig.Store.Load().Tryx.Split.MediaAreas;
+        Assert.Equal("left", tags[SplitClipC]);
+        Assert.Equal([SplitClipA, SplitClipB, SplitClipC], rig.Hub.ListSplitMediaFor(1));
+        Assert.Equal([SplitClipA, SplitClipB], rig.Hub.ListSplitMediaFor(2));
+    }
+
+    [Fact]
+    public void Split_slideshow_cycles_only_its_own_areas_clips()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipC);
+        rig.Hub.SetSplitMedia(1, SplitClipA);
+        rig.Hub.SetSplitMedia(2, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        // The left section is A and B; C is tagged right, so the left cycle skips it.
+        rig.TickAt(5000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipB));
+        rig.TickAt(5000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipA, SplitClipB));
+        Assert.Equal(0, rig.PresetWrites(SplitClipC, SplitClipB));
+    }
+
+    [Fact]
+    public void Split_swap_exchanges_the_membership_tags_with_the_clips()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(1, SplitClipC);
+        rig.Hub.SetSplitMedia(1, SplitClipA);
+
+        Assert.True(rig.Hub.SwapSplitMedia());
+
+        Assert.Equal("right", rig.Store.Load().Tryx.Split.MediaAreas[SplitClipC]);
+        Assert.Contains(SplitClipC, rig.Hub.ListSplitMediaFor(2));
+        Assert.DoesNotContain(SplitClipC, rig.Hub.ListSplitMediaFor(1));
+    }
+
+    [Fact]
+    public void Split_delete_drops_the_tag_without_sending_to_the_panel()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(1, SplitClipC);
+        rig.Hub.SetSplitMedia(1, SplitClipA);
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.ForgetSplitMedia(SplitClipC);
+
+        Assert.False(rig.Store.Load().Tryx.Split.MediaAreas.ContainsKey(SplitClipC));
+        Assert.Empty(rig.Recording.Writes);
+    }
+
+    [Fact]
     public void Split_overlay_edit_keeps_the_slideshow_and_the_settings_survive_a_restart()
     {
         var store = new InMemoryConfigStore();

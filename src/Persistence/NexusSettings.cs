@@ -1590,6 +1590,8 @@ public sealed class TryxSplitSettings
     public string RightMedia { get; set; } = "";
     public TryxSplitAreaSettings Left { get; set; } = new();
     public TryxSplitAreaSettings Right { get; set; } = new();
+    /// <summary>1:1 clip name to the area ("left" or "right") whose gallery section holds it; a clip not listed belongs to both.</summary>
+    public Dictionary<string, string> MediaAreas { get; set; } = new();
 }
 
 /// <summary>Overlay of one split area. <see cref="Sensors"/> are catalog ids

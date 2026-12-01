@@ -95,6 +95,8 @@ public sealed class TryxMediaItem
     /// <summary>Human display name for media Nexus did not upload (from Kanali's library),
     /// or null; the web shows this instead of the raw device filename.</summary>
     public string? Label { get; set; }
+    /// <summary>Split gallery only: "left" or "right" when the clip belongs to one area's section, null for both.</summary>
+    public string? Area { get; set; }
 }
 
 public sealed class TryxMediaListResponse
