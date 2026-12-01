@@ -8,7 +8,8 @@ namespace Nexus.Service.QSeries;
 /// <summary>
 /// Reboots queued for the watcher's tick thread. The user Restart panel request names no panel and any panel
 /// takes it; a post-install request names the installed panel. They are kept apart so one never replaces the
-/// other, and a request stays queued until its own panel's pass or its window ends. Stamped rather than a
+/// other, and a request stays queued until its own panel's pass or its window ends. A panel taking its own
+/// post-install request also clears a pending any-panel request, since one reboot satisfies both. Stamped rather than a
 /// bare flag: a factory reset drops the panel off adb, so an unconsumed request would otherwise latch and
 /// reboot the panel unprompted whenever it next attaches.
 /// </summary>
