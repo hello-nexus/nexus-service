@@ -1532,6 +1532,7 @@ public class Slv3LightingFrameWriterTests
         var st = new Slv3LightingFrameWriter.ChainRolling
         {
             IntentPending = true,
+            UploadIntentGen = 1,
             UploadPayload = new byte[3],
             UploadLedCount = 1,
             UploadDivisor = 1,
@@ -1586,5 +1587,40 @@ public class Slv3LightingFrameWriterTests
         writer.CollectUpload(mac, st);
 
         Assert.False(bases.ContainsKey(mac));
+    }
+
+    [Fact]
+    public void An_intent_that_arrives_during_an_upload_survives_its_success()
+    {
+        var writer = NewWriter(out var mac);
+        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPayload = new byte[3], UploadLedCount = 1, UploadDivisor = 1, Upload = Task.FromResult(true) };
+        st.IntentPending = true;
+        st.UploadIntentGen = st.IntentGen;
+        st.IntentPending = true;
+
+        writer.CollectUpload(mac, st);
+
+        Assert.True(st.IntentPending);
+    }
+
+    [Fact]
+    public void A_failed_upload_under_a_busy_spell_backs_off_its_retry_but_not_otherwise()
+    {
+        var now = 1_000_000 * TimeSpan.TicksPerMillisecond;
+        var (hub, net, _) = Slv3TestHub.CreateConnected(() => now / TimeSpan.TicksPerMillisecond);
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        var writer = new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => now);
+        var mac = Convert.ToHexString(FanMac);
+        var calm = new Slv3LightingFrameWriter.ChainRolling { Upload = Task.FromResult(false) };
+        writer.CollectUpload(mac, calm);
+        Assert.Equal(0, calm.RetryAtMs);
+
+        SpellOn(hub, net, ref now);
+        var busy = new Slv3LightingFrameWriter.ChainRolling { Upload = Task.FromResult(false) };
+        writer.CollectUpload(mac, busy);
+        Assert.True(busy.RetryAtMs > 0);
     }
 }

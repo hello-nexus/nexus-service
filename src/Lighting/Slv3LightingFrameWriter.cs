@@ -464,7 +464,19 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // Whether the upload hold was logged for the current busy spell.
         public bool BusyHoldLogged;
         // Set when the chain went through a live interlude (an effect, setting or identify change), cleared when its next upload starts.
-        public bool IntentPending;
+        public bool IntentPending
+        {
+            get => IntentGen != IntentClearedGen;
+            set
+            {
+                if (value) IntentGen++;
+                else IntentClearedGen = IntentGen;
+            }
+        }
+        // Bumped on every intent; an upload clears intent only if none arrived since it started.
+        public int IntentGen;
+        public int IntentClearedGen;
+        public int UploadIntentGen;
         // Whether the master level was zero on the last rolling tick; a change either way is user intent, not a brightness step.
         public bool MasterWasZero;
         // Compressed size of the last window this chain fit, to tell a hopeless probe before compressing for it.
@@ -494,6 +506,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal static int MaxDivisorFor(int frames) => Math.Max(1, frames / (WindowFrames / MaxWindowDivisor));
     // A chain that cannot fit even at the floor is not retried for this long.
     private const double OversizeRetryMs = 10000;
+    private const double FailedUploadRetryMs = 3000;
     // A reduced chain tries one divisor lower this often, so it recovers when the content gets simpler.
     private const double DivisorProbeMs = 60000;
     // Chains probe at offsets within this span, so the larger uploads of a probe do not all land in the same seconds.
@@ -1011,7 +1024,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // A reduced loop starts on a frame group boundary.
             var d = st.UploadDivisor;
             st.WindowFirstFrame = st.UploadStretch == _windowStretch && st.UploadFrames == Frames ? (st.UploadFirstFrame + d - 1) / d * d : long.MinValue;
-            st.IntentPending = false;
+            if (st.IntentGen == st.UploadIntentGen) st.IntentPending = false;
             st.WindowPayload = st.UploadPayload;
             st.WindowLedCount = st.UploadLedCount;
             st.WindowDivisor = d;
@@ -1025,6 +1038,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // The upload paused the chain's playback, so it is not known to loop a window; retry as intent, under the existing backoff.
             st.WindowFirstFrame = long.MinValue;
             st.IntentPending = true;
+            // Under a busy spell intent is never held, so pace its retries instead.
+            if (_hub.TxThrottled) st.RetryAtMs = UtcNowMs() + FailedUploadRetryMs;
             if (!st.Failing) Console.Error.WriteLine($"[lianli-wireless-lighting-writer] {macHex} window upload failed");
         }
         st.Failing = !ok;
@@ -1121,6 +1136,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             st.UploadedWindowId = _windowId;
             _windowStartedId = _windowId;
+            st.UploadIntentGen = st.IntentGen;
             st.LastUploadStartMs = nowMs;
             st.UploadPriority = st.ForcePriority;
             LastStartForced = st.ForceResend;
