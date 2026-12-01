@@ -1,0 +1,84 @@
+using Nexus.Service.Cooling;
+using Xunit;
+
+namespace Nexus.Service.Tests.Cooling;
+
+public class AdlxRecoveryTrackerTests
+{
+    private const string Card = "/gpu-amd/5";
+
+    [Theory]
+    [InlineData(1, 30_000)]
+    [InlineData(2, 60_000)]
+    [InlineData(3, 120_000)]
+    [InlineData(6, 600_000)]
+    [InlineData(40, 600_000)]
+    public void DelayGrowsAndIsCapped(int attempts, int expected) =>
+        Assert.Equal(expected, AdlxRecoveryTracker.DelayMs(attempts));
+
+    [Fact]
+    public void ColdCardStopsAfterBudget()
+    {
+        var t = new AdlxRecoveryTracker();
+        long now = 0;
+        for (var i = 0; i < AdlxRecoveryTracker.MaxColdAttempts; i++)
+        {
+            Assert.True(t.ShouldAttempt(Card, now));
+            t.Attempt(Card, now);
+            now += AdlxRecoveryTracker.MaxRetryMs;
+        }
+        Assert.False(t.ShouldAttempt(Card, now));
+    }
+
+    [Fact]
+    public void RecoveringCardNeverStopsRetrying()
+    {
+        var t = new AdlxRecoveryTracker();
+        long now = 0;
+        t.Died(Card, 0, now);
+        for (var i = 0; i < 50; i++)
+        {
+            Assert.True(t.ShouldAttempt(Card, now));
+            t.Attempt(Card, now);
+            Assert.False(t.ShouldAttempt(Card, now + 1));
+            now += AdlxRecoveryTracker.MaxRetryMs;
+        }
+        Assert.True(t.IsRecovering(Card));
+    }
+
+    [Fact]
+    public void HealthyCardGetsFreshBudgetAndQuickDeathKeepsBackoff()
+    {
+        var t = new AdlxRecoveryTracker();
+        t.Attempt(Card, 0);
+        t.Died(Card, 0, AdlxRecoveryTracker.HealthyMs + 1);
+        Assert.True(t.ShouldAttempt(Card, AdlxRecoveryTracker.HealthyMs + 1));
+
+        var q = new AdlxRecoveryTracker();
+        q.Attempt(Card, 1000);
+        q.Died(Card, 1000, 2000);
+        Assert.False(q.ShouldAttempt(Card, 2000));
+    }
+
+    [Fact]
+    public void OpenedReportsAttemptsOnceThenClears()
+    {
+        var t = new AdlxRecoveryTracker();
+        t.Died(Card, 0, 0);
+        t.Attempt(Card, 0);
+        t.Attempt(Card, 100_000);
+        Assert.Equal(2, t.Opened(Card));
+        Assert.False(t.IsRecovering(Card));
+        Assert.Null(t.Opened(Card));
+    }
+
+    [Fact]
+    public void ReinitRequestIsConsumedOnce()
+    {
+        var t = new AdlxRecoveryTracker();
+        Assert.False(t.TakeReinit());
+        t.RequestReinit();
+        Assert.True(t.TakeReinit());
+        Assert.False(t.TakeReinit());
+    }
+}

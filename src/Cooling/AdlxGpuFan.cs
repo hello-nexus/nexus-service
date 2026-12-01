@@ -30,6 +30,12 @@ internal sealed unsafe class AdlxGpuFans
     private readonly Action _blockChanged;
     private readonly Dictionary<nint, AdlxGpuFan> _opened = new();
 
+    // The one initialized ADLX instance of this process; guarded by Sync. A second ADLXInitialize without a terminate can hand back the same orphaned system.
+    private static AdlxGpuFans? _live;
+    private static nint _terminateFn;
+    private static bool _initialized;
+    private static bool _latchWarned;
+
     private AdlxGpuFans(nint tuning, List<Gpu> gpus, Action blockChanged)
     {
         _tuning = tuning;
@@ -54,7 +60,8 @@ internal sealed unsafe class AdlxGpuFans
             {
                 var until = latch == AdlxInitGuard.Latch.UntilDriverUpdate ? "until the driver is updated" : "for this boot";
                 var why = key is null && latch == AdlxInitGuard.Latch.UntilDriverUpdate ? "the driver version is unreadable, so the persistent latch stays" : "a previous run died inside an ADLX call";
-                ServiceLog.Warn($"[amd-fan] ADLX off {until}: {why} ({key ?? "no driver key"})");
+                if (!_latchWarned) ServiceLog.Warn($"[amd-fan] ADLX off {until}: {why} ({key ?? "no driver key"})");
+                _latchWarned = true;
                 return null;
             }
             AdlxInitGuard.Configure(dir, key, boot);
@@ -88,6 +95,10 @@ internal sealed unsafe class AdlxGpuFans
 
         lock (Sync)
         {
+            if (NativeLibrary.TryGetExport(lib, "ADLXTerminate", out var terminate)) _terminateFn = terminate;
+            // Whatever instance is live is orphaned or about to be replaced, so its fans must not be called again.
+            TerminateLive();
+
             ulong version = 0;
             var rc = ((delegate* unmanaged[Cdecl]<ulong*, int>)query)(&version);
             if (!Adlx.Succeeded(rc))
@@ -106,11 +117,14 @@ internal sealed unsafe class AdlxGpuFans
                 return null;
             }
 
+            _initialized = true;
+
             nint tuning = 0;
             rc = Adlx.GetOut(system, 8, &tuning); // IADLXSystem::GetGPUTuningServices
             if (!Adlx.Succeeded(rc) || tuning == 0)
             {
                 ServiceLog.Warn($"[amd-fan] ADLX {versionText}: GetGPUTuningServices failed ({Adlx.Name(rc)})");
+                TerminateLive();
                 return null;
             }
 
@@ -120,6 +134,7 @@ internal sealed unsafe class AdlxGpuFans
             {
                 ServiceLog.Warn($"[amd-fan] ADLX {versionText}: GetGPUs failed ({Adlx.Name(rc)})");
                 Adlx.Release(tuning);
+                TerminateLive();
                 return null;
             }
 
@@ -137,8 +152,39 @@ internal sealed unsafe class AdlxGpuFans
             Adlx.Release(list);
 
             ServiceLog.Info($"[amd-fan] ADLX {versionText}: {string.Join("; ", gpus.Select(g => $"'{g.Name}' pnp={g.Pnp} manualFanTuning={g.FanTuning}"))}");
-            return new AdlxGpuFans(tuning, gpus, blockChanged);
+            return _live = new AdlxGpuFans(tuning, gpus, blockChanged);
         }
+    }
+
+    /// <summary>Retires every fan of the live instance and terminates ADLX, so the next <see cref="TryCreate"/> starts from a clean system. Caller holds <see cref="Sync"/>.</summary>
+    private static void TerminateLive()
+    {
+        _live?.RetireAll();
+        _live = null;
+        if (!_initialized) return;
+        _initialized = false;
+        if (_terminateFn == 0) return;
+        var rc = ((delegate* unmanaged[Cdecl]<int>)_terminateFn)();
+        if (!Adlx.Succeeded(rc)) ServiceLog.Warn($"[amd-fan] ADLXTerminate failed ({Adlx.Name(rc)})");
+    }
+
+    /// <summary>Drops this instance and terminates ADLX under the crash guard; open fans refuse writes from here on.</summary>
+    public void Shutdown()
+    {
+        lock (Sync)
+        {
+            using (AdlxInitGuard.Scope())
+            {
+                RetireAll();
+                if (ReferenceEquals(_live, this)) TerminateLive();
+            }
+        }
+    }
+
+    private void RetireAll()
+    {
+        foreach (var fan in _opened.Values) fan.Retire();
+        _opened.Clear();
     }
 
     /// <summary>The fan writer for the GPU whose PNP id LibreHardwareMonitor reports, or null when ADLX cannot tune its fan.</summary>
@@ -190,6 +236,7 @@ internal sealed unsafe class AdlxGpuFan
     private int? _duty;
     private long? _releaseRetryAtMs;
     private volatile bool _releaseRequested; // set without Sync by a TryRelease that timed out
+    private volatile bool _retired;
 
     private AdlxGpuFan(nint fan, nint fan1, string name, string pnp, AdlxFanCurve.Range speed, AdlxFanCurve.Range temp, bool zeroRpmSupported, Action blockChanged)
     {
@@ -208,6 +255,17 @@ internal sealed unsafe class AdlxGpuFan
 
     private readonly FanControlBlock _block;
     private long _blockedRetryAtMs;
+
+    /// <summary>True once its ADLX instance was terminated; the object never calls ADLX again and the takeover file is left for the reopened card.</summary>
+    public bool Retired => _retired;
+
+    /// <summary>Caller holds <see cref="AdlxGpuFans.Sync"/>.</summary>
+    internal void Retire()
+    {
+        _retired = true;
+        Dead = true;
+        _block.Set(FanControlBlocks.AmdDriverUnavailable);
+    }
 
     /// <summary>The duty Nexus last commanded, or null while the driver's own curve is in charge.</summary>
     public int? Duty
@@ -269,6 +327,7 @@ internal sealed unsafe class AdlxGpuFan
         {
             using (AdlxInitGuard.Scope())
             {
+                if (_retired) return false;
                 if (!_takenOver && !TakeOver()) return false;
                 _duty = duty;
                 _releaseRetryAtMs = null;
@@ -309,7 +368,7 @@ internal sealed unsafe class AdlxGpuFan
         {
             using (AdlxInitGuard.Scope())
             {
-                if (!_takenOver) return true;
+                if (!_takenOver || _retired) return true;
                 // Released from here on, whatever the driver does: a calibration lease must not re-take the old duty.
                 _duty = null;
                 var zeroRpm = _savedZeroRpm;
@@ -379,6 +438,7 @@ internal sealed unsafe class AdlxGpuFan
         if (!Monitor.TryEnter(AdlxGpuFans.Sync)) return;
         try
         {
+            if (_retired) return;
             var now = Environment.TickCount64;
             if (_releaseRequested || (_releaseRetryAtMs is long at && now >= at))
             {
