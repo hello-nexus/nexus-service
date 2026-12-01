@@ -274,41 +274,41 @@ public class StaleSessionDetectedTests
     [Fact]
     public void Contacted_but_no_page_socket_past_the_grace_is_stale()
     {
-        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, FirstSeen, FirstSeen, FirstSeen + Grace));
-        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 1, 0, false, FirstSeen, FirstSeen, FirstSeen + Grace + 1));
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, false, FirstSeen, FirstSeen, FirstSeen + Grace));
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 1, 0, false, false, FirstSeen, FirstSeen, FirstSeen + Grace + 1));
     }
 
     [Fact]
     public void Silent_panel_is_the_escalation_reboot_s_case_not_this_one()
     {
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen - 1, 0, 0, false, FirstSeen, FirstSeen, FirstSeen + Grace));
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(0, 0, 0, false, FirstSeen, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen - 1, 0, 0, false, false, FirstSeen, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(0, 0, 0, false, false, FirstSeen, FirstSeen, FirstSeen + Grace));
     }
 
     [Fact]
     public void A_page_socket_since_first_sighting_is_not_stale()
     {
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen + 3_000, 0, false, FirstSeen, FirstSeen, FirstSeen + Grace));
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen, 0, false, FirstSeen, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen + 3_000, 0, false, false, FirstSeen, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen, 0, false, false, FirstSeen, FirstSeen, FirstSeen + Grace));
     }
 
     [Fact]
     public void A_page_still_loading_is_not_stale()
     {
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, true, FirstSeen, FirstSeen, FirstSeen + Grace + 1));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, true, false, FirstSeen, FirstSeen, FirstSeen + Grace + 1));
     }
 
     [Fact]
     public void Open_authenticated_socket_is_never_stale()
     {
         // A socket that survived a re-enumeration re-anchor authenticated before the new first sighting.
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 5_000, 1, false, FirstSeen, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 5_000, 1, false, false, FirstSeen, FirstSeen, FirstSeen + Grace));
     }
 
     [Fact]
     public void Grace_covers_a_reconnect_backoff()
     {
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, FirstSeen, FirstSeen, FirstSeen + Grace - 1));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, false, FirstSeen, FirstSeen, FirstSeen + Grace - 1));
         // nexus-web useMultiplexSocket RECONNECT_MAX_MS: a healthy page's next upgrade is at most this far away.
         Assert.True(QSeriesPortWatcher.StaleSessionGrace > TimeSpan.FromSeconds(60));
     }
@@ -559,7 +559,7 @@ public class QshellOwnsPageRecoveryTests
         var grace = (long)QSeriesPortWatcher.StaleSessionGrace.TotalMilliseconds;
         var nowMs = firstSeen + grace;
         Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, 0, nowMs, TimeSpan.FromMilliseconds(grace), 1));
-        Assert.True(QSeriesPortWatcher.StaleSessionDetected(nowMs - 1_000, 0, 0, false, firstSeen, firstSeen, nowMs));
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(nowMs - 1_000, 0, 0, false, false, firstSeen, firstSeen, nowMs));
     }
 
     [Fact]
@@ -808,19 +808,32 @@ public class KilledWhileLoadedTests
             Tracker.Baseline(Panel, Pid, Now);
         }
 
-        public void Tick(bool heartbeat = false)
+        /// <summary>One tick. <paramref name="silent"/> models a killed qshell that sends no bytes; <paramref name="readFails"/> models a pid read that fails.</summary>
+        public void Tick(bool heartbeat = false, bool silent = false, bool readFails = false)
         {
             Now += TickMs;
-            Monitor.MarkInboundActivity();
+            if (!silent) Monitor.MarkInboundActivity();
             if (heartbeat) LastBeat = Now;
+            if (readFails)
+            {
+                Tracker.Sample(Panel, Now, Monitor.AuthenticatedSockets > 0, Monitor.LastPageSocketOpenedUnixMs);
+                LastChange = QshellEpisodeTracker.Change.None;
+                return;
+            }
             LastChange = Tracker.Observe(Panel, Pid, Now, Monitor.AuthenticatedSockets > 0, Monitor.LastPageSocketOpenedUnixMs);
             if (LastChange == QshellEpisodeTracker.Change.NewEpisode) EpisodeStart = Now;
         }
 
-        public void Run(long durationMs, bool heartbeat = false)
+        public void Run(long durationMs, bool heartbeat = false, bool silent = false)
         {
-            for (var end = Now + durationMs; Now < end;) Tick(heartbeat);
+            for (var end = Now + durationMs; Now < end;) Tick(heartbeat, silent);
         }
+
+        /// <summary>The escalation reboot: past EscalationGrace from the episode start, the page not contacted, and not deferred to a recovering qshell.</summary>
+        public bool EscalationReboot() =>
+            Now - EpisodeStart >= (long)QSeriesPortWatcher.EscalationGrace.TotalMilliseconds
+            && !PageContacted()
+            && !QSeriesPortWatcher.QshellOwnsPageRecovery(Version, LastBeat, Now, TimeSpan.FromMilliseconds(Now - EpisodeStart), 1);
 
         public bool StaleReboot() =>
             QSeriesPortWatcher.StaleSessionDetected(Monitor, Tracker, Panel, EpisodeStart, Now)
@@ -1071,15 +1084,123 @@ public class KilledWhileLoadedTests
     }
 
     [Fact]
-    public void An_unreadable_pid_keeps_the_baseline_and_a_later_restart_is_still_detected()
+    public void A_not_running_qshell_advances_the_observation_but_a_failed_read_does_not()
     {
         var tracker = new QshellEpisodeTracker();
         tracker.Baseline(Panel, 100, Sec(1));
+        // Not running (pidof printed nothing): the observation advances.
         Assert.Equal(QshellEpisodeTracker.Change.None, tracker.Observe(Panel, null, Sec(10), false, 0));
-        Assert.Equal(Sec(1), tracker.AnchorMs(Panel, -1));
-        // The restart happened after the previous observation, which is the new anchor.
         Assert.Equal(QshellEpisodeTracker.Change.AnchorMoved, tracker.Observe(Panel, 200, Sec(20), false, 0));
         Assert.Equal(Sec(10), tracker.AnchorMs(Panel, -1));
+    }
+
+    [Fact]
+    public void A_failed_read_then_a_restart_anchors_at_the_last_tick_that_saw_the_old_process()
+    {
+        var rig = new Rig();
+        rig.FirstSighting();
+        rig.Monitor.SocketOpened();
+        rig.Run(Min(5));
+        var lastGoodObservation = rig.Now;
+        var baselineAnchor = rig.Tracker.AnchorMs(Panel, -1);
+        // Restart between ticks; the new page opens its socket before the next tick, whose pid read fails.
+        rig.Monitor.SocketClosed();
+        rig.Now += Sec(3);
+        rig.Monitor.SocketOpened();
+        rig.Pid = 200;
+        rig.Tick(readFails: true);
+        Assert.Equal(QshellEpisodeTracker.Change.None, rig.LastChange);
+        Assert.Equal(baselineAnchor, rig.Tracker.AnchorMs(Panel, -1));
+        // The next good read sees the new pid and anchors before the socket opened.
+        rig.Tick();
+        Assert.Equal(QshellEpisodeTracker.Change.NewEpisode, rig.LastChange);
+        Assert.Equal(lastGoodObservation, rig.Tracker.AnchorMs(Panel, -1));
+        Assert.True(rig.Monitor.PageLiveSince(rig.Tracker.AnchorMs(Panel, -1)));
+        // A routine socket drop with a reconnect gap does not reboot the healthy panel.
+        rig.Monitor.SocketClosed();
+        for (var gap = 0L; gap < Sec(60); gap += TickMs)
+        {
+            rig.Tick();
+            Assert.False(rig.StaleReboot());
+            Assert.True(rig.PageContacted());
+        }
+    }
+
+    [Fact]
+    public void A_killed_qshell_that_sends_nothing_is_rebooted_by_the_escalation_path_after_its_grace()
+    {
+        var rig = new Rig();
+        rig.FirstSighting();
+        rig.Monitor.SocketOpened();
+        rig.Run(Min(30));
+        rig.Pid = 200;
+        rig.Monitor.SocketClosed();
+        rig.Tick(silent: true);
+        Assert.Equal(QshellEpisodeTracker.Change.NewEpisode, rig.LastChange);
+        var episode = rig.EpisodeStart;
+        var grace = (long)QSeriesPortWatcher.EscalationGrace.TotalMilliseconds;
+        while (rig.Now - episode < grace - TickMs)
+        {
+            rig.Tick(silent: true);
+            Assert.False(rig.EscalationReboot());
+        }
+        rig.Tick(silent: true);
+        Assert.True(rig.EscalationReboot());
+        // Silent: no bytes since the kill, so the stale-session path stays out of it.
+        Assert.False(rig.StaleReboot());
+    }
+
+    [Fact]
+    public void A_recovering_qshell_defers_the_escalation_path_until_its_heartbeats_stop()
+    {
+        var rig = new Rig();
+        rig.FirstSighting();
+        rig.Monitor.SocketOpened();
+        rig.Run(Min(30));
+        rig.Pid = 200;
+        rig.Monitor.SocketClosed();
+        rig.Tick(heartbeat: true);
+        var episode = rig.EpisodeStart;
+        var grace = (long)QSeriesPortWatcher.EscalationGrace.TotalMilliseconds;
+        while (rig.Now - episode < grace + Min(1)) rig.Tick(heartbeat: true);
+        Assert.False(rig.EscalationReboot());
+        var last = rig.LastBeat;
+        while (rig.Now - last <= HeartbeatGrace) rig.Tick();
+        Assert.True(rig.EscalationReboot());
+    }
+
+    [Fact]
+    public void A_fourth_restart_in_the_loop_window_is_a_crash_loop_and_is_rebooted_after_the_grace()
+    {
+        var rig = new Rig();
+        rig.FirstSighting();
+        rig.Version = QSeriesPortWatcher.QshellSelfRecoveringVersionCode - 1;
+        for (var i = 0; i < QshellEpisodeTracker.MaxEpisodesPerWindow; i++)
+        {
+            rig.Monitor.SocketOpened();
+            rig.Tick();
+            rig.Pid++;
+            rig.Monitor.SocketClosed();
+            rig.Tick();
+            Assert.Equal(QshellEpisodeTracker.Change.NewEpisode, rig.LastChange);
+        }
+        var lastEpisode = rig.EpisodeStart;
+        // The fourth reload opens a socket during its load gap, but the loop bound keeps the old episode clock.
+        rig.Monitor.SocketOpened();
+        rig.Tick();
+        rig.Pid++;
+        rig.Monitor.SocketClosed();
+        rig.Tick();
+        Assert.Equal(QshellEpisodeTracker.Change.LoopBounded, rig.LastChange);
+        Assert.Equal(lastEpisode, rig.EpisodeStart);
+        while (rig.Now - lastEpisode < Grace - TickMs)
+        {
+            rig.Tick();
+            Assert.False(rig.StaleReboot());
+        }
+        rig.Tick();
+        Assert.True(rig.StaleReboot());
+        Assert.Equal(QshellEpisodeTracker.MaxEpisodesPerWindow, rig.Tracker.EpisodesInWindow(Panel, rig.Now));
     }
 
     [Fact]

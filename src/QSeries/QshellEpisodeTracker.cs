@@ -26,7 +26,12 @@ internal sealed class QshellEpisodeTracker
         LoopBounded,
     }
 
-    /// <summary>Fresh episodes allowed per <see cref="LoopWindow"/> before restarts stop resetting the episode clock.</summary>
+    /// <summary>
+    /// Fresh episodes allowed per <see cref="LoopWindow"/>. One more restart inside it is a crash loop: the episode
+    /// clock is no longer reset, so a reload during its load gap (a fourth install -r in ten minutes) is rebooted once
+    /// the grace from the last fresh episode passes. A panel reboot is the right recovery for a crash loop, and a
+    /// developer iterating on qshell accepts it.
+    /// </summary>
     internal const int MaxEpisodesPerWindow = 3;
 
     internal static readonly TimeSpan LoopWindow = TimeSpan.FromMinutes(10);
@@ -55,7 +60,11 @@ internal sealed class QshellEpisodeTracker
         _states[serial].EpisodeStartsMs.AddRange(episodes);
     }
 
-    public bool Has(string serial) => _states.ContainsKey(serial);
+    internal bool Has(string serial) => _states.ContainsKey(serial);
+
+    /// <summary>Fresh episodes started inside the loop window ending at <paramref name="nowMs"/>.</summary>
+    public int EpisodesInWindow(string serial, long nowMs) =>
+        _states.TryGetValue(serial, out var s) ? s.EpisodeStartsMs.Count(t => nowMs - t < (long)LoopWindow.TotalMilliseconds) : 0;
 
     public long AnchorMs(string serial, long fallbackMs) => _states.TryGetValue(serial, out var s) ? s.AnchorMs : fallbackMs;
 
@@ -71,12 +80,7 @@ internal sealed class QshellEpisodeTracker
     public Change Observe(string serial, int? pid, long nowMs, bool socketOpen, long lastSocketOpenedMs)
     {
         if (!_states.TryGetValue(serial, out var s)) return Change.None;
-        var live = (lastSocketOpenedMs > 0 && lastSocketOpenedMs >= s.AnchorMs) || (!s.Restarted && socketOpen);
-        if (live)
-        {
-            s.SeenLive = true;
-            s.LastLiveMs = nowMs;
-        }
+        SampleLive(s, nowMs, socketOpen, lastSocketOpenedMs);
         var previousObservedMs = s.LastObservedMs;
         s.LastObservedMs = nowMs;
         if (pid is not { } current) return Change.None;
@@ -84,6 +88,9 @@ internal sealed class QshellEpisodeTracker
         s.Pid = current;
         if (last is null || last == current) return Change.None;
 
+        // Accepted false negative: tick-granular anchoring has no per-socket attribution, so the old page's reconnect
+        // between the previous observation and the kill can count as the new page live. A service-driven install
+        // requests a reboot anyway.
         s.AnchorMs = previousObservedMs;
         s.Restarted = true;
         s.LastLiveMs = 0;
@@ -94,6 +101,24 @@ internal sealed class QshellEpisodeTracker
         if (s.EpisodeStartsMs.Count >= MaxEpisodesPerWindow) return Change.LoopBounded;
         s.EpisodeStartsMs.Add(nowMs);
         return Change.NewEpisode;
+    }
+
+    /// <summary>
+    /// A tick whose pid read failed (an exception or the bound, which says nothing about the process): sample the page
+    /// only. The observation time and the pid stay as they were, so the next good read still anchors the restart at the
+    /// last tick that really saw the old process.
+    /// </summary>
+    public void Sample(string serial, long nowMs, bool socketOpen, long lastSocketOpenedMs)
+    {
+        if (_states.TryGetValue(serial, out var s)) SampleLive(s, nowMs, socketOpen, lastSocketOpenedMs);
+    }
+
+    private static void SampleLive(State s, long nowMs, bool socketOpen, long lastSocketOpenedMs)
+    {
+        var live = (lastSocketOpenedMs > 0 && lastSocketOpenedMs >= s.AnchorMs) || (!s.Restarted && socketOpen);
+        if (!live) return;
+        s.SeenLive = true;
+        s.LastLiveMs = nowMs;
     }
 
     public void Prune(HashSet<string> seen)

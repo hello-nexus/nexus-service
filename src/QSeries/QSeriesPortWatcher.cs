@@ -1056,7 +1056,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
         _pageRecoveryDeferredLogged.RemoveWhere(k => !seenSerials.Contains(k));
         _episodes.Prune(seenSerials);
-        _restartRearm.RemoveWhere(k => !seenSerials.Contains(k));
         _episodeLoopLogged.RemoveWhere(k => !seenSerials.Contains(k));
         _qshellReprobeAfterInstall.RemoveWhere(k => !seenSerials.Contains(k));
         foreach (var key in _lastQshellProbeBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
@@ -2197,9 +2196,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     internal static readonly TimeSpan StaleSessionGrace = TimeSpan.FromSeconds(120);
 
-    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketOpenedMs, int authenticatedSockets, bool pageLoading, long firstSeenAtMs, long livenessAnchorMs, long nowMs) =>
+    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketOpenedMs, int authenticatedSockets, bool pageLoading, bool recentlyLive, long firstSeenAtMs, long livenessAnchorMs, long nowMs) =>
         authenticatedSockets == 0
         && !pageLoading
+        && !recentlyLive
         && tunnelLastInboundMs >= firstSeenAtMs
         && tunnelLastPageSocketOpenedMs < livenessAnchorMs
         && nowMs - firstSeenAtMs >= (long)StaleSessionGrace.TotalMilliseconds;
@@ -2209,7 +2209,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         Nexus.Service.Panel.PanelTunnelMonitor monitor, QshellEpisodeTracker episodes, string serial, long firstSeenAtMs, long nowMs) =>
         StaleSessionDetected(
             monitor.LastInboundActivityUnixMs, monitor.LastPageSocketOpenedUnixMs, monitor.AuthenticatedSockets,
-            monitor.PageLoading(nowMs) || episodes.RecentlyLive(serial, nowMs, (long)StaleSessionGrace.TotalMilliseconds),
+            monitor.PageLoading(nowMs), episodes.RecentlyLive(serial, nowMs, (long)StaleSessionGrace.TotalMilliseconds),
             firstSeenAtMs, episodes.AnchorMs(serial, firstSeenAtMs), nowMs);
 
     /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_recordMissingLock"/>.</summary>
@@ -2369,7 +2369,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// page still fetching its code bundle (<see cref="Nexus.Service.Panel.PanelTunnelMonitor.PageLoading"/>)
     /// holds the reboot off.
     /// </summary>
-    private static readonly TimeSpan EscalationGrace = TimeSpan.FromSeconds(180);
+    internal static readonly TimeSpan EscalationGrace = TimeSpan.FromSeconds(180);
 
     /// <summary>
     /// Tunnel silence that proves a running qshell is stranded: its bootstrap pings
@@ -2458,53 +2458,60 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     private readonly QshellEpisodeTracker _episodes = new();
 
-    private async Task<int?> ReadQshellPidAsync(DeviceData device, CancellationToken ct)
+    /// <summary>Pid of qshell, or null when it is not running; <c>Read</c> is false when the read itself failed (an exception or the bound), which says nothing about the process.</summary>
+    private async Task<(bool Read, int? Pid)> ReadQshellPidAsync(DeviceData device, CancellationToken ct)
     {
         try
         {
-            return ParseFirstPid(await RunBoundedShellAsync(device, "pidof -s " + QshellPackage, ct));
+            return (true, ParseFirstPid(await RunBoundedShellAsync(device, "pidof -s " + QshellPackage, ct)));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell pid read failed: {ex.GetType().Name}");
-            return null;
+            return (false, null);
         }
     }
-
-    /// <summary>Serials whose first-sighting re-arm came from a qshell restart: the tracker already holds the new pid and the anchor.</summary>
-    private readonly HashSet<string> _restartRearm = new(StringComparer.Ordinal);
 
     /// <summary>
     /// A qshell restart that leaves USB alone (install -r, force-stop, a crash) never re-arms first sighting, so a
     /// socket closed by the old page would count as liveness for the whole run. The liveness anchor moves on every
     /// restart; the episode clock restarts only when the page was seen live (see <see cref="QshellEpisodeTracker"/>).
     /// Also samples the page's liveness for the tracker. Read once per tick, after first sighting has baselined.
+    /// Returns true when the restart re-armed first sighting: the tracker then already holds the new pid and the anchor.
     /// </summary>
-    private async Task NoteQshellRestartAsync(DeviceData device, CancellationToken ct)
+    private async Task<bool> NoteQshellRestartAsync(DeviceData device, CancellationToken ct)
     {
-        if (!_qshellFirstSeenThisRun.Contains(device.Serial)) return;
-        var pid = await ReadQshellPidAsync(device, ct);
-        var change = _episodes.Observe(
-            device.Serial, pid, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            (_tunnelMonitor?.AuthenticatedSockets ?? 0) > 0, _tunnelMonitor?.LastPageSocketOpenedUnixMs ?? 0);
+        if (!_qshellFirstSeenThisRun.Contains(device.Serial)) return false;
+        var (read, pid) = await ReadQshellPidAsync(device, ct);
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var socketOpen = (_tunnelMonitor?.AuthenticatedSockets ?? 0) > 0;
+        var lastOpened = _tunnelMonitor?.LastPageSocketOpenedUnixMs ?? 0;
+        if (!read)
+        {
+            _episodes.Sample(device.Serial, nowMs, socketOpen, lastOpened);
+            return false;
+        }
+        var change = _episodes.Observe(device.Serial, pid, nowMs, socketOpen, lastOpened);
         switch (change)
         {
             case QshellEpisodeTracker.Change.NewEpisode:
                 _qshellFirstSeenThisRun.Remove(device.Serial);
-                _restartRearm.Add(device.Serial);
                 _pageRecoveryDeferredLogged.Remove(device.Serial);
+                _episodeLoopLogged.Remove(device.Serial);
                 ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted after its page had been live; starting a fresh recovery episode");
-                break;
+                return true;
             case QshellEpisodeTracker.Change.LoopBounded:
                 if (_episodeLoopLogged.Add(device.Serial))
                 {
-                    ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell keeps restarting after its page goes live; further restarts no longer reset the recovery clock");
+                    ServiceLog.Info(
+                        $"[qseries-port-watcher] {device.Serial}: qshell restarted {_episodes.EpisodesInWindow(device.Serial, nowMs) + 1} times in {QshellEpisodeTracker.LoopWindow.TotalMinutes:F0} min, treating as a crash loop; restarts no longer reset the recovery clock and the panel reboots on the normal gates");
                 }
                 break;
             case QshellEpisodeTracker.Change.AnchorMoved:
                 ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted before its page was live; the recovery clock keeps running");
                 break;
         }
+        return false;
     }
 
     private readonly HashSet<string> _episodeLoopLogged = new(StringComparer.Ordinal);
@@ -2645,7 +2652,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private async Task EnsureQshellForegroundAsync(DeviceData device, CancellationToken ct)
     {
-        await NoteQshellRestartAsync(device, ct);
+        var restartRearm = await NoteQshellRestartAsync(device, ct);
         if (!_qshellFirstSeenThisRun.Contains(device.Serial))
         {
             _qshellFirstSeenThisRun.Add(device.Serial);
@@ -2653,9 +2660,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _firstSeenAtBySerial[device.Serial] = seenAt;
             // A restart-driven re-arm keeps the tracker's anchor and pid; any other re-arm baselines them, with the
             // anchor taken before the read so a socket opened meanwhile counts.
-            if (!_restartRearm.Remove(device.Serial))
+            if (!restartRearm)
             {
-                _episodes.Baseline(device.Serial, await ReadQshellPidAsync(device, ct), seenAt.ToUnixTimeMilliseconds());
+                _episodes.Baseline(device.Serial, (await ReadQshellPidAsync(device, ct)).Pid, seenAt.ToUnixTimeMilliseconds());
             }
             _tunnelMonitor?.RequestLog.Rearm();
             _escalationSuppressLogged.Remove(device.Serial);
