@@ -168,11 +168,18 @@ public class ApkFlasherTests : IDisposable
         var reboots = 0;
         var flasher = MakeFlasher(registry, gate,
             installRunner: (adb, serial, apk) => (true, "Success"),
-            requestPanelReboot: _ => reboots++);
+            requestPanelReboot: _ => Interlocked.Increment(ref reboots));
 
         flasher.TryStart(ApkFlasher.DeviceTypeKey, "", out _);
         await WaitForPhaseAsync(gate.Status, "done");
-        Assert.Equal(1, reboots);
+        await WaitUntilAsync(() => !gate.IsFlashing && Volatile.Read(ref reboots) > 0);
+        Assert.Equal(1, Volatile.Read(ref reboots));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(10);
     }
 
     [Fact]
@@ -205,11 +212,12 @@ public class ApkFlasherTests : IDisposable
         var reboots = 0;
         var flasher = MakeFlasher(registry, gate,
             installRunner: (adb, serial, apk) => (false, "Failure [INSTALL_FAILED_OLDER_SDK]"),
-            requestPanelReboot: _ => reboots++);
+            requestPanelReboot: _ => Interlocked.Increment(ref reboots));
 
         flasher.TryStart(ApkFlasher.DeviceTypeKey, "", out _);
         await WaitForPhaseAsync(gate.Status, "failed");
-        Assert.Equal(0, reboots);
+        await WaitUntilAsync(() => !gate.IsFlashing);
+        Assert.Equal(0, Volatile.Read(ref reboots));
     }
 
     [Fact]

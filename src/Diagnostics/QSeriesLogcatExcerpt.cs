@@ -146,7 +146,9 @@ public static partial class QSeriesLogcatExcerpt
     {
         var kept = new List<string>();
         var truncated = false;
-        foreach (var full in Lines(raw))
+        // The events buffer is read newest first, so a spent budget drops the oldest lines, as the byte cap does.
+        var source = eventsOnly ? Lines(raw).Reverse() : Lines(raw);
+        foreach (var full in source)
         {
             if (budget.IsCancellationRequested)
             {
@@ -161,6 +163,7 @@ public static partial class QSeriesLogcatExcerpt
             }
             kept.Add(CutAtCap(line));
         }
+        if (eventsOnly) kept.Reverse();
         var total = 0;
         var start = kept.Count;
         while (start > 0)
@@ -304,6 +307,8 @@ public static partial class QSeriesLogcatExcerpt
             await Probe("qshell package", QshellPackageCommand, FilterPackageDump);
             await Probe("webview package", WebViewPackageCommand, FilterPackageDump);
             await Probe("resumed activity", ActivityCommand, FilterActivityDump);
+            // Before the process and error logcats, the heavy reads that can spend the total budget: the renderer events are what the bundle exists to show.
+            await Probe("renderer lifecycle (events)", EventsLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true, eventsOnly: true));
             string? pidRaw = null;
             var pidTitle = "qshell process";
             var pidIndex = sections.Count;
@@ -322,7 +327,6 @@ public static partial class QSeriesLogcatExcerpt
                 }
             }
             await Probe("logcat (system errors)", ErrorLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true, errorsOnly: true));
-            await Probe("renderer lifecycle (events)", EventsLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true, eventsOnly: true));
             result.Add((serial, Compose(serial, sections)));
         }
         return result;

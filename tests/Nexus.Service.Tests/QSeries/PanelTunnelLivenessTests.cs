@@ -697,17 +697,46 @@ public class RebootRequestTargetingTests
     [Fact]
     public void A_request_without_a_serial_is_taken_by_whichever_panel_asks_first()
     {
-        Assert.Equal(QSeriesPortWatcher.RebootRequestOutcome.Take,
-            QSeriesPortWatcher.EvaluateRebootRequest(Now, null, Now, "USB2", Same));
+        var q = new RebootRequestQueue();
+        q.Add(null, "user", Now);
+        Assert.True(q.TryTake("USB2", Now, Same, out var reason));
+        Assert.Equal("user", reason);
+        Assert.False(q.TryTake("USB2", Now, Same, out _));
     }
 
     [Fact]
     public void A_request_for_one_panel_is_left_for_that_panel()
     {
-        Assert.Equal(QSeriesPortWatcher.RebootRequestOutcome.OtherPanel,
-            QSeriesPortWatcher.EvaluateRebootRequest(Now, "USB1", Now, "USB2", Same));
-        Assert.Equal(QSeriesPortWatcher.RebootRequestOutcome.Take,
-            QSeriesPortWatcher.EvaluateRebootRequest(Now, "USB1", Now, "USB1", Same));
+        var q = new RebootRequestQueue();
+        q.Add("USB1", "install", Now);
+        Assert.False(q.TryTake("USB2", Now, Same, out _));
+        Assert.True(q.TryTake("USB1", Now, Same, out var reason));
+        Assert.Equal("install", reason);
+    }
+
+    [Fact]
+    public void A_user_restart_does_not_replace_a_pending_post_install_request()
+    {
+        var q = new RebootRequestQueue();
+        q.Add("USB1", "install", Now);
+        q.Add(null, "user", Now);
+        // Panel B's pass takes the user request; panel A's request is still pending afterwards.
+        Assert.True(q.TryTake("USB2", Now, Same, out var first));
+        Assert.Equal("user", first);
+        Assert.True(q.TryTake("USB1", Now, Same, out var second));
+        Assert.Equal("install", second);
+    }
+
+    [Fact]
+    public void The_panel_specific_request_wins_over_the_user_request_for_that_panel()
+    {
+        var q = new RebootRequestQueue();
+        q.Add(null, "user", Now);
+        q.Add("USB1", "install", Now);
+        Assert.True(q.TryTake("USB1", Now, Same, out var reason));
+        Assert.Equal("install", reason);
+        Assert.True(q.TryTake("USB1", Now, Same, out var next));
+        Assert.Equal("user", next);
     }
 
     [Fact]
@@ -716,13 +745,18 @@ public class RebootRequestTargetingTests
         Assert.True(Same("USB1", "10.0.0.5:5555"));
         Assert.True(Same("10.0.0.5:5555", "USB1"));
         Assert.False(Same("USB2", "10.0.0.5:5555"));
+        var q = new RebootRequestQueue();
+        q.Add("USB1", "install", Now);
+        Assert.True(q.TryTake("10.0.0.5:5555", Now, Same, out _));
     }
 
     [Fact]
     public void An_old_request_expires_instead_of_rebooting_later()
     {
-        var late = Now + QSeriesPortWatcher.RebootRequestWindowForTests + TimeSpan.FromSeconds(1);
-        Assert.Equal(QSeriesPortWatcher.RebootRequestOutcome.Expired,
-            QSeriesPortWatcher.EvaluateRebootRequest(Now, "USB1", late, "USB1", Same));
+        var q = new RebootRequestQueue();
+        q.Add("USB1", "install", Now);
+        q.Add(null, "user", Now);
+        var late = Now + RebootRequestQueue.Window + TimeSpan.FromSeconds(1);
+        Assert.False(q.TryTake("USB1", late, Same, out _));
     }
 }

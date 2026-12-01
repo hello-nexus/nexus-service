@@ -2162,28 +2162,18 @@ public sealed class QSeriesPortWatcher : BackgroundService
         catch (SemaphoreFullException) { }
     }
 
-    /// <summary>
-    /// A queued reboot. Stamped rather than a bare flag: a factory reset drops the panel off adb, so an
-    /// unconsumed request would otherwise latch and reboot the panel unprompted whenever it next attaches.
-    /// <c>Serial</c> null targets whichever panel the tick reaches first (the user Restart panel route).
-    /// Read and written only under <see cref="_rebootRequestLock"/>.
-    /// </summary>
-    private (DateTimeOffset At, string? Serial, string Reason)? _rebootRequest;
+    private readonly RebootRequestQueue _rebootRequests = new();
     private readonly object _rebootRequestLock = new();
-
-    /// <summary>How long a queued reboot request stays valid.</summary>
-    private static readonly TimeSpan RebootRequestWindow = TimeSpan.FromMinutes(2);
-    internal static TimeSpan RebootRequestWindowForTests => RebootRequestWindow;
 
     /// <summary>
     /// Queues a reboot for the tick thread, which owns the transport and the per-serial reboot dictionaries;
     /// issuing it from the caller's thread would mutate those unsynchronised. Callers are the Restart panel
-    /// route (no serial) and the post-install reboot (the installed panel's serial, matching a USB serial
-    /// and its promoted TCP alias).
+    /// route (no serial, any panel takes it) and the post-install reboot (the installed panel's serial,
+    /// matching a USB serial and its promoted TCP alias); see <see cref="RebootRequestQueue"/>.
     /// </summary>
     internal void RequestReboot(string? serial = null, string reason = "reboot requested by user")
     {
-        lock (_rebootRequestLock) _rebootRequest = (DateTimeOffset.UtcNow, serial, reason);
+        _rebootRequests.Add(serial, reason, DateTimeOffset.UtcNow);
         try { _wake.Release(); }
         catch (SemaphoreFullException) { }
     }
@@ -2302,43 +2292,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
         lock (_rebootRequestLock) _recordMissingSighting = null;
     }
 
-    internal enum RebootRequestOutcome { Take, Expired, OtherPanel }
-
-    /// <summary>A request expires after its window and is taken by the panel it targets, or by any panel when it names none.</summary>
-    internal static RebootRequestOutcome EvaluateRebootRequest(
-        DateTimeOffset requestedAt, string? requestedSerial, DateTimeOffset now, string deviceSerial, Func<string, string, bool> sameTransport)
-    {
-        if (now - requestedAt > RebootRequestWindow) return RebootRequestOutcome.Expired;
-        if (requestedSerial is not null && !sameTransport(requestedSerial, deviceSerial)) return RebootRequestOutcome.OtherPanel;
-        return RebootRequestOutcome.Take;
-    }
-
-    /// <summary>
-    /// Takes the pending reboot request when it targets <paramref name="deviceSerial"/> (or any panel) and is
-    /// still within its window. A request for another serial stays queued for that panel's pass.
-    /// </summary>
-    private bool TakeRebootRequest(string deviceSerial, out string reason)
-    {
-        reason = "";
-        lock (_rebootRequestLock)
-        {
-            if (_rebootRequest is not { } req) return false;
-            var now = DateTimeOffset.UtcNow;
-            switch (EvaluateRebootRequest(req.At, req.Serial, now, deviceSerial, SameTransport))
-            {
-                case RebootRequestOutcome.Expired:
-                    _rebootRequest = null;
-                    ServiceLog.Info($"[qseries-port-watcher] discarding a reboot request queued {(now - req.At).TotalSeconds:F0}s ago");
-                    return false;
-                case RebootRequestOutcome.OtherPanel:
-                    return false;
-                default:
-                    _rebootRequest = null;
-                    reason = req.Reason;
-                    return true;
-            }
-        }
-    }
+    private bool TakeRebootRequest(string deviceSerial, out string reason) =>
+        _rebootRequests.TryTake(deviceSerial, DateTimeOffset.UtcNow, SameTransport, out reason);
 
     /// <summary>True for the same serial, or a USB serial and the TCP serial it was promoted to.</summary>
     private bool SameTransport(string a, string b) =>

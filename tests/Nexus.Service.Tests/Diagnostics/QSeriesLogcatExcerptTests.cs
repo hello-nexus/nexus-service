@@ -531,4 +531,26 @@ public class QSeriesLogcatExcerptTests
         Assert.Contains("## renderer lifecycle (events)", text);
         Assert.Contains("isolated not needed", text);
     }
+
+    [Fact]
+    public void EventsFilter_KeepsTheNewestLinesWhenTheByteCapBites()
+    {
+        var lines = Enumerable.Range(1, 50)
+            .Select(i => $"11-30 12:00:{i:00}.000  1000  1100 I am_kill: [0,{i},com.hellonexus.qshell,0,remove task]");
+        var text = QSeriesLogcatExcerpt.FilterLogcat(string.Join("\n", lines), 600, default, scoped: true, eventsOnly: true);
+        Assert.Contains("12:00:50.000", text);
+        Assert.DoesNotContain("12:00:01.000", text);
+        Assert.True(text.IndexOf("12:00:49.000", System.StringComparison.Ordinal) < text.IndexOf("12:00:50.000", System.StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CollectAsync_ReadsTheEventsBeforeTheHeavyLogcats()
+    {
+        var order = new System.Collections.Generic.List<string>();
+        await QSeriesLogcatExcerpt.CollectAsync(Ser("S1"),
+            (s, cmd, t) => { order.Add(cmd); return Task.FromResult(cmd == QSeriesLogcatExcerpt.PidCommand ? "4321" : "versionName=1"); },
+            System.TimeSpan.FromSeconds(5), System.TimeSpan.FromSeconds(30), false, CancellationToken.None);
+        Assert.True(order.IndexOf(QSeriesLogcatExcerpt.EventsLogcatCommand) < order.IndexOf(QSeriesLogcatExcerpt.PidCommand));
+        Assert.True(order.IndexOf(QSeriesLogcatExcerpt.EventsLogcatCommand) < order.IndexOf(QSeriesLogcatExcerpt.ErrorLogcatCommand));
+    }
 }

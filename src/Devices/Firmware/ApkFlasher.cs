@@ -346,8 +346,11 @@ public sealed class ApkFlasher
             _flashGate.Release();
             if (rebootAfterRelease)
             {
-                _requestPanelReboot?.Invoke(device.Serial);
-                ServiceLog.Info($"[apk-flash] {device.Serial}: install succeeded; panel reboot requested so the WebView renderer restarts");
+                if (_requestPanelReboot is not null)
+                {
+                    _requestPanelReboot(device.Serial);
+                    ServiceLog.Info($"[apk-flash] {device.Serial}: install succeeded; panel reboot requested so the WebView renderer restarts");
+                }
             }
         }
     }
