@@ -798,6 +798,8 @@ public class KilledWhileLoadedTests
         public long LastBeat;
         public int Version = QSeriesPortWatcher.QshellSelfRecoveringVersionCode;
         public QshellEpisodeTracker.Change LastChange;
+        private int _lastPid = 100;
+        private long _qshellStartedMs = long.MinValue / 2;
 
         public Rig() => Monitor = new PanelTunnelMonitor(9401, () => Now);
 
@@ -812,6 +814,11 @@ public class KilledWhileLoadedTests
         public void Tick(bool heartbeat = false, bool silent = false, bool readFails = false)
         {
             Now += TickMs;
+            if (Pid != _lastPid)
+            {
+                _lastPid = Pid;
+                _qshellStartedMs = Now;
+            }
             if (!silent) Monitor.MarkInboundActivity();
             if (heartbeat) LastBeat = Now;
             if (readFails)
@@ -829,11 +836,23 @@ public class KilledWhileLoadedTests
             for (var end = Now + durationMs; Now < end;) Tick(heartbeat, silent);
         }
 
-        /// <summary>The escalation reboot: past EscalationGrace from the episode start, the page not contacted, and not deferred to a recovering qshell.</summary>
-        public bool EscalationReboot() =>
-            Now - EpisodeStart >= (long)QSeriesPortWatcher.EscalationGrace.TotalMilliseconds
-            && !PageContacted()
-            && !QSeriesPortWatcher.QshellOwnsPageRecovery(Version, LastBeat, Now, TimeSpan.FromMilliseconds(Now - EpisodeStart), 1);
+        /// <summary>
+        /// The escalation reboot as production decides it: before EscalationGrace only a tunnel silent for its grace, and a
+        /// stranded qshell old enough to have finished its bootstrap, reboots early; past it, any page not contacted does.
+        /// A page contacted, or a qshell recovering within its heartbeat grace, never does.
+        /// </summary>
+        public bool EscalationReboot()
+        {
+            var sinceEpisode = TimeSpan.FromMilliseconds(Now - EpisodeStart);
+            var beforeGrace = sinceEpisode < QSeriesPortWatcher.EscalationGrace;
+            // The reverse stands from first sighting, so the tunnel has been open since the episode start.
+            if (beforeGrace && !(sinceEpisode >= QSeriesPortWatcher.TunnelSilenceGrace)) return false;
+            if (PageContacted()) return false;
+            if (QSeriesPortWatcher.QshellOwnsPageRecovery(Version, LastBeat, Now, sinceEpisode, 1)) return false;
+            if (!beforeGrace) return true;
+            return QSeriesPortWatcher.StrandedBeforeGrace(
+                sinceEpisode, TimeSpan.FromMilliseconds(Now - _qshellStartedMs), Monitor.AuthenticatedSockets);
+        }
 
         public bool StaleReboot() =>
             QSeriesPortWatcher.StaleSessionDetected(Monitor, Tracker, Panel, EpisodeStart, Now)
@@ -1127,7 +1146,7 @@ public class KilledWhileLoadedTests
     }
 
     [Fact]
-    public void A_killed_qshell_that_sends_nothing_is_rebooted_by_the_escalation_path_after_its_grace()
+    public void A_killed_qshell_that_sends_nothing_is_rebooted_early_once_its_bootstrap_bound_passes()
     {
         var rig = new Rig();
         rig.FirstSighting();
@@ -1137,16 +1156,35 @@ public class KilledWhileLoadedTests
         rig.Monitor.SocketClosed();
         rig.Tick(silent: true);
         Assert.Equal(QshellEpisodeTracker.Change.NewEpisode, rig.LastChange);
-        var episode = rig.EpisodeStart;
-        var grace = (long)QSeriesPortWatcher.EscalationGrace.TotalMilliseconds;
-        while (rig.Now - episode < grace - TickMs)
+        var killed = rig.Now;
+        var bound = (long)QSeriesPortWatcher.QshellBootstrapStartBound.TotalMilliseconds;
+        while (rig.Now - killed < bound - TickMs)
         {
             rig.Tick(silent: true);
             Assert.False(rig.EscalationReboot());
         }
+        // Before EscalationGrace: production reboots a stranded qshell as soon as its process outlives the bootstrap bound.
         rig.Tick(silent: true);
+        Assert.True(rig.Now - rig.EpisodeStart < (long)QSeriesPortWatcher.EscalationGrace.TotalMilliseconds);
         Assert.True(rig.EscalationReboot());
         // Silent: no bytes since the kill, so the stale-session path stays out of it.
+        Assert.False(rig.StaleReboot());
+    }
+
+    [Fact]
+    public void A_page_that_loads_after_the_kill_never_reaches_the_early_escalation()
+    {
+        var rig = new Rig();
+        rig.FirstSighting();
+        rig.Monitor.SocketOpened();
+        rig.Run(Min(30));
+        rig.Pid = 200;
+        rig.Monitor.SocketClosed();
+        rig.Tick(silent: true);
+        rig.Run(Sec(30), silent: true);
+        rig.Monitor.SocketOpened();
+        rig.Run(Min(10));
+        Assert.False(rig.EscalationReboot());
         Assert.False(rig.StaleReboot());
     }
 
