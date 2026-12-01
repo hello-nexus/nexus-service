@@ -7,9 +7,9 @@ namespace Nexus.Service.Cooling;
 internal static class AmdGpuGeneration
 {
     private const int AmdVendor = 0x1002;
-    private const int FirstRdnaDevice = 0x7300;
+    private const int FirstRdnaDevice = 0x7310;
 
-    /// <summary>True for VEN_1002 with DEV at or above Navi 10; any other or unparsable id is false so the Overdrive5 path stays.</summary>
+    /// <summary>True for VEN_1002 with DEV at or above Navi 10 (Fiji is 7300); any other or unparsable id is false so the Overdrive5 path stays.</summary>
     internal static bool IsRdna(string? pnp)
     {
         if (string.IsNullOrEmpty(pnp)) return false;

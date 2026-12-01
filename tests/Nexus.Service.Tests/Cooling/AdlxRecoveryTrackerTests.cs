@@ -128,4 +128,18 @@ public class AdlxRecoveryTrackerTests
         Assert.True(t.ShouldAttempt(Card, now));
         Assert.True(t.IsRecovering(Card));
     }
+
+    [Fact]
+    public void RecoveryAttemptsCountOnlyWhileRecovering()
+    {
+        var t = new AdlxRecoveryTracker();
+        t.Attempt(Card, 0);
+        Assert.Equal(0, t.RecoveryAttempts(Card));
+        t.EnterRecovery(Card);
+        t.Attempt(Card, 100_000);
+        t.Attempt(Card, 300_000);
+        Assert.Equal(2, t.RecoveryAttempts(Card));
+        t.Opened(Card);
+        Assert.Equal(0, t.RecoveryAttempts(Card));
+    }
 }

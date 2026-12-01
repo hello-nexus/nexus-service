@@ -66,6 +66,12 @@ internal sealed class AdlxRecoveryTracker
         lock (_gate) return _recovering.ContainsKey(key);
     }
 
+    /// <summary>Open attempts made so far while recovering; 0 when the card is not recovering.</summary>
+    public int RecoveryAttempts(string key)
+    {
+        lock (_gate) return _recovering.GetValueOrDefault(key);
+    }
+
     /// <summary>Attempts the recovery took, once; null when the card was not recovering.</summary>
     public int? Opened(string key)
     {

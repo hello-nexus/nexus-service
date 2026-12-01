@@ -63,6 +63,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
     private readonly Dictionary<string, (AdlxGpuFan Fan, long OpenedAtMs)> _amdFans = new(StringComparer.Ordinal);
     private readonly AdlxRecoveryTracker _amdRecovery = new();
     private AdlxGpuFans? _adlx;
+    private const int ForceReinitAttempts = 3;
     private static readonly TimeSpan AmdReleaseWait = TimeSpan.FromSeconds(2);
 
     private readonly MultiplexHub _hub;
@@ -407,7 +408,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         if (mapping.AmdFan is { } amd) return amd.SetDuty((int)MathF.Round(duty));
         if (mapping.AmdBlocked is not null)
         {
-            // The Overdrive5 path is ignored by this card: refuse, and keep the latest request for the reopen.
+            // The Overdrive5 path is ignored by this card: refuse, and keep the latest request for a reopen after recovery.
             if (remember && mapping.DeviceId is { } card) _amdRecovery.NoteDuty(card, (int)MathF.Round(duty));
             return false;
         }
@@ -574,7 +575,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
             ServiceLog.Warn($"[amd-fan] '{key}': ADLX instance lost; reinitializing ADLX and retaking the fan");
             // A retired fan was already replaced by a reinit that covered every card.
             if (!cached.Fan.Retired) ReinitAdlx("ADLX reported its objects dead");
-            // The reopened instance starts unblocked, so the dead one's warning is retracted here.
+            // Open pages refetch: the card now reports its recovery block in place of the dead fan's.
             if (cached.Fan.ControlBlocked is not null) OnControlBlockChanged();
         }
         if (!_amdRecovery.ShouldAttempt(key, now)) return null;
@@ -605,9 +606,11 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         {
             // ADLX can tune this fan, so the Overdrive5 path is no fallback while the open keeps failing.
             if (tunable) _amdRecovery.EnterRecovery(key);
-            // A stale enumeration (card brought up after ADLX, or reopened from an orphaned snapshot) needs a fresh system,
-            // but never while another card's healthy fan is served by this one.
-            if (_adlx is not null && (!pnpMatched || _amdRecovery.IsRecovering(key)) && !_amdFans.Any(kv => kv.Key != key && !kv.Value.Fan.Dead))
+            // A stale enumeration (card brought up after ADLX, or reopened from an orphaned snapshot) needs a fresh system.
+            // Another card's healthy fan is spared until this card has failed repeatedly, then it reopens too.
+            var otherLive = _amdFans.Any(kv => kv.Key != key && !kv.Value.Fan.Dead);
+            if (_adlx is not null && (!pnpMatched || _amdRecovery.IsRecovering(key))
+                && (!otherLive || _amdRecovery.RecoveryAttempts(key) >= ForceReinitAttempts))
             {
                 _adlx.Shutdown();
                 _adlx = null;
