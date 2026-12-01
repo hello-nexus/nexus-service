@@ -7,8 +7,7 @@ public static class TryxSplitSensors
 {
     public readonly record struct Item(string Id, string Label, string Unit);
 
-    // Label/unit text is captured for the first five entries (CPU temp/frequency/usage/power, GPU
-    // temp); the rest follow the same scheme and are inferred until a second capture shows them.
+    // Labels and units as Kanali sends them. Date & Time has no unit and its label line is the date.
     public static readonly Item[] Catalog =
     [
         new("cpu-temp", "CPU TEMP", "°C"),
@@ -20,17 +19,31 @@ public static class TryxSplitSensors
         new("gpu-usage", "GPU Usage", "%"),
         new("gpu-power", "GPU Power", "W"),
         new("mem-freq", "Memory Frequency", "MHZ"),
-        new("mem-usage", "Memory Utilization", "%"),
+        new("mem-usage", "Memory Usage", "%"),
         new("datetime", "Date & Time", ""),
     ];
 
     public const int MaxPerArea = 3;
 
-    // Fonts seen on the wire; Kanali's full dropdown list was never captured.
     public const string DefaultFont = "roboto-regular";
-    public static readonly string[] Fonts = [DefaultFont, "BitcountSingle-Regular"];
 
-    public static bool IsValidFont(string? font) => font is not null && System.Array.IndexOf(Fonts, font) >= 0;
+    /// <summary>Kanali's font menu: the wire name and the label it shows.</summary>
+    public static readonly (string Id, string Label)[] Fonts =
+    [
+        (DefaultFont, "Roboto"),
+        ("BitcountSingle-Regular", "Bitcount Single"),
+        ("Orbitron-Regular", "Orbitron"),
+        ("RubikGlitch-Regular", "Rubik Glitch"),
+    ];
+
+    public static bool IsValidFont(string? font)
+    {
+        foreach (var f in Fonts)
+        {
+            if (f.Id == font) return true;
+        }
+        return false;
+    }
 
     public static int IndexOf(string? id)
     {

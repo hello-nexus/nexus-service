@@ -180,7 +180,7 @@ public sealed class TryxSplitProtocolTests
     [Fact]
     public void Rotation_180_mirrors_the_box_and_flips_left_right_alignment()
     {
-        var left = Area(false, "left", "roboto-regular", null, null, Stat(0, "46"));
+        var left = Area(false, "left", "roboto-regular", null, null, Stat(0, "46"), Stat(1, "4000"), Stat(2, "7"));
 
         var upright = TryxRkProtocol.BuildSplitOverlay(left, Empty);
         var turned = TryxRkProtocol.BuildSplitOverlay(left, Empty, rotation: 180);

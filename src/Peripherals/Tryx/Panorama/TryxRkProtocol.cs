@@ -128,6 +128,10 @@ public static partial class TryxRkProtocol
     public static byte[] BuildPreset(string wallpaperMedia, bool screenOn, int brightnessPercent)
         => BuildPreset(wallpaperMedia, split: false, leftMedia: "", rightMedia: "", screenOn, brightnessPercent);
 
+    /// <summary>The full-screen play modes Kanali offers; the wire value is the wallpaper block's f2,
+    /// omitted for single.</summary>
+    public const int PlayModeSingle = 0, PlayModeLoop = 1, PlayModeShuffle = 2;
+
     /// <summary>
     /// Same f200 select with the split block. <paramref name="split"/> sets the wallpaper block's
     /// f1 flag (omitted = full screen); f3 is always the full-screen file, f4 the left 1:1 clip and
@@ -135,7 +139,8 @@ public static partial class TryxRkProtocol
     /// after going back to full screen, so a caller passes them in either mode.
     /// </summary>
     public static byte[] BuildPreset(
-        string wallpaperMedia, bool split, string leftMedia, string rightMedia, bool screenOn, int brightnessPercent)
+        string wallpaperMedia, bool split, string leftMedia, string rightMedia, bool screenOn, int brightnessPercent,
+        int playMode = PlayModeSingle)
     {
         var clamped = Math.Clamp(brightnessPercent, 0, 100);
 
@@ -150,6 +155,10 @@ public static partial class TryxRkProtocol
         if (split)
         {
             WriteVarintField(wallpaper, fieldNumber: 1, 1);
+        }
+        if (playMode is PlayModeLoop or PlayModeShuffle)
+        {
+            WriteVarintField(wallpaper, fieldNumber: 2, (ulong)playMode);
         }
         WriteLengthDelimited(wallpaper, fieldNumber: 3, Encoding.UTF8.GetBytes(wallpaperMedia));
         if (!string.IsNullOrEmpty(leftMedia))
@@ -385,11 +394,16 @@ public static partial class TryxRkProtocol
     }
 
     /// <summary>Transfer COMMIT: f402{ f1:fileType }. fileType is "media" for a directly
-    /// playable file (custom video) or "tmp" for an encrypted file awaiting a decrypt job.</summary>
-    public static byte[] BuildFileCommit(uint sessionId, string fileType)
+    /// playable file (custom video) or "tmp" for an encrypted file awaiting a decrypt job.
+    /// <paramref name="crc32c"/> is the f2 CRC-32C of the whole file, which Kanali sends on its media uploads.</summary>
+    public static byte[] BuildFileCommit(uint sessionId, string fileType, uint? crc32c = null)
     {
         var block = new List<byte>();
         WriteLengthDelimited(block, fieldNumber: 1, Encoding.ASCII.GetBytes(fileType));
+        if (crc32c is { } crc)
+        {
+            WriteVarintField(block, fieldNumber: 2, crc);
+        }
 
         var payload = SessionEnvelope(sessionId);
         WriteLengthDelimited(payload, fieldNumber: 402, block.ToArray());
@@ -587,6 +601,9 @@ public static partial class TryxRkProtocol
         return payload;
     }
 
+    /// <summary>MediaHeaderPb.original_media_type: 4 for a video source, 2 for a still picture.</summary>
+    public const int MediaTypeMp4 = 4, MediaTypePicture = 2;
+
     /// <summary>MediaHeaderPb.magic in every MediaX-written container ("MXHD").</summary>
     public const uint MediaHeaderMagic = 0x4D584844;
 
@@ -595,13 +612,14 @@ public static partial class TryxRkProtocol
     /// description = 2, original_media_type = 3 (4 MP4), payload_format = 4 (1 H264Raw), fps = 5,
     /// width = 6, height = 7, total_frame_count = 8), then the stream.</summary>
     public static byte[] WrapMediaContainer(
-        ReadOnlySpan<byte> h264AnnexB, int fps, int width, int height, int frameCount, uint magic)
+        ReadOnlySpan<byte> h264AnnexB, int fps, int width, int height, int frameCount, uint magic,
+        int originalMediaType = MediaTypeMp4)
     {
         var hdr = new List<byte>();
         WriteVarintField(hdr, fieldNumber: 1, magic);
         WriteLengthDelimited(hdr, fieldNumber: 2,
             Encoding.ASCII.GetBytes($"Tryx media header v1, fps={fps}, size={width}x{height}"));
-        WriteVarintField(hdr, fieldNumber: 3, 4);
+        WriteVarintField(hdr, fieldNumber: 3, (ulong)originalMediaType);
         WriteVarintField(hdr, fieldNumber: 4, 1);
         WriteVarintField(hdr, fieldNumber: 5, (ulong)fps);
         WriteVarintField(hdr, fieldNumber: 6, (ulong)width);

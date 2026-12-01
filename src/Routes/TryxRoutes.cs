@@ -61,6 +61,8 @@ public sealed class TryxStatusResponse
     // The signed-in user's resolved 12h clock, which the overlay "system" time format follows.
     public bool SystemClock12h { get; set; }
     public TryxSplitSnapshot? Split { get; set; }
+    /// <summary>"single", "loop" or "shuffle": the full-screen play mode the panel runs itself.</summary>
+    public string PlayMode { get; set; } = "single";
 }
 
 public sealed class TryxMediaImportResponse
@@ -126,6 +128,11 @@ public sealed class TryxCloudInstallRequest
 public sealed class TryxEnableRequest
 {
     public bool Enable { get; set; }
+}
+
+public sealed class TryxPlayModeRequest
+{
+    public string Mode { get; set; } = "";
 }
 
 public sealed class TryxBrightnessRequest
@@ -209,6 +216,7 @@ public static class TryxRoutes
                 SleepWhenLocked = hub.SleepWhenLocked,
                 SystemClock12h = TryxUserClockFormat.SystemUses12Hour(),
                 Split = TryxSplitRoutes.BuildSnapshot(hub.Split),
+                PlayMode = hub.PlayMode,
             };
             return Results.Json(resp, AppJsonContext.Default.TryxStatusResponse);
         });
@@ -223,6 +231,17 @@ public static class TryxRoutes
                 FinishVideos = body.FinishVideos,
             });
             return Results.Json(new TryxAckResponse { Ok = true }, AppJsonContext.Default.TryxAckResponse);
+        });
+
+        app.MapPost("/tryx/play-mode", (TryxPlayModeRequest body, TryxPanoramaHub hub) =>
+        {
+            if (body.Mode is not ("single" or "loop" or "shuffle"))
+            {
+                return Results.Json(
+                    new TryxAckResponse { Ok = false, Msg = "mode must be single, loop or shuffle" },
+                    AppJsonContext.Default.TryxAckResponse);
+            }
+            return Results.Json(new TryxAckResponse { Ok = hub.SetPlayMode(body.Mode) }, AppJsonContext.Default.TryxAckResponse);
         });
 
         app.MapPost("/tryx/enable", (TryxEnableRequest body, TryxPanoramaHub hub) =>

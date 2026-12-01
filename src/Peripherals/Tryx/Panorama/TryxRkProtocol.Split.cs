@@ -30,15 +30,16 @@ public static partial class TryxRkProtocol
 
     // Geometry as captured from Kanali; stat widgets are inset from their area origin, the badge more so.
     private const int SplitStatInsetX = 60;
-    private const int SplitStatFirstY = 170;
-    private const int SplitStatStepY = 280;
+    private const int SplitOrbitronOffsetY = 25;
+    private const int SplitOrbitronValueSize = 110;
+    private const string SplitOrbitronFont = "Orbitron-Regular";
     private const int SplitStatWidth = 1000;
     private const int SplitStatHeight = 160;
     private const int SplitBadgeInset = 70;
     private const int SplitLabelSize = 30;
     private const int SplitValueSize = 160;
     private const int SplitUnitSize = 36;
-    private const int SplitLabelRoboto = 26;
+    private const int SplitLabelF4 = 26;
     // Kanali's black swatch sends no f10. The badge text is always the light color, even on a black area.
     private const int SplitWhiteRgb = 0xDCDCDC;
     // Badge gradient ends (f6 start, f7 end) and the GPU element's f4, copied from the capture.
@@ -50,11 +51,18 @@ public static partial class TryxRkProtocol
     private const int SplitBadgeWidgetId = 300;
     private const int SplitBadgeWidgetStep = 100;
     private const int SplitBadgeSize = 30;
+    // The badge keeps this font whatever font the area uses.
+    private const string SplitBadgeFont = "roboto-regular";
+
+    // Stat tops by how many stats the area shows. Two and three are captured; a single stat is
+    // inferred at the middle slot of three.
+    private static readonly int[][] SplitStatTops = [[450], [260, 630], [170, 450, 730]];
+
+    private static int SplitStatTopY(int count, int slot) => SplitStatTops[Math.Clamp(count, 1, 3) - 1][slot];
 
     /// <summary>
     /// f201 for the two split areas: per area its stat widgets then its badge widget (the order Kanali
-    /// sends). Alignment only changes the widget's f6, never its box (captured for right; center and
-    /// left are inferred the same way). Both areas empty gives the empty f201 that clears the overlay.
+    /// sends). Alignment only changes f6 of the stat widgets and the badge, never their box. Both areas empty gives the empty f201 that clears the overlay.
     /// For <paramref name="rotation"/> 180 every box is mirrored across the panel, left/right alignment
     /// swaps and the areas trade sides, as the full-screen overlay does (inferred, not captured).
     /// </summary>
@@ -80,7 +88,10 @@ public static partial class TryxRkProtocol
             _ => mirror ? OverlayAlignRightF6 : OverlayAlignLeftF6,
         };
         var colorRgb = cfg.WhiteText ? SplitWhiteRgb : -1;
-        var roboto = cfg.Font.StartsWith("roboto", StringComparison.Ordinal);
+        // The label's f4 appears only on a left-aligned area, whatever the font.
+        var labelF4 = alignF6 == OverlayAlignLeftF6;
+        var orbitron = cfg.Font == SplitOrbitronFont;
+        var valueSize = orbitron ? SplitOrbitronValueSize : SplitValueSize;
 
         for (var slot = 0; slot < cfg.Stats.Count; slot++)
         {
@@ -88,7 +99,7 @@ public static partial class TryxRkProtocol
             var widget = new List<byte>();
             WriteVarintField(widget, 1, (ulong)(100 * area + stat.SensorIndex));
             var statX = originX + SplitStatInsetX;
-            var statY = SplitStatFirstY + slot * SplitStatStepY;
+            var statY = SplitStatTopY(cfg.Stats.Count, slot) + (orbitron ? SplitOrbitronOffsetY : 0);
             if (mirror)
             {
                 (statX, statY) = (OverlayPanelWidth - (statX + SplitStatWidth), OverlayPanelHeight - (statY + SplitStatHeight));
@@ -100,9 +111,12 @@ public static partial class TryxRkProtocol
             WriteVarintField(widget, 6, (ulong)alignF6);
             WriteVarintField(widget, 7, OverlayWidgetF7);
             var elemBase = 100 * area + 3 * stat.SensorIndex;
-            WriteLengthDelimited(widget, 8, SplitTextElement(elemBase + 1, true, roboto, cfg.Font, SplitLabelSize, colorRgb, stat.Label));
-            WriteLengthDelimited(widget, 8, SplitTextElement(elemBase + 2, false, roboto, cfg.Font, SplitValueSize, colorRgb, stat.Value));
-            WriteLengthDelimited(widget, 8, SplitTextElement(elemBase + 3, false, roboto, cfg.Font, SplitUnitSize, colorRgb, stat.Unit));
+            WriteLengthDelimited(widget, 8, SplitTextElement(elemBase + 1, true, labelF4, cfg.Font, SplitLabelSize, colorRgb, stat.Label));
+            WriteLengthDelimited(widget, 8, SplitTextElement(elemBase + 2, false, labelF4, cfg.Font, valueSize, colorRgb, stat.Value));
+            if (stat.Unit.Length > 0)
+            {
+                WriteLengthDelimited(widget, 8, SplitTextElement(elemBase + 3, false, labelF4, cfg.Font, SplitUnitSize, colorRgb, stat.Unit));
+            }
             WriteLengthDelimited(f201Body, 1, widget.ToArray());
         }
 
@@ -110,7 +124,6 @@ public static partial class TryxRkProtocol
         {
             return;
         }
-        // Inferred: the right area's badge ids were never captured and continue the left's series.
         var badgeId = SplitBadgeWidgetId + (area - 1) * SplitBadgeWidgetStep;
         var badge = new List<byte>();
         WriteVarintField(badge, 1, (ulong)badgeId);
@@ -124,30 +137,30 @@ public static partial class TryxRkProtocol
         WriteVarintField(badge, 2, (ulong)badgeX);
         WriteVarintField(badge, 3, (ulong)badgeY);
         WriteVarintField(badge, 4, SplitStatWidth);
-        WriteVarintField(badge, 6, (ulong)(mirror ? OverlayAlignRightF6 : OverlayAlignLeftF6));
+        WriteVarintField(badge, 6, (ulong)alignF6);
         WriteVarintField(badge, 7, SplitBadgeWidgetF7);
         if (cfg.CpuBadge is not null)
         {
-            WriteLengthDelimited(badge, 8, SplitBadgeElement(badgeId + 1, 0, SplitCpuBadgeFrom, SplitCpuBadgeTo, cfg.Font, cfg.CpuBadge));
+            WriteLengthDelimited(badge, 8, SplitBadgeElement(badgeId + 1, 0, SplitCpuBadgeFrom, SplitCpuBadgeTo, cfg.CpuBadge));
         }
         if (cfg.GpuBadge is not null)
         {
-            WriteLengthDelimited(badge, 8, SplitBadgeElement(badgeId + 2, SplitGpuBadgeF4, SplitGpuBadgeFrom, SplitGpuBadgeTo, cfg.Font, cfg.GpuBadge));
+            WriteLengthDelimited(badge, 8, SplitBadgeElement(badgeId + 2, SplitGpuBadgeF4, SplitGpuBadgeFrom, SplitGpuBadgeTo, cfg.GpuBadge));
         }
         WriteLengthDelimited(f201Body, 1, badge.ToArray());
     }
 
-    // elem { f1 id, f2 1 (label), f4 26 (label, roboto only), f8 font, f9 size, f10 color?, f11 text }
-    private static byte[] SplitTextElement(int id, bool label, bool roboto, string font, int size, int colorRgb, string text)
+    // elem { f1 id, f2 1 (label), f4 26 (label, left-aligned areas only), f8 font, f9 size, f10 color?, f11 text }
+    private static byte[] SplitTextElement(int id, bool label, bool labelF4, string font, int size, int colorRgb, string text)
     {
         var elem = new List<byte>();
         WriteVarintField(elem, 1, (ulong)id);
         if (label)
         {
             WriteVarintField(elem, 2, 1);
-            if (roboto)
+            if (labelF4)
             {
-                WriteVarintField(elem, 4, SplitLabelRoboto);
+                WriteVarintField(elem, 4, SplitLabelF4);
             }
         }
         WriteLengthDelimited(elem, 8, Encoding.UTF8.GetBytes(font));
@@ -161,7 +174,7 @@ public static partial class TryxRkProtocol
     }
 
     // elem { f1 id, f4?, f5 3, f6 from, f7 to, f8 font, f9 30, f10 0xDCDCDC, f11 "  name  " }
-    private static byte[] SplitBadgeElement(int id, int f4, int from, int to, string font, string name)
+    private static byte[] SplitBadgeElement(int id, int f4, int from, int to, string name)
     {
         var elem = new List<byte>();
         WriteVarintField(elem, 1, (ulong)id);
@@ -172,7 +185,7 @@ public static partial class TryxRkProtocol
         WriteVarintField(elem, 5, SplitBadgeStyle);
         WriteVarintField(elem, 6, (ulong)from);
         WriteVarintField(elem, 7, (ulong)to);
-        WriteLengthDelimited(elem, 8, Encoding.UTF8.GetBytes(font));
+        WriteLengthDelimited(elem, 8, Encoding.UTF8.GetBytes(SplitBadgeFont));
         WriteVarintField(elem, 9, SplitBadgeSize);
         WriteVarintField(elem, 10, SplitWhiteRgb);
         WriteLengthDelimited(elem, 11, Encoding.UTF8.GetBytes("  " + name + "  "));

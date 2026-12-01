@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Persistence;
@@ -28,6 +29,12 @@ public sealed class TryxSplitSensorInfo
     public string Unit { get; set; } = "";
 }
 
+public sealed class TryxSplitFontInfo
+{
+    public string Id { get; set; } = "";
+    public string Label { get; set; } = "";
+}
+
 /// <summary>Screen Splitting state plus the option lists the UI renders its controls from.</summary>
 public sealed class TryxSplitSnapshot
 {
@@ -40,7 +47,7 @@ public sealed class TryxSplitSnapshot
     public TryxSplitAreaDto Right { get; set; } = new();
     public TryxSplitSensorInfo[] Sensors { get; set; } = [];
     public int MaxSensors { get; set; }
-    public string[] Fonts { get; set; } = [];
+    public TryxSplitFontInfo[] Fonts { get; set; } = [];
 }
 
 public sealed class TryxSplitModeRequest
@@ -85,7 +92,7 @@ public static class TryxSplitRoutes
             Right = ToDto(s.Right),
             Sensors = sensors,
             MaxSensors = TryxSplitSensors.MaxPerArea,
-            Fonts = (string[])TryxSplitSensors.Fonts.Clone(),
+            Fonts = TryxSplitSensors.Fonts.Select(f => new TryxSplitFontInfo { Id = f.Id, Label = f.Label }).ToArray(),
         };
     }
 

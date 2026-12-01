@@ -83,6 +83,7 @@ public sealed class TryxPanoramaHub : IDisposable
         State.CurrentMedia = saved.CurrentMedia;
         State.CurrentMediaIsCustom = saved.CurrentMediaIsCustom;
         _split = NormalizeSplit(saved.Split);
+        _playMode = PlayModeFromName(saved.PlayMode);
         _slideshow.Configure(new TryxSlideshowConfig
         {
             Enabled = saved.SlideshowEnabled,
@@ -1027,7 +1028,7 @@ public sealed class TryxPanoramaHub : IDisposable
     // the screen on, so a screen the user switched off is left alone.
     private void AdvanceSlideshowIfDue()
     {
-        if (!State.ScreenEnabled || _lockDimmed || FadeActive || _split.Enabled) return;
+        if (!State.ScreenEnabled || _lockDimmed || FadeActive || _split.Enabled || _playMode != TryxRkProtocol.PlayModeSingle) return;
         var next = _slideshow.Tick(ListCustomMedia, NowMs());
         if (next is null) return;
         if (!SelectCustomMedia(next))
@@ -1132,6 +1133,38 @@ public sealed class TryxPanoramaHub : IDisposable
     public TryxSplitSettings Split => _split;
 
     // The panel only shows split once both areas hold a clip; until then it stays on full screen.
+    // Full-screen play mode the panel runs itself (wallpaper f2); split plays single only.
+    private volatile int _playMode;
+
+    private static int PlayModeFromName(string? name) => name switch
+    {
+        "loop" => TryxRkProtocol.PlayModeLoop,
+        "shuffle" => TryxRkProtocol.PlayModeShuffle,
+        _ => TryxRkProtocol.PlayModeSingle,
+    };
+
+    /// <summary>"single", "loop" or "shuffle".</summary>
+    public string PlayMode => _playMode switch
+    {
+        TryxRkProtocol.PlayModeLoop => "loop",
+        TryxRkProtocol.PlayModeShuffle => "shuffle",
+        _ => "single",
+    };
+
+    /// <summary>Sets the full-screen play mode and pushes f200 + f201 together; false for an unknown name.</summary>
+    public bool SetPlayMode(string mode)
+    {
+        if (mode is not ("single" or "loop" or "shuffle")) return false;
+        lock (_txGate)
+        {
+            _playMode = PlayModeFromName(mode);
+            _configStore.Update(s => s.Tryx.PlayMode = mode);
+            var presetOk = SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
+            var overlayOk = SendReliable(OverlayFrame());
+            return presetOk && overlayOk;
+        }
+    }
+
     private bool SplitActive => SplitReady(_split);
 
     private static bool SplitReady(TryxSplitSettings s)
@@ -1153,7 +1186,8 @@ public sealed class TryxPanoramaHub : IDisposable
         var split = _split;
         var full = string.IsNullOrEmpty(fullMedia) ? TryxRkProtocol.PresetMediaFile(1) : fullMedia;
         var (left, right) = State.Rotation == 180 ? (split.RightMedia, split.LeftMedia) : (split.LeftMedia, split.RightMedia);
-        return TryxRkProtocol.BuildPreset(full, SplitReady(split), left, right, screenOn, State.Brightness);
+        return TryxRkProtocol.BuildPreset(
+            full, SplitReady(split), left, right, screenOn, State.Brightness, SplitReady(split) ? TryxRkProtocol.PlayModeSingle : _playMode);
     }
 
     private byte[] OverlayFrame(int? rotation = null)
@@ -1378,6 +1412,7 @@ public sealed class TryxPanoramaHub : IDisposable
     private const int PanelWidth = 2240;
     private const int PanelHeight = 1080;
     private const int PanelFps = 60;
+    private const int SplitFps = 30;
     private static readonly TimeSpan TranscodeTimeout = TimeSpan.FromMinutes(5);
 
     private int _transferSession = 600000;
@@ -1424,6 +1459,13 @@ public sealed class TryxPanoramaHub : IDisposable
             deviceFileName => SetSplitMedia(area, deviceFileName),
             fullScreen: false, ct);
 
+    // The source's own type names a split clip: a picture or GIF keeps its extension, anything else is a video.
+    private static string SplitSourceExtension(string path)
+    {
+        var e = System.IO.Path.GetExtension(path).TrimStart('.').ToLowerInvariant();
+        return e is "png" or "jpg" or "jpeg" or "gif" ? e : "mp4";
+    }
+
     private async Task<(bool Ok, string Msg)> ImportClipAsync(
         string localPath, string label, TryxVideoCrop? crop, int width, int height, int rotation,
         Func<string, bool> select, bool fullScreen, CancellationToken ct)
@@ -1438,12 +1480,17 @@ public sealed class TryxPanoramaHub : IDisposable
 
         // Kanali's naming: <local timestamp>.mp4 for the clip, + .h264_WxH on the panel.
         var stamp = TryxKanaliStore.Timestamp(DateTime.Now);
-        var deviceFileName = $"{stamp}.mp4.h264_{width}x{height}";
+        // A split clip is named for its source type (picture or video) at 30 fps, and a picture is one
+        // frame with its own media type; both as Kanali does. Full screen keeps the existing mp4 naming.
+        var ext = fullScreen ? "mp4" : SplitSourceExtension(localPath);
+        var isPicture = !fullScreen && ext is "png" or "jpg" or "jpeg";
+        var fps = fullScreen ? PanelFps : SplitFps;
+        var deviceFileName = $"{stamp}.{ext}.h264_{width}x{height}";
         var mp4Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"nexus-tryx-{Guid.NewGuid():N}.mp4");
         await _importGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (!await TranscodeToPanelMp4Async(ffmpegPath, localPath, crop, mp4Path, width, height, rotation, ct))
+            if (!await TranscodeToPanelMp4Async(ffmpegPath, localPath, crop, mp4Path, width, height, rotation, fps, isPicture, ct))
             {
                 return (false, "");
             }
@@ -1457,13 +1504,15 @@ public sealed class TryxPanoramaHub : IDisposable
                 return (false, "");
             }
             var frames = CountH264Frames(h264);
-            var container = TryxRkProtocol.WrapMediaContainer(h264, PanelFps, width, height, frames, TryxRkProtocol.MediaHeaderMagic);
+            var container = TryxRkProtocol.WrapMediaContainer(
+                h264, fps, width, height, frames, TryxRkProtocol.MediaHeaderMagic,
+                isPicture ? TryxRkProtocol.MediaTypePicture : TryxRkProtocol.MediaTypeMp4);
 
             if (!HasSpaceFor(container.Length))
             {
                 return (false, InsufficientSpaceMsg);
             }
-            if (!SendFileTransfer(deviceFileName, container, fileType: "media", ct, out _))
+            if (!SendFileTransfer(deviceFileName, container, fileType: "media", ct, out _, fullScreen ? null : Crc32C.Compute(container)))
             {
                 return (false, "");
             }
@@ -1676,7 +1725,8 @@ public sealed class TryxPanoramaHub : IDisposable
     // the transport, because a partial transfer leaves the panel awaiting more chunks - a
     // re-enumeration resyncs it, and a stray control frame into a half-open session is worse
     // than a reconnect.
-    private bool SendFileTransfer(string deviceFileName, byte[] payload, string fileType, CancellationToken ct, out uint session)
+    private bool SendFileTransfer(
+        string deviceFileName, byte[] payload, string fileType, CancellationToken ct, out uint session, uint? crc32c = null)
     {
         session = unchecked((uint)Interlocked.Increment(ref _transferSession));
         lock (_txGate)
@@ -1691,7 +1741,7 @@ public sealed class TryxPanoramaHub : IDisposable
                     var len = Math.Min(TryxRkProtocol.FileChunkSize, payload.Length - offset);
                     if (!SendOnly(TryxRkProtocol.BuildFileChunk(session, payload.AsSpan(offset, len)))) return false;
                 }
-                completed = SendOnly(TryxRkProtocol.BuildFileCommit(session, fileType));
+                completed = SendOnly(TryxRkProtocol.BuildFileCommit(session, fileType, crc32c));
                 return completed;
             }
             finally
@@ -1702,12 +1752,14 @@ public sealed class TryxPanoramaHub : IDisposable
     }
 
     private async Task<bool> TranscodeToPanelMp4Async(
-        string ffmpegPath, string input, TryxVideoCrop? crop, string outputMp4, int width, int height, int rotation, CancellationToken ct)
+        string ffmpegPath, string input, TryxVideoCrop? crop, string outputMp4, int width, int height, int rotation,
+        int fps, bool singleFrame, CancellationToken ct)
     {
         var source = TryxKanaliEncode.ProbeSource(ffmpegPath, input);
-        var vf = BuildTranscodeFilter(crop, rotation, width, height);
-        var args = $"-nostdin -hide_banner -loglevel error -y -i \"{input}\" -an " +
-                   $"-vf \"{vf}\" -c:v libx264 {TryxKanaliEncode.X264Options(source, width, height, PanelFps)} " +
+        var vf = BuildTranscodeFilter(crop, rotation, width, height, fps);
+        var frameLimit = singleFrame ? "-frames:v 1 " : "";
+        var args = $"-nostdin -hide_banner -loglevel error -y -i \"{input}\" -an {frameLimit}" +
+                   $"-vf \"{vf}\" -c:v libx264 {TryxKanaliEncode.X264Options(source, width, height, fps)} " +
                    $"-movflags +faststart \"{outputMp4}\"";
         using var p = Process.Start(new ProcessStartInfo
         {
@@ -1747,7 +1799,7 @@ public sealed class TryxPanoramaHub : IDisposable
     /// The rotation stacks after the crop, so the cropper's own orientation (<see cref="TryxVideoCrop.Rotate"/>)
     /// still applies to the source first.</summary>
     internal static string BuildTranscodeFilter(
-        TryxVideoCrop? crop, int rotation, int panelWidth = PanelWidth, int panelHeight = PanelHeight)
+        TryxVideoCrop? crop, int rotation, int panelWidth = PanelWidth, int panelHeight = PanelHeight, int fps = PanelFps)
     {
         rotation = TryxRkProtocol.NormalizeRotation(rotation);
         var (w, h) = rotation is 90 or 270 ? (panelHeight, panelWidth) : (panelWidth, panelHeight);
@@ -1758,7 +1810,7 @@ public sealed class TryxPanoramaHub : IDisposable
             270 => ",transpose=2",
             _ => "",
         };
-        var scale = $"scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc{turn},format=yuv420p,fps={PanelFps}";
+        var scale = $"scale={w}:{h}:flags=lanczos+accurate_rnd+full_chroma_inp:out_range=pc{turn},format=yuv420p,fps={fps}";
         return crop is { } c
             ? $"{CropRect.OrientationFilter(c.Rotate, c.Mirror)}crop=in_w*{F(c.W)}:in_h*{F(c.H)}:in_w*{F(c.X)}:in_h*{F(c.Y)},{scale}"
             : scale;

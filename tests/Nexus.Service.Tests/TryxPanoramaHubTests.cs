@@ -2854,4 +2854,25 @@ public class TryxPanoramaHubTests
             recording.Writes[0]);
         Assert.Equal(SplitLeftClip, hub.Split.LeftMedia);
     }
+
+    [Fact]
+    public void Play_mode_rides_the_full_screen_select_persists_and_pauses_the_host_slideshow()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetPlayMode("shuffle"));
+        Assert.False(hub.SetPlayMode("sideways"));
+
+        Assert.Equal(2, recording.Writes.Count);
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(2), false, "", "", true, hub.State.Brightness, TryxRkProtocol.PlayModeShuffle),
+            recording.Writes[0]);
+        Assert.Equal("shuffle", store.Load().Tryx.PlayMode);
+        Assert.Equal("shuffle", BuildHub(configStore: store).PlayMode);
+    }
 }

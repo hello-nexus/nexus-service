@@ -1575,6 +1575,8 @@ public sealed class TryxSettings
     public bool SlideshowFinishVideos { get; set; } = true;
     /// <summary>Turn the Panorama screen off while the PC is locked and restore its prior state on unlock.</summary>
     public bool SleepWhenLocked { get; set; } = true;
+    /// <summary>Full-screen play mode the panel runs itself: "single", "loop" or "shuffle".</summary>
+    public string PlayMode { get; set; } = "single";
     /// <summary>Screen Splitting (two 1120x1080 areas); see <see cref="TryxSplitSettings"/>.</summary>
     public TryxSplitSettings Split { get; set; } = new();
 }
