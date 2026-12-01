@@ -572,9 +572,16 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
             _amdFans.Remove(key);
             if (cached.Fan.Duty is int last) _amdRecovery.NoteDuty(key, last);
             _amdRecovery.Died(key, cached.OpenedAtMs, now);
-            ServiceLog.Warn($"[amd-fan] '{key}': ADLX instance lost; reinitializing ADLX and retaking the fan");
             // A retired fan was already replaced by a reinit that covered every card.
-            if (!cached.Fan.Retired) ReinitAdlx("ADLX reported its objects dead");
+            if (cached.Fan.Retired)
+            {
+                ServiceLog.Info($"[amd-fan] '{key}': reopening after the ADLX reinit");
+            }
+            else
+            {
+                ServiceLog.Warn($"[amd-fan] '{key}': ADLX instance lost; reinitializing ADLX and retaking the fan");
+                ReinitAdlx("ADLX reported its objects dead");
+            }
             // Open pages refetch: the card now reports its recovery block in place of the dead fan's.
             if (cached.Fan.ControlBlocked is not null) OnControlBlockChanged();
         }
@@ -607,10 +614,10 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
             // ADLX can tune this fan, so the Overdrive5 path is no fallback while the open keeps failing.
             if (tunable) _amdRecovery.EnterRecovery(key);
             // A stale enumeration (card brought up after ADLX, or reopened from an orphaned snapshot) needs a fresh system.
-            // Another card's healthy fan is spared until this card has failed repeatedly, then it reopens too.
+            // Another card's healthy fan is spared until this card has failed repeatedly, then one reinit per recovery episode reopens it too.
             var otherLive = _amdFans.Any(kv => kv.Key != key && !kv.Value.Fan.Dead);
             if (_adlx is not null && (!pnpMatched || _amdRecovery.IsRecovering(key))
-                && (!otherLive || _amdRecovery.RecoveryAttempts(key) >= ForceReinitAttempts))
+                && (!otherLive || _amdRecovery.TryForceReinit(key, ForceReinitAttempts)))
             {
                 _adlx.Shutdown();
                 _adlx = null;

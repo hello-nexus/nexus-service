@@ -20,6 +20,7 @@ internal sealed class AdlxRecoveryTracker
     private readonly Dictionary<string, (int Attempts, long RetryAtMs)> _misses = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _recovering = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _redrive = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _forced = new(StringComparer.Ordinal);
     private int _reinit;
 
     internal static int DelayMs(int attempts) => (int)Math.Min(MaxRetryMs, (long)BaseRetryMs << Math.Clamp(attempts - 1, 0, 5));
@@ -51,6 +52,7 @@ internal sealed class AdlxRecoveryTracker
         lock (_gate)
         {
             _recovering.TryAdd(key, 0);
+            _forced.Remove(key);
             if (now - openedAtMs > HealthyMs) _misses.Remove(key);
         }
     }
@@ -72,10 +74,24 @@ internal sealed class AdlxRecoveryTracker
         lock (_gate) return _recovering.GetValueOrDefault(key);
     }
 
+    /// <summary>True once per recovery episode, after <paramref name="afterAttempts"/> failed attempts: the card may force a full ADLX reinit that also reopens other cards. A new death, an open or a resume reinit starts a new episode.</summary>
+    public bool TryForceReinit(string key, int afterAttempts)
+    {
+        lock (_gate)
+        {
+            if (_recovering.GetValueOrDefault(key) < afterAttempts) return false;
+            return _forced.Add(key);
+        }
+    }
+
     /// <summary>Attempts the recovery took, once; null when the card was not recovering.</summary>
     public int? Opened(string key)
     {
-        lock (_gate) return _recovering.Remove(key, out var attempts) ? attempts : null;
+        lock (_gate)
+        {
+            _forced.Remove(key);
+            return _recovering.Remove(key, out var attempts) ? attempts : null;
+        }
     }
 
     /// <summary>Records the duty the card should return to when its fan reopens; the latest request wins.</summary>
@@ -100,7 +116,11 @@ internal sealed class AdlxRecoveryTracker
         }
     }
 
-    public void RequestReinit() => Volatile.Write(ref _reinit, 1);
+    public void RequestReinit()
+    {
+        lock (_gate) _forced.Clear();
+        Volatile.Write(ref _reinit, 1);
+    }
 
     public bool TakeReinit() => Interlocked.Exchange(ref _reinit, 0) == 1;
 }

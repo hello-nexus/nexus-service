@@ -142,4 +142,25 @@ public class AdlxRecoveryTrackerTests
         t.Opened(Card);
         Assert.Equal(0, t.RecoveryAttempts(Card));
     }
+
+    [Fact]
+    public void ForcedReinitHappensOncePerEpisode()
+    {
+        var t = new AdlxRecoveryTracker();
+        t.EnterRecovery(Card);
+        Assert.False(t.TryForceReinit(Card, 3));
+        for (var i = 0; i < 3; i++) t.Attempt(Card, i * 1_000_000L);
+        Assert.True(t.TryForceReinit(Card, 3));
+        t.Attempt(Card, 9_000_000);
+        Assert.False(t.TryForceReinit(Card, 3));
+
+        t.RequestReinit();
+        Assert.True(t.TryForceReinit(Card, 3));
+        Assert.False(t.TryForceReinit(Card, 3));
+
+        t.Died(Card, 0, 1);
+        Assert.True(t.TryForceReinit(Card, 3));
+        t.Opened(Card);
+        Assert.False(t.TryForceReinit(Card, 3));
+    }
 }
