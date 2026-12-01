@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading;
 using System;
 using System.IO.Pipelines;
 using System.Threading.Tasks;
@@ -43,17 +44,11 @@ public class PanelTunnelAuthTests
     }
 
     [Fact]
-    public void Only_tunnel_port_requests_mark_authorized()
+    public void Only_tunnel_port_requests_are_tunnel_requests()
     {
         var monitor = new PanelTunnelMonitor(9401);
         Assert.False(monitor.IsTunnelRequest(ContextOnPort(9400)));
-        monitor.MarkAuthorized(ContextOnPort(9400));
-        Assert.Equal(0, monitor.LastAuthorizedUnixMs);
-
         Assert.True(monitor.IsTunnelRequest(ContextOnPort(9401)));
-        var before = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        monitor.MarkAuthorized(ContextOnPort(9401));
-        Assert.InRange(monitor.LastAuthorizedUnixMs, before, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
     [Fact]
@@ -70,13 +65,13 @@ public class PanelTunnelAuthTests
         monitor.SocketOpened();
         monitor.SocketOpened();
         Assert.Equal(2, monitor.AuthenticatedSockets);
-        var opened = monitor.LastAuthorizedUnixMs;
+        var opened = monitor.LastPageSocketUnixMs;
         Assert.NotEqual(0, opened);
 
         monitor.SocketClosed();
         monitor.SocketClosed();
         Assert.Equal(0, monitor.AuthenticatedSockets);
-        Assert.True(monitor.LastAuthorizedUnixMs >= opened);
+        Assert.True(monitor.LastPageSocketUnixMs >= opened);
     }
 }
 
@@ -120,6 +115,42 @@ public class PanelContactedSinceTests
         monitor.SocketOpened();
         monitor.SocketClosed();
         Assert.False(QSeriesPortWatcher.PanelContactedSince(monitor, null, monitor.LastPageSocketUnixMs + 1));
+    }
+
+    [Fact]
+    public void Page_request_in_flight_holds_the_reboot_off()
+    {
+        var monitor = Monitor();
+        monitor.PageRequestStarted();
+        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
+        monitor.PageRequestFinished(false);
+        Assert.False(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
+    }
+
+    [Fact]
+    public void Recent_successful_page_request_holds_the_reboot_off_but_a_failed_one_does_not()
+    {
+        var monitor = Monitor();
+        monitor.PageRequestStarted();
+        monitor.PageRequestFinished(true);
+        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
+        Assert.False(monitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1));
+    }
+
+    [Theory]
+    [InlineData("GET", "/ping", true)]
+    [InlineData("GET", "/pair", true)]
+    [InlineData("GET", "/pair/", true)]
+    [InlineData("POST", "/panel/devices", true)]
+    [InlineData("POST", "/panel/devices/", true)]
+    [InlineData("GET", "/panel/devices", false)]
+    [InlineData("GET", "/panel/abc", false)]
+    [InlineData("GET", "/assets/index.js", false)]
+    [InlineData("GET", "/ws", false)]
+    [InlineData("POST", "/ping", false)]
+    public void Only_qshell_bootstrap_endpoints_are_shell_requests(string method, string path, bool shell)
+    {
+        Assert.Equal(shell, PanelTunnelMonitor.IsShellRequest(method, path));
     }
 
     [Fact]
@@ -181,35 +212,41 @@ public class StaleSessionDetectedTests
     [Fact]
     public void Contacted_but_no_page_socket_past_the_grace_is_stale()
     {
-        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, FirstSeen, FirstSeen + Grace));
-        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 1, 0, FirstSeen, FirstSeen + Grace + 1));
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, FirstSeen, FirstSeen + Grace));
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 1, 0, false, FirstSeen, FirstSeen + Grace + 1));
     }
 
     [Fact]
     public void Silent_panel_is_the_escalation_reboot_s_case_not_this_one()
     {
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen - 1, 0, 0, FirstSeen, FirstSeen + Grace));
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(0, 0, 0, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen - 1, 0, 0, false, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(0, 0, 0, false, FirstSeen, FirstSeen + Grace));
     }
 
     [Fact]
     public void A_page_socket_since_first_sighting_is_not_stale()
     {
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen + 3_000, 0, FirstSeen, FirstSeen + Grace));
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen, 0, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen + 3_000, 0, false, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen, 0, false, FirstSeen, FirstSeen + Grace));
+    }
+
+    [Fact]
+    public void A_page_still_loading_is_not_stale()
+    {
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, true, FirstSeen, FirstSeen + Grace + 1));
     }
 
     [Fact]
     public void Open_authenticated_socket_is_never_stale()
     {
         // A socket that survived a re-enumeration re-anchor authenticated before the new first sighting.
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 5_000, 1, FirstSeen, FirstSeen + Grace));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, FirstSeen - 5_000, 1, false, FirstSeen, FirstSeen + Grace));
     }
 
     [Fact]
     public void Grace_covers_a_reconnect_backoff()
     {
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, FirstSeen, FirstSeen + Grace - 1));
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, FirstSeen, FirstSeen + Grace - 1));
         // nexus-web useMultiplexSocket RECONNECT_MAX_MS: a healthy page's next upgrade is at most this far away.
         Assert.True(QSeriesPortWatcher.StaleSessionGrace > TimeSpan.FromSeconds(60));
     }
@@ -348,8 +385,29 @@ public class TunnelRequestLogTests
     public void Logs_method_path_status_and_duration_only()
     {
         var (log, lines, _, _) = Make();
-        log.Record("GET", "/panel/abc", 200, 12);
-        Assert.Equal("[panel-tunnel] GET /panel/abc -> 200 in 12ms", Assert.Single(lines));
+        log.Record("GET", "/panel/{id}", 200, 12);
+        Assert.Equal("[panel-tunnel] GET /panel/{id} -> 200 in 12ms", Assert.Single(lines));
+    }
+
+    [Fact]
+    public void RecordOpen_logs_the_upgrade_before_it_closes()
+    {
+        var (log, lines, _, _) = Make();
+        log.RecordOpen("GET", "/ws");
+        Assert.Equal("[panel-tunnel] GET /ws -> 101 (open)", Assert.Single(lines));
+    }
+
+    [Theory]
+    [InlineData("/apps-api/code/{sessionId}/{**path}", "/apps-api/code/SECRET/x.js", "/apps-api/code/{sessionId}/{**path}")]
+    [InlineData(null, "/assets/index-abc.js", "/assets/*")]
+    [InlineData(null, "/ws", "/ws")]
+    [InlineData(null, "/0123456789abcdef0123456789abcdef0123456789/x", "(unmatched)")]
+    [InlineData("", "/a1b2/x", "(unmatched)")]
+    public void Logged_path_never_carries_a_concrete_secret_segment(string? template, string path, string expected)
+    {
+        var safe = TunnelRequestLog.SafePath(template, path);
+        Assert.Equal(expected, safe);
+        Assert.DoesNotContain("SECRET", safe);
     }
 
     [Fact]
@@ -387,5 +445,16 @@ public class TunnelRequestLogTests
         lines.Clear();
         log.Record("GET", "/pair", 200, 1);
         Assert.Equal("[panel-tunnel] GET /pair -> 200 in 1ms", Assert.Single(lines));
+    }
+}
+
+public class ShellProbeBoundTests
+{
+    [Fact]
+    public async Task A_stalled_probe_times_out_instead_of_holding_the_tick()
+    {
+        Assert.True(QSeriesPortWatcher.ShellProbeTimeout < TimedAdbClient.CallTimeout);
+        await Assert.ThrowsAsync<TimeoutException>(() => TimedAdbClient.Bounded<string>(
+            "probe", TimeSpan.FromMilliseconds(50), async t => { await Task.Delay(Timeout.Infinite, t); return ""; }, default));
     }
 }

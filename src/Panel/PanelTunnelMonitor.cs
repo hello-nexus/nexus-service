@@ -38,52 +38,73 @@ public sealed class PanelTunnelMonitor
     public void MarkInboundActivity() =>
         Interlocked.Exchange(ref _lastInboundActivityUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
-    private long _lastAuthorizedUnixMs;
+    private long _lastPageSocketUnixMs;
+    private long _lastPageRequestUnixMs;
     private int _authenticatedSockets;
+    private int _pageRequestsInFlight;
 
-    /// <summary>Unix ms of the last tunnel request that passed token or session validation; 0 when none since service start.</summary>
-    public long LastAuthorizedUnixMs => Interlocked.Read(ref _lastAuthorizedUnixMs);
+    /// <summary>How long after its last successful request a page that has not opened its socket still counts as loading.</summary>
+    internal static readonly TimeSpan PageRequestQuiet = TimeSpan.FromSeconds(60);
 
     /// <summary>Multiplex sockets currently open on the tunnel listener; every one of them passed validation at its upgrade.</summary>
     public int AuthenticatedSockets => Volatile.Read(ref _authenticatedSockets);
 
-    public bool IsTunnelRequest(HttpContext ctx) => Port is int port && ctx.Connection.LocalPort == port;
-
-    public void MarkAuthorized(HttpContext ctx)
-    {
-        if (IsTunnelRequest(ctx))
-            Interlocked.Exchange(ref _lastAuthorizedUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-    }
-
-    private long _lastPageSocketUnixMs;
-
     /// <summary>
     /// Unix ms of the last multiplex socket open or close on the tunnel listener; 0 when none
     /// since service start. Only the loaded Nexus page opens <c>/ws</c>: qshell's own calls
-    /// (ping, pair, allocate) and its retries never do, and the desktop editor previewing the
-    /// panel page reaches the main port, not this listener. Byte and HTTP activity on the
-    /// tunnel therefore says the shell is alive, while this says the page is.
+    /// and retries never do, and the desktop editor previewing the panel page reaches the main
+    /// port, not this listener.
     /// </summary>
     public long LastPageSocketUnixMs => Interlocked.Read(ref _lastPageSocketUnixMs);
 
     /// <summary>True when the page holds a socket now or opened or dropped one at or after <paramref name="sinceUnixMs"/>.</summary>
     public bool PageLiveSince(long sinceUnixMs) => AuthenticatedSockets > 0 || LastPageSocketUnixMs >= sinceUnixMs;
 
+    /// <summary>
+    /// qshell's own endpoints (nexus-service bootstrap: ping, pair, allocate). Their traffic says
+    /// the shell runs, not that the page does, so it never counts as page activity.
+    /// </summary>
+    internal static bool IsShellRequest(string method, string path)
+    {
+        var trimmed = path.Length > 1 ? path.TrimEnd('/') : path;
+        return (HttpMethods.IsGet(method) && (string.Equals(trimmed, "/ping", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(trimmed, "/pair", StringComparison.OrdinalIgnoreCase)))
+            || (HttpMethods.IsPost(method) && string.Equals(trimmed, "/panel/devices", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>A non-shell request has started: the page is fetching its document, bundle or data.</summary>
+    public void PageRequestStarted() => Interlocked.Increment(ref _pageRequestsInFlight);
+
+    /// <summary>
+    /// The request ended. Only a success stamps the loading window: a stale-session page whose
+    /// calls all fail must not hold off its recovery.
+    /// </summary>
+    public void PageRequestFinished(bool succeeded)
+    {
+        if (succeeded) Interlocked.Exchange(ref _lastPageRequestUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Interlocked.Decrement(ref _pageRequestsInFlight);
+    }
+
+    /// <summary>True while a non-shell request is in flight or one succeeded within <see cref="PageRequestQuiet"/>: a page still loading over a slow link.</summary>
+    public bool PageLoading(long nowUnixMs) =>
+        Volatile.Read(ref _pageRequestsInFlight) > 0
+        || nowUnixMs - Interlocked.Read(ref _lastPageRequestUnixMs) < (long)PageRequestQuiet.TotalMilliseconds;
+
     /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>
     public TunnelRequestLog RequestLog { get; } = new();
+
+    public bool IsTunnelRequest(HttpContext ctx) => Port is int port && ctx.Connection.LocalPort == port;
 
     public void SocketOpened()
     {
         Interlocked.Increment(ref _authenticatedSockets);
         Interlocked.Exchange(ref _lastPageSocketUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        Interlocked.Exchange(ref _lastAuthorizedUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
     }
 
-    /// <summary>Also re-stamps the authenticated moment: a socket that upgraded before the watcher's first-sighting anchor would otherwise read as never-authenticated the moment it drops.</summary>
+    /// <summary>Stamps before decrementing so a reader never sees zero sockets with a stale stamp for a page that just dropped.</summary>
     public void SocketClosed()
     {
-        Interlocked.Decrement(ref _authenticatedSockets);
         Interlocked.Exchange(ref _lastPageSocketUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        Interlocked.Exchange(ref _lastAuthorizedUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Interlocked.Decrement(ref _authenticatedSockets);
     }
 }

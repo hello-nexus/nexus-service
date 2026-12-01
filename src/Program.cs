@@ -673,7 +673,7 @@ foreach (var origin in allowedOrigins)
 #endif
 if (panelTunnelMonitor.IsActive)
 {
-    // Diagnostic trail of what the Q-series WebView requests over its tunnel; method, path and status only.
+    // Q-series tunnel traffic: classify page activity (the watcher's liveness) and log method, route template and status.
     app.Use(async (ctx, next) =>
     {
         if (!panelTunnelMonitor.IsTunnelRequest(ctx))
@@ -681,17 +681,32 @@ if (panelTunnelMonitor.IsActive)
             await next(ctx);
             return;
         }
+        var method = ctx.Request.Method;
+        var path = ctx.Request.Path.Value ?? "/";
+        var isPage = !Nexus.Service.Panel.PanelTunnelMonitor.IsShellRequest(method, path);
+        if (isPage) panelTunnelMonitor.PageRequestStarted();
+        if (ctx.WebSockets.IsWebSocketRequest)
+            panelTunnelMonitor.RequestLog.RecordOpen(method, Nexus.Service.Panel.TunnelRequestLog.SafePath(null, path));
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var status = StatusCodes.Status500InternalServerError;
         try
         {
             await next(ctx);
+            status = ctx.Response.StatusCode;
+        }
+        catch
+        {
+            status = ctx.Response.HasStarted ? ctx.Response.StatusCode : StatusCodes.Status500InternalServerError;
+            throw;
         }
         finally
         {
+            if (isPage) panelTunnelMonitor.PageRequestFinished(status < 400);
+            var template = (ctx.GetEndpoint() as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText;
             panelTunnelMonitor.RequestLog.Record(
-                ctx.Request.Method,
-                ctx.Request.Path.Value ?? "/",
-                ctx.Response.StatusCode,
+                method,
+                Nexus.Service.Panel.TunnelRequestLog.SafePath(template, path),
+                status,
                 (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     });

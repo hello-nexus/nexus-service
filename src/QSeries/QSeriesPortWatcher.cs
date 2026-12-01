@@ -387,7 +387,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // in flight (Windows Update restart chains).
         // Silence of the page, not the shell: qshell's own retries put bytes through
         // the tunnel while the page never loaded.
-        if (_tunnelMonitor.AuthenticatedSockets > 0) return;
+        if (_tunnelMonitor.AuthenticatedSockets > 0
+            || _tunnelMonitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+        {
+            return;
+        }
         var last = _tunnelMonitor.LastPageSocketUnixMs;
         var referenceMs = last > 0 ? last : _runStartedAt.ToUnixTimeMilliseconds();
         var silenceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - referenceMs;
@@ -2171,20 +2175,22 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>
     /// Stale-session detection on the tunnel listener (the only client adb
-    /// reverse points there). qshell pairs and allocates once at boot and its
-    /// loaded page never re-checks, so after a reinstall that purged the store
-    /// it keeps talking to the service without ever authenticating, or, once
-    /// re-paired over HTTP, fetches a record that is gone. The remedy is the
-    /// same reboot as Restart panel; an <c>am force-stop</c> + start leaves
-    /// qshell 0.1.4 on its splash for good. The grace must exceed the SPA's
-    /// reconnect cap (nexus-web useMultiplexSocket RECONNECT_MAX_MS, 60 s):
-    /// a healthy page authenticates at its socket upgrade within that, a
-    /// bootstrapping qshell at its allocate call within seconds of contact.
+    /// reverse points there). qshell pairs and allocates at boot and its loaded
+    /// page never re-checks, so after a reinstall that purged the store the page
+    /// keeps talking to the service without ever opening its authenticated
+    /// socket, or, once re-paired over HTTP, fetches a record that is gone. Stale
+    /// means: tunnel bytes since first sighting, no page socket since, no page
+    /// request still loading, and the grace elapsed. qshell's own calls never
+    /// count as the page. The remedy is the same reboot as Restart panel; an
+    /// <c>am force-stop</c> + start leaves qshell 0.1.4 on its splash for good. The
+    /// grace must exceed the SPA's reconnect cap (nexus-web useMultiplexSocket
+    /// RECONNECT_MAX_MS, 60 s), the longest a healthy page waits to retry its socket.
     /// </summary>
     internal static readonly TimeSpan StaleSessionGrace = TimeSpan.FromSeconds(120);
 
-    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketMs, int authenticatedSockets, long firstSeenAtMs, long nowMs) =>
+    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketMs, int authenticatedSockets, bool pageLoading, long firstSeenAtMs, long nowMs) =>
         authenticatedSockets == 0
+        && !pageLoading
         && tunnelLastInboundMs >= firstSeenAtMs
         && tunnelLastPageSocketMs < firstSeenAtMs
         && nowMs - firstSeenAtMs >= (long)StaleSessionGrace.TotalMilliseconds;
@@ -2244,10 +2250,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
                      _tunnelMonitor.LastInboundActivityUnixMs,
                      _tunnelMonitor.LastPageSocketUnixMs,
                      _tunnelMonitor.AuthenticatedSockets,
+                     _tunnelMonitor.PageLoading(now.ToUnixTimeMilliseconds()),
                      firstSeenAt.ToUnixTimeMilliseconds(),
                      now.ToUnixTimeMilliseconds()))
         {
-            reason = $"stale panel session: unauthenticated {(now - firstSeenAt).TotalSeconds:F0}s after first sighting";
+            reason = $"stale panel session: no page socket {(now - firstSeenAt).TotalSeconds:F0}s after first sighting";
         }
         if (reason is null) return;
 
@@ -2344,9 +2351,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>
     /// Grace after first sighting before an escalation reboot when the panel cannot
-    /// be proven stranded sooner (<see cref="StrandedBeforeGrace"/>): the record's
-    /// <c>LastSeenAt</c> moves only once a cold bootstrap has loaded the SPA over
-    /// USB-FFS, which takes ~2 min.
+    /// be proven stranded sooner (<see cref="StrandedBeforeGrace"/>): a cold
+    /// bootstrap loads the SPA and opens its socket over USB-FFS in ~2 min, and a
+    /// page still fetching holds the reboot off through its requests.
     /// </summary>
     private static readonly TimeSpan EscalationGrace = TimeSpan.FromSeconds(180);
 
@@ -3244,13 +3251,22 @@ public sealed class QSeriesPortWatcher : BackgroundService
             : null;
     }
 
+    /// <summary>Longest a diagnostic shell read may hold the tick; a degraded link can stall one for good.</summary>
+    internal static readonly TimeSpan ShellProbeTimeout = TimeSpan.FromSeconds(5);
+
+    private Task<string> RunBoundedShellAsync(DeviceData device, string command, CancellationToken ct) =>
+        TimedAdbClient.Bounded($"adb shell '{command.Split(' ')[0]} ...'", ShellProbeTimeout, async t =>
+        {
+            var receiver = new ConsoleOutputReceiver();
+            await _client.ExecuteShellCommandAsync(device, command, receiver, t);
+            return receiver.ToString();
+        }, ct);
+
     private async Task<double?> ReadDeviceUptimeSecondsAsync(DeviceData device, CancellationToken ct)
     {
         try
         {
-            var receiver = new ConsoleOutputReceiver();
-            await _client.ExecuteShellCommandAsync(device, "cat /proc/uptime", receiver, ct);
-            return ParseUptimeSeconds(receiver.ToString());
+            return ParseUptimeSeconds(await RunBoundedShellAsync(device, "cat /proc/uptime", ct));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
@@ -3414,10 +3430,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
     ///
     /// Gated on real liveness so the common restart (tunnel fine, or a reverse
     /// remove+re-add cleared a soft wedge) never reboots. With the tunnel
-    /// listener active the signal is inbound bytes on the tunnel port
-    /// (WebSocket keepalive pongs included), whose only intended client is the
-    /// panel's adb tunnel (caveats on <c>PanelTunnelMonitor</c>), so an open
-    /// desktop dashboard cannot mask a stranded panel. Legacy
+    /// listener active the signal is the loaded page (<see cref="PanelContactedSince"/>):
+    /// its multiplex socket, or a page request still loading. qshell's own bytes
+    /// and calls do not count, and an open desktop dashboard cannot mask a stranded
+    /// panel (caveats on <c>PanelTunnelMonitor</c>). Legacy
     /// fallback (tunnel port unbound): the record's <c>LastSeenAt</c>, which any
     /// local client's GET bumps - that variant risks a missed reboot while the
     /// dashboard is open, never a spurious one. A panel still silent past
@@ -3508,7 +3524,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             return;
         }
 
-        var silence = $"panel never contacted the service {sinceFirstSeen.TotalSeconds:F0}s after first sighting";
+        var silence = $"panel page never loaded or connected {sinceFirstSeen.TotalSeconds:F0}s after first sighting";
         if (beforeGrace)
         {
             var qshellUptime = await ReadQshellUptimeAsync(device, ct);
@@ -3570,17 +3586,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>How long the qshell process has run; null when it is not running or the read fails.</summary>
     private async Task<TimeSpan?> ReadQshellUptimeAsync(DeviceData device, CancellationToken ct)
     {
-        var receiver = new ConsoleOutputReceiver();
         try
         {
-            await _client.ExecuteShellCommandAsync(device, QshellUptimeCommand, receiver, ct);
+            return ParseProcessUptime(await RunBoundedShellAsync(device, QshellUptimeCommand, ct));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell uptime read failed: {ex.GetType().Name}");
             return null;
         }
-        return ParseProcessUptime(receiver.ToString());
     }
 
     /// <summary>
@@ -3630,19 +3644,19 @@ public sealed class QSeriesPortWatcher : BackgroundService
     }
 
     /// <summary>
-    /// Escalation liveness decision. When the tunnel monitor is active, only the loaded
-    /// page counts (a multiplex socket open or opened since first sighting). Bytes and HTTP
-    /// calls on the tunnel do not: qshell's own ping, pair and allocate retries produce them
-    /// while the page never loads, and the record's <c>LastSeenAt</c> is ignored for the same
-    /// reason (qshell's allocate touches it, as does any local client's GET, e.g. the desktop
-    /// dashboard). The legacy fallback, used only when the tunnel listener could not bind,
-    /// compares the record instead.
+    /// Escalation liveness decision. When the tunnel monitor is active, only the page counts:
+    /// a multiplex socket open or opened since first sighting, or a non-shell request still
+    /// loading. Bytes and calls to qshell's own endpoints (ping, pair, allocate) do not: its
+    /// retries produce them while the page never loads, and the record's <c>LastSeenAt</c> is
+    /// ignored for the same reason (allocate touches it, as does any local client's GET, e.g.
+    /// the desktop dashboard). The legacy fallback, used only when the tunnel listener could
+    /// not bind, compares the record instead.
     /// </summary>
     internal static bool PanelContactedSince(Nexus.Service.Panel.PanelTunnelMonitor? tunnel, long? recordLastSeenMs, long firstSeenAtMs)
     {
         if (tunnel is not null)
         {
-            return tunnel.PageLiveSince(firstSeenAtMs);
+            return tunnel.PageLiveSince(firstSeenAtMs) || tunnel.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
         return recordLastSeenMs is long recordMs && recordMs >= firstSeenAtMs;
     }
