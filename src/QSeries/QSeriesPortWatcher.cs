@@ -1055,14 +1055,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _qshellVersionCodeBySerial.Remove(key);
         }
         _pageRecoveryDeferredLogged.RemoveWhere(k => !seenSerials.Contains(k));
-        foreach (var key in _qshellPidBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
-        {
-            _qshellPidBySerial.Remove(key);
-        }
-        foreach (var key in _lastQshellReanchorBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
-        {
-            _lastQshellReanchorBySerial.Remove(key);
-        }
+        _episodes.Prune(seenSerials);
         _qshellReprobeAfterInstall.RemoveWhere(k => !seenSerials.Contains(k));
         foreach (var key in _lastQshellProbeBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
         {
@@ -2192,8 +2185,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// page never re-checks, so after a reinstall that purged the store the page
     /// keeps talking to the service without ever opening its authenticated
     /// socket, or, once re-paired over HTTP, fetches a record that is gone. Stale
-    /// means: tunnel bytes since first sighting, no page socket since, no bundle
-    /// fetch still loading, and the grace elapsed. qshell's own calls never
+    /// means: tunnel bytes since first sighting, no page socket opened since the
+    /// liveness anchor (first sighting, or the last qshell restart), no bundle
+    /// fetch still loading, and the grace elapsed from first sighting. qshell's own calls never
     /// count as the page. The remedy is the same reboot as Restart panel; an
     /// <c>am force-stop</c> + start leaves qshell 0.1.4 on its splash for good. The
     /// grace must exceed the SPA's reconnect cap (nexus-web useMultiplexSocket
@@ -2201,12 +2195,18 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     internal static readonly TimeSpan StaleSessionGrace = TimeSpan.FromSeconds(120);
 
-    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketMs, int authenticatedSockets, bool pageLoading, long firstSeenAtMs, long nowMs) =>
+    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketOpenedMs, int authenticatedSockets, bool pageLoading, long firstSeenAtMs, long livenessAnchorMs, long nowMs) =>
         authenticatedSockets == 0
         && !pageLoading
         && tunnelLastInboundMs >= firstSeenAtMs
-        && tunnelLastPageSocketMs < firstSeenAtMs
+        && tunnelLastPageSocketOpenedMs < livenessAnchorMs
         && nowMs - firstSeenAtMs >= (long)StaleSessionGrace.TotalMilliseconds;
+
+    /// <summary>The stale-session decision as the watcher reads it: the page-open stamp, never the open-or-close one.</summary>
+    internal static bool StaleSessionDetected(Nexus.Service.Panel.PanelTunnelMonitor monitor, long firstSeenAtMs, long livenessAnchorMs, long nowMs) =>
+        StaleSessionDetected(
+            monitor.LastInboundActivityUnixMs, monitor.LastPageSocketOpenedUnixMs, monitor.AuthenticatedSockets,
+            monitor.PageLoading(nowMs), firstSeenAtMs, livenessAnchorMs, nowMs);
 
     /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_recordMissingLock"/>.</summary>
     private (string Id, DateTimeOffset At)? _recordMissingSighting;
@@ -2260,11 +2260,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
             reason = $"stale panel session: fetched record {sighting.Id}, which is gone";
         }
         else if (StaleSessionDetected(
-                     _tunnelMonitor.LastInboundActivityUnixMs,
-                     _tunnelMonitor.LastPageSocketOpenedUnixMs,
-                     _tunnelMonitor.AuthenticatedSockets,
-                     _tunnelMonitor.PageLoading(now.ToUnixTimeMilliseconds()),
+                     _tunnelMonitor,
                      firstSeenAt.ToUnixTimeMilliseconds(),
+                     _episodes.AnchorMs(device.Serial, firstSeenAt.ToUnixTimeMilliseconds()),
                      now.ToUnixTimeMilliseconds())
                  && !DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "no page socket"))
         {
@@ -2447,56 +2445,50 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return true;
     }
 
-    /// <summary>
-    /// Fewest time between restart re-anchors per serial. A qshell that crash-loops faster than the escalation
-    /// and stale-session grace must not keep resetting the clock that would reboot it.
-    /// </summary>
-    internal static readonly TimeSpan QshellReanchorSpacing = TimeSpan.FromMinutes(5);
-
-    /// <summary>True when the qshell process changed since the last one seen: a new episode (install -r, force-stop, crash) with no USB re-enumeration to re-arm first sighting.</summary>
-    internal static bool QshellRestarted(int? lastPid, int? currentPid) => lastPid is not null && currentPid is not null && lastPid != currentPid;
-
     internal static int? ParseFirstPid(string output)
     {
         var first = output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
         return first is not null && int.TryParse(first, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && pid > 0 ? pid : null;
     }
 
-    private readonly Dictionary<string, int> _qshellPidBySerial = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, DateTimeOffset> _lastQshellReanchorBySerial = new(StringComparer.Ordinal);
+    private readonly QshellEpisodeTracker _episodes = new();
 
-    /// <summary>
-    /// A qshell restart that leaves USB alone (install -r, force-stop, a crash) never re-arms first sighting, so a
-    /// socket closed by the old page would count as liveness for the whole run. Re-anchor the episode without
-    /// rebooting: grace, stale-session and the last-resort bound measure from the restart. Read once per tick.
-    /// </summary>
-    private async Task NoteQshellRestartAsync(DeviceData device, CancellationToken ct)
+    private async Task<int?> ReadQshellPidAsync(DeviceData device, CancellationToken ct)
     {
-        if (!_qshellFirstSeenThisRun.Contains(device.Serial)) return;
-        int? current;
         try
         {
-            current = ParseFirstPid(await RunBoundedShellAsync(device, "pidof -s " + QshellPackage, ct));
+            return ParseFirstPid(await RunBoundedShellAsync(device, "pidof -s " + QshellPackage, ct));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell pid read failed: {ex.GetType().Name}");
-            return;
+            return null;
         }
-        if (current is not { } pid) return;
-        var last = _qshellPidBySerial.TryGetValue(device.Serial, out var p) ? p : (int?)null;
-        _qshellPidBySerial[device.Serial] = pid;
-        if (!QshellRestarted(last, pid)) return;
-        var now = DateTimeOffset.UtcNow;
-        if (_lastQshellReanchorBySerial.TryGetValue(device.Serial, out var at) && now - at < QshellReanchorSpacing)
+    }
+
+    /// <summary>
+    /// A qshell restart that leaves USB alone (install -r, force-stop, a crash) never re-arms first sighting, so a
+    /// socket closed by the old page would count as liveness for the whole run. The liveness anchor moves on every
+    /// restart; the episode clock restarts only when the page had been live (see <see cref="QshellEpisodeTracker"/>).
+    /// Read once per tick, after first sighting has baselined the pid.
+    /// </summary>
+    private async Task NoteQshellRestartAsync(DeviceData device, CancellationToken ct)
+    {
+        if (!_qshellFirstSeenThisRun.Contains(device.Serial)) return;
+        var pid = await ReadQshellPidAsync(device, ct);
+        var change = _episodes.Observe(
+            device.Serial, pid, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _tunnelMonitor?.LastPageSocketOpenedUnixMs ?? 0);
+        if (change == QshellEpisodeTracker.Change.None) return;
+        if (change == QshellEpisodeTracker.Change.NewEpisode)
         {
-            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted (pid {last} -> {pid}) again within {QshellReanchorSpacing.TotalMinutes:F0} min; keeping the current anchor");
-            return;
+            _qshellFirstSeenThisRun.Remove(device.Serial);
+            _pageRecoveryDeferredLogged.Remove(device.Serial);
+            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted after its page had been live; starting a fresh recovery episode");
         }
-        _lastQshellReanchorBySerial[device.Serial] = now;
-        _qshellFirstSeenThisRun.Remove(device.Serial);
-        _pageRecoveryDeferredLogged.Remove(device.Serial);
-        ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted (pid {last} -> {pid}); re-anchoring page recovery from now");
+        else
+        {
+            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted before its page was live; the recovery clock keeps running");
+        }
     }
 
     /// <summary>Spacing of version re-probes while the installed version is unknown or qshell absent.</summary>
@@ -2640,6 +2632,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             _qshellFirstSeenThisRun.Add(device.Serial);
             _firstSeenAtBySerial[device.Serial] = DateTimeOffset.UtcNow;
+            _episodes.Baseline(device.Serial, await ReadQshellPidAsync(device, ct), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             _tunnelMonitor?.RequestLog.Rearm();
             _escalationSuppressLogged.Remove(device.Serial);
             // One authoritative read per attach: anchors the escalation gate before
@@ -3652,7 +3645,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (PanelContactedSince(
                 _tunnelMonitor?.IsActive == true ? _tunnelMonitor : null,
                 QSeriesPanelLastSeenUtcMs(),
-                firstSeenAt.ToUnixTimeMilliseconds()))
+                _episodes.AnchorMs(device.Serial, firstSeenAt.ToUnixTimeMilliseconds())))
         {
             _postRebootReenumSerials.Remove(device.Serial);
             return;
