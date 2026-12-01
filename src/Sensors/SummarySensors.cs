@@ -202,16 +202,23 @@ public static class SummarySensors
     };
 
     private static IReadOnlyList<HardwareSensor> PrimaryGpuSensors(ISensorProvider sensors)
+        => PrimaryGpu(sensors)?.Sensors ?? (IReadOnlyList<HardwareSensor>)Array.Empty<HardwareSensor>();
+
+    /// <summary>The GPU every summary reading and panel badge follows: the first discrete adapter,
+    /// else the first adapter, else null.</summary>
+    internal static GpuReadout? PrimaryGpu(ISensorProvider sensors)
+        => PrimaryGpu(sensors.GetGpus());
+
+    internal static GpuReadout? PrimaryGpu(IReadOnlyList<GpuReadout> gpus)
     {
-        var gpus = sensors.GetGpus();
         for (var i = 0; i < gpus.Count; i++)
         {
             if (!gpus[i].Integrated)
             {
-                return gpus[i].Sensors;
+                return gpus[i];
             }
         }
-        return gpus.Count > 0 ? gpus[0].Sensors : Array.Empty<HardwareSensor>();
+        return gpus.Count > 0 ? gpus[0] : null;
     }
 
     private static HardwareSensor? PreferElseFirst(IReadOnlyList<HardwareSensor> sensors, string type, string nameContains)

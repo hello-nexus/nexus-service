@@ -1217,8 +1217,7 @@ public sealed class TryxPanoramaHub : IDisposable
         var units = _configStore.Load().Units;
         var twelve = units.TimeFormat == "system" && TryxUserClockFormat.SystemUses12Hour();
         var cpu = split.Left.CpuBadge || split.Right.CpuBadge ? _sensors.GetCpuModel() : "";
-        var gpuModels = split.Left.GpuBadge || split.Right.GpuBadge ? _sensors.GetGpuModels() : Array.Empty<string>();
-        var gpu = gpuModels.Count > 0 ? gpuModels[0] : "";
+        var gpu = split.Left.GpuBadge || split.Right.GpuBadge ? PrimaryGpuName() : "";
         return TryxRkProtocol.BuildSplitOverlay(
             BuildSplitArea(split.Left, readout, now, units, twelve, cpu, gpu),
             BuildSplitArea(split.Right, readout, now, units, twelve, cpu, gpu),
@@ -1964,7 +1963,9 @@ public sealed class TryxPanoramaHub : IDisposable
         var memSensors = _sensors.GetMemorySensors();
         var moboSensors = _sensors.GetMotherboardSensors();
 
-        var cpuTemp = RoundSensor(cpuSensors, "Temperature", "Package");
+        // AMD parts expose no "Package" temperature (Tctl/Tdie, CCD), so the shared pick falls back
+        // to the first temperature sensor instead of reading 0.
+        var cpuTemp = (int)Math.Round(SummarySensors.PickCpuTemp(cpuSensors)?.Value ?? 0f);
         var cpuLoad = RoundSensor(cpuSensors, "Load", "CPU Total");
         var cpuClock = RoundSensor(cpuSensors, "Clock", "Core Max");
         if (cpuClock == 0) cpuClock = MaxClock(cpuSensors, "Core");
@@ -2253,17 +2254,18 @@ public sealed class TryxPanoramaHub : IDisposable
     }
 
     private IReadOnlyList<HardwareSensor> GetPrimaryGpuSensors()
+        => SummarySensors.PrimaryGpu(_sensors)?.Sensors ?? (IReadOnlyList<HardwareSensor>)Array.Empty<HardwareSensor>();
+
+    // Same adapter as the GPU sensors, so the badge never names the iGPU while the readings are the card's.
+    private string PrimaryGpuName()
     {
-        // Match MonitoringBroadcaster: discrete-first ordering; use the first discrete GPU.
-        var gpus = _sensors.GetGpus();
-        for (var i = 0; i < gpus.Count; i++)
+        var gpu = SummarySensors.PrimaryGpu(_sensors);
+        if (gpu is not null && gpu.Name.Length > 0)
         {
-            if (!gpus[i].Integrated)
-            {
-                return gpus[i].Sensors;
-            }
+            return gpu.Name;
         }
-        return gpus.Count > 0 ? gpus[0].Sensors : Array.Empty<HardwareSensor>();
+        var models = _sensors.GetGpuModels();
+        return models.Count > 0 ? models[0] : "";
     }
 
     private static int RoundSensor(IReadOnlyList<HardwareSensor> sensors, string type, string? nameContains)

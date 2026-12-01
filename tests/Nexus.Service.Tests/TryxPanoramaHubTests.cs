@@ -1309,6 +1309,34 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void BuildLiveSensorJson_reads_amd_tctl_temp_when_there_is_no_package_sensor()
+    {
+        var cpuSensors = new List<HardwareSensor>
+        {
+            MakeSensor("Core (Tctl/Tdie)", "Temperature", 54f),
+            MakeSensor("CCD1 (Tdie)", "Temperature", 49f),
+        };
+        var hub = BuildHub(sensors: new StubSensors { CpuSensors = cpuSensors });
+
+        var doc = JsonDocument.Parse(hub.BuildLiveSensorJsonForTest());
+        Assert.Equal(54, doc.RootElement.GetProperty("cpu").GetProperty("temperature").GetInt32());
+    }
+
+    [Fact]
+    public void BuildLiveSensorJson_prefers_package_temp_when_present()
+    {
+        var cpuSensors = new List<HardwareSensor>
+        {
+            MakeSensor("Core #1", "Temperature", 40f),
+            MakeSensor("CPU Package", "Temperature", 61f),
+        };
+        var hub = BuildHub(sensors: new StubSensors { CpuSensors = cpuSensors });
+
+        var doc = JsonDocument.Parse(hub.BuildLiveSensorJsonForTest());
+        Assert.Equal(61, doc.RootElement.GetProperty("cpu").GetProperty("temperature").GetInt32());
+    }
+
+    [Fact]
     public void BuildLiveSensorJson_uses_cpu_memory_clock_for_memory_speed()
     {
         // AMD-style: memory clock lives in CPU Clock sensors named "Memory".
