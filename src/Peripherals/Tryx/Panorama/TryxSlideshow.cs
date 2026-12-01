@@ -101,7 +101,7 @@ public sealed class TryxSlideshow
     /// <summary>The clip to switch to now, or null while the current one still holds, the
     /// slideshow is off, or the library has fewer than two clips. The caller selects it and
     /// re-arms through <see cref="Rearm"/>. <paramref name="library"/> is only read once due.</summary>
-    public string? Tick(Func<IReadOnlyList<string>> library, long nowMs)
+    public string? Tick(Func<IReadOnlyList<string>> library, long nowMs, string? avoid = null)
     {
         lock (_lock)
         {
@@ -112,9 +112,22 @@ public sealed class TryxSlideshow
             _deadlineMs = nowMs + _config.IntervalSec * 1000L;
             var clips = library();
             if (clips.Count < 2) return null;
-            return _config.Shuffle ? NextShuffledLocked(clips) : NextInOrderLocked(clips);
+            var next = _config.Shuffle ? NextShuffledLocked(clips) : NextInOrderLocked(clips);
+            if (avoid is null) return next;
+            // <paramref name="avoid"/> (the clip another screen area shows) is stepped over while another
+            // choice exists; the walk itself still covers the whole set, so a shuffle lap stays whole.
+            for (var hops = 0; hops < clips.Count && string.Equals(next, avoid, StringComparison.Ordinal); hops++)
+            {
+                next = _config.Shuffle ? NextShuffledLocked(clips) : FollowingOf(clips, next);
+            }
+            return string.Equals(next, avoid, StringComparison.Ordinal) || string.Equals(next, _current, StringComparison.Ordinal)
+                ? null
+                : next;
         }
     }
+
+    private static string FollowingOf(IReadOnlyList<string> library, string after)
+        => library[(IndexOf(library, after) + 1) % library.Count];
 
     private string NextInOrderLocked(IReadOnlyList<string> library)
     {

@@ -480,14 +480,21 @@ public sealed class TryxPanoramaHub : IDisposable
     // were removed at: until a newer list arrives the stale one must not offer them to a slideshow tick.
     private readonly Dictionary<string, int> _deletedAtVersion = new(StringComparer.Ordinal);
 
+    // Lifted when a newer list no longer contains the name (a late reply to a request sent before the
+    // remove still does), or on disconnect.
     private HashSet<string> DeletedAwaitingList()
     {
-        var version = _transport?.MediaListVersion ?? 0;
+        var transport = _transport;
+        var version = transport?.MediaListVersion ?? 0;
         lock (_deletedAtVersion)
         {
-            foreach (var name in _deletedAtVersion.Where(kv => kv.Value != version).Select(kv => kv.Key).ToList())
+            if (_deletedAtVersion.Count > 0 && transport is not null && version > 0)
             {
-                _deletedAtVersion.Remove(name);
+                var listed = new HashSet<string>(transport.AvailableCustomMediaFilenames, StringComparer.Ordinal);
+                foreach (var kv in _deletedAtVersion.ToList())
+                {
+                    if (kv.Value != version && !listed.Contains(kv.Key)) _deletedAtVersion.Remove(kv.Key);
+                }
             }
             return new HashSet<string>(_deletedAtVersion.Keys, StringComparer.Ordinal);
         }
@@ -716,8 +723,15 @@ public sealed class TryxPanoramaHub : IDisposable
     /// sidecar) from its container header pulled off the panel, then lets the slideshow
     /// stretch the current hold. Runs in the background on the thumbnail worker, once per
     /// file and size; a link failure is retried a few times.</summary>
+    internal Action<string>? TestOnQueueDuration { get; set; }
+
     public void QueueDuration(string deviceFileName)
     {
+        if (TestOnQueueDuration is { } spy)
+        {
+            spy(deviceFileName);
+            return;
+        }
         if (!TryEnqueueDuration(deviceFileName, out _)) return;
         lock (_thumbLock)
         {
@@ -1009,7 +1023,6 @@ public sealed class TryxPanoramaHub : IDisposable
             }
             _slideshow.Rearm(State.CurrentMedia, NowMs());
             RearmSplitShows();
-            _prunedListVersion = -1;
             if (State.CurrentMediaIsCustom) QueueDuration(State.CurrentMedia);
             return true;
         }
@@ -1022,6 +1035,7 @@ public sealed class TryxPanoramaHub : IDisposable
 
     public void Disconnect()
     {
+        lock (_deletedAtVersion) _deletedAtVersion.Clear();
         lock (_lock)
         {
             try { _transport?.Dispose(); } catch { /* best effort */ }
@@ -1045,7 +1059,6 @@ public sealed class TryxPanoramaHub : IDisposable
             if (!_importInProgress)
             {
                 SendStateAll();
-                PruneSplitTagsOnNewList();
                 AdvanceSlideshowIfDue();
                 AdvanceSplitSlideshowIfDue();
             }
@@ -1086,24 +1099,6 @@ public sealed class TryxPanoramaHub : IDisposable
         }
     }
 
-    // Gallery tags of clips the panel no longer lists (deleted by Kanali) are dropped when a fresh list
-    // arrives. Nothing is sent: no clip on the panel changes.
-    private int _prunedListVersion = -1;
-
-    private void PruneSplitTagsOnNewList()
-    {
-        var transport = _transport;
-        if (transport is not { MediaListVersion: > 0 } || transport.MediaListVersion == _prunedListVersion) return;
-        _prunedListVersion = transport.MediaListVersion;
-        var listed = new HashSet<string>(transport.AvailableCustomMediaFilenames, StringComparer.Ordinal);
-        var stale = _split.MediaAreas.Keys.Where(k => !listed.Contains(k)).ToList();
-        if (stale.Count == 0) return;
-        var next = CloneSplit(_split);
-        foreach (var name in stale) next.MediaAreas.Remove(name);
-        _split = next;
-        _configStore.Update(s => s.Tryx.Split = CloneSplit(next));
-    }
-
     // Runs on the heartbeat under _txGate. Both areas are ticked first and their picks go out as one
     // f200 through CommitSplit, which also re-arms each area's hold. A tick that finds the panel off,
     // locked or fading leaves the holds alone, like the full-screen slideshow.
@@ -1117,8 +1112,9 @@ public sealed class TryxPanoramaHub : IDisposable
         // The right pick sees the left's new clip, so a tick never puts one clip on both areas.
         var right = PickSplitClip(2, cur.RightMedia, left ?? cur.LeftMedia, now);
         if (left is null && right is null) return;
-        // Committed only once the panel took it, so a failed send leaves the state matching the screen
-        // and the pick comes round again on a later tick.
+        // Committed only once the panel took the f200, so a failed send leaves the state matching the screen;
+        // the pacer has already pushed its deadline out, so the next try is a full interval later (under
+        // shuffle it is the next pick of the lap).
         if (!CommitSplit(n =>
             {
                 if (left is not null) n.LeftMedia = left;
@@ -1132,14 +1128,13 @@ public sealed class TryxPanoramaHub : IDisposable
         if (right is not null) QueueDuration(right);
     }
 
-    // The next clip for one area, or null while it holds. The area cycles its own section minus the
-    // clip the other area shows (when that leaves a choice); a clip outside the section moves to the
-    // section's first clip even when that is the only one.
+    // The next clip for one area, or null while it holds. The pacer walks the area's whole section (a stable
+    // set, so a shuffle lap stays whole) and steps over the clip the other area shows when that leaves a
+    // choice; a clip outside the section moves to the section's first clip even when that is the only one.
     private string? PickSplitClip(int area, string current, string otherCurrent, long now)
     {
         IReadOnlyList<string>? library = null;
-        var pick = _splitShows[area - 1].Tick(
-            () => library = ListSplitMediaFor(area).Where(n => n == current || n != otherCurrent).ToList(), now);
+        var pick = _splitShows[area - 1].Tick(() => library = ListSplitMediaFor(area), now, otherCurrent);
         if (library is { Count: > 0 } && !library.Contains(current)) return library[0];
         return pick;
     }
@@ -1301,9 +1296,9 @@ public sealed class TryxPanoramaHub : IDisposable
     // last f4/f5 after returning to full screen); the f1 flag is what picks split, and it is never sent
     // without both clips. Split needs an f3, so with no full-screen clip the first built-in stands in.
     // Inferred, no capture: a 180 degree mount swaps the two areas on the wire.
-    private byte[] PresetFrame(string fullMedia, bool screenOn)
+    private byte[] PresetFrame(string fullMedia, bool screenOn, TryxSplitSettings? from = null)
     {
-        var split = _split;
+        var split = from ?? _split;
         var full = string.IsNullOrEmpty(fullMedia) ? TryxRkProtocol.PresetMediaFile(1) : fullMedia;
         var (left, right) = State.Rotation == 180 ? (split.RightMedia, split.LeftMedia) : (split.LeftMedia, split.RightMedia);
         return TryxRkProtocol.BuildPreset(
@@ -1434,8 +1429,9 @@ public sealed class TryxPanoramaHub : IDisposable
     // Reads, changes and stores the state under the send gate, so concurrent edits and uploads cannot
     // lose each other's change, then pushes f200 + f201 together as Kanali does. With split off before
     // and after, nothing goes to the panel: the choice is only remembered for the next switch.
-    // keepOldStateOnFailure: the slideshow tick commits only once the f200 went out; a failed send puts the
-    // previous state back untouched. Edits from the UI keep their stored-anyway behavior.
+    // keepOldStateOnFailure: the slideshow tick publishes its change only once the f200 (built from the new
+    // state, which nothing else sees yet) went out; a failed send leaves everything as it was. Edits from
+    // the UI keep their stored-anyway behavior.
     private bool CommitSplit(Action<TryxSplitSettings> change, bool keepOldStateOnFailure = false)
     {
         lock (_txGate)
@@ -1444,12 +1440,13 @@ public sealed class TryxPanoramaHub : IDisposable
             var next = CloneSplit(cur);
             change(next);
             next = NormalizeSplit(next);
-            _split = next;
-            if (keepOldStateOnFailure && !SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled))))
+            var presetSent = false;
+            if (keepOldStateOnFailure)
             {
-                _split = cur;
-                return false;
+                if (!SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled), next))) return false;
+                presetSent = true;
             }
+            _split = next;
             SyncSplitShows(cur, next);
             _configStore.Update(s => s.Tryx.Split = CloneSplit(next));
             _fps.SetDemand(FpsDemandSource, OverlayUsesFps() && IsConnected);
@@ -1457,8 +1454,14 @@ public sealed class TryxPanoramaHub : IDisposable
             {
                 return true;
             }
-            var presetOk = keepOldStateOnFailure || SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
+            var presetOk = presetSent || SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
             var overlayOk = SendReliable(OverlayFrame());
+            if (keepOldStateOnFailure)
+            {
+                // The change is on the panel and stored; the heartbeat resends the overlay.
+                if (!overlayOk) ServiceLog.Warn("[tryx] split slideshow: overlay resend failed after the select");
+                return true;
+            }
             return presetOk && overlayOk;
         }
     }

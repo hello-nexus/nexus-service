@@ -97,8 +97,11 @@ public class TryxPanoramaHubTests
         public ManualResetEventSlim WriteEntered { get; } = new(false);
         // Every write throws, like a panel that was unplugged mid-session.
         public bool FailWrites { get; set; }
+        // Writes report a refusal without dropping the link, like a handle disposed under the hub.
+        public bool RefuseWrites { get; set; }
         public void Write(ReadOnlySpan<byte> data)
         {
+            if (RefuseWrites) throw new ObjectDisposedException("transport");
             if (FailWrites) throw new System.IO.IOException("unplugged");
             Writes.Add(data.ToArray());
             if (WriteGate is { } gate)
@@ -2828,11 +2831,14 @@ public class TryxPanoramaHubTests
         public long Now { get; set; } = 1000;
         public TryxPanoramaHub Hub { get; }
         public Nexus.Service.Lighting.LcdLockState Lock { get; } = new();
+        // Duration reads are recorded instead of run, so no test touches the thumbnail cache or its worker.
+        public List<string> Queued { get; } = new();
 
         public SplitShowRig(string left, string right)
         {
             Hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => Recording, configStore: Store);
             Hub.TestNowMs = () => Now;
+            Hub.TestOnQueueDuration = Queued.Add;
             Hub.FadeClock = () => Now;
             Hub.FadeRunner.AutoRun = false;
             Hub.BindLockSleep(Lock);
@@ -3092,7 +3098,7 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
-    public void Split_tick_never_picks_a_clip_deleted_but_not_yet_dropped_from_the_panel_list()
+    public void Split_tick_never_picks_a_clip_deleted_until_a_list_without_it_arrives()
     {
         var rig = new SplitShowRig(SplitClipA, SplitClipC);
         rig.Recording.PanelSerial = "sn";
@@ -3101,10 +3107,60 @@ public class TryxPanoramaHubTests
         Assert.DoesNotContain(SplitClipB, rig.Hub.ListSplitMedia());
         rig.Recording.Writes.Clear();
 
+        // A late reply to a request sent before the remove still lists the clip.
+        rig.Recording.MediaListVersion++;
+        Assert.DoesNotContain(SplitClipB, rig.Hub.ListSplitMedia());
         rig.TickAt(5000);
-
         Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
         Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+
+        // The list that no longer holds it lifts the exclusion for good, even if it came back later.
+        rig.Recording.AvailableCustomMediaFilenames = [SplitClipA, SplitClipC];
+        rig.Recording.MediaListVersion++;
+        Assert.DoesNotContain(SplitClipB, rig.Hub.ListSplitMedia());
+        rig.Recording.AvailableCustomMediaFilenames = [SplitClipA, SplitClipB, SplitClipC];
+        rig.Recording.MediaListVersion++;
+        Assert.Contains(SplitClipB, rig.Hub.ListSplitMedia());
+    }
+
+    [Fact]
+    public void Split_tick_with_a_refused_send_and_the_link_up_keeps_the_old_state()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Queued.Clear();
+        rig.Recording.RefuseWrites = true;
+
+        rig.TickAt(5000);
+
+        Assert.Equal(SplitClipA, rig.Hub.Split.LeftMedia);
+        Assert.Equal(SplitClipA, rig.Store.Load().Tryx.Split.LeftMedia);
+        Assert.Empty(rig.Queued);
+
+        rig.Recording.RefuseWrites = false;
+        rig.TickAt(5000);
+        Assert.Equal(SplitClipB, rig.Hub.Split.LeftMedia);
+    }
+
+    [Fact]
+    public void Split_shuffle_with_both_areas_on_keeps_every_clip_in_each_lap_and_never_doubles_up()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show(shuffle: true));
+        rig.Hub.SetSplitSlideshow(2, Show(shuffle: true));
+        var left = new List<string>();
+        for (var i = 0; i < 12; i++)
+        {
+            rig.TickAt(5000);
+            var split = rig.Hub.Split;
+            Assert.NotEqual(split.LeftMedia, split.RightMedia);
+            left.Add(split.LeftMedia);
+        }
+
+        // With three clips and the other area standing on one of them, the left area still reaches all three.
+        Assert.Contains(SplitClipA, left);
+        Assert.Contains(SplitClipB, left);
+        Assert.Contains(SplitClipC, left);
     }
 
     [Fact]
@@ -3137,32 +3193,16 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
-    public void Split_tags_of_clips_the_panel_no_longer_lists_are_pruned_without_a_send()
-    {
-        var rig = new SplitShowRig(SplitClipA, SplitClipB);
-        rig.Hub.AssignUploadedSplitClip(1, SplitClipC);
-        rig.Recording.AvailableCustomMediaFilenames = [SplitClipA, SplitClipB];
-        rig.Recording.MediaListVersion++;
-        rig.Recording.Writes.Clear();
-
-        rig.Hub.SendHeartbeatTick();
-
-        Assert.False(rig.Store.Load().Tryx.Split.MediaAreas.ContainsKey(SplitClipC));
-        Assert.Equal(0, rig.PresetWrites(SplitClipC, SplitClipB));
-    }
-
-    [Fact]
     public void Split_tick_queues_the_selected_clips_duration_read()
     {
         var rig = new SplitShowRig(SplitClipA, SplitClipC);
         rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Queued.Clear();
 
         rig.TickAt(5000);
 
         Assert.Equal(SplitClipB, rig.Hub.Split.LeftMedia);
-        // Already queued by the tick, so a second request is refused; an untouched clip is not.
-        Assert.False(rig.Hub.TryEnqueueDuration(SplitClipB, out _));
-        Assert.True(rig.Hub.TryEnqueueDuration(SplitClipA, out _));
+        Assert.Equal([SplitClipB], rig.Queued);
     }
 
     [Fact]
