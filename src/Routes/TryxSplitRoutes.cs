@@ -22,6 +22,8 @@ public sealed class TryxSplitAreaDto
     public bool GpuBadge { get; set; }
     /// <summary>"normal" or "large".</summary>
     public string BadgeSize { get; set; } = "normal";
+    /// <summary>This area's clip cycle. Status only: ignored in an overlay request, set through /tryx/split/slideshow.</summary>
+    public TryxSlideshowSnapshot Slideshow { get; set; } = new();
 }
 
 public sealed class TryxSplitSensorInfo
@@ -65,6 +67,13 @@ public sealed class TryxSplitMediaRequest
     public string Name { get; set; } = "";
 }
 
+public sealed class TryxSplitSlideshowRequest
+{
+    /// <summary>"left" or "right".</summary>
+    public string Area { get; set; } = "";
+    public TryxSlideshowSnapshot Slideshow { get; set; } = new();
+}
+
 public sealed class TryxSplitOverlayRequest
 {
     /// <summary>"left" or "right".</summary>
@@ -90,15 +99,15 @@ public static class TryxSplitRoutes
             WaitingForClips = s.Enabled && (s.LeftMedia.Length == 0 || s.RightMedia.Length == 0),
             LeftMedia = s.LeftMedia,
             RightMedia = s.RightMedia,
-            Left = ToDto(s.Left),
-            Right = ToDto(s.Right),
+            Left = ToDto(s.Left, !TryxPanoramaHub.SplitReady(s)),
+            Right = ToDto(s.Right, !TryxPanoramaHub.SplitReady(s)),
             Sensors = sensors,
             MaxSensors = TryxSplitSensors.MaxPerArea,
             Fonts = TryxSplitSensors.Fonts.Select(f => new TryxSplitFontInfo { Id = f.Id, Label = f.Label }).ToArray(),
         };
     }
 
-    private static TryxSplitAreaDto ToDto(TryxSplitAreaSettings a) => new()
+    private static TryxSplitAreaDto ToDto(TryxSplitAreaSettings a, bool paused) => new()
     {
         Sensors = a.Sensors.ToArray(),
         Color = a.Color,
@@ -107,6 +116,7 @@ public static class TryxSplitRoutes
         CpuBadge = a.CpuBadge,
         GpuBadge = a.GpuBadge,
         BadgeSize = a.BadgeSize,
+        Slideshow = TryxRoutes.BuildSlideshowSnapshot(TryxPanoramaHub.SplitSlideshowConfig(a), paused),
     };
 
     internal static TryxSplitAreaSettings FromDto(TryxSplitAreaDto? d) => new()
@@ -147,6 +157,20 @@ public static class TryxSplitRoutes
         });
 
         app.MapPost("/tryx/split/swap", (TryxPanoramaHub hub) => Ack(hub.SwapSplitMedia()));
+
+        app.MapPost("/tryx/split/slideshow", (TryxSplitSlideshowRequest body, TryxPanoramaHub hub) =>
+        {
+            var area = ParseArea(body.Area);
+            if (area == 0) return Ack(false, "area must be left or right");
+            var s = body.Slideshow ?? new TryxSlideshowSnapshot();
+            return Ack(hub.SetSplitSlideshow(area, new TryxSlideshowConfig
+            {
+                Enabled = s.Enabled,
+                IntervalSec = s.IntervalSec,
+                Shuffle = s.Shuffle,
+                FinishVideos = s.FinishVideos,
+            }));
+        });
 
         app.MapPost("/tryx/split/overlay", (TryxSplitOverlayRequest body, TryxPanoramaHub hub) =>
         {

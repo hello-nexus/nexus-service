@@ -2811,6 +2811,169 @@ public class TryxPanoramaHubTests
         Assert.NotEqual(SplitBadgeWrite(sensors), frame);
     }
 
+    // ── Split slideshow ──
+
+    private const string SplitClipA = "2026-12-01_10-00-00-001.gif.h264_1120x1080";
+    private const string SplitClipB = "2026-12-01_10-00-00-002.gif.h264_1120x1080";
+    private const string SplitClipC = "2026-12-01_10-00-00-003.gif.h264_1120x1080";
+
+    private sealed class SplitShowRig
+    {
+        public RecordingTransport Recording { get; } = new()
+        {
+            MediaListVersion = 1,
+            AvailableCustomMediaFilenames = [SplitClipA, SplitClipB, SplitClipC],
+        };
+        public InMemoryConfigStore Store { get; } = new();
+        public long Now { get; set; } = 1000;
+        public TryxPanoramaHub Hub { get; }
+
+        public SplitShowRig(string left, string right)
+        {
+            Hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => Recording, configStore: Store);
+            Hub.TestNowMs = () => Now;
+            Hub.EnsureConnected();
+            Hub.SetSplitMedia(1, left);
+            Hub.SetSplitMedia(2, right);
+            Hub.SetSplitEnabled(true);
+        }
+
+        public byte[] Preset(string left, string right)
+            => TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), true, left, right, true, Hub.State.Brightness);
+
+        public int PresetWrites(string left, string right)
+        {
+            var frame = Preset(left, right);
+            return Recording.Writes.Count(w => w.AsSpan().SequenceEqual(frame));
+        }
+
+        public void TickAt(long deltaMs)
+        {
+            Now += deltaMs;
+            Hub.SendHeartbeatTick();
+        }
+    }
+
+    private static TryxSlideshowConfig Show(bool shuffle = false) => new() { Enabled = true, IntervalSec = 5, Shuffle = shuffle, FinishVideos = false };
+
+    [Fact]
+    public void Split_slideshow_steps_one_area_through_the_gallery_on_its_interval()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(4000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+
+        rig.TickAt(1000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipC));
+        Assert.Equal(SplitClipB, rig.Store.Load().Tryx.Split.LeftMedia);
+        Assert.Equal(SplitClipC, rig.Store.Load().Tryx.Split.RightMedia);
+    }
+
+    [Fact]
+    public void Split_slideshow_ticks_of_both_areas_in_one_moment_go_out_as_one_select()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Hub.SetSplitSlideshow(2, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        Assert.Equal(1, rig.PresetWrites(SplitClipB, SplitClipA));
+        Assert.Equal(0, rig.PresetWrites(SplitClipB, SplitClipC));
+        Assert.Equal(0, rig.PresetWrites(SplitClipA, SplitClipA));
+    }
+
+    [Fact]
+    public void Split_manual_pick_restarts_that_areas_hold_and_the_cycle_continues_from_it()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.TickAt(4000);
+        rig.Hub.SetSplitMedia(1, SplitClipC);
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(4000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipA, SplitClipB));
+
+        rig.TickAt(1000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipA, SplitClipB));
+    }
+
+    [Fact]
+    public void Split_swap_keeps_each_areas_slideshow_settings_and_restarts_the_holds()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.TickAt(3000);
+        Assert.True(rig.Hub.SwapSplitMedia());
+        rig.Recording.Writes.Clear();
+
+        var saved = rig.Store.Load().Tryx.Split;
+        Assert.Equal(SplitClipB, saved.LeftMedia);
+        Assert.Equal(SplitClipA, saved.RightMedia);
+        Assert.True(saved.Left.SlideshowEnabled);
+        Assert.False(saved.Right.SlideshowEnabled);
+
+        rig.TickAt(4000);
+        Assert.Equal(0, rig.PresetWrites(SplitClipC, SplitClipA));
+        rig.TickAt(1000);
+        Assert.Equal(1, rig.PresetWrites(SplitClipC, SplitClipA));
+    }
+
+    [Fact]
+    public void Split_slideshow_off_sends_nothing_extra()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Recording.Writes.Clear();
+        rig.TickAt(1000);
+        var baseline = rig.Recording.Writes.Count;
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(600_000);
+
+        Assert.Equal(baseline, rig.Recording.Writes.Count);
+        Assert.Equal(SplitClipA, rig.Store.Load().Tryx.Split.LeftMedia);
+        Assert.Equal(SplitClipB, rig.Store.Load().Tryx.Split.RightMedia);
+    }
+
+    [Fact]
+    public void Split_slideshow_waits_while_the_screen_is_off()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Hub.SetEnabled(false);
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(60_000);
+
+        Assert.Equal(SplitClipA, rig.Store.Load().Tryx.Split.LeftMedia);
+    }
+
+    [Fact]
+    public void Split_overlay_edit_keeps_the_slideshow_and_the_settings_survive_a_restart()
+    {
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(configStore: store);
+        hub.SetSplitSlideshow(2, new TryxSlideshowConfig { Enabled = true, IntervalSec = 1, Shuffle = true, FinishVideos = false });
+
+        hub.SetSplitOverlay(2, new TryxSplitAreaSettings { CpuBadge = true });
+
+        var again = BuildHub(configStore: store);
+        var right = again.Split.Right;
+        Assert.True(right.SlideshowEnabled);
+        Assert.Equal(TryxSlideshowConfig.MinIntervalSec, right.SlideshowIntervalSec);
+        Assert.True(right.SlideshowShuffle);
+        Assert.False(right.SlideshowFinishVideos);
+        Assert.True(right.CpuBadge);
+        var dto = TryxSplitRoutes.BuildSnapshot(again.Split).Right.Slideshow;
+        Assert.True(dto.Enabled);
+        Assert.True(dto.Paused);
+    }
+
     [Theory]
     [InlineData("large", "large")]
     [InlineData("normal", "normal")]

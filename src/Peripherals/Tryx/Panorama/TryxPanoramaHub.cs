@@ -47,6 +47,9 @@ public sealed class TryxPanoramaHub : IDisposable
     private volatile bool _importInProgress;
     private readonly TryxOverlayConfig _overlay;
     private readonly TryxSlideshow _slideshow = new(TryxThumbnailCache.ReadDuration);
+    // One pacer per split area (left, right): the same hold/interval/shuffle logic as full screen, each
+    // cycling the shared 1:1 gallery from its own current clip.
+    private readonly TryxSlideshow[] _splitShows = [new(TryxThumbnailCache.ReadDuration), new(TryxThumbnailCache.ReadDuration)];
 
     public TryxPanoramaHub(
         ITryxPanoramaPanelDiscovery discovery,
@@ -83,6 +86,7 @@ public sealed class TryxPanoramaHub : IDisposable
         State.CurrentMedia = saved.CurrentMedia;
         State.CurrentMediaIsCustom = saved.CurrentMediaIsCustom;
         _split = NormalizeSplit(saved.Split);
+        ConfigureSplitShows(_split);
         _playMode = PlayModeFromName(saved.PlayMode);
         _slideshow.Configure(new TryxSlideshowConfig
         {
@@ -124,7 +128,9 @@ public sealed class TryxPanoramaHub : IDisposable
         }
     }
 
-    private static long NowMs() => Environment.TickCount64;
+    internal Func<long>? TestNowMs { get; set; }
+
+    private long NowMs() => TestNowMs?.Invoke() ?? Environment.TickCount64;
 
     // Session lock. State.ScreenEnabled stays the user's choice; only what goes on the wire
     // is forced off while the lock holds the panel, so unlock puts back exactly that choice.
@@ -762,6 +768,7 @@ public sealed class TryxPanoramaHub : IDisposable
         TryxThumbnailCache.WriteDuration(deviceFileName, durationSec);
         ServiceLog.Info($"[tryx] duration {deviceFileName}: recorded {durationSec:0.###}s");
         _slideshow.DurationLearned(deviceFileName, NowMs());
+        foreach (var show in _splitShows) show.DurationLearned(deviceFileName, NowMs());
     }
 
     private string ThumbKey(string deviceFileName)
@@ -999,6 +1006,7 @@ public sealed class TryxPanoramaHub : IDisposable
             {
                 SendStateAll();
                 AdvanceSlideshowIfDue();
+                AdvanceSplitSlideshowIfDue();
             }
             // Once the connect-time device_info reply has given us the panel serial, request the
             // media list once for this connection (the panel only pushes it unprompted on a cold
@@ -1034,6 +1042,28 @@ public sealed class TryxPanoramaHub : IDisposable
         if (!SelectCustomMedia(next))
         {
             ServiceLog.Warn($"[tryx] slideshow: select {next} failed");
+        }
+    }
+
+    // Runs on the heartbeat under _txGate. Both areas are ticked first and their picks go out as one
+    // f200 through CommitSplit, which also re-arms each area's hold. A tick that finds the panel off,
+    // locked or fading leaves the holds alone, like the full-screen slideshow.
+    private void AdvanceSplitSlideshowIfDue()
+    {
+        if (!SplitActive || !State.ScreenEnabled || _lockDimmed || FadeActive) return;
+        var cur = _split;
+        if (!cur.Left.SlideshowEnabled && !cur.Right.SlideshowEnabled) return;
+        var now = NowMs();
+        var left = _splitShows[0].Tick(ListSplitMedia, now);
+        var right = _splitShows[1].Tick(ListSplitMedia, now);
+        if (left is null && right is null) return;
+        if (!CommitSplit(n =>
+            {
+                if (left is not null) n.LeftMedia = left;
+                if (right is not null) n.RightMedia = right;
+            }))
+        {
+            ServiceLog.Warn("[tryx] split slideshow: select failed");
         }
     }
 
@@ -1176,7 +1206,7 @@ public sealed class TryxPanoramaHub : IDisposable
     // The panel only shows split once both areas hold a clip; until then it stays on full screen.
     private bool SplitActive => SplitReady(_split);
 
-    private static bool SplitReady(TryxSplitSettings s)
+    internal static bool SplitReady(TryxSplitSettings s)
         => s.Enabled && s.LeftMedia.Length > 0 && s.RightMedia.Length > 0;
 
     private bool OverlayActive
@@ -1308,6 +1338,10 @@ public sealed class TryxPanoramaHub : IDisposable
             CpuBadge = a.CpuBadge,
             GpuBadge = a.GpuBadge,
             BadgeSize = a.BadgeSize == "large" ? "large" : "normal",
+            SlideshowEnabled = a.SlideshowEnabled,
+            SlideshowIntervalSec = TryxSlideshowConfig.ClampInterval(a.SlideshowIntervalSec),
+            SlideshowShuffle = a.SlideshowShuffle,
+            SlideshowFinishVideos = a.SlideshowFinishVideos,
         };
     }
 
@@ -1325,6 +1359,7 @@ public sealed class TryxPanoramaHub : IDisposable
             change(next);
             next = NormalizeSplit(next);
             _split = next;
+            SyncSplitShows(cur, next);
             _configStore.Update(s => s.Tryx.Split = CloneSplit(next));
             _fps.SetDemand(FpsDemandSource, OverlayUsesFps() && IsConnected);
             if (!cur.Enabled && !next.Enabled)
@@ -1348,7 +1383,8 @@ public sealed class TryxPanoramaHub : IDisposable
         if (area == 1) n.LeftMedia = name; else n.RightMedia = name;
     });
 
-    /// <summary>Exchanges the two clips (f4 and f5). The overlay stays with its area.</summary>
+    /// <summary>Exchanges the two clips (f4 and f5). The overlay and the slideshow settings stay with their
+    /// area; both areas cycle the same gallery, so there is no per-area playlist to exchange.</summary>
     public bool SwapSplitMedia() => CommitSplit(n => (n.LeftMedia, n.RightMedia) = (n.RightMedia, n.LeftMedia));
 
     // A deleted clip leaves its area empty instead of pointing at a file the panel no longer holds.
@@ -1363,12 +1399,69 @@ public sealed class TryxPanoramaHub : IDisposable
         });
     }
 
-    /// <summary>Replaces one area's overlay (1 = left, 2 = right) after normalizing it.</summary>
+    /// <summary>Replaces one area's overlay (1 = left, 2 = right) after normalizing it. The area's slideshow
+    /// settings are not part of an overlay and are kept.</summary>
     public bool SetSplitOverlay(int area, TryxSplitAreaSettings overlay) => CommitSplit(n =>
     {
         var clean = NormalizeSplitArea(overlay);
+        var old = area == 1 ? n.Left : n.Right;
+        clean.SlideshowEnabled = old.SlideshowEnabled;
+        clean.SlideshowIntervalSec = old.SlideshowIntervalSec;
+        clean.SlideshowShuffle = old.SlideshowShuffle;
+        clean.SlideshowFinishVideos = old.SlideshowFinishVideos;
         if (area == 1) n.Left = clean; else n.Right = clean;
     });
+
+    /// <summary>Sets one area's clip cycle (1 = left, 2 = right). Only the panel's 1:1 gallery is cycled;
+    /// it applies while split is showing and is stored otherwise.</summary>
+    public bool SetSplitSlideshow(int area, TryxSlideshowConfig config) => CommitSplit(n =>
+    {
+        var a = area == 1 ? n.Left : n.Right;
+        a.SlideshowEnabled = config.Enabled;
+        a.SlideshowIntervalSec = TryxSlideshowConfig.ClampInterval(config.IntervalSec);
+        a.SlideshowShuffle = config.Shuffle;
+        a.SlideshowFinishVideos = config.FinishVideos;
+    });
+
+    internal static TryxSlideshowConfig SplitSlideshowConfig(TryxSplitAreaSettings a) => new()
+    {
+        Enabled = a.SlideshowEnabled,
+        IntervalSec = a.SlideshowIntervalSec,
+        Shuffle = a.SlideshowShuffle,
+        FinishVideos = a.SlideshowFinishVideos,
+    };
+
+    private void ConfigureSplitShows(TryxSplitSettings s)
+    {
+        var library = ListSplitMedia();
+        _splitShows[0].Configure(SplitSlideshowConfig(s.Left), s.LeftMedia, library, NowMs());
+        _splitShows[1].Configure(SplitSlideshowConfig(s.Right), s.RightMedia, library, NowMs());
+    }
+
+    // After every split commit: a changed slideshow setting reconfigures that area's pacer; otherwise a
+    // changed clip (manual pick, swap, a cycle step, a deleted clip) or split switching on re-arms the
+    // hold, so the cycle continues from what is on screen with a full interval.
+    private void SyncSplitShows(TryxSplitSettings cur, TryxSplitSettings next)
+    {
+        var library = (IReadOnlyList<string>?)null;
+        SyncArea(0, cur.Left, next.Left, cur.LeftMedia, next.LeftMedia);
+        SyncArea(1, cur.Right, next.Right, cur.RightMedia, next.RightMedia);
+
+        void SyncArea(int i, TryxSplitAreaSettings c, TryxSplitAreaSettings n, string curMedia, string nextMedia)
+        {
+            var cc = SplitSlideshowConfig(c);
+            var nc = SplitSlideshowConfig(n);
+            if (cc.Enabled != nc.Enabled || cc.IntervalSec != nc.IntervalSec || cc.Shuffle != nc.Shuffle || cc.FinishVideos != nc.FinishVideos)
+            {
+                library ??= ListSplitMedia();
+                _splitShows[i].Configure(nc, nextMedia, library, NowMs());
+            }
+            else if (curMedia != nextMedia || (next.Enabled && !cur.Enabled))
+            {
+                _splitShows[i].Rearm(nextMedia, NowMs());
+            }
+        }
+    }
 
     public bool SetOverlay(TryxOverlayConfig overlay)
     {

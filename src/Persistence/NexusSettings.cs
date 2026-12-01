@@ -1606,6 +1606,11 @@ public sealed class TryxSplitAreaSettings
     public bool GpuBadge { get; set; }
     /// <summary>"normal" (Kanali's size) or "large".</summary>
     public string BadgeSize { get; set; } = "normal";
+    /// <summary>Host-side clip cycle for this area while split is on; same knobs as the full-screen slideshow.</summary>
+    public bool SlideshowEnabled { get; set; }
+    public int SlideshowIntervalSec { get; set; } = Nexus.Service.Peripherals.Tryx.Panorama.TryxSlideshowConfig.DefaultIntervalSec;
+    public bool SlideshowShuffle { get; set; }
+    public bool SlideshowFinishVideos { get; set; } = true;
 }
 
 /// <summary>One NZXT Kraken channel's firmware animation. <see cref="Colors"/> holds
