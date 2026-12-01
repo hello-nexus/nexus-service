@@ -382,9 +382,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (_knownQSeriesSerials.Count == 0) return;
         if (_tunnelMonitor?.IsActive != true) return;
 
-        // No bytes at all this run anchors on run start: a shutdown moments
-        // after service start must not reboot a panel whose reconnect is still
-        // in flight (Windows Update restart chains).
         // Silence of the page, not the shell: qshell's own retries put bytes through
         // the tunnel while the page never loaded.
         if (_tunnelMonitor.AuthenticatedSockets > 0
@@ -392,6 +389,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             return;
         }
+        // No page socket at all this run anchors on run start: a shutdown moments
+        // after service start must not reboot a panel whose reconnect is still
+        // in flight (Windows Update restart chains).
         var last = _tunnelMonitor.LastPageSocketUnixMs;
         var referenceMs = last > 0 ? last : _runStartedAt.ToUnixTimeMilliseconds();
         var silenceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - referenceMs;
@@ -2179,8 +2179,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// page never re-checks, so after a reinstall that purged the store the page
     /// keeps talking to the service without ever opening its authenticated
     /// socket, or, once re-paired over HTTP, fetches a record that is gone. Stale
-    /// means: tunnel bytes since first sighting, no page socket since, no page
-    /// request still loading, and the grace elapsed. qshell's own calls never
+    /// means: tunnel bytes since first sighting, no page socket since, no bundle
+    /// fetch still loading, and the grace elapsed. qshell's own calls never
     /// count as the page. The remedy is the same reboot as Restart panel; an
     /// <c>am force-stop</c> + start leaves qshell 0.1.4 on its splash for good. The
     /// grace must exceed the SPA's reconnect cap (nexus-web useMultiplexSocket
@@ -3232,7 +3232,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>
     /// Panel uptime window in which a same-PID transport change is the panel's own boot-time
-    /// USB function switch (adding MTP was observed about 14 s after boot), with margin for a
+    /// USB function switch (adding MTP lands within seconds of boot), with margin for a
     /// slow boot.
     /// </summary>
     internal static readonly TimeSpan PanelBootSwitchWindow = TimeSpan.FromSeconds(90);
@@ -3431,7 +3431,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// Gated on real liveness so the common restart (tunnel fine, or a reverse
     /// remove+re-add cleared a soft wedge) never reboots. With the tunnel
     /// listener active the signal is the loaded page (<see cref="PanelContactedSince"/>):
-    /// its multiplex socket, or a page request still loading. qshell's own bytes
+    /// its multiplex socket, or a bundle fetch still loading. qshell's own bytes
     /// and calls do not count, and an open desktop dashboard cannot mask a stranded
     /// panel (caveats on <c>PanelTunnelMonitor</c>). Legacy
     /// fallback (tunnel port unbound): the record's <c>LastSeenAt</c>, which any
@@ -3645,8 +3645,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>
     /// Escalation liveness decision. When the tunnel monitor is active, only the page counts:
-    /// a multiplex socket open or opened since first sighting, or a non-shell request still
-    /// loading. Bytes and calls to qshell's own endpoints (ping, pair, allocate) do not: its
+    /// a multiplex socket open or opened since first sighting, or the SPA bundle (static assets)
+    /// still loading. Bytes and calls to qshell's own endpoints (ping, pair, allocate) do not: its
     /// retries produce them while the page never loads, and the record's <c>LastSeenAt</c> is
     /// ignored for the same reason (allocate touches it, as does any local client's GET, e.g.
     /// the desktop dashboard). The legacy fallback, used only when the tunnel listener could

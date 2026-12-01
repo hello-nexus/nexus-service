@@ -39,11 +39,10 @@ public sealed class PanelTunnelMonitor
         Interlocked.Exchange(ref _lastInboundActivityUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
     private long _lastPageSocketUnixMs;
-    private long _lastPageRequestUnixMs;
+    private long _lastBundleRequestUnixMs;
     private int _authenticatedSockets;
-    private int _pageRequestsInFlight;
 
-    /// <summary>How long after its last successful request a page that has not opened its socket still counts as loading.</summary>
+    /// <summary>How long after its last bundle request a page that has not opened its socket still counts as loading.</summary>
     internal static readonly TimeSpan PageRequestQuiet = TimeSpan.FromSeconds(60);
 
     /// <summary>Multiplex sockets currently open on the tunnel listener; every one of them passed validation at its upgrade.</summary>
@@ -61,34 +60,23 @@ public sealed class PanelTunnelMonitor
     public bool PageLiveSince(long sinceUnixMs) => AuthenticatedSockets > 0 || LastPageSocketUnixMs >= sinceUnixMs;
 
     /// <summary>
-    /// qshell's own endpoints (nexus-service bootstrap: ping, pair, allocate). Their traffic says
-    /// the shell runs, not that the page does, so it never counts as page activity.
+    /// The SPA bundle: static <c>/assets/*</c> files, which the page fetches once while loading and which
+    /// nothing polls. The root document, <c>/index.html</c> (the loaded page's build-reload poll), public
+    /// probes and authenticated API calls do not prove a page is mid-load and never count.
     /// </summary>
-    internal static bool IsShellRequest(string method, string path)
-    {
-        var trimmed = path.Length > 1 ? path.TrimEnd('/') : path;
-        return (HttpMethods.IsGet(method) && (string.Equals(trimmed, "/ping", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(trimmed, "/pair", StringComparison.OrdinalIgnoreCase)))
-            || (HttpMethods.IsPost(method) && string.Equals(trimmed, "/panel/devices", StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>A non-shell request has started: the page is fetching its document, bundle or data.</summary>
-    public void PageRequestStarted() => Interlocked.Increment(ref _pageRequestsInFlight);
+    internal static bool IsBundleRequest(string path) => path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// The request ended. Only a success stamps the loading window: a stale-session page whose
-    /// calls all fail must not hold off its recovery.
+    /// A bundle request started, or finished with a success: the page is still fetching its bundle.
+    /// Only these stamps count, so a page whose bundle fails or hangs holds off its recovery for at
+    /// most the quiet window.
     /// </summary>
-    public void PageRequestFinished(bool succeeded)
-    {
-        if (succeeded) Interlocked.Exchange(ref _lastPageRequestUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-        Interlocked.Decrement(ref _pageRequestsInFlight);
-    }
+    public void MarkBundleActivity() =>
+        Interlocked.Exchange(ref _lastBundleRequestUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
-    /// <summary>True while a non-shell request is in flight or one succeeded within <see cref="PageRequestQuiet"/>: a page still loading over a slow link.</summary>
+    /// <summary>True when a bundle request started or succeeded within <see cref="PageRequestQuiet"/>: a page mid-load over a slow link.</summary>
     public bool PageLoading(long nowUnixMs) =>
-        Volatile.Read(ref _pageRequestsInFlight) > 0
-        || nowUnixMs - Interlocked.Read(ref _lastPageRequestUnixMs) < (long)PageRequestQuiet.TotalMilliseconds;
+        nowUnixMs - Interlocked.Read(ref _lastBundleRequestUnixMs) < (long)PageRequestQuiet.TotalMilliseconds;
 
     /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>
     public TunnelRequestLog RequestLog { get; } = new();

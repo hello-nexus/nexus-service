@@ -118,39 +118,83 @@ public class PanelContactedSinceTests
     }
 
     [Fact]
-    public void Page_request_in_flight_holds_the_reboot_off()
+    public void A_bundle_fetch_holds_the_reboot_off_until_the_quiet_window_passes()
     {
         var monitor = Monitor();
-        monitor.PageRequestStarted();
+        monitor.MarkBundleActivity();
         Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
-        monitor.PageRequestFinished(false);
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
+        var later = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
+        Assert.False(monitor.PageLoading(later));
     }
 
     [Fact]
-    public void Recent_successful_page_request_holds_the_reboot_off_but_a_failed_one_does_not()
+    public void No_bundle_fetch_is_not_loading()
     {
-        var monitor = Monitor();
-        monitor.PageRequestStarted();
-        monitor.PageRequestFinished(true);
-        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
-        Assert.False(monitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1));
+        Assert.False(Monitor().PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
     }
 
     [Theory]
-    [InlineData("GET", "/ping", true)]
-    [InlineData("GET", "/pair", true)]
-    [InlineData("GET", "/pair/", true)]
-    [InlineData("POST", "/panel/devices", true)]
-    [InlineData("POST", "/panel/devices/", true)]
-    [InlineData("GET", "/panel/devices", false)]
-    [InlineData("GET", "/panel/abc", false)]
-    [InlineData("GET", "/assets/index.js", false)]
-    [InlineData("GET", "/ws", false)]
-    [InlineData("POST", "/ping", false)]
-    public void Only_qshell_bootstrap_endpoints_are_shell_requests(string method, string path, bool shell)
+    [InlineData("/assets/index-abc.js", true)]
+    [InlineData("/Assets/chunk.css", true)]
+    [InlineData("/", false)]
+    [InlineData("/index.html", false)]
+    [InlineData("/ready", false)]
+    [InlineData("/hardware/profile", false)]
+    [InlineData("/panel/phone/x", false)]
+    [InlineData("/panel/devices", false)]
+    [InlineData("/ping", false)]
+    [InlineData("/assetsx", false)]
+    [InlineData("/ws", false)]
+    public void Only_static_bundle_requests_count_as_loading(string path, bool bundle)
     {
-        Assert.Equal(shell, PanelTunnelMonitor.IsShellRequest(method, path));
+        Assert.Equal(bundle, PanelTunnelMonitor.IsBundleRequest(path));
+    }
+
+    [Fact]
+    public async Task A_sixty_second_index_html_poll_never_holds_page_loading()
+    {
+        var monitor = new PanelTunnelMonitor(9401);
+        var ctx = new DefaultHttpContext();
+        ctx.Connection.LocalPort = 9401;
+        ctx.Request.Method = "GET";
+        ctx.Request.Path = "/index.html";
+        for (var i = 0; i < 3; i++)
+        {
+            await TunnelRequestMiddleware.InvokeAsync(ctx, _ => Task.CompletedTask, monitor);
+            Assert.False(monitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        }
+    }
+
+    [Fact]
+    public async Task Middleware_stamps_a_bundle_request_and_rethrows_without_leaking_state()
+    {
+        var monitor = new PanelTunnelMonitor(9401);
+        var ctx = new DefaultHttpContext();
+        ctx.Connection.LocalPort = 9401;
+        ctx.Request.Method = "GET";
+        ctx.Request.Path = "/assets/app.js";
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            TunnelRequestMiddleware.InvokeAsync(ctx, _ => throw new InvalidOperationException(), monitor));
+        Assert.True(monitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+    }
+
+    private sealed class Upgradable : Microsoft.AspNetCore.Http.Features.IHttpUpgradeFeature
+    {
+        public bool IsUpgradableRequest => true;
+        public Task<System.IO.Stream> UpgradeAsync() => throw new NotSupportedException();
+    }
+
+    [Theory]
+    [InlineData(true, "websocket", true)]
+    [InlineData(true, "WebSocket", true)]
+    [InlineData(true, "h2c", false)]
+    [InlineData(false, "websocket", false)]
+    public void Websocket_upgrade_is_detected_without_the_websocket_middleware(bool upgradable, string header, bool expected)
+    {
+        var ctx = new DefaultHttpContext();
+        if (upgradable) ctx.Features.Set<Microsoft.AspNetCore.Http.Features.IHttpUpgradeFeature>(new Upgradable());
+        ctx.Request.Headers.Upgrade = header;
+        Assert.Equal(expected, TunnelRequestMiddleware.IsWebSocketUpgrade(ctx));
     }
 
     [Fact]
@@ -401,6 +445,8 @@ public class TunnelRequestLogTests
     [InlineData("/apps-api/code/{sessionId}/{**path}", "/apps-api/code/SECRET/x.js", "/apps-api/code/{sessionId}/{**path}")]
     [InlineData(null, "/assets/index-abc.js", "/assets/*")]
     [InlineData(null, "/ws", "/ws")]
+    [InlineData(null, "/", "/")]
+    [InlineData(null, "/index.html", "/index.html")]
     [InlineData(null, "/0123456789abcdef0123456789abcdef0123456789/x", "(unmatched)")]
     [InlineData("", "/a1b2/x", "(unmatched)")]
     public void Logged_path_never_carries_a_concrete_secret_segment(string? template, string path, string expected)

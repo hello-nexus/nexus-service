@@ -55,6 +55,7 @@ public sealed class TunnelRequestLog
     internal static string SafePath(string? routeTemplate, string path)
     {
         if (!string.IsNullOrEmpty(routeTemplate)) return routeTemplate;
+        if (path == "/" || string.Equals(path, "/index.html", StringComparison.OrdinalIgnoreCase)) return path;
         var trimmed = path.TrimStart('/');
         var slash = trimmed.IndexOf('/');
         var first = slash < 0 ? trimmed : trimmed[..slash];
