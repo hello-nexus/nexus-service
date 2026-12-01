@@ -19,7 +19,8 @@ public static class PanelRotation
     /// same size, other glass rendered at the swapped size and turned back to its native layout
     /// by the transport. A few families keep the half turn only (see
     /// <see cref="IsSoftwareHalfTurnFamily"/>). The 8.8 inch strip maps its quarter turns onto its
-    /// firmware portrait mode. A surface that does not run through an orientation filter (kiosk
+    /// firmware portrait mode. The Trofeo Vision bar is on the monitor surface but takes pushed
+    /// frames, so it turns like that glass. A surface that does not run through an orientation filter (kiosk
     /// displays, phones, the Kraken) takes none.
     /// </summary>
     public static IReadOnlyList<int> SupportedFor(PanelDeviceCapabilities? caps)
