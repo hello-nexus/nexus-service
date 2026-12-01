@@ -2602,4 +2602,168 @@ public class TryxPanoramaHubTests
         Assert.True(frames.Count >= 4, "a ramp, not a single frame: " + string.Join(",", frames));
         Assert.Equal(70, frames[^1]);
     }
+
+    // ── Screen Splitting ──
+
+    private const string SplitLeftClip = "2026-12-01_12-22-19-873.gif.h264_1120x1080";
+    private const string SplitRightClip = "2026-12-01_12-39-40-355.png.h264_1120x1080";
+
+    private static readonly TryxSplitAreaOverlay NoSplitOverlay =
+        new(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, null);
+
+    [Fact]
+    public void Split_choices_made_off_split_are_stored_and_nothing_is_sent()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetSplitMedia(1, SplitLeftClip));
+        Assert.True(hub.SetSplitMedia(2, SplitRightClip));
+
+        Assert.Empty(recording.Writes);
+        Assert.Equal(SplitLeftClip, store.Load().Tryx.Split.LeftMedia);
+        Assert.Equal(SplitRightClip, store.Load().Tryx.Split.RightMedia);
+        Assert.False(store.Load().Tryx.Split.Enabled);
+    }
+
+    [Fact]
+    public void Switching_to_split_sends_the_select_and_the_overlay_together()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetSplitEnabled(true));
+
+        Assert.Equal(2, recording.Writes.Count);
+        // No full-screen clip chosen yet: the first built-in wallpaper stands in for f3.
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(1), true, SplitLeftClip, SplitRightClip, true, hub.State.Brightness),
+            recording.Writes[0]);
+        Assert.Equal(TryxRkProtocol.BuildSplitOverlay(NoSplitOverlay, NoSplitOverlay), recording.Writes[1]);
+    }
+
+    [Fact]
+    public void Leaving_split_drops_the_flag_keeps_the_areas_and_resends_the_full_screen_overlay()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        hub.SetSplitEnabled(true);
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetSplitEnabled(false));
+
+        Assert.Equal(2, recording.Writes.Count);
+        Assert.Equal(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile(2), false, SplitLeftClip, SplitRightClip, true, hub.State.Brightness),
+            recording.Writes[0]);
+        Assert.Equal(Convert.FromHexString("54525958050000000a00ca0c00"), recording.Writes[1]);
+    }
+
+    [Fact]
+    public void Swap_exchanges_the_clips_and_leaves_each_areas_overlay_in_place()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { Sensors = ["cpu-temp"], Color = "black" });
+        hub.SetSplitEnabled(true);
+        recording.Writes.Clear();
+
+        Assert.True(hub.SwapSplitMedia());
+
+        var saved = store.Load().Tryx.Split;
+        Assert.Equal(SplitRightClip, saved.LeftMedia);
+        Assert.Equal(SplitLeftClip, saved.RightMedia);
+        Assert.Equal(["cpu-temp"], saved.Left.Sensors);
+        Assert.Empty(saved.Right.Sensors);
+        Assert.Equal(2, recording.Writes.Count);
+    }
+
+    [Fact]
+    public void Split_overlay_keeps_catalog_sensors_in_menu_order_at_most_three_and_clean_options()
+    {
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(configStore: store);
+
+        hub.SetSplitOverlay(2, new TryxSplitAreaSettings
+        {
+            Sensors = ["gpu-temp", "bogus", "cpu-usage", "cpu-usage", "datetime", "cpu-temp"],
+            Color = "pink",
+            Align = "sideways",
+            Font = "comic",
+            CpuBadge = true,
+        });
+
+        var right = store.Load().Tryx.Split.Right;
+        Assert.Equal(["cpu-temp", "cpu-usage", "gpu-temp"], right.Sensors);
+        Assert.Equal("white", right.Color);
+        Assert.Equal("left", right.Align);
+        Assert.Equal("roboto-regular", right.Font);
+        Assert.True(right.CpuBadge);
+    }
+
+    [Fact]
+    public void Split_state_survives_a_restart()
+    {
+        var store = new InMemoryConfigStore();
+        var first = BuildHub(configStore: store);
+        first.SetSplitMedia(1, SplitLeftClip);
+        first.SetSplitOverlay(1, new TryxSplitAreaSettings { Sensors = ["cpu-power"], Align = "right", GpuBadge = true });
+        first.SetSplitEnabled(true);
+
+        var second = BuildHub(configStore: store);
+
+        Assert.True(second.Split.Enabled);
+        Assert.Equal(SplitLeftClip, second.Split.LeftMedia);
+        Assert.Equal(["cpu-power"], second.Split.Left.Sensors);
+        Assert.Equal("right", second.Split.Left.Align);
+        Assert.True(second.Split.Left.GpuBadge);
+    }
+
+    [Fact]
+    public void One_to_one_clips_stay_out_of_the_full_screen_library()
+    {
+        var recording = new RecordingTransport
+        {
+            AvailableCustomMediaFilenames = ["a.mp4.h264_2240x1080", SplitLeftClip, SplitRightClip],
+            MediaListVersion = 1,
+        };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+
+        Assert.Equal(["a.mp4.h264_2240x1080"], hub.ListCustomMedia());
+        Assert.Equal([SplitLeftClip, SplitRightClip], hub.ListSplitMedia());
+    }
+
+    [Fact]
+    public void Split_mode_heartbeat_resends_the_area_overlay_only_when_there_is_one()
+    {
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitEnabled(true);
+        recording.Writes.Clear();
+
+        hub.SendStateAll();
+        Assert.Empty(recording.Writes);
+
+        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { Sensors = ["cpu-usage"] });
+        recording.Writes.Clear();
+        hub.SendStateAll();
+        Assert.Single(recording.Writes);
+    }
 }
