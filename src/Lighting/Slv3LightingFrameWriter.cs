@@ -506,7 +506,6 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal static int MaxDivisorFor(int frames) => Math.Max(1, frames / (WindowFrames / MaxWindowDivisor));
     // A chain that cannot fit even at the floor is not retried for this long.
     private const double OversizeRetryMs = 10000;
-    private const double FailedUploadRetryMs = 3000;
     // A reduced chain tries one divisor lower this often, so it recovers when the content gets simpler.
     private const double DivisorProbeMs = 60000;
     // Chains probe at offsets within this span, so the larger uploads of a probe do not all land in the same seconds.
@@ -1035,11 +1034,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         else
         {
             _healthUploadsFailed++;
-            // The upload paused the chain's playback, so it is not known to loop a window; retry as intent, under the existing backoff.
+            // The upload paused the chain's playback, so it is not known to loop a window and live frames carry it.
+            // Intent gets one attempt per event: a failure in a busy spell drops it until the spell ends, otherwise it retries.
             st.WindowFirstFrame = long.MinValue;
-            st.IntentPending = true;
-            // Under a busy spell intent is never held, so pace its retries instead.
-            if (_hub.TxThrottled) st.RetryAtMs = UtcNowMs() + FailedUploadRetryMs;
+            st.IntentPending = !_hub.TxThrottled;
             if (!st.Failing) Console.Error.WriteLine($"[lianli-wireless-lighting-writer] {macHex} window upload failed");
         }
         st.Failing = !ok;
@@ -1201,10 +1199,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// </summary>
     internal static void RequestResend(ChainRolling st, double nowMs, bool priority = true)
     {
-        st.WindowFirstFrame = long.MinValue;
-        st.IntentPending = true;
+        if (priority)
+        {
+            // A real revert: the chain no longer plays its window, so it must not be held or covered during a spell.
+            st.WindowFirstFrame = long.MinValue;
+            st.IntentPending = true;
+        }
         if (nowMs < st.RetryAtMs)
         {
+            st.WindowFirstFrame = long.MinValue;
             return;
         }
         st.ForceResend = true;

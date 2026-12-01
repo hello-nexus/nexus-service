@@ -1604,7 +1604,19 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
-    public void A_failed_upload_under_a_busy_spell_backs_off_its_retry_but_not_otherwise()
+    public void A_replay_resend_keeps_the_window_and_adds_no_intent()
+    {
+        var st = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 5 };
+
+        Slv3LightingFrameWriter.RequestResend(st, 1000, priority: false);
+
+        Assert.Equal(5, st.WindowFirstFrame);
+        Assert.False(st.IntentPending);
+        Assert.True(st.ForceResend);
+    }
+
+    [Fact]
+    public void A_failed_intent_upload_in_a_busy_spell_is_not_retried_and_leaves_no_retry_backoff()
     {
         var now = 1_000_000 * TimeSpan.TicksPerMillisecond;
         var (hub, net, _) = Slv3TestHub.CreateConnected(() => now / TimeSpan.TicksPerMillisecond);
@@ -1614,13 +1626,22 @@ public class Slv3LightingFrameWriterTests
         var identify = new Np50IdentifyTracker();
         var writer = new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => now);
         var mac = Convert.ToHexString(FanMac);
-        var calm = new Slv3LightingFrameWriter.ChainRolling { Upload = Task.FromResult(false) };
+        var calm = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 5, Upload = Task.FromResult(false) };
+        calm.IntentPending = true;
         writer.CollectUpload(mac, calm);
-        Assert.Equal(0, calm.RetryAtMs);
+        Assert.True(calm.IntentPending);
 
         SpellOn(hub, net, ref now);
-        var busy = new Slv3LightingFrameWriter.ChainRolling { Upload = Task.FromResult(false) };
+        var busy = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 5, Upload = Task.FromResult(false) };
+        busy.IntentPending = true;
         writer.CollectUpload(mac, busy);
-        Assert.True(busy.RetryAtMs > 0);
+
+        Assert.False(busy.IntentPending);
+        Assert.Equal(long.MinValue, busy.WindowFirstFrame);
+        Assert.Equal(0, busy.RetryAtMs);
+        // A revert right after the failure is not swallowed.
+        Slv3LightingFrameWriter.RequestResend(busy, 1000);
+        Assert.True(busy.IntentPending);
+        Assert.True(busy.ForceResend);
     }
 }
