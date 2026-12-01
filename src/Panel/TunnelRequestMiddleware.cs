@@ -23,6 +23,10 @@ internal static class TunnelRequestMiddleware
         var method = ctx.Request.Method;
         var path = ctx.Request.Path.Value ?? "/";
         var isBundle = PanelTunnelMonitor.IsBundleRequest(method, path);
+        if (PanelTunnelMonitor.IsQshellRecoveringHeartbeat(ctx.Request.Headers[PanelTunnelMonitor.QshellStateHeader].ToString()))
+        {
+            monitor.MarkQshellRecovering();
+        }
         // Read before UseWebSockets would accept the upgrade, so the feature rather than IsWebSocketRequest.
         if (IsWebSocketUpgrade(ctx)) monitor.RequestLog.RecordOpen(method, TunnelRequestLog.SafePath(null, path));
         var started = Stopwatch.GetTimestamp();
@@ -41,7 +45,7 @@ internal static class TunnelRequestMiddleware
         }
         finally
         {
-            if (bundleId != 0) monitor.BundleRequestEnded(bundleId, status < 400);
+            if (bundleId != 0) monitor.BundleRequestEnded(bundleId, BundleSucceeded(status, ctx.RequestAborted.IsCancellationRequested));
             var template = (ctx.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText;
             monitor.RequestLog.Record(
                 method,
@@ -50,6 +54,9 @@ internal static class TunnelRequestMiddleware
                 (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     }
+
+    /// <summary>A download the client dropped midway still reports its status, but did not finish.</summary>
+    internal static bool BundleSucceeded(int status, bool aborted) => status < 400 && !aborted;
 
     internal static bool IsWebSocketUpgrade(HttpContext ctx) =>
         ctx.Features.Get<IHttpUpgradeFeature>()?.IsUpgradableRequest == true

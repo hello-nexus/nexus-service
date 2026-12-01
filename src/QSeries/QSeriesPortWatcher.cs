@@ -972,7 +972,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
             // stream. The gate covers all of that; InstallInProgress covers only
             // the install, and goes blind entirely once a wipe drops the panel off
             // adb and the device target is unregistered.
-            if (FlashActive || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true) continue;
+            if (FlashActive || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true)
+            {
+                _qshellInstallSeen = true;
+                continue;
+            }
 
             // Consumed after the flash guard above, so a reboot requested mid-flash
             // waits for the transport instead of aborting the flash.
@@ -1044,6 +1048,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
         foreach (var key in _qshellVersionCodeBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
         {
             _qshellVersionCodeBySerial.Remove(key);
+        }
+        _pageRecoveryDeferredLogged.RemoveWhere(k => !seenSerials.Contains(k));
+        foreach (var key in _lastQshellProbeBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
+        {
+            _lastQshellProbeBySerial.Remove(key);
         }
         _qshellPresenceUnknownLogged.RemoveWhere(k => !seenSerials.Contains(k));
         _activityMissingBySerial.RemoveWhere(k => !seenSerials.Contains(k));
@@ -2246,7 +2255,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             reason = $"stale panel session: fetched record {sighting.Id}, which is gone";
         }
-        else if (!DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now)
+        else if (!DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "no page socket yet")
                  && StaleSessionDetected(
                      _tunnelMonitor.LastInboundActivityUnixMs,
                      _tunnelMonitor.LastPageSocketUnixMs,
@@ -2374,11 +2383,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>
     /// First qshell versionCode that recovers its own page: a render watchdog from when it sets the page,
-    /// reload with backoff, and a remount on renderer death (hello-nexus/hyte-qseries-android, 0.1.7).
-    /// From here the panel app owns page-level recovery and the service reboots only for transport
-    /// symptoms, or as a last resort after <see cref="QshellPageRecoveryLastResort"/>.
+    /// reload with backoff, and a remount on renderer death (hello-nexus/hyte-qseries-android, 0.1.7). It
+    /// also sends a recovering heartbeat while its page is not rendered. From here the panel app owns
+    /// page-level recovery and the service reboots only for transport symptoms, or as a last resort after
+    /// <see cref="QshellPageRecoveryLastResort"/>.
     /// </summary>
     internal const int QshellSelfRecoveringVersionCode = 8;
+
+    /// <summary>How recent a recovering heartbeat must be for qshell to count as recovering; spans several heartbeats.</summary>
+    internal static readonly TimeSpan QshellRecoveringGrace = TimeSpan.FromSeconds(30);
 
     /// <summary>
     /// Longest the service defers page-level reboots to a self-recovering qshell: its watchdog plus its
@@ -2388,29 +2401,44 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>
     /// True when a page-level symptom (no page socket, stranded page) belongs to qshell: it is new enough
-    /// to recover its page, its own traffic still reaches the tunnel (so the transport works), and the
-    /// last-resort bound has not passed. Unknown or older versions keep the service-side page gates.
+    /// to recover its page, it announced recovery within <see cref="QshellRecoveringGrace"/>, and the
+    /// last-resort bound has not passed. A rendered page sends no heartbeat, so one whose socket never
+    /// authenticates keeps the normal stale-session path. Unknown or older versions keep the service gates.
     /// </summary>
-    internal static bool QshellOwnsPageRecovery(int? versionCode, long lastInboundMs, long nowMs, TimeSpan sinceFirstSeen) =>
+    internal static bool QshellOwnsPageRecovery(int? versionCode, long lastRecoveringMs, long nowMs, TimeSpan sinceFirstSeen) =>
         versionCode >= QshellSelfRecoveringVersionCode
-        && nowMs - lastInboundMs < (long)TunnelSilenceGrace.TotalMilliseconds
+        && nowMs - lastRecoveringMs < (long)QshellRecoveringGrace.TotalMilliseconds
         && sinceFirstSeen < QshellPageRecoveryLastResort;
 
-    private bool DefersPageRecoveryToQshell(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now)
+    private bool DefersPageRecoveryToQshell(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now, string symptom)
     {
         if (_tunnelMonitor is null) return false;
         var version = _qshellVersionCodeBySerial.TryGetValue(serial, out var v) ? v : (int?)null;
-        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastInboundActivityUnixMs, now.ToUnixTimeMilliseconds(), now - firstSeenAt))
+        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastQshellRecoveringUnixMs, now.ToUnixTimeMilliseconds(), now - firstSeenAt))
         {
             return false;
         }
         if (_pageRecoveryDeferredLogged.Add(serial))
         {
             ServiceLog.Info(
-                $"[qseries-port-watcher] {serial}: no page socket yet, but qshell versionCode={version} recovers its own page and its traffic reaches the tunnel; deferring any reboot for up to {QshellPageRecoveryLastResort.TotalMinutes:F0} min");
+                $"[qseries-port-watcher] {serial}: {symptom}, but qshell versionCode={version} reports it is recovering its own page; deferring any reboot for up to {QshellPageRecoveryLastResort.TotalMinutes:F0} min");
         }
         return true;
     }
+
+    /// <summary>Spacing of version re-probes while the installed version is unknown or qshell absent.</summary>
+    internal static readonly TimeSpan QshellVersionReprobeInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Whether to read the qshell versionCode again: it is missing or not installed (an early-boot probe can
+    /// leave it unknown, a later install can add it), rate-limited, or an install just finished (an in-place
+    /// upgrade keeps a stale value).
+    /// </summary>
+    internal static bool ShouldReprobeQshellVersion(int? known, TimeSpan sinceLastProbe, bool installFinished) =>
+        installFinished || ((known is null or < 0) && sinceLastProbe >= QshellVersionReprobeInterval);
+
+    private readonly Dictionary<string, DateTimeOffset> _lastQshellProbeBySerial = new(StringComparer.Ordinal);
+    private bool _qshellInstallSeen;
 
     private readonly HashSet<string> _pageRecoveryDeferredLogged = new(StringComparer.Ordinal);
 
@@ -2543,6 +2571,18 @@ public sealed class QSeriesPortWatcher : BackgroundService
             // check below establishes neither.
             await ProbeQshellPresenceAsync(device, "panel attached", ct);
         }
+        else
+        {
+            var knownVersion = _qshellVersionCodeBySerial.TryGetValue(device.Serial, out var kv) ? kv : (int?)null;
+            var sinceProbe = _lastQshellProbeBySerial.TryGetValue(device.Serial, out var probedAt)
+                ? DateTimeOffset.UtcNow - probedAt
+                : TimeSpan.MaxValue;
+            if (ShouldReprobeQshellVersion(knownVersion, sinceProbe, _qshellInstallSeen))
+            {
+                _qshellInstallSeen = false;
+                await ProbeQshellPresenceAsync(device, "version re-probe", ct);
+            }
+        }
 
         // Device-side grep narrows the verbose dumpsys (busybox grep present on
         // Q-series Android 11).
@@ -2667,6 +2707,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private async Task<QshellPresence> ProbeQshellPresenceAsync(DeviceData device, string reason, CancellationToken ct)
     {
+        _lastQshellProbeBySerial[device.Serial] = DateTimeOffset.UtcNow;
         var receiver = new ConsoleOutputReceiver();
         string output;
         try
@@ -3541,7 +3582,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
 
         // A self-recovering qshell reloads its own page; reboot only once its traffic stops reaching the tunnel.
-        if (DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now)) return;
+        if (DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "page not connected and not proven stranded")) return;
 
         if (ResetBudgetForResume(
                 device.Serial,

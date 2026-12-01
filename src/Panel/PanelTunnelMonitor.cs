@@ -110,6 +110,23 @@ public sealed class PanelTunnelMonitor
         return false;
     }
 
+    /// <summary>Header a self-recovering qshell adds to its <c>GET /ping</c> while its page is not rendered.</summary>
+    internal const string QshellStateHeader = "X-Nexus-Qshell";
+
+    internal const string QshellRecoveringValue = "recovering";
+
+    /// <summary>True only for the explicit recovering heartbeat; no other request or traffic counts.</summary>
+    internal static bool IsQshellRecoveringHeartbeat(string? headerValue) =>
+        string.Equals(headerValue?.Trim(), QshellRecoveringValue, StringComparison.OrdinalIgnoreCase);
+
+    private long _lastQshellRecoveringUnixMs;
+
+    /// <summary>Unix ms of the last recovering heartbeat on the tunnel listener; 0 when none since service start.</summary>
+    public long LastQshellRecoveringUnixMs => Interlocked.Read(ref _lastQshellRecoveringUnixMs);
+
+    public void MarkQshellRecovering() =>
+        Interlocked.Exchange(ref _lastQshellRecoveringUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
     /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>
     public TunnelRequestLog RequestLog { get; } = new();
 

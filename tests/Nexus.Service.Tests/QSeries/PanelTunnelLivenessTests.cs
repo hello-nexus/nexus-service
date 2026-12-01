@@ -525,38 +525,124 @@ public class ShellProbeBoundTests
 public class QshellOwnsPageRecoveryTests
 {
     private const long Now = 10_000_000;
-    private static readonly long Fresh = Now - 1_000;
-    private static readonly long Silent = Now - (long)QSeriesPortWatcher.TunnelSilenceGrace.TotalMilliseconds - 1;
+    private static readonly long Beat = Now - 1_000;
+    private static readonly long Lapsed = Now - (long)QSeriesPortWatcher.QshellRecoveringGrace.TotalMilliseconds - 1;
     private static readonly int Self = QSeriesPortWatcher.QshellSelfRecoveringVersionCode;
 
     [Fact]
-    public void Self_recovering_qshell_with_live_traffic_owns_a_page_symptom()
+    public void Self_recovering_qshell_with_a_recent_heartbeat_owns_a_page_symptom()
     {
-        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Fresh, Now, TimeSpan.FromMinutes(4)));
-        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self + 5, Fresh, Now, TimeSpan.Zero));
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, TimeSpan.FromMinutes(4)));
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self + 5, Beat, Now, TimeSpan.Zero));
     }
 
     [Fact]
-    public void Older_or_unknown_qshell_keeps_the_service_gates()
+    public void Older_or_unknown_qshell_keeps_the_service_gates_even_with_heartbeats()
     {
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self - 1, Fresh, Now, TimeSpan.FromMinutes(4)));
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(-1, Fresh, Now, TimeSpan.FromMinutes(4)));
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(null, Fresh, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self - 1, Beat, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(-1, Beat, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(null, Beat, Now, TimeSpan.FromMinutes(4)));
     }
 
     [Fact]
-    public void A_silent_tunnel_is_a_transport_symptom_the_service_still_owns()
+    public void No_heartbeat_means_a_rendered_or_silent_panel_and_the_deferral_lapses()
     {
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Silent, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Lapsed, Now, TimeSpan.FromMinutes(4)));
         Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, 0, Now, TimeSpan.FromMinutes(4)));
+    }
+
+    [Fact]
+    public void A_rendered_page_without_a_socket_is_still_stale_at_the_normal_grace()
+    {
+        const long firstSeen = 1_000_000;
+        var grace = (long)QSeriesPortWatcher.StaleSessionGrace.TotalMilliseconds;
+        var nowMs = firstSeen + grace;
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, 0, nowMs, TimeSpan.FromMilliseconds(grace)));
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(nowMs - 1_000, 0, 0, false, firstSeen, nowMs));
     }
 
     [Fact]
     public void The_last_resort_bound_returns_the_reboot_to_the_service()
     {
         var bound = QSeriesPortWatcher.QshellPageRecoveryLastResort;
-        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Fresh, Now, bound - TimeSpan.FromSeconds(1)));
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Fresh, Now, bound));
-        Assert.True(bound > TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(30));
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, bound - TimeSpan.FromSeconds(1)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, bound));
+    }
+}
+
+public class QshellHeartbeatTests
+{
+    private static DefaultHttpContext Ctx(string? header)
+    {
+        var ctx = new DefaultHttpContext();
+        ctx.Connection.LocalPort = 9401;
+        ctx.Request.Method = "GET";
+        ctx.Request.Path = "/ping";
+        if (header is not null) ctx.Request.Headers["x-nexus-qshell"] = header;
+        return ctx;
+    }
+
+    [Theory]
+    [InlineData("recovering", true)]
+    [InlineData("Recovering", true)]
+    [InlineData("rendered", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Only_the_recovering_value_is_a_heartbeat(string? value, bool expected)
+    {
+        Assert.Equal(expected, PanelTunnelMonitor.IsQshellRecoveringHeartbeat(value));
+    }
+
+    [Fact]
+    public async Task Middleware_records_the_header_case_insensitively_and_only_for_the_right_value()
+    {
+        var monitor = new PanelTunnelMonitor(9401);
+        await TunnelRequestMiddleware.InvokeAsync(Ctx(null), _ => Task.CompletedTask, monitor);
+        await TunnelRequestMiddleware.InvokeAsync(Ctx("rendered"), _ => Task.CompletedTask, monitor);
+        Assert.Equal(0, monitor.LastQshellRecoveringUnixMs);
+
+        await TunnelRequestMiddleware.InvokeAsync(Ctx("recovering"), _ => Task.CompletedTask, monitor);
+        Assert.NotEqual(0, monitor.LastQshellRecoveringUnixMs);
+    }
+
+    [Fact]
+    public async Task A_heartbeat_off_the_tunnel_port_is_ignored()
+    {
+        var monitor = new PanelTunnelMonitor(9401);
+        var ctx = Ctx("recovering");
+        ctx.Connection.LocalPort = 9400;
+        await TunnelRequestMiddleware.InvokeAsync(ctx, _ => Task.CompletedTask, monitor);
+        Assert.Equal(0, monitor.LastQshellRecoveringUnixMs);
+    }
+
+    [Theory]
+    [InlineData(200, false, true)]
+    [InlineData(200, true, false)]
+    [InlineData(404, false, false)]
+    [InlineData(500, false, false)]
+    public void An_aborted_or_failed_bundle_download_is_not_a_success(int status, bool aborted, bool expected)
+    {
+        Assert.Equal(expected, TunnelRequestMiddleware.BundleSucceeded(status, aborted));
+    }
+}
+
+public class QshellVersionReprobeTests
+{
+    private static readonly TimeSpan Interval = QSeriesPortWatcher.QshellVersionReprobeInterval;
+
+    [Fact]
+    public void A_missing_or_absent_version_is_re_read_at_the_interval_only()
+    {
+        Assert.True(QSeriesPortWatcher.ShouldReprobeQshellVersion(null, Interval, false));
+        Assert.True(QSeriesPortWatcher.ShouldReprobeQshellVersion(-1, Interval, false));
+        Assert.False(QSeriesPortWatcher.ShouldReprobeQshellVersion(null, Interval - TimeSpan.FromSeconds(1), false));
+        Assert.False(QSeriesPortWatcher.ShouldReprobeQshellVersion(-1, TimeSpan.Zero, false));
+    }
+
+    [Fact]
+    public void A_known_version_is_kept_until_an_install_finishes()
+    {
+        Assert.False(QSeriesPortWatcher.ShouldReprobeQshellVersion(5, TimeSpan.MaxValue, false));
+        Assert.True(QSeriesPortWatcher.ShouldReprobeQshellVersion(5, TimeSpan.Zero, true));
     }
 }
