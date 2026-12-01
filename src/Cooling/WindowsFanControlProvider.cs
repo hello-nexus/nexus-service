@@ -259,7 +259,10 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
                 {
                     if (m.AmdBlocked is null) m.ControlSensor.Control.SetDefault();
                 }
-                else if (!amd.TryRelease(AmdReleaseWait)) ServiceLog.Warn($"[fan-control] {m.Id}: ADLX busy, release skipped");
+                else if (!amd.TryRelease(AmdReleaseWait))
+                {
+                    ServiceLog.Warn($"[fan-control] {m.Id}: ADLX busy, release skipped");
+                }
             }
             catch { /* swallow */ }
         }
