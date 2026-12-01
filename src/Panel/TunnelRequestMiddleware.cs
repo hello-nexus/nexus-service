@@ -22,14 +22,15 @@ internal static class TunnelRequestMiddleware
         }
         var method = ctx.Request.Method;
         var path = ctx.Request.Path.Value ?? "/";
-        var isBundle = PanelTunnelMonitor.IsBundleRequest(path);
-        if (isBundle) monitor.MarkBundleActivity();
+        var isBundle = PanelTunnelMonitor.IsBundleRequest(method, path);
         // Read before UseWebSockets would accept the upgrade, so the feature rather than IsWebSocketRequest.
         if (IsWebSocketUpgrade(ctx)) monitor.RequestLog.RecordOpen(method, TunnelRequestLog.SafePath(null, path));
         var started = Stopwatch.GetTimestamp();
         var status = StatusCodes.Status500InternalServerError;
+        long bundleId = 0;
         try
         {
+            if (isBundle) bundleId = monitor.BundleRequestStarted();
             await next(ctx);
             status = ctx.Response.StatusCode;
         }
@@ -40,7 +41,7 @@ internal static class TunnelRequestMiddleware
         }
         finally
         {
-            if (isBundle && status < 400) monitor.MarkBundleActivity();
+            if (bundleId != 0) monitor.BundleRequestEnded(bundleId, status < 400);
             var template = (ctx.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText;
             monitor.RequestLog.Record(
                 method,

@@ -121,7 +121,7 @@ public class PanelContactedSinceTests
     public void A_bundle_fetch_holds_the_reboot_off_until_the_quiet_window_passes()
     {
         var monitor = Monitor();
-        monitor.MarkBundleActivity();
+        monitor.BundleRequestEnded(monitor.BundleRequestStarted(), true);
         Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
         var later = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
         Assert.False(monitor.PageLoading(later));
@@ -134,20 +134,36 @@ public class PanelContactedSinceTests
     }
 
     [Theory]
-    [InlineData("/assets/index-abc.js", true)]
-    [InlineData("/Assets/chunk.css", true)]
-    [InlineData("/", false)]
-    [InlineData("/index.html", false)]
-    [InlineData("/ready", false)]
-    [InlineData("/hardware/profile", false)]
-    [InlineData("/panel/phone/x", false)]
-    [InlineData("/panel/devices", false)]
-    [InlineData("/ping", false)]
-    [InlineData("/assetsx", false)]
-    [InlineData("/ws", false)]
-    public void Only_static_bundle_requests_count_as_loading(string path, bool bundle)
+    [InlineData("GET", "/assets/index-abc.js", true)]
+    [InlineData("GET", "/Assets/chunk.css", true)]
+    [InlineData("HEAD", "/assets/index-abc.js", false)]
+    [InlineData("GET", "/assets/devices/fan.png", false)]
+    [InlineData("GET", "/assets/brands/x.svg", false)]
+    [InlineData("GET", "/", false)]
+    [InlineData("GET", "/index.html", false)]
+    [InlineData("GET", "/ready", false)]
+    [InlineData("GET", "/hardware/profile", false)]
+    [InlineData("GET", "/panel/phone/x", false)]
+    [InlineData("POST", "/panel/devices", false)]
+    [InlineData("GET", "/ping", false)]
+    [InlineData("GET", "/assetsx.js", false)]
+    [InlineData("GET", "/ws", false)]
+    public void Only_bundle_code_gets_count_as_loading(string method, string path, bool bundle)
     {
-        Assert.Equal(bundle, PanelTunnelMonitor.IsBundleRequest(path));
+        Assert.Equal(bundle, PanelTunnelMonitor.IsBundleRequest(method, path));
+    }
+
+    [Fact]
+    public void A_bundle_download_in_flight_holds_loading_past_the_quiet_window_but_ages_out()
+    {
+        var monitor = Monitor();
+        var id = monitor.BundleRequestStarted();
+        var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var pastQuiet = start + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
+        Assert.True(monitor.PageLoading(pastQuiet));
+        Assert.False(monitor.PageLoading(start + (long)PanelTunnelMonitor.BundleInFlightCap.TotalMilliseconds + 1));
+        monitor.BundleRequestEnded(id, false);
+        Assert.False(monitor.PageLoading(pastQuiet));
     }
 
     [Fact]
@@ -166,7 +182,7 @@ public class PanelContactedSinceTests
     }
 
     [Fact]
-    public async Task Middleware_stamps_a_bundle_request_and_rethrows_without_leaking_state()
+    public async Task Middleware_rethrows_and_leaves_no_in_flight_bundle_request()
     {
         var monitor = new PanelTunnelMonitor(9401);
         var ctx = new DefaultHttpContext();
@@ -175,7 +191,8 @@ public class PanelContactedSinceTests
         ctx.Request.Path = "/assets/app.js";
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             TunnelRequestMiddleware.InvokeAsync(ctx, _ => throw new InvalidOperationException(), monitor));
-        Assert.True(monitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        var pastQuiet = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
+        Assert.False(monitor.PageLoading(pastQuiet));
     }
 
     private sealed class Upgradable : Microsoft.AspNetCore.Http.Features.IHttpUpgradeFeature
@@ -502,5 +519,44 @@ public class ShellProbeBoundTests
         Assert.True(QSeriesPortWatcher.ShellProbeTimeout < TimedAdbClient.CallTimeout);
         await Assert.ThrowsAsync<TimeoutException>(() => TimedAdbClient.Bounded<string>(
             "probe", TimeSpan.FromMilliseconds(50), async t => { await Task.Delay(Timeout.Infinite, t); return ""; }, default));
+    }
+}
+
+public class QshellOwnsPageRecoveryTests
+{
+    private const long Now = 10_000_000;
+    private static readonly long Fresh = Now - 1_000;
+    private static readonly long Silent = Now - (long)QSeriesPortWatcher.TunnelSilenceGrace.TotalMilliseconds - 1;
+    private static readonly int Self = QSeriesPortWatcher.QshellSelfRecoveringVersionCode;
+
+    [Fact]
+    public void Self_recovering_qshell_with_live_traffic_owns_a_page_symptom()
+    {
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Fresh, Now, TimeSpan.FromMinutes(4)));
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self + 5, Fresh, Now, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void Older_or_unknown_qshell_keeps_the_service_gates()
+    {
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self - 1, Fresh, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(-1, Fresh, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(null, Fresh, Now, TimeSpan.FromMinutes(4)));
+    }
+
+    [Fact]
+    public void A_silent_tunnel_is_a_transport_symptom_the_service_still_owns()
+    {
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Silent, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, 0, Now, TimeSpan.FromMinutes(4)));
+    }
+
+    [Fact]
+    public void The_last_resort_bound_returns_the_reboot_to_the_service()
+    {
+        var bound = QSeriesPortWatcher.QshellPageRecoveryLastResort;
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Fresh, Now, bound - TimeSpan.FromSeconds(1)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Fresh, Now, bound));
+        Assert.True(bound > TimeSpan.FromMinutes(3) + TimeSpan.FromSeconds(30));
     }
 }

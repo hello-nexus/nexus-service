@@ -2246,7 +2246,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             reason = $"stale panel session: fetched record {sighting.Id}, which is gone";
         }
-        else if (StaleSessionDetected(
+        else if (!DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now)
+                 && StaleSessionDetected(
                      _tunnelMonitor.LastInboundActivityUnixMs,
                      _tunnelMonitor.LastPageSocketUnixMs,
                      _tunnelMonitor.AuthenticatedSockets,
@@ -2352,8 +2353,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>
     /// Grace after first sighting before an escalation reboot when the panel cannot
     /// be proven stranded sooner (<see cref="StrandedBeforeGrace"/>): a cold
-    /// bootstrap loads the SPA and opens its socket over USB-FFS in ~2 min, and a
-    /// page still fetching holds the reboot off through its requests.
+    /// bootstrap loads the SPA and opens its socket over USB-FFS within it, and a
+    /// page still fetching its code bundle (<see cref="Nexus.Service.Panel.PanelTunnelMonitor.PageLoading"/>)
+    /// holds the reboot off.
     /// </summary>
     private static readonly TimeSpan EscalationGrace = TimeSpan.FromSeconds(180);
 
@@ -2369,6 +2371,48 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// out of boot loaded the panel page 17 s after <c>am start</c>.
     /// </summary>
     internal static readonly TimeSpan QshellBootstrapStartBound = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// First qshell versionCode that recovers its own page: a render watchdog from when it sets the page,
+    /// reload with backoff, and a remount on renderer death (hello-nexus/hyte-qseries-android, 0.1.7).
+    /// From here the panel app owns page-level recovery and the service reboots only for transport
+    /// symptoms, or as a last resort after <see cref="QshellPageRecoveryLastResort"/>.
+    /// </summary>
+    internal const int QshellSelfRecoveringVersionCode = 8;
+
+    /// <summary>
+    /// Longest the service defers page-level reboots to a self-recovering qshell: its watchdog plus its
+    /// reload backoff cap make one recovery cycle a few minutes, so this spans several full cycles.
+    /// </summary>
+    internal static readonly TimeSpan QshellPageRecoveryLastResort = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// True when a page-level symptom (no page socket, stranded page) belongs to qshell: it is new enough
+    /// to recover its page, its own traffic still reaches the tunnel (so the transport works), and the
+    /// last-resort bound has not passed. Unknown or older versions keep the service-side page gates.
+    /// </summary>
+    internal static bool QshellOwnsPageRecovery(int? versionCode, long lastInboundMs, long nowMs, TimeSpan sinceFirstSeen) =>
+        versionCode >= QshellSelfRecoveringVersionCode
+        && nowMs - lastInboundMs < (long)TunnelSilenceGrace.TotalMilliseconds
+        && sinceFirstSeen < QshellPageRecoveryLastResort;
+
+    private bool DefersPageRecoveryToQshell(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now)
+    {
+        if (_tunnelMonitor is null) return false;
+        var version = _qshellVersionCodeBySerial.TryGetValue(serial, out var v) ? v : (int?)null;
+        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastInboundActivityUnixMs, now.ToUnixTimeMilliseconds(), now - firstSeenAt))
+        {
+            return false;
+        }
+        if (_pageRecoveryDeferredLogged.Add(serial))
+        {
+            ServiceLog.Info(
+                $"[qseries-port-watcher] {serial}: no page socket yet, but qshell versionCode={version} recovers its own page and its traffic reaches the tunnel; deferring any reboot for up to {QshellPageRecoveryLastResort.TotalMinutes:F0} min");
+        }
+        return true;
+    }
+
+    private readonly HashSet<string> _pageRecoveryDeferredLogged = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Whether a panel silent since first sighting is stranded before
@@ -3495,6 +3539,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _postRebootReenumSerials.Remove(device.Serial);
             return;
         }
+
+        // A self-recovering qshell reloads its own page; reboot only once its traffic stops reaching the tunnel.
+        if (DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now)) return;
 
         if (ResetBudgetForResume(
                 device.Serial,

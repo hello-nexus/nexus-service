@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Threading;
 using Microsoft.AspNetCore.Http;
 
@@ -60,23 +61,54 @@ public sealed class PanelTunnelMonitor
     public bool PageLiveSince(long sinceUnixMs) => AuthenticatedSockets > 0 || LastPageSocketUnixMs >= sinceUnixMs;
 
     /// <summary>
-    /// The SPA bundle: static <c>/assets/*</c> files, which the page fetches once while loading and which
-    /// nothing polls. The root document, <c>/index.html</c> (the loaded page's build-reload poll), public
-    /// probes and authenticated API calls do not prove a page is mid-load and never count.
+    /// The SPA's code bundle: GET of a static <c>/assets/*.js</c> or <c>*.css</c> file, which a page fetches
+    /// while loading. The root document, <c>/index.html</c> (the loaded page's build-reload poll), icon and
+    /// image assets a loaded page keeps fetching, HEAD probes, public probes and API calls do not prove a
+    /// page is mid-load and never count.
     /// </summary>
-    internal static bool IsBundleRequest(string path) => path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase);
+    internal static bool IsBundleRequest(string method, string path) =>
+        HttpMethods.IsGet(method)
+        && path.StartsWith("/assets/", StringComparison.OrdinalIgnoreCase)
+        && (path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".css", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Longest an in-flight bundle request keeps counting; a hung one ages out.</summary>
+    internal static readonly TimeSpan BundleInFlightCap = TimeSpan.FromMinutes(5);
+
+    private long _bundleRequestSeq;
+    private readonly ConcurrentDictionary<long, long> _bundleInFlight = new();
+
+    /// <summary>A bundle request started; pass the id to <see cref="BundleRequestEnded"/>.</summary>
+    public long BundleRequestStarted()
+    {
+        var id = Interlocked.Increment(ref _bundleRequestSeq);
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        _bundleInFlight[id] = now;
+        Interlocked.Exchange(ref _lastBundleRequestUnixMs, now);
+        return id;
+    }
+
+    /// <summary>The request ended; only a success restamps the quiet window.</summary>
+    public void BundleRequestEnded(long id, bool succeeded)
+    {
+        _bundleInFlight.TryRemove(id, out _);
+        if (succeeded) Interlocked.Exchange(ref _lastBundleRequestUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    }
 
     /// <summary>
-    /// A bundle request started, or finished with a success: the page is still fetching its bundle.
-    /// Only these stamps count, so a page whose bundle fails or hangs holds off its recovery for at
-    /// most the quiet window.
+    /// True while a bundle request is in flight (younger than <see cref="BundleInFlightCap"/>) or one
+    /// started or succeeded within <see cref="PageRequestQuiet"/>: a page mid-load over a slow link,
+    /// including a download that outlasts the quiet window.
     /// </summary>
-    public void MarkBundleActivity() =>
-        Interlocked.Exchange(ref _lastBundleRequestUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-
-    /// <summary>True when a bundle request started or succeeded within <see cref="PageRequestQuiet"/>: a page mid-load over a slow link.</summary>
-    public bool PageLoading(long nowUnixMs) =>
-        nowUnixMs - Interlocked.Read(ref _lastBundleRequestUnixMs) < (long)PageRequestQuiet.TotalMilliseconds;
+    public bool PageLoading(long nowUnixMs)
+    {
+        if (nowUnixMs - Interlocked.Read(ref _lastBundleRequestUnixMs) < (long)PageRequestQuiet.TotalMilliseconds) return true;
+        var cap = (long)BundleInFlightCap.TotalMilliseconds;
+        foreach (var startedMs in _bundleInFlight.Values)
+        {
+            if (nowUnixMs - startedMs < cap) return true;
+        }
+        return false;
+    }
 
     /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>
     public TunnelRequestLog RequestLog { get; } = new();
