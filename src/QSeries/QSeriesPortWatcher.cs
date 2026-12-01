@@ -936,6 +936,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
 
         var seenSerials = new HashSet<string>(StringComparer.Ordinal);
+        _onlineQSeriesPanelCount = DistinctPanelCount(
+            deviceList
+                .Where(d => !string.IsNullOrEmpty(d.Serial) && d.State == DeviceState.Online && IsQSeries(d))
+                .Select(d => d.Serial),
+            _promoted.Select(kv => (kv.Key, $"{kv.Value.IpAddress}:{kv.Value.Port}")));
 
         // Promote any not-yet-promoted online USB Q-series to TCP before applying the
         // reverse, so it lands on the transport that survives USB hiccups.
@@ -974,7 +979,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             // adb and the device target is unregistered.
             if (FlashActive || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true)
             {
-                _qshellInstallSeen = true;
+                _qshellReprobeAfterInstall.Add(device.Serial);
                 continue;
             }
 
@@ -1050,6 +1055,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _qshellVersionCodeBySerial.Remove(key);
         }
         _pageRecoveryDeferredLogged.RemoveWhere(k => !seenSerials.Contains(k));
+        _qshellReprobeAfterInstall.RemoveWhere(k => !seenSerials.Contains(k));
         foreach (var key in _lastQshellProbeBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
         {
             _lastQshellProbeBySerial.Remove(key);
@@ -2404,17 +2410,38 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// to recover its page, it announced recovery within <see cref="QshellRecoveringGrace"/>, and the
     /// last-resort bound has not passed. A rendered page sends no heartbeat, so one whose socket never
     /// authenticates keeps the normal stale-session path. Unknown or older versions keep the service gates.
+    /// The heartbeat is host-wide: every panel reverses to the same tunnel port and qshell does not know its
+    /// adb serial, so with two or more panels attached one panel's heartbeat cannot be attributed and never
+    /// defers another's reboot (the service gates apply to all of them).
     /// </summary>
-    internal static bool QshellOwnsPageRecovery(int? versionCode, long lastRecoveringMs, long nowMs, TimeSpan sinceFirstSeen) =>
-        versionCode >= QshellSelfRecoveringVersionCode
+    internal static bool QshellOwnsPageRecovery(int? versionCode, long lastRecoveringMs, long nowMs, TimeSpan sinceFirstSeen, int attachedPanels) =>
+        attachedPanels == 1
+        && versionCode >= QshellSelfRecoveringVersionCode
         && nowMs - lastRecoveringMs < (long)QshellRecoveringGrace.TotalMilliseconds
         && sinceFirstSeen < QshellPageRecoveryLastResort;
+
+    /// <summary>Distinct Q-series panels online this tick; set before the per-device passes.</summary>
+    private int _onlineQSeriesPanelCount;
+
+    /// <summary>
+    /// Distinct panels among the online Q-series serials. A promoted panel is online as both its USB
+    /// serial and its TCP serial, which count once.
+    /// </summary>
+    internal static int DistinctPanelCount(IEnumerable<string> onlineSerials, IEnumerable<(string UsbSerial, string TcpSerial)> promotions)
+    {
+        var online = new HashSet<string>(onlineSerials, StringComparer.Ordinal);
+        foreach (var (usb, tcp) in promotions)
+        {
+            if (online.Contains(usb)) online.Remove(tcp);
+        }
+        return online.Count;
+    }
 
     private bool DefersPageRecoveryToQshell(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now, string symptom)
     {
         if (_tunnelMonitor is null) return false;
         var version = _qshellVersionCodeBySerial.TryGetValue(serial, out var v) ? v : (int?)null;
-        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastQshellRecoveringUnixMs, now.ToUnixTimeMilliseconds(), now - firstSeenAt))
+        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastQshellRecoveringUnixMs, now.ToUnixTimeMilliseconds(), now - firstSeenAt, _onlineQSeriesPanelCount))
         {
             return false;
         }
@@ -2438,7 +2465,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
         installFinished || ((known is null or < 0) && sinceLastProbe >= QshellVersionReprobeInterval);
 
     private readonly Dictionary<string, DateTimeOffset> _lastQshellProbeBySerial = new(StringComparer.Ordinal);
-    private bool _qshellInstallSeen;
+
+    /// <summary>Serials with an install seen since their last conclusive version read; cleared by an Installed or Absent result.</summary>
+    private readonly HashSet<string> _qshellReprobeAfterInstall = new(StringComparer.Ordinal);
 
     private readonly HashSet<string> _pageRecoveryDeferredLogged = new(StringComparer.Ordinal);
 
@@ -2569,7 +2598,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
             // One authoritative read per attach: anchors the escalation gate before
             // EscalationGrace can elapse, and records the app version. The focus
             // check below establishes neither.
-            await ProbeQshellPresenceAsync(device, "panel attached", ct);
+            var attached = await ProbeQshellPresenceAsync(device, "panel attached", ct);
+            if (attached != QshellPresence.Unknown) _qshellReprobeAfterInstall.Remove(device.Serial);
         }
         else
         {
@@ -2577,10 +2607,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
             var sinceProbe = _lastQshellProbeBySerial.TryGetValue(device.Serial, out var probedAt)
                 ? DateTimeOffset.UtcNow - probedAt
                 : TimeSpan.MaxValue;
-            if (ShouldReprobeQshellVersion(knownVersion, sinceProbe, _qshellInstallSeen))
+            if (ShouldReprobeQshellVersion(knownVersion, sinceProbe, _qshellReprobeAfterInstall.Contains(device.Serial)))
             {
-                _qshellInstallSeen = false;
-                await ProbeQshellPresenceAsync(device, "version re-probe", ct);
+                var reprobed = await ProbeQshellPresenceAsync(device, "version re-probe", ct);
+                if (reprobed != QshellPresence.Unknown) _qshellReprobeAfterInstall.Remove(device.Serial);
             }
         }
 
@@ -3581,8 +3611,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
             return;
         }
 
-        // A self-recovering qshell reloads its own page; reboot only once its traffic stops reaching the tunnel.
-        if (DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "page not connected and not proven stranded")) return;
+        // A self-recovering qshell reloads its own page while it sends the recovering heartbeat.
+        if (DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "the page is not connected")) return;
 
         if (ResetBudgetForResume(
                 device.Serial,

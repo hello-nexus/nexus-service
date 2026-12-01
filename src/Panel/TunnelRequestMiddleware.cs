@@ -23,7 +23,7 @@ internal static class TunnelRequestMiddleware
         var method = ctx.Request.Method;
         var path = ctx.Request.Path.Value ?? "/";
         var isBundle = PanelTunnelMonitor.IsBundleRequest(method, path);
-        if (PanelTunnelMonitor.IsQshellRecoveringHeartbeat(ctx.Request.Headers[PanelTunnelMonitor.QshellStateHeader].ToString()))
+        if (PanelTunnelMonitor.IsQshellRecoveringHeartbeat(method, path, ctx.Request.Headers[PanelTunnelMonitor.QshellStateHeader].ToString()))
         {
             monitor.MarkQshellRecovering();
         }

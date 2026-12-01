@@ -115,9 +115,11 @@ public sealed class PanelTunnelMonitor
 
     internal const string QshellRecoveringValue = "recovering";
 
-    /// <summary>True only for the explicit recovering heartbeat; no other request or traffic counts.</summary>
-    internal static bool IsQshellRecoveringHeartbeat(string? headerValue) =>
-        string.Equals(headerValue?.Trim(), QshellRecoveringValue, StringComparison.OrdinalIgnoreCase);
+    /// <summary>True only for qshell's explicit heartbeat: <c>GET /ping</c> carrying the recovering state header.</summary>
+    internal static bool IsQshellRecoveringHeartbeat(string method, string path, string? headerValue) =>
+        HttpMethods.IsGet(method)
+        && string.Equals(path.Length > 1 ? path.TrimEnd('/') : path, "/ping", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(headerValue?.Trim(), QshellRecoveringValue, StringComparison.OrdinalIgnoreCase);
 
     private long _lastQshellRecoveringUnixMs;
 

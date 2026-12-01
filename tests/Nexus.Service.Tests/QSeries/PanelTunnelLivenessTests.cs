@@ -532,23 +532,23 @@ public class QshellOwnsPageRecoveryTests
     [Fact]
     public void Self_recovering_qshell_with_a_recent_heartbeat_owns_a_page_symptom()
     {
-        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, TimeSpan.FromMinutes(4)));
-        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self + 5, Beat, Now, TimeSpan.Zero));
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, TimeSpan.FromMinutes(4), 1));
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self + 5, Beat, Now, TimeSpan.Zero, 1));
     }
 
     [Fact]
     public void Older_or_unknown_qshell_keeps_the_service_gates_even_with_heartbeats()
     {
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self - 1, Beat, Now, TimeSpan.FromMinutes(4)));
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(-1, Beat, Now, TimeSpan.FromMinutes(4)));
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(null, Beat, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self - 1, Beat, Now, TimeSpan.FromMinutes(4), 1));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(-1, Beat, Now, TimeSpan.FromMinutes(4), 1));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(null, Beat, Now, TimeSpan.FromMinutes(4), 1));
     }
 
     [Fact]
     public void No_heartbeat_means_a_rendered_or_silent_panel_and_the_deferral_lapses()
     {
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Lapsed, Now, TimeSpan.FromMinutes(4)));
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, 0, Now, TimeSpan.FromMinutes(4)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Lapsed, Now, TimeSpan.FromMinutes(4), 1));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, 0, Now, TimeSpan.FromMinutes(4), 1));
     }
 
     [Fact]
@@ -557,16 +557,46 @@ public class QshellOwnsPageRecoveryTests
         const long firstSeen = 1_000_000;
         var grace = (long)QSeriesPortWatcher.StaleSessionGrace.TotalMilliseconds;
         var nowMs = firstSeen + grace;
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, 0, nowMs, TimeSpan.FromMilliseconds(grace)));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, 0, nowMs, TimeSpan.FromMilliseconds(grace), 1));
         Assert.True(QSeriesPortWatcher.StaleSessionDetected(nowMs - 1_000, 0, 0, false, firstSeen, nowMs));
+    }
+
+    [Fact]
+    public void Deferral_lapses_within_the_grace_once_the_heartbeats_stop()
+    {
+        // qshell stops the heartbeat after repeated failed render cycles; the service gates then apply.
+        var grace = (long)QSeriesPortWatcher.QshellRecoveringGrace.TotalMilliseconds;
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Now - grace + 1, Now, TimeSpan.FromMinutes(4), 1));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Now - grace, Now, TimeSpan.FromMinutes(4), 1));
+        Assert.True(QSeriesPortWatcher.QshellRecoveringGrace <= TimeSpan.FromSeconds(30));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    public void Only_a_sole_attached_panel_can_defer_because_the_heartbeat_is_host_wide(int panels, bool expected)
+    {
+        Assert.Equal(expected, QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, TimeSpan.FromMinutes(4), panels));
+    }
+
+    [Fact]
+    public void A_promoted_panel_online_over_usb_and_tcp_counts_once()
+    {
+        var promotions = new[] { ("USB1", "10.0.0.5:5555") };
+        Assert.Equal(1, QSeriesPortWatcher.DistinctPanelCount(new[] { "USB1", "10.0.0.5:5555" }, promotions));
+        Assert.Equal(1, QSeriesPortWatcher.DistinctPanelCount(new[] { "10.0.0.5:5555" }, promotions));
+        Assert.Equal(2, QSeriesPortWatcher.DistinctPanelCount(new[] { "USB1", "10.0.0.5:5555", "USB2" }, promotions));
+        Assert.Equal(0, QSeriesPortWatcher.DistinctPanelCount(Array.Empty<string>(), promotions));
     }
 
     [Fact]
     public void The_last_resort_bound_returns_the_reboot_to_the_service()
     {
         var bound = QSeriesPortWatcher.QshellPageRecoveryLastResort;
-        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, bound - TimeSpan.FromSeconds(1)));
-        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, bound));
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, bound - TimeSpan.FromSeconds(1), 1));
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, Beat, Now, bound, 1));
     }
 }
 
@@ -590,7 +620,18 @@ public class QshellHeartbeatTests
     [InlineData(null, false)]
     public void Only_the_recovering_value_is_a_heartbeat(string? value, bool expected)
     {
-        Assert.Equal(expected, PanelTunnelMonitor.IsQshellRecoveringHeartbeat(value));
+        Assert.Equal(expected, PanelTunnelMonitor.IsQshellRecoveringHeartbeat("GET", "/ping", value));
+    }
+
+    [Theory]
+    [InlineData("GET", "/ping", true)]
+    [InlineData("GET", "/ping/", true)]
+    [InlineData("POST", "/ping", false)]
+    [InlineData("GET", "/assets/app.js", false)]
+    [InlineData("GET", "/panel/abc", false)]
+    public void Only_a_get_ping_can_carry_the_heartbeat(string method, string path, bool expected)
+    {
+        Assert.Equal(expected, PanelTunnelMonitor.IsQshellRecoveringHeartbeat(method, path, "recovering"));
     }
 
     [Fact]
