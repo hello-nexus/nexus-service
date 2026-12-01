@@ -1055,6 +1055,14 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _qshellVersionCodeBySerial.Remove(key);
         }
         _pageRecoveryDeferredLogged.RemoveWhere(k => !seenSerials.Contains(k));
+        foreach (var key in _qshellPidBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
+        {
+            _qshellPidBySerial.Remove(key);
+        }
+        foreach (var key in _lastQshellReanchorBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
+        {
+            _lastQshellReanchorBySerial.Remove(key);
+        }
         _qshellReprobeAfterInstall.RemoveWhere(k => !seenSerials.Contains(k));
         foreach (var key in _lastQshellProbeBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
         {
@@ -2251,14 +2259,14 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             reason = $"stale panel session: fetched record {sighting.Id}, which is gone";
         }
-        else if (!DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "no page socket yet")
-                 && StaleSessionDetected(
+        else if (StaleSessionDetected(
                      _tunnelMonitor.LastInboundActivityUnixMs,
-                     _tunnelMonitor.LastPageSocketUnixMs,
+                     _tunnelMonitor.LastPageSocketOpenedUnixMs,
                      _tunnelMonitor.AuthenticatedSockets,
                      _tunnelMonitor.PageLoading(now.ToUnixTimeMilliseconds()),
                      firstSeenAt.ToUnixTimeMilliseconds(),
-                     now.ToUnixTimeMilliseconds()))
+                     now.ToUnixTimeMilliseconds())
+                 && !DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "no page socket"))
         {
             reason = $"stale panel session: no page socket {(now - firstSeenAt).TotalSeconds:F0}s after first sighting";
         }
@@ -2439,6 +2447,58 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return true;
     }
 
+    /// <summary>
+    /// Fewest time between restart re-anchors per serial. A qshell that crash-loops faster than the escalation
+    /// and stale-session grace must not keep resetting the clock that would reboot it.
+    /// </summary>
+    internal static readonly TimeSpan QshellReanchorSpacing = TimeSpan.FromMinutes(5);
+
+    /// <summary>True when the qshell process changed since the last one seen: a new episode (install -r, force-stop, crash) with no USB re-enumeration to re-arm first sighting.</summary>
+    internal static bool QshellRestarted(int? lastPid, int? currentPid) => lastPid is not null && currentPid is not null && lastPid != currentPid;
+
+    internal static int? ParseFirstPid(string output)
+    {
+        var first = output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return first is not null && int.TryParse(first, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && pid > 0 ? pid : null;
+    }
+
+    private readonly Dictionary<string, int> _qshellPidBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTimeOffset> _lastQshellReanchorBySerial = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// A qshell restart that leaves USB alone (install -r, force-stop, a crash) never re-arms first sighting, so a
+    /// socket closed by the old page would count as liveness for the whole run. Re-anchor the episode without
+    /// rebooting: grace, stale-session and the last-resort bound measure from the restart. Read once per tick.
+    /// </summary>
+    private async Task NoteQshellRestartAsync(DeviceData device, CancellationToken ct)
+    {
+        if (!_qshellFirstSeenThisRun.Contains(device.Serial)) return;
+        int? current;
+        try
+        {
+            current = ParseFirstPid(await RunBoundedShellAsync(device, "pidof -s " + QshellPackage, ct));
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell pid read failed: {ex.GetType().Name}");
+            return;
+        }
+        if (current is not { } pid) return;
+        var last = _qshellPidBySerial.TryGetValue(device.Serial, out var p) ? p : (int?)null;
+        _qshellPidBySerial[device.Serial] = pid;
+        if (!QshellRestarted(last, pid)) return;
+        var now = DateTimeOffset.UtcNow;
+        if (_lastQshellReanchorBySerial.TryGetValue(device.Serial, out var at) && now - at < QshellReanchorSpacing)
+        {
+            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted (pid {last} -> {pid}) again within {QshellReanchorSpacing.TotalMinutes:F0} min; keeping the current anchor");
+            return;
+        }
+        _lastQshellReanchorBySerial[device.Serial] = now;
+        _qshellFirstSeenThisRun.Remove(device.Serial);
+        _pageRecoveryDeferredLogged.Remove(device.Serial);
+        ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted (pid {last} -> {pid}); re-anchoring page recovery from now");
+    }
+
     /// <summary>Spacing of version re-probes while the installed version is unknown or qshell absent.</summary>
     internal static readonly TimeSpan QshellVersionReprobeInterval = TimeSpan.FromSeconds(30);
 
@@ -2575,6 +2635,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private async Task EnsureQshellForegroundAsync(DeviceData device, CancellationToken ct)
     {
+        await NoteQshellRestartAsync(device, ct);
         if (!_qshellFirstSeenThisRun.Contains(device.Serial))
         {
             _qshellFirstSeenThisRun.Add(device.Serial);

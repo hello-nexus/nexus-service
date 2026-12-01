@@ -770,3 +770,83 @@ public class RebootRequestTargetingTests
         Assert.False(q.TryTake("USB1", late, Same, out _));
     }
 }
+
+public class KilledWhileLoadedTests
+{
+    private static readonly int Self = QSeriesPortWatcher.QshellSelfRecoveringVersionCode;
+
+    [Fact]
+    public void A_socket_closed_after_the_anchor_is_not_liveness()
+    {
+        var monitor = new PanelTunnelMonitor(9401);
+        monitor.SocketOpened();
+        var anchor = monitor.LastPageSocketOpenedUnixMs + 1;
+        monitor.SocketClosed();
+        Assert.False(monitor.PageLiveSince(anchor));
+        Assert.False(QSeriesPortWatcher.PanelContactedSince(monitor, null, anchor));
+    }
+
+    [Fact]
+    public void A_healthy_reconnect_after_the_anchor_is_liveness()
+    {
+        var monitor = new PanelTunnelMonitor(9401);
+        monitor.SocketOpened();
+        var anchor = monitor.LastPageSocketOpenedUnixMs;
+        monitor.SocketClosed();
+        monitor.SocketOpened();
+        Assert.True(monitor.PageLiveSince(anchor));
+        Assert.True(monitor.PageLiveSince(anchor + 1));
+    }
+
+    [Fact]
+    public void Kill_while_loaded_then_heartbeats_then_silence_ends_in_a_reboot_within_the_bounds()
+    {
+        const long anchor = 1_000_000;
+        var grace = (long)QSeriesPortWatcher.StaleSessionGrace.TotalMilliseconds;
+        var heartbeatGrace = (long)QSeriesPortWatcher.QshellRecoveringGrace.TotalMilliseconds;
+        // The old page's socket opened before the anchor; its close does not count.
+        const long openedBefore = anchor - 5_000;
+
+        // Stale at the grace, but deferred while qshell heartbeats and the last-resort bound has not passed.
+        var atGrace = anchor + grace;
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(atGrace - 1_000, openedBefore, 0, false, anchor, atGrace));
+        Assert.True(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, atGrace - 1_000, atGrace, TimeSpan.FromMilliseconds(grace), 1));
+
+        // Heartbeats stop (qshell gives up): the deferral lapses within its grace and the stale reboot proceeds.
+        var silent = atGrace + heartbeatGrace + 1_000;
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, atGrace - 1_000, silent, TimeSpan.FromMilliseconds(silent - anchor), 1));
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(atGrace - 1_000, openedBefore, 0, false, anchor, silent));
+
+        // Heartbeats that never stop still end at the last-resort bound.
+        var last = anchor + (long)QSeriesPortWatcher.QshellPageRecoveryLastResort.TotalMilliseconds;
+        Assert.False(QSeriesPortWatcher.QshellOwnsPageRecovery(Self, last - 1_000, last, QSeriesPortWatcher.QshellPageRecoveryLastResort, 1));
+    }
+
+    [Theory]
+    [InlineData(null, 100, false)]
+    [InlineData(100, null, false)]
+    [InlineData(100, 100, false)]
+    [InlineData(100, 200, true)]
+    public void A_changed_qshell_pid_is_a_restart(int? last, int? current, bool expected)
+    {
+        Assert.Equal(expected, QSeriesPortWatcher.QshellRestarted(last, current));
+    }
+
+    [Theory]
+    [InlineData("4321\n", 4321)]
+    [InlineData("  4321  ", 4321)]
+    [InlineData("", null)]
+    [InlineData("pidof: not found", null)]
+    [InlineData("0", null)]
+    public void Parses_the_pid_from_pidof_output(string output, int? expected)
+    {
+        Assert.Equal(expected, QSeriesPortWatcher.ParseFirstPid(output));
+    }
+
+    [Fact]
+    public void Re_anchoring_is_spaced_wider_than_both_grace_windows_so_a_crash_loop_still_reboots()
+    {
+        Assert.True(QSeriesPortWatcher.QshellReanchorSpacing > QSeriesPortWatcher.StaleSessionGrace);
+        Assert.True(QSeriesPortWatcher.QshellReanchorSpacing > TimeSpan.FromSeconds(180));
+    }
+}

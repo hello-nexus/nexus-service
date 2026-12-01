@@ -57,8 +57,13 @@ public sealed class PanelTunnelMonitor
     /// </summary>
     public long LastPageSocketUnixMs => Interlocked.Read(ref _lastPageSocketUnixMs);
 
-    /// <summary>True when the page holds a socket now or opened or dropped one at or after <paramref name="sinceUnixMs"/>.</summary>
-    public bool PageLiveSince(long sinceUnixMs) => AuthenticatedSockets > 0 || LastPageSocketUnixMs >= sinceUnixMs;
+    private long _lastPageSocketOpenedUnixMs;
+
+    /// <summary>Unix ms of the last multiplex socket open; 0 when none since service start. A close is not liveness: killing the page's process closes its old socket after the watcher's anchor.</summary>
+    public long LastPageSocketOpenedUnixMs => Interlocked.Read(ref _lastPageSocketOpenedUnixMs);
+
+    /// <summary>True when the page holds a socket now or opened one at or after <paramref name="sinceUnixMs"/>.</summary>
+    public bool PageLiveSince(long sinceUnixMs) => AuthenticatedSockets > 0 || LastPageSocketOpenedUnixMs >= sinceUnixMs;
 
     /// <summary>
     /// The SPA's code bundle: GET of a static <c>/assets/*.js</c> or <c>*.css</c> file, which a page fetches
@@ -137,7 +142,9 @@ public sealed class PanelTunnelMonitor
     public void SocketOpened()
     {
         Interlocked.Increment(ref _authenticatedSockets);
-        Interlocked.Exchange(ref _lastPageSocketUnixMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Interlocked.Exchange(ref _lastPageSocketOpenedUnixMs, now);
+        Interlocked.Exchange(ref _lastPageSocketUnixMs, now);
     }
 
     /// <summary>Stamps before decrementing so a reader never sees zero sockets with a stale stamp for a page that just dropped.</summary>
