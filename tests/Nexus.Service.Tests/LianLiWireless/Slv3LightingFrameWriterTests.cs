@@ -1689,4 +1689,104 @@ public class Slv3LightingFrameWriterTests
         held.IntentPending = true;
         Assert.False(writer.IsNextToUpload(intent, 1000));
     }
+
+    private static Slv3LightingFrameWriter.ChainRolling Playing() =>
+        new() { WindowFirstFrame = 500, OldWindowEndFrame = 480, OldWindowStretch = 1 };
+
+    private static Slv3LightingFrameWriter.ChainRolling RescueStep(Slv3LightingFrameWriter.ChainRolling st, double remaining, bool unechoed = true, bool allowed = true, bool throttled = false, bool idle = true)
+    {
+        Slv3LightingFrameWriter.UpdateRescue(st, remaining, Slv3LightingFrameWriter.RescueLeadMs(450, 277), unechoed, allowed, throttled, idle);
+        return st;
+    }
+
+    [Fact]
+    public void The_rescue_lead_covers_a_render_the_upload_and_the_echo_and_fits_the_plan_margin()
+    {
+        var lead = Slv3LightingFrameWriter.RescueLeadMs(450, 277);
+        Assert.InRange(lead, 1_500, 2_100);
+        Assert.True(lead < 2_600);
+        Assert.Equal(Slv3LightingFrameWriter.RescueLeadMs(450, 200), Slv3LightingFrameWriter.RescueLeadMs(450, 100));
+    }
+
+    [Fact]
+    public void A_rescue_waits_for_the_deadline_then_fires_once_without_the_revert_path()
+    {
+        var st = Playing();
+        Assert.False(RescueStep(st, 2_500).Rescue);
+        Assert.True(RescueStep(st, 1_500).Rescue);
+        st.Rescue = false;
+        Assert.False(RescueStep(st, 1_000).Rescue);
+        Assert.Equal(500, st.WindowFirstFrame);
+        Assert.Equal(0, st.DiagReverts);
+        Assert.False(st.ForceResend);
+        Assert.False(st.IntentPending);
+    }
+
+    [Fact]
+    public void A_pending_rescue_is_cancelled_when_the_echo_arrives_or_a_guard_trips()
+    {
+        var st = RescueStep(Playing(), 1_500);
+        Assert.True(st.Rescue);
+        Assert.False(RescueStep(st, 1_400, unechoed: false).Rescue);
+        Assert.False(RescueStep(RescueStep(Playing(), 1_500), 1_400, throttled: true).Rescue);
+        Assert.False(RescueStep(RescueStep(Playing(), 1_500), 0).Rescue);
+        var reverted = RescueStep(Playing(), 1_500);
+        reverted.ForceResend = true;
+        Assert.False(RescueStep(reverted, 1_400).Rescue);
+    }
+
+    [Theory]
+    [InlineData(false, true, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, true, false, false)]
+    public void No_rescue_without_an_unechoed_upload_during_a_busy_spell_for_a_deaf_chain_or_mid_upload(bool unechoed, bool allowed, bool throttled, bool idle)
+    {
+        Assert.False(RescueStep(Playing(), 1_500, unechoed, allowed, throttled, idle).Rescue);
+    }
+
+    [Fact]
+    public void No_rescue_after_the_window_ended_or_without_a_known_old_window()
+    {
+        Assert.False(RescueStep(Playing(), 0).Rescue);
+        Assert.False(RescueStep(new Slv3LightingFrameWriter.ChainRolling(), 1_500).Rescue);
+    }
+
+    [Fact]
+    public void A_replaced_window_records_the_end_of_the_one_it_replaced()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var st = new Slv3LightingFrameWriter.ChainRolling
+        {
+            WindowFirstFrame = 1000, WindowLoopFrames = 30, WindowStretchPlayed = 1,
+            UploadStretch = 1, UploadFirstFrame = 1020, UploadFrames = Slv3LightingFrameWriter.WindowFrames,
+            UploadResult = Slv3Hub.WindowUploadResult.Sent,
+            Upload = Task.FromResult(true),
+        };
+        writer.CollectUpload("AABBCCDDEEFF", st);
+        Assert.Equal(1000 + 30 - 2, st.OldWindowEndFrame);
+        Assert.Equal(1, st.OldWindowStretch);
+        Assert.Equal(1020, st.WindowFirstFrame);
+    }
+
+    [Fact]
+    public void A_rescue_goes_ahead_of_the_order_and_never_uses_the_forced_alternation()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var chains = new Slv3LightingFrameWriter.ChainRolling[3];
+        for (var i = 0; i < chains.Length; i++)
+        {
+            chains[i] = new Slv3LightingFrameWriter.ChainRolling { Joinable = true, LastUploadStartMs = i - 100 };
+            writer._rolling["c" + i] = chains[i];
+        }
+        chains[2].Rescue = true;
+        Assert.True(writer.IsNextToUpload(chains[2], 0));
+        Assert.False(writer.IsNextToUpload(chains[0], 0));
+        chains[0].ForceResend = true;
+        writer.LastStartForced = true;
+        Assert.True(writer.IsNextToUpload(chains[2], 0));
+        Assert.False(writer.IsNextToUpload(chains[0], 0));
+        chains[2].Rescue = false;
+        Assert.True(writer.IsNextToUpload(chains[1], 0) || writer.IsNextToUpload(chains[0], 0));
+    }
 }

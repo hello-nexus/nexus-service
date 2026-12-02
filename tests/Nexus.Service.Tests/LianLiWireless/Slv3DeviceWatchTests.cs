@@ -226,7 +226,8 @@ public class Slv3DeviceWatchTests
         watch.NoteSent(Mac, "01020304", 1_000);
         watch.NoteReported(Mac, "FFFFFFFF", 1_200, log.Add);
         watch.Check(4_100, Bound, log.Add);
-        Assert.Single(log, l => l.Contains("STUCK"));
+        Assert.Single(log);
+        Assert.False(watch.HasUnechoedRegular(Mac));
         Assert.Equal(0, watch.Take(Mac, 4_100)!.Value.Confirmed);
     }
 
@@ -424,101 +425,86 @@ public class Slv3DeviceWatchTests
         Assert.Contains(log, l => l.StartsWith("[slv3-gap]") && l.Contains("endedBy=drop") && l.Contains("durMs=2000"));
     }
 
-    private static Slv3DeviceWatch ShowingWindow(List<string> log, long reportedAt = 1_000)
+    private static Slv3DeviceWatch ShowingWindow(List<string> log)
     {
         var watch = new Slv3DeviceWatch();
-        watch.NoteSent(Mac, "02080801", reportedAt - 100);
-        watch.NoteReported(Mac, "02080801", reportedAt, log.Add);
+        watch.NoteSent(Mac, "02080801", 900);
+        watch.NoteReported(Mac, "02080801", 1_000, log.Add);
         return watch;
     }
 
     [Fact]
-    public void Early_resend_fires_once_for_an_unechoed_regular_upload()
+    public void A_regular_upload_without_an_echo_is_a_rescue_candidate_until_it_echoes()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+        watch.NoteSent(Mac, "02080802", 5_000);
+        Assert.True(watch.HasUnechoedRegular(Mac));
+        watch.NoteReported(Mac, "02080802", 6_900, log.Add);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+    }
+
+    [Fact]
+    public void A_fast_echo_that_is_never_logged_still_clears_the_candidate()
     {
         var log = new List<string>();
         var watch = ShowingWindow(log);
         watch.NoteSent(Mac, "02080802", 5_000);
-        watch.Check(5_000 + Slv3DeviceWatch.EarlyResendAfterMs - 1, Bound, log.Add);
-        Assert.False(watch.TakeResend(Mac, out _));
-        watch.Check(5_000 + Slv3DeviceWatch.EarlyResendAfterMs, Bound, log.Add);
-        Assert.True(watch.TakeResend(Mac, out var priority));
-        Assert.True(priority);
-        Assert.Single(log, l => l.StartsWith("[slv3-early-resend]"));
-        watch.Check(5_000 + Slv3DeviceWatch.EarlyResendAfterMs + Slv3DeviceWatch.ResendMinIntervalMs + 500, Bound, log.Add);
-        Assert.False(watch.TakeResend(Mac, out _));
+        watch.NoteReported(Mac, "02080802", 5_100, log.Add);
+        Assert.Empty(log);
+        Assert.False(watch.HasUnechoedRegular(Mac));
     }
 
     [Fact]
-    public void Early_resend_does_not_fire_when_echoed_in_time()
-    {
-        var log = new List<string>();
-        var watch = ShowingWindow(log);
-        watch.NoteSent(Mac, "02080802", 5_000);
-        watch.NoteReported(Mac, "02080802", 5_400, log.Add);
-        watch.Check(9_000, Bound, log.Add);
-        Assert.False(watch.TakeResend(Mac, out _));
-    }
-
-    [Fact]
-    public void Early_resend_does_not_fire_for_a_priority_upload()
+    public void A_priority_upload_is_not_a_rescue_candidate()
     {
         var log = new List<string>();
         var watch = ShowingWindow(log);
         watch.NoteSent(Mac, "02080802", 5_000);
         watch.NoteForcedStart(Mac, "02080802", 12, "done-priority", 5_000, log.Add);
-        watch.Check(9_000, Bound, log.Add);
-        Assert.False(watch.TakeResend(Mac, out _));
-        Assert.DoesNotContain(log, l => l.StartsWith("[slv3-early-resend]"));
+        Assert.False(watch.HasUnechoedRegular(Mac));
     }
 
     [Fact]
-    public void Early_resend_does_not_fire_during_a_busy_spell()
+    public void A_live_frame_or_a_reverted_chain_is_not_a_rescue_candidate()
     {
         var log = new List<string>();
         var watch = ShowingWindow(log);
-        watch.NoteSent(Mac, "02080802", 5_000);
-        watch.Check(9_000, Bound, log.Add, txThrottled: true);
-        Assert.False(watch.TakeResend(Mac, out _));
+        watch.NoteSent(Mac, "FF000001", 5_000, live: true);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+        watch.NoteSent(Mac, "02080802", 5_100);
+        Assert.True(watch.HasUnechoedRegular(Mac));
+        watch.NoteReported(Mac, "00000000", 5_200, log.Add);
+        Assert.False(watch.HasUnechoedRegular(Mac));
     }
 
     [Fact]
-    public void Early_resend_does_not_fire_for_an_unbound_chain_or_a_reverted_one()
+    public void Rescues_stop_after_three_without_an_echo_until_the_chain_echoes()
     {
         var log = new List<string>();
         var watch = ShowingWindow(log);
-        watch.NoteSent(Mac, "02080802", 5_000);
-        watch.Check(9_000, _ => false, log.Add);
-        Assert.False(watch.TakeResend(Mac, out _));
-        watch.NoteReported(Mac, "00000000", 9_100, log.Add);
-        Assert.True(watch.TakeResend(Mac, out _));
-        watch.Check(20_000, Bound, log.Add);
-        Assert.False(watch.TakeResend(Mac, out _));
+        for (var i = 0; i < Slv3DeviceWatch.MaxRescuesWithoutEcho; i++)
+        {
+            Assert.True(watch.RescueAllowed(Mac));
+            watch.NoteRescueStart(Mac, 2_000 + i, log.Add);
+        }
+        Assert.False(watch.RescueAllowed(Mac));
+        Assert.Equal(Slv3DeviceWatch.MaxRescuesWithoutEcho, log.FindAll(l => l.StartsWith("[slv3-rescue]")).Count);
+        watch.NoteSent(Mac, "02080802", 6_000);
+        watch.NoteReported(Mac, "02080802", 6_300, log.Add);
+        Assert.True(watch.RescueAllowed(Mac));
     }
 
     [Fact]
-    public void Early_resend_waits_out_the_minimum_interval_after_a_resend()
+    public void Rescue_log_lines_are_rate_limited()
     {
         var log = new List<string>();
         var watch = ShowingWindow(log);
-        watch.NoteReported(Mac, "00000000", 2_000, log.Add);
-        Assert.True(watch.TakeResend(Mac, out _));
-        watch.NoteReported(Mac, "02080802", 2_300, log.Add);
-        watch.NoteSent(Mac, "02080803", 2_400);
-        watch.Check(3_500, Bound, log.Add);
-        Assert.False(watch.TakeResend(Mac, out _));
-        watch.Check(2_000 + Slv3DeviceWatch.ResendMinIntervalMs, Bound, log.Add);
-        Assert.True(watch.TakeResend(Mac, out _));
-    }
-
-    [Fact]
-    public void Early_resend_is_asked_for_only_once_per_upload()
-    {
-        var log = new List<string>();
-        var watch = ShowingWindow(log);
-        watch.NoteSent(Mac, "02080802", 5_000);
-        watch.Check(6_100, Bound, log.Add);
-        watch.Check(6_200, Bound, log.Add);
-        Assert.True(watch.TakeResend(Mac, out _));
-        Assert.False(watch.TakeResend(Mac, out _));
+        for (var i = 0; i < 40; i++)
+        {
+            watch.NoteRescueStart(Mac, 2_000 + i, log.Add);
+        }
+        Assert.Equal(10, log.FindAll(l => l.StartsWith("[slv3-rescue]")).Count);
     }
 }
