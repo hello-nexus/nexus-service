@@ -89,6 +89,32 @@ public static class UsbTopologyFilter
         return removals;
     }
 
+    /// <summary>Logitech receivers the fork registers a wireless controller for (LogitechControllerDetect.cpp: G915 C541/C547/C545, Lightspeed C539, Powerplay C53A).</summary>
+    public static readonly IReadOnlySet<int> LogitechReceiverPids = new HashSet<int> { 0xC541, 0xC547, 0xC545, 0xC539, 0xC53A };
+
+    public static bool HasLogitechReceiver(IReadOnlyDictionary<string, int> keys)
+    {
+        foreach (var kv in keys)
+        {
+            if (kv.Value > 0 && TryParseVidPid(kv.Key, out var vid, out var pid) && vid == 0x046D && LogitechReceiverPids.Contains(pid))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Time left before a rescan stamped at <paramref name="lastTicks"/> may run again; zero when none is due or it never ran.</summary>
+    public static TimeSpan CooldownRemaining(long lastTicks, long nowTicks, TimeSpan cooldown)
+    {
+        if (lastTicks == 0)
+        {
+            return TimeSpan.Zero;
+        }
+        var remaining = lastTicks + cooldown.Ticks - nowTicks;
+        return remaining > 0 ? TimeSpan.FromTicks(remaining) : TimeSpan.Zero;
+    }
+
     /// <summary>"VVVV:PPPP:..." -> vid, pid.</summary>
     public static bool TryParseVidPid(string key, out int vid, out int pid)
     {
