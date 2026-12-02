@@ -1668,6 +1668,7 @@ public static class NexusServiceCollectionExtensions
         foreach (var bulkPanelDriver in new Nexus.Service.Peripherals.BulkPanels.IBulkPanelDriver[]
         {
             new Nexus.Service.Peripherals.BulkPanels.ThermalrightPanelDriver(),
+            new Nexus.Service.Peripherals.BulkPanels.TrofeoVisionPanelDriver(),
             new Nexus.Service.Peripherals.BulkPanels.RyujinPanelDriver(),
             new Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver(),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.GlacierMatrix),

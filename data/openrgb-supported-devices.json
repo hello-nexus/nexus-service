@@ -1,5 +1,5 @@
 {
-  "count": 2052,
+  "count": 2053,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -3072,6 +3072,14 @@
       "controller": "CorsairPeripheralController",
       "kind": "hid",
       "type": null
+    },
+    {
+      "name": "Corsair Dark Core RGB Pro (Wired)",
+      "vid": "0x1B1C",
+      "pid": "0x1B80",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "mouse"
     },
     {
       "name": "Corsair Dark Core RGB Pro SE (Wired)",
