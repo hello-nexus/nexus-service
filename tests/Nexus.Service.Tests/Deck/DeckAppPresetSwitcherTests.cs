@@ -25,14 +25,23 @@ public sealed class DeckAppPresetSwitcherTests : IDisposable
         public IReadOnlyList<AppUsage> GetTodayUsage() => Array.Empty<AppUsage>();
     }
 
+    private sealed class ManualTime : TimeProvider
+    {
+        public long Ms;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Ms;
+    }
+
     private readonly StubDeviceHostFactory _factory;
+    private readonly ManualTime _time = new();
     private readonly FakeScreenTime _screenTime = new();
     private DeckAppPresetSwitcher? _switcher;
 
     public DeckAppPresetSwitcherTests()
     {
-        // Own host per test, like AppPresetSwitcherTests - the switcher runs a
-        // live dwell timer against the shared store.
+        // Own host per test. The switcher is never started: Tick is driven
+        // directly against a manual clock, so no real timer can fire late
+        // under load and miss the dwell window.
         _factory = new StubDeviceHostFactory();
         _ = _factory.CreateClient();
     }
@@ -53,7 +62,8 @@ public sealed class DeckAppPresetSwitcherTests : IDisposable
             sp.GetRequiredService<IConfigStore>(),
             _screenTime,
             sp.GetRequiredService<MultiplexHub>(),
-            sp.GetRequiredService<DeckPresetActivator>());
+            sp.GetRequiredService<DeckPresetActivator>(),
+            _time);
     }
 
     private (string bound, string other) SeedPresets(bool withBinding, string instanceId = "widget:w1")
@@ -81,14 +91,17 @@ public sealed class DeckAppPresetSwitcherTests : IDisposable
 
     private void Focus(string app)
     {
-        if (_switcher is null)
-        {
-            _switcher = BuildSwitcher();
-            _switcher.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
-        }
-        _screenTime.Focus(app);
-        // The dwell timer re-evaluates once the candidate has settled.
-        Thread.Sleep(Nexus.Service.Lighting.AppPresetFocusTracker.Dwell + TimeSpan.FromMilliseconds(400));
+        _switcher ??= BuildSwitcher();
+        _screenTime.Focused = app;
+        Settle();
+    }
+
+    // First Tick records the focus candidate, the second runs after the dwell.
+    private void Settle()
+    {
+        _switcher!.Tick();
+        _time.Ms += (long)Nexus.Service.Lighting.AppPresetFocusTracker.Dwell.TotalMilliseconds + 400;
+        _switcher.Tick();
     }
 
     [Fact]
@@ -157,9 +170,7 @@ public sealed class DeckAppPresetSwitcherTests : IDisposable
         Assert.NotEqual(bound, Store.Load().StreamDeck.Instances["widget:w1"].ActivePresetId);
 
         editorOpen.Dispose();
-        // The settle pass on last-unsubscribe runs synchronously off the hub
-        // event; give its dwell timer a moment.
-        Thread.Sleep(Nexus.Service.Lighting.AppPresetFocusTracker.Dwell + TimeSpan.FromMilliseconds(400));
+        Settle();
 
         Assert.Equal(bound, Store.Load().StreamDeck.Instances["widget:w1"].ActivePresetId);
     }
