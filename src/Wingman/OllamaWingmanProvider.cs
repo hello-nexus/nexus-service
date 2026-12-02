@@ -20,6 +20,9 @@ namespace Nexus.Service.Wingman;
 public sealed class OllamaWingmanProvider : IWingmanProvider
 {
     public const string ProviderId = "ollama";
+
+    /// <summary>Local models do not author widgets; that needs Wingman Cloud.</summary>
+    public bool SupportsAuthoring => false;
     public const int MaxRounds = 6;
     private const int SummaryChars = 200;
     private static readonly TimeSpan JobTimeout = TimeSpan.FromMinutes(3);

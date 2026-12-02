@@ -359,7 +359,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             writer.WriteStartObject();
             writer.WritePropertyName("tools");
             writer.WriteStartArray();
-            foreach (var tool in wingmanScope ? Nexus.Service.Wingman.WingmanToolScope.Select(_registry) : _registry.Tools)
+            foreach (var tool in wingmanScope ? Nexus.Service.Wingman.WingmanToolScope.Select(_registry).Where(t => HasJobAccess(ctx, t)) : _registry.Tools.Where(t => t is not Nexus.Service.Wingman.IWingmanAuthoringTool))
             {
                 writer.WriteStartObject();
                 writer.WriteString("name", tool.Name);
@@ -378,6 +378,11 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             writer.WriteEndObject();
         });
 
+    /// <summary>An authoring tool is reachable over HTTP only with the running job's token.</summary>
+    private static bool HasJobAccess(HttpContext ctx, IMcpTool tool) =>
+        tool is not Nexus.Service.Wingman.IWingmanAuthoringTool authoring
+        || authoring.AcceptsToken(ctx.Request.Headers[Nexus.Service.Wingman.WingmanAuthoringGate.JobHeader].ToString());
+
     private async Task HandleToolsCallAsync(HttpContext ctx, JsonElement id, JsonElement paramsElement, bool wingmanScope, CancellationToken ct)
     {
         if (paramsElement.ValueKind != JsonValueKind.Object
@@ -389,7 +394,9 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         }
 
         var name = nameElement.GetString()!;
-        if (!_registry.TryGetTool(name, out var tool) || (wingmanScope && !Nexus.Service.Wingman.WingmanToolScope.Contains(name)))
+        if (!_registry.TryGetTool(name, out var tool)
+            || (wingmanScope && !(Nexus.Service.Wingman.WingmanToolScope.Contains(name) && Nexus.Service.Wingman.WingmanToolScope.IsAvailable(tool) && HasJobAccess(ctx, tool)))
+            || (!wingmanScope && tool is Nexus.Service.Wingman.IWingmanAuthoringTool))
         {
             await McpJsonRpc.WriteErrorAsync(ctx, id, -32602, $"Unknown tool: {name}").ConfigureAwait(false);
             return;

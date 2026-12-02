@@ -92,6 +92,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>>))]
 // Shared POCOs nested under NexusSettings root - picked up transitively but
 // listed explicitly so the source generator emits the proper converters.
+[JsonSerializable(typeof(WingmanWidgetApprovalRecord))]
 [JsonSerializable(typeof(ThemeSettings))]
 [JsonSerializable(typeof(MonitoringSettings))]
 [JsonSerializable(typeof(PanelSettings))]

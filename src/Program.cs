@@ -808,6 +808,7 @@ app.MapAiEndpoints();
 #if DEV_TOOLS
 app.MapAiAssistantEndpoints();
 app.MapWingmanEndpoints();
+app.MapWingmanWidgetEndpoints();
 app.MapDevSimEndpoints();
 #endif
 app.MapWebSocketEndpoints();

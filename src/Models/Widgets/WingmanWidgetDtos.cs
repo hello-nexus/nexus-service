@@ -1,0 +1,85 @@
+using System.Collections.Generic;
+
+namespace Nexus.Service.Models.Widgets;
+
+/// <summary>Hosts and actions of one capability bucket.</summary>
+public sealed class WingmanWidgetCapabilityList
+{
+    public List<string> Hosts { get; set; } = new();
+    public List<string> Actions { get; set; } = new();
+}
+
+/// <summary>One Wingman-authored widget as the web lists it.</summary>
+public sealed class WingmanWidgetDto
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Version { get; set; } = "";
+    public string? Description { get; set; }
+    public List<string> Sizes { get; set; } = new();
+    public string? DefaultSize { get; set; }
+    public List<string> SensorsRead { get; set; } = new();
+    public bool AppData { get; set; }
+    /// <summary>What the manifest declares.</summary>
+    public WingmanWidgetCapabilityList Requested { get; set; } = new();
+    /// <summary>The user-approved subset of <see cref="Requested"/>; only these are honored.</summary>
+    public WingmanWidgetCapabilityList Approved { get; set; } = new();
+    /// <summary>Requested minus approved: inert until the user approves.</summary>
+    public WingmanWidgetCapabilityList Pending { get; set; } = new();
+    /// <summary>Errors held for the model to read (load and runtime), newest last.</summary>
+    public int ErrorCount { get; set; }
+}
+
+public sealed class WingmanWidgetListResponse
+{
+    public List<WingmanWidgetDto> Widgets { get; set; } = new();
+}
+
+/// <summary>Body for POST /wingman/widgets/{id}/approve and /revoke. <c>All</c> covers every pending (approve) or approved (revoke) entry.</summary>
+public sealed class WingmanWidgetCapabilityRequest
+{
+    public List<string>? Hosts { get; set; }
+    public List<string>? Actions { get; set; }
+    public bool All { get; set; }
+}
+
+/// <summary>Body the web host posts when a Wingman widget fails to boot or throws.</summary>
+public sealed class WingmanWidgetErrorReport
+{
+    /// <summary>boot-error, worker-error, unhandled-rejection, callback-error or log-error.</summary>
+    public string Kind { get; set; } = "";
+    public string Message { get; set; } = "";
+    public int? Line { get; set; }
+    public int? Column { get; set; }
+    /// <summary>The widget version that failed, so an error from a stale bundle can be told apart.</summary>
+    public string? Version { get; set; }
+}
+
+public sealed class WingmanWidgetErrorEntry
+{
+    public string Kind { get; set; } = "";
+    public string Message { get; set; } = "";
+    public int? Line { get; set; }
+    public int? Column { get; set; }
+    public string? Version { get; set; }
+    public string At { get; set; } = "";
+}
+
+public sealed class WingmanWidgetErrorsResponse
+{
+    public string Id { get; set; } = "";
+    public List<WingmanWidgetErrorEntry> Errors { get; set; } = new();
+}
+
+/// <summary>Frame on the <c>wingman/widgets</c> topic. Subscribers refetch GET /wingman/widgets (and /apps-api/installed on created, updated, deleted).</summary>
+public sealed class WingmanWidgetsChangedFrame
+{
+    public long Revision { get; set; }
+    /// <summary>created, updated, deleted, approval, error or place.</summary>
+    public string Kind { get; set; } = "";
+    public string AppId { get; set; } = "";
+    /// <summary>Set for <c>place</c>: the widget to add to the dashboard the user is on. One request id per placement so several windows can dedupe.</summary>
+    public string? RequestId { get; set; }
+    /// <summary>Set for <c>place</c>: the size to place it at.</summary>
+    public string? Size { get; set; }
+}

@@ -17,6 +17,9 @@ public interface IWingmanProvider
     IReadOnlyList<WingmanModelDto> Models { get; }
     Task<WingmanJobResult> RunAsync(WingmanJob job, CancellationToken ct);
 
+    /// <summary>True for a provider that may author widgets (Wingman Cloud). Off by default: the widget tools are never advertised to a provider without it.</summary>
+    bool SupportsAuthoring => false;
+
     /// <summary>Why a job on <paramref name="model"/> cannot run right now (a <see cref="WingmanReasons"/>
     /// code), or null when it can. A state to wait out, never an error.</summary>
     Task<string?> UnavailableReasonAsync(string model, CancellationToken ct) =>
@@ -54,6 +57,7 @@ public static class WingmanReasons
 
 /// <summary>Everything a provider needs. Tool calls must go through
 /// <see cref="Tools"/> so consent and audit apply.</summary>
+/// <param name="AuthoringToken">The per-job token a provider's MCP client sends in <see cref="WingmanAuthoringGate.JobHeader"/>; null when the provider cannot author.</param>
 public sealed record WingmanJob(
     string Question,
     string SystemPrompt,
@@ -62,7 +66,8 @@ public sealed record WingmanJob(
     string Effort,
     McpToolRegistry Tools,
     string? Snapshot = null,
-    IReadOnlyList<IMcpTool>? AdvertisedTools = null)
+    IReadOnlyList<IMcpTool>? AdvertisedTools = null,
+    string? AuthoringToken = null)
 {
     /// <summary>The tools to advertise to the model; every registered tool when the caller set no scope.</summary>
     public IReadOnlyList<IMcpTool> ToolsToAdvertise => AdvertisedTools ?? Tools.Tools.ToList();

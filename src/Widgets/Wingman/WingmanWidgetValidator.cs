@@ -1,0 +1,247 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using Nexus.Service.Models.Widgets;
+
+namespace Nexus.Service.Widgets.Wingman;
+
+/// <summary>What a model hands the create and update tools. Null members are "leave as is" on update.</summary>
+public sealed class WingmanWidgetSpec
+{
+    public string? Name { get; set; }
+    public string? Description { get; set; }
+    public List<string>? Sizes { get; set; }
+    public string? DefaultSize { get; set; }
+    public bool? Page { get; set; }
+    public List<string>? SensorsRead { get; set; }
+    public List<string>? NetFetch { get; set; }
+    public List<string>? Dispatch { get; set; }
+    public bool? AppData { get; set; }
+    public List<AppManifestSettingEntry>? Settings { get; set; }
+    public string? Code { get; set; }
+}
+
+public sealed class WingmanWidgetValidation
+{
+    public List<string> Errors { get; } = new();
+    public List<string> Warnings { get; } = new();
+    public bool Ok => Errors.Count == 0;
+}
+
+/// <summary>
+/// Server-side gate for a Wingman widget: manifest shape, size limits, the capability ceiling and cheap
+/// static checks on the source that catch the mistakes which otherwise render as a silent blank tile.
+/// Capabilities beyond the ceiling are rejected, never trimmed, so the model learns the limit.
+/// </summary>
+public static partial class WingmanWidgetValidator
+{
+    public const int MaxCodeBytes = 128 * 1024;
+    public const int MaxNameChars = 40;
+    public const int MaxDescriptionChars = 200;
+    public const int MaxListEntries = 8;
+    public const int MaxSettings = 12;
+    public const int MaxWidgets = 24;
+
+    public static readonly IReadOnlyList<string> AllowedSizes = new[] { "1x1", "2x2", "4x2", "4x4" };
+
+    public static readonly IReadOnlyList<string> SensorFamilies = new[] { "cpu", "gpu", "memory", "motherboard", "storage" };
+
+    /// <summary>The device actions a widget may ask for (each still needs per-widget approval). App install and open-URL actions are excluded.</summary>
+    public static readonly IReadOnlyList<string> AllowedDispatch = new[]
+    {
+        "screentime.today", "displays.list", "displays.panelVariant", "displays.setBrightness",
+        "devices.list", "cooling.state", "lighting.state", "lighting.setColor", "lighting.setMode",
+        "media.nowPlaying", "media.transport", "media.setVolume", "system.specs",
+    };
+
+    public static readonly IReadOnlyList<string> AllowedSettingTypes = new[] { "number", "boolean", "string", "text", "select", "color", "sensor" };
+
+    /// <summary>Elements the host renders. Anything else throws inside the worker.</summary>
+    public static readonly IReadOnlyList<string> UiComponents = new[]
+    {
+        "Stack", "Grid", "Frame", "Spacer", "Divider", "Text", "Icon", "Ring", "Bar", "Range", "Gauge", "Sparkline", "Spinner",
+        "Slider", "Button", "Stepper", "Image", "Video", "Layer", "Manipulable", "YouTube", "Sprite", "Scroll", "Input", "Chart",
+        "WorldClock", "ClockFace", "Canvas", "ViewHeader", "Toggle", "Segmented", "Select", "ChipGroup", "Color", "Card", "Curve",
+        "Badge", "Empty", "Section", "MediaImport", "MediaGrid", "ConfirmDialog", "Collapsible", "Tooltip", "CopyButton",
+    };
+
+    [GeneratedRegex(@"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")]
+    private static partial Regex HostPattern();
+
+    [GeneratedRegex(@"^[a-z][a-zA-Z0-9_]{0,31}$")]
+    private static partial Regex SettingKeyPattern();
+
+    [GeneratedRegex(@"^(?:cpu|gpu|memory|motherboard|storage)\.[a-z0-9_.*-]{1,60}$")]
+    private static partial Regex SensorPattern();
+
+    [GeneratedRegex(@"(?m)^\s*import\s*[\w{*""']|\bimport\s*\(|(?m)^\s*export\s")]
+    private static partial Regex ModuleSyntax();
+
+    [GeneratedRegex(@"\bmount\s*\(")]
+    private static partial Regex MountCall();
+
+    [GeneratedRegex(@"\bUI\.([A-Za-z_$][\w$]*)")]
+    private static partial Regex UiMember();
+
+    [GeneratedRegex(@"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:globalThis\.__nexusRuntime\.)?UI\b")]
+    private static partial Regex UiDestructure();
+
+    [GeneratedRegex(@"\buseSensor\s*\(")]
+    private static partial Regex UsesSensor();
+
+    [GeneratedRegex(@"\b(?:useFetch|request)\s*\(")]
+    private static partial Regex UsesFetch();
+
+    [GeneratedRegex(@"\b(?:useDispatch|useHostAction)\s*\(")]
+    private static partial Regex UsesDispatch();
+
+    [GeneratedRegex(@"\buseAppData\s*\(")]
+    private static partial Regex UsesAppData();
+
+    [GeneratedRegex(@"(?<![\w.])(?:fetch|XMLHttpRequest|WebSocket|importScripts|eval)\b|\bdocument\.|\bwindow\.|\blocalStorage\b")]
+    private static partial Regex SandboxEscape();
+
+    /// <summary>Validates a complete widget. On update, pass the merged spec.</summary>
+    public static WingmanWidgetValidation Validate(WingmanWidgetSpec spec)
+    {
+        var v = new WingmanWidgetValidation();
+        ValidateName(spec, v);
+        ValidateSizes(spec, v);
+        ValidateCapabilities(spec, v);
+        ValidateSettings(spec, v);
+        ValidateCode(spec, v);
+        return v;
+    }
+
+    private static void ValidateName(WingmanWidgetSpec spec, WingmanWidgetValidation v)
+    {
+        var name = spec.Name?.Trim() ?? "";
+        if (name.Length == 0) v.Errors.Add("'name' is required.");
+        else if (name.Length > MaxNameChars) v.Errors.Add($"'name' must be at most {MaxNameChars} characters.");
+        else if (name.Any(char.IsControl)) v.Errors.Add("'name' must not contain control characters.");
+        if (spec.Description is { } d && (d.Length > MaxDescriptionChars || d.Any(c => char.IsControl(c) && c != '\n')))
+        {
+            v.Errors.Add($"'description' must be at most {MaxDescriptionChars} characters with no control characters.");
+        }
+    }
+
+    private static void ValidateSizes(WingmanWidgetSpec spec, WingmanWidgetValidation v)
+    {
+        var sizes = spec.Sizes;
+        if (sizes is null || sizes.Count == 0)
+        {
+            v.Errors.Add($"'sizes' is required: one or more of {string.Join(", ", AllowedSizes)}.");
+            return;
+        }
+        foreach (var size in sizes.Where(s => !AllowedSizes.Contains(s)))
+        {
+            v.Errors.Add($"Size '{size}' is not allowed. Use only {string.Join(", ", AllowedSizes)}.");
+        }
+        if (sizes.Distinct(StringComparer.Ordinal).Count() != sizes.Count) v.Errors.Add("'sizes' must not repeat a size.");
+        if (spec.DefaultSize is { Length: > 0 } def && !sizes.Contains(def)) v.Errors.Add($"'default_size' '{def}' must be one of 'sizes'.");
+    }
+
+    private static void ValidateCapabilities(WingmanWidgetSpec spec, WingmanWidgetValidation v)
+    {
+        CheckList(spec.SensorsRead, "capabilities.sensors.read", v, s =>
+            SensorPattern().IsMatch(s) ? null : $"Sensor pattern '{s}' is not allowed. Use '<family>.<path or *>' with family one of {string.Join(", ", SensorFamilies)}, e.g. 'cpu.*'.");
+        CheckList(spec.NetFetch, "capabilities.net.fetch", v, h =>
+        {
+            if (h.Contains("://") || h.Contains('/') || h.Contains(':')) return $"Host '{h}' must be a bare hostname: no scheme, port or path.";
+            if (IPAddress.TryParse(h, out _)) return $"Host '{h}' is an IP address; only public hostnames are allowed.";
+            if (!HostPattern().IsMatch(h)) return $"Host '{h}' is not a valid hostname (lowercase, optional leading '*.' wildcard).";
+            if (h is "localhost" || h.EndsWith(".localhost", StringComparison.Ordinal) || h.EndsWith(".local", StringComparison.Ordinal) || h.EndsWith(".internal", StringComparison.Ordinal))
+            {
+                return $"Host '{h}' is not a public internet host.";
+            }
+            return null;
+        });
+        CheckList(spec.Dispatch, "capabilities.dispatch", v, a =>
+            AllowedDispatch.Contains(a) ? null : $"Action '{a}' is not allowed for a Wingman widget. Allowed: {string.Join(", ", AllowedDispatch)}.");
+    }
+
+    private static void CheckList(List<string>? items, string field, WingmanWidgetValidation v, Func<string, string?> check)
+    {
+        if (items is null) return;
+        if (items.Count > MaxListEntries) v.Errors.Add($"'{field}' allows at most {MaxListEntries} entries.");
+        foreach (var item in items)
+        {
+            if (check(item.Trim()) is { } problem) v.Errors.Add(problem);
+        }
+    }
+
+    private static void ValidateSettings(WingmanWidgetSpec spec, WingmanWidgetValidation v)
+    {
+        if (spec.Settings is null) return;
+        if (spec.Settings.Count > MaxSettings) v.Errors.Add($"'settings' allows at most {MaxSettings} entries.");
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var setting in spec.Settings)
+        {
+            if (!SettingKeyPattern().IsMatch(setting.Key)) v.Errors.Add($"Setting key '{setting.Key}' must match [a-z][a-zA-Z0-9_]* (at most 32 characters).");
+            else if (!keys.Add(setting.Key)) v.Errors.Add($"Setting key '{setting.Key}' is repeated.");
+            if (!AllowedSettingTypes.Contains(setting.Type)) v.Errors.Add($"Setting '{setting.Key}' has type '{setting.Type}'. Use one of {string.Join(", ", AllowedSettingTypes)}.");
+            if (setting.Type == "select" && (setting.Options is not { Count: > 0 and <= 12 })) v.Errors.Add($"Setting '{setting.Key}' is a select and needs 1 to 12 'options'.");
+            if (setting.Label is { Length: > 40 }) v.Errors.Add($"Setting '{setting.Key}' label is longer than 40 characters.");
+        }
+    }
+
+    private static void ValidateCode(WingmanWidgetSpec spec, WingmanWidgetValidation v)
+    {
+        var code = spec.Code;
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            v.Errors.Add("'code' (the widget.mjs source) is required.");
+            return;
+        }
+        if (Encoding.UTF8.GetByteCount(code) > MaxCodeBytes)
+        {
+            v.Errors.Add($"'code' is larger than {MaxCodeBytes / 1024} KiB. Make the widget smaller.");
+            return;
+        }
+        if (ModuleSyntax().IsMatch(code))
+        {
+            v.Errors.Add("The source must not use 'import' or 'export'. The worker has no import map: read everything from globalThis.__nexusRuntime (SDK, UI, React) and register with mount(App).");
+        }
+        if (!code.Contains("__nexusRuntime", StringComparison.Ordinal))
+        {
+            v.Errors.Add("The source never reads globalThis.__nexusRuntime. Start with: const { SDK, UI, React } = globalThis.__nexusRuntime;");
+        }
+        if (!MountCall().IsMatch(code))
+        {
+            v.Errors.Add("The source never calls mount(...). Without it the tile renders blank. End with mount(App) or mount({ cell: App, page: Page }).");
+        }
+        CheckUiNames(code, v);
+
+        if (UsesSensor().IsMatch(code) && spec.SensorsRead is not { Count: > 0 })
+            v.Errors.Add("The source calls useSensor but 'capabilities.sensors.read' is empty. Declare e.g. [\"cpu.*\"].");
+        if (UsesFetch().IsMatch(code) && spec.NetFetch is not { Count: > 0 })
+            v.Errors.Add("The source calls useFetch or request but 'capabilities.net.fetch' is empty. Declare the hosts it needs.");
+        if (UsesDispatch().IsMatch(code) && spec.Dispatch is not { Count: > 0 })
+            v.Errors.Add("The source calls useDispatch or useHostAction but 'capabilities.dispatch' is empty. Declare the actions it needs.");
+        if (UsesAppData().IsMatch(code) && spec.AppData != true)
+            v.Warnings.Add("The source calls useAppData but 'capabilities.appData' is not true, so the data is not saved.");
+        if (SandboxEscape().IsMatch(code))
+            v.Warnings.Add("The source mentions fetch, document, window, localStorage, XMLHttpRequest, WebSocket, importScripts or eval. None work in the sandbox: use useFetch for network and useLocalState or useAppData to store data.");
+    }
+
+    private static void CheckUiNames(string code, WingmanWidgetValidation v)
+    {
+        var names = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (Match m in UiMember().Matches(code)) names.Add(m.Groups[1].Value);
+        foreach (Match m in UiDestructure().Matches(code))
+        {
+            foreach (var part in m.Groups[1].Value.Split(','))
+            {
+                var name = part.Split(':')[0].Trim();
+                if (name.Length > 0) names.Add(name);
+            }
+        }
+        foreach (var name in names.Where(n => !UiComponents.Contains(n)))
+        {
+            v.Errors.Add($"UI.{name} does not exist; using it crashes the widget. Components: {string.Join(", ", UiComponents)}.");
+        }
+    }
+}
