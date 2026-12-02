@@ -74,6 +74,21 @@ public static class UsbTopologyFilter
         return arrivals;
     }
 
+    /// <summary>Keys of a known RGB device of the vendor that left the bus; a Lightspeed device on its receiver is never re-registered by the daemon hotplug.</summary>
+    public static List<string> KnownRgbRemovals(IReadOnlyDictionary<string, int> previous, IReadOnlyDictionary<string, int> current, IReadOnlySet<int> rgbUsbIds, int vendorId)
+    {
+        var removals = new List<string>();
+        foreach (var kv in previous)
+        {
+            current.TryGetValue(kv.Key, out var after);
+            if (kv.Value > after && TryParseVidPid(kv.Key, out var vid, out _) && vid == vendorId && TryVidPid(kv.Key, out var id) && rgbUsbIds.Contains(id))
+            {
+                removals.Add(kv.Key);
+            }
+        }
+        return removals;
+    }
+
     /// <summary>"VVVV:PPPP:..." -> vid, pid.</summary>
     public static bool TryParseVidPid(string key, out int vid, out int pid)
     {

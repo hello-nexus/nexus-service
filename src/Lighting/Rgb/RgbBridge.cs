@@ -2016,6 +2016,10 @@ public sealed class RgbBridge : IDisposable
                     {
                         _directModeApplied.Add(dev.Address);
                     }
+                    if (LogitechDirectModeClaim.IsLogitech(dev))
+                    {
+                        ReissueLogitechClaim(dev);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -3222,6 +3226,49 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
+    private const int LogitechVendorId = 0x046D;
+
+    private void ReissueLogitechClaim(RgbDevice dev)
+    {
+        _ = Task.Run(async () =>
+        {
+            var sent = await LogitechDirectModeClaim.ReissueAsync(_controller, dev, () =>
+            {
+                if (!IsActive)
+                {
+                    return false;
+                }
+                lock (_lock)
+                {
+                    return _directModeApplied.Contains(dev.Address);
+                }
+            }, LogitechDirectModeClaim.RetryDelays).ConfigureAwait(false);
+            ServiceLog.Info($"[rgb-bridge] logitech controller {dev.Address} ({dev.Name}): direct mode re-issued {sent} time(s) after the first set");
+        });
+    }
+
+    /// <summary>A rescan registers the receiver-side controller; it leaves the USB bus unchanged, so it cannot retrigger itself, and the bounce cooldown bounds repeats.</summary>
+    private void ScheduleRemovalRedetect(string key)
+    {
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(HotplugGrace).ConfigureAwait(false);
+            if (!IsActive)
+            {
+                return;
+            }
+            var now = DateTime.UtcNow.Ticks;
+            var lastBounce = Interlocked.Read(ref _lastBounceTicks);
+            if (lastBounce != 0 && now - lastBounce < BounceCooldown.Ticks)
+            {
+                return;
+            }
+            Interlocked.Exchange(ref _lastBounceTicks, now);
+            ServiceLog.Info($"[rgb-bridge] usb removal {key}, re-detecting for its receiver-side controller");
+            Redetect("usb-removal", detectorsChanged: false);
+        });
+    }
+
     private void CheckUsbTopology()
     {
         Dictionary<string, int> current;
@@ -3255,6 +3302,12 @@ public sealed class RgbBridge : IDisposable
         arrivals.RemoveAll(key => UsbTopologyFilter.TryParseVidPid(key, out var vid, out var pid) && OpenRgbGamepadDefaults.IsHeldOff(settings, vid, pid));
         if (arrivals.Count == 0)
         {
+            var removals = UsbTopologyFilter.KnownRgbRemovals(previous, current, Nexus.Service.Peripherals.LightingDevicesCatalog.OpenRgbUsbIds, LogitechVendorId);
+            if (removals.Count > 0)
+            {
+                ScheduleRemovalRedetect(removals[0]);
+                return;
+            }
             ServiceLog.Info($"[rgb-bridge] usb topology changed (+{added}/-{removed}), no known RGB device arrived, no re-detect");
             return;
         }
