@@ -14,18 +14,28 @@ internal sealed class HubTransportCloser(string tag, int boundMs = HubTransportC
     public const int LockedCallerGraceMs = 20;
 
     private readonly object _gate = new();
-    private Task? _pending;
+    private int _inFlight;
     private long _deadlineTimestamp;
 
-    /// <summary>True while the last close is unfinished and inside its bound; a stuck close stops blocking reopen once the bound elapses.</summary>
+    /// <summary>True while a reserved close is unfinished and inside its bound; a stuck close stops blocking reopen once the bound elapses.</summary>
     public bool IsPending
     {
         get
         {
             lock (_gate)
             {
-                return _pending is { IsCompleted: false } && Stopwatch.GetTimestamp() < _deadlineTimestamp;
+                return _inFlight > 0 && Stopwatch.GetTimestamp() < _deadlineTimestamp;
             }
+        }
+    }
+
+    /// <summary>Call under the hub lock in the same step that swaps the transport out, so a concurrent reopen cannot slip in before <see cref="Close"/> starts; every reservation must be followed by one <see cref="Close"/>.</summary>
+    public void Reserve()
+    {
+        lock (_gate)
+        {
+            _inFlight++;
+            _deadlineTimestamp = Stopwatch.GetTimestamp() + (long)(boundMs / 1000.0 * Stopwatch.Frequency);
         }
     }
 
@@ -35,13 +45,13 @@ internal sealed class HubTransportCloser(string tag, int boundMs = HubTransportC
         if (transport is null) return;
         var close = Task.Run(() =>
         {
-            try { transport.Dispose(); } catch { /* best effort */ }
+            try { transport.Dispose(); }
+            catch { /* best effort */ }
+            finally
+            {
+                lock (_gate) _inFlight--;
+            }
         });
-        lock (_gate)
-        {
-            _pending = close;
-            _deadlineTimestamp = Stopwatch.GetTimestamp() + (long)(boundMs / 1000.0 * Stopwatch.Frequency);
-        }
         var waitMs = wait ? boundMs : Math.Min(boundMs, LockedCallerGraceMs);
         try
         {

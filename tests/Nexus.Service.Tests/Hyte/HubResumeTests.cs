@@ -70,7 +70,7 @@ public class HubResumeTests
     }
 
     [Fact]
-    public void Blocked_dispose_does_not_hold_the_hub_lock()
+    public void EnsureConnected_does_not_block_while_a_close_is_pending()
     {
         var transports = new List<FakeTransport>();
         var hub = BlockedFirstHub(transports, closeBoundMs: 60_000);
@@ -118,6 +118,7 @@ public class HubResumeTests
 
         hub.Disconnect();
 
+        Assert.True(transports[0].DisposeEntered.IsSet);
         Assert.True(SpinWait.SpinUntil(hub.EnsureConnected, TimeSpan.FromSeconds(10)));
         Assert.False(transports[0].Disposed);
         Assert.Equal(2, transports.Count);
@@ -138,6 +139,17 @@ public class HubResumeTests
         Assert.True(hub.IsConnected);
         hub.Disconnect(transports[1]);
         Assert.False(hub.IsConnected);
+    }
+
+    [Fact]
+    public void A_null_expected_transport_never_drops_the_current_one()
+    {
+        var hub = new MiniHubHub(new CountingDiscovery(), _ => new FakeTransport());
+        Assert.True(hub.EnsureConnected());
+
+        hub.Disconnect(null!);
+
+        Assert.True(hub.IsConnected);
     }
 
     [Fact]

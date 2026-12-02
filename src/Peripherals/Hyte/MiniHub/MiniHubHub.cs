@@ -133,19 +133,20 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
         Disconnect();
     }
 
-    public void Disconnect() => Drop(null, wait: true);
+    public void Disconnect() => Drop(null, onlyIfCurrent: false, wait: true);
 
     /// <summary>Drops only if <paramref name="expected"/> is still current, so a late failure from a swapped-out transport cannot tear down its replacement.</summary>
-    internal void Disconnect(INp50Transport expected) => Drop(expected, wait: false);
+    internal void Disconnect(INp50Transport expected) => Drop(expected, onlyIfCurrent: true, wait: false);
 
-    private void Drop(INp50Transport? expected, bool wait)
+    private void Drop(INp50Transport? expected, bool onlyIfCurrent, bool wait)
     {
         INp50Transport? old;
         lock (_lock)
         {
-            if (expected is not null && !ReferenceEquals(_transport, expected)) return;
+            if (onlyIfCurrent && !ReferenceEquals(_transport, expected)) return;
             old = _transport;
             _transport = null;
+            if (old is not null) Closer.Reserve();
             Interlocked.Increment(ref _connectionEpoch);
         }
         _port1Tach.Reset();
@@ -160,7 +161,8 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     public bool PollFirmwareVersion()
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             if (!SendRequest(transport, "fw-version", MiniHubProtocol.BuildGetFirmwareVersion())) return false;
@@ -219,7 +221,8 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     public bool PollFanSpeeds()
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             if (!SendRequest(transport, "fan-speed", MiniHubProtocol.BuildGetFanSpeed())) return false;
@@ -264,7 +267,8 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     private bool SendOnly(byte[] request)
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             transport.Write(request);

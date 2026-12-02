@@ -180,19 +180,20 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     }
 
     /// <summary>Drop the transport (used when a read/write fails so the next tick re-discovers).</summary>
-    public void Disconnect() => Drop(null, wait: true);
+    public void Disconnect() => Drop(null, onlyIfCurrent: false, wait: true);
 
     /// <summary>Drops only if <paramref name="expected"/> is still current, so a late failure from a swapped-out transport cannot tear down its replacement.</summary>
-    internal void Disconnect(INp50Transport expected) => Drop(expected, wait: false);
+    internal void Disconnect(INp50Transport expected) => Drop(expected, onlyIfCurrent: true, wait: false);
 
-    private void Drop(INp50Transport? expected, bool wait)
+    private void Drop(INp50Transport? expected, bool onlyIfCurrent, bool wait)
     {
         INp50Transport? old;
         lock (_lock)
         {
-            if (expected is not null && !ReferenceEquals(_transport, expected)) return;
+            if (onlyIfCurrent && !ReferenceEquals(_transport, expected)) return;
             old = _transport;
             _transport = null;
+            if (old is not null) Closer.Reserve();
             // The reported mode is stale once the port is gone; resetting it
             // ensures a stale "Software" never suppresses a mode resend after reconnect.
             State.HubInfo.CoolingMode = "Motherboard";
@@ -607,7 +608,8 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     private bool SendOnly(byte[] request, bool serialize = true)
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             if (serialize)
