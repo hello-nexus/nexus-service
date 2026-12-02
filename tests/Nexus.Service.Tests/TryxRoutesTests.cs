@@ -371,7 +371,18 @@ public class TryxRoutesTests
         {
             Enabled = true,
             LeftMedia = "a.mp4.h264_1120x1080",
-            Right = new Nexus.Service.Persistence.TryxSplitAreaSettings { Sensors = ["gpu-temp"], Align = "right", CpuBadge = true },
+            Right = new Nexus.Service.Persistence.TryxSplitAreaSettings
+            {
+                Overlay = new Nexus.Service.Persistence.TryxSplitOverlaySettings
+                {
+                    Items = [new Nexus.Service.Persistence.TryxOverlaySensorItemSettings { Device = "gpu", SensorId = "gpu-temp", Label = "GPU", X = 0.5, Y = 0.25 }],
+                    Align = "right",
+                    Color = "#112233",
+                    Size = 120,
+                    Docked = true,
+                },
+                CpuBadge = true,
+            },
         });
 
         var json = JsonSerializer.Serialize(snapshot, AppJsonContext.Default.TryxSplitSnapshot);
@@ -380,9 +391,16 @@ public class TryxRoutesTests
         Assert.True(back.Enabled);
         Assert.True(back.WaitingForClips);
         Assert.Equal("a.mp4.h264_1120x1080", back.LeftMedia);
-        Assert.Equal(["gpu-temp"], back.Right.Sensors);
-        Assert.Equal(11, back.Sensors.Length);
-        Assert.Equal(3, back.MaxSensors);
+        var item = Assert.Single(back.Right.Overlay.Items);
+        Assert.Equal("gpu", item.Device);
+        Assert.Equal("gpu-temp", item.SensorId);
+        Assert.Equal(0.5, item.X);
+        Assert.Equal(0.25, item.Y);
+        Assert.Equal("right", back.Right.Overlay.Align);
+        Assert.Equal("#112233", back.Right.Overlay.Color);
+        Assert.Equal(120, back.Right.Overlay.Size);
+        Assert.True(back.Right.Overlay.Docked);
+        Assert.True(back.Right.CpuBadge);
     }
 
     [Fact]

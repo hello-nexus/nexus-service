@@ -15,6 +15,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(TryxSettings))]
 [JsonSerializable(typeof(TryxSplitSettings))]
 [JsonSerializable(typeof(TryxSplitAreaSettings))]
+[JsonSerializable(typeof(TryxSplitOverlaySettings))]
 [JsonSerializable(typeof(TryxOverlaySensorItemSettings))]
 [JsonSerializable(typeof(List<TryxOverlaySensorItemSettings>))]
 [JsonSerializable(typeof(LianLiSettings))]

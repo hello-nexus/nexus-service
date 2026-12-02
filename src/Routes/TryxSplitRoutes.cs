@@ -10,33 +10,17 @@ using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Routes;
 
-/// <summary>One split area's overlay, shared by the request bodies and the snapshot. Sensors are
-/// catalog ids; color is "white" or "black"; align is "left", "center" or "right".</summary>
+/// <summary>One split area as the snapshot reports it: the overlay in the same shape as the full-screen
+/// <c>overlay</c> block, the badge options and the area's clip cycle.</summary>
 public sealed class TryxSplitAreaDto
 {
-    public string[] Sensors { get; set; } = [];
-    public string Color { get; set; } = "white";
-    public string Align { get; set; } = "left";
-    public string Font { get; set; } = TryxSplitSensors.DefaultFont;
+    public TryxOverlaySnapshot Overlay { get; set; } = new();
     public bool CpuBadge { get; set; }
     public bool GpuBadge { get; set; }
     /// <summary>"normal" or "large".</summary>
     public string BadgeSize { get; set; } = "normal";
-    /// <summary>This area's clip cycle. Status only: ignored in an overlay request, set through /tryx/split/slideshow.</summary>
+    /// <summary>This area's clip cycle. Status only: set through /tryx/split/slideshow.</summary>
     public TryxSlideshowSnapshot Slideshow { get; set; } = new();
-}
-
-public sealed class TryxSplitSensorInfo
-{
-    public string Id { get; set; } = "";
-    public string Label { get; set; } = "";
-    public string Unit { get; set; } = "";
-}
-
-public sealed class TryxSplitFontInfo
-{
-    public string Id { get; set; } = "";
-    public string Label { get; set; } = "";
 }
 
 /// <summary>Screen Splitting state plus the option lists the UI renders its controls from.</summary>
@@ -49,9 +33,6 @@ public sealed class TryxSplitSnapshot
     public string RightMedia { get; set; } = "";
     public TryxSplitAreaDto Left { get; set; } = new();
     public TryxSplitAreaDto Right { get; set; } = new();
-    public TryxSplitSensorInfo[] Sensors { get; set; } = [];
-    public int MaxSensors { get; set; }
-    public TryxSplitFontInfo[] Fonts { get; set; } = [];
 }
 
 public sealed class TryxSplitModeRequest
@@ -74,11 +55,17 @@ public sealed class TryxSplitSlideshowRequest
     public TryxSlideshowSnapshot Slideshow { get; set; } = new();
 }
 
+/// <summary>Replaces one area's overlay: <see cref="Overlay"/> is the full-screen <c>/tryx/overlay</c> body,
+/// the badge options sit beside it. Send the whole thing; the area's slideshow is left as it is.</summary>
 public sealed class TryxSplitOverlayRequest
 {
     /// <summary>"left" or "right".</summary>
     public string Area { get; set; } = "";
-    public TryxSplitAreaDto Overlay { get; set; } = new();
+    public TryxOverlayRequest Overlay { get; set; } = new();
+    public bool CpuBadge { get; set; }
+    public bool GpuBadge { get; set; }
+    /// <summary>"normal" or "large".</summary>
+    public string BadgeSize { get; set; } = "normal";
 }
 
 /// <summary>Tryx Panorama Screen Splitting routes (two 1120x1080 areas). Every change applies at once:
@@ -87,12 +74,6 @@ public static class TryxSplitRoutes
 {
     public static TryxSplitSnapshot BuildSnapshot(TryxSplitSettings s)
     {
-        var sensors = new TryxSplitSensorInfo[TryxSplitSensors.Catalog.Length];
-        for (var i = 0; i < sensors.Length; i++)
-        {
-            var c = TryxSplitSensors.Catalog[i];
-            sensors[i] = new TryxSplitSensorInfo { Id = c.Id, Label = c.Label, Unit = c.Unit };
-        }
         return new TryxSplitSnapshot
         {
             Enabled = s.Enabled,
@@ -101,34 +82,41 @@ public static class TryxSplitRoutes
             RightMedia = s.RightMedia,
             Left = ToDto(s.Left, !TryxPanoramaHub.SplitReady(s)),
             Right = ToDto(s.Right, !TryxPanoramaHub.SplitReady(s)),
-            Sensors = sensors,
-            MaxSensors = TryxSplitSensors.MaxPerArea,
-            Fonts = TryxSplitSensors.Fonts.Select(f => new TryxSplitFontInfo { Id = f.Id, Label = f.Label }).ToArray(),
         };
     }
 
-    private static TryxSplitAreaDto ToDto(TryxSplitAreaSettings a, bool paused) => new()
+    private static TryxSplitAreaDto ToDto(TryxSplitAreaSettings a, bool paused)
     {
-        Sensors = a.Sensors.ToArray(),
-        Color = a.Color,
-        Align = a.Align,
-        Font = a.Font,
-        CpuBadge = a.CpuBadge,
-        GpuBadge = a.GpuBadge,
-        BadgeSize = a.BadgeSize,
-        Slideshow = TryxRoutes.BuildSlideshowSnapshot(TryxPanoramaHub.SplitSlideshowConfig(a), paused),
-    };
+        var ov = TryxPanoramaHub.ToOverlayConfig(a.Overlay);
+        return new TryxSplitAreaDto
+        {
+            Overlay = new TryxOverlaySnapshot
+            {
+                Items = TryxRoutes.BuildOverlayItems(ov),
+                Font = ov.Font,
+                Size = ov.Size,
+                Color = ov.Color,
+                Align = ov.Align,
+                Docked = ov.Docked,
+            },
+            CpuBadge = a.CpuBadge,
+            GpuBadge = a.GpuBadge,
+            BadgeSize = a.BadgeSize,
+            Slideshow = TryxRoutes.BuildSlideshowSnapshot(TryxPanoramaHub.SplitSlideshowConfig(a), paused),
+        };
+    }
 
-    internal static TryxSplitAreaSettings FromDto(TryxSplitAreaDto? d) => new()
+    internal static TryxSplitAreaSettings FromRequest(TryxSplitOverlayRequest body)
     {
-        Sensors = new List<string>(d?.Sensors ?? []),
-        Color = d?.Color ?? "white",
-        Align = d?.Align ?? "left",
-        Font = d?.Font ?? TryxSplitSensors.DefaultFont,
-        CpuBadge = d?.CpuBadge ?? false,
-        GpuBadge = d?.GpuBadge ?? false,
-        BadgeSize = d?.BadgeSize ?? "normal",
-    };
+        var cfg = TryxRoutes.BuildOverlayConfigFromRequest(body.Overlay ?? new TryxOverlayRequest(), new TryxOverlayConfig());
+        return new TryxSplitAreaSettings
+        {
+            Overlay = TryxPanoramaHub.ToSplitOverlaySettings(cfg),
+            CpuBadge = body.CpuBadge,
+            GpuBadge = body.GpuBadge,
+            BadgeSize = body.BadgeSize,
+        };
+    }
 
     /// <summary>1 for "left", 2 for "right", 0 for anything else.</summary>
     internal static int ParseArea(string? area) => area switch { "left" => 1, "right" => 2, _ => 0 };
@@ -176,7 +164,7 @@ public static class TryxSplitRoutes
         {
             var area = ParseArea(body.Area);
             if (area == 0) return Ack(false, "area must be left or right");
-            return Ack(hub.SetSplitOverlay(area, FromDto(body.Overlay)));
+            return Ack(hub.SetSplitOverlay(area, FromRequest(body)));
         });
 
         // The panel's 1:1 clips, same item shape as /tryx/media (which lists only full-screen clips).

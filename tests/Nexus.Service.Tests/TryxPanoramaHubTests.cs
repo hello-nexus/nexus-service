@@ -2671,8 +2671,19 @@ public class TryxPanoramaHubTests
     private const string SplitLeftClip = "2026-12-01_12-22-19-873.gif.h264_1120x1080";
     private const string SplitRightClip = "2026-12-01_12-39-40-355.png.h264_1120x1080";
 
-    private static readonly TryxSplitAreaOverlay NoSplitOverlay =
-        new(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, null);
+    private static readonly TryxSplitAreaOverlay NoSplitOverlay = TryxSplitAreaOverlay.Empty;
+
+    // An area overlay with one live item per given sensor id, stacked down the left.
+    private static TryxSplitAreaSettings SplitArea(params string[] sensorIds) => new()
+    {
+        Overlay = new TryxSplitOverlaySettings
+        {
+            Items = sensorIds.Select((id, i) => new TryxOverlaySensorItemSettings
+            {
+                Device = "cpu", SensorId = id, Label = id, X = 0.1, Y = 0.1 + 0.2 * i,
+            }).ToList(),
+        },
+    };
 
     [Fact]
     public void Split_choices_made_off_split_are_stored_and_nothing_is_sent()
@@ -2758,7 +2769,7 @@ public class TryxPanoramaHubTests
             ],
         };
 
-        var left = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, "NVIDIA GeForce RTX 4080");
+        var left = NoSplitOverlay with { GpuBadge = "NVIDIA GeForce RTX 4080" };
         Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), SplitBadgeWrite(sensors));
     }
 
@@ -2774,7 +2785,7 @@ public class TryxPanoramaHubTests
             ],
         };
 
-        var left = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, "");
+        var left = NoSplitOverlay with { GpuBadge = "" };
         Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), SplitBadgeWrite(sensors));
     }
 
@@ -2787,7 +2798,7 @@ public class TryxPanoramaHubTests
         hub.EnsureConnected();
         hub.SetSplitMedia(1, SplitLeftClip);
         hub.SetSplitMedia(2, SplitRightClip);
-        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { Sensors = ["cpu-temp"], Color = "black" });
+        hub.SetSplitOverlay(1, SplitArea("cpu-temp"));
         hub.SetSplitEnabled(true);
         recording.Writes.Clear();
 
@@ -2796,32 +2807,63 @@ public class TryxPanoramaHubTests
         var saved = store.Load().Tryx.Split;
         Assert.Equal(SplitRightClip, saved.LeftMedia);
         Assert.Equal(SplitLeftClip, saved.RightMedia);
-        Assert.Equal(["cpu-temp"], saved.Left.Sensors);
-        Assert.Empty(saved.Right.Sensors);
+        Assert.Equal(["cpu-temp"], saved.Left.Overlay.Items.Select(i => i.SensorId));
+        Assert.Empty(saved.Right.Overlay.Items);
         Assert.Equal(2, recording.Writes.Count);
     }
 
     [Fact]
-    public void Split_overlay_keeps_catalog_sensors_in_menu_order_at_most_three_and_clean_options()
+    public void Split_overlay_is_cleaned_like_the_full_screen_one_and_capped_at_four_items()
     {
         var store = new InMemoryConfigStore();
         var hub = BuildHub(configStore: store);
+        var area = SplitArea("a", "b", "c", "d", "e");
+        area.Overlay.Items.Add(new TryxOverlaySensorItemSettings { SensorId = " " });
+        area.Overlay.Items[0].X = 4.0;
+        area.Overlay.Items[0].Y = -1.0;
+        area.Overlay.Align = "sideways";
+        area.Overlay.Font = "comic";
+        area.Overlay.Size = 900;
+        area.Overlay.Color = "";
+        area.CpuBadge = true;
 
-        hub.SetSplitOverlay(2, new TryxSplitAreaSettings
-        {
-            Sensors = ["gpu-temp", "bogus", "cpu-usage", "cpu-usage", "datetime", "cpu-temp"],
-            Color = "pink",
-            Align = "sideways",
-            Font = "comic",
-            CpuBadge = true,
-        });
+        hub.SetSplitOverlay(2, area);
 
         var right = store.Load().Tryx.Split.Right;
-        Assert.Equal(["cpu-temp", "cpu-usage", "gpu-temp"], right.Sensors);
-        Assert.Equal("white", right.Color);
-        Assert.Equal("left", right.Align);
-        Assert.Equal("roboto-regular", right.Font);
+        Assert.Equal(["a", "b", "c", "d"], right.Overlay.Items.Select(i => i.SensorId));
+        Assert.Equal(1.0, right.Overlay.Items[0].X);
+        Assert.Equal(0.0, right.Overlay.Items[0].Y);
+        Assert.Equal("left", right.Overlay.Align);
+        Assert.Equal("roboto-regular", right.Overlay.Font);
+        Assert.Equal(150, right.Overlay.Size);
+        Assert.Equal("#ffffff", right.Overlay.Color);
         Assert.True(right.CpuBadge);
+    }
+
+    [Fact]
+    public void Split_area_items_read_live_sensors_and_draw_in_their_own_half_with_the_chosen_color()
+    {
+        var sensors = new StubSensors { CpuSensors = [MakeSensor("Package", "Temperature", 61f), MakeSensor("Core", "Load", 23f)] };
+        var recording = new RecordingTransport();
+        var hub = BuildHub(sensors: sensors, discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        var left = SplitArea("test/Package");
+        left.Overlay.Color = "#336699";
+        var right = SplitArea("test/Core");
+        right.Overlay.Items[0].X = 0.2;
+        hub.SetSplitOverlay(1, left);
+        hub.SetSplitOverlay(2, right);
+        recording.Writes.Clear();
+
+        Assert.True(hub.SetSplitEnabled(true));
+
+        var frame = recording.Writes[1];
+        Assert.True(frame.AsSpan().IndexOf("61"u8) >= 0);
+        Assert.True(frame.AsSpan().IndexOf("23"u8) >= 0);
+        // The color 0x336699 as the f10 varint.
+        Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x50, 0x99, 0xCD, 0xCD, 0x01 }) >= 0);
     }
 
     [Fact]
@@ -2834,7 +2876,7 @@ public class TryxPanoramaHubTests
 
         var frame = SplitBadgeWrite(sensors, "large");
 
-        var left = new TryxSplitAreaOverlay(Array.Empty<TryxSplitStat>(), false, "left", "roboto-regular", null, "NVIDIA GeForce RTX 4080", true);
+        var left = NoSplitOverlay with { GpuBadge = "NVIDIA GeForce RTX 4080", LargeBadge = true };
         Assert.Equal(TryxRkProtocol.BuildSplitOverlay(left, NoSplitOverlay), frame);
         Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x48, 45 }) >= 0);
         Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x20, 30 }) >= 0);
@@ -3334,9 +3376,9 @@ public class TryxPanoramaHubTests
     [Fact]
     public void Split_area_dto_carries_the_badge_size_both_ways()
     {
-        var dto = new TryxSplitAreaDto { BadgeSize = "large" };
-        Assert.Equal("large", TryxSplitRoutes.FromDto(dto).BadgeSize);
-        Assert.Equal("normal", TryxSplitRoutes.FromDto(null).BadgeSize);
+        var dto = new TryxSplitOverlayRequest { BadgeSize = "large" };
+        Assert.Equal("large", TryxSplitRoutes.FromRequest(dto).BadgeSize);
+        Assert.Equal("normal", TryxSplitRoutes.FromRequest(new TryxSplitOverlayRequest()).BadgeSize);
     }
 
     [Fact]
@@ -3345,15 +3387,18 @@ public class TryxPanoramaHubTests
         var store = new InMemoryConfigStore();
         var first = BuildHub(configStore: store);
         first.SetSplitMedia(1, SplitLeftClip);
-        first.SetSplitOverlay(1, new TryxSplitAreaSettings { Sensors = ["cpu-power"], Align = "right", GpuBadge = true });
+        var area = SplitArea("cpu-power");
+        area.Overlay.Align = "right";
+        area.GpuBadge = true;
+        first.SetSplitOverlay(1, area);
         first.SetSplitEnabled(true);
 
         var second = BuildHub(configStore: store);
 
         Assert.True(second.Split.Enabled);
         Assert.Equal(SplitLeftClip, second.Split.LeftMedia);
-        Assert.Equal(["cpu-power"], second.Split.Left.Sensors);
-        Assert.Equal("right", second.Split.Left.Align);
+        Assert.Equal(["cpu-power"], second.Split.Left.Overlay.Items.Select(i => i.SensorId));
+        Assert.Equal("right", second.Split.Left.Overlay.Align);
         Assert.True(second.Split.Left.GpuBadge);
     }
 
@@ -3386,7 +3431,7 @@ public class TryxPanoramaHubTests
         hub.SendStateAll();
         Assert.Empty(recording.Writes);
 
-        hub.SetSplitOverlay(1, new TryxSplitAreaSettings { Sensors = ["cpu-usage"] });
+        hub.SetSplitOverlay(1, SplitArea("cpu-usage"));
         recording.Writes.Clear();
         hub.SendStateAll();
         Assert.Single(recording.Writes);
@@ -3428,11 +3473,11 @@ public class TryxPanoramaHubTests
             var hub = BuildHub();
             Parallel.Invoke(
                 () => hub.SetSplitMedia(1, SplitLeftClip),
-                () => hub.SetSplitOverlay(2, new TryxSplitAreaSettings { Sensors = ["cpu-temp"] }),
+                () => hub.SetSplitOverlay(2, SplitArea("cpu-temp")),
                 () => hub.SetSplitMedia(2, SplitRightClip));
             Assert.Equal(SplitLeftClip, hub.Split.LeftMedia);
             Assert.Equal(SplitRightClip, hub.Split.RightMedia);
-            Assert.Equal(["cpu-temp"], hub.Split.Right.Sensors);
+            Assert.Equal(["cpu-temp"], hub.Split.Right.Overlay.Items.Select(i => i.SensorId));
         }
     }
 

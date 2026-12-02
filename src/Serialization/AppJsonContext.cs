@@ -143,8 +143,6 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSnapshot))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitAreaDto))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSlideshowRequest))]
-[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSensorInfo))]
-[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitFontInfo))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitModeRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitMediaRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitOverlayRequest))]

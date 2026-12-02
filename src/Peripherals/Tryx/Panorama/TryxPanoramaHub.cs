@@ -1298,7 +1298,7 @@ public sealed class TryxPanoramaHub : IDisposable
             ? SplitAreaHasOverlay(_split.Left) || SplitAreaHasOverlay(_split.Right)
             : _overlay.Items.Count > 0;
 
-    private static bool SplitAreaHasOverlay(TryxSplitAreaSettings a) => a.Sensors.Count > 0 || a.CpuBadge || a.GpuBadge;
+    private static bool SplitAreaHasOverlay(TryxSplitAreaSettings a) => a.Overlay.Items.Count > 0 || a.CpuBadge || a.GpuBadge;
 
     // The f200 select for the current mode. The split files always ride along (Kanali keeps sending the
     // last f4/f5 after returning to full screen); the f1 flag is what picks split, and it is never sent
@@ -1322,65 +1322,28 @@ public sealed class TryxPanoramaHub : IDisposable
 
     private byte[] BuildSplitOverlayFrame(TryxSplitSettings split, int rotation)
     {
-        TryxSensorReadout? readout = null;
-        if (split.Left.Sensors.Count > 0 || split.Right.Sensors.Count > 0)
-        {
-            readout = ReadSensors();
-        }
-        var now = DateTime.Now;
-        var units = _configStore.Load().Units;
-        var twelve = units.TimeFormat == "system" && TryxUserClockFormat.SystemUses12Hour();
+        // One read of the sensor snapshots serves both areas' items.
+        var leftItems = ToRuntimeItems(split.Left.Overlay.Items);
+        var rightItems = ToRuntimeItems(split.Right.Overlay.Items);
+        var sources = GatherOverlaySources([.. leftItems, .. rightItems]);
         var cpu = split.Left.CpuBadge || split.Right.CpuBadge ? _sensors.GetCpuModel() : "";
         var gpu = split.Left.GpuBadge || split.Right.GpuBadge ? PrimaryGpuName() : "";
         return TryxRkProtocol.BuildSplitOverlay(
-            BuildSplitArea(split.Left, readout, now, units, twelve, cpu, gpu),
-            BuildSplitArea(split.Right, readout, now, units, twelve, cpu, gpu),
+            BuildSplitArea(split.Left, leftItems, sources, cpu, gpu),
+            BuildSplitArea(split.Right, rightItems, sources, cpu, gpu),
             rotation);
     }
 
-    private static TryxSplitAreaOverlay BuildSplitArea(
-        TryxSplitAreaSettings area, TryxSensorReadout? r, DateTime now,
-        Nexus.Service.Persistence.UnitsSettings units, bool systemTwelve, string cpuName, string gpuName)
+    private TryxSplitAreaOverlay BuildSplitArea(
+        TryxSplitAreaSettings area, List<TryxOverlaySensorItem> items, SensorSnapshotSources sources, string cpuName, string gpuName)
     {
-        var stats = new List<TryxSplitStat>(area.Sensors.Count);
-        foreach (var id in area.Sensors)
-        {
-            var index = TryxSplitSensors.IndexOf(id);
-            if (index < 0 || r is null) continue;
-            var item = TryxSplitSensors.Catalog[index];
-            var label = item.Label;
-            var value = SplitStatValue(index, r.Value);
-            if (id == "datetime")
-            {
-                // One two-line widget: the date as the label, the time as the value (inferred).
-                label = FormatClockValue("date", now, units.TimeFormat, units.DateFormat);
-                value = FormatClockValue("time", now, units.TimeFormat, units.DateFormat, systemTwelve);
-            }
-            stats.Add(new TryxSplitStat(index, label, value, item.Unit));
-        }
+        var positions = new List<(double, double)>(items.Count);
+        foreach (var item in items) positions.Add((item.X, item.Y));
+        var o = area.Overlay;
         return new TryxSplitAreaOverlay(
-            stats, area.Color == "white", area.Align, area.Font,
+            BuildOverlayLines(items, sources), positions, ParseHexColorRgb(o.Color), o.Font, o.Size, o.Align,
             area.CpuBadge ? cpuName : null, area.GpuBadge ? gpuName : null,
             area.BadgeSize == "large");
-    }
-
-    private static string SplitStatValue(int catalogIndex, TryxSensorReadout r)
-    {
-        var v = catalogIndex switch
-        {
-            0 => r.CpuTemp,
-            1 => r.CpuClock,
-            2 => r.CpuLoad,
-            3 => r.CpuPower,
-            4 => r.GpuTemp,
-            5 => r.GpuClock,
-            6 => r.GpuLoad,
-            7 => r.GpuPower,
-            8 => r.MemClock,
-            9 => r.MemLoad,
-            _ => 0,
-        };
-        return v.ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>Cleans a stored or requested split state: only 1:1 clip names, catalog sensors in menu
@@ -1404,24 +1367,37 @@ public sealed class TryxPanoramaHub : IDisposable
     internal static TryxSplitAreaSettings NormalizeSplitArea(TryxSplitAreaSettings? a)
     {
         a ??= new TryxSplitAreaSettings();
-        var indexes = new SortedSet<int>();
-        foreach (var id in a.Sensors ?? new List<string>())
+        var overlay = a.Overlay ?? new TryxSplitOverlaySettings();
+        // An old alpha file holds the fixed sensor menu directly on the area; fold it in once.
+        if (a.Sensors is not null || a.Color is not null || a.Align is not null || a.Font is not null)
         {
-            var i = TryxSplitSensors.IndexOf(id);
-            if (i >= 0) indexes.Add(i);
+            overlay = overlay.IsUntouched ? FromLegacySplitArea(a) : overlay;
         }
-        var sensors = new List<string>();
-        foreach (var i in indexes)
+        var items = new List<TryxOverlaySensorItemSettings>();
+        foreach (var item in overlay.Items ?? new List<TryxOverlaySensorItemSettings>())
         {
-            if (sensors.Count >= TryxSplitSensors.MaxPerArea) break;
-            sensors.Add(TryxSplitSensors.Catalog[i].Id);
+            if (item is null || string.IsNullOrWhiteSpace(item.SensorId)) continue;
+            items.Add(new TryxOverlaySensorItemSettings
+            {
+                SensorId = item.SensorId,
+                Device = item.Device ?? "",
+                Label = item.Label ?? "",
+                X = Math.Clamp(item.X, 0.0, 1.0),
+                Y = Math.Clamp(item.Y, 0.0, 1.0),
+            });
+            if (items.Count >= MaxSplitOverlayItems) break;
         }
         return new TryxSplitAreaSettings
         {
-            Sensors = sensors,
-            Color = a.Color == "black" ? "black" : "white",
-            Align = a.Align is "center" or "right" ? a.Align : "left",
-            Font = TryxSplitSensors.IsValidFont(a.Font) ? a.Font : TryxSplitSensors.DefaultFont,
+            Overlay = new TryxSplitOverlaySettings
+            {
+                Items = items,
+                Color = string.IsNullOrWhiteSpace(overlay.Color) ? "#ffffff" : overlay.Color,
+                Align = overlay.Align is "center" or "right" ? overlay.Align : "left",
+                Font = TryxRkProtocol.IsValidOverlayFont(overlay.Font) ? overlay.Font : "roboto-regular",
+                Size = Math.Clamp(overlay.Size, 50, 150),
+                Docked = overlay.Docked,
+            },
             CpuBadge = a.CpuBadge,
             GpuBadge = a.GpuBadge,
             BadgeSize = a.BadgeSize == "large" ? "large" : "normal",
@@ -1429,6 +1405,49 @@ public sealed class TryxPanoramaHub : IDisposable
             SlideshowIntervalSec = TryxSlideshowConfig.ClampInterval(a.SlideshowIntervalSec),
             SlideshowShuffle = a.SlideshowShuffle,
             SlideshowFinishVideos = a.SlideshowFinishVideos,
+        };
+    }
+
+    // The item limit of the full-screen overlay.
+    internal const int MaxSplitOverlayItems = 4;
+
+    // The first split builds' fixed menu, by the quick-summary sensor each entry meant. Entries with no
+    // summary equivalent (power, memory clock) are dropped.
+    private static readonly Dictionary<string, (string Device, string SensorId, string Label)> LegacySplitSensors = new(StringComparer.Ordinal)
+    {
+        ["cpu-temp"] = ("quick", "summary/cpu-temp", "CPU TEMP"),
+        ["cpu-freq"] = ("quick", "summary/cpu-clock", "CPU Frequency"),
+        ["cpu-usage"] = ("quick", "summary/cpu-usage", "CPU Usage"),
+        ["gpu-temp"] = ("quick", "summary/gpu-temp", "GPU TEMP"),
+        ["gpu-freq"] = ("quick", "summary/gpu-clock", "GPU Frequency"),
+        ["gpu-usage"] = ("quick", "summary/gpu-usage", "GPU Usage"),
+        ["mem-usage"] = ("quick", "summary/memory-usage", "Memory Usage"),
+        ["datetime"] = (ClockDevice, "datetime", "Date & Time"),
+    };
+
+    private static TryxSplitOverlaySettings FromLegacySplitArea(TryxSplitAreaSettings a)
+    {
+        var align = a.Align is "center" or "right" ? a.Align : "left";
+        var x = align switch { "center" => 0.5, "right" => 0.94, _ => 0.06 };
+        var items = new List<TryxOverlaySensorItemSettings>();
+        foreach (var id in a.Sensors ?? new List<string>())
+        {
+            if (id is null || !LegacySplitSensors.TryGetValue(id, out var m) || items.Count >= MaxSplitOverlayItems) continue;
+            items.Add(new TryxOverlaySensorItemSettings
+            {
+                SensorId = m.SensorId,
+                Device = m.Device,
+                Label = m.Label,
+                X = x,
+                Y = TryxRkProtocol.OverlayDefaultPosY + items.Count * TryxRkProtocol.OverlayDefaultPosYStep,
+            });
+        }
+        return new TryxSplitOverlaySettings
+        {
+            Items = items,
+            Color = a.Color == "black" ? "#000000" : "#ffffff",
+            Align = align,
+            Docked = items.Count > 0,
         };
     }
 
@@ -1618,6 +1637,26 @@ public sealed class TryxPanoramaHub : IDisposable
         });
         return SendReliable(OverlayFrame());
     }
+
+    internal static TryxOverlayConfig ToOverlayConfig(TryxSplitOverlaySettings o) => new()
+    {
+        Items = ToRuntimeItems(o.Items),
+        Color = o.Color,
+        Align = o.Align,
+        Font = o.Font,
+        Size = o.Size,
+        Docked = o.Docked,
+    };
+
+    internal static TryxSplitOverlaySettings ToSplitOverlaySettings(TryxOverlayConfig c) => new()
+    {
+        Items = ToSettingsItems(c.Items),
+        Color = c.Color,
+        Align = c.Align,
+        Font = c.Font,
+        Size = c.Size,
+        Docked = c.Docked,
+    };
 
     private static List<TryxOverlaySensorItem> ToRuntimeItems(List<TryxOverlaySensorItemSettings> saved)
     {
@@ -2282,7 +2321,11 @@ public sealed class TryxPanoramaHub : IDisposable
     private List<TryxOverlayLine> BuildOverlayLines()
     {
         var items = _overlay.Items;
-        var sources = GatherOverlaySources(items);
+        return BuildOverlayLines(items, GatherOverlaySources(items));
+    }
+
+    private List<TryxOverlayLine> BuildOverlayLines(IReadOnlyList<TryxOverlaySensorItem> items, SensorSnapshotSources sources)
+    {
         var units = _configStore.Load().Units;
         var wholeNumbers = units.MonitoringWholeNumbers == true;
         var now = DateTime.Now;

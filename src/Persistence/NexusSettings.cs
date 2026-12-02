@@ -1610,16 +1610,34 @@ public sealed class TryxSplitSettings
            && Left.IsUntouched && Right.IsUntouched;
 }
 
-/// <summary>Overlay of one split area. <see cref="Sensors"/> are catalog ids
-/// (<see cref="Nexus.Service.Peripherals.Tryx.Panorama.TryxSplitSensors"/>), at most three.</summary>
-public sealed class TryxSplitAreaSettings
+/// <summary>One split area's overlay, stored like the full-screen one (same items, color, font, size,
+/// align and docked flag).</summary>
+public sealed class TryxSplitOverlaySettings
 {
-    public List<string> Sensors { get; set; } = new();
-    /// <summary>"white" or "black".</summary>
-    public string Color { get; set; } = "white";
+    public List<TryxOverlaySensorItemSettings> Items { get; set; } = new();
+    public string Color { get; set; } = "#ffffff";
     /// <summary>"left", "center", or "right".</summary>
     public string Align { get; set; } = "left";
-    public string Font { get; set; } = Nexus.Service.Peripherals.Tryx.Panorama.TryxSplitSensors.DefaultFont;
+    public string Font { get; set; } = "roboto-regular";
+    public int Size { get; set; } = 100;
+    public bool Docked { get; set; }
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => Items.Count == 0 && Color == "#ffffff" && Align == "left" && Font == "roboto-regular" && Size == 100 && !Docked;
+}
+
+/// <summary>One split area: its overlay, the badges and the clip cycle.</summary>
+public sealed class TryxSplitAreaSettings
+{
+    public TryxSplitOverlaySettings Overlay { get; set; } = new();
+    // The first split builds stored a fixed sensor menu (catalog ids, white or black text) directly on the
+    // area. Read once from an old file and folded into Overlay on load; never written back.
+    public List<string>? Sensors { get; set; }
+    public string? Color { get; set; }
+    public string? Align { get; set; }
+    public string? Font { get; set; }
     public bool CpuBadge { get; set; }
     public bool GpuBadge { get; set; }
     /// <summary>"normal" (Kanali's size) or "large".</summary>
@@ -1633,8 +1651,7 @@ public sealed class TryxSplitAreaSettings
     /// <summary>True while every field still holds its default.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsUntouched
-        => Sensors.Count == 0 && Color == "white" && Align == "left"
-           && Font == Nexus.Service.Peripherals.Tryx.Panorama.TryxSplitSensors.DefaultFont
+        => Overlay.IsUntouched && Sensors is null && Color is null && Align is null && Font is null
            && !CpuBadge && !GpuBadge && BadgeSize == "normal"
            && !SlideshowEnabled && SlideshowIntervalSec == Nexus.Service.Peripherals.Tryx.Panorama.TryxSlideshowConfig.DefaultIntervalSec
            && !SlideshowShuffle && SlideshowFinishVideos;

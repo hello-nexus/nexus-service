@@ -216,7 +216,6 @@ public static partial class TryxRkProtocol
         string align,
         int rotation = 0)
     {
-        var scale = sizePercent / 100.0;
         rotation = NormalizeRotation(rotation);
         // The layout is authored in the viewer's upright frame: landscape for 0/180,
         // portrait for 90/270. Each widget box is then turned clockwise onto the panel.
@@ -225,6 +224,33 @@ public static partial class TryxRkProtocol
             : (OverlayPanelWidth, OverlayPanelHeight);
 
         var f201Body = new List<byte>();
+        AppendOverlayItems(f201Body, lines, positions, colorRgb, fontName, sizePercent, align, rotation, frameW, frameH, originX: 0, idBase: 0);
+
+        var payload = new List<byte>();
+        WriteLengthDelimited(payload, fieldNumber: 1, Array.Empty<byte>());
+        WriteLengthDelimited(payload, fieldNumber: 201, f201Body.ToArray());
+
+        return WrapFrame(payload);
+    }
+
+    /// <summary>Appends the value/label widget pairs of <paramref name="lines"/> to an f201 body, laid out in a
+    /// <paramref name="frameW"/> x <paramref name="frameH"/> frame whose left edge sits at <paramref name="originX"/>
+    /// on the panel. The full-screen overlay uses the whole panel; a split area uses its own 1120 wide box.</summary>
+    private static void AppendOverlayItems(
+        List<byte> f201Body,
+        IReadOnlyList<TryxOverlayLine> lines,
+        IReadOnlyList<(double X, double Y)> positions,
+        int colorRgb,
+        string fontName,
+        int sizePercent,
+        string align,
+        int rotation,
+        int frameW,
+        int frameH,
+        int originX,
+        int idBase)
+    {
+        var scale = sizePercent / 100.0;
         for (var i = 0; i < lines.Count; i++)
         {
             var (rawX, rawY) = i < positions.Count
@@ -244,7 +270,7 @@ public static partial class TryxRkProtocol
             var valueHeight = (int)Math.Round(OverlayValueWidgetHeight * scale);
             var labelHeight = (int)Math.Round(OverlayLabelWidgetHeight * scale);
 
-            var widgetIdBase = i * 2;
+            var widgetIdBase = idBase + i * 2;
             (int AlignF6, int X, int Y, int W, int H) value;
             (int AlignF6, int X, int Y, int W, int H) label;
             if (rotation is 90 or 270)
@@ -266,18 +292,13 @@ public static partial class TryxRkProtocol
                 label = RotateBox(alignF6, x, labelY, w, labelHeight, frameW, frameH, rotation);
             }
             AppendOverlayWidget(
-                f201Body, widgetIdBase, value.X, value.Y, value.W, value.H, value.AlignF6,
+                f201Body, widgetIdBase, originX + value.X, value.Y, value.W, value.H, value.AlignF6,
                 valueFontSize, colorRgb, fontName, lines[i].Value);
             AppendOverlayWidget(
-                f201Body, widgetIdBase + 1, label.X, label.Y, label.W, label.H, label.AlignF6,
+                f201Body, widgetIdBase + 1, originX + label.X, label.Y, label.W, label.H, label.AlignF6,
                 labelFontSize, colorRgb, fontName, lines[i].Label);
         }
 
-        var payload = new List<byte>();
-        WriteLengthDelimited(payload, fieldNumber: 1, Array.Empty<byte>());
-        WriteLengthDelimited(payload, fieldNumber: 201, f201Body.ToArray());
-
-        return WrapFrame(payload);
     }
 
     /// <summary>Folds any integer degrees to 0, 90, 180 or 270 (rounded down to a multiple of 90).</summary>
