@@ -159,4 +159,32 @@ public sealed class AppPresetSwitcherTests : IDisposable
 
         Assert.Equal(bound, Store.Load().Lighting.ActiveLayoutPresetId);
     }
+
+    [Fact]
+    public void A_late_prompt_tick_still_switches_after_the_remaining_dwell_without_a_new_focus_event()
+    {
+        var (bound, _) = SeedPresets(withBinding: true);
+        var time = new ManualTimerTime();
+        var sp = _factory.Services;
+        _switcher = new AppPresetSwitcher(
+            sp.GetRequiredService<IConfigStore>(),
+            _screenTime,
+            sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>(),
+            sp.GetRequiredService<ILightingDeviceProvider>(),
+            sp.GetRequiredService<Nexus.Service.Lighting.ILightingProvider>(),
+            sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
+            sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
+            sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
+            time);
+        _switcher.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        _screenTime.Focused = "chrome";
+        time.WaitForStartupTimers();
+
+        time.FireEarliestAt(1000); // prompt tick runs late and records the candidate
+        time.FireEarliestAt(1550); // dwell tick fires before the dwell has elapsed
+        Assert.NotEqual(bound, Store.Load().Lighting.ActiveLayoutPresetId);
+
+        time.FireEarliestAt(2550); // re-armed for the remaining time
+        Assert.Equal(bound, Store.Load().Lighting.ActiveLayoutPresetId);
+    }
 }

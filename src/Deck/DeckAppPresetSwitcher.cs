@@ -41,6 +41,7 @@ public sealed class DeckAppPresetSwitcher : BackgroundService
     private ITimer? _promptTimer;
     private ITimer? _dwellTimer;
     private bool _subscribed;
+    private TimeSpan? _pendingDwell;
 
     public DeckAppPresetSwitcher(
         IConfigStore store,
@@ -125,6 +126,21 @@ public sealed class DeckAppPresetSwitcher : BackgroundService
         }
     }
 
+    /// <summary>A dwell timer that fires before a late prompt tick recorded the candidate finds the dwell unmet and
+    /// would otherwise drop the switch until the next focus or store event; re-arm it for the time left.</summary>
+    private void RearmDwell(TimeSpan remaining)
+    {
+        lock (_gate)
+        {
+            if (!_subscribed)
+            {
+                return;
+            }
+            _dwellTimer?.Dispose();
+            _dwellTimer = _time.CreateTimer(_ => SafeTick(), null, remaining + DwellSlack, Timeout.InfiniteTimeSpan);
+        }
+    }
+
     private void SafeTick()
     {
         try
@@ -132,6 +148,10 @@ public sealed class DeckAppPresetSwitcher : BackgroundService
             lock (_tickGate)
             {
                 Tick();
+                if (_pendingDwell is { } pending)
+                {
+                    RearmDwell(pending);
+                }
             }
         }
         catch (Exception ex)
@@ -142,6 +162,7 @@ public sealed class DeckAppPresetSwitcher : BackgroundService
 
     internal void Tick()
     {
+        _pendingDwell = null;
         // An open editor (device-page live tiles, or a widget's edit sheet)
         // must never have its preset yanked out from under it mid-edit.
         if (_hub.TopicHasSubscribers(PanelTopics.StreamDeckTiles) || _hub.TopicHasSubscribers(PanelTopics.DeckEdit))
@@ -185,6 +206,10 @@ public sealed class DeckAppPresetSwitcher : BackgroundService
             }
 
             var target = tracker.Decide(focused, instance.ActivePresetId, presets, now);
+            if (tracker.RemainingDwell(focused, now) is { } left && (_pendingDwell is null || left < _pendingDwell))
+            {
+                _pendingDwell = left;
+            }
             if (target is null)
             {
                 continue;

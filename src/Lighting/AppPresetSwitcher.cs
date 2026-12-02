@@ -40,6 +40,7 @@ public sealed class AppPresetSwitcher : BackgroundService
     private ITimer? _promptTimer;
     private ITimer? _dwellTimer;
     private bool _subscribed;
+    private TimeSpan? _pendingDwell;
     private readonly FeatureGates _gates;
 
     public AppPresetSwitcher(
@@ -140,6 +141,21 @@ public sealed class AppPresetSwitcher : BackgroundService
         }
     }
 
+    /// <summary>A dwell timer that fires before a late prompt tick recorded the candidate finds the dwell unmet and
+    /// would otherwise drop the switch until the next focus or store event; re-arm it for the time left.</summary>
+    private void RearmDwell(TimeSpan remaining)
+    {
+        lock (_gate)
+        {
+            if (!_subscribed)
+            {
+                return;
+            }
+            _dwellTimer?.Dispose();
+            _dwellTimer = _time.CreateTimer(_ => SafeTick(), null, remaining + DwellSlack, Timeout.InfiniteTimeSpan);
+        }
+    }
+
     private void SafeTick()
     {
         try
@@ -147,6 +163,10 @@ public sealed class AppPresetSwitcher : BackgroundService
             lock (_tickGate)
             {
                 Tick();
+                if (_pendingDwell is { } pending)
+                {
+                    RearmDwell(pending);
+                }
             }
         }
         catch (Exception ex)
@@ -157,6 +177,7 @@ public sealed class AppPresetSwitcher : BackgroundService
 
     internal void Tick()
     {
+        _pendingDwell = null;
         if (!_gates.Lighting)
         {
             return;
@@ -173,7 +194,9 @@ public sealed class AppPresetSwitcher : BackgroundService
         }
 
         var focused = _screenTime.GetCurrentSession()?.Name ?? "";
-        var target = _tracker.Decide(focused, settings.Lighting.ActiveLayoutPresetId, presets, MonotonicNowMs());
+        var now = MonotonicNowMs();
+        var target = _tracker.Decide(focused, settings.Lighting.ActiveLayoutPresetId, presets, now);
+        _pendingDwell = _tracker.RemainingDwell(focused, now);
         if (target is null)
         {
             return;

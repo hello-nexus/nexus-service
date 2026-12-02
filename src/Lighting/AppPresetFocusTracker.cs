@@ -37,6 +37,18 @@ public sealed class AppPresetFocusTracker
         _restoreToPresetId = null;
     }
 
+    /// <summary>Time left until the current candidate has held focus for the dwell, or null when there is no candidate
+    /// for this focus or its dwell already elapsed. Lets a caller re-arm a one-shot timer that fired early.</summary>
+    public TimeSpan? RemainingDwell(string focusedProcess, long nowMs)
+    {
+        if (string.IsNullOrWhiteSpace(focusedProcess) || focusedProcess != _candidate)
+        {
+            return null;
+        }
+        var remainingMs = (long)Dwell.TotalMilliseconds - (nowMs - _candidateSinceMs);
+        return remainingMs > 0 ? TimeSpan.FromMilliseconds(remainingMs) : null;
+    }
+
     /// <summary>Preset id to activate, or null when nothing should change.</summary>
     public string? Decide(
         string focusedProcess,

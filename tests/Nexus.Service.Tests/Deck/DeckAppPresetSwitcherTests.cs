@@ -174,4 +174,25 @@ public sealed class DeckAppPresetSwitcherTests : IDisposable
 
         Assert.Equal(bound, Store.Load().StreamDeck.Instances["widget:w1"].ActivePresetId);
     }
+
+    [Fact]
+    public void A_late_prompt_tick_still_switches_after_the_remaining_dwell_without_a_new_focus_event()
+    {
+        var (bound, _) = SeedPresets(withBinding: true);
+        var time = new ManualTimerTime();
+        var sp = _factory.Services;
+        _switcher = new DeckAppPresetSwitcher(
+            sp.GetRequiredService<IConfigStore>(), _screenTime, sp.GetRequiredService<MultiplexHub>(),
+            sp.GetRequiredService<DeckPresetActivator>(), time);
+        _switcher.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        _screenTime.Focused = "chrome";
+        time.WaitForStartupTimers();
+
+        time.FireEarliestAt(1000); // prompt tick runs late and records the candidate
+        time.FireEarliestAt(1550); // dwell tick fires before the dwell has elapsed
+        Assert.NotEqual(bound, Store.Load().StreamDeck.Instances["widget:w1"].ActivePresetId);
+
+        time.FireEarliestAt(2550); // re-armed for the remaining time
+        Assert.Equal(bound, Store.Load().StreamDeck.Instances["widget:w1"].ActivePresetId);
+    }
 }

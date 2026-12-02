@@ -123,4 +123,22 @@ public sealed class PanelPresetSwitcherTests : IDisposable
         Assert.Null(_registry.ListPresets(panel)!.ActiveId);
         Assert.Equal("dark", _registry.Get(panel)!.ThemeMode);
     }
+
+    [Fact]
+    public async Task A_late_prompt_tick_still_switches_after_the_remaining_dwell_without_a_new_focus_event()
+    {
+        var (panel, _, game) = Seed(bind: true);
+        var time = new ManualTimerTime();
+        using var switcher = new PanelPresetSwitcher(_store, _screenTime, _registry, new MultiplexHub(), time);
+        _screenTime.Focused = "chrome";
+        await switcher.StartAsync(CancellationToken.None);
+        time.WaitForStartupTimers();
+
+        time.FireEarliestAt(1000); // prompt tick runs late and records the candidate
+        time.FireEarliestAt(1550); // dwell tick fires before the dwell has elapsed
+        Assert.NotEqual(game, _registry.ListPresets(panel)!.ActiveId);
+
+        time.FireEarliestAt(2550); // re-armed for the remaining time
+        Assert.Equal(game, _registry.ListPresets(panel)!.ActiveId);
+    }
 }
