@@ -81,7 +81,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             var settings = _store.Load().AiIntegration;
             workDir = Directory.CreateTempSubdirectory("nexus-wingman-").FullName;
             var mcpPath = Path.Combine(workDir, "mcp.json");
-            File.WriteAllText(mcpPath, BuildMcpConfig(_host.BoundPort ?? settings.Port, settings.Token));
+            File.WriteAllText(mcpPath, BuildMcpConfig(_host.BoundPort ?? settings.Port, settings.Token, job.AuthoringToken));
             var systemPromptPath = Path.Combine(workDir, "system-prompt.txt");
             File.WriteAllText(systemPromptPath, job.SystemPrompt, new UTF8Encoding(false));
             if (!OperatingSystem.IsWindows())
@@ -235,7 +235,7 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
         return sb.Append("Current request:\n").Append(job.RequestText).ToString();
     }
 
-    internal static string BuildMcpConfig(int port, string token)
+    internal static string BuildMcpConfig(int port, string token, string? authoringToken = null)
     {
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms))
@@ -247,6 +247,10 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
             w.WriteString("url", $"http://127.0.0.1:{port}{McpServerHost.WingmanScopePath}");
             w.WriteStartObject("headers");
             w.WriteString("Authorization", "Bearer " + token);
+            if (authoringToken is not null)
+            {
+                w.WriteString(WingmanAuthoringGate.JobHeader, authoringToken);
+            }
             w.WriteEndObject();
             w.WriteEndObject();
             w.WriteEndObject();
