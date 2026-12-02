@@ -2705,10 +2705,10 @@ public sealed class RgbBridge : IDisposable
                 if (d.IsSaveOnly)
                 {
                     saveOnly.Add(d.Address);
-                    if (d.DefaultMaxRateHz is int defaultHz)
-                    {
-                        defaultRates[d.StableId] = defaultHz;
-                    }
+                }
+                if (d.DefaultMaxRateHz is int defaultHz)
+                {
+                    defaultRates[d.StableId] = defaultHz;
                 }
             }
         }
