@@ -251,6 +251,8 @@ public class LightingDevice
     public bool RateCapSupported { get; set; }
     /// <summary>The user's cap in updates per second. Null means no cap.</summary>
     public int? MaxRateHz { get; set; }
+    /// <summary>The cap in updates per second the device runs at until the user picks one. Null means none.</summary>
+    public int? DefaultMaxRateHz { get; set; }
     /// <summary>How the card's LEDs read the canvas: "led" (a small spot, the default), "nearest", "rows" or "columns" (the mean of the LED's nearest-LED cell, the last two with the cells stretched into bands).</summary>
     public string Sampling { get; set; } = Nexus.Service.Lighting.Engine.SamplingModes.Led;
     /// <summary>How the card's LED combines the canvas pixels it reads: "standard" (plain mean, the default), "vivid" (linear-light mean) or "ignore-black" (mean of the non-near-black pixels).</summary>

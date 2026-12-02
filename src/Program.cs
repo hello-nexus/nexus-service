@@ -671,6 +671,10 @@ foreach (var origin in allowedOrigins)
 // loopback origin (matches the loose HTTP CORS above). Token-based auth on
 // the query string still gates authenticated endpoints.
 #endif
+if (panelTunnelMonitor.IsActive)
+{
+    app.Use((ctx, next) => Nexus.Service.Panel.TunnelRequestMiddleware.InvokeAsync(ctx, next, panelTunnelMonitor));
+}
 app.UseWebSockets(wsOptions);
 
 app.UseNexusSecurityHeaders();
