@@ -48,6 +48,9 @@ public sealed class ClaudeCliWingmanProvider : IWingmanProvider
     public bool IsAvailable => _host.Running && ResolveCli() is { } cli && !IsCmdShim(cli);
     public string DefaultModel => "claude-haiku-5-5";
 
+    /// <summary>Stands in for Wingman Cloud in local testing, so the widget authoring tools are advertised.</summary>
+    public bool SupportsAuthoring => true;
+
     public IReadOnlyList<WingmanModelDto> Models { get; } = new[]
     {
         new WingmanModelDto { Id = "claude-haiku-5-5", Label = "Haiku 5.5" },
