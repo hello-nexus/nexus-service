@@ -38,6 +38,7 @@ public sealed class Np50HeartbeatWorker : BackgroundService
     private readonly DeviceControlGate _gate;
     private readonly Nexus.Service.Lifecycle.FeatureGates _gates;
     private readonly Np50LightingDeviceProvider? _lighting;
+    private readonly HubSkipLog _skipLog = new("np50");
     private string _lastBroadcastFwVersion = "";
     private bool _lastConnected;
     private byte _lastWarningSummary;
@@ -82,6 +83,7 @@ public sealed class Np50HeartbeatWorker : BackgroundService
     {
         if (!_gate.IsEnabled("np50"))
         {
+            _skipLog.Note("np50 control is off");
             if (_hub.IsConnected) _hub.Disconnect();
             return;
         }
@@ -90,7 +92,10 @@ public sealed class Np50HeartbeatWorker : BackgroundService
         // while connected so the heartbeat keeps software control and an unplug
         // is still broadcast.
         if (!_hub.IsConnected && !_presence.UsbPresent(Np50Protocol.VendorId, Np50Protocol.ProductId))
+        {
+            _skipLog.Note("no NP50 on the USB bus");
             return;
+        }
 
         var connectedBefore = _hub.IsConnected;
 
@@ -104,10 +109,13 @@ public sealed class Np50HeartbeatWorker : BackgroundService
             // first tick that carries real hub data.
             if (!_hub.IsConnected)
             {
+                _skipLog.Note("reconnect failed, retrying every tick");
                 BroadcastIfConnectionChanged(connectedBefore: connectedBefore, connectedAfter: false);
             }
             return;
         }
+
+        _skipLog.Note(null);
 
         // First time we see the hub, grab the firmware version. After that,
         // re-read only when we reconnect - version doesn't change at runtime.

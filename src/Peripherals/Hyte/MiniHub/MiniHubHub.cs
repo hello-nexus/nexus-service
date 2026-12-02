@@ -121,13 +121,27 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
         }
     }
 
+    /// <summary>Increments on every transport drop so the heartbeat re-asserts software modes even when another caller reconnected first.</summary>
+    public int ConnectionEpoch => Volatile.Read(ref _connectionEpoch);
+
+    /// <summary>Drops the pre-sleep transport and forces rediscovery: the tty it holds is stale after resume.</summary>
+    public void OnSystemResumed()
+    {
+        ServiceLog.Info("[minihub] system resumed - dropping transport to rediscover");
+        _lastDiscoveredPortCount = -1;
+        Disconnect();
+    }
+
     public void Disconnect()
     {
+        INp50Transport? old;
         lock (_lock)
         {
-            try { _transport?.Dispose(); } catch { /* best effort */ }
+            old = _transport;
             _transport = null;
+            Interlocked.Increment(ref _connectionEpoch);
         }
+        HubTransportCloser.Close(old, "minihub");
         _port1Tach.Reset();
         _port2Tach.Reset();
         State.Port1RpmValid = false;
@@ -313,5 +327,6 @@ public sealed class MiniHubHub : IDisposable, IDfuFlashTarget
     private readonly MiniHubTachConsensus _port1Tach = new();
     private readonly MiniHubTachConsensus _port2Tach = new();
     private int _consecutiveWriteFailures;
+    private int _connectionEpoch;
     private const int ConsecutiveWriteFailureThreshold = 5;
 }

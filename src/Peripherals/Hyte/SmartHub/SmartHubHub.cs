@@ -116,14 +116,24 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
         }
     }
 
+    /// <summary>Drops the pre-sleep transport and forces rediscovery: the tty it holds is stale after resume.</summary>
+    public void OnSystemResumed()
+    {
+        ServiceLog.Info("[smarthub] system resumed - dropping transport to rediscover");
+        _lastDiscoveredPortCount = -1;
+        Disconnect();
+    }
+
     public void Disconnect()
     {
+        INp50Transport? old;
         lock (_lock)
         {
-            try { _transport?.Dispose(); } catch { /* best effort */ }
+            old = _transport;
             _transport = null;
             foreach (var fan in State.Fans) { fan.SeenFan = false; fan.HostDriven = false; }
         }
+        HubTransportCloser.Close(old, "smarthub");
     }
 
     /// <summary>Read the firmware version once on connect. Returns false on transport hiccup so the heartbeat can re-discover.</summary>

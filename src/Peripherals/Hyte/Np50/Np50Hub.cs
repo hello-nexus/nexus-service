@@ -171,17 +171,26 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
         }
     }
 
+    /// <summary>Drops the pre-sleep transport so the next tick rediscovers: the tty it holds is stale after resume.</summary>
+    public void OnSystemResumed()
+    {
+        ServiceLog.Info("[np50] system resumed - dropping transport to rediscover");
+        Disconnect();
+    }
+
     /// <summary>Drop the transport (used when a read/write fails so the next tick re-discovers).</summary>
     public void Disconnect()
     {
+        INp50Transport? old;
         lock (_lock)
         {
-            try { _transport?.Dispose(); } catch { /* best effort */ }
+            old = _transport;
             _transport = null;
             // The reported mode is stale once the port is gone; resetting it
             // ensures a stale "Software" never suppresses a mode resend after reconnect.
             State.HubInfo.CoolingMode = "Motherboard";
         }
+        HubTransportCloser.Close(old, "np50");
     }
 
     // ── Polling ──
