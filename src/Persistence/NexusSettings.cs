@@ -1578,7 +1578,17 @@ public sealed class TryxSettings
     /// <summary>Full-screen play mode the panel runs itself: "single", "loop" or "shuffle".</summary>
     public string PlayMode { get; set; } = "single";
     /// <summary>Screen Splitting (two 1120x1080 areas); see <see cref="TryxSplitSettings"/>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
     public TryxSplitSettings Split { get; set; } = new();
+
+    /// <summary>The persisted form of <see cref="Split"/>: absent from the file until split has been used,
+    /// so an install that never touches it keeps a file byte-identical to before.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("split")]
+    public TryxSplitSettings? SplitStored
+    {
+        get => Split.IsUntouched ? null : Split;
+        set => Split = value ?? new TryxSplitSettings();
+    }
 }
 
 /// <summary>Persisted Screen Splitting state. <see cref="Enabled"/> is the Full Screen / Split switch;
@@ -1592,6 +1602,12 @@ public sealed class TryxSplitSettings
     public TryxSplitAreaSettings Right { get; set; } = new();
     /// <summary>1:1 clip name to the area ("left" or "right") whose gallery section holds it; a clip not listed belongs to both.</summary>
     public Dictionary<string, string> MediaAreas { get; set; } = new();
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => !Enabled && LeftMedia.Length == 0 && RightMedia.Length == 0 && MediaAreas.Count == 0
+           && Left.IsUntouched && Right.IsUntouched;
 }
 
 /// <summary>Overlay of one split area. <see cref="Sensors"/> are catalog ids
@@ -1613,6 +1629,15 @@ public sealed class TryxSplitAreaSettings
     public int SlideshowIntervalSec { get; set; } = Nexus.Service.Peripherals.Tryx.Panorama.TryxSlideshowConfig.DefaultIntervalSec;
     public bool SlideshowShuffle { get; set; }
     public bool SlideshowFinishVideos { get; set; } = true;
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => Sensors.Count == 0 && Color == "white" && Align == "left"
+           && Font == Nexus.Service.Peripherals.Tryx.Panorama.TryxSplitSensors.DefaultFont
+           && !CpuBadge && !GpuBadge && BadgeSize == "normal"
+           && !SlideshowEnabled && SlideshowIntervalSec == Nexus.Service.Peripherals.Tryx.Panorama.TryxSlideshowConfig.DefaultIntervalSec
+           && !SlideshowShuffle && SlideshowFinishVideos;
 }
 
 /// <summary>One NZXT Kraken channel's firmware animation. <see cref="Colors"/> holds
