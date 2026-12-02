@@ -57,6 +57,7 @@ public static class WingmanReasons
 
 /// <summary>Everything a provider needs. Tool calls must go through
 /// <see cref="Tools"/> so consent and audit apply.</summary>
+/// <param name="AuthoringToken">The per-job token a provider's MCP client sends in <see cref="WingmanAuthoringGate.JobHeader"/>; null when the provider cannot author.</param>
 public sealed record WingmanJob(
     string Question,
     string SystemPrompt,
@@ -68,8 +69,6 @@ public sealed record WingmanJob(
     IReadOnlyList<IMcpTool>? AdvertisedTools = null,
     string? AuthoringToken = null)
 {
-    // AuthoringToken: the per-job token a provider's MCP client sends in WingmanAuthoringGate.JobHeader; null when the provider cannot author.
-
     /// <summary>The tools to advertise to the model; every registered tool when the caller set no scope.</summary>
     public IReadOnlyList<IMcpTool> ToolsToAdvertise => AdvertisedTools ?? Tools.Tools.ToList();
 

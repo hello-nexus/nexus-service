@@ -77,10 +77,14 @@ public static class WingmanWidgetRoutes
             {
                 return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
             }
-            var report = await ReadCappedAsync(ctx);
+            var (report, tooLarge) = await ReadCappedAsync(ctx);
+            if (tooLarge)
+            {
+                return Results.Json(ApiResponse.Fail("body over the size cap"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
             if (report is null)
             {
-                return Results.Json(ApiResponse.Fail("body missing, malformed or over the size cap"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status413PayloadTooLarge);
+                return Results.Json(ApiResponse.Fail("body missing or malformed"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
             if (!store.Errors.Add(id, report))
             {
@@ -93,10 +97,10 @@ public static class WingmanWidgetRoutes
 
     private const int MaxReportBytes = 4096;
 
-    /// <summary>Reads at most <see cref="MaxReportBytes"/> of the body, so a large post is refused before it is buffered. Null when over the cap or not a report.</summary>
-    private static async Task<WingmanWidgetErrorReport?> ReadCappedAsync(HttpContext ctx)
+    /// <summary>Reads at most <see cref="MaxReportBytes"/> of the body, so a large post is refused before it is buffered. The report is null when the body is missing or malformed; <c>TooLarge</c> is set when it exceeds the cap.</summary>
+    private static async Task<(WingmanWidgetErrorReport? Report, bool TooLarge)> ReadCappedAsync(HttpContext ctx)
     {
-        if (ctx.Request.ContentLength is > MaxReportBytes) return null;
+        if (ctx.Request.ContentLength is > MaxReportBytes) return (null, true);
         var buffer = new byte[MaxReportBytes + 1];
         var read = 0;
         while (read < buffer.Length)
@@ -105,14 +109,14 @@ public static class WingmanWidgetRoutes
             if (n == 0) break;
             read += n;
         }
-        if (read > MaxReportBytes) return null;
+        if (read > MaxReportBytes) return (null, true);
         try
         {
-            return JsonSerializer.Deserialize(buffer.AsSpan(0, read), AppJsonContext.Default.WingmanWidgetErrorReport);
+            return (JsonSerializer.Deserialize(buffer.AsSpan(0, read), AppJsonContext.Default.WingmanWidgetErrorReport), false);
         }
         catch (JsonException)
         {
-            return null;
+            return (null, false);
         }
     }
 

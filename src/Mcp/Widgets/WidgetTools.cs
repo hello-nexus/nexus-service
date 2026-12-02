@@ -33,7 +33,7 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
     public bool Active => _gate.Active;
     public bool AcceptsToken(string? jobToken) => _gate.Accepts(jobToken);
 
-    /// <summary>The widget source can be 128 KiB; the audit trail keeps its length and a short hash instead.</summary>
+    /// <summary>The widget source can reach <see cref="WingmanWidgetValidator.MaxCodeBytes"/> bytes; the audit trail keeps its length and a short hash instead.</summary>
     public string AuditArgsJson(JsonElement? args)
     {
         if (args is not { ValueKind: JsonValueKind.Object } obj)

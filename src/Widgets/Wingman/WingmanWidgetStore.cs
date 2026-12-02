@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
@@ -138,16 +139,17 @@ public sealed class WingmanWidgetStore
             // leave the id approved for whatever is created under that name next.
             _approvals.Remove(id);
             _errors.Clear(id);
+            string? failure = null;
             try
             {
                 Directory.Delete(entry.RootPath, recursive: true);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                _registry.Refresh();
-                return WingmanWidgetWriteResult.Fail($"Could not delete: {ex.Message}");
+                failure = $"Could not delete: {ex.Message}";
             }
             _registry.Refresh();
+            // Placements go either way: a half-deleted widget must not leave a dangling cell on a dashboard.
             if (_panels is not null)
             {
                 foreach (var deviceId in _panels.RemoveWidgetType(WidgetSettingsService.AppTypePrefix + id))
@@ -155,6 +157,7 @@ public sealed class WingmanWidgetStore
                     PanelTopics.BroadcastPanelDevice(_hub, deviceId);
                 }
             }
+            if (failure is not null) return WingmanWidgetWriteResult.Fail(failure);
             AfterChange("deleted", id);
             return new WingmanWidgetWriteResult(true, id, null, Array.Empty<string>(), Array.Empty<string>());
         }
@@ -197,15 +200,51 @@ public sealed class WingmanWidgetStore
 
     public void NotifyApprovalChanged(string id) => PanelTopics.BroadcastWingmanWidgets(_hub, "approval", id);
 
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _lastErrorBroadcast = new(StringComparer.Ordinal);
+    /// <summary>Minimum gap between two error frames for one widget.</summary>
+    public const int ErrorBroadcastWindowMs = 1000;
 
-    /// <summary>Broadcasts at most one error frame per widget per second; the error itself is always recorded.</summary>
+    private readonly object _errorGate = new();
+    private readonly Dictionary<string, (long Last, bool Trailing)> _errorBroadcast = new(StringComparer.Ordinal);
+
+    /// <summary>Announces an error at most once per <see cref="ErrorBroadcastWindowMs"/> per widget. A report
+    /// inside the window schedules one trailing frame at its end, so the latest error is always announced.
+    /// The error itself is recorded by the caller either way.</summary>
     public void NotifyError(string id)
     {
-        var now = Environment.TickCount64;
-        var last = _lastErrorBroadcast.GetOrAdd(id, long.MinValue / 2);
-        if (now - last < 1000 || !_lastErrorBroadcast.TryUpdate(id, now, last)) return;
-        PanelTopics.BroadcastWingmanWidgets(_hub, "error", id);
+        long wait;
+        lock (_errorGate)
+        {
+            var now = Environment.TickCount64;
+            _errorBroadcast.TryGetValue(id, out var state);
+            var sinceLast = state.Last == 0 ? long.MaxValue : now - state.Last;
+            if (sinceLast >= ErrorBroadcastWindowMs)
+            {
+                _errorBroadcast[id] = (now, false);
+                wait = 0;
+            }
+            else if (state.Trailing)
+            {
+                return;
+            }
+            else
+            {
+                _errorBroadcast[id] = (state.Last, true);
+                wait = ErrorBroadcastWindowMs - sinceLast;
+            }
+        }
+        if (wait == 0)
+        {
+            PanelTopics.BroadcastWingmanWidgets(_hub, "error", id);
+            return;
+        }
+        _ = Task.Delay(TimeSpan.FromMilliseconds(wait)).ContinueWith(_ =>
+        {
+            lock (_errorGate)
+            {
+                _errorBroadcast[id] = (Environment.TickCount64, false);
+            }
+            PanelTopics.BroadcastWingmanWidgets(_hub, "error", id);
+        }, TaskScheduler.Default);
     }
 
     /// <summary>Asks the web to add the widget to the dashboard the user is on.</summary>
