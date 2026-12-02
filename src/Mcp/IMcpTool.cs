@@ -25,6 +25,14 @@ public interface IMcpTool
     /// the matching AiIntegrationSettings.Allow* flag.</summary>
     McpCapability Capability { get; }
 
+    /// <summary>Whether the call is allowed under the live consent settings. Defaults to the
+    /// <see cref="Capability"/> flag; a tool whose fields span two domains overrides it and
+    /// checks each field itself.</summary>
+    bool IsAllowed(Nexus.Service.Persistence.AiIntegrationSettings settings) => Capability.IsAllowed(settings);
+
+    /// <summary>Toggle name(s) a consent refusal tells the caller to enable.</summary>
+    string ConsentLabel => Capability.ToggleLabel();
+
     /// <summary>True for a tool that only reads state. Drives the wire
     /// annotations (readOnlyHint / destructiveHint) and whether the call is audited.</summary>
     bool ReadOnly { get; }

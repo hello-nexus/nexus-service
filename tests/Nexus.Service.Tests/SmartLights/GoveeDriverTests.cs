@@ -259,6 +259,73 @@ public class GoveeDriverTests : IDisposable
     }
 
     [Fact]
+    public async Task SetPower_off_keepAliveAndDisabledWriterTicksPushNothing_untilOn()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nexus-gv-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        using var throttle = new NetworkSendThrottle();
+        try
+        {
+            var store = new JsonConfigStore(Path.Combine(dir, "settings.json"));
+            var provider = new SmartLightProvider(new ILightDriver[] { _driver }, store, throttle);
+            var pair = await provider.PairAsync(new Nexus.Service.Models.SmartLights.PairSmartLightBody
+            {
+                Brand = "govee", Host = "127.0.0.1", StableKey = _device.DeviceId, Name = "Govee H619A",
+            }, CancellationToken.None);
+            Assert.True(pair.Ok, pair.Message);
+            provider.SetBrandEnabled("govee", true);
+            var id = $"govee:{_device.DeviceId}";
+
+            provider.SetHue(id, 0.5f);
+            await TestWait.ForAsync(() => _device.RazerPackets.Count >= 2);
+
+            provider.SetPower(id, false);
+            await TestWait.ForAsync(() => !_device.OnOff && _device.Turns.Count >= 3);
+            var packets = _device.RazerPackets.Count;
+            var turns = _device.Turns.Count;
+
+            // Writer ticks (keep-alive with no effect, then with an effect running) and a reachability probe.
+            var submitted = throttle.SubmitCount;
+            var engine = new Nexus.Service.Lighting.Engine.LightingEngine();
+            var writer = new SmartLightFrameWriter(engine, provider, store);
+            writer.Tick();
+            engine.SetEffect(new NoopEffect());
+            engine.UpdateDevices(provider.BuildFrames(0).ToArray());
+            writer.Tick();
+            var probed = await provider.GetSmartLightDtosAsync(CancellationToken.None);
+            engine.Dispose();
+
+            Assert.Equal(submitted, throttle.SubmitCount);   // nothing was pushed toward the strip
+            Assert.False(_device.OnOff);
+            Assert.Equal(packets, _device.RazerPackets.Count);
+            Assert.Equal(turns, _device.Turns.Count);
+            Assert.False(_device.Turns.ToArray().Last());
+            Assert.True(Assert.Single(probed.Devices).Online);   // an off strip still answers devStatus
+
+            provider.SetPower(id, true);
+            await TestWait.ForAsync(() => _device.OnOff && EnableCount() == 2);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task Send_powerOffWhileStreaming_skipsModeExit_andTurnsOff()
+    {
+        var dev = PairedDevice(RazerExtra);
+        await _driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => _device.RazerPackets.Count >= 2);
+        var packets = _device.RazerPackets.Count;
+
+        await _driver.SendAsync(dev, new LightFrame(On: false, 0, 0, 0, 1f), CancellationToken.None);
+
+        await TestWait.ForAsync(() => !_device.OnOff && _device.Turns.Count >= 3);
+        Assert.Equal(packets, _device.RazerPackets.Count);
+    }
+
+    [Fact]
     public async Task SetEnabled_false_stopsStreamingDisabledDevice()
     {
         var dir = Path.Combine(Path.GetTempPath(), "nexus-gv-" + Guid.NewGuid().ToString("N"));
@@ -289,6 +356,348 @@ public class GoveeDriverTests : IDisposable
         {
             try { Directory.Delete(dir, recursive: true); } catch { }
         }
+    }
+
+    private sealed class NoopEffect : Nexus.Service.Lighting.Engine.IEffect
+    {
+        public string Name => "noop";
+        public void RenderFrame(Nexus.Service.Lighting.Engine.CanvasBuffer canvas, double tickMs) { }
+        public void Dispose() { }
+    }
+
+    private int EnableCount() =>
+        _device.RazerPackets.ToArray().Count(p => p.AsSpan().SequenceEqual(GoveePackets.BuildRazerMode(enable: true)));
+
+    private const string RazerExtra = """{"sku":"H619A","segments":20,"razer":true}""";
+    private static readonly LightFrame ZoneFrame = new(On: true, 0, 0, 255, 1f, new byte[20 * 3]);
+
+    private GoveeDriver FastDriver(int frameGapMs = 30_000, int probeMs = 10_000, int replyFreshMs = 120_000)
+        => new(_client, 250, 250, 250, frameGapMs, probeMs, replyFreshMs);
+
+    private static Task PassTimeAsync(int ms)
+    {
+        var until = Environment.TickCount64 + ms;
+        return TestWait.ForAsync(() => Environment.TickCount64 >= until, ms + 2_000);
+    }
+
+    [Fact]
+    public async Task Send_zones_steadyStreaming_sendsExactlyOneEnable()
+    {
+        var dev = PairedDevice(RazerExtra);
+        for (var i = 0; i < 40; i++)
+        {
+            await _driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+            await PassTimeAsync(100);
+        }
+        await TestWait.ForAsync(() => _device.RazerPackets.Count >= 41);
+        Assert.Equal(1, EnableCount());
+        Assert.Single(_device.Turns);
+    }
+
+    [Fact]
+    public async Task Send_zones_afterAFrameGap_entersAgain()
+    {
+        var driver = FastDriver(frameGapMs: 1_500);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => EnableCount() == 1 && _device.Turns.Count == 1);
+
+        await PassTimeAsync(1_700);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => EnableCount() == 2 && _device.Turns.Count == 2);
+    }
+
+    [Fact]
+    public async Task MissesWhileArmed_neverReEnable()
+    {
+        var driver = FastDriver(probeMs: 100);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+
+        _device.LanEnabled = false;
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+            await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        }
+        await PassTimeAsync(600);   // driver probes miss too
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+
+        Assert.Single(_device.Turns);
+        Assert.Equal(1, EnableCount());
+    }
+
+    [Fact]
+    public async Task Ping_silentStrip_isReachableWhileFramesFlow_andNotOnceTheyStop()
+    {
+        var driver = FastDriver(frameGapMs: 800, probeMs: 10_000);
+        var dev = PairedDevice(RazerExtra);
+        _device.LanEnabled = false;
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // never armed, silent
+
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // armed but never replied
+
+        _device.LanEnabled = true;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // replied
+        _device.LanEnabled = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // silent, replied recently, frames recent
+
+        await PassTimeAsync(1_000);
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));   // frames stopped past the gap
+    }
+
+    [Fact]
+    public async Task Ping_replyBeforeArming_countsAfterArming()
+    {
+        var driver = FastDriver(probeMs: 10_000);
+        var dev = PairedDevice(RazerExtra);
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));    // replied before any entry existed
+        _device.LanEnabled = false;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);      // arms, then the strip goes silent
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Ping_silentStrip_goesUnreachableAfterTheReplyWindow_evenWithFramesFlowing()
+    {
+        var driver = FastDriver(replyFreshMs: 800);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        _device.LanEnabled = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+
+        var until = Environment.TickCount64 + 1_000;
+        while (Environment.TickCount64 < until)
+        {
+            await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+            await Task.Delay(50);
+        }
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Ping_suppressedSilentStrip_isUnreachable()
+    {
+        var driver = FastDriver(probeMs: 10_000);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        _device.OnOff = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));   // second off reply suppresses
+
+        _device.LanEnabled = false;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task NeverReplyingStrip_isNeverColdEnteredOnMisses()
+    {
+        var driver = FastDriver(probeMs: 100);
+        var dev = PairedDevice(RazerExtra);
+        _device.LanEnabled = false;   // controls are still recorded, status never answers
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+
+        // Many probe cycles and ping misses.
+        var until = Environment.TickCount64 + 2_500;
+        while (Environment.TickCount64 < until)
+        {
+            await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+            Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+        }
+        Assert.True(_device.StatusQueries >= 6);
+        Assert.Single(_device.Turns);
+        Assert.Equal(1, EnableCount());
+    }
+
+    [Fact]
+    public async Task Ping_missThenReply_doesNotColdEnter()
+    {
+        var driver = FastDriver();
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+
+        _device.LanEnabled = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        _device.LanEnabled = true;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        // A later single miss is a new streak, still below the threshold.
+        _device.LanEnabled = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        _device.LanEnabled = true;
+        var packets = _device.RazerPackets.Count;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => _device.RazerPackets.Count > packets);
+        Assert.Single(_device.Turns);
+        Assert.Equal(1, EnableCount());
+    }
+
+    [Fact]
+    public async Task Ping_offStatus_suppressesFramesEvenAcrossAGap()
+    {
+        var driver = FastDriver(frameGapMs: 600, probeMs: 100);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => _device.RazerPackets.Count >= 2);
+
+        _device.OnOff = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        var packets = _device.RazerPackets.Count;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+
+        // No frames for longer than the gap, then another frame.
+        await PassTimeAsync(1_000);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await PassTimeAsync(300);
+        Assert.Single(_device.Turns);
+        Assert.Equal(1, EnableCount());
+        Assert.Equal(packets, _device.RazerPackets.Count);
+    }
+
+    [Fact]
+    public async Task Suppressed_missesNeverEndTheSuppression()
+    {
+        var driver = FastDriver();
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        _device.OnOff = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+
+        _device.LanEnabled = false;
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.False(await driver.PingAsync(dev, CancellationToken.None));
+        _device.LanEnabled = true;
+        var packets = _device.RazerPackets.Count;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await PassTimeAsync(300);
+        Assert.Single(_device.Turns);
+        Assert.Equal(packets, _device.RazerPackets.Count);
+
+        _device.OnOff = true;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => _device.Turns.Count == 2 && EnableCount() == 2);
+    }
+
+    [Fact]
+    public async Task Suppressed_idleProbeStops_andARestartedFrameRestartsIt()
+    {
+        var driver = FastDriver(frameGapMs: 400, probeMs: 100);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        _device.OnOff = false;
+        await TestWait.ForAsync(() => _device.StatusQueries >= 2);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);   // probes have seen off
+
+        // Idle past the gap: the probe stops querying.
+        await PassTimeAsync(1_000);
+        var settled = _device.StatusQueries;
+        await PassTimeAsync(500);
+        Assert.Equal(settled, _device.StatusQueries);
+        Assert.Single(_device.Turns);
+
+        // A new frame restarts the probe, which notices the strip back on.
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        _device.OnOff = true;
+        var deadline = Environment.TickCount64 + 5_000;
+        while (_device.Turns.Count < 2 && Environment.TickCount64 < deadline)
+        {
+            await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+            await PassTimeAsync(20);
+        }
+        await TestWait.ForAsync(() => _device.Turns.Count == 2 && EnableCount() == 2);
+    }
+
+    [Fact]
+    public async Task Ping_onStatusWhileSuppressed_resumesWithAColdEntry()
+    {
+        var driver = FastDriver();
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+
+        _device.OnOff = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.Single(_device.Turns);
+
+        _device.OnOff = true;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => EnableCount() == 2 && _device.Turns.Count == 2);
+    }
+
+    [Fact]
+    public async Task Ping_singleOffReply_doesNotSuppress_twoDo()
+    {
+        var driver = FastDriver();
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+
+        // One off reply, then an on reply: the count restarts.
+        _device.OnOff = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        _device.OnOff = true;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        _device.OnOff = false;
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        var packets = _device.RazerPackets.Count;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => _device.RazerPackets.Count > packets);
+        Assert.Single(_device.Turns);
+
+        // A second consecutive off reply suppresses: frames stop.
+        Assert.True(await driver.PingAsync(dev, CancellationToken.None));
+        packets = _device.RazerPackets.Count;
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await PassTimeAsync(300);
+        Assert.Equal(packets, _device.RazerPackets.Count);
+        Assert.Single(_device.Turns);
+    }
+
+    [Fact]
+    public async Task DriverProbe_noticesTheStripComingBackOn()
+    {
+        var driver = FastDriver(probeMs: 100);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+
+        _device.OnOff = false;
+        await PassTimeAsync(500);   // probes see off
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        Assert.Single(_device.Turns);
+
+        _device.OnOff = true;
+        var deadline = Environment.TickCount64 + 5_000;
+        while (_device.Turns.Count < 2 && Environment.TickCount64 < deadline)
+        {
+            await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+            await PassTimeAsync(20);
+        }
+        await TestWait.ForAsync(() => _device.Turns.Count == 2 && EnableCount() == 2);
+    }
+
+    [Fact]
+    public async Task Dispose_stopsTheProbe()
+    {
+        var driver = FastDriver(probeMs: 100);
+        var dev = PairedDevice(RazerExtra);
+        await driver.SendAsync(dev, ZoneFrame, CancellationToken.None);
+        await TestWait.ForAsync(() => _device.StatusQueries >= 2);
+
+        driver.Dispose();
+        await PassTimeAsync(300);
+        var settled = _device.StatusQueries;
+        await PassTimeAsync(500);
+        Assert.Equal(settled, _device.StatusQueries);
     }
 
     [Fact]

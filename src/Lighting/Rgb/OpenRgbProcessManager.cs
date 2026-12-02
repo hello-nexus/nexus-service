@@ -43,10 +43,15 @@ public sealed class OpenRgbProcessManager : IDisposable
     private TimeSpan _backoff = InitialBackoff;
     private CancellationTokenSource? _supervisorCts;
     private bool _disposed;
+    private readonly OpenRgbLoaderFailureTracker _loaderFailures;
+    private int _refusalLogged;
 
     public OpenRgbProcessManager(string? overrideExePath = null, Nexus.Service.Persistence.IConfigStore? store = null,
-        Nexus.Service.Devices.DeviceControlGate? gate = null)
+        Nexus.Service.Devices.DeviceControlGate? gate = null, bool? giveUpOnLoaderFailures = null)
     {
+        // The emulated x64 daemon on an ARM64 OS fails to load the same way on every launch.
+        _loaderFailures = new OpenRgbLoaderFailureTracker(giveUpOnLoaderFailures
+            ?? (OperatingSystem.IsWindows() && System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64));
         _exePath = overrideExePath ?? ResolveDefaultPath();
         _store = store;
         _gate = gate;
@@ -616,6 +621,15 @@ public sealed class OpenRgbProcessManager : IDisposable
             return;
         }
 
+        if (_loaderFailures.GivenUp)
+        {
+            if (Interlocked.Exchange(ref _refusalLogged, 1) == 0)
+            {
+                ServiceLog.Warn("[openrgb-proc] not starting OpenRGB: it failed to load repeatedly and respawns are suspended");
+            }
+            return;
+        }
+
         lock (_lock)
         {
             if (_disposed)
@@ -755,6 +769,15 @@ public sealed class OpenRgbProcessManager : IDisposable
         catch { }
     }
 
+    /// <summary>Re-arms respawning after a loader-failure give-up; called when lighting is re-activated.</summary>
+    public void ResetLoaderFailures()
+    {
+        _loaderFailures.Reset();
+        Volatile.Write(ref _refusalLogged, 0);
+    }
+
+    internal bool LoaderGaveUp => _loaderFailures.GivenUp;
+
     private void CleanupProcessLocked()
     {
         try
@@ -785,6 +808,27 @@ public sealed class OpenRgbProcessManager : IDisposable
         _proc = null;
     }
 
+    /// <summary>Feeds one exit to the loader-failure tracker; true when respawning must stop.</summary>
+    internal bool ShouldStopRespawning(int exitCode, TimeSpan uptime)
+    {
+        if (uptime > StableUptime)
+        {
+            _loaderFailures.Reset();
+            return false;
+        }
+
+        var giveUp = _loaderFailures.RecordExit(exitCode);
+        if (OpenRgbLoaderFailureTracker.IsLoaderFailure(exitCode, out var statusName) && _loaderFailures.IsFirstInRun)
+        {
+            ServiceLog.Error($"[openrgb-proc] OpenRGB cannot load (exit 0x{unchecked((uint)exitCode):X8} {statusName}); a missing or wrong-architecture DLL makes every launch fail the same way");
+        }
+        if (giveUp)
+        {
+            ServiceLog.Error("[openrgb-proc] giving up on OpenRGB respawns until lighting is re-activated or the service restarts");
+        }
+        return giveUp;
+    }
+
     private async Task SupervisorAsync(Process proc, CancellationToken ct)
     {
         int exitCode;
@@ -812,6 +856,11 @@ public sealed class OpenRgbProcessManager : IDisposable
 
         var uptime = DateTime.UtcNow - _startedUtc;
         ServiceLog.Warn($"[openrgb-proc] subprocess exited code={exitCode} after {uptime.TotalSeconds:F0}s");
+
+        if (ShouldStopRespawning(exitCode, uptime))
+        {
+            return;
+        }
 
         // Reset backoff if it lived long enough to be considered "stable"
         TimeSpan backoff;

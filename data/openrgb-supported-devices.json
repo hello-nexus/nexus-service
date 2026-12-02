@@ -1,5 +1,5 @@
 {
-  "count": 2051,
+  "count": 2052,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -13805,6 +13805,14 @@
       "name": "Razer Mouse Dock Pro",
       "vid": "0x1532",
       "pid": "0x00A4",
+      "controller": "RazerController",
+      "kind": "hid",
+      "type": "light"
+    },
+    {
+      "name": "Razer Mouse Dock V2 Pro",
+      "vid": "0x1532",
+      "pid": "0x00F1",
       "controller": "RazerController",
       "kind": "hid",
       "type": "light"

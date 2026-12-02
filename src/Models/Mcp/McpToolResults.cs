@@ -319,3 +319,66 @@ public sealed class McpCalibrateFansResult
     public string? Fan { get; set; }
     public string Message { get; set; } = "";
 }
+
+/// <summary>One settable field of a device in the list_device_settings result.</summary>
+public sealed class McpDeviceSettingField
+{
+    public string Name { get; set; } = "";
+    /// <summary>"int", "bool" or "enum".</summary>
+    public string Type { get; set; } = "";
+    /// <summary>Current value as text: a number, "true"/"false", or one of <see cref="Options"/>.</summary>
+    public string Value { get; set; } = "";
+    public int? Min { get; set; }
+    public int? Max { get; set; }
+    public string? Unit { get; set; }
+    public List<string>? Options { get; set; }
+    public string? Description { get; set; }
+
+    /// <summary>Consent domain that gates this field. Not on the wire.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Nexus.Service.Mcp.McpCapability Capability { get; }
+
+    /// <summary>The consent domain is a constructor argument so no field can be built without choosing one.</summary>
+    public McpDeviceSettingField(Nexus.Service.Mcp.McpCapability capability) { Capability = capability; }
+
+    /// <summary>A second domain the field also needs, e.g. a pump mode that is cooling control on a device. Not on the wire.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Nexus.Service.Mcp.McpCapability? AlsoRequires { get; set; }
+
+    /// <summary>The first consent domain the live settings withhold from this field, or null when it is allowed.</summary>
+    public Nexus.Service.Mcp.McpCapability? DeniedBy(Nexus.Service.Persistence.AiIntegrationSettings s)
+    {
+        if (!Nexus.Service.Mcp.McpCapabilityExtensions.IsAllowed(Capability, s))
+        {
+            return Capability;
+        }
+
+        return AlsoRequires is { } also && !Nexus.Service.Mcp.McpCapabilityExtensions.IsAllowed(also, s) ? also : null;
+    }
+}
+
+/// <summary>One device in the list_device_settings result.</summary>
+public sealed class McpDeviceSettingsDevice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Family { get; set; } = "";
+    public List<McpDeviceSettingField> Fields { get; set; } = new();
+}
+
+/// <summary>Payload for the list_device_settings MCP tool.</summary>
+public sealed class McpDeviceSettingsListResult
+{
+    public List<McpDeviceSettingsDevice> Devices { get; set; } = new();
+    /// <summary>Families that could not be listed (error or timeout), one line each; the rest are still returned.</summary>
+    public List<string> Skipped { get; set; } = new();
+}
+
+/// <summary>Payload for the set_device_setting MCP tool.</summary>
+public sealed class McpSetDeviceSettingResult
+{
+    public string DeviceId { get; set; } = "";
+    public string Field { get; set; } = "";
+    /// <summary>The value as applied, in the same text form list_device_settings reports.</summary>
+    public string Value { get; set; } = "";
+}

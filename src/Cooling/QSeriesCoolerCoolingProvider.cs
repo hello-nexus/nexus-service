@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Cooling;
 
@@ -68,8 +70,11 @@ public sealed class QSeriesCoolerCoolingProvider : IFanControlProvider, ICooling
     // never race the underlying set's internals.
     private readonly ConcurrentDictionary<string, byte> _legacyMigratedSerials = new(StringComparer.Ordinal);
 
-    public QSeriesCoolerCoolingProvider(QSeriesCoolerHub hub, IConfigStore store, FeatureGates? gates = null)
+    private readonly Func<long> _clock;
+
+    public QSeriesCoolerCoolingProvider(QSeriesCoolerHub hub, IConfigStore store, FeatureGates? gates = null, Func<long>? clock = null)
     {
+        _clock = clock ?? (() => Environment.TickCount64);
         _hub = hub;
         _store = store;
         _gates = gates ?? FeatureGates.AllEnabled;
@@ -313,9 +318,279 @@ public sealed class QSeriesCoolerCoolingProvider : IFanControlProvider, ICooling
             _storedCurve = null;
             _curveRetryAtMs = 0;
         }
+        _redriveArmed = false;
+        _backoffWarned = false;
+        _redriveBackoffMs = RedriveMinIntervalMs;
+        _softwareSinceMs = 0;
+        _rpmWatch.Clear();
+        ResetRpmBackoff();
         if (!_gates.Cooling) return;
-        if (HasPersistedAssignments()) return;
+        if (HasPersistedAssignments())
+        {
+            // The engine skips writes whose duty is unchanged, so a reconnect would leave
+            // the fans where the cooler booted. Replay what Nexus was driving.
+            if (HasDrivenChannels() && !(_hub.DesiredControlMode is byte pin && pin != QSeriesCoolerProtocol.ControlModeSoftware))
+            {
+                _nextRedriveAtMs = _clock() + RedriveMinIntervalMs;
+                Redrive("hub connected");
+            }
+            return;
+        }
         HandBack(dropUserPin: false);
+    }
+
+    private const long RedriveMinIntervalMs = 10_000;
+    private const long RedriveMaxIntervalMs = 300_000;
+    private const long RedriveStableMs = 60_000;
+    private long _nextRedriveAtMs;
+    private long _redriveBackoffMs = RedriveMinIntervalMs;
+    private long _softwareSinceMs;
+    private bool _redriveArmed;
+    private bool _backoffWarned;
+
+    /// <summary>
+    /// Heartbeat hook: when Nexus drives a channel but the polled control mode is no longer
+    /// software (and the user pinned nothing else), the cooler left software control on its
+    /// own. The engine dedupes unchanged duties, so replay the stored frames here. A device
+    /// that keeps flipping is replayed on a doubling interval, reset once software mode holds.
+    /// </summary>
+    public void RedriveIfControlDropped()
+    {
+        if (!_hub.IsConnected || !_gates.Cooling) return;
+        if (_hub.DesiredControlMode is byte pinned && pinned != QSeriesCoolerProtocol.ControlModeSoftware) return;
+        var now = _clock();
+        var observed = _hub.State.ControlMode;
+        if (observed == QSeriesCoolerProtocol.ControlModeSoftware)
+        {
+            if (_softwareSinceMs == 0) _softwareSinceMs = now;
+            if (_redriveArmed && now - _softwareSinceMs >= Math.Max(RedriveStableMs, _redriveBackoffMs * 2))
+            {
+                _redriveArmed = false;
+                _backoffWarned = false;
+                _redriveBackoffMs = RedriveMinIntervalMs;
+            }
+            return;
+        }
+        _softwareSinceMs = 0;
+        if (!HasDrivenChannels()) return;
+        if (!TryBeginRedrive(now)) return;
+        Redrive($"control mode left software (raw 0x{observed:X2})");
+    }
+
+    // Gates a replay on the shared interval and doubles it while the device keeps needing replays.
+    private bool TryBeginRedrive(long now)
+    {
+        if (now < _nextRedriveAtMs) return false;
+        if (_redriveArmed)
+        {
+            _redriveBackoffMs = Math.Min(_redriveBackoffMs * 2, RedriveMaxIntervalMs);
+            if (!_backoffWarned)
+            {
+                _backoffWarned = true;
+                ServiceLog.Warn("[qseries-cooler] cooler keeps leaving software control; backing off re-drives");
+            }
+        }
+        _redriveArmed = true;
+        _nextRedriveAtMs = now + _redriveBackoffMs;
+        // Stability is measured from the last replay, so software mode must hold a full stable window after it.
+        _softwareSinceMs = now;
+        return true;
+    }
+
+    private const long RpmSettleMs = 10_000;
+    private const int RpmBaselineSamples = 3;
+    private const int RpmStrikesToReplay = 2;
+
+    private sealed class FanRpmWatch
+    {
+        public int Duty = -1;
+        public long ChangedAtMs;
+        public readonly List<int> Samples = new();
+        public int Baseline;
+        public int Strikes;
+    }
+
+    private readonly Dictionary<string, FanRpmWatch> _rpmWatch = new(StringComparer.Ordinal);
+    private bool _logRpmAfterReplay;
+    private const long RpmLogIntervalMs = 60_000;
+    private long _rpmLogAtMs;
+    // The RPM replay path backs off on its own state, apart from the mode-flip backoff above.
+    private long _rpmNextReplayAtMs;
+    private long _rpmBackoffMs = RedriveMinIntervalMs;
+    private bool _rpmEpisodeArmed;
+
+    private void ResetRpmBackoff()
+    {
+        _rpmEpisodeArmed = false;
+        _rpmBackoffMs = RedriveMinIntervalMs;
+        _rpmNextReplayAtMs = 0;
+    }
+
+    /// <summary>
+    /// Heartbeat hook: a driven fan whose RPM climbs well above what the same duty gave once settled
+    /// while the mode is still software has lost its duty without any mode change. After consecutive
+    /// polls it logs the raw status (rate-limited) and replays the fan frames on a doubling interval.
+    /// No baseline yet (duty just changed, or too few settled polls) means no action.
+    /// </summary>
+    public void RedriveIfFanRpmAbnormal()
+    {
+        if (!_hub.IsConnected || !_gates.Cooling) { _rpmWatch.Clear(); return; }
+        var rpms = FanRpmsById();
+        if (_logRpmAfterReplay)
+        {
+            _logRpmAfterReplay = false;
+            ServiceLog.Info($"[qseries-cooler] rpm after re-drive: [{string.Join(", ", rpms.Select(kv => $"{kv.Key}={kv.Value}"))}]");
+        }
+        if (_hub.DesiredControlMode is byte pinned && pinned != QSeriesCoolerProtocol.ControlModeSoftware) return;
+        var now = _clock();
+        var softwareMode = _hub.State.ControlMode == QSeriesCoolerProtocol.ControlModeSoftware;
+        var abnormal = false;
+        var anyExcess = false;
+        lock (_ctrlLock)
+        {
+            foreach (var stale in _rpmWatch.Keys.Where(k => !_softwareControlled.Contains(k)).ToList()) _rpmWatch.Remove(stale);
+            foreach (var id in _softwareControlled)
+            {
+                if (!TryParseFanId(id, out _, out _, out _) || !rpms.TryGetValue(id, out var rpm)) continue;
+                // The wire duty, so a turbo toggle that changes the off-turbo cap restarts the baseline.
+                var duty = QSeriesCoolerProtocol.CapFanDutyForTurbo(_fanDuty.GetValueOrDefault(id, -1), _hub.State.TurboOn);
+                if (!_rpmWatch.TryGetValue(id, out var w)) _rpmWatch[id] = w = new FanRpmWatch();
+                if (w.Duty != duty)
+                {
+                    w.Duty = duty; w.ChangedAtMs = now; w.Samples.Clear(); w.Baseline = 0; w.Strikes = 0;
+                    continue;
+                }
+                if (w.Baseline == 0)
+                {
+                    if (now - w.ChangedAtMs < RpmSettleMs || rpm <= 0) continue;
+                    w.Samples.Add(rpm);
+                    if (w.Samples.Count >= RpmBaselineSamples)
+                    {
+                        var sorted = w.Samples.OrderBy(x => x).ToList();
+                        w.Baseline = sorted[sorted.Count / 2];
+                    }
+                    continue;
+                }
+                if (softwareMode && rpm > w.Baseline * 3 / 2 && rpm > w.Baseline + 400)
+                {
+                    w.Strikes++;
+                    anyExcess = true;
+                }
+                else
+                {
+                    w.Strikes = 0;
+                }
+                if (w.Strikes >= RpmStrikesToReplay) abnormal = true;
+            }
+        }
+        // Back near baseline in software mode: the episode is over, the next excess replays at once.
+        if (!anyExcess && softwareMode) ResetRpmBackoff();
+        if (!abnormal) return;
+        string baselines;
+        lock (_ctrlLock)
+        {
+            baselines = string.Join(" ", _rpmWatch.Select(kv => $"{kv.Key}:base={kv.Value.Baseline},duty={kv.Value.Duty}"));
+            foreach (var w in _rpmWatch.Values) w.Strikes = 0;
+        }
+        // The replay also rewrites the pump, so a persistent excess is capped: the first replay of an
+        // episode fires at once, later ones on a doubling interval.
+        if (_rpmEpisodeArmed)
+        {
+            if (now < _rpmNextReplayAtMs) return;
+            _rpmBackoffMs = Math.Min(_rpmBackoffMs * 2, RedriveMaxIntervalMs);
+        }
+        _rpmEpisodeArmed = true;
+        _rpmNextReplayAtMs = now + _rpmBackoffMs;
+        var logNow = _rpmLogAtMs == 0 || now - _rpmLogAtMs >= RpmLogIntervalMs;
+        if (logNow)
+        {
+            _rpmLogAtMs = now;
+            ServiceLog.Info($"[qseries-cooler] fan rpm above baseline at unchanged duty: {baselines} rpm=[{string.Join(", ", rpms.Select(kv => $"{kv.Key}={kv.Value}"))}] "
+                + $"turbo={_hub.State.TurboOn} coolant={_hub.State.CoolantTempInC}/{_hub.State.CoolantTempOutC} "
+                + $"port0={Convert.ToHexString(_hub.LastPort0Raw)} ch2={Convert.ToHexString(_hub.LastFanChannelRaw)}");
+        }
+        _logRpmAfterReplay = logNow;
+        Redrive("fan rpm above baseline", logNow);
+    }
+
+    /// <summary>Heartbeat hook: resends the driven fan frames when this tick's poll succeeded in software mode; never switches mode.</summary>
+    public void RefreshDrivenFans(bool pollSucceeded)
+    {
+        if (!pollSucceeded || !_hub.IsConnected || !_gates.Cooling) return;
+        if (_hub.State.ControlMode != QSeriesCoolerProtocol.ControlModeSoftware) return;
+        if (!HasDrivenChannels()) return;
+        // Same lock order as Redrive: hub lock, then _ctrlLock, and never _curveLock.
+        _hub.RunLocked(() =>
+        {
+            if (_hub.DesiredControlMode is byte pinned && pinned != QSeriesCoolerProtocol.ControlModeSoftware) return;
+            var channels = new SortedSet<int>();
+            lock (_ctrlLock)
+            {
+                foreach (var id in _softwareControlled)
+                {
+                    if (TryParseFanId(id, out var ch, out _, out _)) channels.Add(ch);
+                }
+            }
+            foreach (var ch in channels) SendChannelFrame(ch, allowModeSwitch: false);
+        });
+    }
+
+    private Dictionary<string, int> FanRpmsById()
+    {
+        var map = new Dictionary<string, int>(StringComparer.Ordinal);
+        var serial = _hub.State.Serial;
+        void Add(int channel, IReadOnlyList<QSeriesLinkDevice> devices)
+        {
+            foreach (var dev in devices)
+            {
+                for (var i = 1; i <= dev.FanCount; i++)
+                    map[FanId(serial, channel, dev.Slot, dev.FanCount, i)] = i - 1 < dev.FanRpm.Length ? dev.FanRpm[i - 1] : 0;
+            }
+        }
+        Add(1, _hub.State.Channel1Devices);
+        Add(2, _hub.State.Channel2Devices);
+        return map;
+    }
+
+    private bool HasDrivenChannels()
+    {
+        lock (_ctrlLock) return _softwareControlled.Count > 0;
+    }
+
+    // Runs under the hub lock, so the pin and driven checks, the duty snapshot and every write are one
+    // step: a release, pin or engine write cannot land between them. Pump first, as a normal fan write
+    // does, so the mode switch carries the right pump byte.
+    private void Redrive(string reason, bool log = true)
+    {
+        // Resolved before taking the hub lock: the curve read takes it too.
+        var curve = StoredCurve();
+        _hub.RunLocked(() =>
+        {
+            if (_hub.DesiredControlMode is byte pinned && pinned != QSeriesCoolerProtocol.ControlModeSoftware) return;
+            bool pumpDriven; int pumpDuty;
+            var channels = new SortedSet<int>();
+            var duties = new List<string>();
+            lock (_ctrlLock)
+            {
+                if (_softwareControlled.Count == 0) return;
+                pumpDriven = _softwareControlled.Contains(PumpId(_hub.State.Serial, "pump"));
+                pumpDuty = _pumpDuty;
+                foreach (var id in _softwareControlled)
+                {
+                    if (TryParseFanId(id, out var ch, out _, out _))
+                    {
+                        channels.Add(ch);
+                        duties.Add($"{id}={_fanDuty.GetValueOrDefault(id)}%");
+                    }
+                }
+            }
+            var rpms = string.Join(",", _hub.State.Channel1Devices.Concat(_hub.State.Channel2Devices)
+                .SelectMany(d => d.FanRpm));
+            if (log) ServiceLog.Info($"[qseries-cooler] re-drive ({reason}): pump={(pumpDriven ? pumpDuty + "%" : "curve")} fans=[{string.Join(" ", duties)}] rpm=[{rpms}]");
+            if (pumpDriven) _hub.SetPumpSpeed(pumpDuty);
+            else HoldPumpOnCurve(curve);
+            foreach (var ch in channels) SendChannelFrame(ch);
+        });
     }
 
     private bool HasPersistedAssignments()
@@ -464,11 +739,14 @@ public sealed class QSeriesCoolerCoolingProvider : IFanControlProvider, ICooling
             return;
         }
 
+        bool added;
         lock (_ctrlLock)
         {
-            _softwareControlled.Add(channelId);
+            added = _softwareControlled.Add(channelId);
             if (isPump) _pumpDuty = duty; else _fanDuty[channelId] = duty;
         }
+        // Later duty changes can come every tick under a Linear curve, so only a claim is logged.
+        if (added) ServiceLog.Info($"[qseries-cooler] driving {channelId} at {duty}%");
         // Driving implies software control; latch it so a sibling channel's write
         // (or this one's next tick) isn't swallowed.
         _hub.MarkDesiredControlMode(QSeriesCoolerProtocol.ControlModeSoftware);
@@ -479,6 +757,12 @@ public sealed class QSeriesCoolerCoolingProvider : IFanControlProvider, ICooling
         }
         HoldPumpOnStoredCurve();
 
+        SendChannelFrame(channel);
+    }
+
+    // Builds and sends one channel's full per-slot duty frame from the stored duties.
+    private bool SendChannelFrame(int channel, bool allowModeSwitch = true)
+    {
         // Snapshot once: reading the property twice in this method could observe two
         // different published lists if PollTelemetry runs concurrently.
         var devices = channel == 1 ? _hub.State.Channel1Devices : _hub.State.Channel2Devices;
@@ -502,15 +786,17 @@ public sealed class QSeriesCoolerCoolingProvider : IFanControlProvider, ICooling
                 dev.FanCount >= 2 ? DutyOf(serial, channel, dev, 2) : 0,
                 dev.FanCount >= 3 ? DutyOf(serial, channel, dev, 3) : 0);
         }
-        _hub.SetChannelFanSpeeds((byte)channel, slots);
+        return _hub.SetChannelFanSpeeds((byte)channel, slots, allowModeSwitch);
     }
 
     // Called before a fan frame (the first one switches the hub to software), on each heartbeat and
     // when a user pump duty is released. The hub decides under its lock whether to hold, and writes
     // only when the pump byte changes. An unreadable curve holds the pump at full.
-    private void HoldPumpOnStoredCurve()
+    private void HoldPumpOnStoredCurve() => HoldPumpOnCurve(StoredCurve());
+
+    private void HoldPumpOnCurve(QSeriesFirmwareCurvePoint[]? stored)
     {
-        var curve = StoredCurve() ?? Array.Empty<QSeriesFirmwareCurvePoint>();
+        var curve = stored ?? Array.Empty<QSeriesFirmwareCurvePoint>();
         var inC = _hub.State.CoolantTempInC;
         var outC = _hub.State.CoolantTempOutC;
         float? coolant = inC is { } a ? (outC is { } b ? Math.Max(a, b) : a) : outC;
@@ -519,11 +805,13 @@ public sealed class QSeriesCoolerCoolingProvider : IFanControlProvider, ICooling
 
     // Read once per connect (OnHubConnected clears it) and again after the curve is rewritten.
     // Firmware without a stored curve uses the factory curve; a failed read retries after a pause.
+    // Never holds _curveLock across hub I/O: the hub lock and _curveLock must not nest in either order.
     private QSeriesFirmwareCurvePoint[]? StoredCurve()
     {
+        int version;
         lock (_curveLock)
         {
-            var version = _hub.FirmwareCurveVersion;
+            version = _hub.FirmwareCurveVersion;
             if (version != _storedCurveVersion)
             {
                 _storedCurveVersion = version;
@@ -539,10 +827,18 @@ public sealed class QSeriesCoolerCoolingProvider : IFanControlProvider, ICooling
                 return factory;
             }
             if (Environment.TickCount64 < _curveRetryAtMs) return null;
-            if (_hub.TryReadFirmwareCurve(out var points) && points.Length > 0) return _storedCurve = points;
-            _curveRetryAtMs = Environment.TickCount64 + CurveRetryMs;
-            return null;
         }
+        var ok = _hub.TryReadFirmwareCurve(out var points) && points.Length > 0;
+        lock (_curveLock)
+        {
+            // A rewrite or reconnect during the read makes this result stale; use it once, cache nothing.
+            if (version == _storedCurveVersion)
+            {
+                if (ok) _storedCurve = points;
+                else _curveRetryAtMs = Environment.TickCount64 + CurveRetryMs;
+            }
+        }
+        return ok ? points : null;
     }
 
     private int DutyOf(string serial, int channel, QSeriesLinkDevice dev, int fanIdx)

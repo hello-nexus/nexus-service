@@ -17,7 +17,7 @@ public sealed class WindowsPawnIoSystem : IPawnIoSystem
     private const uint ServiceStart = 0x0010;
     private const int ErrorServiceAlreadyRunning = 1056;
 
-    public bool IsSupported => RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+    public bool IsSupported => PawnIoPlatform.IsApplicableHere();
 
     public bool DeviceOpen() => PawnIoInstaller.IsDeviceAvailable();
 

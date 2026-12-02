@@ -18,9 +18,10 @@ public static class PanelRotation
     /// Rotations the record's glass takes. Pushed-frame glass turns a quarter: square glass at the
     /// same size, other glass rendered at the swapped size and turned back to its native layout
     /// by the transport. A few families keep the half turn only (see
-    /// <see cref="IsSoftwareHalfTurnFamily"/>). The 8.8 inch strip maps its quarter turns onto its
+    /// <see cref="IsSoftwareHalfTurnFamily"/>). The Lian Li square LCDs take all four, written to
+    /// the screen's firmware rotation (see <see cref="IsFirmwareRotatedFamily"/>). The 8.8 inch strip maps its quarter turns onto its
     /// firmware portrait mode. The Trofeo Vision bar is on the monitor surface but takes pushed
-    /// frames, so it turns like that glass. A surface that does not run through an orientation filter (kiosk
+    /// frames, so it turns like the cooler screens. A surface that does not run through an orientation filter (kiosk
     /// displays, phones, the Kraken) takes none.
     /// </summary>
     public static IReadOnlyList<int> SupportedFor(PanelDeviceCapabilities? caps)
@@ -38,8 +39,11 @@ public static class PanelRotation
         {
             return None;
         }
-        // These screens keep their firmware rotation as a device-page setting (or have no panel control for
-        // it), so the panel only flips the frame in software.
+        if (IsFirmwareRotatedFamily(caps.Family))
+        {
+            return Quarter;
+        }
+        // These screens have no firmware rotation the panel can drive, so the panel only flips the frame in software.
         if (IsSoftwareHalfTurnFamily(caps.Family))
         {
             return HalfTurn;
@@ -67,17 +71,24 @@ public static class PanelRotation
     // web authors for its landscape aspect only, so neither has a swapped-aspect picture to show.
     private static bool IsSoftwareHalfTurnFamily(string? family) =>
         family is not null
-        && (string.Equals(family, Peripherals.JpegPanels.JpegPanelModel.TlLcd.HandlerId, StringComparison.Ordinal)
-            || string.Equals(family, Streams.ApexOledPanelDiscovery.Id, StringComparison.Ordinal)
+        && (string.Equals(family, Streams.ApexOledPanelDiscovery.Id, StringComparison.Ordinal)
             || string.Equals(family, Peripherals.BulkPanels.HydroShift2CurveLcdDriver.Id, StringComparison.Ordinal)
-            || string.Equals(family, Peripherals.LianLiFlex.FlexScreens.PanelFamilyId, StringComparison.Ordinal)
-            || string.Equals(family, Peripherals.LianLiWireless.Slv3LcdScreens.PanelFamilyId, StringComparison.Ordinal)
             || string.Equals(family, Peripherals.CorsairLink.CorsairLinkLcd.DeviceId, StringComparison.Ordinal));
 
-    // A bulk bar screen that lays out a page of widgets as a monitor but takes pushed frames like the cooler glass,
+    // A bulk bar screen that lays out a page of widgets as a monitor but takes pushed frames like the cooler screens,
     // so its transport turns a quarter-turned render back to the native layout.
     private static bool IsPushedFrameMonitorFamily(string? family) =>
         string.Equals(family, Peripherals.BulkPanels.TrofeoVisionPanelDriver.Id, StringComparison.Ordinal);
+
+    /// <summary>
+    /// The Lian Li square LCDs (wired TL, TL Flex, SL wireless). The panel's rotation is the screen's firmware
+    /// rotation (<c>LianLiWirelessScreenSettings.Rotation</c>), never stored on the record and never applied to frames.
+    /// </summary>
+    public static bool IsFirmwareRotatedFamily(string? family) =>
+        family is not null
+        && (string.Equals(family, Peripherals.JpegPanels.JpegPanelModel.TlLcd.HandlerId, StringComparison.Ordinal)
+            || string.Equals(family, Peripherals.LianLiFlex.FlexScreens.PanelFamilyId, StringComparison.Ordinal)
+            || string.Equals(family, Peripherals.LianLiWireless.Slv3LcdScreens.PanelFamilyId, StringComparison.Ordinal));
 
     /// <summary>True when the rotation is one of the four mount turns.</summary>
     public static bool IsValid(int rotation) => rotation is 0 or 90 or 180 or 270;

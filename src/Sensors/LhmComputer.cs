@@ -164,6 +164,8 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
         {
             Console.WriteLine("[lhm] GPU monitoring disabled by settings");
         }
+        // The storage probe at Open and on device-change resets composite USB devices that expose a mass-storage interface.
+        DiskInfoToolkit.Storage.ExcludeUsbDevices = true;
         _computer = new Computer
         {
             IsCpuEnabled = true,
@@ -201,6 +203,7 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                     SmbusMutexReclaimer.Reclaim("before sensor open");
                     _computer.Open();
                     _opened = true;
+                    SuperIoDeadChipWatch.Shared.Arm("startup");
                     Console.WriteLine($"[lhm] background open complete in {sw.ElapsedMilliseconds}ms");
                 }
             }
@@ -683,6 +686,11 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
                 {
                     hw.Update();
                 }
+                // On the walk only, under the update lock: the repair must not run beside another walk.
+                if (onWalk && hw is ISuperIoRecovery { SupportsDeadRecovery: true } superIo)
+                {
+                    SuperIoDeadChipWatch.Shared.Observe(new LhmSuperIoChip(item, superIo));
+                }
             }
             finally
             {
@@ -714,6 +722,19 @@ public sealed class LhmComputer : IDisposable, ISpdPageReset
             }
             ServiceLog.Warn($"[lhm] update failed for {hw.Name}: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    private sealed class LhmSuperIoChip(string id, ISuperIoRecovery chip) : ISuperIoChip
+    {
+        public string Id => id;
+
+        public int ConsecutiveDeadSweeps => chip.ConsecutiveDeadSweeps;
+
+        public bool ControlsNeedReplay => chip.ControlsNeedReplay;
+
+        public bool TryReinitialize(out string detail) => chip.TryReinitialize(out detail);
+
+        public bool ReapplyControls() => chip.ReapplyControls();
     }
 
     /// <summary>The PSU temperature sensors, leaving out a reading from a stalled walk and one the curve sources would also drop.</summary>

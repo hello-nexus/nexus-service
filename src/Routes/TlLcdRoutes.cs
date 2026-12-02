@@ -81,7 +81,7 @@ public static class TlLcdRoutes
         });
 
         // Rotation (sent with the screen's next Nexus frame) and the Nexus panel switch.
-        app.MapPost("/devices/lianli-tl/screen/settings", (Slv3LcdSettingsRequest body, IConfigStore store) =>
+        app.MapPost("/devices/lianli-tl/screen/settings", (Slv3LcdSettingsRequest body, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             if (string.IsNullOrWhiteSpace(body.Serial))
             {
@@ -115,6 +115,10 @@ public static class TlLcdRoutes
                     screen.FpsCap = FanLcdClipTiming.ToStored(fpsCap);
                 }
             });
+            if (body.Rotation.HasValue)
+            {
+                screenRotation.NotifyScreenRotated(JpegPanelModel.TlLcd.HandlerId, body.Serial);
+            }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
