@@ -419,8 +419,12 @@ internal sealed class Slv3DeviceWatch
     /// True when the newest regular window upload was fully sent and the chain has not echoed it, while the chain
     /// has echoed before and still shows a real window. A chain that never echoed is not a rescue candidate.
     /// </summary>
-    internal bool HasUnechoedRegular(string mac)
+    internal bool HasUnechoedRegular(string mac) => TryGetUnechoedRegular(mac, out _);
+
+    /// <summary>As <see cref="HasUnechoedRegular"/>, with the hub-clock time that upload finished sending.</summary>
+    internal bool TryGetUnechoedRegular(string mac, out long sentMs)
     {
+        sentMs = 0;
         lock (_gate)
         {
             if (!_chains.TryGetValue(mac, out var c) || c.LastConfirmMs == 0 || c.Reported.Length == 0 || IsBareIdx(c.Reported))
@@ -435,7 +439,21 @@ internal sealed class Slv3DeviceWatch
                     slot = i;
                 }
             }
-            return slot >= 0 && !string.Equals(c.Ring[slot], c.PriorityIdx, StringComparison.OrdinalIgnoreCase);
+            if (slot < 0 || string.Equals(c.Ring[slot], c.PriorityIdx, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            sentMs = c.RingMs[slot];
+            return true;
+        }
+    }
+
+    /// <summary>The window upload carrying <paramref name="idxHex"/> is a rescue: not a regular upload, and not a revert resend with its own line and budget.</summary>
+    internal void NoteRescueUpload(string mac, string idxHex)
+    {
+        lock (_gate)
+        {
+            For(mac).PriorityIdx = idxHex;
         }
     }
 

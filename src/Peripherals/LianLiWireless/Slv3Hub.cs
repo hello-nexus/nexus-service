@@ -3860,15 +3860,17 @@ public sealed partial class Slv3Hub : IDisposable
         TooLarge,
     }
 
+    internal long NowMs => _nowMs();
+
     public async Task<WindowUploadResult> SendRgbWindowResultAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false)
+        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false, bool rescue = false)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
         var result = WindowUploadResult.Failed;
         try
         {
-            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priorityLatePasses).ConfigureAwait(false);
+            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priorityLatePasses, rescue).ConfigureAwait(false);
             return result;
         }
         finally
@@ -3892,7 +3894,7 @@ public sealed partial class Slv3Hub : IDisposable
         _tx is { LastWriteTimedOut: true } ? Slv3UploadReason.TxTimeout : Slv3UploadReason.TxFail;
 
     private async Task<WindowUploadResult> SendRgbWindowCoreAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses)
+        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses, bool rescue)
     {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
@@ -4027,7 +4029,11 @@ public sealed partial class Slv3Hub : IDisposable
             }
             var windowIdxHex = Convert.ToHexString(windowIndex);
             DeviceWatch.NoteWindowDetail(macHex, windowIdxHex, packets.Length, lateState);
-            if (priorityLatePasses)
+            if (rescue)
+            {
+                DeviceWatch.NoteRescueUpload(macHex, windowIdxHex);
+            }
+            else if (priorityLatePasses)
             {
                 DeviceWatch.NoteForcedStart(macHex, windowIdxHex, packets.Length, lateState, _nowMs(), ServiceLog.Info);
             }

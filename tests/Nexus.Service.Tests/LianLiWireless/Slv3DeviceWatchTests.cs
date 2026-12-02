@@ -507,4 +507,27 @@ public class Slv3DeviceWatchTests
         }
         Assert.Equal(10, log.FindAll(l => l.StartsWith("[slv3-rescue]")).Count);
     }
+
+    [Fact]
+    public void The_unechoed_upload_reports_when_it_finished_sending()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        Assert.True(watch.TryGetUnechoedRegular(Mac, out var sentMs));
+        Assert.Equal(5_000, sentMs);
+    }
+
+    [Fact]
+    public void A_rescue_upload_is_marked_without_a_resend_line_or_forced_state()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.NoteRescueUpload(Mac, "02080802");
+        Assert.False(watch.HasUnechoedRegular(Mac));
+        Assert.DoesNotContain(log, l => l.StartsWith("[slv3-resend]"));
+        watch.NoteSent(Mac, "02080803", 9_000);
+        Assert.DoesNotContain(log, l => l.Contains("not echoed before the next upload"));
+    }
 }
