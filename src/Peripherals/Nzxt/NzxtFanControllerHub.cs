@@ -16,6 +16,7 @@ public sealed class NzxtFanControllerHub
 {
     public const string DeviceId = "nzxt-fan-controller";
     public const string ProductName = "NZXT RGB & Fan Controller";
+    public const string ControlHubName = "NZXT Control Hub";
 
     // Missed status windows (each StatusTimeoutMs long) before the one silence resend of the
     // init and start-reporting commands. Resending on every miss kept the stream silent in
@@ -42,6 +43,8 @@ public sealed class NzxtFanControllerHub
     private volatile bool _isConnected;
     private int _generation;
     private int _missedPolls;
+    private volatile int _productId;
+    private readonly bool[] _rpmLogged = new bool[NzxtFanControllerProtocol.MaxFanChannelCount];
 
     // Worker-thread diagnostics: report counts since the last status report, by first two bytes.
     private readonly Dictionary<int, int> _reportCounts = new();
@@ -74,6 +77,11 @@ public sealed class NzxtFanControllerHub
 
     public bool IsConnected => _isConnected;
 
+    private int ChannelCount => NzxtFanControllerProtocol.ChannelCount(_productId);
+
+    /// <summary>Product name for the attached controller revision.</summary>
+    public string DisplayName => _productId == NzxtFanControllerProtocol.ControlHubProductId ? ControlHubName : ProductName;
+
     /// <summary>Whether the connect that just succeeded should log its connected and disconnected lines. Worker thread only.</summary>
     public bool LogConnectionCycle { get; private set; } = true;
 
@@ -91,6 +99,7 @@ public sealed class NzxtFanControllerHub
         {
             _device?.Dispose();
             _device = device;
+            _productId = device.ProductId;
         }
         _openedAtMs = Environment.TickCount64;
         ResetDiagnostics();
@@ -119,7 +128,7 @@ public sealed class NzxtFanControllerHub
                 device = _device;
                 if (device == null
                     || !device.Write(NzxtFanControllerProtocol.EncodeSetStatusInterval())
-                    || !device.Write(NzxtFanControllerProtocol.EncodeStartReporting()))
+                    || !device.Write(NzxtFanControllerProtocol.EncodeStartReporting(_productId)))
                 {
                     LogGiveUp("init write failed", window);
                     return false;
@@ -138,7 +147,7 @@ public sealed class NzxtFanControllerHub
                 LogConnectionCycle = _cycleLog.ShouldLog();
                 if (LogConnectionCycle)
                 {
-                    ServiceLog.Info($"[nzxt-fan-controller] first status {Environment.TickCount64 - _openedAtMs} ms after open, {_initResends} init resend(s)");
+                    ServiceLog.Info($"[nzxt-fan-controller] first 67 02 {Environment.TickCount64 - _openedAtMs} ms after open, pid 0x{_productId:X4}, init 60 02 then {NzxtFanControllerProtocol.StartReportingLabel(_productId)}, {_initResends} init resend(s)");
                 }
                 if (_ws != null)
                 {
@@ -227,10 +236,10 @@ public sealed class NzxtFanControllerHub
                 if (device != null && _device == device)
                 {
                     sent = device.Write(NzxtFanControllerProtocol.EncodeSetStatusInterval())
-                        && device.Write(NzxtFanControllerProtocol.EncodeStartReporting());
+                        && device.Write(NzxtFanControllerProtocol.EncodeStartReporting(_productId));
                 }
             }
-            ServiceLog.Info($"[nzxt-fan-controller] no status for {missed} window(s); resent 60 02/60 03 once ok={sent}; {DescribeSilence()}");
+            ServiceLog.Info($"[nzxt-fan-controller] no status for {missed} window(s); resent 60 02/{NzxtFanControllerProtocol.StartReportingLabel(_productId)} once ok={sent}; {DescribeSilence()}");
         }
         return false;
     }
@@ -270,14 +279,14 @@ public sealed class NzxtFanControllerHub
 
     public bool SetFanDuty(int channel, int dutyPercent)
     {
-        if ((uint)channel >= NzxtFanControllerProtocol.FanChannelCount)
+        if ((uint)channel >= ChannelCount)
         {
             return false;
         }
         lock (_writeLock)
         {
             return _device != null
-                && _device.Write(NzxtFanControllerProtocol.EncodeFixedDuty(channel, dutyPercent));
+                && _device.Write(NzxtFanControllerProtocol.EncodeFixedDuty(channel, dutyPercent, ChannelCount));
         }
     }
 
@@ -302,9 +311,10 @@ public sealed class NzxtFanControllerHub
                 _emptyReads++;
                 continue;
             }
-            if (NzxtFanControllerProtocol.TryDecodeStatus(buf.AsSpan(0, n), out var fans))
+            if (NzxtFanControllerProtocol.TryDecodeStatus(buf.AsSpan(0, n), out var fans, ChannelCount))
             {
                 _fans = fans;
+                LogFirstRpm(fans);
                 _lastStatusMs = Environment.TickCount64;
                 ResetDiagnostics();
                 return true;
@@ -312,6 +322,19 @@ public sealed class NzxtFanControllerHub
             CountReport(buf, n);
         }
         return false;
+    }
+
+    // One line per channel the first time it reports a nonzero RPM, never per poll.
+    private void LogFirstRpm(NzxtFanReading[] fans)
+    {
+        for (int i = 0; i < fans.Length && i < _rpmLogged.Length; i++)
+        {
+            if (fans[i].Rpm > 0 && !_rpmLogged[i])
+            {
+                _rpmLogged[i] = true;
+                ServiceLog.Info($"[nzxt-fan-controller] channel {i + 1} first rpm {fans[i].Rpm}, mode {fans[i].Mode}, duty {fans[i].DutyPercent}%");
+            }
+        }
     }
 
     private void CountReport(byte[] buf, int n)

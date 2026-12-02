@@ -10,7 +10,7 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Cooling;
 
 /// <summary>
-/// Bridges the NZXT RGB & Fan Controller's three fan headers into the fan-control
+/// Bridges the NZXT RGB & Fan Controller's fan headers into the fan-control
 /// subsystem, one channel id per header (<c>nzxt-fan-controller:fan</c> plus the zero-based index).
 /// </summary>
 public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoolingProvider
@@ -28,11 +28,11 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
 
     private readonly NzxtFanControllerHub _hub;
     private readonly object _ctrlLock = new();
-    private readonly bool[] _softwareControlled = new bool[NzxtFanControllerProtocol.FanChannelCount];
-    private readonly int[] _commanded = new int[NzxtFanControllerProtocol.FanChannelCount];
-    private readonly int[] _offTarget = new int[NzxtFanControllerProtocol.FanChannelCount];
-    private readonly int[] _resends = new int[NzxtFanControllerProtocol.FanChannelCount];
-    private readonly bool[] _capLogged = new bool[NzxtFanControllerProtocol.FanChannelCount];
+    private readonly bool[] _softwareControlled = new bool[NzxtFanControllerProtocol.MaxFanChannelCount];
+    private readonly int[] _commanded = new int[NzxtFanControllerProtocol.MaxFanChannelCount];
+    private readonly int[] _offTarget = new int[NzxtFanControllerProtocol.MaxFanChannelCount];
+    private readonly int[] _resends = new int[NzxtFanControllerProtocol.MaxFanChannelCount];
+    private readonly bool[] _capLogged = new bool[NzxtFanControllerProtocol.MaxFanChannelCount];
     private int _syncedGeneration;
 
     /// <summary>Times the resend cap was reported; tests read it.</summary>
@@ -70,7 +70,7 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
                 Mode = IsSoftwareControlled(i) ? FanModes.Manual : FanModes.Auto,
                 Kind = FanKinds.Fan,
                 DeviceId = NzxtFanControllerHub.DeviceId,
-                DeviceName = NzxtFanControllerHub.ProductName,
+                DeviceName = _hub.DisplayName,
                 PortLabel = $"Fan {i + 1}",
             });
         }
@@ -141,7 +141,7 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
             new CoolingComponent
             {
                 Id = NzxtFanControllerHub.DeviceId,
-                Name = NzxtFanControllerHub.ProductName,
+                Name = _hub.DisplayName,
                 Type = "NzxtFanController",
                 Devices = devices,
             },
@@ -266,6 +266,6 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
         return !string.IsNullOrEmpty(channelId)
             && channelId.StartsWith(FanMarker, StringComparison.Ordinal)
             && int.TryParse(channelId.AsSpan(FanMarker.Length), NumberStyles.None, CultureInfo.InvariantCulture, out channel)
-            && channel < NzxtFanControllerProtocol.FanChannelCount;
+            && channel < NzxtFanControllerProtocol.MaxFanChannelCount;
     }
 }

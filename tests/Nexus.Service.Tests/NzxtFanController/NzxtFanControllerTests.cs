@@ -25,7 +25,8 @@ public class NzxtFanControllerTests
         public Action? OnRead;
 
         public int VendorId => NzxtFanControllerProtocol.VendorId;
-        public int ProductId => NzxtFanControllerProtocol.ProductIds[0];
+        public int Pid = NzxtFanControllerProtocol.ProductIds[0];
+        public int ProductId => Pid;
         public string Path => "fake-nzxt-fan-controller";
         public string? Serial => null;
         public int UsagePage => 0xFF00;
@@ -235,6 +236,116 @@ public class NzxtFanControllerTests
             hid.Writes[0].Take(8).ToArray());
         Assert.Equal(new byte[] { 0x60, 0x03 }, hid.Writes[1].Take(2).ToArray());
         Assert.All(hid.Writes, w => Assert.Equal(0x60, w[0]));
+    }
+
+    private static readonly (int, int, int)[] FiveFans =
+        { (2, 1200, 50), (1, 300, 20), (0, 0, 0), (2, 0x0A1B, 65), (1, 900, 35) };
+
+    [Theory]
+    [InlineData(0x2011)]
+    [InlineData(0x2019)]
+    [InlineData(0x201F)]
+    public void SiblingProducts_KeepThreeChannelsAndStartReportingWith6003(int pid)
+    {
+        var hid = new FakeHid { Pid = pid };
+        hid.Incoming.Enqueue(Status(FiveFans));
+        var hub = new NzxtFanControllerHub();
+        hub.Attach(hid);
+
+        Assert.True(hub.Connect());
+
+        Assert.Equal(NzxtFanControllerProtocol.FanChannelCount, hub.Fans.Length);
+        Assert.Equal(new byte[] { 0x60, 0x03 }, hid.Writes[1].Take(2).ToArray());
+        Assert.False(hub.SetFanDuty(3, 50));
+        Assert.Equal(NzxtFanControllerHub.ProductName, hub.DisplayName);
+    }
+
+    [Fact]
+    public void ControlHub_InitsWith6002Then6601()
+    {
+        var hid = new FakeHid { Pid = 0x2022 };
+        hid.Incoming.Enqueue(Status(FiveFans));
+        var hub = new NzxtFanControllerHub();
+        hub.Attach(hid);
+
+        Assert.True(hub.Connect());
+
+        Assert.Equal(2, hid.Writes.Count);
+        Assert.Equal(new byte[] { 0x60, 0x02, 0x01, 0xE8, 0x01, 0x01, 0xE8, 0x01 }, hid.Writes[0].Take(8).ToArray());
+        Assert.Equal(new byte[] { 0x66, 0x01 }, hid.Writes[1].Take(2).ToArray());
+        Assert.Equal(NzxtFanControllerHub.ControlHubName, hub.DisplayName);
+    }
+
+    [Fact]
+    public void ControlHub_DecodesFiveChannelsIncludingFourAndFive()
+    {
+        var hid = new FakeHid { Pid = 0x2022 };
+        hid.Incoming.Enqueue(Status(FiveFans));
+        var hub = new NzxtFanControllerHub();
+        hub.Attach(hid);
+        Assert.True(hub.Connect());
+
+        Assert.Equal(5, hub.Fans.Length);
+        Assert.Equal(new NzxtFanReading(2, 0x0A1B, 65), hub.Fans[3]);
+        Assert.Equal(new NzxtFanReading(1, 900, 35), hub.Fans[4]);
+    }
+
+    [Fact]
+    public void ControlHub_DrivesChannelFiveAndRejectsASixth()
+    {
+        var hid = new FakeHid { Pid = 0x2022 };
+        hid.Incoming.Enqueue(Status(FiveFans));
+        var hub = new NzxtFanControllerHub();
+        hub.Attach(hid);
+        Assert.True(hub.Connect());
+        hid.Writes.Clear();
+
+        Assert.True(hub.SetFanDuty(4, 70));
+        Assert.False(hub.SetFanDuty(5, 70));
+
+        Assert.Equal(new byte[] { 0x62, 0x01, 0x10 }, hid.Writes.Single().Take(3).ToArray());
+        Assert.Equal(70, hid.Writes.Single()[7]);
+    }
+
+    [Fact]
+    public void ControlHub_SilenceResendsInitWith6601AndReconnectBroadcasts()
+    {
+        var hid = new FakeHid { Pid = 0x2022 };
+        hid.Incoming.Enqueue(Status(FiveFans));
+        var hub = new NzxtFanControllerHub { StatusTimeoutMs = 20 };
+        hub.Attach(hid);
+        Assert.True(hub.Connect());
+        hid.Writes.Clear();
+
+        for (int i = 0; i < NzxtFanControllerHub.SilenceResendAfterMisses; i++)
+        {
+            Assert.False(hub.Poll());
+        }
+
+        Assert.Equal(2, hid.Writes.Count);
+        Assert.Equal(new byte[] { 0x60, 0x02 }, hid.Writes[0].Take(2).ToArray());
+        Assert.Equal(new byte[] { 0x66, 0x01 }, hid.Writes[1].Take(2).ToArray());
+        Assert.Equal(5, hub.Fans.Length);
+    }
+
+    [Fact]
+    public void ControlHub_Reattach_ReportsANewGeneration()
+    {
+        var hub = new NzxtFanControllerHub { StatusTimeoutMs = 20 };
+        var first = new FakeHid { Pid = 0x2022 };
+        first.Incoming.Enqueue(Status(FiveFans));
+        hub.Attach(first);
+        Assert.True(hub.Connect());
+        int gen = hub.Generation;
+        hub.Detach();
+
+        var second = new FakeHid { Pid = 0x2022 };
+        second.Incoming.Enqueue(Status(FiveFans));
+        hub.Attach(second);
+        Assert.True(hub.Connect());
+
+        Assert.NotEqual(gen, hub.Generation);
+        Assert.Equal(5, hub.Fans.Length);
     }
 
     /// <summary>An enabled check that allows the given number of windows, then reports the gate off.</summary>
@@ -820,7 +931,7 @@ public class NzxtFanControllerTests
         var handler = new NzxtFanControllerHandler(new NzxtFanControllerHub());
 
         Assert.Equal(
-            new[] { new UsbId(0x1E71, 0x2011), new UsbId(0x1E71, 0x2019), new UsbId(0x1E71, 0x201F) },
+            new[] { new UsbId(0x1E71, 0x2011), new UsbId(0x1E71, 0x2019), new UsbId(0x1E71, 0x201F), new UsbId(0x1E71, 0x2022) },
             handler.Identifiers);
         Assert.False(handler.IsConnected(new[] { Entry(0x1E71, 0x2020), Entry(0x1E71, 0x2006), Entry(0x1E71, 0x3012), Entry(0x3402, 0x2011) }));
         Assert.False(handler.HasPage);
@@ -830,6 +941,7 @@ public class NzxtFanControllerTests
     [InlineData(0x2011)]
     [InlineData(0x2019)]
     [InlineData(0x201F)]
+    [InlineData(0x2022)]
     public void Handler_ConnectedForEachSiblingProduct(int pid)
     {
         var handler = new NzxtFanControllerHandler(new NzxtFanControllerHub());
