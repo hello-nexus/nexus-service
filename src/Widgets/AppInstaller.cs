@@ -19,9 +19,11 @@ public sealed class AppInstaller
     private readonly OemInfo _oemInfo;
     private readonly Nexus.Service.Telemetry.ITelemetry? _telemetry;
     private readonly Func<string?>? _userRootOverride;
+    private readonly Nexus.Service.Persistence.IConfigStore? _store;
 
-    public AppInstaller(AppRegistry registry, OemInfo oemInfo, Nexus.Service.Telemetry.ITelemetry? telemetry = null, Func<string?>? userRootOverride = null)
+    public AppInstaller(AppRegistry registry, OemInfo oemInfo, Nexus.Service.Telemetry.ITelemetry? telemetry = null, Func<string?>? userRootOverride = null, Nexus.Service.Persistence.IConfigStore? store = null)
     {
+        _store = store;
         _registry = registry;
         _oemInfo = oemInfo;
         _telemetry = telemetry;
@@ -119,38 +121,50 @@ public sealed class AppInstaller
 
         string? previousVersion = null;
         string? failure = null;
-        var ran = AppInstallGates.TryRun(id, () =>
+        // The copy is staged outside the gate; only the swap holds it.
+        var staging = Path.Combine(userRoot, $".{id}.{Guid.NewGuid():N}.copy");
+        try
         {
-            try
+            // Lock the root ACL before writing into it (prod / LocalSystem only).
+            AppInstallPaths.SecureUserRoots();
+            Directory.CreateDirectory(userRoot);
+            CopyDir(entry.RootPath, staging);
+            if (entry.Source == AppInstallPaths.Source.Bundled)
             {
-                // Lock the root ACL before writing into it (prod / LocalSystem only).
-                AppInstallPaths.SecureUserRoots();
-                Directory.CreateDirectory(userRoot);
-                var dest = Path.Combine(userRoot, id);
-                previousVersion = Directory.Exists(dest) ? Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(dest) : null;
-                // Wipe existing dest so the copy is atomic-ish (only one widget
-                // dir per id).
-                if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
-                CopyDir(entry.RootPath, dest);
-                if (entry.Source == AppInstallPaths.Source.Bundled)
+                AppReceipts.Write(staging, new AppReceipt
                 {
-                    AppReceipts.Write(dest, new AppReceipt
-                    {
-                        Kind = AppReceiptKinds.BundledCopy,
-                        AppId = entry.Id,
-                        Version = entry.Manifest.Version,
-                        ManifestSha256 = AppReceipts.ManifestHash(dest),
-                        Files = AppReceipts.HashFiles(dest),
-                        IssuedAt = DateTimeOffset.UtcNow,
-                    });
-                }
+                    Kind = AppReceiptKinds.BundledCopy,
+                    AppId = entry.Id,
+                    Version = entry.Manifest.Version,
+                    ManifestSha256 = AppReceipts.ManifestHash(staging),
+                    Files = AppReceipts.HashFiles(staging),
+                    IssuedAt = DateTimeOffset.UtcNow,
+                });
             }
-            catch (Exception ex)
+            var ran = AppInstallGates.TryRun(id, () =>
             {
-                failure = ex.Message;
-            }
-        });
-        if (!ran) failure = "another install of this app is in progress";
+                try
+                {
+                    var dest = Path.Combine(userRoot, id);
+                    previousVersion = Directory.Exists(dest) ? Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(dest) : null;
+                    if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
+                    Directory.Move(staging, dest);
+                }
+                catch (Exception ex)
+                {
+                    failure = ex.Message;
+                }
+            });
+            if (!ran) failure = "another install of this app is in progress";
+        }
+        catch (Exception ex)
+        {
+            failure = ex.Message;
+        }
+        finally
+        {
+            try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); } catch { /* best effort */ }
+        }
         if (failure is not null)
         {
             return new AppInstallResponse { Id = id, Installed = false, Error = failure };
@@ -196,6 +210,8 @@ public sealed class AppInstaller
         {
             return new AppInstallResponse { Id = id, Installed = false, Error = error };
         }
+        // The source ledger describes a folder that is gone; a later folder under this id starts fresh.
+        _store?.Update(s => s.AppSources.Apps.Remove(id));
         _registry.Refresh();
         if (removedVersion is not null)
             Nexus.Service.Telemetry.AppLifecycleTelemetry.Uninstalled(_telemetry, id, removedVersion, reason);

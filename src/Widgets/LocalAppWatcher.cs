@@ -14,6 +14,10 @@ namespace Nexus.Service.Widgets;
 public sealed class LocalAppWatcher : BackgroundService
 {
     internal static readonly TimeSpan QuietPeriod = TimeSpan.FromMilliseconds(400);
+    internal static readonly TimeSpan HealthInterval = TimeSpan.FromSeconds(15);
+
+    // Lives inside the watched folder; its absence means the folder was deleted and recreated under the same path.
+    internal const string MarkerName = ".nexus-watch";
 
     private readonly IConfigStore _store;
     private readonly Func<string?> _localRoot;
@@ -40,7 +44,10 @@ public sealed class LocalAppWatcher : BackgroundService
         _store.OnChanged += Apply;
         Apply();
         try
-        { await Task.Delay(Timeout.Infinite, stoppingToken).ConfigureAwait(false); }
+        {
+            using var timer = new PeriodicTimer(HealthInterval);
+            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false)) CheckHealth();
+        }
         catch (OperationCanceledException)
         { /* shutting down */ }
         _store.OnChanged -= Apply;
@@ -65,6 +72,7 @@ public sealed class LocalAppWatcher : BackgroundService
             {
                 AppInstallPaths.SecureUserRoots();
                 Directory.CreateDirectory(root);
+                File.WriteAllBytes(Path.Combine(root, MarkerName), Array.Empty<byte>());
                 var watcher = new FileSystemWatcher(root)
                 {
                     IncludeSubdirectories = true,
@@ -102,14 +110,23 @@ public sealed class LocalAppWatcher : BackgroundService
         _rescan.Notify();
     }
 
-    private void Restart()
+    private void Restart() => CheckHealth();
+
+    /// <summary>Re-arms the watch when the watched folder is gone or was recreated (its marker is missing); a no-op while it is healthy.</summary>
+    internal void CheckHealth()
     {
         var root = _localRoot();
-        if (_watcher is not null && !Directory.Exists(root ?? ""))
+        FileSystemWatcher? before;
+        lock (_gate) { before = _watcher; }
+        if (before is not null && (string.IsNullOrEmpty(root) || !File.Exists(Path.Combine(root, MarkerName))))
         {
             Stop();
         }
         Apply();
+        // Anything dropped in while no watch was armed is picked up by one catch-up rescan.
+        bool rearmed;
+        lock (_gate) { rearmed = _watcher is not null && !ReferenceEquals(before, _watcher); }
+        if (rearmed) _rescan.Notify();
     }
 
     private void Stop()

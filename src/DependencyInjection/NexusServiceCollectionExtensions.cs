@@ -2807,7 +2807,7 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
                 sp.GetRequiredService<Nexus.Service.Store.StoreCatalogProxy>().ProbeAsync,
                 entitlements.OwnedAppIdsAsync,
-                (id, work, ct) => sp.GetRequiredService<Nexus.Service.Store.StoreInstaller>().WithAppGateAsync(id, work, ct),
+                (id, work, ct) => Nexus.Service.Widgets.AppInstallGates.RunAsync(id, work, ct),
                 () => Nexus.Service.Sockets.PanelTopics.BroadcastAppsChanged(sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
         });
         services.AddHostedService<Nexus.Service.Widgets.AppSourceWorker>();

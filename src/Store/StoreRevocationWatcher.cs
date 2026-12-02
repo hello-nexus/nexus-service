@@ -57,9 +57,8 @@ public sealed class StoreRevocationWatcher : BackgroundService
     internal static IReadOnlyList<AppEntry> InstalledIncludingHeldBack(AppRegistry registry)
     {
         var list = registry.All().ToList();
-        foreach (var off in registry.Off())
+        foreach (var off in registry.HeldBackUserRoot())
         {
-            if (off.Source != AppInstallPaths.Source.User) continue;
             list.Add(new AppEntry
             {
                 Id = off.Id,

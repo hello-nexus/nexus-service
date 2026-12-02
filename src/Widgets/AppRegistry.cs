@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -27,6 +26,7 @@ public sealed class AppRegistry
         public Dictionary<string, AppEntry> Entries { get; } = new(StringComparer.Ordinal);
         public List<AppOffEntry> Off { get; } = new();
         public List<AppOffEntry> Refused { get; } = new();
+        public List<AppOffEntry> HeldBackUser { get; } = new();
         public string Signature { get; set; } = "";
     }
 
@@ -50,6 +50,9 @@ public sealed class AppRegistry
 
     /// <summary>Apps found on disk that are not loaded (Developer mode off, id collision, no provenance).</summary>
     public IReadOnlyList<AppOffEntry> Off() => Current().Off;
+
+    /// <summary>User-root apps the load gate holds back, including copies shadowed by an app of the same id from another root.</summary>
+    public IReadOnlyList<AppOffEntry> HeldBackUserRoot() => Current().HeldBackUser;
 
     /// <summary>Side-loaded copies refused because their id belongs to a bundled or Marketplace app; never the loaded app.</summary>
     public IReadOnlyList<AppOffEntry> Refused() => Current().Refused;
@@ -86,6 +89,8 @@ public sealed class AppRegistry
         {
             LoadRoot(root, session, snap, reserved);
         }
+        // Held-back user-root copies are kept even when a bundled app of the same id shadows them, so revocation still sees them.
+        snap.HeldBackUser.AddRange(snap.Off.Where(o => o.Source == AppInstallPaths.Source.User));
         // An id that loads is never also reported as off.
         snap.Off.RemoveAll(o => snap.Entries.ContainsKey(o.Id));
         var sb = new StringBuilder();
@@ -201,78 +206,13 @@ public sealed class AppRegistry
                 };
                 snap.Entries.TryAdd(manifest.Id, entry);
             }
-            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Malformed or unreadable manifests are skipped rather than
-                // failing service startup.
+                // One bad folder (unreadable or malformed manifest, a corrupt receipt) is skipped; it must never take the scan down.
                 Console.Error.WriteLine($"[widgets] skipping {dir}: {ex.GetType().Name}: {ex.Message}");
             }
         }
     }
 
-    /// <summary>
-    /// Hash over what the app serves: manifest.json, widget.mjs, the renderer modules the manifest names, and the
-    /// assets folder's file list by size and write time. Null when a file cannot be read.
-    /// </summary>
-    internal static string? ComputeContentHash(string dir)
-    {
-        try
-        {
-            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            var root = Path.GetFullPath(dir);
-            var manifestPath = Path.Combine(root, "manifest.json");
-            var code = new List<string> { manifestPath, Path.Combine(root, "widget.mjs") };
-            foreach (var rel in RendererModules(manifestPath))
-            {
-                var full = ResolveInside(root, rel);
-                if (full is not null) code.Add(full);
-            }
-            foreach (var file in code.Distinct(StringComparer.Ordinal).Where(File.Exists).OrderBy(f => f, StringComparer.Ordinal))
-            {
-                sha.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(root, file).Replace('\\', '/') + "\n"));
-                sha.AppendData(File.ReadAllBytes(file));
-            }
-            var assets = Path.Combine(root, "assets");
-            if (Directory.Exists(assets))
-            {
-                foreach (var file in Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
-                {
-                    var info = new FileInfo(file);
-                    sha.AppendData(Encoding.UTF8.GetBytes($"{Path.GetRelativePath(root, file).Replace('\\', '/')}|{info.Length}|{info.LastWriteTimeUtc.Ticks}\n"));
-                }
-            }
-            return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant()[..32];
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
-
-    private static string? ResolveInside(string root, string rel)
-    {
-        if (string.IsNullOrEmpty(rel) || Path.IsPathRooted(rel) || rel.Contains("..", StringComparison.Ordinal)) return null;
-        return Path.GetFullPath(Path.Combine(root, rel));
-    }
-
-    private static IEnumerable<string> RendererModules(string manifestPath)
-    {
-        var found = new List<string>();
-        try
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
-            if (doc.RootElement.TryGetProperty("renderers", out var list) && list.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in list.EnumerateArray())
-                {
-                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { } path) found.Add(path);
-                }
-            }
-        }
-        catch (JsonException)
-        {
-            // An unparsable manifest is skipped by the loader before this runs.
-        }
-        return found;
-    }
+    internal static string? ComputeContentHash(string dir) => AppServedFiles.ContentHash(dir);
 }

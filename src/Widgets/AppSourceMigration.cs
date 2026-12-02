@@ -15,10 +15,10 @@ namespace Nexus.Service.Widgets;
 /// positive finding that the Marketplace does not know it; every other outcome keeps it loading and is retried.
 /// </summary>
 /// <remarks>
-/// Positive means: the store answered its own "app not found" for the id with a healthy control read, in two
-/// passes at least <see cref="SightingGap"/> apart, no bundled app has the id, the machine never auto-installed
-/// it, and a signed-in account's library does not list it. A version missing from the store is never evidence
-/// (retention prunes old releases), so only the id is judged.
+/// Positive means: the store's explicit existence route answered <c>exists:false</c> for the id with a healthy control
+/// read, in two passes at least <see cref="SightingGap"/> apart; no bundled app has the id; the folder carries no receipt
+/// the service issued; the machine never auto-installed it; and a signed-in account's library does not list it. A version
+/// missing from the store is never evidence (retention prunes old releases), so only the id is judged.
 /// </remarks>
 public sealed class AppSourceMigration
 {
@@ -206,25 +206,29 @@ public sealed class AppSourceMigration
         if (latest is null || latest.Version != version || string.IsNullOrWhiteSpace(latest.Sha256)) return;
         if (!StoreSignature.Verify(id, version, latest.Sha256, latest.Signature, _publicKey)) return;
         if (!_registry.TryGet(id, out var entry) || entry.Source != AppInstallPaths.Source.User) return;
-        try
+        var written = AppInstallGates.TryRun(id, () =>
         {
-            AppReceipts.Write(entry.RootPath, new AppReceipt
+            try
             {
-                Kind = AppReceiptKinds.Store,
-                AppId = id,
-                Version = version,
-                ManifestSha256 = AppReceipts.ManifestHash(entry.RootPath),
-                Files = AppReceipts.HashFiles(entry.RootPath),
-                Sha256 = latest.Sha256,
-                Signature = latest.Signature,
-                Basis = "catalog",
-                IssuedAt = _now(),
-            });
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            ServiceLog.Info($"[apps] could not write a receipt for {id}: {ex.Message}; the source ledger keeps it loading");
-        }
+                AppReceipts.Write(entry.RootPath, new AppReceipt
+                {
+                    Kind = AppReceiptKinds.Store,
+                    AppId = id,
+                    Version = version,
+                    ManifestSha256 = AppReceipts.ManifestHash(entry.RootPath),
+                    Files = AppReceipts.HashFiles(entry.RootPath),
+                    Sha256 = latest.Sha256,
+                    Signature = latest.Signature,
+                    Basis = "catalog",
+                    IssuedAt = _now(),
+                });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ServiceLog.Info($"[apps] could not write a receipt for {id}: {ex.Message}; the source ledger keeps it loading");
+            }
+        });
+        if (!written) ServiceLog.Info($"[apps] receipt for {id} skipped: another install of the app is in progress");
     }
 
     private async Task<bool> ConsiderMoveAsync(string id, string version, IReadOnlySet<string>? owned, CancellationToken ct)
@@ -233,7 +237,7 @@ public sealed class AppSourceMigration
         if (guarded || AppReceipts.BundledHas(_bundledRoot(), id)) return false;
         // An app carrying a receipt the service issued is never moved, whatever the store says.
         var userRoot = _userRoot();
-        if (!string.IsNullOrEmpty(userRoot) && AppReceipts.IssuedHere(Path.Combine(userRoot, id), id, _publicKey, i => AppReceipts.BundledHas(_bundledRoot(), i))) return false;
+        if (!string.IsNullOrEmpty(userRoot) && AppReceipts.IssuedHere(Path.Combine(userRoot, id), id, _publicKey)) return false;
         // A null set means a signed-in account's library could not be read, so it might own the app.
         if (owned is null || owned.Contains(id)) return false;
 
@@ -264,6 +268,9 @@ public sealed class AppSourceMigration
         if (string.IsNullOrEmpty(userRoot) || string.IsNullOrEmpty(localRoot)) return false;
         var src = Path.Combine(userRoot, id);
         var dst = Path.Combine(localRoot, id);
+        // Re-checked under the gate: an uninstall drops the ledger entry, and a Marketplace install queued ahead of this move leaves a receipt.
+        if (!Snapshot(s => s.AppSources.Apps.ContainsKey(id))) return false;
+        if (AppReceipts.IssuedHere(src, id, _publicKey) || AppReceipts.BundledHas(_bundledRoot(), id)) return false;
         try
         {
             if (!Directory.Exists(src))

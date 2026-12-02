@@ -87,20 +87,13 @@ public sealed class StoreInstaller
     public Task<StoreInstallResponse> UpdateAsync(StoreInstallRequest req, CancellationToken ct) =>
         GatedAsync(req, replaceOnly: true, Nexus.Service.Telemetry.AppLifecycleTelemetry.ReasonAuto, ct);
 
-    /// <summary>Runs <paramref name="action"/> under the app's install gate, so it never overlaps a staging swap.</summary>
-    public async Task<T> WithAppGateAsync<T>(string appId, Func<T> action, CancellationToken ct)
-    {
-        var gate = AppInstallGates.For(appId);
-        await gate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        { return action(); }
-        finally
-        { gate.Release(); }
-    }
+    // Two installs of one app share staging paths, so they run one at a time. The swap gate (AppInstallGates) is separate and
+    // held only for the rename, so an uninstall never waits behind a download.
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _stagingGates = new(StringComparer.Ordinal);
 
     private async Task<StoreInstallResponse> GatedAsync(StoreInstallRequest req, bool replaceOnly, string reason, CancellationToken ct)
     {
-        var gate = AppInstallGates.For(req.AppId ?? "");
+        var gate = _stagingGates.GetOrAdd(req.AppId ?? "", _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         { return await InstallCoreAsync(req, replaceOnly, reason, ct).ConfigureAwait(false); }
@@ -174,27 +167,10 @@ public sealed class StoreInstaller
                 IssuedAt = DateTimeOffset.UtcNow,
             });
 
-            var dest = Path.Combine(userRoot, appId);
-            if (replaceOnly && !Directory.Exists(dest)) return fail("not_installed");
-            var previous = Directory.Exists(dest) ? Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(dest) ?? "unknown" : null;
-            // Moved aside, not deleted: a file the service is streaming from the app
-            // (Windows) fails the rename and leaves the installed copy whole, where a
-            // recursive delete would stop halfway.
-            var aside = Path.Combine(userRoot, $".{appId}.replaced");
-            DeleteDir(aside);
-            if (Directory.Exists(dest)) Directory.Move(dest, aside);
-            try
-            { Directory.Move(staging, dest); }
-            catch
-            {
-                try
-                { if (Directory.Exists(aside) && !Directory.Exists(dest)) Directory.Move(aside, dest); }
-                catch (Exception rollback)
-                { Console.Error.WriteLine($"[store] {appId} left in {aside}: {rollback.Message}"); }
-                throw;
-            }
-            DeleteDir(aside);
-            installedOver = previous;
+            // Only the swap holds the app's gate: an uninstall that landed during the download wins, and an update then finds nothing to replace.
+            var swap = await AppInstallGates.RunAsync(appId, () => Swap(userRoot, appId, staging, replaceOnly), ct).ConfigureAwait(false);
+            if (swap.Failure is not null) return fail(swap.Failure);
+            installedOver = swap.Previous;
         }
         catch (OperationCanceledException)
         {
@@ -216,6 +192,31 @@ public sealed class StoreInstaller
         else if (installedOver != version)
             Nexus.Service.Telemetry.AppLifecycleTelemetry.Updated(_telemetry, appId, version, installedOver, reason);
         return new StoreInstallResponse { AppId = appId, Version = version, Ok = true };
+    }
+
+    private static (string? Failure, string? Previous) Swap(string userRoot, string appId, string staging, bool replaceOnly)
+    {
+        var dest = Path.Combine(userRoot, appId);
+        if (replaceOnly && !Directory.Exists(dest)) return ("not_installed", null);
+        var previous = Directory.Exists(dest) ? Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(dest) ?? "unknown" : null;
+        // Moved aside, not deleted: a file the service is streaming from the app
+        // (Windows) fails the rename and leaves the installed copy whole, where a
+        // recursive delete would stop halfway.
+        var aside = Path.Combine(userRoot, $".{appId}.replaced");
+        DeleteDir(aside);
+        if (Directory.Exists(dest)) Directory.Move(dest, aside);
+        try
+        { Directory.Move(staging, dest); }
+        catch
+        {
+            try
+            { if (Directory.Exists(aside) && !Directory.Exists(dest)) Directory.Move(aside, dest); }
+            catch (Exception rollback)
+            { Console.Error.WriteLine($"[store] {appId} left in {aside}: {rollback.Message}"); }
+            throw;
+        }
+        DeleteDir(aside);
+        return (null, previous);
     }
 
     /// <summary>The artifact has to describe the app that was asked for.</summary>

@@ -27,7 +27,7 @@ public sealed class AppReceipt
     public string? Sha256 { get; set; }
     public string? Signature { get; set; }
 
-    /// <summary>Hash of every file in the app folder at write time; a missing or changed file voids the receipt.</summary>
+    /// <summary>Hash of each served file (see <see cref="AppServedFiles"/>) at write time; a missing or changed one voids the receipt.</summary>
     public List<AppReceiptFile> Files { get; set; } = new();
 
     /// <summary>"install" when the service downloaded and verified the artifact, "catalog" when the migration matched an existing folder to the catalog record.</summary>
@@ -64,15 +64,19 @@ public static class AppReceipts
         AtomicJsonFile.Write(Path.Combine(dir, FileName), json);
     }
 
+    /// <summary>The receipt in <paramref name="dir"/>, or null when absent or malformed in any way (null lists, null entries, null fields).</summary>
     public static AppReceipt? Read(string dir)
     {
         try
         {
             var path = Path.Combine(dir, FileName);
             if (!File.Exists(path)) return null;
-            return JsonSerializer.Deserialize(File.ReadAllText(path), PersistenceJsonContext.Default.AppReceipt);
+            var receipt = JsonSerializer.Deserialize(File.ReadAllText(path), PersistenceJsonContext.Default.AppReceipt);
+            if (receipt is null || receipt.Kind is null || receipt.AppId is null || receipt.Version is null || receipt.ManifestSha256 is null) return null;
+            if (receipt.Files is null || receipt.Files.Any(f => f is null || string.IsNullOrEmpty(f.Path) || f.Sha256 is null)) return null;
+            return receipt;
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException or NotSupportedException)
         {
             return null;
         }
@@ -101,68 +105,36 @@ public static class AppReceipts
         return hash;
     }
 
-    private static readonly HashSet<string> Junk = new(StringComparer.OrdinalIgnoreCase) { ".DS_Store", "Thumbs.db", "desktop.ini" };
-
-    private static bool IsJunk(string path)
-    {
-        var name = Path.GetFileName(path);
-        return Junk.Contains(name) || name.StartsWith("._", StringComparison.Ordinal);
-    }
-
-    /// <summary>The files an app serves: manifest.json, widget.mjs, the renderer modules the manifest names, and everything under assets/ except OS junk.</summary>
-    public static List<string> ServedFiles(string dir)
-    {
-        var root = Path.GetFullPath(dir);
-        var found = new SortedSet<string>(StringComparer.Ordinal) { "manifest.json", "widget.mjs" };
-        try
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "manifest.json")));
-            if (doc.RootElement.TryGetProperty("renderers", out var list) && list.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in list.EnumerateArray())
-                {
-                    var rel = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
-                    if (!string.IsNullOrEmpty(rel) && !Path.IsPathRooted(rel) && !rel.Contains("..", StringComparison.Ordinal)) found.Add(rel.Replace('\\', '/'));
-                }
-            }
-        }
-        catch (JsonException)
-        {
-            // An unparsable manifest is skipped by the loader before this runs.
-        }
-        var assets = Path.Combine(root, "assets");
-        if (Directory.Exists(assets))
-        {
-            foreach (var file in Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories))
-            {
-                if (!IsJunk(file)) found.Add(Path.GetRelativePath(root, file).Replace('\\', '/'));
-            }
-        }
-        return found.Where(rel => File.Exists(Path.Combine(root, rel))).ToList();
-    }
-
     /// <summary>Hashes the served files of <paramref name="dir"/>.</summary>
     public static List<AppReceiptFile> HashFiles(string dir)
     {
         var root = Path.GetFullPath(dir);
-        return ServedFiles(root).Select(rel => new AppReceiptFile { Path = rel, Sha256 = FileHash(Path.Combine(root, rel)) }).ToList();
+        return AppServedFiles.List(root).Select(rel => new AppReceiptFile { Path = rel, Sha256 = FileHash(Path.Combine(root, rel)) }).ToList();
     }
 
     /// <summary>
-    /// True when this folder carries a receipt the service issued for this app id (a signed store record, or a bundled copy
-    /// with a bundled source), whether or not the folder still matches it. Such an app is never held back by the gate.
+    /// True when this folder carries a receipt the service issued for this app id (a signed store record, or a bundled copy),
+    /// whether or not the folder still matches it. Such an app is never held back by the gate. A bundled copy stays issued
+    /// even after a later image drops the app from the bundled root.
     /// </summary>
-    public static bool IssuedHere(string dir, string appId, string publicKeySpki, Func<string, bool> bundledHas)
+    public static bool IssuedHere(string dir, string appId, string publicKeySpki)
     {
-        var receipt = Read(dir);
-        if (receipt is null || receipt.V != 1 || !string.Equals(receipt.AppId, appId, StringComparison.Ordinal)) return false;
-        return receipt.Kind switch
+        try
         {
-            AppReceiptKinds.Store => !string.IsNullOrWhiteSpace(receipt.Sha256)
-                && StoreSignature.Verify(receipt.AppId, receipt.Version, receipt.Sha256!, receipt.Signature, publicKeySpki),
-            AppReceiptKinds.BundledCopy => bundledHas(appId),
-            _ => false,
-        };
+            var receipt = Read(dir);
+            if (receipt is null || receipt.V != 1 || !string.Equals(receipt.AppId, appId, StringComparison.Ordinal)) return false;
+            return receipt.Kind switch
+            {
+                AppReceiptKinds.Store => !string.IsNullOrWhiteSpace(receipt.Sha256)
+                    && StoreSignature.Verify(receipt.AppId, receipt.Version, receipt.Sha256!, receipt.Signature, publicKeySpki),
+                AppReceiptKinds.BundledCopy => true,
+                _ => false,
+            };
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     private static bool FilesMatch(string dir, AppReceipt receipt)
@@ -197,7 +169,7 @@ public static class AppReceipts
 
     /// <summary>
     /// The receipt's kind when it proves this folder's provenance, else null. Store receipts re-verify the signature
-    /// against the pinned key; both kinds re-check the recorded file hashes, and a bundled copy needs a bundled source.
+    /// against the pinned key; both kinds re-check the recorded file hashes, and only the bundled-copy origin needs a bundled source today.
     /// </summary>
     public static string? Verify(string dir, AppManifest manifest, string publicKeySpki, Func<string, bool> bundledHas)
     {
@@ -213,7 +185,7 @@ public static class AppReceipts
             if (!string.Equals(receipt.ManifestSha256, ManifestHash(dir), StringComparison.OrdinalIgnoreCase)) return null;
             if (!FilesMatch(dir, receipt)) return null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return null;
         }

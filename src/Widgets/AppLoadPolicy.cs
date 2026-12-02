@@ -95,8 +95,8 @@ public sealed class AppLoadPolicy : IAppLoadPolicy
                     return AppLoadDecision.Load(AppOrigin.BundledCopy);
             }
 
-            // A receipt this service issued that no longer matches the folder (an edited or added file) never holds the app back; it keeps loading as unverified and the store re-classifies it.
-            if (AppReceipts.IssuedHere(dir, manifest.Id, _publicKey, _bundledHas)) return AppLoadDecision.Load(AppOrigin.Legacy);
+            // A receipt this service issued that no longer verifies (a served file or the manifest changed) never holds the app back: it loads as unverified and the store path re-classifies it.
+            if (AppReceipts.IssuedHere(dir, manifest.Id, _publicKey)) return AppLoadDecision.Load(AppOrigin.Legacy);
 
             // Before the first migration pass nothing is recorded, and every app keeps loading as it always did.
             if (!_seeded) return AppLoadDecision.Load(AppOrigin.Legacy);

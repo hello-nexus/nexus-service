@@ -47,6 +47,8 @@ public sealed class AppInstalledListingResponse
     public List<AppOffListing> Off { get; set; } = new();
     /// <summary>Side-loaded copies refused with reason "id_collision"; their id belongs to a loaded app and is never in <see cref="Off"/>.</summary>
     public List<AppOffListing> Refused { get; set; } = new();
+    /// <summary>Apps the source migration moved to the side-load root, each by name, so the user can find them (turn on Developer mode).</summary>
+    public List<Nexus.Service.Widgets.AppMovedStatus> Moved { get; set; } = new();
 }
 
 /// <summary>Marketplace catalogue entry: an app that could be installed

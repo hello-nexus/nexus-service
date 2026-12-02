@@ -67,9 +67,10 @@ public static class AppRoutes
 #if DEV_TOOLS
         app.MapAppTelemetryEndpoints();
 #endif
-        app.MapGet("/apps-api/installed", (AppRegistry registry, OemInfo oemInfo, IConfigStore store, AppSideLoadConsent consent) =>
+        app.MapGet("/apps-api/installed", (AppRegistry registry, OemInfo oemInfo, IConfigStore store, AppSideLoadConsent consent, AppSourceMigration migration) =>
         {
             var response = new AppInstalledListingResponse();
+            response.Moved.AddRange(migration.Status().Moved);
             var autoInstalled = store.Load().AutoInstalledApps;
             foreach (var entry in registry.All())
             {
