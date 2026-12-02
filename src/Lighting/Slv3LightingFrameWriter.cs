@@ -797,7 +797,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _healthTickMaxMs = 0;
     }
 
-    // One line per bound chain per period, so uploads per period, upload time, landing margin, late-pass use and echo counts of a customer session read straight from the bundle.
+    // One line per bound chain per period, so uploads per period, upload time, landing margin, late-pass use and echo counts read straight from the bundle.
     private const double ChainDiagMs = 60_000;
     private const int ChainDiagStaggerSlots = 8;
     // Per chain, offset by a stable slot, so the lines and their reads do not all fire in one tick.
@@ -1037,7 +1037,14 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // The upload paused the chain's playback, so it is not known to loop a window and live frames carry it.
             // Intent gets one attempt per event: a failure in a busy spell drops it until the spell ends, otherwise it retries.
             st.WindowFirstFrame = long.MinValue;
-            st.IntentPending = !_hub.TxThrottled;
+            if (!_hub.TxThrottled)
+            {
+                st.IntentPending = true;
+            }
+            else if (st.IntentGen == st.UploadIntentGen)
+            {
+                st.IntentPending = false;
+            }
             if (!st.Failing) Console.Error.WriteLine($"[lianli-wireless-lighting-writer] {macHex} window upload failed");
         }
         st.Failing = !ok;
@@ -1225,7 +1232,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// </summary>
     internal bool HoldUploadForBusy(string macHex, ChainRolling st)
     {
-        if (!_hub.TxThrottled || st.IntentPending)
+        if (!IsHeldForBusy(st))
         {
             return false;
         }
@@ -1236,6 +1243,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         return true;
     }
+
+    private bool IsHeldForBusy(ChainRolling st) => _hub.TxThrottled && !st.IntentPending;
 
     /// <summary>Whether the previous upload start went to a forced resend; the next one then goes to the normal order.</summary>
     internal bool LastStartForced;
@@ -1275,8 +1284,9 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     // A chain waiting out an oversize refusal, deferring while the RX is busy, or mid-upload cannot take the turn, so it must not hold it.
-    private static bool IsWaiting(ChainRolling other, double nowMs) =>
-        other.Joinable && !other.BusyDeferred && nowMs >= other.RetryAtMs && other.Upload is not { IsCompleted: false };
+    // A chain held for a busy spell cannot start either, so it must not win the forced turn or the order over chains that can.
+    private bool IsWaiting(ChainRolling other, double nowMs) =>
+        other.Joinable && !other.BusyDeferred && !IsHeldForBusy(other) && nowMs >= other.RetryAtMs && other.Upload is not { IsCompleted: false };
 
     private void FreezeRollingChains()
     {

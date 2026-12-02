@@ -667,7 +667,7 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
-    public void WindowPlan_for_the_zaldlum_setup_is_the_first_long_plan_again()
+    public void WindowPlan_for_the_long_setup_is_the_first_long_plan_again()
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(8, 798);
         Assert.Equal(6, plan.Stretch);
@@ -1634,6 +1634,7 @@ public class Slv3LightingFrameWriterTests
         SpellOn(hub, net, ref now);
         var busy = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 5, Upload = Task.FromResult(false) };
         busy.IntentPending = true;
+        busy.UploadIntentGen = busy.IntentGen;
         writer.CollectUpload(mac, busy);
 
         Assert.False(busy.IntentPending);
@@ -1643,5 +1644,49 @@ public class Slv3LightingFrameWriterTests
         Slv3LightingFrameWriter.RequestResend(busy, 1000);
         Assert.True(busy.IntentPending);
         Assert.True(busy.ForceResend);
+    }
+
+    private static (Slv3LightingFrameWriter writer, string mac) SpellWriter()
+    {
+        var now = 1_000_000 * TimeSpan.TicksPerMillisecond;
+        var (hub, net, _) = Slv3TestHub.CreateConnected(() => now / TimeSpan.TicksPerMillisecond);
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        var writer = new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => now);
+        SpellOn(hub, net, ref now);
+        return (writer, Convert.ToHexString(FanMac));
+    }
+
+    [Fact]
+    public void A_failed_intent_upload_in_a_busy_spell_keeps_an_intent_that_arrived_mid_flight()
+    {
+        var (writer, mac) = SpellWriter();
+        var st = new Slv3LightingFrameWriter.ChainRolling { WindowFirstFrame = 5, Upload = Task.FromResult(false) };
+        st.IntentPending = true;
+        st.UploadIntentGen = st.IntentGen;
+        st.IntentPending = true;
+
+        writer.CollectUpload(mac, st);
+
+        Assert.True(st.IntentPending);
+    }
+
+    [Fact]
+    public void A_chain_held_for_a_busy_spell_does_not_win_the_forced_turn_over_an_intent_chain()
+    {
+        var (writer, _) = SpellWriter();
+        var held = Joinable(0);
+        held.ForceResend = true;
+        var intent = Joinable(100);
+        intent.IntentPending = true;
+        writer._rolling["a"] = held;
+        writer._rolling["b"] = intent;
+
+        Assert.True(writer.IsNextToUpload(intent, 1000));
+        Assert.True(writer.IsNextToUpload(held, 1000));
+        held.IntentPending = true;
+        Assert.False(writer.IsNextToUpload(intent, 1000));
     }
 }
