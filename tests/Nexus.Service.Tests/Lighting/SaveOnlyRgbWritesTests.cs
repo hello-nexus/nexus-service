@@ -223,6 +223,8 @@ public class SaveOnlyRgbWritesTests : IDisposable
         var cards = OpenRgbZoneSupport.BuildCards(new[] { ev, other }, settings, isInit: true).Devices;
         Assert.Equal(2, cards.First(c => c.Id.StartsWith(ev.StableId)).MaxRateHz);
         Assert.Null(cards.First(c => c.Id.StartsWith(other.StableId)).MaxRateHz);
+        Assert.Equal(2, cards.First(c => c.Id.StartsWith(ev.StableId)).DefaultMaxRateHz);
+        Assert.Null(cards.First(c => c.Id.StartsWith(other.StableId)).DefaultMaxRateHz);
 
         settings.Devices.LightingMaxRates[ev.StableId] = 10;
         cards = OpenRgbZoneSupport.BuildCards(new[] { ev, other }, settings, isInit: true).Devices;
@@ -262,6 +264,7 @@ public class SaveOnlyRgbWritesTests : IDisposable
 
         settings.Devices.LightingMaxRates[g560.StableId] = 30;
         Assert.Equal(30, OpenRgbZoneSupport.BuildCards(new[] { g560 }, settings, isInit: true).Devices[0].MaxRateHz);
+        Assert.Equal(RgbDevice.LogitechG560DefaultCapHz, OpenRgbZoneSupport.BuildCards(new[] { g560 }, settings, isInit: true).Devices[0].DefaultMaxRateHz);
 
         var frames = new[] { new Nexus.Service.Lighting.Engine.DeviceFrame(0, g560.StableId, 4, physicalIndex: 0) };
         var ids = new HashSet<string> { g560.StableId };
