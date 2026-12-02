@@ -2629,9 +2629,12 @@ public sealed class RgbBridge : IDisposable
     // Set by the last ShouldPush call: the frame was held back by the rate cap, not by dedupe.
     private bool _pushDroppedByCap;
 
+    // Test seam: replaces the wall clock that dedupe, heartbeat and the rate cap read.
+    internal Func<long>? ClockMs { get; set; }
+
     internal bool ShouldPush(int physIdx, RgbColor[] buf, int capHz = 0, long? nowMs = null, bool saveOnly = false)
     {
-        var now = nowMs ?? Environment.TickCount64;
+        var now = nowMs ?? ClockMs?.Invoke() ?? Environment.TickCount64;
         _pushDroppedByCap = false;
         if (_lastPushed.TryGetValue(physIdx, out var last)
             && last.Length == buf.Length

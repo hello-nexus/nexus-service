@@ -146,9 +146,12 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
         var otherIdx = _engine.Devices.Single(f => f.PhysicalIndex == 1).Index;
         _controller.ResetPushes();
 
+        long clock = 1_000_000;
+        _bridge.ClockMs = () => clock;
         const int frames = 20;
         for (var n = 1; n <= frames; n++)
         {
+            clock += 33;
             // Two header bytes (0x02, 0), device count, then per device: index, led count (u16), RGB bytes.
             var frame = new List<byte> { 0x02, 0, 2 };
             foreach (var idx in new[] { dygmaIdx, otherIdx })
@@ -168,7 +171,8 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
 
         var pushes = _controller.Pushes;
         Assert.Equal(frames, pushes.Count(a => a == 1));
-        var dygmaPushes = pushes.Count(a => a == 0);
-        Assert.InRange(dygmaPushes, 1, frames - 1);
+        // The first frame passes, then every third one: the limiter treats a frame up to a tenth of a period early as due.
+        const int expectedDygma = 7;
+        Assert.Equal(expectedDygma, pushes.Count(a => a == 0));
     }
 }
