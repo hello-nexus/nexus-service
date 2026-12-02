@@ -23,6 +23,8 @@ public static class AppInstallPaths
         User,
         /// <summary><c>apps/</c> next to the service binary.</summary>
         Bundled,
+        /// <summary><c>apps-wingman/</c> in the user data dir: widgets Wingman authored. Last in shadowing order and limited to <see cref="WingmanWidgetIds.Prefix"/> ids.</summary>
+        Wingman,
     }
 
     public readonly record struct Root(string Path, Source Source);
@@ -41,7 +43,22 @@ public static class AppInstallPaths
         }
         var bundled = string.IsNullOrEmpty(baseDir) ? AppContext.BaseDirectory : baseDir;
         roots.Add(new Root(Path.Combine(bundled, "apps"), Source.Bundled));
+#if DEV_TOOLS
+        if (!string.IsNullOrEmpty(appData))
+        {
+            roots.Add(new Root(Path.Combine(appData, WingmanDirName), Source.Wingman));
+        }
+#endif
         return roots;
+    }
+
+    public const string WingmanDirName = "apps-wingman";
+
+    /// <summary>The directory Wingman-authored widgets are written to, or null when no data dir resolves.</summary>
+    public static string? WingmanRoot()
+    {
+        var appData = ResolveAppData();
+        return string.IsNullOrEmpty(appData) ? null : Path.Combine(appData, WingmanDirName);
     }
 
     private static string ResolveAppData()

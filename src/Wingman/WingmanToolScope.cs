@@ -20,6 +20,8 @@ public static class WingmanToolScope
         // Writes
         "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "create_studio_effect",
         "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile",
+        // Widget authoring: advertised only while the active provider supports authoring
+        "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget",
     };
 
     /// <summary>Terse descriptions for the advertised tools. The full ones teach an external MCP client
@@ -63,10 +65,20 @@ public static class WingmanToolScope
         ["set_device_setting"] = "Sets one device setting by device id and field from list_device_settings, e.g. keyboard brightness 20. Value is a number, true/false or a listed option.",
         ["stop_lighting"] = "Stops every lighting effect and turns the LEDs off.",
         ["apply_lighting_scenario"] = "Starts a shipped animated effect on every synced RGB device. For one flat color use set_static_color.",
+        ["get_widget_authoring_guide"] = "Runtime contract, components, hooks, manifest fields, capability rules and examples for writing a widget. Call before create_widget.",
+        ["create_widget"] = "Creates a dashboard widget from widget.mjs source plus name, sizes and capabilities, validates it and adds it to the user's dashboard. Hosts and device actions it declares wait for the user's approval.",
+        ["update_widget"] = "Changes a Wingman widget by id; send only what changes ('capabilities' replaces the whole set). Bumps the version.",
+        ["list_widgets"] = "Wingman widgets with version, sizes and approved or pending hosts and actions. With 'id', also the current source.",
+        ["get_widget_errors"] = "Last load and runtime errors a widget reported, newest last. Read after a widget is blank or broken, then fix with update_widget.",
+        ["delete_widget"] = "Deletes a Wingman widget and removes it from every dashboard. Only on the user's request.",
+        ["place_widget"] = "Adds an existing Wingman widget to the user's dashboard, at one of its sizes.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",
     };
 
     public static bool Contains(string name) => Names.Contains(name);
+
+    /// <summary>Whether a tool may be advertised or called right now: an authoring tool only while the gate is open.</summary>
+    public static bool IsAvailable(IMcpTool tool) => tool is not IWingmanAuthoringTool authoring || authoring.Active;
 
     /// <summary>What a model is told this tool does.</summary>
     public static string DescriptionFor(IMcpTool tool) =>
@@ -75,5 +87,5 @@ public static class WingmanToolScope
     /// <summary>The registry's tools that Wingman advertises, in registry order (a stable order keeps the
     /// provider's prompt prefix cacheable).</summary>
     public static IReadOnlyList<IMcpTool> Select(McpToolRegistry registry) =>
-        registry.Tools.Where(t => Names.Contains(t.Name)).ToList();
+        registry.Tools.Where(t => Names.Contains(t.Name) && IsAvailable(t)).ToList();
 }

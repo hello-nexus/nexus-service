@@ -50,6 +50,8 @@ public sealed class AppInstaller
         var seen = new Dictionary<string, AppCatalogEntry>(StringComparer.Ordinal);
         foreach (var entry in _registry.All())
         {
+            // Wingman widgets are the user's own creations, not catalogue items to install.
+            if (entry.Source == AppInstallPaths.Source.Wingman) continue;
             var source = entry.Source switch
             {
                 AppInstallPaths.Source.User => "user",
@@ -99,6 +101,10 @@ public sealed class AppInstaller
         if (!_registry.TryGet(id, out var entry))
         {
             return new AppInstallResponse { Id = id, Installed = false, Error = "source widget not found" };
+        }
+        if (entry.Source == AppInstallPaths.Source.Wingman)
+        {
+            return new AppInstallResponse { Id = id, Installed = false, Error = "Wingman widgets are managed from Wingman" };
         }
 
         // Compute the user widgets dir from the install paths enumerator;

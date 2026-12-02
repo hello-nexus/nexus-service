@@ -29,6 +29,7 @@ public sealed class WingmanService
     private readonly IConfigStore _store;
     private readonly McpToolRegistry _tools;
     private readonly WingmanStreamStore _stream;
+    private readonly WingmanAuthoringGate _gate;
     private int _busy;
     private WingmanPending? _pending;
     private CancellationTokenSource? _jobCts;
@@ -36,12 +37,15 @@ public sealed class WingmanService
     private readonly object _jobGate = new();
 
     public WingmanService(
-        IEnumerable<IWingmanProvider> providers, IConfigStore store, McpToolRegistry tools, WingmanStreamStore stream)
+        IEnumerable<IWingmanProvider> providers, IConfigStore store, McpToolRegistry tools, WingmanStreamStore stream,
+        WingmanAuthoringGate? gate = null)
     {
+        _gate = gate ?? new WingmanAuthoringGate();
         _providers = providers.ToList();
         _store = store;
         _tools = tools;
         _stream = stream;
+        _gate.Active = Resolve().Provider.SupportsAuthoring;
     }
 
     public WingmanStreamStore Stream => _stream;
@@ -231,6 +235,7 @@ public sealed class WingmanService
             s.AiIntegration.WingmanModel = model;
             s.AiIntegration.WingmanEffort = effort;
         });
+        _gate.Active = provider.SupportsAuthoring;
         return null;
     }
 
@@ -285,7 +290,8 @@ public sealed class WingmanService
             Volatile.Write(ref _pending, new WingmanPending { Id = id, Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow });
             var history = WingmanPrompt.BuildContext(_stream.Recent(WingmanPrompt.MaxContextExchanges * 2));
             var snapshot = await BuildSnapshotAsync(jobCts.Token).ConfigureAwait(false);
-            var job = new WingmanJob(text.Trim(), WingmanPrompt.System, history, model, effort, _tools, snapshot, WingmanToolScope.Select(_tools));
+            _gate.Active = provider.SupportsAuthoring;
+            var job = new WingmanJob(text.Trim(), WingmanPrompt.For(provider.SupportsAuthoring), history, model, effort, _tools, snapshot, WingmanToolScope.Select(_tools));
             var started = Stopwatch.StartNew();
             WingmanJobResult result;
             try

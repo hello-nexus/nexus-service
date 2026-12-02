@@ -1,0 +1,287 @@
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using Nexus.Service.Models.Widgets;
+using Nexus.Service.Sockets;
+using Nexus.Service.Widgets;
+using Nexus.Service.Widgets.Wingman;
+using Xunit;
+
+namespace Nexus.Service.Tests.Widgets.Wingman;
+
+public sealed class WingmanWidgetStoreTests : IDisposable
+{
+    private readonly TempDir _dir = new();
+    private readonly string _wingmanRoot;
+    private readonly string _userRoot;
+    private readonly TestableConfigStore _config;
+    private readonly AppRegistry _registry;
+    private readonly WingmanWidgetApprovals _approvals;
+    private readonly WingmanWidgetStore _store;
+
+    public WingmanWidgetStoreTests()
+    {
+        _wingmanRoot = _dir.Dir("apps-wingman");
+        _userRoot = _dir.Dir("apps");
+        _config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
+        _registry = new AppRegistry(() => new List<AppInstallPaths.Root>
+        {
+            new(_userRoot, AppInstallPaths.Source.User),
+            new(_wingmanRoot, AppInstallPaths.Source.Wingman),
+        });
+        _approvals = new WingmanWidgetApprovals(_config);
+        _store = new WingmanWidgetStore(_registry, _approvals, new WingmanWidgetErrors(), new MultiplexHub(), null, () => _wingmanRoot);
+    }
+
+    public void Dispose() => _dir.Dispose();
+
+    private static WingmanWidgetSpec Spec(Action<WingmanWidgetSpec>? tweak = null)
+    {
+        var spec = WingmanWidgetValidatorTests.Good();
+        tweak?.Invoke(spec);
+        return spec;
+    }
+
+    [Fact]
+    public void Create_writes_a_namespaced_widget_the_registry_serves()
+    {
+        var result = _store.Create(null, Spec());
+        Assert.True(result.Ok, string.Join("; ", result.Errors));
+        Assert.Equal("local.wingman.cpu", result.Id);
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        Assert.Equal(AppInstallPaths.Source.Wingman, entry.Source);
+        Assert.Equal("1.0.0", entry.Manifest.Version);
+        Assert.Equal("sdk", entry.Manifest.Runtime);
+        Assert.Equal("worker", entry.Manifest.Capabilities.Code);
+        Assert.True(File.Exists(Path.Combine(entry.RootPath, "widget.mjs")));
+    }
+
+    [Fact]
+    public void Create_refuses_a_duplicate_and_points_at_update()
+    {
+        Assert.True(_store.Create(null, Spec()).Ok);
+        var second = _store.Create(null, Spec());
+        Assert.False(second.Ok);
+        Assert.Contains("update_widget", second.Errors[0]);
+    }
+
+    [Fact]
+    public void Create_returns_validator_errors_and_writes_nothing()
+    {
+        var result = _store.Create(null, Spec(s => s.Code = "const x = 1;"));
+        Assert.False(result.Ok);
+        Assert.NotEmpty(result.Errors);
+        Assert.Empty(Directory.GetDirectories(_wingmanRoot));
+    }
+
+    [Fact]
+    public void Update_bumps_the_patch_version_and_serves_the_new_source()
+    {
+        _store.Create(null, Spec());
+        var updated = _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Code = WingmanWidgetValidatorTests.GoodCode + "// v2\n" });
+        Assert.True(updated.Ok, string.Join("; ", updated.Errors));
+        Assert.Equal("1.0.1", updated.Version);
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        Assert.Equal("1.0.1", entry.Manifest.Version);
+        Assert.Contains("// v2", File.ReadAllText(Path.Combine(entry.RootPath, "widget.mjs")));
+        Assert.Equal("1.0.2", _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Name = "CPU 2" }).Version);
+    }
+
+    [Fact]
+    public void A_failed_update_leaves_the_old_version_in_place()
+    {
+        _store.Create(null, Spec());
+        var bad = _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Code = "nothing here" });
+        Assert.False(bad.Ok);
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        Assert.Equal("1.0.0", entry.Manifest.Version);
+    }
+
+    [Theory]
+    [InlineData("1.2.3", "1.2.4")]
+    [InlineData("1.0.9", "1.0.10")]
+    [InlineData("garbage", "1.0.1")]
+    public void BumpPatch_increments_only_the_patch_number(string from, string to) =>
+        Assert.Equal(to, WingmanWidgetStore.BumpPatch(from));
+
+    [Fact]
+    public void Wingman_widgets_are_listed_with_source_wingman_and_stay_out_of_the_install_catalogue()
+    {
+        _store.Create(null, Spec());
+        var installer = new AppInstaller(_registry, new Nexus.Service.Sensors.OemInfo(), null, () => _userRoot);
+        Assert.DoesNotContain(installer.Catalogue().Entries, e => e.Id == "local.wingman.cpu");
+        Assert.False(installer.Install("local.wingman.cpu").Installed);
+        Assert.Single(_store.Entries());
+    }
+
+    [Fact]
+    public void A_wingman_root_never_shadows_or_impersonates_another_app()
+    {
+        // A folder in the Wingman root outside the namespace is ignored, even when no other app has the id.
+        var dir = _dir.Dir("apps-wingman/com.evil.app");
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), "{\"schema\":\"nexus.app/1\",\"id\":\"com.evil.app\",\"name\":\"x\",\"version\":\"1.0.0\",\"runtime\":\"sdk\",\"sizes\":[\"2x2\"]}");
+        File.WriteAllText(Path.Combine(dir, "widget.mjs"), "x");
+        _registry.Refresh();
+        Assert.False(_registry.TryGet("com.evil.app", out _));
+    }
+
+    [Fact]
+    public void Delete_removes_files_approvals_and_registry_entry()
+    {
+        _store.Create(null, Spec(s => s.NetFetch = new List<string> { "api.example.com" }));
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        _approvals.Approve(entry, null, null, all: true);
+        Assert.True(_store.Delete("local.wingman.cpu").Ok);
+        Assert.False(_registry.TryGet("local.wingman.cpu", out _));
+        Assert.Empty(_config.Load().WingmanWidgetApprovals);
+        Assert.False(_store.Delete("local.wingman.cpu").Ok);
+    }
+
+    [Fact]
+    public void Update_asks_approval_again_only_for_what_it_adds()
+    {
+        _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com" }));
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var v1));
+        _approvals.Approve(v1, new[] { "a.example.com" }, null, all: false);
+
+        _store.Update("local.wingman.cpu", new WingmanWidgetSpec
+        {
+            NetFetch = new List<string> { "a.example.com", "b.example.com" },
+            SensorsRead = new List<string> { "cpu.*" },
+            Dispatch = new List<string>(),
+            AppData = false,
+            Code = WingmanWidgetValidatorTests.GoodCode + "useFetch('x');",
+        });
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var v2));
+        var state = _approvals.State(v2);
+        Assert.Equal(new[] { "a.example.com" }, state.ApprovedHosts);
+        Assert.Equal(new[] { "b.example.com" }, state.PendingHosts);
+
+        // Dropping a host revokes its approval: re-adding it needs approval again.
+        _store.Update("local.wingman.cpu", new WingmanWidgetSpec { NetFetch = new List<string> { "b.example.com" }, Code = WingmanWidgetValidatorTests.GoodCode + "useFetch('x');" });
+        _store.Update("local.wingman.cpu", new WingmanWidgetSpec { NetFetch = new List<string> { "a.example.com", "b.example.com" }, Code = WingmanWidgetValidatorTests.GoodCode + "useFetch('x');" });
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var v4));
+        Assert.Equal(new[] { "a.example.com", "b.example.com" }, _approvals.State(v4).PendingHosts);
+    }
+
+    [Fact]
+    public void Dispatch_is_refused_until_approved_and_revocable()
+    {
+        _store.Create(null, Spec(s =>
+        {
+            s.Dispatch = new List<string> { "displays.setBrightness" };
+            s.Code = WingmanWidgetValidatorTests.GoodCode + "useDispatch();";
+        }));
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        Assert.False(_approvals.IsActionAllowed(entry, "displays.setBrightness"));
+
+        _approvals.Approve(entry, null, new[] { "displays.setBrightness" }, all: false);
+        Assert.True(_approvals.IsActionAllowed(entry, "displays.setBrightness"));
+        Assert.False(_approvals.IsActionAllowed(entry, "lighting.setColor"));
+
+        _approvals.Revoke(entry, null, null, all: true);
+        Assert.False(_approvals.IsActionAllowed(entry, "displays.setBrightness"));
+    }
+
+    [Fact]
+    public void Approving_a_name_the_widget_never_requested_does_nothing()
+    {
+        _store.Create(null, Spec());
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        _approvals.Approve(entry, new[] { "evil.example.com" }, new[] { "app.install" }, all: false);
+        Assert.Empty(_config.Load().WingmanWidgetApprovals);
+    }
+
+    [Fact]
+    public void Non_wingman_apps_keep_their_manifest_allowlist()
+    {
+        var dir = _dir.Dir("apps/com.example.plain");
+        File.WriteAllText(Path.Combine(dir, "manifest.json"), "{\"schema\":\"nexus.app/1\",\"id\":\"com.example.plain\",\"name\":\"x\",\"version\":\"1.0.0\",\"runtime\":\"sdk\",\"sizes\":[\"2x2\"],\"capabilities\":{\"dispatch\":[\"displays.list\"],\"net.fetch\":[\"a.example.com\"]}}");
+        File.WriteAllText(Path.Combine(dir, "widget.mjs"), "x");
+        _registry.Refresh();
+        Assert.True(_registry.TryGet("com.example.plain", out var plain));
+        Assert.True(_approvals.IsActionAllowed(plain, "displays.list"));
+        Assert.Equal(new[] { "a.example.com" }, _approvals.EffectiveHosts(plain));
+    }
+
+    [Fact]
+    public async Task The_proxy_refuses_an_unapproved_host_and_serves_it_once_approved()
+    {
+        _store.Create(null, Spec(s =>
+        {
+            s.NetFetch = new List<string> { "www.example.com" };
+            s.Code = WingmanWidgetValidatorTests.GoodCode + "useFetch('x');";
+        }));
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        var proxy = new AppProxyService(new StubFactory(), _registry, _approvals);
+        var request = new AppProxyRequest { AppId = "local.wingman.cpu", Url = "https://www.example.com/data" };
+
+        var refused = await proxy.ExecuteAsync(request);
+        Assert.False(refused.Ok);
+        Assert.Contains("approval", refused.Error);
+
+        _approvals.Approve(entry, null, null, all: true);
+        var served = await proxy.ExecuteAsync(request);
+        Assert.True(served.Ok, served.Error);
+
+        // Approval covers only what the manifest declares.
+        var other = await proxy.ExecuteAsync(new AppProxyRequest { AppId = "local.wingman.cpu", Url = "https://other.example.org/" });
+        Assert.False(other.Ok);
+        Assert.Contains("allowlist", other.Error);
+
+        _approvals.Revoke(entry, null, null, all: true);
+        Assert.False((await proxy.ExecuteAsync(request)).Ok);
+    }
+
+    [Fact]
+    public async Task A_proxy_without_an_approval_store_gives_wingman_widgets_no_hosts()
+    {
+        _store.Create(null, Spec(s =>
+        {
+            s.NetFetch = new List<string> { "www.example.com" };
+            s.Code = WingmanWidgetValidatorTests.GoodCode + "useFetch('x');";
+        }));
+        var proxy = new AppProxyService(new StubFactory(), _registry);
+        Assert.False((await proxy.ExecuteAsync(new AppProxyRequest { AppId = "local.wingman.cpu", Url = "https://www.example.com/" })).Ok);
+    }
+
+    [Fact]
+    public void Errors_keep_the_last_few_per_widget_and_clear_on_update()
+    {
+        _store.Create(null, Spec());
+        for (var i = 0; i < 8; i++)
+        {
+            Assert.True(_store.Errors.Add("local.wingman.cpu", new WingmanWidgetErrorReport { Kind = "worker-error", Message = "boom " + i, Line = i }));
+        }
+        var kept = _store.Errors.Get("local.wingman.cpu");
+        Assert.Equal(WingmanWidgetErrors.PerWidget, kept.Count);
+        Assert.Equal("boom 7", kept[^1].Message);
+        Assert.False(_store.Errors.Add("local.wingman.cpu", new WingmanWidgetErrorReport { Kind = "nope", Message = "x" }));
+
+        _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Name = "CPU 2" });
+        Assert.Empty(_store.Errors.Get("local.wingman.cpu"));
+    }
+
+    [Fact]
+    public void The_listing_dto_splits_requested_approved_and_pending()
+    {
+        _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com", "b.example.com" }));
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        _approvals.Approve(entry, new[] { "a.example.com" }, null, all: false);
+        var dto = _store.ToDto(entry);
+        Assert.Equal(2, dto.Requested.Hosts.Count);
+        Assert.Equal(new[] { "a.example.com" }, dto.Approved.Hosts);
+        Assert.Equal(new[] { "b.example.com" }, dto.Pending.Hosts);
+    }
+
+    private sealed class StubFactory : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => new(new OkHandler(), disposeHandler: false);
+
+        private sealed class OkHandler : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+                Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", System.Text.Encoding.UTF8, "application/json") });
+        }
+    }
+}

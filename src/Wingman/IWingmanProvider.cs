@@ -17,6 +17,9 @@ public interface IWingmanProvider
     IReadOnlyList<WingmanModelDto> Models { get; }
     Task<WingmanJobResult> RunAsync(WingmanJob job, CancellationToken ct);
 
+    /// <summary>True for a provider that may author widgets (Wingman Cloud). Off by default: the widget tools are never advertised to a provider without it.</summary>
+    bool SupportsAuthoring => false;
+
     /// <summary>Why a job on <paramref name="model"/> cannot run right now (a <see cref="WingmanReasons"/>
     /// code), or null when it can. A state to wait out, never an error.</summary>
     Task<string?> UnavailableReasonAsync(string model, CancellationToken ct) =>

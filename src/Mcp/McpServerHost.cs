@@ -359,7 +359,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             writer.WriteStartObject();
             writer.WritePropertyName("tools");
             writer.WriteStartArray();
-            foreach (var tool in wingmanScope ? Nexus.Service.Wingman.WingmanToolScope.Select(_registry) : _registry.Tools)
+            foreach (var tool in wingmanScope ? Nexus.Service.Wingman.WingmanToolScope.Select(_registry) : _registry.Tools.Where(t => t is not Nexus.Service.Wingman.IWingmanAuthoringTool))
             {
                 writer.WriteStartObject();
                 writer.WriteString("name", tool.Name);
@@ -389,7 +389,9 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
         }
 
         var name = nameElement.GetString()!;
-        if (!_registry.TryGetTool(name, out var tool) || (wingmanScope && !Nexus.Service.Wingman.WingmanToolScope.Contains(name)))
+        if (!_registry.TryGetTool(name, out var tool)
+            || (wingmanScope && !(Nexus.Service.Wingman.WingmanToolScope.Contains(name) && Nexus.Service.Wingman.WingmanToolScope.IsAvailable(tool)))
+            || (!wingmanScope && tool is Nexus.Service.Wingman.IWingmanAuthoringTool))
         {
             await McpJsonRpc.WriteErrorAsync(ctx, id, -32602, $"Unknown tool: {name}").ConfigureAwait(false);
             return;

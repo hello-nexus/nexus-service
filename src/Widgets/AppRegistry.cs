@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using Nexus.Service.Models.Widgets;
+using Nexus.Service.Widgets.Wingman;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Widgets;
@@ -84,6 +85,7 @@ public sealed class AppRegistry
                 // rename (and keeps URL → disk-path resolution unambiguous).
                 var folderName = Path.GetFileName(dir);
                 if (!string.Equals(folderName, manifest.Id, StringComparison.Ordinal)) continue;
+                if (root.Source == AppInstallPaths.Source.Wingman && !WingmanWidgetIds.IsWingmanId(manifest.Id)) continue;
                 // nexus.app/1 is the current schema; nexus.widget/2 is the legacy
                 // id accepted for back-compat with bundles published before the rename.
                 if (!string.Equals(manifest.Schema, "nexus.app/1", StringComparison.Ordinal)

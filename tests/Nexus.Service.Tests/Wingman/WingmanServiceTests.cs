@@ -117,7 +117,7 @@ public sealed class WingmanServiceTests : IDisposable
         var turn = Assert.Single(provider.LastJob!.History);
         Assert.Equal("first", turn.Question);
         Assert.Equal("first answer", turn.Answer);
-        Assert.Equal(WingmanPrompt.System, provider.LastJob.SystemPrompt);
+        Assert.Equal(WingmanPrompt.For(false), provider.LastJob.SystemPrompt);
     }
 
     [Fact]

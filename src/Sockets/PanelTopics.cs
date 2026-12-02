@@ -1,6 +1,7 @@
 using System;
 using Nexus.Service.Integrations.HomeAssistant;
 using Nexus.Service.Models.Panel;
+using Nexus.Service.Models.Widgets;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Sockets;
@@ -253,6 +254,18 @@ public static class PanelTopics
         var frame = new AppsChangedFrame { Revision = Now() };
         var env = WsEnvelope.Build(AppsChanged, frame, AppJsonContext.Default.AppsChangedFrame);
         _ = hub.BroadcastTopicAsync(AppsChanged, env);
+    }
+
+    /// <summary>Wingman-authored widget state changed (see <see cref="WingmanWidgetsChangedFrame.Kind"/>).</summary>
+    public const string WingmanWidgets = "wingman/widgets";
+
+    public static void BroadcastWingmanWidgets(MultiplexHub hub, string kind, string appId, string? requestId = null, string? size = null)
+    {
+        if (!hub.TopicHasSubscribers(WingmanWidgets))
+            return;
+        var frame = new WingmanWidgetsChangedFrame { Revision = Now(), Kind = kind, AppId = appId, RequestId = requestId, Size = size };
+        var env = WsEnvelope.Build(WingmanWidgets, frame, AppJsonContext.Default.WingmanWidgetsChangedFrame);
+        _ = hub.BroadcastTopicAsync(WingmanWidgets, env);
     }
 
     public static void BroadcastCooling(MultiplexHub hub)

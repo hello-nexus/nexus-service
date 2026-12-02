@@ -14,6 +14,7 @@ public enum McpCapability
     Profiles,
     History,
     Devices,
+    Widgets,
 }
 
 public static class McpCapabilityExtensions
@@ -26,6 +27,7 @@ public static class McpCapabilityExtensions
         McpCapability.Profiles => settings.AllowProfiles,
         McpCapability.History => settings.AllowHistory,
         McpCapability.Devices => settings.AllowDevices,
+        McpCapability.Widgets => settings.AllowWidgets,
         _ => false,
     };
 
@@ -39,6 +41,7 @@ public static class McpCapabilityExtensions
         McpCapability.Profiles => "Allow profile switching",
         McpCapability.History => "Allow history access",
         McpCapability.Devices => "Allow device settings",
+        McpCapability.Widgets => "Allow widget creation",
         _ => capability.ToString(),
     };
 }

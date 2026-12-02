@@ -1,0 +1,265 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Nexus.Service.Models.Widgets;
+using Nexus.Service.Serialization;
+using Nexus.Service.Sockets;
+
+namespace Nexus.Service.Widgets.Wingman;
+
+public sealed record WingmanWidgetWriteResult(bool Ok, string? Id, string? Version, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings)
+{
+    public static WingmanWidgetWriteResult Fail(params string[] errors) => new(false, null, null, errors, Array.Empty<string>());
+}
+
+/// <summary>
+/// Creates, updates, lists and deletes the widgets Wingman authors, under the Wingman install root.
+/// The service owns manifest.json (the model supplies fields, never raw manifest text), so the schema,
+/// id namespace, version bump and capability ceiling cannot be skipped. The web caches a bundle per
+/// id and version, so every update bumps the patch number.
+/// </summary>
+public sealed class WingmanWidgetStore
+{
+    private readonly AppRegistry _registry;
+    private readonly WingmanWidgetApprovals _approvals;
+    private readonly WingmanWidgetErrors _errors;
+    private readonly MultiplexHub _hub;
+    private readonly Func<string?> _root;
+    private readonly Nexus.Service.Panel.PanelDeviceRegistry? _panels;
+    private readonly object _gate = new();
+
+    public WingmanWidgetStore(AppRegistry registry, WingmanWidgetApprovals approvals, WingmanWidgetErrors errors, MultiplexHub hub,
+        Nexus.Service.Panel.PanelDeviceRegistry? panels = null, Func<string?>? rootOverride = null)
+    {
+        _panels = panels;
+        _registry = registry;
+        _approvals = approvals;
+        _errors = errors;
+        _hub = hub;
+        _root = rootOverride ?? AppInstallPaths.WingmanRoot;
+    }
+
+    public WingmanWidgetErrors Errors => _errors;
+
+    public IReadOnlyList<AppEntry> Entries() =>
+        _registry.All().Where(e => e.Source == AppInstallPaths.Source.Wingman).OrderBy(e => e.Id, StringComparer.Ordinal).ToList();
+
+    public bool TryGet(string id, out AppEntry entry)
+    {
+        if (WingmanWidgetIds.IsWingmanId(id) && _registry.TryGet(id, out entry!) && entry.Source == AppInstallPaths.Source.Wingman) return true;
+        entry = null!;
+        return false;
+    }
+
+    public WingmanWidgetWriteResult Create(string? slugInput, WingmanWidgetSpec spec)
+    {
+        var slug = WingmanWidgetIds.Slugify(slugInput) ?? WingmanWidgetIds.Slugify(spec.Name);
+        if (slug is null) return WingmanWidgetWriteResult.Fail("Could not derive an id: give 'name' (or 'id') at least one letter.");
+        var id = WingmanWidgetIds.MakeId(slug);
+        if (!AppIds.IsValid(id)) return WingmanWidgetWriteResult.Fail($"'{id}' is not a valid widget id.");
+        var validation = WingmanWidgetValidator.Validate(spec);
+        if (!validation.Ok) return new WingmanWidgetWriteResult(false, id, null, validation.Errors, validation.Warnings);
+        var root = _root();
+        if (root is null) return WingmanWidgetWriteResult.Fail("No data directory is available for widgets.");
+
+        lock (_gate)
+        {
+            if (Directory.Exists(Path.Combine(root, id)))
+                return WingmanWidgetWriteResult.Fail($"Widget '{id}' already exists. Call update_widget to change it, or pick another name.");
+            if (Entries().Count >= WingmanWidgetValidator.MaxWidgets)
+                return WingmanWidgetWriteResult.Fail($"At most {WingmanWidgetValidator.MaxWidgets} Wingman widgets can exist. Delete one first.");
+            var manifest = BuildManifest(id, "1.0.0", spec);
+            Write(root, id, manifest, spec.Code!);
+            _registry.Refresh();
+        }
+        _errors.Clear(id);
+        AfterChange("created", id);
+        return new WingmanWidgetWriteResult(true, id, "1.0.0", Array.Empty<string>(), validation.Warnings);
+    }
+
+    public WingmanWidgetWriteResult Update(string id, WingmanWidgetSpec patch)
+    {
+        if (!TryGet(id, out var entry)) return WingmanWidgetWriteResult.Fail($"No Wingman widget '{id}'. Call list_widgets for the ids.");
+        var root = _root();
+        if (root is null) return WingmanWidgetWriteResult.Fail("No data directory is available for widgets.");
+        var merged = Merge(entry, patch);
+        var validation = WingmanWidgetValidator.Validate(merged);
+        if (!validation.Ok) return new WingmanWidgetWriteResult(false, id, entry.Manifest.Version, validation.Errors, validation.Warnings);
+
+        string version;
+        lock (_gate)
+        {
+            version = BumpPatch(entry.Manifest.Version);
+            Write(root, id, BuildManifest(id, version, merged), merged.Code!);
+            _registry.Refresh();
+        }
+        _errors.Clear(id);
+        if (_registry.TryGet(id, out var updated)) _approvals.Prune(updated);
+        AfterChange("updated", id);
+        return new WingmanWidgetWriteResult(true, id, version, Array.Empty<string>(), validation.Warnings);
+    }
+
+    public WingmanWidgetWriteResult Delete(string id)
+    {
+        if (!TryGet(id, out var entry)) return WingmanWidgetWriteResult.Fail($"No Wingman widget '{id}'.");
+        lock (_gate)
+        {
+            try
+            {
+                Directory.Delete(entry.RootPath, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return WingmanWidgetWriteResult.Fail($"Could not delete: {ex.Message}");
+            }
+            _registry.Refresh();
+        }
+        _approvals.Remove(id);
+        _errors.Clear(id);
+        if (_panels is not null)
+        {
+            foreach (var deviceId in _panels.RemoveWidgetType(WidgetSettingsService.AppTypePrefix + id))
+            {
+                PanelTopics.BroadcastPanelDevice(_hub, deviceId);
+            }
+        }
+        AfterChange("deleted", id);
+        return new WingmanWidgetWriteResult(true, id, null, Array.Empty<string>(), Array.Empty<string>());
+    }
+
+    /// <summary>The widget.mjs source, so the model can edit rather than rewrite blind.</summary>
+    public string? ReadCode(AppEntry entry)
+    {
+        var path = Path.Combine(entry.RootPath, "widget.mjs");
+        try
+        {
+            return File.Exists(path) ? File.ReadAllText(path) : null;
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    public WingmanWidgetDto ToDto(AppEntry entry)
+    {
+        var state = _approvals.State(entry);
+        var caps = entry.Manifest.Capabilities;
+        return new WingmanWidgetDto
+        {
+            Id = entry.Id,
+            Name = entry.Manifest.Name,
+            Version = entry.Manifest.Version,
+            Description = entry.Manifest.Description,
+            Sizes = new List<string>(entry.Manifest.Sizes),
+            DefaultSize = entry.Manifest.DefaultSize,
+            SensorsRead = new List<string>(caps.SensorsRead),
+            AppData = caps.AppData,
+            Requested = new WingmanWidgetCapabilityList { Hosts = state.RequestedHosts.ToList(), Actions = state.RequestedActions.ToList() },
+            Approved = new WingmanWidgetCapabilityList { Hosts = state.ApprovedHosts.ToList(), Actions = state.ApprovedActions.ToList() },
+            Pending = new WingmanWidgetCapabilityList { Hosts = state.PendingHosts.ToList(), Actions = state.PendingActions.ToList() },
+            ErrorCount = _errors.Count(entry.Id),
+        };
+    }
+
+    public void NotifyApprovalChanged(string id) => PanelTopics.BroadcastWingmanWidgets(_hub, "approval", id);
+
+    public void NotifyError(string id) => PanelTopics.BroadcastWingmanWidgets(_hub, "error", id);
+
+    /// <summary>Asks the web to add the widget to the dashboard the user is on.</summary>
+    public string RequestPlacement(AppEntry entry, string? size)
+    {
+        var requestId = Guid.NewGuid().ToString("N");
+        var chosen = size is not null && entry.Manifest.Sizes.Contains(size) ? size : entry.Manifest.DefaultSize ?? entry.Manifest.Sizes.FirstOrDefault() ?? "2x2";
+        PanelTopics.BroadcastWingmanWidgets(_hub, "place", entry.Id, requestId, chosen);
+        return requestId;
+    }
+
+    private void AfterChange(string kind, string id)
+    {
+        PanelTopics.BroadcastAppsChanged(_hub);
+        PanelTopics.BroadcastWingmanWidgets(_hub, kind, id);
+    }
+
+    private static WingmanWidgetSpec Merge(AppEntry entry, WingmanWidgetSpec patch)
+    {
+        var m = entry.Manifest;
+        var caps = m.Capabilities;
+        return new WingmanWidgetSpec
+        {
+            Name = patch.Name ?? m.Name,
+            Description = patch.Description ?? m.Description,
+            Sizes = patch.Sizes ?? new List<string>(m.Sizes),
+            // A new size list drops the old default unless the patch names one.
+            DefaultSize = patch.DefaultSize ?? (patch.Sizes is null ? m.DefaultSize : null),
+            Page = patch.Page ?? m.Page,
+            SensorsRead = patch.SensorsRead ?? new List<string>(caps.SensorsRead),
+            NetFetch = patch.NetFetch ?? new List<string>(caps.NetFetch),
+            Dispatch = patch.Dispatch ?? new List<string>(caps.Dispatch),
+            AppData = patch.AppData ?? caps.AppData,
+            Settings = patch.Settings ?? new List<AppManifestSettingEntry>(m.Settings),
+            Code = patch.Code ?? File.ReadAllText(Path.Combine(entry.RootPath, "widget.mjs")),
+        };
+    }
+
+    private static AppManifest BuildManifest(string id, string version, WingmanWidgetSpec spec)
+    {
+        var sizes = spec.Sizes!.ToList();
+        var manifest = new AppManifest
+        {
+            Schema = "nexus.app/1",
+            Id = id,
+            Name = spec.Name!.Trim(),
+            Version = version,
+            Description = string.IsNullOrWhiteSpace(spec.Description) ? null : spec.Description.Trim(),
+            Author = new AppManifestAuthor { Name = "Wingman" },
+            Runtime = "sdk",
+            Surfaces = spec.Page == true ? new List<string> { "cell", "page" } : new List<string> { "cell" },
+            Page = spec.Page == true,
+            Sizes = sizes,
+            DefaultSize = string.IsNullOrEmpty(spec.DefaultSize) ? sizes[0] : spec.DefaultSize,
+            Settings = spec.Settings?.ToList() ?? new List<AppManifestSettingEntry>(),
+        };
+        manifest.Capabilities.SensorsRead = Clean(spec.SensorsRead, false);
+        manifest.Capabilities.NetFetch = Clean(spec.NetFetch, true);
+        manifest.Capabilities.Dispatch = Clean(spec.Dispatch, false);
+        manifest.Capabilities.AppData = spec.AppData == true;
+        manifest.Capabilities.Config = true;
+        // The sandbox serves widget.mjs through the worker code session, which requires this.
+        manifest.Capabilities.Code = "worker";
+        return manifest;
+    }
+
+    private static List<string> Clean(List<string>? items, bool lower) =>
+        (items ?? new List<string>()).Select(i => lower ? WingmanWidgetApprovals.NormalizeHost(i) : i.Trim()).Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>1.2.3 becomes 1.2.4; anything unparsable restarts at 1.0.1 so the new version still differs.</summary>
+    public static string BumpPatch(string version)
+    {
+        var parts = version.Split('.');
+        if (parts.Length == 3 && int.TryParse(parts[0], out var major) && int.TryParse(parts[1], out var minor) && int.TryParse(parts[2], out var patch) && patch < int.MaxValue)
+        {
+            return $"{major}.{minor}.{patch + 1}";
+        }
+        return "1.0.1";
+    }
+
+    private static void Write(string root, string id, AppManifest manifest, string code)
+    {
+        var dir = Path.Combine(root, id);
+        Directory.CreateDirectory(dir);
+        // The manifest lands last: the registry skips a folder without one, and a reader that
+        // sees the new version always finds the matching widget.mjs.
+        AtomicWrite(Path.Combine(dir, "widget.mjs"), code);
+        AtomicWrite(Path.Combine(dir, "manifest.json"), JsonSerializer.Serialize(manifest, AppJsonContext.Default.AppManifest));
+    }
+
+    private static void AtomicWrite(string path, string text)
+    {
+        var temp = path + ".tmp";
+        File.WriteAllText(temp, text, new System.Text.UTF8Encoding(false));
+        File.Move(temp, path, overwrite: true);
+    }
+}
