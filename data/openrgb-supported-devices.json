@@ -13818,6 +13818,14 @@
       "type": "light"
     },
     {
+      "name": "Razer Mouse Dock V2 Pro",
+      "vid": "0x1532",
+      "pid": "0x00F1",
+      "controller": "RazerController",
+      "kind": "hid",
+      "type": "light"
+    },
+    {
       "name": "Razer Naga Chroma",
       "vid": "0x1532",
       "pid": "0x0053",

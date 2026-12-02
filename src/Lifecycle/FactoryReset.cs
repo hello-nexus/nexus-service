@@ -576,7 +576,7 @@ internal static class FactoryReset
     {
 #if WINDOWS
         // SCM owns the daemon. StopApplication left it STOPPED - a clean stop,
-        // not a failure, so the sc.exe recovery policy didn't fire. Start it
+        // not a failure (HostFaultTracker latches on stopping), so the sc.exe recovery policy didn't fire. Start it
         // again, retrying while SCM transitions out of STOP_PENDING.
         StartWithRetries(
             () => ShellExecutor.RunExit("sc.exe", ShellExecutor.DefaultTimeoutMs, "start", WindowsServiceInstaller.ServiceName),

@@ -382,6 +382,7 @@ builder.Services.Configure<Microsoft.Extensions.Hosting.HostOptions>(o => o.Shut
 // entry. It is replaced with ServiceLog output so ILogger lines match the rest of the file; the other
 // registered provider, ErrorLoggerProvider, is kept.
 Nexus.Service.Platform.ServiceLogLoggerProvider.ReplaceConsoleProvider(builder.Logging);
+builder.Logging.AddProvider(new Nexus.Service.Lifecycle.HostFaultTracker.Provider(Nexus.Service.Lifecycle.HostFaultTracker.Shared));
 builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
 builder.Logging.AddFilter("System", LogLevel.Warning);
 builder.Logging.AddFilter("Microsoft.Hosting.Lifetime", LogLevel.Information);
@@ -948,9 +949,11 @@ if (serviceMode)
     {
         // Shutdown is process exit, not a graceful unwind. Start the host, wait
         // for the SCM stop signal, persist the few things the OS won't, then
-        // return so WindowsServiceHost reports STOPPED and Environment.Exits.
+        // return so WindowsServiceHost reports STOPPED and Environment.Exits
+        // (a faulted host exits non-zero without STOPPED, so the SCM restarts it).
         // The OS reclaims sockets/serial/HID/GPU/file handles; the
         // KILL_ON_JOB_CLOSE child job reaps OpenRGB/ffmpeg.
+        Nexus.Service.Lifecycle.HostFaultTracker.Shared.LatchOnStopping(app.Lifetime);
         await app.StartAsync(CancellationToken.None).ConfigureAwait(false);
         // Wake on either the SCM stop control (ct) or an in-process
         // StopApplication. /service/stop, the tray "Shut down", factory-reset,
@@ -962,8 +965,11 @@ if (serviceMode)
             try { await Task.Delay(System.Threading.Timeout.Infinite, linked.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { }
         }
+        // The SCM stop path does not fire ApplicationStopping; latch before teardown starts.
+        Nexus.Service.Lifecycle.HostFaultTracker.Shared.BeginStopping();
+        var exitCode = Nexus.Service.Lifecycle.HostFaultTracker.Shared.ExitCode;
         FastServiceShutdown(app);
-        return 0;
+        return exitCode;
     });
 }
 #endif
