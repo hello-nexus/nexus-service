@@ -1,0 +1,131 @@
+{
+  "schema": "nexus.app/1",
+  "id": "com.hellonexus.aquarium",
+  "name": "Aquarium",
+  "version": "2.5.1",
+  "description": "A tiny aquarium that lives on your screens. Feed fish, hatch eggs and populate the waters!\n\nThere are over 100 species to find across 4 waters, and a bunch of other cute things you'll find along the way.\n\nEvery panel you add it to shows the same tank and collection.",
+  "tagline": "Fish. Eggs. Peace.",
+  "locales": {
+    "de": {
+      "name": "Aquarium",
+      "tagline": "Fische. Eier. Ruhe.",
+      "description": "Ein winziges Aquarium, das auf deinen Bildschirmen lebt. Füttere Fische, brüte Eier aus und bevölkere die Gewässer!\n\nIn 4 Gewässern warten über 100 Arten darauf, entdeckt zu werden, und unterwegs findest du noch jede Menge andere niedliche Dinge.\n\nJedes Panel, dem du es hinzufügst, zeigt dasselbe Becken und dieselbe Sammlung."
+    },
+    "es": {
+      "name": "Acuario",
+      "tagline": "Peces. Huevos. Calma.",
+      "description": "Un diminuto acuario que vive en tus pantallas. ¡Alimenta peces, incuba huevos y llena de vida las aguas!\n\nHay más de 100 especies por encontrar en 4 aguas, y un montón de otras cosas bonitas que irás descubriendo por el camino.\n\nCada panel al que lo añadas muestra el mismo acuario y la misma colección."
+    },
+    "fr": {
+      "name": "Aquarium",
+      "tagline": "Poissons. Œufs. Sérénité.",
+      "description": "Un minuscule aquarium qui vit sur tes écrans. Nourris des poissons, fais éclore des œufs et peuple les eaux !\n\nPlus de 100 espèces sont à trouver dans 4 eaux, et plein d'autres choses mignonnes t'attendent en chemin.\n\nChaque panneau où tu l'ajoutes affiche le même aquarium et la même collection."
+    },
+    "fur": {
+      "name": "Acuari",
+      "tagline": "Pes. Ûfs. Pâs.",
+      "description": "Un acuari piçulin che al vîf sui tiei schermis. Da di mangjâ ai pes, fâs nassi i ûfs e popole lis aghis!\n\nA son plui di 100 speciis di cjatâ in 4 aghis, e un grum di altris robis graciosis che tu cjatarâs strade facint.\n\nOgni panel dulà che tu lu zontis al mostre la stesse vasche e la stesse colezion."
+    },
+    "it": {
+      "name": "Acquario",
+      "tagline": "Pesci. Uova. Pace.",
+      "description": "Un minuscolo acquario che vive sui tuoi schermi. Nutri i pesci, fai schiudere le uova e popola le acque!\n\nCi sono oltre 100 specie da scoprire in 4 acque, e tante altre cose carine che troverai lungo la strada.\n\nOgni pannello a cui lo aggiungi mostra la stessa vasca e la stessa collezione."
+    },
+    "ja": {
+      "name": "アクアリウム",
+      "tagline": "魚。たまご。やすらぎ。",
+      "description": "あなたの画面に住む、小さな水族館。魚にエサをあげて、たまごをかえし、水域をにぎやかにしましょう！\n\n4つの水域で100種以上の魚が見つかります。ほかにも、かわいいものがたくさん待っています。\n\n追加したどのパネルでも、同じ水槽とコレクションが表示されます。"
+    },
+    "ko": {
+      "name": "아쿠아리움",
+      "tagline": "물고기. 알. 평온.",
+      "description": "화면 속에 사는 작은 수족관. 물고기에게 먹이를 주고, 알을 부화시키고, 수역을 가득 채워 보세요!\n\n4개의 수역에서 100종이 넘는 물고기를 찾을 수 있고, 그 밖에도 귀여운 것들이 곳곳에서 기다리고 있어요.\n\n추가한 모든 패널에 같은 수조와 컬렉션이 표시됩니다."
+    },
+    "nl": {
+      "name": "Aquarium",
+      "tagline": "Vis. Eieren. Rust.",
+      "description": "Een piepklein aquarium dat op je schermen woont. Voer vissen, broed eieren uit en bevolk de wateren!\n\nEr zijn meer dan 100 soorten te vinden in 4 wateren, en onderweg kom je nog een hoop andere schattige dingen tegen.\n\nElk paneel waaraan je het toevoegt, toont hetzelfde aquarium en dezelfde verzameling."
+    },
+    "pl": {
+      "name": "Akwarium",
+      "tagline": "Ryby. Jaja. Spokój.",
+      "description": "Malutkie akwarium, które mieszka na twoich ekranach. Karm ryby, wykluwaj jaja i zaludniaj wody!\n\nW 4 wodach czeka ponad 100 gatunków do odkrycia, a po drodze znajdziesz mnóstwo innych uroczych rzeczy.\n\nKażdy panel, na którym je dodasz, pokazuje to samo akwarium i tę samą kolekcję."
+    },
+    "pt": {
+      "name": "Aquário",
+      "tagline": "Peixes. Ovos. Paz.",
+      "description": "Um minúsculo aquário que vive nos teus ecrãs. Alimenta peixes, choca ovos e povoa as águas!\n\nHá mais de 100 espécies para encontrar em 4 águas, e muitas outras coisas giras que vais descobrindo pelo caminho.\n\nCada painel onde o adicionas mostra o mesmo aquário e a mesma coleção."
+    },
+    "pt-BR": {
+      "name": "Aquário",
+      "tagline": "Peixes. Ovos. Paz.",
+      "description": "Um aquário minúsculo que vive nas suas telas. Alimente peixes, choque ovos e povoe as águas!\n\nSão mais de 100 espécies para encontrar em 4 águas, e um monte de outras coisas fofas pelo caminho.\n\nCada painel em que você o adicionar mostra o mesmo aquário e a mesma coleção."
+    },
+    "ru": {
+      "name": "Аквариум",
+      "tagline": "Рыбки. Яйца. Покой.",
+      "description": "Крошечный аквариум, который живёт на твоих экранах. Корми рыбок, выводи мальков из яиц и заселяй воды!\n\nВ 4 водах можно найти больше 100 видов, а по пути тебя ждёт ещё куча милых находок.\n\nКаждая панель, на которую ты его добавишь, показывает тот же аквариум и ту же коллекцию."
+    },
+    "tr": {
+      "name": "Akvaryum",
+      "tagline": "Balık. Yumurta. Huzur.",
+      "description": "Ekranlarında yaşayan minicik bir akvaryum. Balıkları besle, yumurtaları çatlat ve suları doldur!\n\n4 suda bulunacak 100'den fazla tür var, üstelik yol boyunca karşına bir sürü başka sevimli şey çıkacak.\n\nEklediğin her panel aynı akvaryumu ve aynı koleksiyonu gösterir."
+    },
+    "zh-CN": {
+      "name": "水族箱",
+      "tagline": "鱼。蛋。宁静。",
+      "description": "一个住在你屏幕上的小小水族箱。喂鱼、孵蛋，让各片水域热闹起来！\n\n4片水域里有超过100种鱼等你发现，一路上还有很多其他可爱的小东西。\n\n添加到任何面板上，看到的都是同一个鱼缸和同一份收藏。"
+    },
+    "zh-TW": {
+      "name": "水族箱",
+      "tagline": "魚。蛋。寧靜。",
+      "description": "一個住在你螢幕上的小小水族箱。餵魚、孵蛋，讓各片水域熱鬧起來！\n\n4片水域裡有超過100種魚等你發現，一路上還有很多其他可愛的小東西。\n\n加到任何面板上，看到的都是同一個魚缸和同一份收藏。"
+    }
+  },
+  "author": {
+    "name": "Nexus",
+    "url": "https://hellonexus.com"
+  },
+  "icon": "assets/icon.svg",
+  "runtime": "sdk",
+  "preinstalled": true,
+  "page": false,
+  "immersive": true,
+  "immersive_double_swipe": true,
+  "single_instance": true,
+  "freeform": true,
+  "surfaces": [
+    "dashboard",
+    "desktop",
+    "y70",
+    "phone",
+    "monitor",
+    "q60",
+    "kraken",
+    "lcd-round",
+    "lcd-square",
+    "lcd-wide"
+  ],
+  "sizes": [
+    "2x2",
+    "4x2",
+    "2x4",
+    "4x4",
+    "2x2round"
+  ],
+  "default_size": "4x4",
+  "grid_sizes": [
+    "4x4"
+  ],
+  "capabilities": {
+    "sensors.read": [],
+    "rgb.read": false,
+    "rgb.write": false,
+    "net.fetch": [],
+    "dispatch": [],
+    "config": false,
+    "appData": true,
+    "audio": true,
+    "code": "worker"
+  }
+}

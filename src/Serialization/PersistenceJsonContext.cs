@@ -8,6 +8,7 @@ using Nexus.Service.QSeries;
 namespace Nexus.Service.Serialization;
 
 [JsonSerializable(typeof(NexusSettings))]
+[JsonSerializable(typeof(Nexus.Service.Widgets.AppReceipt))]
 [JsonSerializable(typeof(Nexus.Service.Calendar.CalendarSourcesFile))]
 [JsonSerializable(typeof(Nexus.Service.Calendar.CalendarFeedCache))]
 [JsonSerializable(typeof(Nexus.Service.Reminders.ReminderStoreFile))]

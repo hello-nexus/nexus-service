@@ -1,8 +1,11 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Serialization;
 
@@ -10,63 +13,89 @@ namespace Nexus.Service.Widgets;
 
 /// <summary>
 /// Discovers and caches installed widgets. Scanning is lazy on first read +
-/// explicit <see cref="Refresh"/>; Phase 0 does not watch the filesystem.
+/// explicit <see cref="Refresh"/>.
 /// </summary>
 /// <remarks>
 /// The registry is a singleton. Lookups are <see cref="StringComparer.Ordinal"/>
-/// to match URL path semantics.
+/// to match URL path semantics. A scan builds a complete snapshot and swaps it in
+/// whole, so a reader never sees a half-built or empty registry.
 /// </remarks>
 public sealed class AppRegistry
 {
+    private sealed class Snapshot
+    {
+        public Dictionary<string, AppEntry> Entries { get; } = new(StringComparer.Ordinal);
+        public List<AppOffEntry> Off { get; } = new();
+        public string Signature { get; set; } = "";
+    }
+
     private readonly Func<IReadOnlyList<AppInstallPaths.Root>> _rootsProvider;
-    private readonly ConcurrentDictionary<string, AppEntry> _entries =
-        new(StringComparer.Ordinal);
-    private int _loaded;
+    private readonly IAppLoadPolicy? _policy;
+    private readonly object _scanLock = new();
+    private Snapshot? _snapshot;
 
     public AppRegistry() : this(() => AppInstallPaths.Enumerate()) { }
 
-    /// <summary>
-    /// Test seam: lets unit tests point the registry at a fixture directory.
-    /// </summary>
-    public AppRegistry(Func<IReadOnlyList<AppInstallPaths.Root>> rootsProvider)
+    /// <summary>Test seam: lets unit tests point the registry at a fixture directory. Without a policy every discovered app loads.</summary>
+    public AppRegistry(Func<IReadOnlyList<AppInstallPaths.Root>> rootsProvider, IAppLoadPolicy? policy = null)
     {
         _rootsProvider = rootsProvider;
+        _policy = policy;
     }
 
-    public IReadOnlyCollection<AppEntry> All()
-    {
-        EnsureLoaded();
-        return (IReadOnlyCollection<AppEntry>)_entries.Values;
-    }
+    public IReadOnlyCollection<AppEntry> All() => Current().Entries.Values;
 
-    public bool TryGet(string id, out AppEntry entry)
-    {
-        EnsureLoaded();
-        return _entries.TryGetValue(id, out entry!);
-    }
+    public bool TryGet(string id, out AppEntry entry) => Current().Entries.TryGetValue(id, out entry!);
 
-    public void Refresh()
-    {
-        _entries.Clear();
-        Volatile.Write(ref _loaded, 0);
-        EnsureLoaded();
-    }
+    /// <summary>Apps found on disk that are not loaded (Developer mode off, id collision, no provenance).</summary>
+    public IReadOnlyList<AppOffEntry> Off() => Current().Off;
 
-    private void EnsureLoaded()
+    /// <summary>Rescans every root and swaps the result in atomically. True when the visible set or any app's content changed.</summary>
+    public bool Refresh()
     {
-        if (Volatile.Read(ref _loaded) == 1) return;
-        lock (_entries)
+        lock (_scanLock)
         {
-            if (Volatile.Read(ref _loaded) == 1) return;
-            foreach (var root in _rootsProvider())
-            {
-                LoadRoot(root);
-            }
-            Volatile.Write(ref _loaded, 1);
+            var before = _snapshot?.Signature;
+            var next = Scan();
+            _snapshot = next;
+            return before is null || before != next.Signature;
         }
     }
 
-    private void LoadRoot(AppInstallPaths.Root root)
+    private Snapshot Current()
+    {
+        var snap = Volatile.Read(ref _snapshot);
+        if (snap is not null) return snap;
+        lock (_scanLock)
+        {
+            return _snapshot ??= Scan();
+        }
+    }
+
+    private Snapshot Scan()
+    {
+        var snap = new Snapshot();
+        var session = _policy?.Begin();
+        // Ids present in the user or bundled roots, loaded or not: a side-loaded copy of one is refused.
+        var reserved = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var root in _rootsProvider())
+        {
+            LoadRoot(root, session, snap, reserved);
+        }
+        var sb = new StringBuilder();
+        foreach (var e in snap.Entries.Values.OrderBy(e => e.Id, StringComparer.Ordinal))
+        {
+            sb.Append(e.Id).Append('|').Append(e.Manifest.Version).Append('|').Append(e.Origin).Append('|').Append(e.ContentHash).Append('\n');
+        }
+        foreach (var o in snap.Off.OrderBy(o => o.Id, StringComparer.Ordinal))
+        {
+            sb.Append("off|").Append(o.Id).Append('|').Append(o.Version).Append('|').Append(o.Reason).Append('\n');
+        }
+        snap.Signature = sb.ToString();
+        return snap;
+    }
+
+    private static void LoadRoot(AppInstallPaths.Root root, IAppLoadSession? session, Snapshot snap, HashSet<string> reserved)
     {
         if (!Directory.Exists(root.Path)) return;
         foreach (var dir in Directory.EnumerateDirectories(root.Path))
@@ -102,6 +131,33 @@ public sealed class AppRegistry
                     manifest.DefaultSize = manifest.Sizes[0];
                 }
 
+                var isLocalRoot = root.Source == AppInstallPaths.Source.Local;
+                if (!isLocalRoot) reserved.Add(manifest.Id);
+
+                var decision = session?.Decide(root, dir, manifest) ?? AppLoadDecision.Load(
+                    isLocalRoot ? AppOrigin.Local : root.Source == AppInstallPaths.Source.Bundled ? AppOrigin.Bundled : AppOrigin.Legacy);
+                string? offReason = decision.OffReason;
+                // First write wins. Roots are enumerated in shadowing order
+                // (user, then bundled, then side-loaded), so a side-loaded copy
+                // never shadows an app from a higher-precedence root.
+                if (offReason is null && isLocalRoot && (reserved.Contains(manifest.Id) || snap.Entries.ContainsKey(manifest.Id)))
+                {
+                    offReason = AppOffReasons.IdCollision;
+                }
+                if (offReason is not null)
+                {
+                    snap.Off.Add(new AppOffEntry
+                    {
+                        Id = manifest.Id,
+                        Name = manifest.Name,
+                        Version = manifest.Version,
+                        Source = root.Source,
+                        Reason = offReason,
+                    });
+                    continue;
+                }
+
+                var origin = decision.Origin!.Value;
                 // A `driver` block - which lets the host fetch and run a native
                 // executable - is honored only for a bundled app (one shipped in
                 // the trusted build / OEM image). A user-installed app
@@ -121,11 +177,10 @@ public sealed class AppRegistry
                     RootPath = dir,
                     Manifest = manifest,
                     Source = root.Source,
+                    Origin = origin,
+                    ContentHash = origin is AppOrigin.Local or AppOrigin.Unverified ? ComputeContentHash(dir) : null,
                 };
-                // First write wins. Roots are enumerated in shadowing order
-                // (user, then bundled), so later roots cannot overwrite
-                // an entry from a higher-precedence root.
-                _entries.TryAdd(manifest.Id, entry);
+                snap.Entries.TryAdd(manifest.Id, entry);
             }
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
             {
@@ -133,6 +188,30 @@ public sealed class AppRegistry
                 // failing service startup.
                 Console.Error.WriteLine($"[widgets] skipping {dir}: {ex.GetType().Name}: {ex.Message}");
             }
+        }
+    }
+
+    private static readonly HashSet<string> CodeExtensions = new(StringComparer.OrdinalIgnoreCase) { ".mjs", ".js", ".json" };
+
+    /// <summary>Hash over the app's manifest and code files (paths and bytes); null when a file cannot be read.</summary>
+    internal static string? ComputeContentHash(string dir)
+    {
+        try
+        {
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var root = Path.GetFullPath(dir);
+            foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+                .Where(f => CodeExtensions.Contains(Path.GetExtension(f)) && !Path.GetFileName(f).Equals(AppReceipts.FileName, StringComparison.Ordinal))
+                .OrderBy(f => f, StringComparer.Ordinal))
+            {
+                sha.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(root, file).Replace('\\', '/') + "\n"));
+                sha.AppendData(File.ReadAllBytes(file));
+            }
+            return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant()[..32];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 }

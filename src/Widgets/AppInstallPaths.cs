@@ -23,7 +23,11 @@ public static class AppInstallPaths
         User,
         /// <summary><c>apps/</c> next to the service binary.</summary>
         Bundled,
+        /// <summary><c>apps-local/</c> in the data folder: side-loaded apps, scanned only in Developer mode.</summary>
+        Local,
     }
+
+    public const string LocalRootName = "apps-local";
 
     public readonly record struct Root(string Path, Source Source);
 
@@ -42,6 +46,20 @@ public static class AppInstallPaths
         var bundled = string.IsNullOrEmpty(baseDir) ? AppContext.BaseDirectory : baseDir;
         roots.Add(new Root(Path.Combine(bundled, "apps"), Source.Bundled));
         return roots;
+    }
+
+    /// <summary>Every root including the side-load root, which the registry gates on Developer mode.</summary>
+    public static IReadOnlyList<Root> EnumerateAll(string? baseDir = null)
+    {
+        var roots = new List<Root>(Enumerate(baseDir));
+        if (LocalRoot() is { } local) roots.Add(new Root(local, Source.Local));
+        return roots;
+    }
+
+    public static string? LocalRoot()
+    {
+        var appData = ResolveAppData();
+        return string.IsNullOrEmpty(appData) ? null : Path.Combine(appData, LocalRootName);
     }
 
     private static string ResolveAppData()
@@ -90,6 +108,7 @@ public static class AppInstallPaths
             if (string.IsNullOrEmpty(appData))
                 return;
             SecureDir(Path.Combine(appData, "apps"));
+            SecureDir(Path.Combine(appData, LocalRootName));
         }
         catch { /* never block startup on an ACL failure */ }
     }

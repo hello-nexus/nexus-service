@@ -1,0 +1,36 @@
+{
+  "schema": "nexus.app/1",
+  "id": "com.hellonexus.aquarium",
+  "name": "Aquarium",
+  "version": "1.0.0",
+  "description": "A pixel-art fish you can feed. Tap the water to drop food; the fish swims over, eats, and grows.",
+  "author": {
+    "name": "Nexus",
+    "url": "https://hellonexus.com"
+  },
+  "icon": "assets/icon.svg",
+  "min_nexus_version": "0.42.0",
+  "runtime": "sdk",
+  "preinstalled": true,
+  "page": false,
+  "immersive": true,
+  "single_instance": true,
+  "surfaces": [
+    "dashboard"
+  ],
+  "sizes": [
+    "2x2",
+    "4x2",
+    "4x4"
+  ],
+  "default_size": "4x2",
+  "capabilities": {
+    "sensors.read": [],
+    "rgb.read": false,
+    "rgb.write": false,
+    "net.fetch": [],
+    "dispatch": [],
+    "config": false,
+    "code": "worker"
+  }
+}

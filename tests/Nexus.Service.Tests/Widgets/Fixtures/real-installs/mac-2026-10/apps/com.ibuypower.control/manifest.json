@@ -1,0 +1,36 @@
+{
+  "schema": "nexus.app/1",
+  "id": "com.ibuypower.control",
+  "name": "iBUYPOWER",
+  "version": "1.3.2",
+  "description": "iBUYPOWER app for iBUYPOWER systems. Shows system identity, specs and warranty status.",
+  "tagline": "Your system at a glance",
+  "category": "system",
+  "author": {
+    "name": "iBUYPOWER",
+    "url": "https://www.ibuypower.com"
+  },
+  "icon": "assets/ibuypower-mark.svg",
+  "min_nexus_version": "0.42.0",
+  "runtime": "sdk",
+  "listed": false,
+  "page": true,
+  "surfaces": [
+    "dashboard"
+  ],
+  "sizes": [
+    "2x2",
+    "4x2",
+    "4x4"
+  ],
+  "default_size": "4x2",
+  "capabilities": {
+    "sensors.read": [],
+    "rgb.read": false,
+    "rgb.write": false,
+    "net.fetch": ["e645f404c07e0ac86.ibuypower.com"],
+    "dispatch": ["system.specs"],
+    "config": false,
+    "code": "worker"
+  }
+}

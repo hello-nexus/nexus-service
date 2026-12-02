@@ -131,6 +131,12 @@ public sealed class AppProxyService
             return resp;
         }
 
+        if (NexusCloudHosts.Blocks(entry, uri.Host))
+        {
+            resp.Error = $"host '{uri.Host}' is a Nexus service and is not available to this app";
+            return resp;
+        }
+
         // Defense in depth: trust ONLY the manifest's allowlist, not what
         // the client claims.
         var allowlist = entry.Manifest.Capabilities.NetFetch;

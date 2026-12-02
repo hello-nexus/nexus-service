@@ -52,6 +52,11 @@ public static partial class OpenUrlActions
             {
                 return AppActionHelpers.Ack(false, "url not permitted");
             }
+            if (entry is not null && target.StartsWith("https:", StringComparison.Ordinal)
+                && NexusCloudHosts.Blocks(entry, new Uri(target).Host))
+            {
+                return AppActionHelpers.Ack(false, "url not permitted");
+            }
             if (!Launches.TryAcquire(appId, DateTime.UtcNow))
             {
                 return AppActionHelpers.Ack(false, "rate limit exceeded");

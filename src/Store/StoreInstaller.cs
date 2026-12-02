@@ -164,6 +164,18 @@ public sealed class StoreInstaller
 
             if (!ManifestAgrees(staging, appId, version)) return fail("manifest_mismatch");
 
+            // Written inside the staged folder so the swap below carries it: an installed app always has its receipt.
+            AppReceipts.Write(staging, new AppReceipt
+            {
+                Kind = AppReceiptKinds.Store,
+                AppId = appId,
+                Version = version,
+                ManifestSha256 = AppReceipts.ManifestHash(staging),
+                Sha256 = req.Sha256,
+                Signature = req.Signature,
+                IssuedAt = DateTimeOffset.UtcNow,
+            });
+
             var dest = Path.Combine(userRoot, appId);
             if (replaceOnly && !Directory.Exists(dest)) return fail("not_installed");
             var previous = Directory.Exists(dest) ? Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(dest) ?? "unknown" : null;

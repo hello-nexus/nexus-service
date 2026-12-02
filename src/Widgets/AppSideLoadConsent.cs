@@ -1,0 +1,38 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Nexus.Service.Persistence;
+using Nexus.Service.Store;
+
+namespace Nexus.Service.Widgets;
+
+/// <summary>Capability approval for apps that are not first party. An app runs only while its approval covers every grant it asks for.</summary>
+public sealed class AppSideLoadConsent
+{
+    private readonly IConfigStore _store;
+
+    public AppSideLoadConsent(IConfigStore store) => _store = store;
+
+    public static List<string> Requested(AppEntry entry) => AppCapabilityGrants.From(entry.Manifest.Capabilities).ToList();
+
+    /// <summary>The grants asked for that the user has not approved; empty for a first-party app.</summary>
+    public List<string> Missing(AppEntry entry)
+    {
+        if (entry.FirstParty) return new List<string>();
+        _store.Load().DevAppGrants.TryGetValue(entry.Id, out var approved);
+        return AppCapabilityGrants.Missing(Requested(entry), approved);
+    }
+
+    public bool IsPending(AppEntry entry) => Missing(entry).Count > 0;
+
+    /// <summary>Records the approval. The approved list has to cover everything the app asks for, as the Marketplace dialog did.</summary>
+    public bool Approve(AppEntry entry, IEnumerable<string>? approved)
+    {
+        if (entry.FirstParty) return false;
+        var requested = Requested(entry);
+        var given = new HashSet<string>(approved ?? Array.Empty<string>(), StringComparer.Ordinal);
+        if (requested.Any(g => !given.Contains(g))) return false;
+        _store.Update(s => s.DevAppGrants[entry.Id] = requested);
+        return true;
+    }
+}

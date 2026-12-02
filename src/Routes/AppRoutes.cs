@@ -67,24 +67,35 @@ public static class AppRoutes
 #if DEV_TOOLS
         app.MapAppTelemetryEndpoints();
 #endif
-        app.MapGet("/apps-api/installed", (AppRegistry registry, OemInfo oemInfo, IConfigStore store) =>
+        app.MapGet("/apps-api/installed", (AppRegistry registry, OemInfo oemInfo, IConfigStore store, AppSideLoadConsent consent) =>
         {
             var response = new AppInstalledListingResponse();
             var autoInstalled = store.Load().AutoInstalledApps;
             foreach (var entry in registry.All())
             {
                 if (IsOemHidden(entry, oemInfo)) continue;
-                response.Apps.Add(BuildListing(entry, oemInfo, autoInstalled));
+                response.Apps.Add(BuildListing(entry, oemInfo, autoInstalled, consent));
+            }
+            foreach (var off in registry.Off())
+            {
+                response.Off.Add(new AppOffListing
+                {
+                    Id = off.Id,
+                    Name = off.Name,
+                    Version = off.Version,
+                    Source = SourceName(off.Source),
+                    Reason = off.Reason,
+                });
             }
             return Results.Json(response, AppJsonContext.Default.AppInstalledListingResponse);
         }).AllowPanel();
 
-        app.MapGet("/apps-api/installed/{id}", (string id, AppRegistry registry, OemInfo oemInfo, IConfigStore store) =>
+        app.MapGet("/apps-api/installed/{id}", (string id, AppRegistry registry, OemInfo oemInfo, IConfigStore store, AppSideLoadConsent consent) =>
         {
             if (!AppIds.IsValid(id)) return Results.NotFound();
             if (!registry.TryGet(id, out var entry)) return Results.NotFound();
             if (IsOemHidden(entry, oemInfo)) return Results.NotFound();
-            return Results.Json(BuildListing(entry, oemInfo, store.Load().AutoInstalledApps), AppJsonContext.Default.AppInstalledListing);
+            return Results.Json(BuildListing(entry, oemInfo, store.Load().AutoInstalledApps, consent), AppJsonContext.Default.AppInstalledListing);
         }).AllowPanel();
 
         app.MapGet("/apps-api/instance/{instanceId}/settings",
@@ -347,7 +358,7 @@ public static class AppRoutes
         app.MapPost("/apps-api/dispatch",
             async (AppDispatchRequest body, AppRegistry registry,
                    AppActionRegistry actions, AppDispatchRateLimiter limiter,
-                   IServiceProvider services, HttpContext ctx) =>
+                   AppSideLoadConsent consent, IServiceProvider services, HttpContext ctx) =>
         {
             if (!AppIds.IsValid(body.AppId))
             {
@@ -358,6 +369,11 @@ public static class AppRoutes
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "widget not installed" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 404);
+            }
+            if (consent.IsPending(entry))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = ConsentRequired },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
             }
             if (!entry.Manifest.Capabilities.Dispatch.Contains(body.Action))
             {
@@ -400,8 +416,12 @@ public static class AppRoutes
         }).AllowPanel();
 
         app.MapPost("/apps-api/proxy",
-            async (AppProxyRequest body, AppProxyService proxy, HttpContext ctx) =>
+            async (AppProxyRequest body, AppProxyService proxy, AppRegistry registry, AppSideLoadConsent consent, HttpContext ctx) =>
         {
+            if (AppIds.IsValid(body.AppId) && registry.TryGet(body.AppId, out var proxied) && consent.IsPending(proxied))
+            {
+                return Results.Json(new AppProxyResponse { Error = ConsentRequired }, AppJsonContext.Default.AppProxyResponse);
+            }
             var result = await proxy.ExecuteAsync(body, ctx.RequestAborted);
             return Results.Json(result, AppJsonContext.Default.AppProxyResponse);
         }).AllowPanel();
@@ -421,9 +441,9 @@ public static class AppRoutes
         // Generic per-(app,key) persistent JSON document store. Gated by the
         // manifest's capabilities.appData flag, same shape check as dispatch's
         // capabilities.dispatch allowlist.
-        app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore) =>
+        app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore, AppSideLoadConsent consent) =>
         {
-            var gate = CheckAppDataAccess(appId, key, registry);
+            var gate = CheckAppDataAccess(appId, key, registry, consent);
             if (gate is not null) return gate;
 
             var profileId = appDataStore.ActiveProfileId;
@@ -434,9 +454,9 @@ public static class AppRoutes
 
         app.MapPut("/apps-api/data/{appId}/{key}",
             (string appId, string key, AppDataPutRequest body, AppRegistry registry, AppDataStore appDataStore,
-             AppDataWriteRateLimiter limiter) =>
+             AppDataWriteRateLimiter limiter, AppSideLoadConsent consent) =>
         {
-            var gate = CheckAppDataAccess(appId, key, registry);
+            var gate = CheckAppDataAccess(appId, key, registry, consent);
             if (gate is not null) return gate;
 
             if (!AppDataStore.IsStorable(body.Data))
@@ -499,7 +519,7 @@ public static class AppRoutes
         // *only* auth the code-serving GET below requires - the Bearer
         // header can't ride along on module imports.
         app.MapPost("/apps-api/installed/{id}/code-session",
-            (string id, HttpContext ctx, AppRegistry registry, AppCodeSessionService sessions) =>
+            (string id, HttpContext ctx, AppRegistry registry, AppCodeSessionService sessions, AppSideLoadConsent consent) =>
         {
             if (!AppIds.IsValid(id))
             {
@@ -510,6 +530,11 @@ public static class AppRoutes
             {
                 return Results.Json(new AppCodeSessionResponse { Error = "widget not installed" },
                     AppJsonContext.Default.AppCodeSessionResponse, statusCode: 404);
+            }
+            if (consent.IsPending(entry))
+            {
+                return Results.Json(new AppCodeSessionResponse { Error = ConsentRequired },
+                    AppJsonContext.Default.AppCodeSessionResponse, statusCode: 403);
             }
             if (!entry.Manifest.Capabilities.WorkerCode)
             {
@@ -534,8 +559,8 @@ public static class AppRoutes
         // route lives in Program.cs auth middleware.
         app.MapGet("/apps-api/code/{sessionId}/{**path}",
             (string sessionId, string? path, HttpContext ctx,
-             AppCodeSessionService sessions, AppRegistry registry) =>
-            ServeCodeFile(sessionId, path, ctx, sessions, registry));
+             AppCodeSessionService sessions, AppRegistry registry, AppSideLoadConsent consent) =>
+            ServeCodeFile(sessionId, path, ctx, sessions, registry, consent));
     }
 
     private static IResult ServeCodeFile(
@@ -543,12 +568,14 @@ public static class AppRoutes
         string? path,
         HttpContext ctx,
         AppCodeSessionService sessions,
-        AppRegistry registry)
+        AppRegistry registry,
+        AppSideLoadConsent consent)
     {
         if (string.IsNullOrEmpty(path)) return Results.NotFound();
         var widgetId = sessions.Resolve(sessionId);
         if (widgetId is null) return Results.NotFound();
         if (!registry.TryGet(widgetId, out var entry)) return Results.NotFound();
+        if (consent.IsPending(entry)) return Results.StatusCode(StatusCodes.Status403Forbidden);
         // The capability check from session-create is enforced again here so
         // a session for a widget that lost the capability mid-session stops
         // serving.
@@ -686,7 +713,28 @@ public static class AppRoutes
             && !oemInfo.Matches(manufacturers);
     }
 
-    private static AppInstalledListing BuildListing(AppEntry entry, OemInfo oemInfo, List<string> autoInstalled)
+    internal const string ConsentRequired = "consent_required";
+
+    internal static string SourceName(AppInstallPaths.Source source) => source switch
+    {
+        AppInstallPaths.Source.User => "user",
+        AppInstallPaths.Source.Bundled => "bundled",
+        AppInstallPaths.Source.Local => "local",
+        _ => "unknown",
+    };
+
+    internal static string OriginName(AppOrigin origin) => origin switch
+    {
+        AppOrigin.Bundled => "bundled",
+        AppOrigin.Marketplace => "marketplace",
+        AppOrigin.BundledCopy => "bundledCopy",
+        AppOrigin.Legacy => "legacy",
+        AppOrigin.Unverified => "unverified",
+        AppOrigin.Local => "local",
+        _ => "unknown",
+    };
+
+    private static AppInstalledListing BuildListing(AppEntry entry, OemInfo oemInfo, List<string> autoInstalled, AppSideLoadConsent consent)
     {
         // Icons / SVG assets are now served from `/apps-api/installed/{id}/asset/...`,
         // not the (removed) per-widget origin. Building the URL here keeps the
@@ -695,12 +743,8 @@ public static class AppRoutes
             ? $"/apps-api/installed/{entry.Id}/asset/{entry.Manifest.Icon}"
             : null;
 
-        var source = entry.Source switch
-        {
-            AppInstallPaths.Source.User => "user",
-            AppInstallPaths.Source.Bundled => "bundled",
-            _ => "unknown",
-        };
+        var source = SourceName(entry.Source);
+        var missing = consent.Missing(entry);
 
         // No oem block means no gate; an oem block gates preinstall on the
         // detected SMBIOS manufacturer matching one of the listed names.
@@ -725,6 +769,11 @@ public static class AppRoutes
             DefaultSize = entry.Manifest.DefaultSize,
             GridSizes = entry.Manifest.GridSizes is { } grid ? new List<string>(grid) : null,
             Source = source,
+            Origin = OriginName(entry.Origin),
+            ContentHash = entry.ContentHash,
+            ConsentRequired = missing.Count > 0,
+            RequestedCapabilities = entry.FirstParty ? new List<string>() : AppSideLoadConsent.Requested(entry),
+            MissingCapabilities = missing,
             // Preinstall is an OEM bake-in honored only for bundled apps; a user
             // copy of the same id is a deliberate user choice, not a pre-install.
             // A hardware auto-install is also "placed for you, unasked", which
@@ -754,7 +803,7 @@ public static class AppRoutes
     }
 
     /// <summary>Shared validation for both app-data routes: app id shape, app installed, capabilities.appData, key shape. Returns null when the caller may proceed.</summary>
-    private static IResult? CheckAppDataAccess(string appId, string key, AppRegistry registry)
+    private static IResult? CheckAppDataAccess(string appId, string key, AppRegistry registry, AppSideLoadConsent consent)
     {
         if (!AppIds.IsValid(appId))
         {
@@ -767,6 +816,10 @@ public static class AppRoutes
         if (!registry.TryGet(appId, out var entry))
         {
             return Results.Json(ApiResponse.Fail("app not installed"), AppJsonContext.Default.ApiResponse, statusCode: 404);
+        }
+        if (consent.IsPending(entry))
+        {
+            return Results.Json(ApiResponse.Fail(ConsentRequired), AppJsonContext.Default.ApiResponse, statusCode: 403);
         }
         if (!entry.Manifest.Capabilities.AppData)
         {

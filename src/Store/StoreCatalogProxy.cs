@@ -3,8 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Models.Widgets;
+using Nexus.Service.Serialization;
 using Nexus.Service.Widgets;
 
 namespace Nexus.Service.Store;
@@ -25,6 +28,10 @@ namespace Nexus.Service.Store;
 /// has a pointer), so the catalog can answer with versions this machine can
 /// actually install.
 /// </remarks>
+public enum StoreProbeOutcome { Known, Absent, Unavailable }
+
+public readonly record struct StoreProbe(StoreProbeOutcome Outcome, StoreCatalogVersion? Latest);
+
 public sealed class StoreCatalogProxy
 {
     private readonly HttpClient _http;
@@ -48,6 +55,54 @@ public sealed class StoreCatalogProxy
     {
         if (!AppIds.IsValid(appId)) return null;
         return RewriteMedia(await GetAsync($"/store/apps/{appId}{Query(nexusVersion, touch, locale)}", ct));
+    }
+
+    /// <summary>
+    /// Asks the public detail route whether the store knows an app id. Absent needs the store's own
+    /// "app not found" answer plus a healthy control read in the same call; anything else is Unavailable.
+    /// </summary>
+    public async Task<StoreProbe> ProbeAsync(string appId, CancellationToken ct)
+    {
+        if (!AppIds.IsValid(appId)) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+        try
+        {
+            using var res = await _http.GetAsync(CloudApiBase() + $"/store/apps/{appId}{Query(null, null)}", ct).ConfigureAwait(false);
+            var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (res.IsSuccessStatusCode)
+            {
+                var app = JsonSerializer.Deserialize(body, AppJsonContext.Default.StoreCatalogApp);
+                return app is not null && string.Equals(app.Id, appId, StringComparison.Ordinal)
+                    ? new StoreProbe(StoreProbeOutcome.Known, app.Latest)
+                    : new StoreProbe(StoreProbeOutcome.Unavailable, null);
+            }
+            if ((int)res.StatusCode != 404 || !IsAppNotFoundBody(body)) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+
+            var control = await GetAsync("/store/revoked", ct).ConfigureAwait(false);
+            var healthy = control is not null && JsonSerializer.Deserialize(control, AppJsonContext.Default.StoreRevokedResponse) is not null;
+            return new StoreProbe(healthy ? StoreProbeOutcome.Absent : StoreProbeOutcome.Unavailable, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+        }
+    }
+
+    /// <summary>The API's own 404 for an unknown app id, not a gateway or routing 404.</summary>
+    internal static bool IsAppNotFoundBody(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("statusCode", out var code) && code.ValueKind == JsonValueKind.Number && code.GetInt32() == 404
+                && root.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String
+                && string.Equals(msg.GetString(), "app not found", StringComparison.Ordinal);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Versions the store has pulled. Returns null when unreachable.</summary>

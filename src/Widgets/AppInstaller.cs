@@ -50,6 +50,7 @@ public sealed class AppInstaller
         var seen = new Dictionary<string, AppCatalogEntry>(StringComparer.Ordinal);
         foreach (var entry in _registry.All())
         {
+            if (entry.Source == AppInstallPaths.Source.Local) continue;
             var source = entry.Source switch
             {
                 AppInstallPaths.Source.User => "user",
@@ -101,6 +102,12 @@ public sealed class AppInstaller
             return new AppInstallResponse { Id = id, Installed = false, Error = "source widget not found" };
         }
 
+        // A side-loaded app is never copied into the Marketplace root.
+        if (entry.Source == AppInstallPaths.Source.Local)
+        {
+            return new AppInstallResponse { Id = id, Installed = false, Error = "side-loaded apps cannot be installed" };
+        }
+
         // Compute the user widgets dir from the install paths enumerator;
         // it's the entry whose Source is User. (Windows: %ProgramData%\Nexus\apps;
         // the per-user data dir on macOS/Linux.)
@@ -122,6 +129,17 @@ public sealed class AppInstaller
             // dir per id).
             if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
             CopyDir(entry.RootPath, dest);
+            if (entry.Source == AppInstallPaths.Source.Bundled)
+            {
+                AppReceipts.Write(dest, new AppReceipt
+                {
+                    Kind = AppReceiptKinds.BundledCopy,
+                    AppId = entry.Id,
+                    Version = entry.Manifest.Version,
+                    ManifestSha256 = AppReceipts.ManifestHash(dest),
+                    IssuedAt = DateTimeOffset.UtcNow,
+                });
+            }
         }
         catch (Exception ex)
         {

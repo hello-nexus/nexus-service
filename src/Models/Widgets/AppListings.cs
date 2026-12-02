@@ -24,7 +24,15 @@ public sealed class AppInstalledListing
     public List<string> Sizes { get; set; } = new();
     public string? DefaultSize { get; set; }
     public List<string>? GridSizes { get; set; } // sizes offered on panels that hold several widgets; null offers all
-    public string Source { get; set; } = ""; // "user" | "bundled"
+    public string Source { get; set; } = ""; // "user" | "bundled" | "local"
+    /// <summary>"bundled" | "marketplace" | "bundledCopy" | "legacy" | "unverified" | "local"; first party unless unverified or local.</summary>
+    public string Origin { get; set; } = "";
+    /// <summary>Hash of the code files for apps that hot reload; a change means re-fetch the bundle even at the same version. Null otherwise.</summary>
+    public string? ContentHash { get; set; }
+    /// <summary>The app asks for grants the user has not approved; it does not run until approved.</summary>
+    public bool ConsentRequired { get; set; }
+    public List<string> RequestedCapabilities { get; set; } = new();
+    public List<string> MissingCapabilities { get; set; } = new();
     public bool Preinstalled { get; set; }   // OEM bake-in: active at first boot, no user install
     public bool Immersive { get; set; }      // widget opts into the panel's fullscreen view
     public bool ImmersiveDoubleSwipe { get; set; } // immersive view requires a second swipe to close
@@ -35,6 +43,8 @@ public sealed class AppInstalledListing
 public sealed class AppInstalledListingResponse
 {
     public List<AppInstalledListing> Apps { get; set; } = new();
+    /// <summary>Apps on disk that are not loaded; absent from <see cref="Apps"/>.</summary>
+    public List<AppOffListing> Off { get; set; } = new();
 }
 
 /// <summary>Marketplace catalogue entry: an app that could be installed

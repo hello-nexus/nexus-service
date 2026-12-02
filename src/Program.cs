@@ -795,6 +795,7 @@ app.MapCalendarEndpoints();
 app.MapReminderEndpoints();
 app.MapStockEndpoints();
 app.MapAppEndpoints();
+app.MapAppSourceEndpoints();
 app.MapConflictEndpoints();
 app.MapSessionEndpoints();
 app.MapTryxEndpoints();
