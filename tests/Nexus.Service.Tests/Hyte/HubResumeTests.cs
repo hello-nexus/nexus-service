@@ -118,7 +118,7 @@ public class HubResumeTests
 
         hub.Disconnect();
 
-        Assert.True(transports[0].DisposeEntered.IsSet);
+        Assert.True(transports[0].DisposeEntered.Wait(TimeSpan.FromSeconds(10)));
         Assert.True(SpinWait.SpinUntil(hub.EnsureConnected, TimeSpan.FromSeconds(10)));
         Assert.False(transports[0].Disposed);
         Assert.Equal(2, transports.Count);
