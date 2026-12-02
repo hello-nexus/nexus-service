@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -115,6 +116,7 @@ public sealed class RgbBridge : IDisposable
     private IReadOnlyList<RgbDevice> _devices = Array.Empty<RgbDevice>();
     private HashSet<int> _directModeApplied = new();
     private readonly HashSet<int> _loggedLogitechIds = new();
+    private readonly HashSet<int> _registeredLogitechUsbIds = new();
     private CancellationTokenSource? _refreshCts;
     private Task? _shutdownTask;
 
@@ -2017,6 +2019,13 @@ public sealed class RgbBridge : IDisposable
                     }
                     if (firstSight)
                     {
+                        if (UsbTopologyFilter.TryParseLocationId(dev.Location, out var usbId))
+                        {
+                            lock (_lock)
+                            {
+                                _registeredLogitechUsbIds.Add(usbId);
+                            }
+                        }
                         ServiceLog.Info($"[rgb-bridge] logitech controller registered id={dev.Address} index={dev.Index} name={dev.Name} loc={(string.IsNullOrEmpty(dev.Location) ? "-" : dev.Location)}");
                     }
                 }
@@ -3266,11 +3275,11 @@ public sealed class RgbBridge : IDisposable
     }
 
     /// <summary>The rescan registers the receiver-side controller and leaves the USB bus unchanged, so it cannot retrigger itself; removals inside the cooldown coalesce into one pending rescan.</summary>
-    private void ScheduleRemovalRedetect(string key)
+    private void ScheduleRemovalRedetect()
     {
         _ = Task.Run(async () =>
         {
-            // Lets the daemon's own hotplug unregister the removed controller before the rescan.
+            // The receiver relinks the wireless device after the cable leaves; the rescan before that finds nothing.
             await Task.Delay(HotplugGrace).ConfigureAwait(false);
             if (!IsActive)
             {
@@ -3281,21 +3290,60 @@ public sealed class RgbBridge : IDisposable
             {
                 if (Interlocked.Exchange(ref _removalRedetectPending, 1) == 1)
                 {
-                    ServiceLog.Info($"[rgb-bridge] usb removal {key} coalesced into the pending removal re-detect");
+                    ServiceLog.Info("[rgb-bridge] logitech removal coalesced into the pending removal re-detect");
                     return;
                 }
-                ServiceLog.Info($"[rgb-bridge] usb removal {key} within the re-detect cooldown, re-detect in {wait.TotalSeconds:F0}s");
-                await Task.Delay(wait).ConfigureAwait(false);
-                Interlocked.Exchange(ref _removalRedetectPending, 0);
+                try
+                {
+                    ServiceLog.Info($"[rgb-bridge] logitech removal within the re-detect cooldown, re-detect in {wait.TotalSeconds:F0}s");
+                    await Task.Delay(wait).ConfigureAwait(false);
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _removalRedetectPending, 0);
+                }
                 if (!IsActive)
                 {
                     return;
                 }
             }
             Interlocked.Exchange(ref _lastRemovalRedetectTicks, DateTime.UtcNow.Ticks);
-            ServiceLog.Info($"[rgb-bridge] usb removal {key}, re-detecting for its receiver-side controller");
+            HashSet<int> before;
+            lock (_lock)
+            {
+                before = new HashSet<int>(_devices.Where(IsLogitechDevice).Select(d => d.Address));
+            }
+            ServiceLog.Info("[rgb-bridge] logitech removal, re-detecting for its receiver-side controller");
             Redetect("usb-removal", detectorsChanged: false);
+            await LogRescanOutcomeAsync(before).ConfigureAwait(false);
         });
+    }
+
+    private async Task LogRescanOutcomeAsync(HashSet<int> before)
+    {
+        var deadline = DateTime.UtcNow + DetectionStallLimit;
+        while (IsActive)
+        {
+            var remaining = deadline - DateTime.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                break;
+            }
+            var committed = Volatile.Read(ref _listCommitted).Task;
+            await Task.WhenAny(committed, Task.Delay(remaining)).ConfigureAwait(false);
+            if (!DetectionInProgress())
+            {
+                break;
+            }
+        }
+        List<string> found;
+        lock (_lock)
+        {
+            found = _devices.Where(d => IsLogitechDevice(d) && !before.Contains(d.Address)).Select(d => $"id={d.Address} {d.Name}").ToList();
+        }
+        ServiceLog.Info(found.Count > 0
+            ? $"[rgb-bridge] removal re-detect registered {found.Count} logitech controller(s): {string.Join(", ", found)}"
+            : "[rgb-bridge] removal re-detect registered no logitech controller");
     }
 
     private void CheckUsbTopology()
@@ -3332,15 +3380,20 @@ public sealed class RgbBridge : IDisposable
         arrivals.RemoveAll(key => UsbTopologyFilter.TryParseVidPid(key, out var vid, out var pid) && OpenRgbGamepadDefaults.IsHeldOff(settings, vid, pid));
         if (arrivals.Count == 0)
         {
-            var removals = UsbTopologyFilter.KnownRgbRemovals(previous, current, Nexus.Service.Peripherals.LightingDevicesCatalog.OpenRgbUsbIds, LogitechVendorId);
+            var knownIds = new HashSet<int>(Nexus.Service.Peripherals.LightingDevicesCatalog.OpenRgbUsbIds);
+            lock (_lock)
+            {
+                knownIds.UnionWith(_registeredLogitechUsbIds);
+            }
+            var removals = UsbTopologyFilter.KnownRgbRemovals(previous, current, knownIds, LogitechVendorId);
             if (removals.Count > 0)
             {
                 if (UsbTopologyFilter.HasLogitechReceiver(current))
                 {
-                    ScheduleRemovalRedetect(removals[0]);
+                    ScheduleRemovalRedetect();
                     return;
                 }
-                ServiceLog.Info($"[rgb-bridge] logitech usb removal {removals[0]} with no receiver on the bus, no re-detect");
+                ServiceLog.Info("[rgb-bridge] logitech removal with no receiver on the bus, no re-detect");
                 return;
             }
             ServiceLog.Info($"[rgb-bridge] usb topology changed (+{added}/-{removed}), no known RGB device arrived, no re-detect");

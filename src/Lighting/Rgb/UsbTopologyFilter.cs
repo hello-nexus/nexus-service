@@ -74,7 +74,7 @@ public static class UsbTopologyFilter
         return arrivals;
     }
 
-    /// <summary>Keys of a known RGB device of the vendor that left the bus; a Lightspeed device on its receiver is never re-registered by the daemon hotplug.</summary>
+    /// <summary>Keys of a known RGB device of the vendor that left the bus; a Lightspeed device on its receiver is never re-registered by the daemon hotplug. <paramref name="rgbUsbIds"/> should include the ids of controllers the daemon has registered, since the fork finds some by a generic detector the catalog lacks.</summary>
     public static List<string> KnownRgbRemovals(IReadOnlyDictionary<string, int> previous, IReadOnlyDictionary<string, int> current, IReadOnlySet<int> rgbUsbIds, int vendorId)
     {
         var removals = new List<string>();
@@ -89,19 +89,35 @@ public static class UsbTopologyFilter
         return removals;
     }
 
-    /// <summary>Logitech receivers the fork registers a wireless controller for (LogitechControllerDetect.cpp: G915 C541/C547/C545, Lightspeed C539, Powerplay C53A).</summary>
-    public static readonly IReadOnlySet<int> LogitechReceiverPids = new HashSet<int> { 0xC541, 0xC547, 0xC545, 0xC539, 0xC53A };
-
+    /// <summary>True when a Logitech device in the receiver PID range is on the bus; the fork's generic HID++ detector also finds sub-devices behind receivers outside its fixed registrations.</summary>
     public static bool HasLogitechReceiver(IReadOnlyDictionary<string, int> keys)
     {
         foreach (var kv in keys)
         {
-            if (kv.Value > 0 && TryParseVidPid(kv.Key, out var vid, out var pid) && vid == 0x046D && LogitechReceiverPids.Contains(pid))
+            if (kv.Value > 0 && TryParseVidPid(kv.Key, out var vid, out var pid) && vid == 0x046D && pid >= 0xC500 && pid <= 0xC5FF)
             {
                 return true;
             }
         }
         return false;
+    }
+
+    /// <summary>(vid &lt;&lt; 16) | pid parsed from the "VID_xxxx&amp;PID_xxxx" token a registered controller's location carries; false when absent.</summary>
+    public static bool TryParseLocationId(string location, out int id)
+    {
+        id = 0;
+        var v = location.IndexOf("VID_", StringComparison.OrdinalIgnoreCase);
+        if (v < 0 || location.Length < v + 17 || !location.AsSpan(v + 8, 5).Equals("&PID_", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        if (!int.TryParse(location.AsSpan(v + 4, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var vid)
+            || !int.TryParse(location.AsSpan(v + 13, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var pid))
+        {
+            return false;
+        }
+        id = (vid << 16) | pid;
+        return true;
     }
 
     /// <summary>Time left before a rescan stamped at <paramref name="lastTicks"/> may run again; zero when none is due or it never ran.</summary>
