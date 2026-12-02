@@ -231,6 +231,9 @@ public sealed class AppSourceMigration
     {
         var guarded = Snapshot(s => s.AutoInstalledApps.Contains(id) || s.UserRemovedApps.Contains(id));
         if (guarded || AppReceipts.BundledHas(_bundledRoot(), id)) return false;
+        // An app carrying a receipt the service issued is never moved, whatever the store says.
+        var userRoot = _userRoot();
+        if (!string.IsNullOrEmpty(userRoot) && AppReceipts.IssuedHere(Path.Combine(userRoot, id), id, _publicKey, i => AppReceipts.BundledHas(_bundledRoot(), i))) return false;
         // A null set means a signed-in account's library could not be read, so it might own the app.
         if (owned is null || owned.Contains(id)) return false;
 

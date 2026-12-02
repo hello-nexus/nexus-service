@@ -63,13 +63,14 @@ public class AppLoadGateTests : IDisposable
     }
 
     [Fact]
-    public void An_edited_manifest_voids_the_receipt()
+    public void An_edited_manifest_voids_the_receipt_but_the_app_keeps_loading_as_unverified()
     {
         Seed();
         var dir = WriteSigned(HyteId, _rig.UserRoot);
         File.AppendAllText(Path.Combine(dir, "manifest.json"), "\n");
 
-        Assert.False(Loaded(HyteId));
+        Assert.True(_rig.Registry.TryGet(HyteId, out var entry));
+        Assert.Equal(AppOrigin.Legacy, entry.Origin);
     }
 
     [Fact]

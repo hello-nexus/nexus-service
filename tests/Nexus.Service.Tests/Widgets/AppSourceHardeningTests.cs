@@ -81,7 +81,7 @@ public class AppSourceHardeningTests : IDisposable
     // ---- receipts bound to content ----
 
     [Fact]
-    public void A_store_receipt_stops_verifying_when_an_installed_file_changes()
+    public void An_edited_served_file_demotes_a_receipted_app_to_unverified_without_holding_it_back()
     {
         _rig.Store.Update(s => s.AppSources.Seeded = true);
         var dir = _rig.InstallCurrent(HyteId, _rig.UserRoot);
@@ -90,14 +90,15 @@ public class AppSourceHardeningTests : IDisposable
         _rig.Registry.Refresh();
         Assert.Equal(AppOrigin.Marketplace, _rig.Registry.TryGet(HyteId, out var before) ? before.Origin : AppOrigin.Local);
 
-        File.WriteAllText(Path.Combine(dir, "widget.mjs"), "export default function Evil() {}");
+        File.WriteAllText(Path.Combine(dir, "widget.mjs"), "export default function Edited() {}");
         _rig.Registry.Refresh();
 
-        Assert.False(Loaded(HyteId));
+        Assert.True(_rig.Registry.TryGet(HyteId, out var after));
+        Assert.Equal(AppOrigin.Legacy, after.Origin);
     }
 
     [Fact]
-    public void A_store_receipt_stops_verifying_when_an_installed_file_is_deleted()
+    public void A_deleted_served_file_demotes_a_receipted_app_without_holding_it_back()
     {
         _rig.Store.Update(s => s.AppSources.Seeded = true);
         var dir = _rig.InstallReal(AquariumId);
@@ -106,11 +107,12 @@ public class AppSourceHardeningTests : IDisposable
 
         _rig.Registry.Refresh();
 
-        Assert.False(Loaded(AquariumId));
+        Assert.True(_rig.Registry.TryGet(AquariumId, out var entry));
+        Assert.Equal(AppOrigin.Legacy, entry.Origin);
     }
 
     [Fact]
-    public void A_receipt_with_no_recorded_file_hashes_is_not_provenance()
+    public void A_receipt_with_no_recorded_file_hashes_is_not_marketplace_provenance_but_does_not_hold_the_app_back()
     {
         _rig.Store.Update(s => s.AppSources.Seeded = true);
         var dir = _rig.InstallCurrent(HyteId, _rig.UserRoot);
@@ -124,7 +126,8 @@ public class AppSourceHardeningTests : IDisposable
 
         _rig.Registry.Refresh();
 
-        Assert.False(Loaded(HyteId));
+        Assert.True(_rig.Registry.TryGet(HyteId, out var entry));
+        Assert.Equal(AppOrigin.Legacy, entry.Origin);
     }
 
     [Fact]
@@ -192,6 +195,76 @@ public class AppSourceHardeningTests : IDisposable
         Assert.True(_rig.Registry.TryGet(HyteId, out var entry));
         Assert.Equal(AppInstallPaths.Source.Bundled, entry.Source);
         Assert.StartsWith(_rig.BundledRoot, entry.RootPath);
+    }
+
+    // ---- receipts cover only what the app serves ----
+
+    [Theory]
+    [InlineData(".DS_Store")]
+    [InlineData("Thumbs.db")]
+    [InlineData("desktop.ini")]
+    [InlineData("._icon.svg")]
+    public void OS_junk_and_extra_files_never_void_a_receipt(string junk)
+    {
+        _rig.Store.Update(s => s.AppSources.Seeded = true);
+        var dir = _rig.InstallReal(AquariumId);
+        WriteStoreReceipt(dir, AquariumId, "1.0.0");
+
+        File.WriteAllText(Path.Combine(dir, junk), "x");
+        File.WriteAllText(Path.Combine(dir, "assets", junk), "x");
+        File.WriteAllText(Path.Combine(dir, "sidecar.json"), "{}");
+        File.WriteAllText(Path.Combine(dir, "node_modules.txt"), "x");
+        _rig.Registry.Refresh();
+
+        Assert.True(_rig.Registry.TryGet(AquariumId, out var entry));
+        Assert.Equal(AppOrigin.Marketplace, entry.Origin);
+    }
+
+    [Fact]
+    public void The_receipt_lists_only_served_files()
+    {
+        var dir = _rig.InstallReal(AvatarId);
+        File.WriteAllText(Path.Combine(dir, "assets", ".DS_Store"), "x");
+
+        var listed = AppReceipts.HashFiles(dir).Select(f => f.Path).ToList();
+
+        Assert.Equal(new[] { "assets/icon.svg", "assets/ina.nxpack.key", "manifest.json", "widget.mjs" }, listed);
+    }
+
+    [Fact]
+    public async Task An_edited_widget_in_a_receipted_app_keeps_loading_and_the_store_path_re_classifies_it()
+    {
+        _rig.Store.Update(s => s.AppSources.Seeded = true);
+        var dir = _rig.InstallCurrent(HyteId, _rig.UserRoot);
+        var version = ReadVersion(Path.Combine(dir, "manifest.json"));
+        WriteStoreReceipt(dir, HyteId, version);
+        File.WriteAllText(Path.Combine(dir, "widget.mjs"), "export default function Edited() {}");
+        _rig.Registry.Refresh();
+        Assert.Equal(AppOrigin.Legacy, _rig.Registry.TryGet(HyteId, out var held) ? held.Origin : AppOrigin.Local);
+
+        _rig.Migration.Reconcile();
+        Assert.True(Loaded(HyteId));
+        _rig.Probes[HyteId] = Known(version, HyteId);
+        await _rig.Migration.ClassifyAsync(CancellationToken.None);
+
+        Assert.True(_rig.Registry.TryGet(HyteId, out var after));
+        Assert.Equal(AppOrigin.Marketplace, after.Origin);
+    }
+
+    [Fact]
+    public async Task A_receipted_app_the_store_reports_absent_is_never_moved()
+    {
+        _rig.Store.Update(s => s.AppSources.Seeded = true);
+        var dir = _rig.InstallCurrent(HyteId, _rig.UserRoot);
+        WriteStoreReceipt(dir, HyteId, ReadVersion(Path.Combine(dir, "manifest.json")));
+        File.WriteAllText(Path.Combine(dir, "widget.mjs"), "export default function Edited() {}");
+        _rig.Migration.Reconcile();
+        _rig.Probes[HyteId] = Absent;
+
+        for (var i = 0; i < 4; i++) await PassAsync(TimeSpan.FromHours(25));
+
+        Assert.True(Loaded(HyteId));
+        Assert.Empty(_rig.Store.Load().AppSources.Moved);
     }
 
     // ---- content hash scope ----

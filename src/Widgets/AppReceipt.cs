@@ -101,18 +101,68 @@ public static class AppReceipts
         return hash;
     }
 
-    /// <summary>Hashes every file under <paramref name="dir"/> except the receipt itself.</summary>
+    private static readonly HashSet<string> Junk = new(StringComparer.OrdinalIgnoreCase) { ".DS_Store", "Thumbs.db", "desktop.ini" };
+
+    private static bool IsJunk(string path)
+    {
+        var name = Path.GetFileName(path);
+        return Junk.Contains(name) || name.StartsWith("._", StringComparison.Ordinal);
+    }
+
+    /// <summary>The files an app serves: manifest.json, widget.mjs, the renderer modules the manifest names, and everything under assets/ except OS junk.</summary>
+    public static List<string> ServedFiles(string dir)
+    {
+        var root = Path.GetFullPath(dir);
+        var found = new SortedSet<string>(StringComparer.Ordinal) { "manifest.json", "widget.mjs" };
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(root, "manifest.json")));
+            if (doc.RootElement.TryGetProperty("renderers", out var list) && list.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in list.EnumerateArray())
+                {
+                    var rel = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+                    if (!string.IsNullOrEmpty(rel) && !Path.IsPathRooted(rel) && !rel.Contains("..", StringComparison.Ordinal)) found.Add(rel.Replace('\\', '/'));
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // An unparsable manifest is skipped by the loader before this runs.
+        }
+        var assets = Path.Combine(root, "assets");
+        if (Directory.Exists(assets))
+        {
+            foreach (var file in Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories))
+            {
+                if (!IsJunk(file)) found.Add(Path.GetRelativePath(root, file).Replace('\\', '/'));
+            }
+        }
+        return found.Where(rel => File.Exists(Path.Combine(root, rel))).ToList();
+    }
+
+    /// <summary>Hashes the served files of <paramref name="dir"/>.</summary>
     public static List<AppReceiptFile> HashFiles(string dir)
     {
         var root = Path.GetFullPath(dir);
-        var files = new List<AppReceiptFile>();
-        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+        return ServedFiles(root).Select(rel => new AppReceiptFile { Path = rel, Sha256 = FileHash(Path.Combine(root, rel)) }).ToList();
+    }
+
+    /// <summary>
+    /// True when this folder carries a receipt the service issued for this app id (a signed store record, or a bundled copy
+    /// with a bundled source), whether or not the folder still matches it. Such an app is never held back by the gate.
+    /// </summary>
+    public static bool IssuedHere(string dir, string appId, string publicKeySpki, Func<string, bool> bundledHas)
+    {
+        var receipt = Read(dir);
+        if (receipt is null || receipt.V != 1 || !string.Equals(receipt.AppId, appId, StringComparison.Ordinal)) return false;
+        return receipt.Kind switch
         {
-            var rel = Path.GetRelativePath(root, file).Replace('\\', '/');
-            if (rel == FileName) continue;
-            files.Add(new AppReceiptFile { Path = rel, Sha256 = FileHash(file) });
-        }
-        return files;
+            AppReceiptKinds.Store => !string.IsNullOrWhiteSpace(receipt.Sha256)
+                && StoreSignature.Verify(receipt.AppId, receipt.Version, receipt.Sha256!, receipt.Signature, publicKeySpki),
+            AppReceiptKinds.BundledCopy => bundledHas(appId),
+            _ => false,
+        };
     }
 
     private static bool FilesMatch(string dir, AppReceipt receipt)
