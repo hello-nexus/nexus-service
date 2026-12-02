@@ -86,9 +86,13 @@ public sealed class SmartHubHeartbeatWorker : BackgroundService
 
         // Skip silently when disconnected and no SmartHub is on the bus; stay live
         // while connected so an unplug is still handled.
-        if (!_hub.IsConnected && !_presence.UsbPresent(SmartHubProtocol.VendorId, SmartHubProtocol.ProductId))
+        if (_hub.IsConnected || _presence.UsbPresent(SmartHubProtocol.VendorId, SmartHubProtocol.ProductId))
         {
-            _skipLog.Note("no SmartHub on the USB bus");
+            _skipLog.MarkPresent();
+        }
+        else
+        {
+            _skipLog.NoteAbsent("no SmartHub on the USB bus");
             return;
         }
 

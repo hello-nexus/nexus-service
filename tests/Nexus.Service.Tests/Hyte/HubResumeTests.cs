@@ -21,10 +21,11 @@ public class HubResumeTests
     private sealed class FakeTransport : INp50Transport
     {
         private readonly ManualResetEventSlim _release = new(false);
+        public ManualResetEventSlim DisposeEntered { get; } = new(false);
         public bool BlockDispose { get; init; }
         public List<byte[]> Writes { get; } = new();
         public bool Disposed { get; private set; }
-        public bool IsOpen => !Disposed;
+        public bool IsOpen => !DisposeEntered.IsSet;
         public string Serial => "RESUME";
         public void DiscardInput() { }
         public void Write(ReadOnlySpan<byte> data) => Writes.Add(data.ToArray());
@@ -32,6 +33,7 @@ public class HubResumeTests
         public void Release() => _release.Set();
         public void Dispose()
         {
+            DisposeEntered.Set();
             if (BlockDispose) _release.Wait(TimeSpan.FromSeconds(30));
             Disposed = true;
         }
@@ -55,49 +57,109 @@ public class HubResumeTests
         };
     }
 
-    [Fact]
-    public void Blocked_transport_dispose_does_not_wedge_EnsureConnected()
+    private static MiniHubHub BlockedFirstHub(List<FakeTransport> transports, int closeBoundMs)
     {
-        var transports = new List<FakeTransport>();
         var hub = new MiniHubHub(new CountingDiscovery(), _ =>
         {
             var t = new FakeTransport { BlockDispose = transports.Count == 0 };
             transports.Add(t);
             return t;
         });
-        Assert.True(hub.EnsureConnected());
-
-        var sw = Stopwatch.StartNew();
-        hub.Disconnect();
-        var reconnect = hub.EnsureConnected();
-        sw.Stop();
-
-        try
-        {
-            Assert.True(reconnect);
-            Assert.Equal(2, transports.Count);
-            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(HubTransportCloser.CloseTimeoutMs / 1000.0 + 3));
-        }
-        finally
-        {
-            transports[0].Release();
-        }
+        hub.Closer = new HubTransportCloser("minihub", closeBoundMs);
+        return hub;
     }
 
     [Fact]
     public void Blocked_dispose_does_not_hold_the_hub_lock()
     {
-        var blocked = new FakeTransport { BlockDispose = true };
-        var hub = new MiniHubHub(new CountingDiscovery(), _ => blocked);
+        var transports = new List<FakeTransport>();
+        var hub = BlockedFirstHub(transports, closeBoundMs: 60_000);
         Assert.True(hub.EnsureConnected());
         var closer = new Thread(hub.Disconnect) { IsBackground = true };
-
         closer.Start();
-        Thread.Sleep(200);
-        var connected = hub.EnsureConnected();
+        Assert.True(transports[0].DisposeEntered.Wait(TimeSpan.FromSeconds(10)));
 
-        try { Assert.True(connected); }
-        finally { blocked.Release(); closer.Join(TimeSpan.FromSeconds(5)); }
+        // Pre-fix Disconnect disposed under the hub lock, so this call blocks until the dispose returns.
+        using var done = new ManualResetEventSlim(false);
+        var attempt = new Thread(() => { hub.EnsureConnected(); done.Set(); }) { IsBackground = true };
+        attempt.Start();
+        var finished = done.Wait(TimeSpan.FromSeconds(5));
+
+        transports[0].Release();
+        closer.Join(TimeSpan.FromSeconds(10));
+        Assert.True(finished);
+    }
+
+    [Fact]
+    public void Reopen_waits_for_a_pending_close_and_then_proceeds()
+    {
+        var transports = new List<FakeTransport>();
+        var hub = BlockedFirstHub(transports, closeBoundMs: 60_000);
+        Assert.True(hub.EnsureConnected());
+        var closer = new Thread(hub.Disconnect) { IsBackground = true };
+        closer.Start();
+        Assert.True(transports[0].DisposeEntered.Wait(TimeSpan.FromSeconds(10)));
+
+        Assert.False(hub.EnsureConnected());
+        Assert.Single(transports);
+
+        transports[0].Release();
+        closer.Join(TimeSpan.FromSeconds(10));
+        Assert.True(hub.EnsureConnected());
+        Assert.Equal(2, transports.Count);
+    }
+
+    [Fact]
+    public void A_close_that_outlives_its_bound_stops_blocking_reopen()
+    {
+        var transports = new List<FakeTransport>();
+        var hub = BlockedFirstHub(transports, closeBoundMs: 50);
+        Assert.True(hub.EnsureConnected());
+
+        hub.Disconnect();
+
+        Assert.True(SpinWait.SpinUntil(hub.EnsureConnected, TimeSpan.FromSeconds(10)));
+        Assert.False(transports[0].Disposed);
+        Assert.Equal(2, transports.Count);
+        transports[0].Release();
+    }
+
+    [Fact]
+    public void A_failure_from_a_swapped_out_transport_does_not_drop_its_replacement()
+    {
+        var transports = new List<FakeTransport>();
+        var hub = new MiniHubHub(new CountingDiscovery(), _ => { var t = new FakeTransport(); transports.Add(t); return t; });
+        Assert.True(hub.EnsureConnected());
+        hub.Disconnect();
+        Assert.True(SpinWait.SpinUntil(hub.EnsureConnected, TimeSpan.FromSeconds(10)));
+
+        hub.Disconnect(transports[0]);
+
+        Assert.True(hub.IsConnected);
+        hub.Disconnect(transports[1]);
+        Assert.False(hub.IsConnected);
+    }
+
+    [Fact]
+    public void Linux_resume_listener_drops_all_three_serial_hubs()
+    {
+        var made = new List<FakeTransport>();
+        INp50Transport Make(Np50PortInfo _) { var t = new FakeTransport(); made.Add(t); return t; }
+        var mini = new MiniHubHub(new CountingDiscovery(), Make);
+        var np50 = new Np50Hub(new CountingDiscovery(), Make);
+        var smart = new SmartHubHub(new CountingDiscovery(), Make);
+        Assert.True(mini.EnsureConnected());
+        Assert.True(np50.EnsureConnected());
+        Assert.True(smart.EnsureConnected());
+        var listener = new Nexus.Service.Platform.Linux.LinuxResumeListener(
+            null!, miniHub: mini, np50: np50, smartHub: smart);
+
+        listener.ResumeSerialHubs();
+
+        Assert.False(mini.IsConnected);
+        Assert.False(np50.IsConnected);
+        Assert.False(smart.IsConnected);
+        Assert.All(made, t => Assert.True(t.Disposed));
     }
 
     [Fact]
@@ -159,8 +221,8 @@ public class HubResumeTests
         worker.Tick();
 
         var afterResume = transports.Skip(beforeResume).ToList();
-        Assert.True(afterResume.Any(t => Sent(t, 0x03)));
-        Assert.True(afterResume.Any(t => Sent(t, 0x05)));
+        Assert.Contains(afterResume, t => Sent(t, 0x03));
+        Assert.Contains(afterResume, t => Sent(t, 0x05));
     }
 
     private static bool Sent(FakeTransport t, byte sub) =>

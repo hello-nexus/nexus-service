@@ -64,9 +64,13 @@ public sealed class MiniHubHeartbeatWorker : BackgroundService
         // Skip silently when the hub isn't connected and no MiniHub is on the bus:
         // no discovery, no log, until one actually appears. Stay live while
         // connected so an unplug is still noticed and handled below.
-        if (!_hub.IsConnected && !_presence.UsbPresent(MiniHubProtocol.VendorId, MiniHubProtocol.ProductId))
+        if (_hub.IsConnected || _presence.UsbPresent(MiniHubProtocol.VendorId, MiniHubProtocol.ProductId))
         {
-            _skipLog.Note("no MiniHub on the USB bus");
+            _skipLog.MarkPresent();
+        }
+        else
+        {
+            _skipLog.NoteAbsent("no MiniHub on the USB bus");
             return;
         }
 

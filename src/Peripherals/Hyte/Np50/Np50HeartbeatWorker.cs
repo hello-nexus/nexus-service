@@ -91,9 +91,13 @@ public sealed class Np50HeartbeatWorker : BackgroundService
         // Skip silently when disconnected and no NP50 is on the bus; stay live
         // while connected so the heartbeat keeps software control and an unplug
         // is still broadcast.
-        if (!_hub.IsConnected && !_presence.UsbPresent(Np50Protocol.VendorId, Np50Protocol.ProductId))
+        if (_hub.IsConnected || _presence.UsbPresent(Np50Protocol.VendorId, Np50Protocol.ProductId))
         {
-            _skipLog.Note("no NP50 on the USB bus");
+            _skipLog.MarkPresent();
+        }
+        else
+        {
+            _skipLog.NoteAbsent("no NP50 on the USB bus");
             return;
         }
 

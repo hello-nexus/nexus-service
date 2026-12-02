@@ -147,6 +147,7 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     {
         if (_disposed) return false;
         if (IsConnected) return true;
+        if (Closer.IsPending) return false;
         lock (_lock)
         {
             if (IsConnected) return true;
@@ -179,18 +180,24 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     }
 
     /// <summary>Drop the transport (used when a read/write fails so the next tick re-discovers).</summary>
-    public void Disconnect()
+    public void Disconnect() => Drop(null, wait: true);
+
+    /// <summary>Drops only if <paramref name="expected"/> is still current, so a late failure from a swapped-out transport cannot tear down its replacement.</summary>
+    internal void Disconnect(INp50Transport expected) => Drop(expected, wait: false);
+
+    private void Drop(INp50Transport? expected, bool wait)
     {
         INp50Transport? old;
         lock (_lock)
         {
+            if (expected is not null && !ReferenceEquals(_transport, expected)) return;
             old = _transport;
             _transport = null;
             // The reported mode is stale once the port is gone; resetting it
             // ensures a stale "Software" never suppresses a mode resend after reconnect.
             State.HubInfo.CoolingMode = "Motherboard";
         }
-        HubTransportCloser.Close(old, "np50");
+        Closer.Close(old, wait);
     }
 
     // ── Polling ──
@@ -539,7 +546,7 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
                 var n = transport.Read(buf, timeoutMs);
                 if (n < 2)
                 {
-                    return FailPoll(operation, $"short read ({n} bytes)");
+                    return FailPoll(transport, operation, $"short read ({n} bytes)");
                 }
                 parse(buf.AsSpan(0, n));
                 State.LastPollMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -553,7 +560,7 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
             }
             catch (Exception ex)
             {
-                return FailPoll(operation, $"{ex.GetType().Name}: {ex.Message}");
+                return FailPoll(transport, operation, $"{ex.GetType().Name}: {ex.Message}");
             }
         }
     }
@@ -583,16 +590,16 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
         catch (Exception ex)
         {
             ServiceLog.Warn($"[np50] {operation} request failed: {ex.GetType().Name}: {ex.Message}");
-            Disconnect();
+            Disconnect(transport);
             return false;
         }
     }
 
-    private bool FailPoll(string operation, string detail)
+    private bool FailPoll(INp50Transport transport, string operation, string detail)
     {
         if (_pollFailures.ShouldDisconnect(operation, detail))
         {
-            Disconnect();
+            Disconnect(transport);
         }
         return false;
     }
@@ -640,7 +647,7 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
             {
                 Console.Error.WriteLine($"[np50] {n} consecutive write failures - dropping transport so next tick rediscovers");
                 _consecutiveWriteFailures = 0;
-                Disconnect();
+                Disconnect(transport);
             }
             return false;
         }
@@ -648,5 +655,6 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
 
     private readonly PollFailureTracker _pollFailures = new("np50");
     private int _consecutiveWriteFailures;
+    internal HubTransportCloser Closer { get; set; } = new("np50");
     private const int ConsecutiveWriteFailureThreshold = 5;
 }

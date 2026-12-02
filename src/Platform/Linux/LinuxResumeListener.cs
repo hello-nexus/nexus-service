@@ -83,21 +83,23 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
         catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II resume failed: {ex.Message}"); }
     }
 
-    /// <summary>Public so tests can drive the resume fan-out without a D-Bus connection.</summary>
-    public void HandleResume()
+    internal void HandleResume()
     {
         ServiceLog.Info("[power-events] system resumed - bouncing OpenRGB subprocess");
         // First, so a slow device hook below cannot keep the fans from being driven again.
         try { _curveEngine?.OnSystemResumed(); }
         catch (Exception ex) { ServiceLog.Warn($"[power-events] curve engine resume failed: {ex.Message}"); }
-        _bridge.OnSystemResume();
-        _qseries?.OnHostResumed();
-        _lianLi?.OnSystemResumed();
+        try { _bridge.OnSystemResume(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] OpenRGB bounce failed: {ex.Message}"); }
+        try { _qseries?.OnHostResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] Q-series resume failed: {ex.Message}"); }
+        try { _lianLi?.OnSystemResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] Lian Li resume failed: {ex.Message}"); }
         ResumeHydroShift2();
         ResumeSerialHubs();
     }
 
-    private void ResumeSerialHubs()
+    internal void ResumeSerialHubs()
     {
         try { _miniHub?.OnSystemResumed(); }
         catch (Exception ex) { ServiceLog.Warn($"[power-events] MiniHub resume failed: {ex.Message}"); }

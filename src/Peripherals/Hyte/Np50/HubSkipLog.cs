@@ -6,6 +6,7 @@ namespace Nexus.Service.Peripherals.Hyte.Np50;
 internal sealed class HubSkipLog(string tag)
 {
     private string? _last;
+    private bool _everPresent;
 
     /// <summary>Pass null when the tick proceeds normally.</summary>
     public void Note(string? reason)
@@ -15,4 +16,12 @@ internal sealed class HubSkipLog(string tag)
         if (reason is not null) ServiceLog.Info($"[{tag}] heartbeat idle: {reason}");
         else ServiceLog.Info($"[{tag}] heartbeat active");
     }
+
+    /// <summary>Logs the device-absent reason only once the device has been seen, so installs that never had the hub stay silent.</summary>
+    public void NoteAbsent(string reason)
+    {
+        if (_everPresent) Note(reason);
+    }
+
+    public void MarkPresent() => _everPresent = true;
 }

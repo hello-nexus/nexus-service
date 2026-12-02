@@ -32,19 +32,12 @@ public sealed class PowerEventListener : IHostedService, IDisposable
     private readonly Nexus.Service.Lifecycle.ResumeSelfRestart? _selfRestart;
     private readonly Nexus.Service.Cooling.CurveEngine? _curveEngine;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _aio;
-    private readonly Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? _miniHub;
-    private readonly Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? _np50;
-    private readonly Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? _smartHub;
 #if WINDOWS
     private bool _subscribed;
 #endif
 
-    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null,
-        Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? miniHub = null, Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? np50 = null, Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? smartHub = null)
+    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null)
     {
-        _miniHub = miniHub;
-        _np50 = np50;
-        _smartHub = smartHub;
         _curveEngine = curveEngine;
         _selfRestart = selfRestart;
         _curve = curve;
@@ -121,12 +114,6 @@ public sealed class PowerEventListener : IHostedService, IDisposable
             catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II Curve resume failed: {ex.Message}"); }
             try { _aio?.OnSystemResumed(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II resume failed: {ex.Message}"); }
-            try { _miniHub?.OnSystemResumed(); }
-            catch (Exception ex) { ServiceLog.Warn($"[power-events] MiniHub resume failed: {ex.Message}"); }
-            try { _np50?.OnSystemResumed(); }
-            catch (Exception ex) { ServiceLog.Warn($"[power-events] NP50 resume failed: {ex.Message}"); }
-            try { _smartHub?.OnSystemResumed(); }
-            catch (Exception ex) { ServiceLog.Warn($"[power-events] SmartHub resume failed: {ex.Message}"); }
         }
     }
 #endif
