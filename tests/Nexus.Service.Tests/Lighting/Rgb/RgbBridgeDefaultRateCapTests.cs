@@ -1,0 +1,174 @@
+using Nexus.Service.Devices.Detection;
+using Nexus.Service.Lighting;
+using Nexus.Service.Lighting.Engine;
+using Nexus.Service.Lighting.Rgb;
+
+namespace Nexus.Service.Tests.Lighting.Rgb;
+
+/// <summary>
+/// A device-declared default write cap (RgbDevice.DefaultMaxRateHz) applies to a
+/// non-save-only Direct-mode device too, and a user cap wins over it.
+/// </summary>
+public sealed class RgbBridgeDefaultRateCapTests : IDisposable
+{
+    private sealed class RecordingController : IRgbController
+    {
+        private readonly List<int> _pushes = new();
+        private readonly object _gate = new();
+
+        public bool IsConnected => true;
+        public event Action? DeviceListChanged { add { } remove { } }
+        public event Action<bool>? DetectionStateChanged { add { } remove { } }
+        public event Action? DetectionProgress { add { } remove { } }
+        public event Action<int, uint, uint>? WriteRejected { add { } remove { } }
+        public IReadOnlyList<RgbDevice> Devices { get; set; } = Array.Empty<RgbDevice>();
+
+        public int[] Pushes { get { lock (_gate) { return _pushes.ToArray(); } } }
+        public void ResetPushes() { lock (_gate) { _pushes.Clear(); } }
+
+        public async Task<IReadOnlyList<int>> GetControllerAddressesAsync(CancellationToken ct = default) =>
+            (await GetDevicesAsync(ct)).Select(d => d.Address).ToList();
+        public Task<bool> RescanAsync(CancellationToken ct = default) => Task.FromResult(true);
+        public Task<bool> SetSettingsAsync(string key, string valueJson, CancellationToken ct = default) => Task.FromResult(true);
+        public Task<bool> TryConnectAsync(CancellationToken ct = default) => Task.FromResult(true);
+        public Task DisconnectAsync() => Task.CompletedTask;
+        public Task<IReadOnlyList<RgbDevice>> GetDevicesAsync(CancellationToken ct = default) => Task.FromResult(Devices);
+        public Task SetDirectModeAsync(RgbDevice device, CancellationToken ct = default) => Task.CompletedTask;
+        public Task PushFrameAsync(int address, ReadOnlyMemory<RgbColor> colors, CancellationToken ct = default)
+        {
+            lock (_gate) { _pushes.Add(address); }
+            return Task.CompletedTask;
+        }
+        public Task SetOffAsync(int address, int ledCount, CancellationToken ct = default) => Task.CompletedTask;
+        public Task PushZoneFrameAsync(int address, int zoneIndex, ReadOnlyMemory<RgbColor> colors, CancellationToken ct = default) => Task.CompletedTask;
+        public Task ResizeZoneAsync(int address, int zoneIndex, int newSize, CancellationToken ct = default) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "default-rate-cap-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly RecordingController _controller = new();
+    private readonly LightingEngine _engine = new();
+    private readonly RgbBridge _bridge;
+
+    public RgbBridgeDefaultRateCapTests()
+    {
+        Directory.CreateDirectory(_dir);
+        _bridge = new RgbBridge(
+            new OpenRgbProcessManager(Path.Combine(_dir, "missing-openrgb")),
+            _controller,
+            _engine,
+            new TestableConfigStore(Path.Combine(_dir, "settings.json")),
+            new StubUsbEnumerator());
+    }
+
+    public void Dispose()
+    {
+        _bridge.Dispose();
+        _bridge.AwaitShutdown();
+        try { Directory.Delete(_dir, true); } catch (IOException) { }
+    }
+
+    private static RgbMode DirectMode() => new() { Index = 0, Name = "Direct", ColorMode = 1u, Flags = RgbMode.FlagHasPerLedColor };
+
+    private static RgbDevice Device(int address, string serial, string vendor) => new()
+    {
+        Index = address,
+        Address = address,
+        Name = "Dev " + serial,
+        Vendor = vendor,
+        Serial = serial,
+        LedCount = 4,
+        Modes = { DirectMode() },
+    };
+
+    [Fact]
+    public void Dygma_gets_a_default_cap_without_being_save_only_and_other_direct_devices_get_none()
+    {
+        var raise = Device(0, "RZ", "Dygma");
+        var other = Device(1, "SK", "Skydimo");
+
+        _bridge.SyncPhysicalBuffers(new[] { raise, other });
+
+        Assert.False(_bridge.IsSaveOnlyPhysical(0));
+        Assert.Equal(RgbBridge.DygmaDefaultCapHz, _bridge.DefaultRatesHz[raise.StableId]);
+        Assert.False(_bridge.DefaultRatesHz.ContainsKey(other.StableId));
+        Assert.True(DeviceRateCap.IsValid(RgbDevice.DygmaDefaultCapHz));
+
+        var cards = OpenRgbZoneSupport.BuildCards(new[] { raise, other }, new Nexus.Service.Persistence.NexusSettings(), isInit: true).Devices;
+        Assert.Equal(RgbDevice.DygmaDefaultCapHz, cards.First(c => c.Id.StartsWith(raise.StableId)).MaxRateHz);
+        Assert.Null(cards.First(c => c.Id.StartsWith(other.StableId)).MaxRateHz);
+    }
+
+    [Fact]
+    public void Dygma_default_cap_limits_a_changing_stream_to_ten_per_second_and_user_cap_wins()
+    {
+        var raise = Device(0, "RZ", "Dygma");
+        _bridge.SyncPhysicalBuffers(new[] { raise });
+        var caps = new Dictionary<int, int>();
+        var frames = new[] { new DeviceFrame(0, "d", 1) };
+        var ids = new HashSet<string> { "d" };
+        var phys = new Dictionary<int, string> { [0] = raise.StableId };
+
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int>(), caps, _bridge.DefaultRatesHz);
+        Assert.Equal(10, caps.GetValueOrDefault(0));
+
+        var buf = new RgbColor[1];
+        var passes = 0;
+        for (var t = 0; t < 10_000; t += 33)
+        {
+            buf[0] = new RgbColor((byte)(t / 33), 0, 0);
+            if (_bridge.ShouldPush(0, buf, 10, t))
+            {
+                passes++;
+            }
+        }
+        Assert.InRange(passes, 95, 105);
+
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int> { [raise.StableId] = 30 }, caps, _bridge.DefaultRatesHz);
+        Assert.Equal(30, caps[0]);
+    }
+
+    [Fact]
+    public async Task OnFrame_caps_a_non_save_only_device_with_a_default_and_leaves_others_uncapped()
+    {
+        _controller.Devices = new[] { Device(0, "RZ", "Dygma"), Device(1, "SK", "Skydimo") };
+        _bridge.Activate();
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+        while (DateTime.UtcNow < deadline && _bridge.PhysicalBufferCount < 2)
+        {
+            await Task.Delay(20);
+        }
+        Assert.Equal(2, _bridge.PhysicalBufferCount);
+        Assert.False(_bridge.IsSaveOnlyPhysical(0));
+        Assert.Single(_bridge.DefaultRatesHz);
+
+        var dygmaIdx = _engine.Devices.Single(f => f.PhysicalIndex == 0).Index;
+        var otherIdx = _engine.Devices.Single(f => f.PhysicalIndex == 1).Index;
+        _controller.ResetPushes();
+
+        const int frames = 20;
+        for (var n = 1; n <= frames; n++)
+        {
+            // Two header bytes (0x02, 0), device count, then per device: index, led count (u16), RGB bytes.
+            var frame = new List<byte> { 0x02, 0, 2 };
+            foreach (var idx in new[] { dygmaIdx, otherIdx })
+            {
+                frame.Add((byte)idx);
+                frame.Add(4);
+                frame.Add(0);
+                for (var led = 0; led < 4; led++)
+                {
+                    frame.Add((byte)n);
+                    frame.Add(0);
+                    frame.Add(0);
+                }
+            }
+            _bridge.OnFrame(frame.ToArray());
+        }
+
+        var pushes = _controller.Pushes;
+        Assert.Equal(frames, pushes.Count(a => a == 1));
+        var dygmaPushes = pushes.Count(a => a == 0);
+        Assert.InRange(dygmaPushes, 1, frames - 1);
+    }
+}

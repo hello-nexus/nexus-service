@@ -83,7 +83,7 @@ public sealed class RgbDevice
         : IsDygmaSerial ? DygmaDefaultCapHz
         : null;
 
-    /// <summary>Default write cap in Hz for Dygma keyboards: each write is a full text command the firmware parses on the keyboard, and the 30 Hz stream starves its input handling.</summary>
+    /// <summary>Default write cap in Hz for Dygma keyboards: each write is a full text command the firmware parses on the keyboard, and the engine's frame stream starves its input handling.</summary>
     public const int DygmaDefaultCapHz = 10;
 
     /// <summary>A Dygma keyboard driven by the OpenRGB serial controller.</summary>
