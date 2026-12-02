@@ -1089,9 +1089,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _healthUploadsOk++;
             var doneMs = UtcNowMs();
             var upMs = doneMs - st.LastUploadStartMs;
-            st.DiagUploads++;
-            st.DiagUpMsSum += upMs;
-            st.DiagUpMsMax = Math.Max(st.DiagUpMsMax, upMs);
+            // A rescue can wait on another upload's lock before its first pass, which is not upload time.
+            if (!st.UploadRescue)
+            {
+                st.DiagUploads++;
+                st.DiagUpMsSum += upMs;
+                st.DiagUpMsMax = Math.Max(st.DiagUpMsMax, upMs);
+            }
             if (st.UploadStretch == _windowStretch && st.UploadFrames == Frames && TryCurrentFrame(doneMs, out var landedAt))
             {
                 var land = st.UploadFirstFrame - landedAt;
@@ -1246,7 +1250,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 st.UploadedWindowId = _windowId;
                 _windowStartedId = _windowId;
-                st.UploadPriority = st.ForcePriority;
+                st.UploadPriority = RegularStartPriority(st);
                 LastStartForced = st.ForceResend;
                 st.ForceResend = false;
                 st.ForcePriority = false;
@@ -1355,8 +1359,9 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// <summary>Whether the previous upload start went to a forced resend; the next one then goes to the normal order.</summary>
     internal bool LastStartForced;
 
-    // Normal order is longest-waiting first. A forced chain jumps it only when the previous start was not a forced one,
-    // so at most every other start is forced and a normal turn waits at most twice the original round.
+    /// <summary>A pending rescue that takes the regular slot keeps its priority late passes.</summary>
+    internal static bool RegularStartPriority(ChainRolling st) => st.ForcePriority || st.Rescue;
+
     /// <summary>Whether this rescue goes first for the render's rescue slot: the one whose playing window ends earliest.</summary>
     internal bool IsNextRescue(ChainRolling chain, double nowMs)
     {
@@ -1372,6 +1377,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         return true;
     }
 
+    // Normal order is longest-waiting first. A forced chain jumps it only when the previous start was not a forced one,
+    // so at most every other start is forced and a normal turn waits at most twice the original round.
     internal bool IsNextToUpload(ChainRolling chain, double nowMs)
     {
         var forcedTurn = false;

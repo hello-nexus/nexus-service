@@ -1822,4 +1822,26 @@ public class Slv3LightingFrameWriterTests
         Assert.True(writer.IsNextToUpload(chains[1], 0));
         Assert.False(writer.IsNextToUpload(chains[0], 0));
     }
+
+    [Fact]
+    public void A_pending_rescue_keeps_priority_late_passes_when_it_starts_in_the_regular_slot()
+    {
+        Assert.True(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling { Rescue = true }));
+        Assert.True(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling { ForcePriority = true }));
+        Assert.False(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling()));
+    }
+
+    [Fact]
+    public void A_rescue_upload_does_not_count_toward_the_observed_upload_time()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var st = new Slv3LightingFrameWriter.ChainRolling
+        {
+            UploadRescue = true, LastUploadStartMs = 0, UploadStretch = 1, UploadFrames = Slv3LightingFrameWriter.WindowFrames,
+            UploadResult = Slv3Hub.WindowUploadResult.Sent, Upload = Task.FromResult(true),
+        };
+        writer.CollectUpload("AABBCCDDEEFF", st);
+        Assert.Equal(0, st.DiagUploads);
+        Assert.Equal(0, st.DiagUpMsMax);
+    }
 }
