@@ -624,6 +624,29 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public void A_unit_released_elsewhere_before_a_later_usb_replug_is_not_bound_again()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var wired = false;
+        hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+
+        // Released from another app while still on the radio, then replugged by USB inside the reset window.
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        Ticks(hub, 3);
+        tx.SentFrames.Clear();
+        wired = true;
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
     public void An_unbound_report_long_after_the_usb_arrival_is_not_tied_to_it()
     {
         var mac = Convert.ToHexString(FanMac);

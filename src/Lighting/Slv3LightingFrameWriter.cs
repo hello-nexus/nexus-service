@@ -436,10 +436,12 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public int DiagLate;
         public int DiagGapTicks;
         public int DiagLeds;
+        public int DiagFailed;
+        public int DiagReverts;
 
         public void ResetDiag()
         {
-            DiagUploads = DiagLate = DiagGapTicks = 0;
+            DiagUploads = DiagLate = DiagGapTicks = DiagFailed = DiagReverts = 0;
             DiagUpMsSum = DiagUpMsMax = 0;
             DiagLandMin = long.MaxValue;
             DiagLandMax = long.MinValue;
@@ -818,6 +820,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _chainDiagNextMs[fan.Mac] = nowMs + ChainDiagMs;
             var path = "live";
             var upload = "uploads=0";
+            var anomaly = _hub.TxThrottled;
             if (_rolling.TryGetValue(fan.Mac, out var chain))
             {
                 var n = chain.DiagUploads;
@@ -829,12 +832,19 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 upload = $"leds={chain.DiagLeds} frames={Frames} stretch={_windowStretch} uploads={n} upMs avg={avg:F0} max={chain.DiagUpMsMax:F0} land min={landMin} max={landMax} late={chain.DiagLate} gapTicks={chain.DiagGapTicks} marginMs={margin:F0}";
                 var late = _hub.TakeLatePassCounts(fan.Mac);
                 upload += $" latePasses done={late.Done} skipped={late.Skipped}";
+                anomaly |= chain.DiagFailed > 0 || chain.DiagReverts > 0 || late.Skipped > 0;
                 chain.ResetDiag();
             }
-            var dev = _hub.DeviceWatch.Take(fan.Mac, hubNow) is { } w
+            var summary = _hub.DeviceWatch.Take(fan.Mac, hubNow);
+            var deviceAnomaly = summary is { } sw && (sw.Unconfirmed > 0 || sw.StuckEvents > 0 || sw.SendFailed > 0);
+            var dev = summary is { } w
                 ? $"dev sent={w.Sent} confirmed={w.Confirmed} unconfirmed={w.Unconfirmed} confMs avg={w.LatencyAvgMs} max={w.LatencyMaxMs} reports={w.Reports} idxChanges={w.IdxChanges} idx={w.LastReportedIdx} sinceConfirmMs={w.SinceConfirmMs} pendingMs={w.PendingMs} stuck={w.StuckEvents} suppressed={w.Suppressed} sendFail={w.SendFailed} stale={fan.Stale}"
                 : "dev none";
-            ServiceLog.Info($"[lianli-wireless] chain {fan.Mac} path={path} {upload} {dev}");
+            anomaly |= deviceAnomaly;
+            if (anomaly)
+            {
+                ServiceLog.Info($"[lianli-wireless] chain {fan.Mac} path={path} {upload} {dev}");
+            }
         }
     }
 
@@ -1034,6 +1044,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         else
         {
             _healthUploadsFailed++;
+            st.DiagFailed++;
             // The upload paused the chain's playback, so it is not known to loop a window and live frames carry it.
             // Intent gets one attempt per event: a failure in a busy spell drops it until the spell ends, otherwise it retries.
             st.WindowFirstFrame = long.MinValue;
@@ -1208,6 +1219,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     {
         if (priority)
         {
+            st.DiagReverts++;
             // A real revert: the chain no longer plays its window, so it must not be held or covered during a spell.
             st.WindowFirstFrame = long.MinValue;
             st.IntentPending = true;

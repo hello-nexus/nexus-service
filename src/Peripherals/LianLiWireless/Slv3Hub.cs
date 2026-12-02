@@ -46,6 +46,8 @@ public sealed partial class Slv3Hub : IDisposable
 
     // Units seen bound to us in this session, so a USB unit that loses its binding to a receiver reset is told apart from one that was never ours.
     private readonly HashSet<string> _boundSeen = new(StringComparer.Ordinal);
+    // Units whose last observed master was ours; a release elsewhere (no master or another master with no reset to explain it) drops them.
+    private readonly HashSet<string> _lastMasterOurs = new(StringComparer.Ordinal);
 
     // Per USB unit: whether it was USB-owned at the last poll, and when it last arrived on USB. An arrival (from the
     // USB side, or a record seen going to USB-owned) is the only reset signal a rebind trusts; a unit unbound from L-Connect over USB shows none.
@@ -248,6 +250,15 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _wiredNoted.Remove(key);
             }
+            if (IsBoundToUsLocked(record))
+            {
+                _lastMasterOurs.Add(key);
+            }
+            else if (!Slv3Protocol.MacIsZero(record.MasterMac)
+                || !_wiredArrivedMs.TryGetValue(key, out var arrivedMs) || _nowMs() - arrivedMs > RebindResetWindowMs)
+            {
+                _lastMasterOurs.Remove(key);
+            }
         }
         // Departed units forget their last state, so a return counts afresh; old arrivals age out.
         _wiredLast.Keys.Where(k => !present.Contains(k)).ToList().ForEach(k => _wiredLast.Remove(k));
@@ -264,7 +275,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// </summary>
     private void RebindWiredLocked(string key, Slv3DeviceRecord record)
     {
-        if (!_boundSeen.Contains(key) || !(_owned.ContainsKey(key) || _userBoundWired.Contains(key))
+        if (!_boundSeen.Contains(key) || !_lastMasterOurs.Contains(key) || !(_owned.ContainsKey(key) || _userBoundWired.Contains(key))
             || !Slv3Protocol.MacIsZero(record.MasterMac) || _userUnbound.Contains(key) || _unboundHere.Contains(key)
             || _rebindGaveUp.Contains(key) || _deferredUnbinds.ContainsKey(key)
             || (_intents.TryGetValue(key, out var pending) && (pending.Unbinding || pending.Manual)))
@@ -989,6 +1000,7 @@ public sealed partial class Slv3Hub : IDisposable
         _userOps.Clear();
         _userBoundWired.Clear();
         _boundSeen.Clear();
+        _lastMasterOurs.Clear();
         _wiredLast.Clear();
         _wiredArrivedMs.Clear();
         _rebindStarts.Clear();
@@ -3582,6 +3594,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         _userBoundWired.Remove(key);
         _boundSeen.Remove(key);
+        _lastMasterOurs.Remove(key);
         _rebindGaveUp.Remove(key);
         _userOps[key] = (PendingUnbinding, _userOps.TryGetValue(key, out var begun) && begun.Op == PendingUnbinding ? begun.StartedMs : _nowMs());
         ReleaseIdentifyLocked(key, "unbind");
