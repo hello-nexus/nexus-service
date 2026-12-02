@@ -2458,6 +2458,33 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void Status_brightness_stays_the_users_setting_through_the_lock_fade_screen_off_and_a_reconnect()
+    {
+        var (hub, _, state, store, time) = LockRig();
+        Assert.Equal(70, hub.State.Brightness);
+
+        state.Set(true);
+        Step(hub, time, 2500);
+        Assert.Equal(70, hub.State.Brightness);
+        Step(hub, time, 5000);
+        Assert.True(hub.LockDimmed);
+        Assert.Equal(70, hub.State.Brightness);
+
+        state.Set(false);
+        Step(hub, time, 2500);
+        Assert.Equal(70, hub.State.Brightness);
+        Step(hub, time, 5000);
+
+        hub.SetEnabled(false);
+        Assert.Equal(70, hub.State.Brightness);
+        hub.Disconnect();
+        hub.EnsureConnected();
+
+        Assert.Equal(70, hub.State.Brightness);
+        Assert.Equal(70, store.Load().Tryx.Brightness);
+    }
+
+    [Fact]
     public void The_slideshow_holds_still_through_the_unlock_ramp()
     {
         var store = new InMemoryConfigStore();
@@ -3203,6 +3230,69 @@ public class TryxPanoramaHubTests
 
         Assert.Equal(SplitClipB, rig.Hub.Split.LeftMedia);
         Assert.Equal([SplitClipB], rig.Queued);
+    }
+
+    // Heartbeats once a second; returns, per second, whether the pair of clips changed and which area moved.
+    private static List<(long AtMs, bool Left, bool Right)> RunSelects(SplitShowRig rig, int seconds)
+    {
+        var changes = new List<(long, bool, bool)>();
+        var before = (rig.Hub.Split.LeftMedia, rig.Hub.Split.RightMedia);
+        var start = rig.Now;
+        for (var i = 0; i < seconds; i++)
+        {
+            rig.TickAt(1000);
+            var after = (rig.Hub.Split.LeftMedia, rig.Hub.Split.RightMedia);
+            if (after != before)
+            {
+                changes.Add((rig.Now - start, after.LeftMedia != before.LeftMedia, after.RightMedia != before.RightMedia));
+            }
+            before = after;
+        }
+        return changes;
+    }
+
+    [Fact]
+    public void Split_equal_intervals_switch_together_one_select_per_period()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Now = 10_000;
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Now += 2000;
+        rig.Hub.SetSplitSlideshow(2, Show());
+
+        var changes = RunSelects(rig, 60);
+
+        // Independent pacing from a 2 s offset would be 24 selects; aligned it is one per 5 s period.
+        Assert.Equal(12, changes.Count);
+        Assert.All(changes, c => Assert.True(c.Left && c.Right));
+    }
+
+    [Fact]
+    public void Split_ten_and_fifteen_second_slideshows_make_fewer_selects_than_independent_pacing()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Now = 60_000;
+        rig.Hub.SetSplitSlideshow(1, new TryxSlideshowConfig { Enabled = true, IntervalSec = 10, FinishVideos = false });
+        rig.Hub.SetSplitSlideshow(2, new TryxSlideshowConfig { Enabled = true, IntervalSec = 15, FinishVideos = false });
+
+        var changes = RunSelects(rig, 60);
+
+        // Independent pacing falls due at 10, 15, 20, 30, 40, 45, 50 and 60 s: 8 selects in a minute.
+        Assert.True(changes.Count < 8, $"selects: {changes.Count}");
+        Assert.Equal(6, changes.Count);
+    }
+
+    [Fact]
+    public void Split_single_slideshow_keeps_its_plain_hold_from_any_start()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipC);
+        rig.Now = 1000;
+        rig.Hub.SetSplitSlideshow(1, Show());
+
+        var changes = RunSelects(rig, 20);
+
+        Assert.Equal([5000L, 10_000L, 15_000L, 20_000L], changes.Select(c => c.AtMs).ToList());
+        Assert.All(changes, c => Assert.False(c.Right));
     }
 
     [Fact]

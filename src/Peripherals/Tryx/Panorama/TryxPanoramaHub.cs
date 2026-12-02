@@ -1108,9 +1108,17 @@ public sealed class TryxPanoramaHub : IDisposable
         var cur = _split;
         if (!cur.Left.SlideshowEnabled && !cur.Right.SlideshowEnabled) return;
         var now = NowMs();
-        var left = PickSplitClip(1, cur.LeftMedia, cur.RightMedia, now);
+        var dueLeft = _splitShows[0].IsDue(now);
+        var dueRight = _splitShows[1].IsDue(now);
+        if (!dueLeft && !dueRight) return;
+        // Every select redraws both areas on the panel, so when one area is due the other one, if its
+        // slideshow is on and has shown its clip for half its interval, moves in the same f200.
+        var both = cur.Left.SlideshowEnabled && cur.Right.SlideshowEnabled;
+        var pullLeft = both && !dueLeft && _splitShows[0].HeldHalfInterval(now);
+        var pullRight = both && !dueRight && _splitShows[1].HeldHalfInterval(now);
+        var left = dueLeft || (dueRight && pullLeft) ? PickSplitClip(1, cur.LeftMedia, cur.RightMedia, now, force: true) : null;
         // The right pick sees the left's new clip, so a tick never puts one clip on both areas.
-        var right = PickSplitClip(2, cur.RightMedia, left ?? cur.LeftMedia, now);
+        var right = dueRight || (dueLeft && pullRight) ? PickSplitClip(2, cur.RightMedia, left ?? cur.LeftMedia, now, force: true) : null;
         if (left is null && right is null) return;
         // Committed only once the panel took the f200, so a failed send leaves the state matching the screen;
         // the pacer has already pushed its deadline out, so the next try is a full interval later (under
@@ -1131,10 +1139,10 @@ public sealed class TryxPanoramaHub : IDisposable
     // The next clip for one area, or null while it holds. The pacer walks the area's whole section (a stable
     // set, so a shuffle lap stays whole) and steps over the clip the other area shows when that leaves a
     // choice; a clip outside the section moves to the section's first clip even when that is the only one.
-    private string? PickSplitClip(int area, string current, string otherCurrent, long now)
+    private string? PickSplitClip(int area, string current, string otherCurrent, long now, bool force = false)
     {
         IReadOnlyList<string>? library = null;
-        var pick = _splitShows[area - 1].Tick(() => library = ListSplitMediaFor(area), now, otherCurrent);
+        var pick = _splitShows[area - 1].Tick(() => library = ListSplitMediaFor(area), now, otherCurrent, force);
         if (library is { Count: > 0 } && !library.Contains(current)) return library[0];
         return pick;
     }
@@ -1545,10 +1553,18 @@ public sealed class TryxPanoramaHub : IDisposable
         FinishVideos = a.SlideshowFinishVideos,
     };
 
+    // The two areas keep to a shared grid only while both cycle; with one on, its timing is the plain hold.
+    private void AlignSplitShows(TryxSplitSettings s)
+    {
+        var both = s.Left.SlideshowEnabled && s.Right.SlideshowEnabled;
+        foreach (var show in _splitShows) show.SetAligned(both);
+    }
+
     private void ConfigureSplitShows(TryxSplitSettings s)
     {
         _splitShows[0].Configure(SplitSlideshowConfig(s.Left), s.LeftMedia, ListSplitMediaFor(1), NowMs());
         _splitShows[1].Configure(SplitSlideshowConfig(s.Right), s.RightMedia, ListSplitMediaFor(2), NowMs());
+        AlignSplitShows(s);
     }
 
     // After every split commit: a changed slideshow setting reconfigures that area's pacer; otherwise a
@@ -1558,6 +1574,7 @@ public sealed class TryxPanoramaHub : IDisposable
     {
         SyncArea(0, cur.Left, next.Left, cur.LeftMedia, next.LeftMedia);
         SyncArea(1, cur.Right, next.Right, cur.RightMedia, next.RightMedia);
+        AlignSplitShows(next);
 
         void SyncArea(int i, TryxSplitAreaSettings c, TryxSplitAreaSettings n, string curMedia, string nextMedia)
         {

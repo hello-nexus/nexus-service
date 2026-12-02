@@ -43,6 +43,9 @@ public sealed class TryxSlideshow
     // the lap runs out; a lap never opens on the clip just shown.
     private List<string> _lap = new();
     private int _lapPos = -1;
+    // Split areas that both cycle phase-align their deadlines to whole multiples of their own interval, so
+    // equal intervals fall due together and one select moves both. Off, timing is exactly the plain hold.
+    private bool _aligned;
 
     public TryxSlideshow(Func<string, double> durationSec, Func<double>? random = null)
     {
@@ -70,8 +73,42 @@ public sealed class TryxSlideshow
             _lapPos = -1;
             var foreign = IndexOf(library, current) < 0;
             _startMs = nowMs;
-            _deadlineMs = _config.Enabled && !wasEnabled && foreign ? nowMs : nowMs + HoldMsLocked(current);
+            _deadlineMs = _config.Enabled && !wasEnabled && foreign ? nowMs : AlignLocked(nowMs + HoldMsLocked(current));
         }
+    }
+
+    /// <summary>Turns phase alignment on or off; switching it on moves a pending deadline onto the grid.</summary>
+    public void SetAligned(bool on)
+    {
+        lock (_lock)
+        {
+            if (_aligned == on) return;
+            _aligned = on;
+            if (on && _deadlineMs != long.MaxValue) _deadlineMs = AlignLocked(_deadlineMs);
+        }
+    }
+
+    /// <summary>True when the hold has run out (the slideshow is on and its deadline passed).</summary>
+    public bool IsDue(long nowMs)
+    {
+        lock (_lock) return _config.Enabled && nowMs >= _deadlineMs;
+    }
+
+    /// <summary>True when the clip on screen has been shown for at least half the interval.</summary>
+    public bool HeldHalfInterval(long nowMs)
+    {
+        lock (_lock) return _config.Enabled && nowMs - _startMs >= _config.IntervalSec * 500L;
+    }
+
+    // The first grid point at or after the deadline, less half an interval of slack unless a clip plays
+    // whole (cutting a video short is worse than a late switch).
+    private long AlignLocked(long deadline)
+    {
+        if (!_aligned || !_config.Enabled) return deadline;
+        var interval = _config.IntervalSec * 1000L;
+        var slack = _config.FinishVideos ? 0 : interval / 2;
+        var t = deadline - slack;
+        return (t + interval - 1) / interval * interval;
     }
 
     /// <summary>A clip (or preset) was just put on screen: hold it for a full interval.</summary>
@@ -81,7 +118,7 @@ public sealed class TryxSlideshow
         {
             _current = current;
             _startMs = nowMs;
-            _deadlineMs = nowMs + HoldMsLocked(current);
+            _deadlineMs = AlignLocked(nowMs + HoldMsLocked(current));
         }
     }
 
@@ -93,7 +130,7 @@ public sealed class TryxSlideshow
         lock (_lock)
         {
             if (!string.Equals(_current, name, StringComparison.Ordinal) || _deadlineMs == long.MaxValue) return;
-            var deadline = _startMs + HoldMsLocked(name);
+            var deadline = AlignLocked(_startMs + HoldMsLocked(name));
             if (deadline > _deadlineMs && nowMs < _deadlineMs) _deadlineMs = deadline;
         }
     }
@@ -101,15 +138,15 @@ public sealed class TryxSlideshow
     /// <summary>The clip to switch to now, or null while the current one still holds, the
     /// slideshow is off, or the library has fewer than two clips. The caller selects it and
     /// re-arms through <see cref="Rearm"/>. <paramref name="library"/> is only read once due.</summary>
-    public string? Tick(Func<IReadOnlyList<string>> library, long nowMs, string? avoid = null)
+    public string? Tick(Func<IReadOnlyList<string>> library, long nowMs, string? avoid = null, bool force = false)
     {
         lock (_lock)
         {
-            if (!_config.Enabled || nowMs < _deadlineMs) return null;
+            if (!_config.Enabled || (!force && nowMs < _deadlineMs)) return null;
             // Push the deadline out first so a failed select, or a library with nothing to
             // cycle, is re-checked at the interval cadence rather than every heartbeat.
             _startMs = nowMs;
-            _deadlineMs = nowMs + _config.IntervalSec * 1000L;
+            _deadlineMs = AlignLocked(nowMs + _config.IntervalSec * 1000L);
             var clips = library();
             if (clips.Count < 2) return null;
             var next = _config.Shuffle ? NextShuffledLocked(clips) : NextInOrderLocked(clips);
