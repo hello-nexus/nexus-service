@@ -274,6 +274,107 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         Assert.Equal(new[] { "b.example.com" }, dto.Pending.Hosts);
     }
 
+    [Fact]
+    public void A_recreated_widget_does_not_inherit_the_old_ones_approvals()
+    {
+        _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com" }));
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        _approvals.Approve(entry, null, null, all: true);
+        // Simulate a delete that lost the registry entry but left the approval (folder removed by hand).
+        Directory.Delete(entry.RootPath, recursive: true);
+        _registry.Refresh();
+        Assert.True(_store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com" })).Ok);
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var fresh));
+        Assert.Equal(new[] { "a.example.com" }, _approvals.State(fresh).PendingHosts);
+    }
+
+    [Fact]
+    public void A_folder_without_a_manifest_does_not_block_the_name()
+    {
+        var debris = _dir.Dir("apps-wingman/local.wingman.cpu");
+        File.WriteAllText(Path.Combine(debris, "widget.mjs"), "leftover");
+        Assert.True(_store.Create(null, Spec()).Ok);
+        Assert.True(_registry.TryGet("local.wingman.cpu", out _));
+    }
+
+    [Fact]
+    public void Delete_clears_approvals_even_when_the_folder_cannot_be_removed()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com" }));
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        _approvals.Approve(entry, null, null, all: true);
+        // A read-only parent makes removing the widget folder fail.
+        File.SetUnixFileMode(_wingmanRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.False(_store.Delete("local.wingman.cpu").Ok);
+        }
+        finally
+        {
+            File.SetUnixFileMode(_wingmanRoot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        Assert.Empty(_config.Load().WingmanWidgetApprovals);
+    }
+
+    [Fact]
+    public async Task Parallel_updates_get_distinct_versions()
+    {
+        _store.Create(null, Spec());
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
+            Task.Run(() => _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Description = "d" + i }))));
+        Assert.All(results, r => Assert.True(r.Ok, string.Join("; ", r.Errors)));
+        Assert.Equal(8, results.Select(r => r.Version).Distinct().Count());
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        Assert.Equal("1.0.8", entry.Manifest.Version);
+    }
+
+    [Fact]
+    public async Task An_update_racing_a_delete_never_resurrects_the_widget()
+    {
+        _store.Create(null, Spec());
+        var update = Task.Run(() => _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Description = "x" }));
+        var delete = Task.Run(() => _store.Delete("local.wingman.cpu"));
+        await Task.WhenAll(update, delete);
+        if ((await delete).Ok)
+        {
+            Assert.False(_registry.TryGet("local.wingman.cpu", out _));
+            Assert.False(File.Exists(Path.Combine(_wingmanRoot, "local.wingman.cpu", "manifest.json")));
+        }
+    }
+
+    [Fact]
+    public void Writes_refuse_to_go_through_a_link()
+    {
+        _store.Create(null, Spec());
+        var outside = _dir.Dir("outside");
+        var dir = Path.Combine(_wingmanRoot, "local.wingman.cpu");
+        Directory.Delete(dir, recursive: true);
+        Directory.CreateSymbolicLink(dir, outside);
+        var result = _store.Create(null, Spec());
+        Assert.False(File.Exists(Path.Combine(outside, "widget.mjs")));
+        Assert.True(!result.Ok || !File.Exists(Path.Combine(outside, "manifest.json")));
+    }
+
+    [Fact]
+    public async Task Concurrent_registry_refreshes_never_show_an_empty_registry()
+    {
+        _store.Create(null, Spec());
+        var stop = false;
+        var empty = 0;
+        var reader = Task.Run(() =>
+        {
+            while (!Volatile.Read(ref stop))
+            {
+                if (!_registry.TryGet("local.wingman.cpu", out _)) Interlocked.Increment(ref empty);
+            }
+        });
+        for (var i = 0; i < 200; i++) _registry.Refresh();
+        Volatile.Write(ref stop, true);
+        await reader;
+        Assert.Equal(0, empty);
+    }
+
     private sealed class StubFactory : IHttpClientFactory
     {
         public HttpClient CreateClient(string name) => new(new OkHandler(), disposeHandler: false);

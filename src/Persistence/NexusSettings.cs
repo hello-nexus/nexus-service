@@ -225,6 +225,13 @@ public sealed class NexusSettings
     public AiIntegrationSettings AiIntegration { get; set; } = new();
 }
 
+/// <summary>Hosts (net.fetch entries) and dispatch actions the user approved for one Wingman-authored widget.</summary>
+public sealed class WingmanWidgetApprovalRecord
+{
+    public List<string> Hosts { get; set; } = new();
+    public List<string> Actions { get; set; } = new();
+}
+
 /// <summary>
 /// AI Integration: an in-process MCP (Model Context Protocol) server an AI
 /// client can connect to for read/write access to this PC's hardware. Master
@@ -233,13 +240,6 @@ public sealed class NexusSettings
 /// and is read live on every tool call, so a toggle flip takes effect on the
 /// next call with no restart.
 /// </summary>
-/// <summary>Hosts (net.fetch entries) and dispatch actions the user approved for one Wingman-authored widget.</summary>
-public sealed class WingmanWidgetApprovalRecord
-{
-    public List<string> Hosts { get; set; } = new();
-    public List<string> Actions { get; set; } = new();
-}
-
 public sealed class AiIntegrationSettings
 {
     public bool Enabled { get; set; }

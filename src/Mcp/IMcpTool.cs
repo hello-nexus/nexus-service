@@ -50,6 +50,10 @@ public interface IMcpTool
     /// actionable tool result.
     /// </summary>
     Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct);
+
+    /// <summary>The arguments as recorded in the audit trail. A tool that takes bulky payloads overrides
+    /// this so the history database and the console log hold a summary, not the payload.</summary>
+    string AuditArgsJson(JsonElement? args) => args is { } a ? a.GetRawText() : "{}";
 }
 
 /// <summary>Result of running an <see cref="IMcpTool"/>: the text that becomes

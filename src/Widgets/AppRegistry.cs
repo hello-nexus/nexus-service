@@ -20,9 +20,9 @@ namespace Nexus.Service.Widgets;
 public sealed class AppRegistry
 {
     private readonly Func<IReadOnlyList<AppInstallPaths.Root>> _rootsProvider;
-    private readonly ConcurrentDictionary<string, AppEntry> _entries =
-        new(StringComparer.Ordinal);
-    private int _loaded;
+    private readonly object _loadGate = new();
+    // Replaced whole on every scan, so a reader holds either the old set or the new one, never a half-filled one.
+    private volatile ConcurrentDictionary<string, AppEntry>? _entries;
 
     public AppRegistry() : this(() => AppInstallPaths.Enumerate()) { }
 
@@ -36,38 +36,43 @@ public sealed class AppRegistry
 
     public IReadOnlyCollection<AppEntry> All()
     {
-        EnsureLoaded();
-        return (IReadOnlyCollection<AppEntry>)_entries.Values;
+        return (IReadOnlyCollection<AppEntry>)Current().Values;
     }
 
     public bool TryGet(string id, out AppEntry entry)
     {
-        EnsureLoaded();
-        return _entries.TryGetValue(id, out entry!);
+        return Current().TryGetValue(id, out entry!);
     }
 
     public void Refresh()
     {
-        _entries.Clear();
-        Volatile.Write(ref _loaded, 0);
-        EnsureLoaded();
-    }
-
-    private void EnsureLoaded()
-    {
-        if (Volatile.Read(ref _loaded) == 1) return;
-        lock (_entries)
+        lock (_loadGate)
         {
-            if (Volatile.Read(ref _loaded) == 1) return;
-            foreach (var root in _rootsProvider())
-            {
-                LoadRoot(root);
-            }
-            Volatile.Write(ref _loaded, 1);
+            _entries = Scan();
         }
     }
 
-    private void LoadRoot(AppInstallPaths.Root root)
+    private ConcurrentDictionary<string, AppEntry> Current()
+    {
+        var current = _entries;
+        if (current is not null) return current;
+        lock (_loadGate)
+        {
+            return _entries ??= Scan();
+        }
+    }
+
+    private ConcurrentDictionary<string, AppEntry> Scan()
+    {
+        var entries = new ConcurrentDictionary<string, AppEntry>(StringComparer.Ordinal);
+        foreach (var root in _rootsProvider())
+        {
+            LoadRoot(root, entries);
+        }
+        return entries;
+    }
+
+    private static void LoadRoot(AppInstallPaths.Root root, ConcurrentDictionary<string, AppEntry> entries)
     {
         if (!Directory.Exists(root.Path)) return;
         foreach (var dir in Directory.EnumerateDirectories(root.Path))
@@ -127,7 +132,7 @@ public sealed class AppRegistry
                 // First write wins. Roots are enumerated in shadowing order
                 // (user, then bundled), so later roots cannot overwrite
                 // an entry from a higher-precedence root.
-                _entries.TryAdd(manifest.Id, entry);
+                entries.TryAdd(manifest.Id, entry);
             }
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
             {

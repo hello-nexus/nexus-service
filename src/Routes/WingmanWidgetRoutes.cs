@@ -1,6 +1,7 @@
+using System.Text.Json;
+using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
-using Nexus.Service.Auth;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Serialization;
@@ -12,7 +13,7 @@ namespace Nexus.Service.Routes;
 /// <summary>
 /// Wingman-authored widgets: list with pending and approved capabilities, approve, revoke, delete (desktop
 /// bearer auth only, so a panel client cannot approve its own access) and the error intake the web host
-/// posts to (panel-reachable, because a kiosk renders the widget).
+/// posts to (desktop auth too: its text reaches a model that holds write tools).
 /// </summary>
 public static class WingmanWidgetRoutes
 {
@@ -69,20 +70,50 @@ public static class WingmanWidgetRoutes
             return Results.Json(response, AppJsonContext.Default.WingmanWidgetErrorsResponse);
         });
 
-        app.MapPost("/apps-api/wingman/errors/{id}", (string id, WingmanWidgetErrorReport body, WingmanWidgetStore store) =>
+        app.MapPost("/apps-api/wingman/errors/{id}", async (string id, HttpContext ctx, WingmanWidgetStore store) =>
         {
             // Only Wingman widgets are tracked; any other app id is not an error to the caller.
             if (!store.TryGet(id, out _))
             {
                 return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
             }
-            if (!store.Errors.Add(id, body))
+            var report = await ReadCappedAsync(ctx);
+            if (report is null)
+            {
+                return Results.Json(ApiResponse.Fail("body missing, malformed or over the size cap"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status413PayloadTooLarge);
+            }
+            if (!store.Errors.Add(id, report))
             {
                 return Results.Json(ApiResponse.Fail("unknown kind or empty message"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
             store.NotifyError(id);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
-        }).AllowPanel();
+        });
+    }
+
+    private const int MaxReportBytes = 4096;
+
+    /// <summary>Reads at most <see cref="MaxReportBytes"/> of the body, so a large post is refused before it is buffered. Null when over the cap or not a report.</summary>
+    private static async Task<WingmanWidgetErrorReport?> ReadCappedAsync(HttpContext ctx)
+    {
+        if (ctx.Request.ContentLength is > MaxReportBytes) return null;
+        var buffer = new byte[MaxReportBytes + 1];
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var n = await ctx.Request.Body.ReadAsync(buffer.AsMemory(read), ctx.RequestAborted);
+            if (n == 0) break;
+            read += n;
+        }
+        if (read > MaxReportBytes) return null;
+        try
+        {
+            return JsonSerializer.Deserialize(buffer.AsSpan(0, read), AppJsonContext.Default.WingmanWidgetErrorReport);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static IResult NotFound() =>

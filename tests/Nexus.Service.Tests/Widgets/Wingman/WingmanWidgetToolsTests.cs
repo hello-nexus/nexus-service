@@ -12,12 +12,14 @@ namespace Nexus.Service.Tests.Widgets.Wingman;
 public sealed class WingmanWidgetToolsTests : IDisposable
 {
     private readonly TempDir _dir = new();
-    private readonly WingmanAuthoringGate _gate = new() { Active = true };
+    private readonly WingmanAuthoringGate _gate = new();
     private readonly WingmanWidgetStore _store;
     private readonly IMcpTool[] _tools;
+    private readonly string _jobToken;
 
     public WingmanWidgetToolsTests()
     {
+        _jobToken = _gate.Open();
         var wingmanRoot = _dir.Dir("apps-wingman");
         var config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
         var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(wingmanRoot, AppInstallPaths.Source.Wingman) });
@@ -140,7 +142,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     [Fact]
     public async Task Tools_refuse_to_run_while_the_provider_does_not_support_authoring()
     {
-        _gate.Active = false;
+        _gate.Close();
         var result = await Call("create_widget", CreateArgs());
         Assert.True(result.IsError);
         Assert.Contains("Wingman Cloud", result.Text);
@@ -154,14 +156,40 @@ public sealed class WingmanWidgetToolsTests : IDisposable
             _tools.Append(new StubReadTool()).ToArray(),
             new TestableConfigStore(Path.Combine(_dir.Root, "scope.json")), new LoggingMcpAuditSink());
 
-        _gate.Active = false;
+        _gate.Close();
         Assert.Equal(new[] { "get_sensors" }, WingmanToolScope.Select(registry).Select(t => t.Name).ToArray());
 
-        _gate.Active = true;
+        _gate.Open();
         var open = WingmanToolScope.Select(registry).Select(t => t.Name).ToHashSet();
         Assert.Contains("create_widget", open);
         Assert.Contains("get_widget_authoring_guide", open);
         Assert.Contains("get_sensors", open);
+    }
+
+    [Fact]
+    public void Http_callers_need_the_running_jobs_token()
+    {
+        var tool = (IWingmanAuthoringTool)Tool("create_widget");
+        Assert.True(tool.AcceptsToken(_jobToken));
+        Assert.False(tool.AcceptsToken(null));
+        Assert.False(tool.AcceptsToken("the-ai-integration-token"));
+        _gate.Close();
+        Assert.False(tool.AcceptsToken(_jobToken));
+        var next = _gate.Open();
+        Assert.NotEqual(_jobToken, next);
+        Assert.False(tool.AcceptsToken(_jobToken));
+    }
+
+    [Fact]
+    public void Audit_args_replace_the_widget_source_with_its_length_and_hash()
+    {
+        var args = JsonSerializer.SerializeToElement(CreateArgs());
+        var audit = ((IMcpTool)Tool("create_widget")).AuditArgsJson(args);
+        Assert.DoesNotContain("__nexusRuntime", audit);
+        Assert.Contains("chars, sha256", audit);
+        Assert.Contains("CPU Chart", audit);
+        // A tool with no override records its arguments unchanged.
+        Assert.Contains("__nexusRuntime", ((IMcpTool)new StubReadTool()).AuditArgsJson(args));
     }
 
     [Fact]

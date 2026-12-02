@@ -107,6 +107,9 @@ public static class AppInstallPaths
             if (string.IsNullOrEmpty(appData))
                 return;
             SecureDir(Path.Combine(appData, "apps"));
+#if DEV_TOOLS
+            SecureDir(Path.Combine(appData, WingmanDirName));
+#endif
         }
         catch { /* never block startup on an ACL failure */ }
     }

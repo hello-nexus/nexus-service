@@ -47,7 +47,7 @@ create_widget / update_widget FIELDS
 - code: the full widget.mjs source (max 128 KiB).
 
 APPROVAL
-Display widgets (sensors, charts, local state, app data) run immediately. Internet hosts and device actions are accepted but INERT until the user approves them in Nexus: net.fetch calls and dispatch calls are refused with "waiting for the user's approval". When you declare any, tell the user plainly which hosts and actions need approval, and render a sensible empty state meanwhile (the call result is an error, not data). An update that adds hosts or actions needs approval again for the new ones only.
+Display widgets (sensors, charts, local state, app data) run immediately. Internet hosts and device actions are accepted but INERT until the user approves them in Nexus: net.fetch calls and dispatch calls are refused with "waiting for the user's approval". When you declare any, tell the user plainly which hosts and actions need approval, and render a sensible empty state meanwhile (the call result is an error, not data). Approvals carry over across code updates: an update that adds hosts or actions needs approval for the new ones only. A host or action you drop loses its approval.
 
 WORKFLOW
 1. create_widget (it validates; fix every listed error and call again). On success it is added to the dashboard the user is on, unless place is false.

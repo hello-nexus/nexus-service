@@ -31,6 +31,36 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
     public abstract string InputSchemaJson { get; }
     public McpCapability Capability => McpCapability.Widgets;
     public bool Active => _gate.Active;
+    public bool AcceptsToken(string? jobToken) => _gate.Accepts(jobToken);
+
+    /// <summary>The widget source can be 128 KiB; the audit trail keeps its length and a short hash instead.</summary>
+    public string AuditArgsJson(JsonElement? args)
+    {
+        if (args is not { ValueKind: JsonValueKind.Object } obj)
+        {
+            return "{}";
+        }
+        using var stream = new MemoryStream();
+        using (var w = new Utf8JsonWriter(stream))
+        {
+            w.WriteStartObject();
+            foreach (var prop in obj.EnumerateObject())
+            {
+                if (prop.Name == "code" && prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    var code = prop.Value.GetString() ?? "";
+                    var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(code)))[..8].ToLowerInvariant();
+                    w.WriteString("code", $"[{code.Length} chars, sha256 {hash}]");
+                }
+                else
+                {
+                    prop.WriteTo(w);
+                }
+            }
+            w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
 
     protected abstract Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct);
 
@@ -293,7 +323,7 @@ public sealed class UpdateWidgetTool : WidgetToolBase
 
     public override string Name => "update_widget";
     public override string Title => "Update Widget";
-    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Hosts or actions it newly adds wait for the user's approval.";
+    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Existing approvals carry over; only hosts or actions it newly adds wait for the user's approval.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>

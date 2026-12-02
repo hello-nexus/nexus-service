@@ -43,7 +43,7 @@ public sealed class McpToolRegistry
                            $"Enable it to use the {tool.Name} tool.";
             if (!tool.ReadOnly)
             {
-                _audit.Record(new McpAuditEntry(tool.Name, ArgsToJson(args), false, message, DateTimeOffset.UtcNow));
+                _audit.Record(new McpAuditEntry(tool.Name, tool.AuditArgsJson(args), false, message, DateTimeOffset.UtcNow));
             }
             return McpToolExecutionResult.Error(message);
         }
@@ -57,7 +57,7 @@ public sealed class McpToolRegistry
         {
             if (!tool.ReadOnly)
             {
-                _audit.Record(new McpAuditEntry(tool.Name, ArgsToJson(args), false, ex.Message, DateTimeOffset.UtcNow));
+                _audit.Record(new McpAuditEntry(tool.Name, tool.AuditArgsJson(args), false, ex.Message, DateTimeOffset.UtcNow));
             }
             throw new McpToolExecutionException(tool.Name, ex);
         }
@@ -65,12 +65,11 @@ public sealed class McpToolRegistry
         if (!tool.ReadOnly)
         {
             _audit.Record(new McpAuditEntry(
-                tool.Name, ArgsToJson(args), !result.IsError, result.IsError ? result.Text : null, DateTimeOffset.UtcNow));
+                tool.Name, tool.AuditArgsJson(args), !result.IsError, result.IsError ? result.Text : null, DateTimeOffset.UtcNow));
         }
         return result;
     }
 
-    private static string ArgsToJson(JsonElement? args) => args is { } a ? a.GetRawText() : "{}";
 }
 
 /// <summary>

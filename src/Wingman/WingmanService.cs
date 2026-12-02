@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Mcp;
@@ -45,7 +46,6 @@ public sealed class WingmanService
         _store = store;
         _tools = tools;
         _stream = stream;
-        _gate.Active = Resolve().Provider.SupportsAuthoring;
     }
 
     public WingmanStreamStore Stream => _stream;
@@ -235,7 +235,6 @@ public sealed class WingmanService
             s.AiIntegration.WingmanModel = model;
             s.AiIntegration.WingmanEffort = effort;
         });
-        _gate.Active = provider.SupportsAuthoring;
         return null;
     }
 
@@ -290,8 +289,8 @@ public sealed class WingmanService
             Volatile.Write(ref _pending, new WingmanPending { Id = id, Question = text.Trim(), StartedAt = DateTimeOffset.UtcNow });
             var history = WingmanPrompt.BuildContext(_stream.Recent(WingmanPrompt.MaxContextExchanges * 2));
             var snapshot = await BuildSnapshotAsync(jobCts.Token).ConfigureAwait(false);
-            _gate.Active = provider.SupportsAuthoring;
-            var job = new WingmanJob(text.Trim(), WingmanPrompt.For(provider.SupportsAuthoring), history, model, effort, _tools, snapshot, WingmanToolScope.Select(_tools));
+            var authoringToken = provider.SupportsAuthoring ? _gate.Open() : null;
+            var job = new WingmanJob(text.Trim(), WingmanPrompt.For(provider.SupportsAuthoring), history, model, effort, _tools, snapshot, WingmanToolScope.Select(_tools), authoringToken);
             var started = Stopwatch.StartNew();
             WingmanJobResult result;
             try
@@ -312,6 +311,15 @@ public sealed class WingmanService
             {
                 result.Error = null;
                 result.Answer = "";
+            }
+            // The stream is persisted and shown to the user: keep widget source out of it.
+            foreach (var action in result.Actions)
+            {
+                if (_tools.TryGetTool(action.Tool, out var called) && called is IWingmanAuthoringTool authoring)
+                {
+                    using var summary = JsonDocument.Parse(authoring.AuditArgsJson(action.Args));
+                    action.Args = summary.RootElement.Clone();
+                }
             }
             var (answer, options) = WingmanPrompt.ExtractOptions(result.Answer);
 
@@ -341,6 +349,7 @@ public sealed class WingmanService
         }
         finally
         {
+            _gate.Close();
             lock (_jobGate)
             {
                 _jobCts = null;
