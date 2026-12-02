@@ -191,6 +191,7 @@ public sealed class WingmanService
                 Id = p.Id,
                 Label = p.Label,
                 Available = p.IsAvailable,
+                SupportsAuthoring = p.SupportsAuthoring,
                 Models = p.Models.ToList(),
             });
         }

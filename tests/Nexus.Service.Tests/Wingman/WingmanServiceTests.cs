@@ -46,6 +46,17 @@ public sealed class WingmanServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Status_reports_which_providers_can_author_widgets()
+    {
+        var service = NewService(NewStore(), new FakeProvider("cloud", "m") { Authoring = true }, new FakeProvider("ollama", "q"));
+
+        var status = await service.GetStatusAsync();
+
+        Assert.True(status.Providers.Single(p => p.Id == "cloud").SupportsAuthoring);
+        Assert.False(status.Providers.Single(p => p.Id == "ollama").SupportsAuthoring);
+    }
+
+    [Fact]
     public async Task Switching_provider_selects_that_providers_default_model_and_persists()
     {
         var store = NewStore();
@@ -589,6 +600,8 @@ public sealed class WingmanServiceTests : IDisposable
         public string Label => Id;
         public bool Available { get; set; } = true;
         public bool IsAvailable => Available;
+        public bool Authoring { get; set; }
+        public bool SupportsAuthoring => Authoring;
         public string DefaultModel { get; }
         public IReadOnlyList<WingmanModelDto> Models { get; }
         public WingmanJobResult Result { get; set; } = new() { Answer = "ok" };
