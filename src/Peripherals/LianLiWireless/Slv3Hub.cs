@@ -2848,7 +2848,7 @@ public sealed partial class Slv3Hub : IDisposable
 
         Diag.EndPoll(nowMs, gotList: true);
         ExpireChainsLocked(nowMs);
-        DeviceWatch.Check(nowMs, key => _knownChains.TryGetValue(key, out var k) && IsBoundToUsLocked(k.Record), ServiceLog.Info);
+        DeviceWatch.Check(nowMs, key => _knownChains.TryGetValue(key, out var k) && IsBoundToUsLocked(k.Record), ServiceLog.Info, TxThrottled);
 
         // Page estimate follows the larger of the reply's count and the tracked
         // set, so a partial report can't shrink the next read below the full list.

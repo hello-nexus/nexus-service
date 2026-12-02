@@ -226,7 +226,7 @@ public class Slv3DeviceWatchTests
         watch.NoteSent(Mac, "01020304", 1_000);
         watch.NoteReported(Mac, "FFFFFFFF", 1_200, log.Add);
         watch.Check(4_100, Bound, log.Add);
-        Assert.Single(log);
+        Assert.Single(log, l => l.Contains("STUCK"));
         Assert.Equal(0, watch.Take(Mac, 4_100)!.Value.Confirmed);
     }
 
@@ -422,5 +422,103 @@ public class Slv3DeviceWatchTests
         watch.Check(2_500, Bound, log.Add);
         watch.Remove(Mac, 3_000, log.Add);
         Assert.Contains(log, l => l.StartsWith("[slv3-gap]") && l.Contains("endedBy=drop") && l.Contains("durMs=2000"));
+    }
+
+    private static Slv3DeviceWatch ShowingWindow(List<string> log, long reportedAt = 1_000)
+    {
+        var watch = new Slv3DeviceWatch();
+        watch.NoteSent(Mac, "02080801", reportedAt - 100);
+        watch.NoteReported(Mac, "02080801", reportedAt, log.Add);
+        return watch;
+    }
+
+    [Fact]
+    public void Early_resend_fires_once_for_an_unechoed_regular_upload()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.Check(5_000 + Slv3DeviceWatch.EarlyResendAfterMs - 1, Bound, log.Add);
+        Assert.False(watch.TakeResend(Mac, out _));
+        watch.Check(5_000 + Slv3DeviceWatch.EarlyResendAfterMs, Bound, log.Add);
+        Assert.True(watch.TakeResend(Mac, out var priority));
+        Assert.True(priority);
+        Assert.Single(log, l => l.StartsWith("[slv3-early-resend]"));
+        watch.Check(5_000 + Slv3DeviceWatch.EarlyResendAfterMs + Slv3DeviceWatch.ResendMinIntervalMs + 500, Bound, log.Add);
+        Assert.False(watch.TakeResend(Mac, out _));
+    }
+
+    [Fact]
+    public void Early_resend_does_not_fire_when_echoed_in_time()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.NoteReported(Mac, "02080802", 5_400, log.Add);
+        watch.Check(9_000, Bound, log.Add);
+        Assert.False(watch.TakeResend(Mac, out _));
+    }
+
+    [Fact]
+    public void Early_resend_does_not_fire_for_a_priority_upload()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.NoteForcedStart(Mac, "02080802", 12, "done-priority", 5_000, log.Add);
+        watch.Check(9_000, Bound, log.Add);
+        Assert.False(watch.TakeResend(Mac, out _));
+        Assert.DoesNotContain(log, l => l.StartsWith("[slv3-early-resend]"));
+    }
+
+    [Fact]
+    public void Early_resend_does_not_fire_during_a_busy_spell()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.Check(9_000, Bound, log.Add, txThrottled: true);
+        Assert.False(watch.TakeResend(Mac, out _));
+    }
+
+    [Fact]
+    public void Early_resend_does_not_fire_for_an_unbound_chain_or_a_reverted_one()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.Check(9_000, _ => false, log.Add);
+        Assert.False(watch.TakeResend(Mac, out _));
+        watch.NoteReported(Mac, "00000000", 9_100, log.Add);
+        Assert.True(watch.TakeResend(Mac, out _));
+        watch.Check(20_000, Bound, log.Add);
+        Assert.False(watch.TakeResend(Mac, out _));
+    }
+
+    [Fact]
+    public void Early_resend_waits_out_the_minimum_interval_after_a_resend()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteReported(Mac, "00000000", 2_000, log.Add);
+        Assert.True(watch.TakeResend(Mac, out _));
+        watch.NoteReported(Mac, "02080802", 2_300, log.Add);
+        watch.NoteSent(Mac, "02080803", 2_400);
+        watch.Check(3_500, Bound, log.Add);
+        Assert.False(watch.TakeResend(Mac, out _));
+        watch.Check(2_000 + Slv3DeviceWatch.ResendMinIntervalMs, Bound, log.Add);
+        Assert.True(watch.TakeResend(Mac, out _));
+    }
+
+    [Fact]
+    public void Early_resend_is_asked_for_only_once_per_upload()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.Check(6_100, Bound, log.Add);
+        watch.Check(6_200, Bound, log.Add);
+        Assert.True(watch.TakeResend(Mac, out _));
+        Assert.False(watch.TakeResend(Mac, out _));
     }
 }

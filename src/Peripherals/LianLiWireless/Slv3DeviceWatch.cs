@@ -64,6 +64,12 @@ internal sealed class Slv3DeviceWatch
         public long ForcedWindowStartMs;
         public int ForcedLines;
         public bool ResendPending;
+        // Window index of the last priority upload, so the early resend never re-fires on its own resend.
+        public string PriorityIdx = "";
+        // Send time of the newest upload an early resend was already asked for.
+        public long EarlyHandledSentMs;
+        public long EarlyWindowStartMs;
+        public int EarlyLines;
         // Set by a revert, not by a stall-end replay: only a revert earns late passes outside the air budget.
         public bool ResendPriority;
         public readonly int[] RingPackets = new int[SentRingSize];
@@ -80,6 +86,14 @@ internal sealed class Slv3DeviceWatch
     internal const long ResendMinIntervalMs = 3_000;
 
     private const int RevertLinesPerWindow = 10;
+
+    /// <summary>
+    /// A regular window upload still unechoed this long is re-sent as a priority upload. Echoes land in well under this,
+    /// and the resend still needs its own upload and echo time inside the margin the window leaves before the chain reverts.
+    /// </summary>
+    internal const long EarlyResendAfterMs = 1_000;
+
+    private const int EarlyLinesPerWindow = 10;
 
     internal const long ReplayAllMinIntervalMs = 60_000;
     private long? _lastReplayAllMs;
@@ -161,6 +175,7 @@ internal sealed class Slv3DeviceWatch
         {
             var c = For(mac);
             c.ForcedIdx = idxHex;
+            c.PriorityIdx = idxHex;
             c.ForcedSentMs = nowMs;
             c.ForcedLogged = ForcedLineAllowed(c, nowMs);
             if (c.ForcedLogged)
@@ -366,12 +381,16 @@ internal sealed class Slv3DeviceWatch
     }
 
     /// <summary>Raises a stuck event for each chain whose oldest unconfirmed upload passed the threshold.</summary>
-    internal void Check(long nowMs, Func<string, bool> isBound, Action<string> log)
+    internal void Check(long nowMs, Func<string, bool> isBound, Action<string> log, bool txThrottled = false)
     {
         lock (_gate)
         {
             foreach (var (mac, c) in _chains)
             {
+                if (!txThrottled && isBound(mac))
+                {
+                    RequestEarlyResend(c, mac, nowMs, log);
+                }
                 if (!c.GapOpen && c.UnconfirmedSinceMs != 0 && nowMs - c.UnconfirmedSinceMs >= GapAfterMs && isBound(mac))
                 {
                     c.GapOpen = true;
@@ -399,6 +418,43 @@ internal sealed class Slv3DeviceWatch
                 }
                 log($"[lianli-wireless] chain {mac} STUCK at {Stamp()}: no device echo for {nowMs - c.UnconfirmedSinceMs} ms (uploads written={c.Sent} this period, write failures since last echo={c.FailSinceConfirm}, device idx={(c.Reported.Length > 0 ? c.Reported : "none")}, last confirmed {(c.LastConfirmMs == 0 ? "never" : $"{nowMs - c.LastConfirmMs} ms ago")}, reports={c.Reports})");
             }
+        }
+    }
+
+    // Caller holds _gate. A missed regular upload is otherwise only noticed at the revert, after the old window ran out.
+    // Busy spells are left to the hold and replay logic.
+    private static void RequestEarlyResend(Chain c, string mac, long nowMs, Action<string> log)
+    {
+        if (c.ResendPending || c.Reported.Length == 0 || IsBareIdx(c.Reported)
+            || (c.LastResendMs != 0 && nowMs - c.LastResendMs < ResendMinIntervalMs))
+        {
+            return;
+        }
+        var slot = -1;
+        for (var i = 0; i < SentRingSize; i++)
+        {
+            if (c.Ring[i].Length > 0 && !c.RingLive[i] && (slot < 0 || c.RingMs[i] > c.RingMs[slot]))
+            {
+                slot = i;
+            }
+        }
+        if (slot < 0 || nowMs - c.RingMs[slot] < EarlyResendAfterMs || c.RingMs[slot] <= c.EarlyHandledSentMs
+            || string.Equals(c.Ring[slot], c.PriorityIdx, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+        c.EarlyHandledSentMs = c.RingMs[slot];
+        c.LastResendMs = nowMs;
+        c.ResendPending = true;
+        c.ResendPriority = true;
+        if (nowMs - c.EarlyWindowStartMs >= LineWindowMs)
+        {
+            c.EarlyWindowStartMs = nowMs;
+            c.EarlyLines = 0;
+        }
+        if (++c.EarlyLines <= EarlyLinesPerWindow)
+        {
+            log($"[slv3-early-resend] chain {mac} window {c.Ring[slot]} unechoed {nowMs - c.RingMs[slot]} ms, priority re-upload requested, chain shows {c.Reported}");
         }
     }
 
