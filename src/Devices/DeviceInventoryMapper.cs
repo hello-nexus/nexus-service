@@ -315,7 +315,7 @@ public static class DeviceInventoryMapper
     }
 
     /// <summary>The controller itself, with the number of headers that report a fan plugged in.</summary>
-    public static SystemDeviceDto? FromNzxtFanController(bool connected, IReadOnlyList<NzxtFanReading> fans)
+    public static SystemDeviceDto? FromNzxtFanController(bool connected, IReadOnlyList<NzxtFanReading> fans, string model = NzxtFanControllerHub.ProductName)
     {
         if (!connected)
         {
@@ -335,7 +335,7 @@ public static class DeviceInventoryMapper
             ModelKey = "nzxt:rgb-fan-controller",
             Category = SystemDeviceCategories.Controller,
             Vendor = "NZXT",
-            Model = NzxtFanControllerHub.ProductName,
+            Model = model,
             Vid = NzxtVid,
             Count = plugged,
             CountSource = SystemDeviceCountSources.Detected,

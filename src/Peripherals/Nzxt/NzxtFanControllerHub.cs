@@ -77,7 +77,7 @@ public sealed class NzxtFanControllerHub
 
     public bool IsConnected => _isConnected;
 
-    private int ChannelCount => NzxtFanControllerProtocol.ChannelCount(_productId);
+    internal int ChannelCount => NzxtFanControllerProtocol.ChannelCount(_productId);
 
     /// <summary>Product name for the attached controller revision.</summary>
     public string DisplayName => _productId == NzxtFanControllerProtocol.ControlHubProductId ? ControlHubName : ProductName;
@@ -279,14 +279,12 @@ public sealed class NzxtFanControllerHub
 
     public bool SetFanDuty(int channel, int dutyPercent)
     {
-        if ((uint)channel >= ChannelCount)
-        {
-            return false;
-        }
         lock (_writeLock)
         {
-            return _device != null
-                && _device.Write(NzxtFanControllerProtocol.EncodeFixedDuty(channel, dutyPercent, ChannelCount));
+            int count = ChannelCount;
+            return (uint)channel < count
+                && _device != null
+                && _device.Write(NzxtFanControllerProtocol.EncodeFixedDuty(channel, dutyPercent, count));
         }
     }
 

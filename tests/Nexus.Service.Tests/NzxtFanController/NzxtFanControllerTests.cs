@@ -329,6 +329,19 @@ public class NzxtFanControllerTests
     }
 
     [Fact]
+    public void FanChannelsPastTheAttachedDeviceCount_AreNotSoftwareControlled()
+    {
+        var (hub, hid) = Connected();
+        var provider = new NzxtFanControllerCoolingProvider(hub);
+        hid.Writes.Clear();
+
+        provider.DriveFanSpeed(NzxtFanControllerCoolingProvider.FanId(3), 60);
+
+        Assert.Empty(hid.Writes);
+        Assert.All(provider.GetFanChannels(), c => Assert.Equal(FanModes.Auto, c.Mode));
+    }
+
+    [Fact]
     public void ControlHub_Reattach_ReportsANewGeneration()
     {
         var hub = new NzxtFanControllerHub { StatusTimeoutMs = 20 };

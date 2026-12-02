@@ -260,12 +260,12 @@ public sealed class NzxtFanControllerCoolingProvider : IFanControlProvider, ICoo
         lock (_ctrlLock) return _softwareControlled[channel];
     }
 
-    private static bool TryParseChannel(string channelId, out int channel)
+    private bool TryParseChannel(string channelId, out int channel)
     {
         channel = -1;
         return !string.IsNullOrEmpty(channelId)
             && channelId.StartsWith(FanMarker, StringComparison.Ordinal)
             && int.TryParse(channelId.AsSpan(FanMarker.Length), NumberStyles.None, CultureInfo.InvariantCulture, out channel)
-            && channel < NzxtFanControllerProtocol.MaxFanChannelCount;
+            && channel < _hub.ChannelCount;
     }
 }

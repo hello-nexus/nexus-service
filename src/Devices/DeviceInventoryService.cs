@@ -109,7 +109,7 @@ public sealed class DeviceInventoryService
         AddClaimed(KrakenHub.DeviceId, DeviceInventoryMapper.FromKraken(_kraken.IsConnected, _kraken.Model, _kraken.Serial));
         AddClaimed("lianli-aio", DeviceInventoryMapper.FromGalahad2(_galahad.IsConnected, _galahad.ConnectedProductId));
         AddClaimed(RyujinCoolingProtocol.HandlerId, DeviceInventoryMapper.FromRyujinExtreme(_ryujin.IsConnected, _ryujin.Serial));
-        AddClaimed(NzxtFanControllerHub.DeviceId, DeviceInventoryMapper.FromNzxtFanController(_nzxtFans.IsConnected, _nzxtFans.Fans));
+        AddClaimed(NzxtFanControllerHub.DeviceId, DeviceInventoryMapper.FromNzxtFanController(_nzxtFans.IsConnected, _nzxtFans.Fans, _nzxtFans.DisplayName));
         AddClaimed("qseries", DeviceInventoryMapper.FromQSeries(_qSeries.IsConnected, _qSeries.Variant, _qSeries.State.Serial));
         Add(rows, DeviceInventoryMapper.FromTlLcd(_tlLcd.Attached.Count));
 

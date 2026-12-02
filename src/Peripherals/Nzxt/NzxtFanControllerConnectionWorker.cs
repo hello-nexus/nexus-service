@@ -149,9 +149,12 @@ public sealed class NzxtFanControllerConnectionWorker : BackgroundService
         return _hub.LastReadFailed ? "hid read error" : "lost by silence";
     }
 
+    private bool _multipleLogged;
+
     private IHidDevice? FindAndOpen()
     {
         HidDeviceInfo? best = null;
+        var usablePids = new SortedSet<int>();
         foreach (var info in NzxtFanControllerProtocol.ProductIds
             .SelectMany(pid => _hid.Find(NzxtFanControllerProtocol.VendorId, pid)))
         {
@@ -160,10 +163,17 @@ public sealed class NzxtFanControllerConnectionWorker : BackgroundService
             {
                 continue;
             }
+            usablePids.Add(info.ProductId);
             if (best == null || info.InputReportByteLength > best.InputReportByteLength)
             {
                 best = info;
             }
+        }
+        if (usablePids.Count > 1 && !_multipleLogged)
+        {
+            _multipleLogged = true;
+            var skipped = string.Join(", ", usablePids.Where(p => p != best!.ProductId).Select(p => $"0x{p:X4}"));
+            ServiceLog.Warn($"[nzxt-fan-controller] several controllers present, driving pid 0x{best!.ProductId:X4}, skipping pid {skipped}");
         }
         // forInput so Read honors its timeout instead of busy-spinning on Windows.
         return best == null ? null : _hid.Open(best.Path, forInput: true);

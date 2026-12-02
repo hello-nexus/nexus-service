@@ -12,7 +12,7 @@ namespace Nexus.Service.Peripherals.Nzxt;
 internal static class NzxtFanControllerProtocol
 {
     public const int VendorId = 0x1E71;
-    /// <summary>Siblings 2011, 2019 and 201F share the 3 fan channel profile and report layout.</summary>
+    /// <summary>Revisions 2011, 2019 and 201F share the 3 fan channel profile and report layout; 2022 (Control Hub) has 5 channels, starts reporting with a different command and shares the status and duty layouts.</summary>
     public static readonly int[] ProductIds = { 0x2011, 0x2019, 0x201F, ControlHubProductId };
     public const int ReportLength = 64;
     public const int FanChannelCount = 3;
@@ -33,6 +33,7 @@ internal static class NzxtFanControllerProtocol
     private const byte ReportFanSet = 0x62;
     private const byte ReportFanStatus = 0x67;
     private const byte ReportControlHubStart = 0x66;
+    private const byte SubCommandControlHubStart = 0x01;
 
     /// <summary>Mode byte: nothing connected to the header.</summary>
     public const int ModeNone = 0;
@@ -75,7 +76,7 @@ internal static class NzxtFanControllerProtocol
 
     public static byte[] EncodeStartReporting(int productId) =>
         productId == ControlHubProductId
-            ? NewReport(ReportControlHubStart, SubCommandSetDuty)
+            ? NewReport(ReportControlHubStart, SubCommandControlHubStart)
             : EncodeStartReporting();
 
     /// <summary>Fixed duty for one channel: a channel mask, then one duty byte per channel; the other channels' bytes stay zero and are ignored through the mask.</summary>

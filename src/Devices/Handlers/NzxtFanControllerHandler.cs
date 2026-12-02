@@ -15,7 +15,7 @@ public sealed class NzxtFanControllerHandler : IDeviceHandler
     }
 
     public string Id => NzxtFanControllerHub.DeviceId;
-    public string Name => NzxtFanControllerHub.ProductName;
+    public string Name => _hub.DisplayName;
     public string Category => "hub";
 
     /// <summary>Fans are configured on Cooling, lighting belongs to OpenRGB.</summary>
