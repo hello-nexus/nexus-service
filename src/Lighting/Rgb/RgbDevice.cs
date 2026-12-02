@@ -78,7 +78,16 @@ public sealed class RgbDevice
     public const int EVisionDefaultCapHz = 2;
 
     /// <summary>Write cap in Hz this device runs at until the user picks one, or null.</summary>
-    public int? DefaultMaxRateHz => IsSaveOnly && IsEVisionKeyboard ? EVisionDefaultCapHz : null;
+    public int? DefaultMaxRateHz =>
+        IsSaveOnly && IsEVisionKeyboard ? EVisionDefaultCapHz
+        : IsDygmaSerial ? DygmaDefaultCapHz
+        : null;
+
+    /// <summary>Default write cap in Hz for Dygma keyboards: each write is a full text command the firmware parses on the keyboard, and the 30 Hz stream starves its input handling.</summary>
+    public const int DygmaDefaultCapHz = 10;
+
+    /// <summary>A Dygma keyboard driven by the OpenRGB serial controller.</summary>
+    public bool IsDygmaSerial => string.Equals(Vendor, "Dygma", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The EVision keyboard controller family: per-LED writes blank the keys while it reloads from memory.</summary>
     public bool IsEVisionKeyboard =>

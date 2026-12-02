@@ -258,6 +258,7 @@ public sealed class RgbBridge : IDisposable
     // Stable id -> default cap for devices that blank on every write; a LightingMaxRates entry wins. Replaced wholesale with _physStableIds.
     private volatile Dictionary<string, int> _defaultRatesHz = new();
     internal const int EVisionDefaultCapHz = RgbDevice.EVisionDefaultCapHz;
+    internal const int DygmaDefaultCapHz = RgbDevice.DygmaDefaultCapHz;
     internal IReadOnlyDictionary<string, int> DefaultRatesHz => _defaultRatesHz;
     internal bool IsSaveOnlyPhysical(int physIdx) => _physSaveOnly.Contains(physIdx);
     // Physical index -> user cap in Hz for devices that have one, rebuilt every frame.
@@ -2705,10 +2706,10 @@ public sealed class RgbBridge : IDisposable
                 if (d.IsSaveOnly)
                 {
                     saveOnly.Add(d.Address);
-                    if (d.DefaultMaxRateHz is int defaultHz)
-                    {
-                        defaultRates[d.StableId] = defaultHz;
-                    }
+                }
+                if (d.DefaultMaxRateHz is int defaultHz)
+                {
+                    defaultRates[d.StableId] = defaultHz;
                 }
             }
         }
