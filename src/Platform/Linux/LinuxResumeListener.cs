@@ -32,6 +32,10 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
     private readonly Nexus.Service.Peripherals.LianLi.LianLiHubSet? _lianLi;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? _hydroShift2;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? _hydroShift2Curve;
+    private readonly Nexus.Service.Cooling.CurveEngine? _curveEngine;
+    private readonly Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? _miniHub;
+    private readonly Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? _np50;
+    private readonly Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? _smartHub;
     private DBusConnection? _dbus;
     private CancellationTokenSource? _cts;
 
@@ -39,8 +43,14 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
     public event Action? Suspending;
 
     public LinuxResumeListener(RgbBridge bridge, Nexus.Service.QSeries.QSeriesPortWatcher? qseries = null, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null,
-        Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? hydroShift2 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? hydroShift2Curve = null)
+        Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? hydroShift2 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? hydroShift2Curve = null,
+        Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? miniHub = null,
+        Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? np50 = null, Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? smartHub = null)
     {
+        _curveEngine = curveEngine;
+        _miniHub = miniHub;
+        _np50 = np50;
+        _smartHub = smartHub;
         _hydroShift2 = hydroShift2;
         _hydroShift2Curve = hydroShift2Curve;
         _bridge = bridge;
@@ -71,6 +81,32 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
         catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II Curve resume failed: {ex.Message}"); }
         try { _hydroShift2?.OnSystemResumed(); }
         catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II resume failed: {ex.Message}"); }
+    }
+
+    internal void HandleResume()
+    {
+        ServiceLog.Info("[power-events] system resumed - bouncing OpenRGB subprocess");
+        // First, so a slow device hook below cannot keep the fans from being driven again.
+        try { _curveEngine?.OnSystemResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] curve engine resume failed: {ex.Message}"); }
+        try { _bridge.OnSystemResume(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] OpenRGB bounce failed: {ex.Message}"); }
+        try { _qseries?.OnHostResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] Q-series resume failed: {ex.Message}"); }
+        try { _lianLi?.OnSystemResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] Lian Li resume failed: {ex.Message}"); }
+        ResumeHydroShift2();
+        ResumeSerialHubs();
+    }
+
+    internal void ResumeSerialHubs()
+    {
+        try { _miniHub?.OnSystemResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] MiniHub resume failed: {ex.Message}"); }
+        try { _np50?.OnSystemResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] NP50 resume failed: {ex.Message}"); }
+        try { _smartHub?.OnSystemResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] SmartHub resume failed: {ex.Message}"); }
     }
 
     private async Task RunAsync(CancellationToken ct)
@@ -118,11 +154,7 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
                     }
                     else
                     {
-                        ServiceLog.Info("[power-events] system resumed - bouncing OpenRGB subprocess");
-                        _bridge.OnSystemResume();
-                        _qseries?.OnHostResumed();
-                        _lianLi?.OnSystemResumed();
-                        ResumeHydroShift2();
+                        HandleResume();
                     }
                 }
             }

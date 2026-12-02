@@ -1311,8 +1311,41 @@ public static class NexusServiceCollectionExtensions
             wirelessHub.DisplayWatch = new Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch(wirelessHub.OnDisplayState);
 #endif
             wirelessHub.WiredOwned = mac => sp.GetService<Nexus.Service.Peripherals.LianLiFlex.FlexHub>()?.Find(mac) is not null;
+            if (sp.GetService<Nexus.Service.Peripherals.LianLiFlex.FlexHub>() is { } flexHub)
+            {
+                // A receiver that is removed and plugged back is the reset a USB unit's rebind is tied to.
+                var knownFlex = new HashSet<string>(Array.ConvertAll(flexHub.Units, u => u.Mac), StringComparer.OrdinalIgnoreCase);
+                flexHub.UnitsChanged += () =>
+                {
+                    var now = new HashSet<string>(Array.ConvertAll(flexHub.Units, u => u.Mac), StringComparer.OrdinalIgnoreCase);
+                    lock (flexHub)
+                    {
+                        foreach (var mac in now)
+                        {
+                            if (!knownFlex.Contains(mac)) wirelessHub.NoteWiredArrival(mac);
+                        }
+                        knownFlex = now;
+                    }
+                };
+            }
+            wirelessHub.ChainReleased = mac => sp.GetService<Nexus.Service.Lighting.Np50IdentifyTracker>()?.ClearPrefix(Nexus.Service.Lighting.Slv3LightingDeviceProvider.DeviceIdFor(mac));
 #if WINDOWS
             wirelessHub.Diag.StartWriter(Nexus.Service.Platform.ServiceLog.LogsDirectory, Nexus.Service.Peripherals.LianLiWireless.Slv3UsbParent.Resolve);
+            // Which hub or controller the dongle and the HydroShift II sit behind, once, so a shared one shows in the log.
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    foreach (var line in Nexus.Service.Peripherals.LianLiWireless.Slv3UsbParent.DescribeTopology())
+                    {
+                        Nexus.Service.Platform.ServiceLog.Info($"[lianli-wireless] usb topology: {line}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Nexus.Service.Platform.ServiceLog.Info($"[lianli-wireless] usb topology unavailable: {ex.Message}");
+                }
+            });
 #else
             wirelessHub.Diag.StartWriter(Nexus.Service.Platform.ServiceLog.LogsDirectory);
 #endif
