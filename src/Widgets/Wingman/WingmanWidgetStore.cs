@@ -70,8 +70,6 @@ public sealed class WingmanWidgetStore
             var dir = Path.Combine(root, id);
             if (File.Exists(Path.Combine(dir, "manifest.json")))
                 return WingmanWidgetWriteResult.Fail($"Widget '{id}' already exists. Call update_widget to change it, or pick another name.");
-            if (Entries().Count >= WingmanWidgetValidator.MaxWidgets)
-                return WingmanWidgetWriteResult.Fail($"At most {WingmanWidgetValidator.MaxWidgets} Wingman widgets can exist. Delete one first.");
             // The id comes from the name, so a new widget must not inherit approvals an earlier one of
             // that name left behind.
             _approvals.Remove(id);

@@ -43,7 +43,6 @@ public static partial class WingmanWidgetValidator
     public const int MaxDescriptionChars = 200;
     public const int MaxListEntries = 8;
     public const int MaxSettings = 12;
-    public const int MaxWidgets = 24;
 
     public static readonly IReadOnlyList<string> AllowedSizes = new[] { "1x1", "2x2", "4x2", "4x4" };
 
