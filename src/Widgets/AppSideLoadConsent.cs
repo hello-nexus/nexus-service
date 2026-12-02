@@ -19,7 +19,8 @@ public sealed class AppSideLoadConsent
     public List<string> Missing(AppEntry entry)
     {
         if (entry.FirstParty) return new List<string>();
-        _store.Load().DevAppGrants.TryGetValue(entry.Id, out var approved);
+        List<string>? approved = null;
+        _store.Read(s => approved = s.DevAppGrants.TryGetValue(entry.Id, out var list) ? new List<string>(list) : null);
         return AppCapabilityGrants.Missing(Requested(entry), approved);
     }
 

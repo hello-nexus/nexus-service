@@ -30,7 +30,8 @@ public sealed class LocalAppWatcher : BackgroundService
     {
         _store = store;
         _localRoot = localRoot;
-        _rescan = new LocalAppRescan(refresh, announce, quiet);
+        // Each rescan first makes sure the watch survived the folder being deleted and recreated.
+        _rescan = new LocalAppRescan(() => { Restart(); return refresh(); }, announce, quiet);
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -71,9 +72,9 @@ public sealed class LocalAppWatcher : BackgroundService
                 };
                 watcher.Created += (_, _) => _rescan.Notify();
                 watcher.Changed += (_, _) => _rescan.Notify();
-                watcher.Deleted += (_, _) => _rescan.Notify();
+                watcher.Deleted += (_, e) => OnDeleted(root, e.FullPath);
                 watcher.Renamed += (_, _) => _rescan.Notify();
-                watcher.Error += (_, _) => _rescan.Notify();
+                watcher.Error += (_, _) => DropWatch();
                 watcher.EnableRaisingEvents = true;
                 _watcher = watcher;
             }
@@ -82,6 +83,33 @@ public sealed class LocalAppWatcher : BackgroundService
                 ServiceLog.Warn($"[apps] side-load watch not started: {ex.Message}");
             }
         }
+    }
+
+    private void OnDeleted(string root, string path)
+    {
+        if (string.Equals(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.Ordinal))
+        {
+            DropWatch();
+            return;
+        }
+        _rescan.Notify();
+    }
+
+    // The watch is bound to the folder instance; once it is gone or errored, the next rescan builds a new one.
+    private void DropWatch()
+    {
+        Stop();
+        _rescan.Notify();
+    }
+
+    private void Restart()
+    {
+        var root = _localRoot();
+        if (_watcher is not null && !Directory.Exists(root ?? ""))
+        {
+            Stop();
+        }
+        Apply();
     }
 
     private void Stop()

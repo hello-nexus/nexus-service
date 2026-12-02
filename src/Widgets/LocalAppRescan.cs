@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Threading;
 
 namespace Nexus.Service.Widgets;
@@ -39,9 +38,10 @@ public sealed class LocalAppRescan : IDisposable
         {
             if (_rescan()) _announce();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
-            Nexus.Service.Platform.ServiceLog.Warn($"[apps] side-load rescan failed: {ex.Message}");
+            // An exception escaping a timer callback ends the process.
+            Nexus.Service.Platform.ServiceLog.Warn($"[apps] side-load rescan failed: {ex.GetType().Name}: {ex.Message}");
         }
     }
 

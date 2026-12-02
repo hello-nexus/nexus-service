@@ -32,9 +32,6 @@ public sealed class StoreInstaller
     private readonly string _publicKey;
     private readonly Nexus.Service.Telemetry.ITelemetry? _telemetry;
 
-    // One install per app at a time: two installs of one app share its staging paths and swap.
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
-
     /// <summary>Default asset host. NEXUS_STORE_ASSETS points it elsewhere for local testing.</summary>
     public const string DefaultAssetsBase = "https://assets.hellonexus.com";
 
@@ -93,7 +90,7 @@ public sealed class StoreInstaller
     /// <summary>Runs <paramref name="action"/> under the app's install gate, so it never overlaps a staging swap.</summary>
     public async Task<T> WithAppGateAsync<T>(string appId, Func<T> action, CancellationToken ct)
     {
-        var gate = _gates.GetOrAdd(appId, _ => new SemaphoreSlim(1, 1));
+        var gate = AppInstallGates.For(appId);
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         { return action(); }
@@ -103,7 +100,7 @@ public sealed class StoreInstaller
 
     private async Task<StoreInstallResponse> GatedAsync(StoreInstallRequest req, bool replaceOnly, string reason, CancellationToken ct)
     {
-        var gate = _gates.GetOrAdd(req.AppId ?? "", _ => new SemaphoreSlim(1, 1));
+        var gate = AppInstallGates.For(req.AppId ?? "");
         await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         { return await InstallCoreAsync(req, replaceOnly, reason, ct).ConfigureAwait(false); }
@@ -171,6 +168,7 @@ public sealed class StoreInstaller
                 AppId = appId,
                 Version = version,
                 ManifestSha256 = AppReceipts.ManifestHash(staging),
+                Files = AppReceipts.HashFiles(staging),
                 Sha256 = req.Sha256,
                 Signature = req.Signature,
                 IssuedAt = DateTimeOffset.UtcNow,

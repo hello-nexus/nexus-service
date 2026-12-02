@@ -48,7 +48,7 @@ internal sealed class AppSourceRig : IDisposable
                 new(BundledRoot, AppInstallPaths.Source.Bundled),
                 new(LocalRoot, AppInstallPaths.Source.Local),
             },
-            new AppLoadPolicy(Store, StoreTestSigning.PublicKeySpki));
+            new AppLoadPolicy(Store, StoreTestSigning.PublicKeySpki, () => BundledRoot));
         Migration = NewMigration();
     }
 
@@ -87,6 +87,22 @@ internal sealed class AppSourceRig : IDisposable
     public string InstallReal(string id, string root) { var d = Path.Combine(root, id); CopyDir(Path.Combine(MacApps, id), d); return d; }
 
     public string InstallCurrent(string id, string root) { var d = Path.Combine(root, id); CopyDir(Path.Combine(StoreCurrent, id), d); return d; }
+
+    /// <summary>Writes a store receipt the way the installer does: a signed record plus the hashes of every file.</summary>
+    public static void WriteStoreReceipt(string dir, string id, string version, string? sha = null)
+    {
+        sha ??= new string('c', 64);
+        AppReceipts.Write(dir, new AppReceipt
+        {
+            Kind = AppReceiptKinds.Store,
+            AppId = id,
+            Version = version,
+            ManifestSha256 = AppReceipts.ManifestHash(dir),
+            Files = AppReceipts.HashFiles(dir),
+            Sha256 = sha,
+            Signature = StoreTestSigning.Sign(id, version, sha),
+        });
+    }
 
     public void SetDeveloperMode(bool on) { Store.Update(s => s.DeveloperMode = on); Registry.Refresh(); }
 

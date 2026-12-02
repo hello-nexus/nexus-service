@@ -116,12 +116,7 @@ public sealed class StoreEntitlements
             return new StoreLibraryResponse { SignedIn = false, Purchases = local.Values.ToList() };
         }
 
-        var result = await _accounts.WithAuthAsync(
-            accountId, token => _api.SendRawAsync(HttpMethod.Get, "/store/library", null, token, ct), ct).ConfigureAwait(false);
-
-        var library = result is { Success: true, StatusCode: < 300, Value: not null }
-            ? TryParse(result.Value.Body, AppJsonContext.Default.CloudStoreLibraryResponse)
-            : null;
+        var library = await ReadCloudLibraryAsync(accountId, ct).ConfigureAwait(false);
         if (library is null)
         {
             // The purchases the machine can still prove are shown rather than an
@@ -152,6 +147,24 @@ public sealed class StoreEntitlements
         }
         purchases.AddRange(local.Values);
         return new StoreLibraryResponse { SignedIn = true, Purchases = purchases };
+    }
+
+    private async Task<CloudStoreLibraryResponse?> ReadCloudLibraryAsync(string accountId, CancellationToken ct)
+    {
+        var result = await _accounts.WithAuthAsync(
+            accountId, token => _api.SendRawAsync(HttpMethod.Get, "/store/library", null, token, ct), ct).ConfigureAwait(false);
+        return result is { Success: true, StatusCode: < 300, Value: not null }
+            ? TryParse(result.Value.Body, AppJsonContext.Default.CloudStoreLibraryResponse)
+            : null;
+    }
+
+    /// <summary>The ids the signed-in account is entitled to, from the cloud only. Empty with no account; null when the account's library could not be read.</summary>
+    public async Task<IReadOnlySet<string>?> OwnedAppIdsAsync(CancellationToken ct)
+    {
+        var accountId = _accounts.ActiveAccountId;
+        if (string.IsNullOrEmpty(accountId)) return new HashSet<string>(StringComparer.Ordinal);
+        var library = await ReadCloudLibraryAsync(accountId, ct).ConfigureAwait(false);
+        return library?.Entitlements.Select(e => e.AppId).ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>

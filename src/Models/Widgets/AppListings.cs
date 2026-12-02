@@ -45,6 +45,8 @@ public sealed class AppInstalledListingResponse
     public List<AppInstalledListing> Apps { get; set; } = new();
     /// <summary>Apps on disk that are not loaded; absent from <see cref="Apps"/>.</summary>
     public List<AppOffListing> Off { get; set; } = new();
+    /// <summary>Side-loaded copies refused with reason "id_collision"; their id belongs to a loaded app and is never in <see cref="Off"/>.</summary>
+    public List<AppOffListing> Refused { get; set; } = new();
 }
 
 /// <summary>Marketplace catalogue entry: an app that could be installed

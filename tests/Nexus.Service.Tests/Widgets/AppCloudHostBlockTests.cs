@@ -134,13 +134,8 @@ public class AppCloudHostBlockTests : IDisposable
                 break;
             default:
                 var dir = Write(id, _rig.UserRoot, "api.hellonexus.com");
-                var sha = new string('e', 64);
                 _rig.Store.Update(s => s.AppSources.Seeded = true);
-                AppReceipts.Write(dir, new AppReceipt
-                {
-                    Kind = AppReceiptKinds.Store, AppId = id, Version = "1.0.0", ManifestSha256 = AppReceipts.ManifestHash(dir),
-                    Sha256 = sha, Signature = Nexus.Service.Tests.Store.StoreTestSigning.Sign(id, "1.0.0", sha),
-                });
+                WriteStoreReceipt(dir, id, "1.0.0");
                 _rig.Registry.Refresh();
                 break;
         }

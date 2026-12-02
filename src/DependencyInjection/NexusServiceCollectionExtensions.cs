@@ -2806,13 +2806,7 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
                 sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
                 sp.GetRequiredService<Nexus.Service.Store.StoreCatalogProxy>().ProbeAsync,
-                async ct =>
-                {
-                    var library = await entitlements.LibraryAsync(ct).ConfigureAwait(false);
-                    if (!library.SignedIn) return new System.Collections.Generic.HashSet<string>(System.StringComparer.Ordinal);
-                    if (library.Offline) return null;
-                    return System.Linq.Enumerable.ToHashSet(System.Linq.Enumerable.Select(library.Purchases, p => p.AppId), System.StringComparer.Ordinal);
-                },
+                entitlements.OwnedAppIdsAsync,
                 (id, work, ct) => sp.GetRequiredService<Nexus.Service.Store.StoreInstaller>().WithAppGateAsync(id, work, ct),
                 () => Nexus.Service.Sockets.PanelTopics.BroadcastAppsChanged(sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
         });

@@ -17,7 +17,7 @@ public sealed class AppOffListing
     /// <summary>"user" or "local".</summary>
     public string Source { get; set; } = "";
 
-    /// <summary>"developer_mode_off", "id_collision" or "unverified".</summary>
+    /// <summary>"developer_mode_off" or "unverified"; "id_collision" in the refused list.</summary>
     public string Reason { get; set; } = "";
 }
 

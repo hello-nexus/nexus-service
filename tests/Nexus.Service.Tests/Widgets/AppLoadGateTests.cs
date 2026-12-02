@@ -26,16 +26,7 @@ public class AppLoadGateTests : IDisposable
         var dir = _rig.InstallCurrent(id, root);
         var manifest = Path.Combine(dir, "manifest.json");
         File.WriteAllText(manifest, File.ReadAllText(manifest).Replace(ReadVersion(manifest), version));
-        var sha = new string('c', 64);
-        AppReceipts.Write(dir, new AppReceipt
-        {
-            Kind = AppReceiptKinds.Store,
-            AppId = id,
-            Version = version,
-            ManifestSha256 = AppReceipts.ManifestHash(dir),
-            Sha256 = sha,
-            Signature = StoreTestSigning.Sign(id, version, sha),
-        });
+        WriteStoreReceipt(dir, id, version);
         return dir;
     }
 
@@ -124,7 +115,8 @@ public class AppLoadGateTests : IDisposable
 
         Assert.Equal(AppOrigin.Marketplace, _rig.Registry.TryGet(HyteId, out var hyte) ? hyte.Origin : AppOrigin.Local);
         Assert.Equal(AppOrigin.Bundled, _rig.Registry.TryGet(IBuyPowerId, out var ibp) ? ibp.Origin : AppOrigin.Local);
-        Assert.All(new[] { HyteId, IBuyPowerId }, id => Assert.Contains(_rig.Registry.Off(), o => o.Id == id && o.Reason == AppOffReasons.IdCollision && o.Source == AppInstallPaths.Source.Local));
+        Assert.All(new[] { HyteId, IBuyPowerId }, id => Assert.Contains(_rig.Registry.Refused(), o => o.Id == id && o.Reason == AppOffReasons.IdCollision && o.Source == AppInstallPaths.Source.Local));
+        Assert.Empty(_rig.Registry.Off());
     }
 
     [Fact]

@@ -78,14 +78,11 @@ public static class AppRoutes
             }
             foreach (var off in registry.Off())
             {
-                response.Off.Add(new AppOffListing
-                {
-                    Id = off.Id,
-                    Name = off.Name,
-                    Version = off.Version,
-                    Source = SourceName(off.Source),
-                    Reason = off.Reason,
-                });
+                response.Off.Add(ToOffListing(off));
+            }
+            foreach (var refused in registry.Refused())
+            {
+                response.Refused.Add(ToOffListing(refused));
             }
             return Results.Json(response, AppJsonContext.Default.AppInstalledListingResponse);
         }).AllowPanel();
@@ -712,6 +709,15 @@ public static class AppRoutes
         return entry.Manifest.Oem?.Manufacturer is { Count: > 0 } manufacturers
             && !oemInfo.Matches(manufacturers);
     }
+
+    private static AppOffListing ToOffListing(AppOffEntry off) => new()
+    {
+        Id = off.Id,
+        Name = off.Name,
+        Version = off.Version,
+        Source = SourceName(off.Source),
+        Reason = off.Reason,
+    };
 
     internal const string ConsentRequired = "consent_required";
 

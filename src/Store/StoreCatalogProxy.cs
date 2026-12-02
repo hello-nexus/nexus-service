@@ -58,24 +58,35 @@ public sealed class StoreCatalogProxy
     }
 
     /// <summary>
-    /// Asks the public detail route whether the store knows an app id. Absent needs the store's own
-    /// "app not found" answer plus a healthy control read in the same call; anything else is Unavailable.
+    /// Asks the store's explicit existence route whether it knows an app id. Absent needs that route's own
+    /// <c>{"appId":..,"exists":false}</c> plus a healthy control read; any other answer, including an API that
+    /// has no such route yet, is Unavailable.
     /// </summary>
     public async Task<StoreProbe> ProbeAsync(string appId, CancellationToken ct)
     {
         if (!AppIds.IsValid(appId)) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
         try
         {
-            using var res = await _http.GetAsync(CloudApiBase() + $"/store/apps/{appId}{Query(null, null)}", ct).ConfigureAwait(false);
-            var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            if (res.IsSuccessStatusCode)
+            using var res = await _http.GetAsync(CloudApiBase() + $"/store/apps/{appId}/exists", ct).ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+            var exists = ParseExists(await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false), appId);
+            if (exists is null) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+
+            if (exists.Value)
             {
-                var app = JsonSerializer.Deserialize(body, AppJsonContext.Default.StoreCatalogApp);
-                return app is not null && string.Equals(app.Id, appId, StringComparison.Ordinal)
-                    ? new StoreProbe(StoreProbeOutcome.Known, app.Latest)
-                    : new StoreProbe(StoreProbeOutcome.Unavailable, null);
+                // The latest signed record is optional: an app the store knows is Known without it.
+                StoreCatalogVersion? latest = null;
+                try
+                {
+                    var detail = await GetAsync($"/store/apps/{appId}{Query(null, null)}", ct).ConfigureAwait(false);
+                    latest = detail is null ? null : JsonSerializer.Deserialize(detail, AppJsonContext.Default.StoreCatalogApp)?.Latest;
+                }
+                catch (JsonException)
+                {
+                    latest = null;
+                }
+                return new StoreProbe(StoreProbeOutcome.Known, latest);
             }
-            if ((int)res.StatusCode != 404 || !IsAppNotFoundBody(body)) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
 
             var control = await GetAsync("/store/revoked", ct).ConfigureAwait(false);
             var healthy = control is not null && JsonSerializer.Deserialize(control, AppJsonContext.Default.StoreRevokedResponse) is not null;
@@ -87,21 +98,21 @@ public sealed class StoreCatalogProxy
         }
     }
 
-    /// <summary>The API's own 404 for an unknown app id, not a gateway or routing 404.</summary>
-    internal static bool IsAppNotFoundBody(string body)
+    /// <summary>The route's answer for this id, or null when the body is not exactly that answer.</summary>
+    internal static bool? ParseExists(string body, string appId)
     {
         try
         {
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
-            return root.ValueKind == JsonValueKind.Object
-                && root.TryGetProperty("statusCode", out var code) && code.ValueKind == JsonValueKind.Number && code.GetInt32() == 404
-                && root.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String
-                && string.Equals(msg.GetString(), "app not found", StringComparison.Ordinal);
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("appId", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() != appId) return null;
+            if (!root.TryGetProperty("exists", out var exists) || exists.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            return exists.GetBoolean();
         }
         catch (JsonException)
         {
-            return false;
+            return null;
         }
     }
 

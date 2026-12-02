@@ -32,25 +32,44 @@ public sealed class StoreRevocationWatcher : BackgroundService
         StoreCatalogProxy catalog,
         AppRegistry registry,
         AppInstaller installer,
-        StoreInstaller storeInstaller,
         PanelDeviceRegistry panels,
         MultiplexHub hub)
         : this(
             catalog.RevokedAsync,
-            () => registry.All().ToList(),
-            (id, ct) => storeInstaller.WithAppGateAsync(id, () =>
+            () => InstalledIncludingHeldBack(registry),
+            (id, ct) =>
             {
-                if (installer.Uninstall(id, Nexus.Service.Telemetry.AppLifecycleTelemetry.ReasonYank).Error is not null) return false;
+                // The installer takes the app's install gate itself.
+                if (installer.Uninstall(id, Nexus.Service.Telemetry.AppLifecycleTelemetry.ReasonYank).Error is not null) return Task.FromResult(false);
                 // Same as the uninstall route: placements die only when no bundled copy remains.
                 if (!registry.TryGet(id, out _))
                 {
                     foreach (var deviceId in panels.RemoveWidgetType(WidgetSettingsService.AppTypePrefix + id))
                         PanelTopics.BroadcastPanelDevice(hub, deviceId);
                 }
-                return true;
-            }, ct),
+                return Task.FromResult(true);
+            },
             () => PanelTopics.BroadcastAppsChanged(hub))
     {
+    }
+
+    /// <summary>User-root apps the load gate holds back are installed too, so a revoked version is removed either way.</summary>
+    internal static IReadOnlyList<AppEntry> InstalledIncludingHeldBack(AppRegistry registry)
+    {
+        var list = registry.All().ToList();
+        foreach (var off in registry.Off())
+        {
+            if (off.Source != AppInstallPaths.Source.User) continue;
+            list.Add(new AppEntry
+            {
+                Id = off.Id,
+                RootPath = "",
+                Manifest = new AppManifest { Id = off.Id, Version = off.Version },
+                Source = AppInstallPaths.Source.User,
+                Origin = AppOrigin.Unverified,
+            });
+        }
+        return list;
     }
 
     /// <summary>Test seam: the revocation read, registry snapshot, uninstall and announce.</summary>

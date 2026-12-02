@@ -26,6 +26,7 @@ public sealed class AppRegistry
     {
         public Dictionary<string, AppEntry> Entries { get; } = new(StringComparer.Ordinal);
         public List<AppOffEntry> Off { get; } = new();
+        public List<AppOffEntry> Refused { get; } = new();
         public string Signature { get; set; } = "";
     }
 
@@ -49,6 +50,9 @@ public sealed class AppRegistry
 
     /// <summary>Apps found on disk that are not loaded (Developer mode off, id collision, no provenance).</summary>
     public IReadOnlyList<AppOffEntry> Off() => Current().Off;
+
+    /// <summary>Side-loaded copies refused because their id belongs to a bundled or Marketplace app; never the loaded app.</summary>
+    public IReadOnlyList<AppOffEntry> Refused() => Current().Refused;
 
     /// <summary>Rescans every root and swaps the result in atomically. True when the visible set or any app's content changed.</summary>
     public bool Refresh()
@@ -82,6 +86,8 @@ public sealed class AppRegistry
         {
             LoadRoot(root, session, snap, reserved);
         }
+        // An id that loads is never also reported as off.
+        snap.Off.RemoveAll(o => snap.Entries.ContainsKey(o.Id));
         var sb = new StringBuilder();
         foreach (var e in snap.Entries.Values.OrderBy(e => e.Id, StringComparer.Ordinal))
         {
@@ -90,6 +96,10 @@ public sealed class AppRegistry
         foreach (var o in snap.Off.OrderBy(o => o.Id, StringComparer.Ordinal))
         {
             sb.Append("off|").Append(o.Id).Append('|').Append(o.Version).Append('|').Append(o.Reason).Append('\n');
+        }
+        foreach (var r in snap.Refused.OrderBy(r => r.Id, StringComparer.Ordinal))
+        {
+            sb.Append("refused|").Append(r.Id).Append('|').Append(r.Version).Append('\n');
         }
         snap.Signature = sb.ToString();
         return snap;
@@ -134,17 +144,26 @@ public sealed class AppRegistry
                 var isLocalRoot = root.Source == AppInstallPaths.Source.Local;
                 if (!isLocalRoot) reserved.Add(manifest.Id);
 
+                // A side-loaded copy of an id another root owns is refused before anything else, loaded or not.
+                if (isLocalRoot && (reserved.Contains(manifest.Id) || snap.Entries.ContainsKey(manifest.Id)))
+                {
+                    snap.Refused.Add(new AppOffEntry
+                    {
+                        Id = manifest.Id,
+                        Name = manifest.Name,
+                        Version = manifest.Version,
+                        Source = root.Source,
+                        Reason = AppOffReasons.IdCollision,
+                    });
+                    continue;
+                }
+
                 var decision = session?.Decide(root, dir, manifest) ?? AppLoadDecision.Load(
                     isLocalRoot ? AppOrigin.Local : root.Source == AppInstallPaths.Source.Bundled ? AppOrigin.Bundled : AppOrigin.Legacy);
-                string? offReason = decision.OffReason;
                 // First write wins. Roots are enumerated in shadowing order
                 // (user, then bundled, then side-loaded), so a side-loaded copy
                 // never shadows an app from a higher-precedence root.
-                if (offReason is null && isLocalRoot && (reserved.Contains(manifest.Id) || snap.Entries.ContainsKey(manifest.Id)))
-                {
-                    offReason = AppOffReasons.IdCollision;
-                }
-                if (offReason is not null)
+                if (decision.OffReason is { } offReason)
                 {
                     snap.Off.Add(new AppOffEntry
                     {
@@ -191,21 +210,36 @@ public sealed class AppRegistry
         }
     }
 
-    private static readonly HashSet<string> CodeExtensions = new(StringComparer.OrdinalIgnoreCase) { ".mjs", ".js", ".json" };
-
-    /// <summary>Hash over the app's manifest and code files (paths and bytes); null when a file cannot be read.</summary>
+    /// <summary>
+    /// Hash over what the app serves: manifest.json, widget.mjs, the renderer modules the manifest names, and the
+    /// assets folder's file list by size and write time. Null when a file cannot be read.
+    /// </summary>
     internal static string? ComputeContentHash(string dir)
     {
         try
         {
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             var root = Path.GetFullPath(dir);
-            foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
-                .Where(f => CodeExtensions.Contains(Path.GetExtension(f)) && !Path.GetFileName(f).Equals(AppReceipts.FileName, StringComparison.Ordinal))
-                .OrderBy(f => f, StringComparer.Ordinal))
+            var manifestPath = Path.Combine(root, "manifest.json");
+            var code = new List<string> { manifestPath, Path.Combine(root, "widget.mjs") };
+            foreach (var rel in RendererModules(manifestPath))
+            {
+                var full = ResolveInside(root, rel);
+                if (full is not null) code.Add(full);
+            }
+            foreach (var file in code.Distinct(StringComparer.Ordinal).Where(File.Exists).OrderBy(f => f, StringComparer.Ordinal))
             {
                 sha.AppendData(Encoding.UTF8.GetBytes(Path.GetRelativePath(root, file).Replace('\\', '/') + "\n"));
                 sha.AppendData(File.ReadAllBytes(file));
+            }
+            var assets = Path.Combine(root, "assets");
+            if (Directory.Exists(assets))
+            {
+                foreach (var file in Directory.EnumerateFiles(assets, "*", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal))
+                {
+                    var info = new FileInfo(file);
+                    sha.AppendData(Encoding.UTF8.GetBytes($"{Path.GetRelativePath(root, file).Replace('\\', '/')}|{info.Length}|{info.LastWriteTimeUtc.Ticks}\n"));
+                }
             }
             return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant()[..32];
         }
@@ -213,5 +247,32 @@ public sealed class AppRegistry
         {
             return null;
         }
+    }
+
+    private static string? ResolveInside(string root, string rel)
+    {
+        if (string.IsNullOrEmpty(rel) || Path.IsPathRooted(rel) || rel.Contains("..", StringComparison.Ordinal)) return null;
+        return Path.GetFullPath(Path.Combine(root, rel));
+    }
+
+    private static IEnumerable<string> RendererModules(string manifestPath)
+    {
+        var found = new List<string>();
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+            if (doc.RootElement.TryGetProperty("renderers", out var list) && list.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in list.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && item.GetString() is { } path) found.Add(path);
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // An unparsable manifest is skipped by the loader before this runs.
+        }
+        return found;
     }
 }

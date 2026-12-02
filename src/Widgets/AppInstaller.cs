@@ -118,32 +118,42 @@ public sealed class AppInstaller
         }
 
         string? previousVersion = null;
-        try
+        string? failure = null;
+        var ran = AppInstallGates.TryRun(id, () =>
         {
-            // Lock the root ACL before writing into it (prod / LocalSystem only).
-            AppInstallPaths.SecureUserRoots();
-            Directory.CreateDirectory(userRoot);
-            var dest = Path.Combine(userRoot, id);
-            previousVersion = Directory.Exists(dest) ? Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(dest) : null;
-            // Wipe existing dest so the copy is atomic-ish (only one widget
-            // dir per id).
-            if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
-            CopyDir(entry.RootPath, dest);
-            if (entry.Source == AppInstallPaths.Source.Bundled)
+            try
             {
-                AppReceipts.Write(dest, new AppReceipt
+                // Lock the root ACL before writing into it (prod / LocalSystem only).
+                AppInstallPaths.SecureUserRoots();
+                Directory.CreateDirectory(userRoot);
+                var dest = Path.Combine(userRoot, id);
+                previousVersion = Directory.Exists(dest) ? Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(dest) : null;
+                // Wipe existing dest so the copy is atomic-ish (only one widget
+                // dir per id).
+                if (Directory.Exists(dest)) Directory.Delete(dest, recursive: true);
+                CopyDir(entry.RootPath, dest);
+                if (entry.Source == AppInstallPaths.Source.Bundled)
                 {
-                    Kind = AppReceiptKinds.BundledCopy,
-                    AppId = entry.Id,
-                    Version = entry.Manifest.Version,
-                    ManifestSha256 = AppReceipts.ManifestHash(dest),
-                    IssuedAt = DateTimeOffset.UtcNow,
-                });
+                    AppReceipts.Write(dest, new AppReceipt
+                    {
+                        Kind = AppReceiptKinds.BundledCopy,
+                        AppId = entry.Id,
+                        Version = entry.Manifest.Version,
+                        ManifestSha256 = AppReceipts.ManifestHash(dest),
+                        Files = AppReceipts.HashFiles(dest),
+                        IssuedAt = DateTimeOffset.UtcNow,
+                    });
+                }
             }
-        }
-        catch (Exception ex)
+            catch (Exception ex)
+            {
+                failure = ex.Message;
+            }
+        });
+        if (!ran) failure = "another install of this app is in progress";
+        if (failure is not null)
         {
-            return new AppInstallResponse { Id = id, Installed = false, Error = ex.Message };
+            return new AppInstallResponse { Id = id, Installed = false, Error = failure };
         }
 
         _registry.Refresh();
@@ -165,17 +175,26 @@ public sealed class AppInstaller
         }
         var path = Path.Combine(userRoot, id);
         string? removedVersion = null;
-        try
+        string? error = null;
+        var ranUninstall = AppInstallGates.TryRun(id, () =>
         {
-            if (Directory.Exists(path))
+            try
             {
-                removedVersion = Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(path) ?? "unknown";
-                Directory.Delete(path, recursive: true);
+                if (Directory.Exists(path))
+                {
+                    removedVersion = Nexus.Service.Telemetry.AppLifecycleTelemetry.ReadVersion(path) ?? "unknown";
+                    Directory.Delete(path, recursive: true);
+                }
             }
-        }
-        catch (Exception ex)
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+        });
+        if (!ranUninstall) error = "another install of this app is in progress";
+        if (error is not null)
         {
-            return new AppInstallResponse { Id = id, Installed = false, Error = ex.Message };
+            return new AppInstallResponse { Id = id, Installed = false, Error = error };
         }
         _registry.Refresh();
         if (removedVersion is not null)

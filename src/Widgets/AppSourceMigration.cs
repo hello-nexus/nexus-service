@@ -65,7 +65,8 @@ public sealed class AppSourceMigration
 
     /// <summary>
     /// Records every user-root app that has no verified receipt. The first pass marks them pre-existing, which
-    /// is what lets them keep loading; later passes record newcomers as not yet trusted. Local work only.
+    /// is what lets them keep loading; later passes record newcomers as not yet trusted. Entries are never dropped:
+    /// a pass that misses an app (mid-swap, locked file) must not cost it its pre-existing status. Local work only.
     /// </summary>
     public void Reconcile()
     {
@@ -82,7 +83,7 @@ public sealed class AppSourceMigration
         {
             if (o.Source == AppInstallPaths.Source.User && o.Reason == AppOffReasons.Unverified) present[o.Id] = o.Version;
         }
-        var bundled = BundledIds();
+        var matching = present.Keys.Where(BundledCopyMatches).ToHashSet(StringComparer.Ordinal);
 
         var changed = false;
         _store.Update(s =>
@@ -91,18 +92,18 @@ public sealed class AppSourceMigration
             var first = !state.Seeded;
             foreach (var (id, version) in present)
             {
-                if (state.Apps.TryGetValue(id, out var existing) && existing.Version == version) continue;
+                var wanted = matching.Contains(id) ? AppSourceStates.BundledCopy : AppSourceStates.Pending;
+                if (state.Apps.TryGetValue(id, out var existing) && existing.Version == version
+                    && (existing.State == wanted || existing.State == AppSourceStates.StoreKnown))
+                {
+                    continue;
+                }
                 state.Apps[id] = new AppSourceEntry
                 {
                     Version = version,
                     Preexisting = first || (existing?.Preexisting ?? false),
-                    State = bundled.Contains(id) ? AppSourceStates.BundledCopy : AppSourceStates.Pending,
+                    State = wanted,
                 };
-                changed = true;
-            }
-            foreach (var id in state.Apps.Keys.Where(id => !present.ContainsKey(id)).ToList())
-            {
-                state.Apps.Remove(id);
                 changed = true;
             }
             if (first)
@@ -115,11 +116,33 @@ public sealed class AppSourceMigration
         if (changed) _registry.Refresh();
     }
 
+    /// <summary>A user-root copy counts as a bundled copy only when its manifest and bundle are byte-identical to the bundled source.</summary>
+    private bool BundledCopyMatches(string id)
+    {
+        var userRoot = _userRoot();
+        var bundledRoot = _bundledRoot();
+        if (string.IsNullOrEmpty(userRoot) || string.IsNullOrEmpty(bundledRoot) || !AppReceipts.BundledHas(bundledRoot, id)) return false;
+        try
+        {
+            foreach (var file in new[] { "manifest.json", "widget.mjs" })
+            {
+                var mine = Path.Combine(userRoot, id, file);
+                var theirs = Path.Combine(bundledRoot, id, file);
+                if (!File.Exists(mine) || !File.Exists(theirs) || AppReceipts.FileHash(mine) != AppReceipts.FileHash(theirs)) return false;
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>One classification pass. Returns the ids moved to the side-load root.</summary>
     public async Task<IReadOnlyList<string>> ClassifyAsync(CancellationToken ct)
     {
         var moved = new List<string>();
-        var pending = _store.Load().AppSources.Apps.Where(kv => kv.Value.State == AppSourceStates.Pending).Select(kv => kv.Key).ToList();
+        var pending = Snapshot(s => s.AppSources.Apps.Where(kv => kv.Value.State == AppSourceStates.Pending).Select(kv => kv.Key).ToList());
         if (pending.Count == 0) return moved;
 
         IReadOnlySet<string>? owned = null;
@@ -129,7 +152,7 @@ public sealed class AppSourceMigration
         foreach (var id in pending)
         {
             ct.ThrowIfCancellationRequested();
-            var version = _store.Load().AppSources.Apps.TryGetValue(id, out var e) ? e.Version : "";
+            var version = Snapshot(s => s.AppSources.Apps.TryGetValue(id, out var e) ? e.Version : "");
             StoreProbe probe;
             try
             { probe = await _probe(id, ct).ConfigureAwait(false); }
@@ -191,6 +214,7 @@ public sealed class AppSourceMigration
                 AppId = id,
                 Version = version,
                 ManifestSha256 = AppReceipts.ManifestHash(entry.RootPath),
+                Files = AppReceipts.HashFiles(entry.RootPath),
                 Sha256 = latest.Sha256,
                 Signature = latest.Signature,
                 Basis = "catalog",
@@ -205,8 +229,8 @@ public sealed class AppSourceMigration
 
     private async Task<bool> ConsiderMoveAsync(string id, string version, IReadOnlySet<string>? owned, CancellationToken ct)
     {
-        var settings = _store.Load();
-        if (BundledIds().Contains(id) || settings.AutoInstalledApps.Contains(id) || settings.UserRemovedApps.Contains(id)) return false;
+        var guarded = Snapshot(s => s.AutoInstalledApps.Contains(id) || s.UserRemovedApps.Contains(id));
+        if (guarded || AppReceipts.BundledHas(_bundledRoot(), id)) return false;
         // A null set means a signed-in account's library could not be read, so it might own the app.
         if (owned is null || owned.Contains(id)) return false;
 
@@ -250,13 +274,14 @@ public sealed class AppSourceMigration
                 ServiceLog.Warn($"[apps] {id} not moved: the side-load root already holds a copy; leaving it loading");
                 return false;
             }
-            // The app must still be the version that was classified.
-            if (!_registry.TryGet(id, out var entry) || entry.Source != AppInstallPaths.Source.User || entry.Manifest.Version != version) return false;
+            // The folder must still hold the version that was classified.
+            var (folderVersion, folderName) = ReadManifest(src);
+            if (folderVersion != version) return false;
 
             AppInstallPaths.SecureUserRoots();
             Directory.CreateDirectory(localRoot);
             Directory.Move(src, dst);
-            RecordMoved(id, version, entry.Manifest.Name);
+            RecordMoved(id, version, folderName);
             ServiceLog.Info($"[apps] moved {id} {version} to the side-load root");
             return true;
         }
@@ -264,6 +289,20 @@ public sealed class AppSourceMigration
         {
             ServiceLog.Warn($"[apps] {id} not moved ({ex.GetType().Name}: {ex.Message}); it keeps loading and is retried");
             return false;
+        }
+    }
+
+    private static (string? Version, string? Name) ReadManifest(string dir)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(dir, "manifest.json")));
+            var root = doc.RootElement;
+            return (root.TryGetProperty("version", out var v) ? v.GetString() : null, root.TryGetProperty("name", out var n) ? n.GetString() : null);
+        }
+        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        {
+            return (null, null);
         }
     }
 
@@ -278,30 +317,24 @@ public sealed class AppSourceMigration
         });
     }
 
-    private HashSet<string> BundledIds()
+    // Reads under the store's lock and returns a copy; the live document is mutated in place by Update.
+    private T Snapshot<T>(Func<NexusSettings, T> read)
     {
-        var ids = new HashSet<string>(StringComparer.Ordinal);
-        var root = _bundledRoot();
-        if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return ids;
-        foreach (var dir in Directory.EnumerateDirectories(root))
-        {
-            if (File.Exists(Path.Combine(dir, "manifest.json"))) ids.Add(Path.GetFileName(dir));
-        }
-        return ids;
+        T result = default!;
+        _store.Read(s => result = read(s));
+        return result;
     }
 
     public AppSourceStatus Status()
     {
-        var s = _store.Load();
-        var pending = s.AppSources.Apps.Count(kv => kv.Value.State == AppSourceStates.Pending);
-        return new AppSourceStatus
+        return Snapshot(s => new AppSourceStatus
         {
             DeveloperMode = s.DeveloperMode,
             MovedCount = s.AppSources.Moved.Count,
             Moved = s.AppSources.Moved.Select(m => new AppMovedStatus { Id = m.Id, Name = m.Name, Version = m.Version, MovedAt = m.MovedAt }).ToList(),
-            UnresolvedCount = pending,
+            UnresolvedCount = s.AppSources.Apps.Count(kv => kv.Value.State == AppSourceStates.Pending),
             ShowMovedNotice = s.AppSources.Moved.Count > 0 && !s.AppSources.NoticeDismissed && !s.DeveloperMode,
-        };
+        });
     }
 }
 
