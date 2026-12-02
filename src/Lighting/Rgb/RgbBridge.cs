@@ -2016,10 +2016,6 @@ public sealed class RgbBridge : IDisposable
                     {
                         _directModeApplied.Add(dev.Address);
                     }
-                    if (LogitechDirectModeClaim.IsLogitech(dev))
-                    {
-                        ReissueLogitechClaim(dev);
-                    }
                 }
                 catch (Exception ex)
                 {
@@ -3227,25 +3223,7 @@ public sealed class RgbBridge : IDisposable
     }
 
     private const int LogitechVendorId = 0x046D;
-
-    private void ReissueLogitechClaim(RgbDevice dev)
-    {
-        _ = Task.Run(async () =>
-        {
-            var sent = await LogitechDirectModeClaim.ReissueAsync(_controller, dev, () =>
-            {
-                if (!IsActive)
-                {
-                    return false;
-                }
-                lock (_lock)
-                {
-                    return _directModeApplied.Contains(dev.Address);
-                }
-            }, LogitechDirectModeClaim.RetryDelays).ConfigureAwait(false);
-            ServiceLog.Info($"[rgb-bridge] logitech controller {dev.Address} ({dev.Name}): direct mode re-issued {sent} time(s) after the first set");
-        });
-    }
+    private long _lastRemovalRedetectTicks;
 
     /// <summary>A rescan registers the receiver-side controller; it leaves the USB bus unchanged, so it cannot retrigger itself, and the bounce cooldown bounds repeats.</summary>
     private void ScheduleRemovalRedetect(string key)
@@ -3258,12 +3236,12 @@ public sealed class RgbBridge : IDisposable
                 return;
             }
             var now = DateTime.UtcNow.Ticks;
-            var lastBounce = Interlocked.Read(ref _lastBounceTicks);
-            if (lastBounce != 0 && now - lastBounce < BounceCooldown.Ticks)
+            var lastRemoval = Interlocked.Read(ref _lastRemovalRedetectTicks);
+            if (lastRemoval != 0 && now - lastRemoval < BounceCooldown.Ticks)
             {
                 return;
             }
-            Interlocked.Exchange(ref _lastBounceTicks, now);
+            Interlocked.Exchange(ref _lastRemovalRedetectTicks, now);
             ServiceLog.Info($"[rgb-bridge] usb removal {key}, re-detecting for its receiver-side controller");
             Redetect("usb-removal", detectorsChanged: false);
         });
@@ -3341,6 +3319,7 @@ public sealed class RgbBridge : IDisposable
             var lastBounce = Interlocked.Read(ref _lastBounceTicks);
             if (lastBounce != 0 && now - lastBounce < BounceCooldown.Ticks)
             {
+                ServiceLog.Info($"[rgb-bridge] usb arrival {arrivals[0]} not registered, re-detect skipped within the bounce cooldown");
                 return;
             }
             Interlocked.Exchange(ref _lastBounceTicks, now);
