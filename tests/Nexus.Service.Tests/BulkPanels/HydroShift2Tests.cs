@@ -316,7 +316,7 @@ public class HydroShift2Tests
         Assert.False(aio.FanPresent(0));
     }
 
-    // GetParams reply recorded from L-Connect 3 polling a three-fan HydroShift II LCD-S 360CL: fan rpm 1081, 1091 and 1098.
+    // GetParams reply recorded from L-Connect 3 polling a HydroShift II LCD-S with three fans spinning.
     private const string ThreeFanParamsHex = "FAC8F4CF59090000" + "0B03292929220439" + "0443044A0B52BB02E4E566E1";
 
     [Fact]
@@ -335,6 +335,28 @@ public class HydroShift2Tests
         Assert.Equal(1, changed);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Fans_are_forgotten_when_the_unit_disconnects_even_if_the_dongle_owned_it(bool wirelessOwned)
+    {
+        var owned = false;
+        var (aio, pipe) = Attached(_ => owned);
+        pipe.ParamsHex = ThreeFanParamsHex;
+        aio.Tick(10_000);
+        Assert.True(aio.FanPresent(0));
+        owned = wirelessOwned;
+        aio.Tick(11_500);
+
+        // Unplug: the hub detaches, the loop notices on its next tick.
+        var hubField = typeof(HydroShift2Aio).GetField("_hub", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        ((BulkPanelHub)hubField.GetValue(aio)!).Detach();
+        aio.Tick(13_000);
+
+        Assert.False(aio.FanPresent(0));
+        Assert.Equal(-1, aio.HighestFanSlot());
+    }
+
     [Fact]
     public void Without_a_fan_reporting_the_ring_upload_stays_ring_only()
     {
@@ -350,7 +372,7 @@ public class HydroShift2Tests
     public void A_ring_and_fan_frame_goes_out_as_one_upload_with_every_led_counted()
     {
         var (aio, pipe) = Attached();
-        var frame = new byte[HydroShift2Protocol.UploadLedCount(2) * 3];
+        var frame = new byte[HydroShift2Protocol.UploadLedCount(0) * 3];
         for (int i = HydroShift2Protocol.RingLedCount * 3; i < frame.Length; i += 3)
         {
             frame[i] = 0xEC;

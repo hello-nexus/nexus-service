@@ -138,13 +138,13 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>The connected head is the round LCD-C.</summary>
     public bool Round => _driver.Round;
 
-    /// <summary>Raised from the loop when <see cref="IsAvailable"/> flips.</summary>
+    /// <summary>Raised from the loop when <see cref="IsAvailable"/> flips and when a fan slot first reports a speed, so lighting zones follow the fans.</summary>
     public event Action? AvailabilityChanged;
 
     /// <summary>A fan slot counts once it has reported a speed this connection, so a fan stopped at 0% keeps its channel.</summary>
     public bool FanPresent(int slot) { lock (_lock) { return _fanSeen[slot]; } }
 
-    /// <summary>The highest fan slot that has reported a speed, or -1 when none has; the ring upload reaches every LED up to it.</summary>
+    /// <summary>The highest fan slot that has reported a speed, or -1 when none has; any fan widens the ring upload to every fan slot.</summary>
     public int HighestFanSlot()
     {
         lock (_lock)
@@ -190,9 +190,8 @@ public sealed class HydroShift2Aio : BackgroundService
 
     /// <summary>
     /// Sets the ring, and the fans after it, to an animation the firmware loops (packed RGB frames
-    /// of <see cref="HydroShift2Protocol.RingLedCount"/> LEDs plus
-    /// <see cref="HydroShift2Protocol.FanLedCount"/> per fan slot, interval in 0.625 ms ticks); an
-    /// unchanged one is not re-sent. Returns true when a new animation was queued.
+    /// of the ring's LEDs, then every fan slot's when any fan is known; interval in firmware
+    /// ticks); an unchanged one is not re-sent. Returns true when a new animation was queued.
     /// </summary>
     public bool SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks)
     {
@@ -253,6 +252,8 @@ public sealed class HydroShift2Aio : BackgroundService
             lock (_lock)
             {
                 _params = null;
+                // Fans are found again on the next connection, also when the dongle owned the unit at unplug.
+                Array.Clear(_fanSeen);
             }
             _lastParamsAt = 0;
             if (_wasAvailable)

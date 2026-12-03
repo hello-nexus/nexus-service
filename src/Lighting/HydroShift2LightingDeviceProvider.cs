@@ -226,7 +226,7 @@ public sealed class HydroShift2LightingDeviceProvider :
             LegacyZoneIndex = -1,
             Slices = { new ZoneSlice { Segment = 0, Start = 0, Count = leds } },
         });
-        // Each fan is its own 24-LED segment, in slot order; the writer lays them after the ring in one upload.
+        // Each fan is its own segment, in slot order; the writer lays them after the ring in one upload.
         foreach (var slot in fanSlots ?? Array.Empty<int>())
         {
             var segment = structure.Segments.Count;
@@ -290,7 +290,7 @@ public sealed class HydroShift2LightingDeviceProvider :
         return (0.5f + (Radius * (float)Math.Cos(angle)), 0.5f + (Radius * (float)Math.Sin(angle)));
     }
 
-    /// <summary>Where fan LED <paramref name="index"/> sits: evenly round the fan, LED 0 at the top, clockwise. The capture shows 24 LEDs per fan but not their physical order, so this is a placeholder the LED map editor can refine.</summary>
+    /// <summary>Where fan LED <paramref name="index"/> sits: evenly round the fan, LED 0 at the top, clockwise. The capture shows the LEDs per fan but not their physical order, so this is a placeholder the LED map editor can refine.</summary>
     internal static (float U, float V) FanLedPosition(int index)
     {
         const float Radius = 0.42f;

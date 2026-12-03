@@ -132,14 +132,6 @@ public class HydroShift2FanRgbTests
         Assert.Equal(Convert.FromHexString(RedHex).Length, (captured[12] << 24) | (captured[13] << 16) | (captured[14] << 8) | captured[15]);
     }
 
-    [Theory]
-    [InlineData(-1, 24)]
-    [InlineData(0, 48)]
-    [InlineData(1, 72)]
-    [InlineData(2, 96)]
-    public void The_upload_reaches_every_led_up_to_the_highest_fan_slot(int highestSlot, int expected) =>
-        Assert.Equal(expected, HydroShift2Protocol.UploadLedCount(highestSlot));
-
     [Fact]
     public void A_ring_alone_upload_is_unchanged_by_the_wider_format()
     {
