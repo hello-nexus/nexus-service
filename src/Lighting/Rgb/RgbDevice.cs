@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Nexus.Service.Lighting.Rgb;
@@ -81,6 +82,7 @@ public sealed class RgbDevice
     public int? DefaultMaxRateHz =>
         IsSaveOnly && IsEVisionKeyboard ? EVisionDefaultCapHz
         : IsDygmaSerial ? DygmaDefaultCapHz
+        : IsLogitechG560 ? LogitechG560DefaultCapHz
         : null;
 
     /// <summary>Default write cap in Hz for Dygma keyboards: each write is a full text command the firmware parses on the keyboard, and the engine's frame stream starves its input handling.</summary>
@@ -88,6 +90,14 @@ public sealed class RgbDevice
 
     /// <summary>A Dygma keyboard driven by the OpenRGB serial controller.</summary>
     public bool IsDygmaSerial => string.Equals(Vendor, "Dygma", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Default write cap in Hz for the Logitech G560: each changed zone is an acknowledged HID++ transaction, and the speaker drops off USB under a per-frame stream.</summary>
+    public const int LogitechG560DefaultCapHz = 15;
+
+    /// <summary>The Logitech G560 speaker as its HID++ 2.0 controller reports it (the controller has no VID/PID field on this struct).</summary>
+    public bool IsLogitechG560 =>
+        string.Equals(Vendor, "Logitech", StringComparison.OrdinalIgnoreCase)
+        && Name.Contains("G560", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The EVision keyboard controller family: per-LED writes blank the keys while it reloads from memory.</summary>
     public bool IsEVisionKeyboard =>

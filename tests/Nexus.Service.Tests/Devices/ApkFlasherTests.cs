@@ -105,7 +105,8 @@ public class ApkFlasherTests : IDisposable
         ManifestFetcher? manifest = null,
         ApkDownloader? downloader = null,
         AdbInstallRunner? installRunner = null,
-        AdbUninstallRunner? uninstallRunner = null)
+        AdbUninstallRunner? uninstallRunner = null,
+        Action<string>? requestPanelReboot = null)
     {
         manifest ??= _ => Task.FromResult<ToolVersion?>(
             new ToolVersion { Version = "2.0.0", VersionCode = 20, FileName = "qshell-2.0.0.apk" });
@@ -116,7 +117,8 @@ public class ApkFlasherTests : IDisposable
             manifestFetcher: manifest,
             apkDownloader: downloader,
             installRunner: installRunner,
-            uninstallRunner: uninstallRunner);
+            uninstallRunner: uninstallRunner,
+            requestPanelReboot: requestPanelReboot);
     }
 
     // Polls until the phase lands, so this only bounds a genuine stall and has
@@ -155,6 +157,67 @@ public class ApkFlasherTests : IDisposable
         await WaitForPhaseAsync(gate.Status, "done");
         Assert.True(gate.Status.Success);
         Assert.Equal(1, runnerCalled);
+    }
+
+    [Fact]
+    public async Task SuccessfulInstall_RequestsOnePanelReboot()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        registry.Register(MakeDevice(oldCode: 10, newCode: 20));
+        var reboots = 0;
+        var flasher = MakeFlasher(registry, gate,
+            installRunner: (adb, serial, apk) => (true, "Success"),
+            requestPanelReboot: _ => Interlocked.Increment(ref reboots));
+
+        flasher.TryStart(ApkFlasher.DeviceTypeKey, "", out _);
+        await WaitForPhaseAsync(gate.Status, "done");
+        await WaitUntilAsync(() => !gate.IsFlashing && Volatile.Read(ref reboots) > 0);
+        Assert.Equal(1, Volatile.Read(ref reboots));
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition() && DateTime.UtcNow < deadline) await Task.Delay(10);
+    }
+
+    [Fact]
+    public async Task PostInstallReboot_IsRequestedAfterTheGateReleasesAndNamesThePanel()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        var device = MakeDevice(oldCode: 10, newCode: 20);
+        registry.Register(device);
+        string? serial = null;
+        var flashingWhenRequested = true;
+        var flasher = MakeFlasher(registry, gate,
+            installRunner: (adb, s, apk) => (true, "Success"),
+            requestPanelReboot: s => { serial = s; flashingWhenRequested = gate.IsFlashing; });
+
+        flasher.TryStart(ApkFlasher.DeviceTypeKey, "", out _);
+        await WaitForPhaseAsync(gate.Status, "done");
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (serial is null && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.Equal(device.Serial, serial);
+        Assert.False(flashingWhenRequested);
+    }
+
+    [Fact]
+    public async Task FailedInstall_RequestsNoPanelReboot()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        registry.Register(MakeDevice(oldCode: 10, newCode: 20));
+        var reboots = 0;
+        var flasher = MakeFlasher(registry, gate,
+            installRunner: (adb, serial, apk) => (false, "Failure [INSTALL_FAILED_OLDER_SDK]"),
+            requestPanelReboot: _ => Interlocked.Increment(ref reboots));
+
+        flasher.TryStart(ApkFlasher.DeviceTypeKey, "", out _);
+        await WaitForPhaseAsync(gate.Status, "failed");
+        await flasher.LastRun!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(0, Volatile.Read(ref reboots));
     }
 
     [Fact]

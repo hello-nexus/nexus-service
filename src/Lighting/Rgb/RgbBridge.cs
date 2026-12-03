@@ -255,7 +255,7 @@ public sealed class RgbBridge : IDisposable
     private const long HeartbeatMs = 1000;
     // Physical indices whose per-LED mode saves to device memory: no heartbeat, push on change only. Replaced wholesale on device-set change.
     private volatile HashSet<int> _physSaveOnly = new();
-    // Stable id -> default per-device write cap (RgbDevice.DefaultMaxRateHz); a LightingMaxRates entry wins. Replaced wholesale with _physStableIds.
+    // Stable id -> default per-device write cap (RgbDevice.DefaultMaxRateHz), for devices that cannot take a per-frame stream; a LightingMaxRates entry wins. Replaced wholesale with _physStableIds.
     private volatile Dictionary<string, int> _defaultRatesHz = new();
     internal const int EVisionDefaultCapHz = RgbDevice.EVisionDefaultCapHz;
     internal const int DygmaDefaultCapHz = RgbDevice.DygmaDefaultCapHz;
