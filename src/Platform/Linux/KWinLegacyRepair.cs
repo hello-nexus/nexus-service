@@ -153,9 +153,15 @@ internal static partial class KWinLegacyRepair
     private static bool RemoveDir(int parent, string name)
         => unlinkat(parent, name, AtRemoveDir) == 0 || Abort($"rmdir {name}");
 
+    private static readonly HashSet<string> Logged = new(StringComparer.Ordinal);
+
     private static bool Abort(string why)
     {
-        Console.Error.WriteLine($"[kwin-script] legacy home repair aborted: {why}");
+        lock (Logged)
+        {
+            if (Logged.Add(why))
+                Console.Error.WriteLine($"[kwin-script] legacy home repair aborted: {why}");
+        }
         return false;
     }
 

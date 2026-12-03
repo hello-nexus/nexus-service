@@ -95,9 +95,8 @@ internal static class KWinScriptInstall
             if (LegacyCleaned.Contains(string.Join(',', pluginIds)))
                 return;
         }
-        if (!KWinLegacyRepair.Run(home, uid.Value, gid.Value, pluginIds))
-            return;
-        var ok = true;
+        // The repair aborts on a symlinked home component (stow/dotfiles); the user-side delete still has to run.
+        var ok = KWinLegacyRepair.Run(home, uid.Value, gid.Value, pluginIds);
         foreach (var id in pluginIds)
         {
             var (file, args) = LegacyRemoveCommand(uid.Value, gid.Value, home, id);

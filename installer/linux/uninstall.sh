@@ -30,14 +30,14 @@ no_links() {
   done
   return 0
 }
-OWNER="${SUDO_USER:-}"
-if [ -n "$OWNER" ] && no_links && [ -d "$KWIN_DIR" ]; then
+OWNER="${SUDO_USER:-$(id -un)}"
+if [ "$OWNER" != root ] && no_links && [ -d "$KWIN_DIR" ]; then
   for d in "$TARGET_HOME/.local/share/kwin" "$KWIN_DIR"; do
     [ "$(stat -c %u "$d")" = 0 ] && sudo chown -h "$OWNER:" "$d"
   done
 fi
 for id in nexus-panel-y70 nexus-focus; do
-  if [ -n "$OWNER" ]; then sudo -u "$OWNER" rm -rf "$KWIN_DIR/$id" 2>/dev/null || true
+  if [ "$OWNER" != root ]; then sudo -u "$OWNER" rm -rf "$KWIN_DIR/$id" 2>/dev/null || true
   else rm -rf "$KWIN_DIR/$id" 2>/dev/null || true; fi
   if [ -e "$KWIN_DIR/$id" ]; then
     if no_links "$KWIN_DIR/$id" "$KWIN_DIR/$id/contents" "$KWIN_DIR/$id/contents/code"; then
