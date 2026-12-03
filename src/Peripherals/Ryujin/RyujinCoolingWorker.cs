@@ -428,12 +428,15 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
     }
 
+    private bool _skippedLogged;
+
     private IHidDevice? FindAndOpen(out int productId)
     {
-        HidDeviceInfo? best = null;
         productId = RyujinCoolingProtocol.ProductId;
+        IHidDevice? opened = null;
         foreach (int pid in RyujinCoolingProtocol.ProductIds)
         {
+            HidDeviceInfo? best = null;
             foreach (var info in _hid.Find(RyujinCoolingProtocol.VendorId, pid))
             {
                 if (info.OutputReportByteLength < RyujinCoolingProtocol.ReportLength || info.InputReportByteLength <= 0)
@@ -443,15 +446,28 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 if (best is null || info.OutputReportByteLength > best.OutputReportByteLength)
                 {
                     best = info;
-                    productId = pid;
                 }
             }
-            if (best is not null)
+            if (best is null)
             {
+                continue;
+            }
+            if (opened is not null)
+            {
+                if (!_skippedLogged)
+                {
+                    _skippedLogged = true;
+                    ServiceLog.Warn($"[asus-ryujin-cooling] a second cooler (pid=0x{pid:X4}) is present and left alone; only one is driven");
+                }
                 break;
             }
+            // Overlapped so Read honors its timeout on Windows.
+            opened = _hid.Open(best.Path, forInput: true);
+            if (opened is not null)
+            {
+                productId = pid;
+            }
         }
-        // Overlapped so Read honors its timeout on Windows.
-        return best is null ? null : _hid.Open(best.Path, forInput: true);
+        return opened;
     }
 }

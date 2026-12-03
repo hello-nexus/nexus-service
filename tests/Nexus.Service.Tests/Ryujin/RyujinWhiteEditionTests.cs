@@ -49,6 +49,8 @@ public class RyujinWhiteEditionTests
         var hub = new RyujinCoolingHub();
         var handler = new RyujinExtremeHandler(hub);
         Assert.Equal("ASUS ROG Ryujin III Extreme", handler.Name);
+        handler.IsConnected(new List<UsbDeviceEntry> { new() { VendorId = 0x0B05, ProductId = 0x1ADA } });
+        Assert.Equal("ASUS ROG Ryujin III White Edition", handler.Name);
         hub.Attach(new RyujinDeviceFake(), RyujinCoolingProtocol.ProductIdWhite);
         Assert.Equal(0x1ADA, hub.ProductId);
         Assert.Equal("ASUS ROG Ryujin III White Edition", handler.Name);
@@ -90,7 +92,7 @@ public class RyujinWhiteEditionTests
             new OnlyPidEnumerator(fake, 0x1ADA), hub, new RyujinCoolingProvider(hub), gate,
             new HardwarePresence(new OnlyPidUsb(0x1ADA)), store, new StubSensorProvider());
         await worker.StartAsync(CancellationToken.None);
-        await Task.Delay(600);
+        Assert.True(SpinWait.SpinUntil(() => worker.GateChecks >= 1, 8000));
         await worker.StopAsync(CancellationToken.None);
         Assert.False(hub.IsConnected);
         Assert.Empty(fake.Writes.ToArray());
