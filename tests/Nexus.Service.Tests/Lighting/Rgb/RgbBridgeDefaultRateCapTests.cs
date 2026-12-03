@@ -139,6 +139,15 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
             await Task.Delay(20);
         }
         Assert.Equal(2, _bridge.PhysicalBufferCount);
+        // Activate starts two refreshes, and each resyncs the physical buffers and their push limiters.
+        // Wait until none is in flight, steadily, so none can land inside the frame loop below.
+        var quiet = 0;
+        while (quiet < 10 && DateTime.UtcNow < deadline)
+        {
+            quiet = _bridge.RefreshInFlight ? 0 : quiet + 1;
+            await Task.Delay(50);
+        }
+        Assert.Equal(10, quiet);
         Assert.False(_bridge.IsSaveOnlyPhysical(0));
         Assert.Single(_bridge.DefaultRatesHz);
 
@@ -152,7 +161,7 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
         for (var n = 1; n <= frames; n++)
         {
             clock += 33;
-            // Two header bytes (0x02, 0), device count, then per device: index, led count (u16), RGB bytes.
+            // Two header bytes, the device count, then per device: index, led count (u16), RGB bytes.
             var frame = new List<byte> { 0x02, 0, 2 };
             foreach (var idx in new[] { dygmaIdx, otherIdx })
             {
