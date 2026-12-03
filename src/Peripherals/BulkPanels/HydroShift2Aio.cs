@@ -452,7 +452,17 @@ public sealed class HydroShift2Aio : BackgroundService
             _ringDirty = false;
         }
         _lastRingAt = now;
-        if (_hub.Exchange(pipe => _driver.PushRing(pipe, ring, frames, interval, leds), false))
+        var sent = false;
+        try
+        {
+            sent = _hub.Exchange(pipe => _driver.PushRing(pipe, ring, frames, interval, leds), false);
+        }
+        catch (Exception ex)
+        {
+            // An upload the encoder refuses (too large to compress) must not drop the ring for good.
+            ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] ring upload failed: {ex.Message}");
+        }
+        if (sent)
         {
             _ringRetryMs = 0;
             return;

@@ -103,10 +103,12 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     private static readonly IReadOnlySet<string> NoHold = new HashSet<string>();
 
-    /// <summary>What was last sent for each zone, as that zone's frames in upload order, so a zone the user took control of keeps showing it.</summary>
-    private readonly Dictionary<string, (byte[] Frames, int Count)> _sent = new();
+    /// <summary>The last frame sent for each zone, so a zone the user took control of keeps showing it.</summary>
+    private readonly Dictionary<string, byte[]> _sent = new();
+    private bool _heldWarned;
     private readonly HashSet<string> _missingLogged = new();
     private readonly StringBuilder _signature = new();
+    private readonly int[] _levels = new int[1 + HydroShift2Protocol.FanSlots];
 
     /// <summary>
     /// The ring, then a block per fan slot that reports a speed, at that slot's place in the upload. Any fan
@@ -152,56 +154,63 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         return hold;
     }
 
-    /// <summary>Gives each zone in <paramref name="hold"/> the frames last sent for it, or black before any, repeating them over <paramref name="count"/> frames.</summary>
+    /// <summary>True when a zone in <paramref name="hold"/> has no remembered frame: nothing may be uploaded then, so a zone that was never written is never written.</summary>
+    internal static bool NothingRemembered(IReadOnlyList<Block> blocks, IReadOnlySet<string> hold, IReadOnlyDictionary<string, byte[]> sent)
+    {
+        foreach (var block in blocks)
+        {
+            if (hold.Contains(block.Id) && !sent.ContainsKey(block.Id))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>Gives each zone in <paramref name="hold"/> its last sent frame on every frame of the upload; a zone with none stays dark and <see cref="NothingRemembered"/> stops the upload.</summary>
     internal static void FillHeld(
-        byte[] upload, int count, int total, IReadOnlyList<Block> blocks, IReadOnlySet<string> hold, IReadOnlyDictionary<string, (byte[] Frames, int Count)> sent)
+        byte[] upload, int count, int total, IReadOnlyList<Block> blocks, IReadOnlySet<string> hold, IReadOnlyDictionary<string, byte[]> sent)
+    {
+        var frameBytes = total * 3;
+        foreach (var block in blocks)
+        {
+            if (!hold.Contains(block.Id) || !sent.TryGetValue(block.Id, out var last))
+            {
+                continue;
+            }
+            for (int f = 0; f < count; f++)
+            {
+                last.CopyTo(upload.AsSpan((f * frameBytes) + (block.Offset * 3), block.Leds * 3));
+            }
+        }
+    }
+
+    /// <summary>Remembers each zone's last frame of an upload, except a zone in <paramref name="hold"/>, whose remembered frame is what it keeps showing.</summary>
+    internal static void Record(
+        byte[] upload, int count, int total, IReadOnlyList<Block> blocks, IReadOnlySet<string> hold, IDictionary<string, byte[]> sent)
     {
         var frameBytes = total * 3;
         foreach (var block in blocks)
         {
             if (!hold.Contains(block.Id))
             {
-                continue;
+                sent[block.Id] = upload.AsSpan(((count - 1) * frameBytes) + (block.Offset * 3), block.Leds * 3).ToArray();
             }
-            var size = block.Leds * 3;
-            for (int f = 0; f < count; f++)
-            {
-                var target = upload.AsSpan((f * frameBytes) + (block.Offset * 3), size);
-                if (sent.TryGetValue(block.Id, out var last))
-                {
-                    last.Frames.AsSpan((f % last.Count) * size, size).CopyTo(target);
-                }
-                else
-                {
-                    target.Clear();
-                }
-            }
-        }
-    }
-
-    /// <summary>Remembers each zone's frames of an upload, except a zone in <paramref name="hold"/>, whose remembered frames are what it keeps showing.</summary>
-    internal static void Record(
-        byte[] upload, int count, int total, IReadOnlyList<Block> blocks, IReadOnlySet<string> hold, IDictionary<string, (byte[] Frames, int Count)> sent)
-    {
-        var frameBytes = total * 3;
-        foreach (var block in blocks)
-        {
-            if (hold.Contains(block.Id))
-            {
-                continue;
-            }
-            var size = block.Leds * 3;
-            var frames = new byte[count * size];
-            for (int f = 0; f < count; f++)
-            {
-                upload.AsSpan((f * frameBytes) + (block.Offset * 3), size).CopyTo(frames.AsSpan(f * size));
-            }
-            sent[block.Id] = (frames, count);
         }
     }
 
     private bool Send(byte[] upload, int count, byte interval, int total, Block[] blocks, IReadOnlySet<string> hold)
     {
+        if (NothingRemembered(blocks, hold, _sent))
+        {
+            if (!_heldWarned)
+            {
+                _heldWarned = true;
+                ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] a zone under another app's control has nothing remembered; nothing is uploaded until it does");
+            }
+            return false;
+        }
+        _heldWarned = false;
         FillHeld(upload, count, total, blocks, hold, _sent);
         Record(upload, count, total, blocks, hold, _sent);
         return _aio.SetRingAnimation(upload, count, interval);
@@ -209,7 +218,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     /// <summary>
     /// Which zones a Lighting page render covers and whether it must stream live instead of rendering
-    /// ahead. Only the ring being disabled forces live; a disabled fan is left dark inside the loop.
+    /// ahead. A ring-only unit with its ring disabled streams live; with fans, a disabled zone is left dark inside the loop.
     /// </summary>
     internal static (string[] Ids, bool Live) PlanCanvas(
         NexusSettings settings, IReadOnlyList<Block> blocks, IReadOnlySet<string> hold, Func<IReadOnlyList<string>, bool> canRenderAhead)
@@ -217,6 +226,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         var disabled = settings.Devices.DisabledLightingDevices;
         var ids = new List<string>(blocks.Count);
         var ringDisabled = false;
+        var ringOnly = blocks.Count == 1;
         foreach (var block in blocks)
         {
             if (hold.Contains(block.Id))
@@ -225,7 +235,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             }
             if (disabled.Contains(block.Id))
             {
-                ringDisabled |= block.Id == HydroShift2LightingDeviceProvider.RingZoneId;
+                ringDisabled |= ringOnly;
                 continue;
             }
             ids.Add(block.Id);
@@ -399,7 +409,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             {
                 loopSources[b] = new LoopSource(loopBlocks[b].Id, loopBlocks[b].Offset, loopBlocks[b].Leds, raws[b]);
             }
-            var built = BuildLoop(settings, loopSources, total, LoopMasterBrightness(settings));
+            var built = BuildLoop(settings, loopSources, total, LoopMasterBrightness(settings), blocks, hold, _sent);
             ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {built.Count} frames from {raws[0].Count} rendered over {loopBlocks.Count} zone(s)");
             var queued = Send(built.Upload, built.Count, built.Interval, total, blocks, hold);
             var hadLoop = _loopLive is not null;
@@ -470,7 +480,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     /// <summary>Fits the rendered frames of every zone into one upload of <paramref name="totalLeds"/> LEDs a frame, plus the preview copies indexed by playback time: what the unit plays before the channel swap, and the same without brightness, decimated exactly as the upload. Gaps between zones stay black.</summary>
     internal static (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) BuildLoop(
-        NexusSettings settings, IReadOnlyList<LoopSource> sources, int totalLeds, MasterLevel master)
+        NexusSettings settings, IReadOnlyList<LoopSource> sources, int totalLeds, MasterLevel master,
+        IReadOnlyList<Block>? blocks = null, IReadOnlySet<string>? hold = null, IReadOnlyDictionary<string, byte[]>? sent = null)
     {
         var frameBytes = totalLeds * 3;
         var frameCount = sources[0].Frames.Count;
@@ -488,6 +499,12 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 src.AsSpan(0, Math.Min(src.Length, source.Leds * 3)).CopyTo(raw.AsSpan(source.Offset * 3));
                 ToRing(settings, source.Id, src, bytes.AsSpan(source.Offset * 3, source.Leds * 3), master);
                 ToRing(settings, source.Id, src, plainBytes.AsSpan(source.Offset * 3, source.Leds * 3), master, false);
+            }
+            // Held zones are filled before the size check, so it sees the bytes that go out.
+            if (blocks is not null && hold is not null && sent is not null)
+            {
+                FillHeld(bytes, 1, totalLeds, blocks, hold, sent);
+                FillHeld(plainBytes, 1, totalLeds, blocks, hold, sent);
             }
             raws.Add(raw);
             frames.Add(bytes);
@@ -813,29 +830,36 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     /// <summary>Renders the chosen effect once per settings change, on the ring and on every fan from that fan's own card level; the pump head then loops it without further uploads.</summary>
     private void TickEffect(NexusSettings settings, HydroShift2LightingSettings ls, Block[] blocks, int total, IReadOnlySet<string> hold)
     {
+        var levels = _levels;
+        for (int b = 0; b < blocks.Length; b++)
+        {
+            levels[b] = EffectLevel(settings, ls, blocks[b].Id);
+        }
         _signature.Clear().Append(ls.Mode).Append('|').Append(ls.Speed).Append('|').Append(ls.Direction).Append('|').Append(total);
         foreach (var color in ls.Colors)
         {
             _signature.Append(',').Append(color);
         }
-        foreach (var block in blocks)
+        for (int b = 0; b < blocks.Length; b++)
         {
-            settings.Devices.LightingDevicePrefs.TryGetValue(block.Id, out var pref);
-            _signature.Append('|').Append(block.Id).Append(':').Append(hold.Contains(block.Id) ? "held" : ModeFor(settings, ls, block.Id))
-                .Append(':').Append(EffectLevel(settings, ls, block.Id)).Append(':').Append(pref?.ColorOrder);
+            var id = blocks[b].Id;
+            settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
+            _signature.Append('|').Append(id).Append(':').Append(hold.Contains(id) ? "held" : ModeFor(settings, ls, id))
+                .Append(':').Append(levels[b]).Append(':').Append(pref?.ColorOrder);
         }
         if (_effectSignature is not null && _signature.Equals(_effectSignature.AsSpan()))
         {
             return;
         }
         _effectSignature = _signature.ToString();
-        var (upload, count, interval) = BuildEffectUpload(settings, ls, blocks, total, hold);
+        var (upload, count, interval) = BuildEffectUpload(settings, ls, blocks, total, hold, _sent, levels);
         Send(upload, count, interval, total, blocks, hold);
     }
 
-    /// <summary>The loop for an effect over every zone not in <paramref name="hold"/>: each zone renders from its own card level and color order, a disabled zone is dark, and a zone in <paramref name="hold"/> is left for the caller to fill.</summary>
+    /// <summary>The loop for an effect over every zone: each zone not in <paramref name="hold"/> renders from its own card level and color order, a disabled zone is dark, and a held zone repeats its last sent frame.</summary>
     internal static (byte[] Upload, int Count, byte Interval) BuildEffectUpload(
-        NexusSettings settings, HydroShift2LightingSettings ls, IReadOnlyList<Block> blocks, int total, IReadOnlySet<string> hold)
+        NexusSettings settings, HydroShift2LightingSettings ls, IReadOnlyList<Block> blocks, int total, IReadOnlySet<string> hold,
+        IReadOnlyDictionary<string, byte[]>? sent = null, int[]? levels = null)
     {
         var colors = new List<(byte R, byte G, byte B)>(ls.Colors.Count);
         foreach (var hex in ls.Colors)
@@ -857,7 +881,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             }
             var mode = ModeFor(settings, ls, id);
             settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
-            var (frames, ticks) = HydroShift2RingEffects.Render(mode, colors, EffectLevel(settings, ls, id), ls.Speed, ls.Direction == 1);
+            var (frames, ticks) = HydroShift2RingEffects.Render(mode, colors, levels is null ? EffectLevel(settings, ls, id) : levels[b], ls.Speed, ls.Direction == 1);
             // Permute the rendered output so generated colors (rainbow, twinkle, the
             // default palette) follow the order too; the renderer is channel-symmetric.
             if (DeviceColorAdjust.NormalizeOrder(pref?.ColorOrder) is not (null or "RGB"))
@@ -893,6 +917,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 source.AsSpan(0, Math.Min(source.Length, blocks[b].Leds * 3)).CopyTo(packed.AsSpan((f * frameBytes) + (blocks[b].Offset * 3)));
             }
         }
+        // Held zones are filled before the size check, so it sees the bytes that go out.
+        FillHeld(packed, count, total, blocks, hold, sent ?? new Dictionary<string, byte[]>());
         // More LEDs per frame than the ring alone can outgrow the unit's decompressor; the loop then halves its frame rate.
         return FitUpload(packed, count, interval);
     }

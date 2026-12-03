@@ -341,7 +341,11 @@ public class HydroShift2Tests
     public void Fans_are_forgotten_when_the_unit_disconnects_even_if_the_dongle_owned_it(bool wirelessOwned)
     {
         var owned = false;
-        var (aio, pipe) = Attached(_ => owned);
+        var driver = new HydroShift2LcdDriver();
+        var hub = new BulkPanelHub(driver);
+        var pipe = new FirmwarePipe();
+        Assert.True(hub.Attach(pipe, null));
+        var aio = new HydroShift2Aio(hub, driver, _ => owned);
         pipe.ParamsHex = ThreeFanParamsHex;
         aio.Tick(10_000);
         Assert.True(aio.FanPresent(0));
@@ -349,8 +353,7 @@ public class HydroShift2Tests
         aio.Tick(11_500);
 
         // Unplug: the hub detaches, the loop notices on its next tick.
-        var hubField = typeof(HydroShift2Aio).GetField("_hub", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        ((BulkPanelHub)hubField.GetValue(aio)!).Detach();
+        hub.Detach();
         aio.Tick(13_000);
 
         Assert.False(aio.FanPresent(0));

@@ -100,21 +100,199 @@ public class HydroShift2FanRgbTests
         Assert.Equal("9f005fdf001fbf003f7f007f", Convert.ToHexString(frames.AsSpan(24 * 3, 12)).ToLowerInvariant());
     }
 
-    [Theory]
-    [InlineData(RedHex)]
-    [InlineData(BlueHex)]
-    [InlineData(SplitHex)]
-    [InlineData(RingRedFansGreenHex)]
-    [InlineData(RainbowHex)]
-    public void Our_upload_carries_the_frames_and_trailer_L_Connect_sent(string hex)
+    [Fact]
+    public void The_writers_static_red_scene_with_three_fans_is_the_captured_upload()
     {
-        var (frames, count, interval, leds) = Decode(hex);
+        // L-Connect's scene: ring off, all fans one static color at full level. The ring effects' own
+        // full-level scaling trims a channel by one, so the input is the color that scales to the captured one.
+        var settings = new NexusSettings();
+        settings.Devices.DisabledLightingDevices = new List<string> { HydroShift2LightingDeviceProvider.RingZoneId };
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => true, out var total);
 
-        var packet = HydroShift2Protocol.EncodeRing(frames, count, (byte)interval, 5, leds);
+        var (upload, count, interval) = HydroShift2LightingFrameWriter.BuildEffectUpload(settings, Static("#ED090D"), blocks, total, NoHold);
 
-        var payload = packet.AsSpan(512).ToArray();
-        Assert.Equal(Convert.FromHexString(hex)[^4..], payload[^4..]);
+        var (frames, capturedCount, capturedInterval, capturedLeds) = Decode(RedHex);
+        Assert.Equal((capturedCount, capturedInterval, capturedLeds), (count, (int)interval, total));
+        Assert.Equal(frames, upload);
+        var payload = HydroShift2Protocol.EncodeRing(upload, count, interval, 5, total).AsSpan(512).ToArray();
+        Assert.Equal(Convert.FromHexString(RedHex)[^4..], payload[^4..]);
         Assert.Equal(frames, TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data);
+    }
+
+    [Fact]
+    public void Our_rainbow_upload_round_trips_the_captured_frames()
+    {
+        var (frames, count, interval, leds) = Decode(RainbowHex);
+
+        var payload = HydroShift2Protocol.EncodeRing(frames, count, (byte)interval, 5, leds).AsSpan(512).ToArray();
+
+        Assert.Equal(Convert.FromHexString(RainbowHex)[^4..], payload[^4..]);
+        Assert.Equal(frames, TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data);
+    }
+
+    [Theory]
+    [InlineData(-1, 24)]
+    [InlineData(0, 96)]
+    [InlineData(1, 96)]
+    [InlineData(2, 96)]
+    public void Any_fan_widens_the_upload_to_the_captured_width_and_no_fan_keeps_the_ring_alone(int highestSlot, int expected) =>
+        Assert.Equal(expected, HydroShift2Protocol.UploadLedCount(highestSlot));
+
+    [Fact]
+    public void Block_offsets_follow_the_slots_and_a_gap_stays_out()
+    {
+        var all = HydroShift2LightingFrameWriter.BlocksFor(_ => true, out var allTotal);
+        Assert.Equal(new[] { 0, 24, 48, 72 }, all.Select(b => b.Offset).ToArray());
+        Assert.Equal(96, allTotal);
+
+        var gap = HydroShift2LightingFrameWriter.BlocksFor(slot => slot is 0 or 2, out var gapTotal);
+        Assert.Equal(new[] { 0, 24, 72 }, gap.Select(b => b.Offset).ToArray());
+        Assert.Equal(96, gapTotal);
+
+        var none = HydroShift2LightingFrameWriter.BlocksFor(_ => false, out var noneTotal);
+        Assert.Equal(HydroShift2LightingDeviceProvider.RingZoneId, Assert.Single(none).Id);
+        Assert.Equal(24, noneTotal);
+    }
+
+    private static HydroShift2LightingSettings Static(string hex) =>
+        new() { Mode = HydroShift2RingEffects.Static, Colors = new List<string> { hex } };
+
+    private static readonly IReadOnlySet<string> NoHold = new HashSet<string>();
+
+    [Fact]
+    public void With_no_fans_the_effect_upload_is_byte_identical_to_the_ring_only_encoding()
+    {
+        var settings = new NexusSettings();
+        var ls = Static("#102030");
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => false, out var total);
+
+        var (upload, count, interval) = HydroShift2LightingFrameWriter.BuildEffectUpload(settings, ls, blocks, total, NoHold);
+
+        var (ringFrames, ringInterval) = HydroShift2RingEffects.Render(HydroShift2RingEffects.Static, new[] { ((byte)0x10, (byte)0x20, (byte)0x30) }, ls.Brightness, ls.Speed, false);
+        var main = HydroShift2Protocol.EncodeRing(ringFrames.SelectMany(f => f).ToArray(), ringFrames.Count, ringInterval, 7);
+        Assert.Equal(main, HydroShift2Protocol.EncodeRing(upload, count, interval, 7, total));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void One_fan_and_a_slot_gap_still_upload_every_slot_with_the_gaps_dark(bool gap)
+    {
+        var settings = new NexusSettings();
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(slot => gap ? slot is 0 or 2 : slot == 1, out var total);
+
+        var (upload, count, _) = HydroShift2LightingFrameWriter.BuildEffectUpload(settings, Static("#FF0000"), blocks, total, NoHold);
+
+        Assert.Equal(96, total);
+        Assert.Equal(96 * 3, upload.Length / count);
+        var frame = upload.AsSpan(0, 96 * 3).ToArray();
+        Assert.Contains(frame[..(24 * 3)], v => v > 0);
+        Assert.All(frame[((gap ? 48 : 24) * 3)..((gap ? 72 : 48) * 3)], v => Assert.Equal(0, v));
+        Assert.Contains(frame[((gap ? 72 : 48) * 3)..], v => v > 0);
+    }
+
+    [Fact]
+    public void A_disabled_fan_or_a_disabled_ring_with_fans_keeps_the_loop_and_only_a_ring_alone_goes_live()
+    {
+        var settings = new NexusSettings();
+        var withFans = HydroShift2LightingFrameWriter.BlocksFor(_ => true, out _);
+        var ringOnly = HydroShift2LightingFrameWriter.BlocksFor(_ => false, out _);
+        settings.Devices.DisabledLightingDevices = new List<string> { HydroShift2LightingDeviceProvider.FanZoneId(1) };
+
+        var fanOff = HydroShift2LightingFrameWriter.PlanCanvas(settings, withFans, NoHold, _ => true);
+        Assert.False(fanOff.Live);
+        Assert.DoesNotContain(HydroShift2LightingDeviceProvider.FanZoneId(1), fanOff.Ids);
+        Assert.Equal(3, fanOff.Ids.Length);
+
+        settings.Devices.DisabledLightingDevices = new List<string> { HydroShift2LightingDeviceProvider.RingZoneId };
+        var ringOff = HydroShift2LightingFrameWriter.PlanCanvas(settings, withFans, NoHold, _ => true);
+        Assert.False(ringOff.Live);
+        Assert.DoesNotContain(HydroShift2LightingDeviceProvider.RingZoneId, ringOff.Ids);
+        Assert.True(HydroShift2LightingFrameWriter.PlanCanvas(settings, ringOnly, NoHold, _ => true).Live);
+    }
+
+    [Fact]
+    public void A_disabled_fan_is_dark_inside_the_loop_upload()
+    {
+        var settings = new NexusSettings();
+        var raw = Enumerable.Range(0, 40).Select(_ => Enumerable.Repeat((byte)9, 24 * 3).ToArray()).ToList();
+        var sources = new[]
+        {
+            new HydroShift2LightingFrameWriter.LoopSource("ring", 0, 24, raw),
+            new HydroShift2LightingFrameWriter.LoopSource("fan3", 72, 24, raw),
+        };
+
+        var built = HydroShift2LightingFrameWriter.BuildLoop(settings, sources, 96, MasterBrightness.Resolve(settings));
+
+        var frame = built.Upload.AsSpan(0, 96 * 3).ToArray();
+        Assert.Equal(9, frame[0]);
+        Assert.All(frame[(24 * 3)..(72 * 3)], v => Assert.Equal(0, v));
+        Assert.Equal(9, frame[72 * 3]);
+    }
+
+    [Fact]
+    public void A_held_zone_repeats_its_last_frame_and_recording_leaves_it_alone()
+    {
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => true, out var total);
+        var sent = new Dictionary<string, byte[]>();
+        var first = new byte[2 * total * 3];
+        for (int i = 0; i < first.Length; i += 3)
+        {
+            first[i] = (byte)(1 + (i / 3 % total / 24));
+        }
+        first[(total * 3) + (24 * 3)] = 77;
+        HydroShift2LightingFrameWriter.Record(first, 2, total, blocks, NoHold, sent);
+
+        var fan1 = HydroShift2LightingDeviceProvider.FanZoneId(0);
+        var next = new byte[3 * total * 3];
+        Array.Fill(next, (byte)200);
+        var hold = new HashSet<string> { fan1 };
+        Assert.False(HydroShift2LightingFrameWriter.NothingRemembered(blocks, hold, sent));
+        HydroShift2LightingFrameWriter.FillHeld(next, 3, total, blocks, hold, sent);
+
+        for (int f = 0; f < 3; f++)
+        {
+            Assert.Equal(77, next[(f * total * 3) + (24 * 3)]);
+            Assert.Equal(200, next[f * total * 3]);
+        }
+        HydroShift2LightingFrameWriter.Record(next, 3, total, blocks, hold, sent);
+        Assert.Equal(77, sent[fan1][0]);
+        Assert.Equal(200, sent[HydroShift2LightingDeviceProvider.RingZoneId][0]);
+    }
+
+    [Fact]
+    public void A_held_zone_with_nothing_remembered_blocks_the_upload()
+    {
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => true, out _);
+        var hold = new HashSet<string> { HydroShift2LightingDeviceProvider.RingZoneId };
+
+        Assert.True(HydroShift2LightingFrameWriter.NothingRemembered(blocks, hold, new Dictionary<string, byte[]>()));
+        Assert.False(HydroShift2LightingFrameWriter.NothingRemembered(blocks, NoHold, new Dictionary<string, byte[]>()));
+    }
+
+    [Fact]
+    public void A_held_fill_that_outgrows_the_decompressor_shrinks_instead_of_throwing()
+    {
+        var settings = new NexusSettings();
+        var random = new Random(3);
+        var frames = Enumerable.Range(0, HydroShift2LightingFrameWriter.LoopMatchFrames + HydroShift2LightingFrameWriter.LoopMaxFrames)
+            .Select(_ => { var f = new byte[24 * 3]; random.NextBytes(f); return f; }).ToList();
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => true, out var total);
+        var held = HydroShift2LightingDeviceProvider.FanZoneId(2);
+        var sent = new Dictionary<string, byte[]> { [held] = new byte[24 * 3] };
+        random.NextBytes(sent[held]);
+        var sources = new[]
+        {
+            new HydroShift2LightingFrameWriter.LoopSource(HydroShift2LightingDeviceProvider.RingZoneId, 0, 24, frames),
+            new HydroShift2LightingFrameWriter.LoopSource(HydroShift2LightingDeviceProvider.FanZoneId(0), 24, 24, frames),
+        };
+
+        var built = HydroShift2LightingFrameWriter.BuildLoop(
+            settings, sources, total, MasterBrightness.Resolve(settings), blocks, new HashSet<string> { held }, sent);
+
+        Assert.True(built.Count < HydroShift2LightingFrameWriter.LoopMaxFrames);
+        Assert.Equal(sent[held], built.Upload[(72 * 3)..(96 * 3)]);
+        TinyUz.Compress(built.Upload);
     }
 
     [Fact]
