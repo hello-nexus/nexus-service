@@ -243,8 +243,9 @@ internal static class FactoryReset
         WaitForProcessExit(parentPid, TimeSpan.FromSeconds(30));
 #endif
 
-        // macOS only: launchd would relaunch the service the instant it exits
-        // (KeepAlive=true), and that new instance could flush its in-memory
+        // macOS only: launchd relaunches the service when it exits with a non-zero
+        // status (and, on installs not yet migrated to the crash-only plist, on any
+        // exit), and that new instance could flush its in-memory
         // (old) settings back to disk after we delete, or steal the
         // single-instance handshake from the relaunch below. bootout tears the
         // agent down AND waits for the process to exit; the survivor kill is
@@ -575,7 +576,7 @@ internal static class FactoryReset
     {
 #if WINDOWS
         // SCM owns the daemon. StopApplication left it STOPPED - a clean stop,
-        // not a failure, so the sc.exe recovery policy didn't fire. Start it
+        // not a failure (HostFaultTracker latches on stopping), so the sc.exe recovery policy didn't fire. Start it
         // again, retrying while SCM transitions out of STOP_PENDING.
         StartWithRetries(
             () => ShellExecutor.RunExit("sc.exe", ShellExecutor.DefaultTimeoutMs, "start", WindowsServiceInstaller.ServiceName),

@@ -12,7 +12,7 @@ using Xunit;
 
 namespace Nexus.Service.Tests.FanLcd;
 
-/// <summary>A fan screen keeps its firmware rotation as a device-page setting; the panel only flips and mirrors the frame in software.</summary>
+/// <summary>A fan screen's panel rotation is its firmware rotation; the panel path only mirrors the frame and never turns it.</summary>
 public class FanLcdPanelRotationTests
 {
     private sealed class Screens : IFanLcdScreens
@@ -90,23 +90,17 @@ public class FanLcdPanelRotationTests
     }
 
     [Theory]
-    [InlineData(0, false, false)]
-    [InlineData(180, false, true)]
-    [InlineData(0, true, false)]
-    [InlineData(180, true, true)]
-    public void A_half_turn_and_mirror_are_applied_in_software_exactly_as_the_old_flip_was(int rotation, bool mirror, bool flip)
+    [InlineData(0, false)]
+    [InlineData(90, false)]
+    [InlineData(180, false)]
+    [InlineData(270, false)]
+    [InlineData(0, true)]
+    [InlineData(180, true)]
+    public void The_mirror_is_applied_to_the_frame_and_no_rotation_ever_is(int rotation, bool mirror)
     {
-        Assert.Equal(OldFlipPath(flip, mirror), PushedWith(rotation, mirror).Frame);
-    }
+        var (frame, screens) = PushedWith(rotation, mirror);
 
-    [Theory]
-    [InlineData(90)]
-    [InlineData(270)]
-    public void Quarter_turns_are_not_taken_and_no_firmware_rotation_is_written_from_the_panel_path(int rotation)
-    {
-        var (frame, screens) = PushedWith(rotation, false);
-
-        Assert.Equal(OldFlipPath(false, false), frame);
+        Assert.Equal(OldFlipPath(false, mirror), frame);
         Assert.Empty(screens.Rotations);
     }
 }

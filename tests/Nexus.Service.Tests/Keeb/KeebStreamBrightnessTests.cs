@@ -13,8 +13,8 @@ using Xunit;
 namespace Nexus.Service.Tests.Keeb;
 
 /// <summary>
-/// The keeb stream is min(global, zone) x the keeb's own firmware level. The slider moves
-/// the level only; the knob moves global only; neither feeds the other, including across
+/// The keeb stream is global joined to the keeb's one shared level (the device page slider and every
+/// zone card write it, once). The slider moves the level only; the knob moves global only; neither feeds the other, including across
 /// a stream stop and start. Real writer, applier and hub over a fake device that stores the
 /// settings brightness byte like the firmware does.
 /// </summary>
@@ -47,6 +47,12 @@ public class KeebStreamBrightnessTests
 
         public void ResetStream() { lock (_sync) { _maxKeyByte = 0; } }
 
+        /// <summary>Settings-page writes the device has received.</summary>
+        public int SettingsWrites;
+
+        /// <summary>Set by every settings-page write, so a test waits on the write itself.</summary>
+        public readonly ManualResetEventSlim SettingsWritten = new(false);
+
         public bool SetFeature(ReadOnlySpan<byte> report)
         {
             lock (_sync)
@@ -69,6 +75,8 @@ public class KeebStreamBrightnessTests
                 if (_lastFeature.AsSpan().SequenceEqual(KeebProtocol.SettingsWriteFeature))
                 {
                     BrightByte = report[4];
+                    Interlocked.Increment(ref SettingsWrites);
+                    SettingsWritten.Set();
                 }
                 else if (_lastFeature.AsSpan().SequenceEqual(KeebProtocol.KeyboardStreamFeature))
                 {
@@ -223,6 +231,7 @@ public class KeebStreamBrightnessTests
 
         public void Dispose()
         {
+            Applier.Dispose();
             Engine.Dispose();
             Hub.Dispose();
         }
@@ -243,6 +252,181 @@ public class KeebStreamBrightnessTests
         Assert.InRange(rig.Hid.Device.MaxKeyByte, Expected(global, level) - 2, Expected(global, level) + 2);
         Assert.Equal(global, rig.Global);
         Assert.Equal(level, rig.Level);
+    }
+
+    [Fact]
+    public void A_stored_zone_level_is_not_applied_on_top_of_the_shared_level()
+    {
+        // The old model multiplied this zone level in as well, so the stream would come out dimmer than the shared level.
+        using var rig = new Rig(level: 50, global: 1.0f);
+        rig.Store.Update(s => s.Devices.LightingDevicePrefs[rig.KeysId] = new LightingDevicePreference { Brightness = 20 });
+        rig.StartStream();
+        rig.Pump(20);
+        Assert.InRange(rig.Hid.Device.MaxKeyByte, Expected(1.0f, 50) - 2, Expected(1.0f, 50) + 2);
+    }
+
+    [Fact]
+    public void A_zone_card_write_moves_the_shared_level_and_the_firmware_byte_and_the_stream()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        var provider = new KeebLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker(), rig.Applier);
+
+        provider.SetBrightness(rig.KeysId, 40);
+
+        Assert.Equal(40, rig.Level);
+        Assert.Equal((int)Math.Round(0.40 * 255), rig.Hid.Device.BrightByte);
+        foreach (var card in provider.GetAll().Devices)
+        {
+            Assert.Equal(40, card.Brightness);
+        }
+        rig.StartStream();
+        rig.Pump(20);
+        Assert.InRange(rig.Hid.Device.MaxKeyByte, Expected(1.0f, 40) - 2, Expected(1.0f, 40) + 2);
+    }
+
+    [Fact]
+    public void The_device_page_write_moves_every_zone_card()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        var provider = new KeebLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker(), rig.Applier);
+        var keeb = new Nexus.Service.Peripherals.Keeb.RealKeebProvider(rig.Store, rig.Hub, rig.Applier);
+
+        keeb.SetFirmwareLighting(new Nexus.Service.Models.Peripherals.Keeb.SetFirmwareLightingBody
+        {
+            AnimationMode = "Static", Speed = "Standard", Direction = "LeftToRight", Brightness = 4,
+        });
+
+        Assert.Equal(2, provider.GetAll().Devices.Count);
+        foreach (var card in provider.GetAll().Devices)
+        {
+            Assert.Equal(4, card.Brightness);
+        }
+    }
+
+    [Fact]
+    public void A_zone_card_write_while_streaming_is_stored_and_reaches_the_byte_when_the_stream_ends()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        var provider = new KeebLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker(), rig.Applier);
+        rig.StartStream();
+        rig.Pump(6);
+
+        provider.SetBrightness(rig.KeysId, 25);
+        rig.Pump(10);
+        Assert.Equal(25, rig.Level);
+        Assert.InRange(rig.Hid.Device.MaxKeyByte, Expected(1.0f, 25) - 2, Expected(1.0f, 25) + 2);
+
+        rig.Engine.Stop();
+        rig.Pump(4);
+        Assert.Equal((int)Math.Round(0.25 * 255), rig.Hid.Device.BrightByte);
+    }
+
+    [Fact]
+    public void A_drag_writes_the_page_once_at_first_and_the_final_value_when_flushed()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        rig.Applier.BrightnessWriteIntervalMs = 3_600_000;
+        rig.Applier.Clock = () => 0;
+        var before = rig.Hid.Device.SettingsWrites;
+
+        for (var level = 90; level >= 20; level -= 10)
+        {
+            rig.Applier.SetSharedBrightness(level);
+        }
+
+        Assert.Equal(before + 1, rig.Hid.Device.SettingsWrites);
+        Assert.Equal(20, rig.Level);
+        Assert.Equal((int)Math.Round(0.90 * 255), rig.Hid.Device.BrightByte);
+
+        rig.Applier.FlushBrightnessWrite();
+
+        Assert.Equal(before + 2, rig.Hid.Device.SettingsWrites);
+        Assert.Equal((int)Math.Round(0.20 * 255), rig.Hid.Device.BrightByte);
+
+        rig.Applier.FlushBrightnessWrite();
+        Assert.Equal(before + 2, rig.Hid.Device.SettingsWrites);
+    }
+
+    [Fact]
+    public void The_real_timer_writes_the_final_value_of_a_drag()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        rig.Applier.BrightnessWriteIntervalMs = 40;
+
+        rig.Applier.SetSharedBrightness(90);
+        rig.Hid.Device.SettingsWritten.Reset();
+        rig.Applier.SetSharedBrightness(30);
+
+        Assert.True(rig.Hid.Device.SettingsWritten.Wait(5000));
+        Assert.Equal((int)Math.Round(0.30 * 255), rig.Hid.Device.BrightByte);
+    }
+
+    [Fact]
+    public void A_write_or_a_flush_after_dispose_stores_and_writes_nothing()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        rig.Applier.BrightnessWriteIntervalMs = 3_600_000;
+        rig.Applier.Clock = () => 0;
+        rig.Applier.SetSharedBrightness(90);
+        rig.Applier.SetSharedBrightness(60);
+        var before = rig.Hid.Device.SettingsWrites;
+
+        rig.Applier.Dispose();
+        rig.Applier.FlushBrightnessWrite();
+        Assert.False(rig.Applier.SetSharedBrightness(20));
+
+        Assert.Equal(before, rig.Hid.Device.SettingsWrites);
+        Assert.Equal(60, rig.Level);
+    }
+
+    [Fact]
+    public void A_write_of_the_same_value_stores_and_writes_nothing()
+    {
+        using var rig = new Rig(level: 60, global: 1.0f);
+        var before = rig.Hid.Device.SettingsWrites;
+        var changes = 0;
+        rig.Store.OnChanged += () => changes++;
+
+        Assert.False(rig.Applier.SetSharedBrightness(60));
+
+        Assert.Equal(before, rig.Hid.Device.SettingsWrites);
+        Assert.Equal(0, changes);
+    }
+
+    [Fact]
+    public void A_scope_naming_both_keeb_zones_costs_one_page_write()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        var provider = new KeebLightingDeviceProvider(rig.Hub, rig.Store, new Np50IdentifyTracker(), rig.Applier);
+        var before = rig.Hid.Device.SettingsWrites;
+
+        provider.SetBrightness(rig.KeysId, 40);
+        provider.SetBrightness(rig.Hub.DeviceId + KeebLightingDeviceProvider.UnderglowSuffix, 40);
+
+        Assert.Equal(before + 1, rig.Hid.Device.SettingsWrites);
+        Assert.Equal(40, rig.Level);
+    }
+
+    [Fact]
+    public void A_coalesced_page_write_is_dropped_while_streaming_and_the_stream_end_writes_the_final_value()
+    {
+        using var rig = new Rig(level: 100, global: 1.0f);
+        rig.Applier.BrightnessWriteIntervalMs = 3_600_000;
+        rig.Applier.Clock = () => 0;
+        rig.Applier.SetSharedBrightness(90);
+        rig.StartStream();
+        rig.Pump(6);
+        var before = rig.Hid.Device.SettingsWrites;
+
+        rig.Applier.SetSharedBrightness(30);
+        rig.Applier.FlushBrightnessWrite();
+
+        Assert.Equal(before, rig.Hid.Device.SettingsWrites);
+        Assert.Equal(30, rig.Level);
+
+        rig.Engine.Stop();
+        rig.Pump(4);
+        Assert.Equal((int)Math.Round(0.30 * 255), rig.Hid.Device.BrightByte);
     }
 
     [Fact]

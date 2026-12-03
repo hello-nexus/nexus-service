@@ -16,7 +16,7 @@ public class OpenRgbGamepadDefaultsTests
     {
         var held = OpenRgbGamepadDefaults.HeldOffDetectors(new NexusSettings());
 
-        Assert.Equal(new[] { "Corsair Katar Pro", "Corsair Katar Pro V2", "Corsair Katar Pro XT", "Corsair M55 RGB PRO", "Corsair M65 RGB Ultra Wired", "Corsair Scimitar PRO RGB", "GameSir Nova 2 Lite", "HyperX Pulsefire Haste", "Sony DualSense", "Sony DualSense Edge", "Sony DualShock 4" }, held);
+        Assert.Equal(new[] { "Corsair Dark Core RGB Pro (Wired)", "Corsair Katar Pro", "Corsair Katar Pro V2", "Corsair Katar Pro XT", "Corsair M55 RGB PRO", "Corsair M65 RGB Ultra Wired", "Corsair Scimitar PRO RGB", "GameSir Nova 2 Lite", "HyperX Pulsefire Haste", "Sony DualSense", "Sony DualSense Edge", "Sony DualShock 4" }, held);
     }
 
     [Fact]
@@ -145,6 +145,7 @@ public class OpenRgbGamepadDefaultsTests
     }
 
     [Theory]
+    [InlineData("Corsair Dark Core RGB Pro (Wired)", 0x1B80)]
     [InlineData("Corsair Katar Pro", 0x1B93)]
     [InlineData("Corsair Katar Pro V2", 0x1BBA)]
     [InlineData("Corsair Katar Pro XT", 0x1BAC)]
@@ -185,6 +186,7 @@ public class OpenRgbGamepadDefaultsTests
     }
 
     [Theory]
+    [InlineData("Corsair Dark Core RGB Pro (Wired)")]
     [InlineData("Corsair M55 RGB PRO")]
     [InlineData("Corsair M65 RGB Ultra Wired")]
     [InlineData("Corsair Scimitar PRO RGB")]
@@ -197,5 +199,25 @@ public class OpenRgbGamepadDefaultsTests
         var card = Assert.Single(OpenRgbZoneSupport.BuildCards(Array.Empty<RgbDevice>(), settings, isInit: false).Devices);
         Assert.Equal("mouse", card.Type);
         Assert.Contains(OpenRgbGamepadDefaults.KeyOf(detector), settings.Devices.UncontrolledLightingDevices);
+    }
+
+    [Fact]
+    public void Dark_core_pro_on_an_existing_install_shows_a_card_and_turning_it_on_allows_the_detector()
+    {
+        // An install past the KeepMiceOn migration already lists the older mice as allowed; the new detector is not in that list.
+        var settings = new NexusSettings { SchemaVersion = NexusSettings.CurrentSchemaVersion };
+        settings.Devices.OpenRgbGamepadDetectorsAllowed = new List<string> { "Corsair Katar Pro", "Corsair M55 RGB PRO" };
+        const string detector = "Corsair Dark Core RGB Pro (Wired)";
+        var key = OpenRgbGamepadDefaults.KeyOf(detector);
+
+        Assert.True(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x1B1C, 0x1B80));
+        Assert.True(OpenRgbGamepadDefaults.ApplyPresence(settings, Present(detector)));
+        Assert.True(settings.Devices.OpenRgbDetectorExclusions.ContainsKey(key));
+
+        OpenRgbGamepadDefaults.AllowFor(settings, key);
+
+        Assert.False(OpenRgbGamepadDefaults.IsHeldOff(settings, 0x1B1C, 0x1B80));
+        Assert.DoesNotContain(detector, OpenRgbGamepadDefaults.HeldOffDetectors(settings));
+        Assert.Contains("Corsair Katar Pro", settings.Devices.OpenRgbGamepadDetectorsAllowed);
     }
 }

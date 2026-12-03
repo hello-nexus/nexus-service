@@ -76,4 +76,25 @@ public class LinuxBrowsersTests
         Assert.Contains("/snap/bin/firefox", family);
         Assert.DoesNotContain(family, p => LinuxBrowsers.ChromiumFamily().Contains(p));
     }
+
+    [NonWindowsFact]
+    public void FirefoxFamily_ProbesForksAfterEveryRealFirefoxPath()
+    {
+        var family = LinuxBrowsers.FirefoxFamily();
+        var lastFirefox = Array.FindLastIndex(family, p => System.IO.Path.GetFileName(p) is "firefox" or "firefox-esr" or "org.mozilla.firefox");
+        foreach (var fork in LinuxBrowsers.FirefoxForkNames.Concat(LinuxBrowsers.FirefoxForkFlatpakIds))
+        {
+            var first = Array.FindIndex(family, p => System.IO.Path.GetFileName(p) == fork);
+            Assert.True(first > lastFirefox, fork);
+        }
+    }
+
+    [NonWindowsFact]
+    public void FirefoxFamily_ForksNeverOverlapChromium()
+    {
+        var chromium = LinuxBrowsers.ChromiumFamily();
+        var family = LinuxBrowsers.FirefoxFamily();
+        Assert.DoesNotContain(family, p => chromium.Contains(p));
+        Assert.Equal(family.Length, family.Distinct(StringComparer.Ordinal).Count());
+    }
 }

@@ -39,7 +39,8 @@ public static class SegmentFrameComposer
         RgbColor[][] segmentBuffers,
         LiveLedSink? live = null,
         bool segmentGated = false,
-        bool stageLive = false)
+        bool stageLive = false,
+        int? zoneBrightness = null)
     {
         var touched = new bool[structure.Segments.Count];
         for (var s = 0; s < segmentBuffers.Length; s++)
@@ -60,10 +61,9 @@ public static class SegmentFrameComposer
                 continue;
             }
 
-            // The keeb firmware-brightness level (masterMul, set by the knob and
-            // the Settings slider) multiplies the per-zone software level, which the
-            // master brightness joins (MasterLevel.Combine, a cap or a multiplier): effective = combine(global, zone) * masterMul.
-            var mul = ComputeBrightnessMul(zone.Id, disabled, uncontrolled, prefs, globalBrightness, out var adjust) * masterMul;
+            // masterMul scales the joined level; zoneBrightness replaces the stored per-zone level for a
+            // device whose zones share one level carried by masterMul (the keeb), so it is applied once.
+            var mul = ComputeBrightnessMul(zone.Id, disabled, uncontrolled, prefs, globalBrightness, out var adjust, zoneBrightness) * masterMul;
             var identifying = false;
             var identifyOn = false;
             long startTicks = 0;
@@ -199,7 +199,8 @@ public static class SegmentFrameComposer
         IReadOnlyList<string> uncontrolled,
         IReadOnlyDictionary<string, LightingDevicePreference> prefs,
         MasterLevel globalBrightness,
-        out DeviceColorAdjust adjust)
+        out DeviceColorAdjust adjust,
+        int? zoneBrightness = null)
     {
         adjust = DeviceColorAdjust.Identity;
         for (var i = 0; i < disabled.Count; i++)
@@ -222,15 +223,15 @@ public static class SegmentFrameComposer
         {
             if (prefs.TryGetValue(id, out var pref) && pref is not null)
             {
-                devBrightness = pref.Brightness;
+                devBrightness = zoneBrightness ?? pref.Brightness;
                 adjust = DeviceColorAdjust.For(pref);
             }
             else
             {
-                devBrightness = 100;
+                devBrightness = zoneBrightness ?? 100;
             }
         }
-        catch (InvalidOperationException) { devBrightness = 100; }
+        catch (InvalidOperationException) { devBrightness = zoneBrightness ?? 100; }
         return globalBrightness.Combine(Math.Clamp(devBrightness, 0, 100) / 100.0);
     }
 }

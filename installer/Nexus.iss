@@ -14,7 +14,7 @@
 ;   - Extracts the AOT payload to %ProgramFiles%\Nexus\
 ;   - Calls Nexus.exe --install as one elevated step. That primitive
 ;     handles all the real work: stop+delete existing service, sc create
-;     NexusService (LocalSystem, Automatic, depend=PawnIO), grant
+;     NexusService (LocalSystem, Automatic), grant
 ;     SERVICE_START to Authenticated Users via DACL, install PawnIO,
 ;     write Add/Remove Programs reg, open the firewall, start the service.
 ;   - Drops a Start Menu .lnk to Nexus.exe so Windows search finds it. The
@@ -116,7 +116,12 @@ ErrorExecutingProgram=Setup could not run this file:%n%1%n%n{#AntivirusCause}%n%
 Type: filesandordirs; Name: "{app}\tools\gamesync"
 
 [Files]
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; BeforeInstall: UnlockTarget
+; openrgb\PawnIOLib.dll and the openrgb-arm64 payload are split out below: the regular copy
+; imports from the native kernel image, which an emulated x64 OpenRGB-headless.exe cannot load
+; on an ARM64 OS, so ARM64 gets the user-mode-only stub in its place.
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "openrgb-arm64,openrgb\PawnIOLib.dll"; Flags: recursesubdirs createallsubdirs ignoreversion; BeforeInstall: UnlockTarget
+Source: "{#PublishDir}\openrgb\PawnIOLib.dll"; DestDir: "{app}\openrgb"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget; Check: not IsArm64
+Source: "{#PublishDir}\openrgb-arm64\PawnIOLib.dll"; DestDir: "{app}\openrgb"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget; Check: IsArm64
 
 [UninstallDelete]
 ; GPU shader-program and thumbnail caches the service writes beside the exe.
@@ -299,6 +304,10 @@ const
   // real progress bar.
   WebView2InstallerUrl = 'https://go.microsoft.com/fwlink/?linkid=2124701';
   WebView2InstallerName = 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe';
+  // The same installer for a Windows-on-ARM64 OS, where this x64 setup runs
+  // emulated but the runtime should be the native one.
+  WebView2InstallerUrlArm64 = 'https://go.microsoft.com/fwlink/?linkid=2099616';
+  WebView2InstallerNameArm64 = 'MicrosoftEdgeWebView2RuntimeInstallerARM64.exe';
 
 var
   DesktopShortcutCheck: TNewCheckBox;
@@ -389,10 +398,19 @@ end;
 procedure InstallWebView2Runtime();
 var
   SetupPath: String;
+  InstallerUrl: String;
+  InstallerName: String;
   ResultCode: Integer;
 begin
+  InstallerUrl := WebView2InstallerUrl;
+  InstallerName := WebView2InstallerName;
+  if IsArm64 then
+  begin
+    InstallerUrl := WebView2InstallerUrlArm64;
+    InstallerName := WebView2InstallerNameArm64;
+  end;
   WebView2DownloadPage.Clear;
-  WebView2DownloadPage.Add(WebView2InstallerUrl, WebView2InstallerName, '');
+  WebView2DownloadPage.Add(InstallerUrl, InstallerName, '');
   WebView2DownloadPage.Show;
   try
     try
@@ -404,7 +422,7 @@ begin
         mbInformation, MB_OK, IDOK);
       exit;
     end;
-    SetupPath := ExpandConstant('{tmp}\' + WebView2InstallerName);
+    SetupPath := ExpandConstant('{tmp}\' + InstallerName);
     WebView2DownloadPage.SetText('Installing the Microsoft Edge WebView2 Runtime...', '');
     WebView2DownloadPage.ProgressBar.Style := npbstMarquee;
     WebView2DownloadPage.AbortButton.Visible := False;

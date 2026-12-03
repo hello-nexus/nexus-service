@@ -76,7 +76,7 @@ public sealed class SmartLightFrameWriter : IHostedService, IDisposable
         }
     }
 
-    private void Tick()
+    internal void Tick()
     {
         if (!_gates.Lighting) return;
         if (_engine.CurrentEffect is null)
@@ -147,7 +147,7 @@ public sealed class SmartLightFrameWriter : IHostedService, IDisposable
         if (_provider.AveragesToSingle(frame.Id))
         {
             var (r, g, b) = SmartLightProvider.AverageRgb(trimmed, count);
-            _engine.Live.ReportSolid(frame.Id, (byte)(r * b01), (byte)(g * b01), (byte)(b * b01), frame.LedCount);
+            _engine.Live.ReportSolid(frame.Id, (byte)(r * b01), (byte)(g * b01), (byte)(b * b01), frame.LedCount, b01 > 0f ? r : (byte)0, b01 > 0f ? g : (byte)0, b01 > 0f ? b : (byte)0);
         }
         else
         {

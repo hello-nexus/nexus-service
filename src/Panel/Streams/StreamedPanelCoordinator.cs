@@ -1216,11 +1216,11 @@ public sealed class StreamedPanelCoordinator : BackgroundService
                     // A failed or empty read keeps the last answer rather than reading as an upright, unmirrored mount.
                     try
                     {
-                        if (_registry.Get(panelId) is { } rec)
+                        if (_registry.TryGetOrientation(panelId, out var rotation, out var mirror))
                         {
                             lock (gate)
                             {
-                                known = (rec.Rotation ?? 0, rec.Mirror ?? false);
+                                known = (rotation, mirror);
                             }
                         }
                     }

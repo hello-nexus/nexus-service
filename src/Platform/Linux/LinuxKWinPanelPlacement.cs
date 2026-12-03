@@ -1,6 +1,8 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform.Linux.DBus;
@@ -23,47 +25,311 @@ internal static class LinuxKWinPanelPlacement
     /// <summary>X11 WM_CLASS and Wayland app_id the Firefox Y70 kiosk is launched with.</summary>
     internal const string FirefoxClass = "nexus-panel-y70";
 
-    private static string? _loadedFor;
+    private const string ReportName = "org.nexus.PanelPlacement";
+    private const string ReportPath = "/PanelPlacement";
+    private const string KWinName = "org.kde.KWin";
+    private const string BusName = "org.freedesktop.DBus";
+    private const string BusPath = "/org/freedesktop/DBus";
+    private const int WatchRearmMs = 600_000;
+
+    // A bound for KWin exporting /Scripting after it claims its name, not a measured latency.
+    private const int ReloadAttempts = 5;
+    private const int ReloadBackoffMs = 250;
+
+    private static readonly SemaphoreSlim LoadLock = new(1, 1);
+    private static readonly BusChangeGate BusChanges = new();
+    private static readonly object SetupGate = new();
+    private static string? _wantedConnector;
+    private static string? _loadedConnector;
+    private static bool _loaded;
+    private static bool _started;
 
     /// <summary>Reloads the script whenever the Y70's connector changes, and after a failed load; "" leaves only the portrait fallback.</summary>
     public static Task EnsureLoadedAsync(DBusConnection dbus, string connector)
     {
-        if (_loadedFor == connector) return Task.CompletedTask;
-        _loadedFor = connector;
-        return LoadAsync(dbus, connector);
+        _wantedConnector = connector;
+        Start(dbus);
+        // A watcher parked on a bus that never came up gets another go at each kiosk spawn.
+        BusChanges.Signal(busChanged: false);
+        return LoadAsync(dbus, force: false);
     }
 
-    private static async Task LoadAsync(DBusConnection dbus, string connector)
+    internal static bool NeedsLoad(bool loaded, string? loadedConnector, string wanted, bool force)
+        => force || !loaded || loadedConnector != wanted;
+
+    /// <summary>True when a NameOwnerChanged body says org.kde.KWin gained an owner (first start or restart).</summary>
+    internal static bool KWinAppeared(byte[] body)
+    {
+        try
+        {
+            var r = new DBusReader(body);
+            var name = r.ReadString();
+            r.ReadString();
+            var newOwner = r.ReadString();
+            return name == KWinName && newOwner.Length > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The text a script report carries, or null for a body that is not a single string.</summary>
+    internal static string? ReadReport(byte[] body)
+    {
+        try
+        {
+            return new DBusReader(body).ReadString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private const int MaxReportLength = 200;
+
+    /// <summary>A script report made safe for the log: control and format characters dropped, length capped without splitting a surrogate pair.</summary>
+    internal static string SanitizeReport(string text)
+    {
+        var clean = new string(text.Where(c => !char.IsControl(c) && char.GetUnicodeCategory(c) != UnicodeCategory.Format).ToArray());
+        if (clean.Length <= MaxReportLength) return clean;
+        var end = char.IsHighSurrogate(clean[MaxReportLength - 1]) ? MaxReportLength - 1 : MaxReportLength;
+        return clean[..end];
+    }
+
+    /// <summary>KWin answers loadScript with -1 when the plugin name is still loaded or the script file is missing or unreadable; that is no script to run.</summary>
+    internal static bool IsLoadedScriptId(int id) => id >= 0;
+
+    private static async Task ClaimReportNameAsync(DBusConnection dbus)
+    {
+        try
+        {
+            // The first claim can come before anything has connected the bus.
+            await dbus.StartAsync();
+            var reply = await dbus.RequestNameAsync(ReportName);
+            Console.Error.WriteLine($"[panel-kiosk] RequestName {ReportName} -> {reply}");
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[panel-kiosk] placement report name not owned: {ex.Message}"); }
+    }
+
+    private static DBusMessage? HandleReport(DBusConnection dbus, DBusMessage msg)
+    {
+        if (msg.Interface == ReportName && msg.Member == "Report" && ReadReport(msg.Body) is { } text)
+        {
+            Console.Error.WriteLine($"[panel-kiosk] placement: {SanitizeReport(text)}");
+            return dbus.MakeReply(msg, "", null);
+        }
+        return dbus.MakeErrorReply(msg, "org.freedesktop.DBus.Error.UnknownMethod", $"{msg.Interface}.{msg.Member}");
+    }
+
+    private static void Start(DBusConnection dbus)
+    {
+        lock (SetupGate)
+        {
+            if (_started) return;
+            _started = true;
+        }
+        dbus.RegisterHandler(ReportPath, msg => HandleReport(dbus, msg));
+        _ = ClaimReportNameAsync(dbus);
+        dbus.Reconnected += () => OnBusChanged(dbus);
+        LinuxSession.SessionAdopted += () => OnBusChanged(dbus);
+        _ = Task.Run(() => WatchAsync(dbus));
+    }
+
+    // A new connection or session means a new KWin that has none of our scripts.
+    private static void OnBusChanged(DBusConnection dbus)
+    {
+        _ = ClaimReportNameAsync(dbus);
+        BusChanges.Signal(busChanged: true);
+        _ = Task.Run(async () =>
+        {
+            await LoadLock.WaitAsync();
+            try { _loaded = false; }
+            finally { LoadLock.Release(); }
+            await LoadAsync(dbus, force: false);
+        });
+    }
+
+    // The one task that touches the NameOwnerChanged waiter. It survives bus loss: match rules die with the connection, so it re-arms after each reconnect.
+    private static async Task WatchAsync(DBusConnection dbus)
+    {
+        // Kept across iterations: re-arming would orphan a live waiter, whose timeout then removes the new one's key.
+        Task<DBusMessage>? next = null;
+        var matchedFor = -1;
+        while (true)
+        {
+            var seen = BusChanges.Version;
+            var generation = BusChanges.Generation;
+            try
+            {
+                await dbus.StartAsync();
+                // Once per connection: only a bus change invalidates the match rule.
+                if (matchedFor != generation)
+                {
+                    await dbus.AddMatchAsync(
+                        $"type='signal',sender='{BusName}',interface='{BusName}',member='NameOwnerChanged',arg0='{KWinName}'");
+                    matchedFor = generation;
+                }
+                // A waiter faulted by a disconnect belongs to the dead connection; a timed-out one is still re-armable.
+                if (next is { IsFaulted: true } && next.Exception?.InnerException is not TimeoutException)
+                    next = null;
+                // Armed before the owner check so an appearance in between is not missed.
+                next ??= dbus.WaitForSignalAsync(BusPath, "NameOwnerChanged", WatchRearmMs);
+                // A bus change since the match was added may have left it on a dead connection.
+                if (BusChanges.Version != seen) continue;
+                if (await HasOwnerAsync(dbus))
+                    await LoadWithRetryAsync(dbus, force: false);
+                while (true)
+                {
+                    DBusMessage? signal = null;
+                    // A bus change wakes the loop even when the waiter was armed on a connection that had just dropped.
+                    var change = BusChanges.WaitAfterAsync(seen);
+                    if (await Task.WhenAny(next, change) == change) break;
+                    try { signal = await next; }
+                    catch (TimeoutException) { }
+                    next = dbus.WaitForSignalAsync(BusPath, "NameOwnerChanged", WatchRearmMs);
+                    if (signal is not null && KWinAppeared(signal.Body))
+                        await LoadWithRetryAsync(dbus, force: true);
+                    if (BusChanges.Version != seen) break;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[panel-kiosk] KWin watch interrupted: {ex.Message}");
+                // Only a dead-connection waiter is dropped; a live one is reused so its timeout cannot remove a replacement.
+                if (next is { IsFaulted: true } && next.Exception?.InnerException is not TimeoutException)
+                    next = null;
+                matchedFor = -1;
+                await BusChanges.WaitAfterAsync(seen);
+            }
+        }
+    }
+
+    private static async Task<bool> HasOwnerAsync(DBusConnection dbus)
+    {
+        try
+        {
+            await dbus.CallAsync(BusName, BusPath, BusName, "GetNameOwner", "s", w => w.WriteString(KWinName));
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task LoadWithRetryAsync(DBusConnection dbus, bool force)
+    {
+        for (var attempt = 1; attempt <= ReloadAttempts; attempt++)
+        {
+            if (await LoadAsync(dbus, force)) return;
+            if (attempt < ReloadAttempts) await Task.Delay(ReloadBackoffMs * attempt);
+        }
+    }
+
+    private static async Task<bool> LoadAsync(DBusConnection dbus, bool force)
+    {
+        await LoadLock.WaitAsync();
+        try
+        {
+            var connector = _wantedConnector;
+            if (connector is null) return true;
+            if (!NeedsLoad(_loaded, _loadedConnector, connector, force)) return true;
+            _loaded = await LoadCoreAsync(dbus, connector);
+            _loadedConnector = _loaded ? connector : null;
+            return _loaded;
+        }
+        finally
+        {
+            LoadLock.Release();
+        }
+    }
+
+    private static async Task<bool> LoadCoreAsync(DBusConnection dbus, string connector)
     {
         var scriptPath = WriteScript(connector);
-        if (scriptPath is null)
-        {
-            _loadedFor = null;
-            return;
-        }
+        if (scriptPath is null) return false;
         try
         {
             try { await dbus.StartAsync(); } catch { }
             try
             {
-                await dbus.CallAsync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s",
+                await dbus.CallAsync(KWinName, "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s",
                     w => w.WriteString(PluginName));
             }
             catch { }
-            var reply = await dbus.CallAsync("org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript", "ss",
+            var reply = await dbus.CallAsync(KWinName, "/Scripting", "org.kde.kwin.Scripting", "loadScript", "ss",
                 w =>
                 {
                     w.WriteString(scriptPath);
                     w.WriteString(PluginName);
                 });
             var id = new DBusReader(reply.Body).ReadInt32();
-            await dbus.CallAsync("org.kde.KWin", $"/Scripting/Script{id}", "org.kde.kwin.Script", "run", "", null);
+            if (!IsLoadedScriptId(id))
+            {
+                Console.Error.WriteLine($"[panel-kiosk] KWin placement script not loaded: loadScript returned {id}");
+                return false;
+            }
+            try
+            {
+                await dbus.CallAsync(KWinName, $"/Scripting/Script{id}", "org.kde.kwin.Script", "run", "", null);
+            }
+            catch { }
+            // KWin numbers a new script by the count of loaded ones, so after an unload that is not the
+            // newest script the id equals a live script's and Script{id}.run never reaches this one.
+            // Scripting.start runs every loaded script that is not running yet. It also unloads a
+            // script package that is not EnabledByDefault, which the metadata below guards against.
+            try
+            {
+                await dbus.CallAsync(KWinName, "/Scripting", "org.kde.kwin.Scripting", "start", "", null);
+            }
+            catch { }
             Console.Error.WriteLine($"[panel-kiosk] KWin placement script loaded (id {id})");
+            return true;
         }
         catch (Exception ex)
         {
-            _loadedFor = null;
             Console.Error.WriteLine($"[panel-kiosk] KWin placement script not loaded: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Counts bus changes so a waiter that missed one between reading the count and waiting still wakes.</summary>
+    internal sealed class BusChangeGate
+    {
+        private readonly object _lock = new();
+        private TaskCompletionSource _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _version;
+        private int _generation;
+
+        public int Version
+        {
+            get { lock (_lock) return _version; }
+        }
+
+        /// <summary>Counts only real bus changes (reconnect, new session), not spawn wake-ups.</summary>
+        public int Generation
+        {
+            get { lock (_lock) return _generation; }
+        }
+
+        public void Signal(bool busChanged)
+        {
+            TaskCompletionSource old;
+            lock (_lock)
+            {
+                _version++;
+                if (busChanged) _generation++;
+                old = _next;
+                _next = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+            old.TrySetResult();
+        }
+
+        public Task WaitAfterAsync(int seen)
+        {
+            lock (_lock) return _version != seen ? Task.CompletedTask : _next.Task;
         }
     }
 
@@ -95,7 +361,7 @@ internal static class LinuxKWinPanelPlacement
         }
     }
 
-    private const string MetadataJson = """
+    internal const string MetadataJson = """
 {
   "KPackageStructure": "KWin/Script",
   "KPlugin": {
@@ -103,6 +369,7 @@ internal static class LinuxKWinPanelPlacement
     "Name": "Nexus panel on the Y70",
     "Description": "Pins the Nexus panel kiosk window to the Y70 and keeps it fullscreen.",
     "Version": "1.0",
+    "EnabledByDefault": true,
     "Authors": [{ "Name": "Nexus" }]
   },
   "X-Plasma-API": "javascript",
@@ -143,12 +410,32 @@ function targetOutput() {
   return null;
 }
 
+function report(text) {
+  callDBus("org.nexus.PanelPlacement", "/PanelPlacement", "org.nexus.PanelPlacement", "Report", text);
+}
+
+function screenNames() {
+  const names = [];
+  for (let i = 0; i < workspace.screens.length; i++) names.push(workspace.screens[i].name);
+  return names.join(",");
+}
+
+// Window titles are personal data, so a report names the class and outputs only.
+function describe(w) {
+  return "class=" + w.resourceClass;
+}
+
+// Returns what it did so track() can report each distinct outcome once per window.
 function place(w) {
-  if (!w || !isPanel(w)) return;
+  if (!isPanel(w)) {
+    return String(w.caption || "").indexOf("Nexus") === 0 ? "unmatched " + describe(w) : "";
+  }
   const target = targetOutput();
-  if (!target) return;
-  if (!w.output || w.output.name !== target.name) workspace.sendClientToScreen(w, target);
+  if (!target) return "no target output, screens=" + screenNames() + " " + describe(w);
+  const from = w.output ? w.output.name : "none";
+  if (from !== target.name) workspace.sendClientToScreen(w, target);
   w.fullScreen = true;
+  return describe(w) + " from=" + from + " target=" + target.name;
 }
 
 // Chromium maps the surface first and sets the app_id afterwards, so the
@@ -157,8 +444,15 @@ function place(w) {
 // and geometry (the first configure after map).
 function track(w) {
   if (!w) return;
-  place(w);
-  const again = function () { place(w); };
+  let last = "";
+  const again = function () {
+    const text = place(w);
+    if (text && text !== last) {
+      last = text;
+      report(text);
+    }
+  };
+  again();
   for (const name of ["windowClassChanged", "captionChanged", "frameGeometryChanged"]) {
     const sig = w[name];
     if (sig && typeof sig.connect === "function") sig.connect(again);
