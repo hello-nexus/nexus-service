@@ -193,4 +193,34 @@ public class HydroShift2LoopTests
 
         Assert.True(packet.Length > 512);
     }
+
+    [Fact]
+    public void A_fan_loop_cut_short_at_the_longest_interval_eases_into_its_first_frame()
+    {
+        var size = HydroShift2Protocol.UploadLedCount(2) * 3;
+        var packed = new byte[100 * size];
+        new Random(7).NextBytes(packed);
+        var original = (byte[])packed.Clone();
+
+        var (frames, count, interval) = HydroShift2LightingFrameWriter.FitUpload(packed, 100, 160);
+
+        Assert.True(count < 100);
+        Assert.Equal(160, interval);
+        Assert.Equal(original.AsSpan(0, size).ToArray(), frames.AsSpan((count - 1) * size, size).ToArray());
+        Assert.Equal(original.AsSpan(0, size).ToArray(), frames.AsSpan(0, size).ToArray());
+    }
+
+    [Fact]
+    public void A_ring_only_loop_cut_short_is_left_as_cut()
+    {
+        const int size = HydroShift2Protocol.RingLedCount * 3;
+        var packed = new byte[200 * size];
+        new Random(7).NextBytes(packed);
+        var original = (byte[])packed.Clone();
+
+        var (frames, count, _) = HydroShift2LightingFrameWriter.FitUpload(packed, 200, 160);
+
+        Assert.True(count < 200);
+        Assert.Equal(original.AsSpan((count - 1) * size, size).ToArray(), frames.AsSpan((count - 1) * size, size).ToArray());
+    }
 }

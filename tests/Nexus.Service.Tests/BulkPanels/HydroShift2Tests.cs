@@ -649,6 +649,24 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public void A_changed_ring_upload_is_not_held_back_by_the_backoff_of_an_unanswered_one()
+    {
+        var (aio, pipe) = Attached();
+        pipe.Silent = true;
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_000);
+        aio.Tick(15_000);
+        aio.Tick(25_000);
+        Assert.Equal(3, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+
+        pipe.Silent = false;
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(27_000);
+
+        Assert.Equal(4, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+    }
+
+    [Fact]
     public void Ring_retries_stop_growing_at_the_cap()
     {
         var (aio, pipe) = Attached();

@@ -76,6 +76,8 @@ public sealed class HydroShift2Aio : BackgroundService
     private long _lastPumpFanAt;
     private long _lastRingAt;
     private long _ringHoldUntil;
+    private long _ringBackoffUntil;
+    private bool _ringFresh;
     private int _ringRetryMs;
     private bool _wirelessHeld;
     private bool _wasAvailable;
@@ -205,6 +207,7 @@ public sealed class HydroShift2Aio : BackgroundService
             _ringFrames = frameCount;
             _ringInterval = intervalTicks;
             _ringDirty = true;
+            _ringFresh = true;
             return true;
         }
     }
@@ -239,6 +242,7 @@ public sealed class HydroShift2Aio : BackgroundService
         {
             // Cleared even while the dongle owns the unit, so a reconnect starts without a hold.
             _ringHoldUntil = 0;
+            _ringBackoffUntil = 0;
             _ringRetryMs = 0;
             _wirelessHeld = false;
             _overlayClear = false;
@@ -436,7 +440,8 @@ public sealed class HydroShift2Aio : BackgroundService
         byte interval;
         lock (_lock)
         {
-            if (!_ringDirty || _ring is null || now - _lastRingAt < RingMinIntervalMs || now < _ringHoldUntil)
+            if (!_ringDirty || _ring is null || now - _lastRingAt < RingMinIntervalMs || now < _ringHoldUntil
+                || (now < _ringBackoffUntil && !_ringFresh))
             {
                 return;
             }
@@ -451,9 +456,11 @@ public sealed class HydroShift2Aio : BackgroundService
             leds = _ringLeds;
             interval = _ringInterval;
             _ringDirty = false;
+            _ringFresh = false;
         }
         _lastRingAt = now;
         var sent = false;
+        var started = Environment.TickCount64;
         try
         {
             sent = _hub.Exchange(pipe => _driver.PushRing(pipe, ring, frames, interval, leds), false);
@@ -469,6 +476,10 @@ public sealed class HydroShift2Aio : BackgroundService
             return;
         }
         _ringRefusedLogged = false;
+        if (frames > 1 || !sent)
+        {
+            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring upload {(sent ? "answered" : "unanswered")}: {frames} frame(s) x {leds} LEDs, interval {interval}, {Environment.TickCount64 - started} ms");
+        }
         if (sent)
         {
             _ringRetryMs = 0;
@@ -476,7 +487,8 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         // Retrying while the firmware still ignores uploads keeps the glass stalled, so back off.
         _ringRetryMs = _ringRetryMs == 0 ? RingRetryMs : Math.Min(_ringRetryMs * 2, RingRetryMaxMs);
-        _ringHoldUntil = now + _ringRetryMs;
+        // Only a retry of the same upload waits out the backoff; a changed one is tried at the normal cadence.
+        _ringBackoffUntil = now + _ringRetryMs;
         ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] ring write unanswered; retrying in {_ringRetryMs / 1000} s");
         lock (_lock)
         {

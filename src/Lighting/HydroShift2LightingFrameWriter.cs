@@ -302,9 +302,11 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     private void TickLive(NexusSettings settings, Block[] blocks, int total, IReadOnlySet<string> hold)
     {
+        // One snapshot, so the ring and the fans of an upload come from the same engine frame.
+        var devices = _engine.Devices;
         // No ring frame yet: write nothing, as before fans existed. Only a missing fan falls back to its last frame.
         if (!hold.Contains(HydroShift2LightingDeviceProvider.RingZoneId)
-            && Array.Find(_engine.Devices, d => d.Id == HydroShift2LightingDeviceProvider.RingZoneId) is null)
+            && Array.Find(devices, d => d.Id == HydroShift2LightingDeviceProvider.RingZoneId) is null)
         {
             return;
         }
@@ -317,7 +319,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 continue;
             }
             var slice = upload.AsSpan(offset * 3, leds * 3);
-            var source = Array.Find(_engine.Devices, d => d.Id == id);
+            var source = Array.Find(devices, d => d.Id == id);
             if (source is null)
             {
                 // A zone the engine does not list yet (a fan that just reported) keeps its last frame, or stays dark, and never holds the upload back.
@@ -790,10 +792,33 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                         Array.Copy(follower, k * stride * size, nextFollower, k * size, size);
                     }
                 }
+                if (stride == 1 && size > HydroShift2Protocol.RingLedCount * 3)
+                {
+                    EaseToStart(next, halved, size);
+                    if (nextFollower is not null)
+                    {
+                        EaseToStart(nextFollower, halved, size);
+                    }
+                }
                 frames = next;
                 follower = nextFollower;
                 count = halved;
                 intervalTicks *= stride;
+            }
+        }
+    }
+
+    /// <summary>A loop cut short at the longest interval no longer closes on itself, so its last frames ease into the first instead of jumping.</summary>
+    private static void EaseToStart(byte[] frames, int count, int size)
+    {
+        var fade = Math.Min(LoopMatchFrames, count / 2);
+        for (int i = 0; i < fade; i++)
+        {
+            var alpha = (i + 1) / (double)fade;
+            var tail = (count - fade + i) * size;
+            for (int c = 0; c < size; c++)
+            {
+                frames[tail + c] = (byte)Math.Round((frames[tail + c] * (1 - alpha)) + (frames[c] * alpha));
             }
         }
     }
