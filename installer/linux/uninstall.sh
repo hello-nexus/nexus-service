@@ -20,19 +20,31 @@ rm -f "$TARGET_HOME/.local/share/applications/nexus.desktop"
 rm -f "$TARGET_HOME/.local/share/applications/nexus-url-handler.desktop"
 rm -f "$TARGET_HOME/.local/share/icons/hicolor/512x512/apps/nexus.png"
 # Current builds keep the KWin scripts under /var/lib/nexus (never scanned for autoload). Earlier builds wrote them
-# into the user's home, where KWin still autoloads them at login. Delete as the user so a planted symlink can only reach
-# what they own; only a root-owned remnant of the old nexus-focus install needs sudo, and only when no path component is a symlink.
+# into the user's home, where KWin still autoloads them at login, and could leave kwin/ and kwin/scripts/ root-owned.
+# Delete as the user so a planted symlink can only reach what they own; root acts only when no path component is a symlink.
 sudo rm -rf /var/lib/nexus/kwin-scripts
 KWIN_DIR="$TARGET_HOME/.local/share/kwin/scripts"
+no_links() {
+  for c in "$TARGET_HOME/.local" "$TARGET_HOME/.local/share" "$TARGET_HOME/.local/share/kwin" "$KWIN_DIR" "$@"; do
+    [ -L "$c" ] && return 1
+  done
+  return 0
+}
+OWNER="${SUDO_USER:-}"
+if [ -n "$OWNER" ] && no_links && [ -d "$KWIN_DIR" ]; then
+  for d in "$TARGET_HOME/.local/share/kwin" "$KWIN_DIR"; do
+    [ "$(stat -c %u "$d")" = 0 ] && sudo chown -h "$OWNER:" "$d"
+  done
+fi
 for id in nexus-panel-y70 nexus-focus; do
-  if [ -n "${SUDO_USER:-}" ]; then sudo -u "$SUDO_USER" rm -rf "$KWIN_DIR/$id" 2>/dev/null || true
+  if [ -n "$OWNER" ]; then sudo -u "$OWNER" rm -rf "$KWIN_DIR/$id" 2>/dev/null || true
   else rm -rf "$KWIN_DIR/$id" 2>/dev/null || true; fi
   if [ -e "$KWIN_DIR/$id" ]; then
-    safe=1
-    for c in "$TARGET_HOME/.local" "$TARGET_HOME/.local/share" "$TARGET_HOME/.local/share/kwin" "$KWIN_DIR" "$KWIN_DIR/$id" "$KWIN_DIR/$id/contents" "$KWIN_DIR/$id/contents/code"; do
-      [ -L "$c" ] && safe=0
-    done
-    [ "$safe" = 1 ] && sudo rm -rf "$KWIN_DIR/$id" || echo "Left $KWIN_DIR/$id (symlink in path); remove it by hand."
+    if no_links "$KWIN_DIR/$id" "$KWIN_DIR/$id/contents" "$KWIN_DIR/$id/contents/code"; then
+      sudo rm -rf "$KWIN_DIR/$id" || echo "Could not remove $KWIN_DIR/$id; remove it by hand."
+    else
+      echo "Left $KWIN_DIR/$id (symlink in path); remove it by hand."
+    fi
   fi
 done
 

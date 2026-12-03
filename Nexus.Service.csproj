@@ -1023,6 +1023,7 @@
     <Compile Remove="src/Platform/Linux/LinuxBrowsers.cs" />
     <Compile Remove="src/Platform/Linux/LinuxKWinPanelPlacement.cs" />
     <Compile Remove="src/Platform/Linux/KWinScriptInstall.cs" />
+    <Compile Remove="src/Platform/Linux/KWinLegacyRepair.cs" />
     <Compile Remove="src/Platform/Linux/LinuxNotify.cs" />
     <Compile Remove="src/Platform/Linux/LinuxOverlayHost.cs" />
     <Compile Remove="src/Platform/Linux/LinuxScreenInhibit.cs" />

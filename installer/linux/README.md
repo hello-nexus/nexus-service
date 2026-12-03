@@ -120,8 +120,10 @@ the compositor's, and Nexus renders to whatever geometry it gives the kiosk:
   both under `/var/lib/nexus/kwin-scripts` (root-owned, so it never writes into
   your home) and loads them by path over D-Bus on every start; KWin does not
   autoload them from there. Copies that earlier versions left in
-  `~/.local/share/kwin/scripts` are removed on start, and `uninstall.sh` removes
-  both locations. Other Wayland
+  `~/.local/share/kwin/scripts` are removed on start; the daemon also hands a
+  root-owned `kwin/` and `kwin/scripts/` back to you and removes a root-owned
+  `nexus-focus` package, without following symlinks, and skips that repair if it
+  finds one. `uninstall.sh` removes both locations and does the same ownership repair. Other Wayland
   compositors expose no equivalent, so there the kiosk opens on whichever
   screen the compositor picks.
 

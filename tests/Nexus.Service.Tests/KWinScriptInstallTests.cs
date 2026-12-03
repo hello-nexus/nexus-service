@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Nexus.Service.Platform.Linux;
 using Xunit;
 
@@ -98,5 +99,52 @@ public class KWinScriptInstallTests
             Assert.True(File.GetUnixFileMode(Path.GetDirectoryName(main)!).HasFlag(UnixFileMode.OtherExecute));
         }
         finally { Directory.Delete(root, true); }
+    }
+}
+
+public class KWinLegacyRepairTests
+{
+    [Theory]
+    [InlineData((ushort)0x81A4, "Regular")]
+    [InlineData((ushort)0x41ED, "Directory")]
+    [InlineData((ushort)0xA1FF, "Other")]
+    [InlineData((ushort)0x2180, "Other")]
+    public void Classify_ReadsTheFileTypeBits(ushort mode, string expected)
+        => Assert.Equal(expected, KWinLegacyRepair.Classify(mode).ToString());
+
+    [Theory]
+    [InlineData("Missing", "Skip")]
+    [InlineData("Regular", "Unlink")]
+    [InlineData("Directory", "Abort")]
+    [InlineData("Other", "Abort")]
+    public void StepForFile_DeletesOnlyRegularFiles(string kind, string expected)
+        => Assert.Equal(expected, KWinLegacyRepair.StepForFile(Enum.Parse<KWinLegacyRepair.EntryKind>(kind)).ToString());
+
+    [Theory]
+    [InlineData(0u, true)]
+    [InlineData(1000u, false)]
+    public void NeedsChown_OnlyForRootOwned(uint owner, bool expected)
+        => Assert.Equal(expected, KWinLegacyRepair.NeedsChown(owner));
+
+    [Fact]
+    public void OnlyKwinAndScriptsAreHandedBack()
+    {
+        Assert.Equal(new[] { ".local", "share", "kwin", "scripts" }, KWinLegacyRepair.HomeComponents);
+        var handed = new System.Collections.Generic.List<string>();
+        for (var i = 0; i < KWinLegacyRepair.HomeComponents.Length; i++)
+            if (KWinLegacyRepair.IsUserDirComponent(i))
+                handed.Add(KWinLegacyRepair.HomeComponents[i]);
+        Assert.Equal(new[] { "kwin", "scripts" }, handed);
+    }
+
+    [Fact]
+    public void LegacyRemoveCommand_DropsToTheSessionUserAndNamesOneTarget()
+    {
+        var (file, args) = KWinScriptInstall.LegacyRemoveCommand(1000, 1001, "/home/u", "nexus-focus");
+        Assert.Equal("setpriv", file);
+        Assert.Equal(
+            new[] { "--reuid", "1000", "--regid", "1001", "--init-groups", "--", "rm", "-rf", "--",
+                "/home/u/.local/share/kwin/scripts/nexus-focus" },
+            args.Select(a => a.Replace('\\', '/')).ToArray());
     }
 }

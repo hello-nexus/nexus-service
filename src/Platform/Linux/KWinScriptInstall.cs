@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using Nexus.Service.Persistence;
 
@@ -16,6 +17,11 @@ namespace Nexus.Service.Platform.Linux;
 internal static class KWinScriptInstall
 {
     internal const string SystemSubdir = "kwin-scripts";
+
+    private const UnixFileMode DirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+        | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
+
+    private static readonly string[] LegacyPluginIds = ["nexus-panel-y70", "nexus-focus"];
 
     private static readonly HashSet<string> LegacyCleaned = new(StringComparer.Ordinal);
 
@@ -41,7 +47,12 @@ internal static class KWinScriptInstall
             return null;
         var main = WritePackage(dir, metadataJson, mainJs);
         if (systemRoot is not null)
-            RemoveLegacyUserCopy(pluginId);
+        {
+            // A strict service UMask must not hide the parent from KWin.
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(Path.Combine(systemRoot, SystemSubdir), DirMode);
+            RemoveLegacyUserCopies(LegacyPluginIds);
+        }
         return main;
     }
 
@@ -56,12 +67,10 @@ internal static class KWinScriptInstall
         // KWin runs as the session user and reads these, so the root umask must not hide them.
         if (!OperatingSystem.IsWindows())
         {
-            const UnixFileMode dirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
             const UnixFileMode fileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite
                 | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
             foreach (var d in new[] { packageDir, Path.Combine(packageDir, "contents"), codeDir })
-                File.SetUnixFileMode(d, dirMode);
+                File.SetUnixFileMode(d, DirMode);
             File.SetUnixFileMode(metadata, fileMode);
             File.SetUnixFileMode(main, fileMode);
         }
@@ -69,23 +78,46 @@ internal static class KWinScriptInstall
     }
 
     /// <summary>
-    /// Removes the old home copy, which KWin would still autoload at login. The delete runs as the session user
-    /// (setpriv), so a symlink planted in the tree can only reach what that user already owns; root never walks it.
-    /// A root-owned remnant of the old nexus-focus install resists the user-side delete and is left: its content is
-    /// the same script our explicit unload-then-load replaces by plugin id.
+    /// Repairs and removes the old home copies. Root-owned leftovers (kwin/, kwin/scripts/, the nexus-focus package)
+    /// go through the fd-based <see cref="KWinLegacyRepair"/>, which never follows a link. What remains is user-owned
+    /// and is deleted as the session user (setpriv), so a planted symlink can only reach what that user already owns.
+    /// Each runs once per process, and only a success is remembered so a failure retries on the next load.
     /// </summary>
-    private static void RemoveLegacyUserCopy(string pluginId)
+    private static void RemoveLegacyUserCopies(string[] pluginIds)
     {
-        if (LinuxSession.SessionUid is not { } uid || LinuxSession.SessionGid is null || string.IsNullOrEmpty(LinuxSession.SessionHome))
+        var uid = LinuxSession.SessionUid;
+        var gid = LinuxSession.SessionGid;
+        var home = LinuxSession.SessionHome;
+        if (uid is null || gid is null || string.IsNullOrEmpty(home))
             return;
         lock (LegacyCleaned)
         {
-            if (!LegacyCleaned.Add(pluginId))
+            if (LegacyCleaned.Contains(string.Join(',', pluginIds)))
                 return;
         }
-        var (file, args) = LinuxSession.WrapSpawnAsSessionUser(
-            "rm", ["-rf", "--", LegacyUserPackageDir(LinuxSession.SessionHome, pluginId)]);
-        try { ShellExecutor.RunExit(file, 5000, [.. args]); }
-        catch (Exception ex) { Console.Error.WriteLine($"[kwin-script] legacy copy cleanup failed for {pluginId} (uid {uid}): {ex.Message}"); }
+        if (!KWinLegacyRepair.Run(home, uid.Value, gid.Value, pluginIds))
+            return;
+        var ok = true;
+        foreach (var id in pluginIds)
+        {
+            var (file, args) = LegacyRemoveCommand(uid.Value, gid.Value, home, id);
+            try { ok &= ShellExecutor.RunExit(file, 5000, [.. args]) == 0; }
+            catch (Exception ex)
+            {
+                ok = false;
+                Console.Error.WriteLine($"[kwin-script] legacy copy cleanup failed for {id}: {ex.Message}");
+            }
+        }
+        if (ok)
+        {
+            lock (LegacyCleaned)
+                LegacyCleaned.Add(string.Join(',', pluginIds));
+        }
     }
+
+    internal static (string File, string[] Args) LegacyRemoveCommand(uint uid, uint gid, string home, string pluginId)
+        => ("setpriv", [
+            "--reuid", uid.ToString(CultureInfo.InvariantCulture),
+            "--regid", gid.ToString(CultureInfo.InvariantCulture),
+            "--init-groups", "--", "rm", "-rf", "--", LegacyUserPackageDir(home, pluginId)]);
 }
