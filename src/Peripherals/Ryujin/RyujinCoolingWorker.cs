@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -91,21 +92,21 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 Interlocked.Increment(ref _gateChecks);
                 if (!_gate.IsEnabled(RyujinCoolingProtocol.HandlerId)
-                    || !_presence.UsbPresent(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductId))
+                    || !RyujinCoolingProtocol.ProductIds.Any(pid => _presence.UsbPresent(RyujinCoolingProtocol.VendorId, pid)))
                 {
                     await Task.Delay(ConnectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
-                var device = FindAndOpen();
+                var device = FindAndOpen(out int productId);
                 if (device is null)
                 {
                     await Task.Delay(ConnectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
-                _hub.Attach(device);
-                ServiceLog.Info("[asus-ryujin-cooling] connected");
+                _hub.Attach(device, productId);
+                ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(productId)}\" pid=0x{productId:X4}");
                 try
                 {
                     await RunSessionAsync(stoppingToken).ConfigureAwait(false);
@@ -286,7 +287,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         bool denied = false;
-        using var pipe = _bulk?.Open(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductId, RyujinUploadProtocol.BulkWritePipe, RyujinUploadProtocol.BulkReadPipe, out denied);
+        using var pipe = _bulk?.Open(RyujinCoolingProtocol.VendorId, _hub.ProductId, RyujinUploadProtocol.BulkWritePipe, RyujinUploadProtocol.BulkReadPipe, out denied);
         var device = _hub.Device;
         if (device is null || pipe is null)
         {
@@ -301,6 +302,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         int total = RyujinUploadProtocol.ChunkCount(avi.Length);
+        ServiceLog.Info($"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={RyujinMediaAvi.Width}x{RyujinMediaAvi.Height} (assumed, the device does not report it) bytes={avi.Length}");
         _hub.Upload = new RyujinUploadState("uploading", 0, total, "");
         // The stored-media layout is selected after the upload: the screen must not be playing the file being rewritten, and a fresh select opens the new one.
         var uploader = new RyujinUploader(new RyujinHidBulkLink(device, pipe, _hub.TakeStashedAck), ServiceLog.Info, ServiceLog.Warn)
@@ -426,18 +428,27 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
     }
 
-    private IHidDevice? FindAndOpen()
+    private IHidDevice? FindAndOpen(out int productId)
     {
         HidDeviceInfo? best = null;
-        foreach (var info in _hid.Find(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductId))
+        productId = RyujinCoolingProtocol.ProductId;
+        foreach (int pid in RyujinCoolingProtocol.ProductIds)
         {
-            if (info.OutputReportByteLength < RyujinCoolingProtocol.ReportLength || info.InputReportByteLength <= 0)
+            foreach (var info in _hid.Find(RyujinCoolingProtocol.VendorId, pid))
             {
-                continue;
+                if (info.OutputReportByteLength < RyujinCoolingProtocol.ReportLength || info.InputReportByteLength <= 0)
+                {
+                    continue;
+                }
+                if (best is null || info.OutputReportByteLength > best.OutputReportByteLength)
+                {
+                    best = info;
+                    productId = pid;
+                }
             }
-            if (best is null || info.OutputReportByteLength > best.OutputReportByteLength)
+            if (best is not null)
             {
-                best = info;
+                break;
             }
         }
         // Overlapped so Read honors its timeout on Windows.

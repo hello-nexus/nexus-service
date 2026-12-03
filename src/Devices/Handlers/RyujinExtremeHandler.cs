@@ -5,7 +5,7 @@ using Nexus.Service.Peripherals.Ryujin;
 namespace Nexus.Service.Devices.Handlers;
 
 /// <summary>
-/// The ROG Ryujin III Extreme: pump and fan control plus its built-in hardware-monitor screen.
+/// The ROG Ryujin III Extreme and White Edition: pump and fan control plus its built-in hardware-monitor screen.
 /// Its own handler id, apart from the 360's live-panel one, because the Extreme takes no live frames.
 /// </summary>
 public sealed class RyujinExtremeHandler : IDeviceHandler
@@ -15,18 +15,18 @@ public sealed class RyujinExtremeHandler : IDeviceHandler
     public RyujinExtremeHandler(RyujinCoolingHub hub)
     {
         _hub = hub;
-        Identifiers = new[] { new UsbId(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductId) };
+        Identifiers = RyujinCoolingProtocol.ProductIds.Select(pid => new UsbId(RyujinCoolingProtocol.VendorId, pid)).ToArray();
     }
 
     public string Id => RyujinCoolingProtocol.HandlerId;
-    public string Name => "ASUS ROG Ryujin III Extreme";
+    public string Name => "ASUS " + RyujinCoolingProtocol.ModelName(_hub.ProductId);
     public string Category => "cooler";
 
     public IReadOnlyList<UsbId> Identifiers { get; }
 
     public bool IsConnected(IReadOnlyList<UsbDeviceEntry> detectedDevices) =>
         _hub.IsConnected
-        || detectedDevices.Any(d => d.VendorId == RyujinCoolingProtocol.VendorId && d.ProductId == RyujinCoolingProtocol.ProductId);
+        || detectedDevices.Any(d => d.VendorId == RyujinCoolingProtocol.VendorId && RyujinCoolingProtocol.IsSupportedProduct(d.ProductId));
 
     public string GetFirmwareVersion() => "";
 }

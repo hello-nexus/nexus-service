@@ -22,6 +22,23 @@ internal static class RyujinCoolingProtocol
     public const int VendorId = 0x0B05;
     public const int ProductId = 0x1BCB;
 
+    /// <summary>
+    /// The White Edition. Taken to share the Extreme's protocol on the strength of its HID interface
+    /// (vendor page FF72, usage 00A1, 65-byte reports) and a WinUSB bulk interface; no capture of it exists yet.
+    /// </summary>
+    public const int ProductIdWhite = 0x1ADA;
+
+    public const string ModelExtreme = "ROG Ryujin III Extreme";
+    public const string ModelWhite = "ROG Ryujin III White Edition";
+
+    /// <summary>Product ids this driver family handles, in probe order.</summary>
+    public static readonly int[] ProductIds = { ProductId, ProductIdWhite };
+
+    public static bool IsSupportedProduct(int productId) => Array.IndexOf(ProductIds, productId) >= 0;
+
+    /// <summary>Marketed model name for a product id; the Extreme's for anything else.</summary>
+    public static string ModelName(int productId) => productId == ProductIdWhite ? ModelWhite : ModelExtreme;
+
     public const int ReportLength = 65;
     public const byte ReportId = 0xEC;
 
