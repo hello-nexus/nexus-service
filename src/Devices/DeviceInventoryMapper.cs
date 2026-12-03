@@ -462,7 +462,7 @@ public static class DeviceInventoryMapper
     }
 
     /// <summary>The Ryujin III Extreme, which its own handler drives for pump, fan and the built-in monitor screen.</summary>
-    public static SystemDeviceDto? FromRyujinExtreme(bool connected, string? serial, int productId = RyujinProtocol.ProductIdExtreme)
+    public static SystemDeviceDto? FromRyujinExtreme(bool connected, string? serial, int productId = RyujinCoolingProtocol.ProductId)
     {
         if (!connected)
         {

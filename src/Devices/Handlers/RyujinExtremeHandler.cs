@@ -11,6 +11,7 @@ namespace Nexus.Service.Devices.Handlers;
 public sealed class RyujinExtremeHandler : IDeviceHandler
 {
     private readonly RyujinCoolingHub _hub;
+    private volatile int _seenProductId = RyujinCoolingProtocol.ProductId;
 
     public RyujinExtremeHandler(RyujinCoolingHub hub)
     {
@@ -19,14 +20,20 @@ public sealed class RyujinExtremeHandler : IDeviceHandler
     }
 
     public string Id => RyujinCoolingProtocol.HandlerId;
-    public string Name => "ASUS " + RyujinCoolingProtocol.ModelName(_hub.ProductId);
+    public string Name => "ASUS " + RyujinCoolingProtocol.ModelName(_hub.IsConnected ? _hub.ProductId : _seenProductId);
     public string Category => "cooler";
 
     public IReadOnlyList<UsbId> Identifiers { get; }
 
-    public bool IsConnected(IReadOnlyList<UsbDeviceEntry> detectedDevices) =>
-        _hub.IsConnected
-        || detectedDevices.Any(d => d.VendorId == RyujinCoolingProtocol.VendorId && RyujinCoolingProtocol.IsSupportedProduct(d.ProductId));
+    public bool IsConnected(IReadOnlyList<UsbDeviceEntry> detectedDevices)
+    {
+        var seen = detectedDevices.FirstOrDefault(d => d.VendorId == RyujinCoolingProtocol.VendorId && RyujinCoolingProtocol.IsSupportedProduct(d.ProductId));
+        if (seen is not null)
+        {
+            _seenProductId = seen.ProductId;
+        }
+        return _hub.IsConnected || seen is not null;
+    }
 
     public string GetFirmwareVersion() => "";
 }

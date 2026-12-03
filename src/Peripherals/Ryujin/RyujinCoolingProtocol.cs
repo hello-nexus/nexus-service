@@ -24,7 +24,7 @@ internal static class RyujinCoolingProtocol
 
     /// <summary>
     /// The White Edition. Taken to share the Extreme's protocol on the strength of its HID interface
-    /// (vendor page FF72, usage 00A1, 65-byte reports) and a WinUSB bulk interface; no capture of it exists yet.
+    /// (the same vendor-defined page and usage, full-size reports) and a WinUSB bulk interface; no capture of it exists yet.
     /// </summary>
     public const int ProductIdWhite = 0x1ADA;
 
