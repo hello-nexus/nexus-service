@@ -12,8 +12,18 @@ using Xunit;
 
 namespace Nexus.Service.Tests.BulkPanels;
 
-public class HydroShift2Tests
+public class HydroShift2Tests : IDisposable
 {
+    private readonly List<string> _tempFiles = new();
+
+    public void Dispose()
+    {
+        foreach (var path in _tempFiles)
+        {
+            System.IO.File.Delete(path);
+        }
+    }
+
     // Replies captured from the Y70's HydroShift II LCD-S (firmware lianlih2s_0001_0027).
     private const string VersionReplyHex = "0AC8060000000000" + "6C69616E6C696832735F303030315F30303237";
     private const string ParamsReplyHex = "FAC8140000000000" + "0B00000000200000000000000A4E5ED6D8E566E100000113";
@@ -362,17 +372,23 @@ public class HydroShift2Tests
         Assert.Equal(-1, aio.HighestFanSlot());
     }
 
-    private static (Nexus.Service.Lighting.HydroShift2LightingFrameWriter Writer, HydroShift2Aio Aio, FirmwarePipe Pipe, NexusSettings Settings) WriterWithFans()
+    private (Nexus.Service.Lighting.HydroShift2LightingFrameWriter Writer, HydroShift2Aio Aio, FirmwarePipe Pipe, NexusSettings Settings, Nexus.Service.Lighting.Engine.LightingEngine Engine) WriterWithFans(bool fans = true)
     {
         var (aio, pipe) = Attached();
-        pipe.ParamsHex = ThreeFanParamsHex;
+        if (fans)
+        {
+            pipe.ParamsHex = ThreeFanParamsHex;
+        }
         aio.Tick(10_000);
-        var store = new TestableConfigStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hs2-writer-" + Guid.NewGuid().ToString("N") + ".json"));
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hs2-writer-" + Guid.NewGuid().ToString("N") + ".json");
+        _tempFiles.Add(path);
+        var store = new TestableConfigStore(path);
         var settings = store.Load();
         settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2RingEffects.Static, Colors = new List<string> { "#FF0000" } };
-        var writer = new Nexus.Service.Lighting.HydroShift2LightingFrameWriter(new Nexus.Service.Lighting.Engine.LightingEngine(), aio, store, new Nexus.Service.Lighting.Np50IdentifyTracker());
+        var engine = new Nexus.Service.Lighting.Engine.LightingEngine();
+        var writer = new Nexus.Service.Lighting.HydroShift2LightingFrameWriter(engine, aio, store, new Nexus.Service.Lighting.Np50IdentifyTracker());
         pipe.Writes.Clear();
-        return (writer, aio, pipe, settings);
+        return (writer, aio, pipe, settings, engine);
     }
 
     private static List<byte[]> Uploads(FirmwarePipe pipe) =>
@@ -387,7 +403,7 @@ public class HydroShift2Tests
     [Fact]
     public void An_uncontrolled_fan_with_nothing_remembered_still_uploads_with_its_slot_dark()
     {
-        var (writer, aio, pipe, settings) = WriterWithFans();
+        var (writer, aio, pipe, settings, _) = WriterWithFans();
         settings.Devices.UncontrolledLightingDevices = new List<string> { Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(0) };
 
         writer.RunTick();
@@ -402,7 +418,7 @@ public class HydroShift2Tests
     [Fact]
     public void An_uncontrolled_ring_with_nothing_remembered_uploads_nothing()
     {
-        var (writer, aio, pipe, settings) = WriterWithFans();
+        var (writer, aio, pipe, settings, _) = WriterWithFans();
         settings.Devices.UncontrolledLightingDevices = new List<string> { Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId };
 
         writer.RunTick();
@@ -415,7 +431,7 @@ public class HydroShift2Tests
     [Fact]
     public void What_was_sent_is_remembered_across_ticks_and_an_uncontrolled_ring_then_keeps_it()
     {
-        var (writer, aio, pipe, settings) = WriterWithFans();
+        var (writer, aio, pipe, settings, _) = WriterWithFans();
         writer.RunTick();
         aio.Tick(20_000);
         var red = FirstFrame(Assert.Single(Uploads(pipe)));
@@ -431,6 +447,32 @@ public class HydroShift2Tests
         Assert.Equal(red[..(24 * 3)], second[..(24 * 3)]);
         Assert.Equal(0, second[24 * 3]);
         Assert.True(second[(24 * 3) + 2] > 0);
+    }
+
+    [Fact]
+    public void A_ring_alone_with_no_engine_frame_sends_no_upload()
+    {
+        var (writer, aio, pipe, settings, _) = WriterWithFans(fans: false);
+        settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2LightingSettings.CanvasMode };
+
+        writer.RunTick();
+        aio.Tick(20_000);
+
+        Assert.Empty(Uploads(pipe));
+    }
+
+    [Fact]
+    public void A_fan_missing_from_the_engine_still_sends_with_its_slot_dark()
+    {
+        var (writer, aio, pipe, settings, engine) = WriterWithFans();
+        settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2LightingSettings.CanvasMode };
+        engine.UpdateDevices(new[] { new Nexus.Service.Lighting.Engine.DeviceFrame(0, Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId, 24, 0, 0, 10, 10, 0) });
+
+        writer.RunTick();
+        aio.Tick(20_000);
+
+        var frame = FirstFrame(Assert.Single(Uploads(pipe)));
+        Assert.All(frame[(24 * 3)..], v => Assert.Equal(0, v));
     }
 
     [Fact]

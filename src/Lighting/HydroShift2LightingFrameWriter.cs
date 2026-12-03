@@ -302,6 +302,12 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     private void TickLive(NexusSettings settings, Block[] blocks, int total, IReadOnlySet<string> hold)
     {
+        // No ring frame yet: write nothing, as before fans existed. Only a missing fan falls back to its last frame.
+        if (!hold.Contains(HydroShift2LightingDeviceProvider.RingZoneId)
+            && Array.Find(_engine.Devices, d => d.Id == HydroShift2LightingDeviceProvider.RingZoneId) is null)
+        {
+            return;
+        }
         var upload = new byte[total * 3];
         foreach (var block in blocks)
         {
