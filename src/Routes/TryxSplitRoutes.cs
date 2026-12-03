@@ -68,7 +68,7 @@ public sealed class TryxSplitOverlayRequest
     public string BadgeSize { get; set; } = "normal";
 }
 
-/// <summary>Tryx Panorama Screen Splitting routes (two 1120x1080 areas). Every change applies at once:
+/// <summary>Tryx Panorama Screen Splitting routes (two side-by-side areas). Every change applies at once:
 /// in split mode it goes to the panel as f200 + f201, off split it is stored for the next switch.</summary>
 public static class TryxSplitRoutes
 {

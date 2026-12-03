@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text.Json;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
@@ -21,7 +22,7 @@ public class TryxSplitPersistenceTests
     {
         var settings = new NexusSettings();
         settings.Tryx.Split.Enabled = true;
-        settings.Tryx.Split.Left.Sensors = ["cpu-temp"];
+        settings.Tryx.Split.Left.Overlay.Items = [new TryxOverlaySensorItemSettings { Device = "cpu", SensorId = "cpu-temp", Label = "CPU", X = 0.1, Y = 0.2 }];
         settings.Tryx.Split.Right.SlideshowEnabled = true;
         settings.Tryx.Split.MediaAreas["a.gif.h264_1120x1080"] = "left";
 
@@ -29,7 +30,7 @@ public class TryxSplitPersistenceTests
         var back = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings)!;
 
         Assert.True(back.Tryx.Split.Enabled);
-        Assert.Equal(["cpu-temp"], back.Tryx.Split.Left.Sensors);
+        Assert.Equal(["cpu-temp"], back.Tryx.Split.Left.Overlay.Items.Select(i => i.SensorId));
         Assert.True(back.Tryx.Split.Right.SlideshowEnabled);
         Assert.Equal("left", back.Tryx.Split.MediaAreas["a.gif.h264_1120x1080"]);
 

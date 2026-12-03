@@ -466,7 +466,7 @@ public sealed class TryxPanoramaHub : IDisposable
             .Where(n => !IsCloudDownload(n) && !TryxRkProtocol.IsSplitMediaFile(n))
             .Distinct(StringComparer.Ordinal).ToList();
 
-    /// <summary>The 1:1 (1120x1080) clips on the panel, which only the split areas play; kept out of
+    /// <summary>The square-ratio clips on the panel, which only the split areas play; kept out of
     /// <see cref="ListCustomMedia"/> so full screen and the slideshow never pick one.</summary>
     public List<string> ListSplitMedia()
     {
@@ -1013,11 +1013,12 @@ public sealed class TryxPanoramaHub : IDisposable
             // panel's own re-enumeration) restores the picture instead of leaving the panel
             // black. A custom clip lives only on the panel / behind a re-transfer, so it is
             // not re-pushed here - only built-in presets, which are one cheap selection.
-            if (!string.IsNullOrEmpty(State.CurrentMedia) && !State.CurrentMediaIsCustom)
+            // Split clips are always on the panel, so an active split re-selects them whatever the full-screen clip is.
+            if (SplitActive || (!string.IsNullOrEmpty(State.CurrentMedia) && !State.CurrentMediaIsCustom))
             {
                 transport.Write(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)));
             }
-            if (OverlayActive)
+            if (OverlayActive || SplitActive)
             {
                 transport.Write(OverlayFrame());
             }
@@ -1083,7 +1084,10 @@ public sealed class TryxPanoramaHub : IDisposable
         }
     }
 
-    private bool OverlayUsesFps() => !SplitActive && _overlay.Items.Any(i => i.Device == "fps");
+    private bool OverlayUsesFps()
+        => SplitActive
+            ? _split.Left.Overlay.Items.Concat(_split.Right.Overlay.Items).Any(i => i.Device == "fps")
+            : _overlay.Items.Any(i => i.Device == "fps");
 
     // Runs on the heartbeat under _txGate. SelectCustomMedia re-arms the hold on success;
     // on failure the pacer has already pushed the deadline out one interval. A select turns
@@ -1143,7 +1147,12 @@ public sealed class TryxPanoramaHub : IDisposable
     {
         IReadOnlyList<string>? library = null;
         var pick = _splitShows[area - 1].Tick(() => library = ListSplitMediaFor(area), now, otherCurrent, force);
-        if (library is { Count: > 0 } && !library.Contains(current)) return library[0];
+        if (library is { Count: > 0 } && !library.Contains(current))
+        {
+            // The section's first clip that the other area is not showing; none left means stay put.
+            var first = library.FirstOrDefault(n => n != otherCurrent);
+            return first;
+        }
         return pick;
     }
 
@@ -1272,14 +1281,14 @@ public sealed class TryxPanoramaHub : IDisposable
         {
             var previous = _playMode;
             _playMode = PlayModeFromName(mode);
-            // The frames read the new mode; a failed send puts the previous one back and stores nothing.
-            var ok = SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled)))
-                && SendReliable(OverlayFrame());
-            if (!ok)
+            // The mode rides the f200: a failed send puts the previous one back and stores nothing. Once the f200
+            // went out the panel runs the mode, so a failed overlay resend keeps it; the heartbeat resends the overlay.
+            if (!SendReliable(PresetFrame(State.CurrentMedia, Wire(State.ScreenEnabled))))
             {
                 _playMode = previous;
                 return false;
             }
+            if (!SendReliable(OverlayFrame())) ServiceLog.Warn("[tryx] play mode: overlay resend failed after the select");
             _configStore.Update(s => s.Tryx.PlayMode = mode);
             // The host slideshow sat paused while the panel ran its own mode; back on single it gets a fresh hold.
             if (_playMode == TryxRkProtocol.PlayModeSingle) _slideshow.Rearm(State.CurrentMedia, NowMs());
@@ -1346,8 +1355,9 @@ public sealed class TryxPanoramaHub : IDisposable
             area.BadgeSize == "large");
     }
 
-    /// <summary>Cleans a stored or requested split state: only 1:1 clip names, catalog sensors in menu
-    /// order (at most three, no repeats), black or white text, a known alignment and font.</summary>
+    /// <summary>Cleans a stored or requested split state: only split clip names and tags, and per area the
+    /// full-screen overlay rules (item cap, clamped positions, known align and font, size range) with the
+    /// badge and slideshow options. An old-shape area is folded into an overlay.</summary>
     internal static TryxSplitSettings NormalizeSplit(TryxSplitSettings? s)
     {
         s ??= new TryxSplitSettings();
@@ -1719,7 +1729,7 @@ public sealed class TryxPanoramaHub : IDisposable
             },
             fullScreen: true, ct);
 
-    /// <summary>Same pipeline for a 1120x1080 split clip: encodes it, registers it in Kanali's library
+    /// <summary>Same pipeline for a split clip (one area's size): encodes it, registers it in Kanali's library
     /// with the 1:1 ratio and assigns it to <paramref name="area"/> (1 = left, 2 = right), applying the
     /// split immediately when split mode is on. Rotation is applied as for full screen (inferred, not captured).</summary>
     public Task<(bool Ok, string Msg)> ImportSplitClipAsync(
@@ -1758,7 +1768,7 @@ public sealed class TryxPanoramaHub : IDisposable
 
         // Kanali's naming: <local timestamp>.<ext> for the clip, + .h264_WxH on the panel.
         var stamp = TryxKanaliStore.Timestamp(DateTime.Now);
-        // A split clip is named for its source type (picture or video) at 30 fps, and a picture is one
+        // A split clip is named for its source type (picture or video) at the split frame rate, and a picture is one
         // frame with its own media type; both as Kanali does. Full screen keeps the existing mp4 naming.
         var ext = fullScreen ? "mp4" : SplitSourceExtension(localPath);
         var isPicture = !fullScreen && ext is "png" or "jpg" or "jpeg";

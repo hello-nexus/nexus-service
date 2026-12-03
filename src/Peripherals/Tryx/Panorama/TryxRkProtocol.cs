@@ -235,7 +235,7 @@ public static partial class TryxRkProtocol
 
     /// <summary>Appends the value/label widget pairs of <paramref name="lines"/> to an f201 body, laid out in a
     /// <paramref name="frameW"/> x <paramref name="frameH"/> frame whose left edge sits at <paramref name="originX"/>
-    /// on the panel. The full-screen overlay uses the whole panel; a split area uses its own 1120 wide box.</summary>
+    /// on the panel. The full-screen overlay uses the whole panel; a split area uses its own box.</summary>
     private static void AppendOverlayItems(
         List<byte> f201Body,
         IReadOnlyList<TryxOverlayLine> lines,

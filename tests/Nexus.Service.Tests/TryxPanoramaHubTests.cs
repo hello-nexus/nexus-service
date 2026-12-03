@@ -99,9 +99,11 @@ public class TryxPanoramaHubTests
         public bool FailWrites { get; set; }
         // Writes report a refusal without dropping the link, like a handle disposed under the hub.
         public bool RefuseWrites { get; set; }
+        // Refuses every write once this many have been taken; negative leaves it off.
+        public int RefuseAfterWrites { get; set; } = -1;
         public void Write(ReadOnlySpan<byte> data)
         {
-            if (RefuseWrites) throw new ObjectDisposedException("transport");
+            if (RefuseWrites || (RefuseAfterWrites >= 0 && Writes.Count >= RefuseAfterWrites)) throw new ObjectDisposedException("transport");
             if (FailWrites) throw new System.IO.IOException("unplugged");
             Writes.Add(data.ToArray());
             if (WriteGate is { } gate)
@@ -2864,6 +2866,75 @@ public class TryxPanoramaHubTests
         Assert.True(frame.AsSpan().IndexOf("23"u8) >= 0);
         // The color 0x336699 as the f10 varint.
         Assert.True(frame.AsSpan().IndexOf(new byte[] { 0x50, 0x99, 0xCD, 0xCD, 0x01 }) >= 0);
+    }
+
+    [Fact]
+    public void An_fps_item_in_an_active_split_area_asks_for_fps_capture()
+    {
+        var fps = new FakeFpsProvider();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(fps: fps, discovery: new StubDiscovery(), transportFactory: _ => recording);
+        hub.EnsureConnected();
+        hub.SetSplitMedia(1, SplitLeftClip);
+        hub.SetSplitMedia(2, SplitRightClip);
+        var area = SplitArea("fps/current");
+        area.Overlay.Items[0].Device = "fps";
+        hub.SetSplitOverlay(2, area);
+        Assert.False(fps.IsCapturing);
+
+        hub.SetSplitEnabled(true);
+        Assert.True(fps.IsCapturing);
+
+        hub.SetSplitEnabled(false);
+        Assert.False(fps.IsCapturing);
+    }
+
+    [Fact]
+    public void A_reconnect_with_split_active_resends_the_split_select_even_with_a_custom_full_screen_clip()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipB);
+        rig.Hub.State.CurrentMedia = "custom.mp4.h264_2240x1080";
+        rig.Hub.State.CurrentMediaIsCustom = true;
+        rig.Hub.Disconnect();
+        rig.Recording.Writes.Clear();
+
+        rig.Hub.EnsureConnected();
+
+        var expected = TryxRkProtocol.BuildPreset("custom.mp4.h264_2240x1080", true, SplitClipA, SplitClipB, true, rig.Hub.State.Brightness);
+        Assert.Contains(rig.Recording.Writes, w => w.AsSpan().SequenceEqual(expected));
+    }
+
+    [Fact]
+    public void A_play_mode_the_panel_took_is_kept_when_only_the_overlay_resend_fails()
+    {
+        var store = new InMemoryConfigStore();
+        var recording = new RecordingTransport();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => recording, configStore: store);
+        hub.EnsureConnected();
+        recording.RefuseAfterWrites = recording.Writes.Count + 1;
+
+        Assert.True(hub.SetPlayMode("loop"));
+
+        Assert.Equal("loop", hub.PlayMode);
+        Assert.Equal("loop", store.Load().Tryx.PlayMode);
+    }
+
+    [Fact]
+    public void A_split_area_whose_section_holds_only_the_other_areas_clip_stays_put()
+    {
+        var rig = new SplitShowRig(SplitClipA, SplitClipA);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipB);
+        rig.Hub.AssignUploadedSplitClip(2, SplitClipC);
+        rig.Hub.SetSplitMedia(1, SplitClipB);
+        rig.Hub.SetSplitMedia(2, SplitClipA);
+        rig.Hub.SetSplitSlideshow(1, Show());
+        rig.Recording.Writes.Clear();
+
+        rig.TickAt(5000);
+
+        // The left section is only A, which the right area shows, so there is nothing to move to.
+        Assert.Equal(SplitClipB, rig.Hub.Split.LeftMedia);
+        Assert.Equal(0, rig.PresetWrites(SplitClipA, SplitClipA));
     }
 
     [Fact]

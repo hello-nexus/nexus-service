@@ -164,6 +164,52 @@ public sealed class TryxSplitOverlayTests
         Assert.NotEqual(upright[0].F6, turned[0].F6);
     }
 
+    private static int WidgetY(byte[] frame, int id)
+    {
+        var body = Parse(Parse(frame[8..]).Single(f => f.Number == 201).Bytes);
+        foreach (var widget in body.Where(f => f.Number == 1))
+        {
+            var fields = Parse(widget.Bytes);
+            if ((int)fields.First(f => f.Number == 1).Varint == id) return (int)fields.First(f => f.Number == 3).Varint;
+        }
+        throw new InvalidOperationException("no such widget");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_mirrored_badge_stays_inside_the_panel_for_both_sizes(bool large)
+    {
+        var area = TryxSplitAreaOverlay.Empty with { CpuBadge = "CPU", GpuBadge = "GPU", LargeBadge = large };
+        var size = large ? 45 : 30;
+
+        var upright = WidgetY(TryxRkProtocol.BuildSplitOverlay(area, TryxSplitAreaOverlay.Empty), 300);
+        var turned = WidgetY(TryxRkProtocol.BuildSplitOverlay(area, TryxSplitAreaOverlay.Empty, rotation: 180), 300);
+
+        // Two badge rows, each about twice its text size, must fit between the mirrored top edge and the panel bottom.
+        Assert.True(turned >= 0 && turned + 2 * 2 * size <= 1080, $"y {turned}");
+        Assert.True(turned > upright);
+    }
+
+    [Theory]
+    [InlineData("""{"tryx":{"split":{"left":null}}}""")]
+    [InlineData("""{"tryx":{"split":{"right":null,"enabled":true}}}""")]
+    [InlineData("""{"tryx":{"split":{"leftMedia":null,"rightMedia":null}}}""")]
+    [InlineData("""{"tryx":{"split":{"mediaAreas":null,"enabled":true}}}""")]
+    [InlineData("""{"tryx":{"split":{"left":{"overlay":null}}}}""")]
+    [InlineData("""{"tryx":{"split":{"left":{"overlay":{"items":null,"color":null,"align":null,"font":null}}}}}""")]
+    [InlineData("""{"tryx":{"split":{"left":{"badgeSize":null,"sensors":null}}}}""")]
+    [InlineData("""{"tryx":{"split":null}}""")]
+    public void A_damaged_split_block_loads_and_saves_again_without_throwing(string json)
+    {
+        var loaded = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings)!;
+
+        Assert.NotNull(loaded.Tryx.Split.Left);
+        Assert.NotNull(loaded.Tryx.Split.Left.Overlay.Items);
+        var saved = JsonSerializer.Serialize(loaded, PersistenceJsonContext.Default.NexusSettings);
+        Assert.NotNull(JsonSerializer.Deserialize(saved, PersistenceJsonContext.Default.NexusSettings));
+    }
+
     private static NexusSettings Roundtripped(NexusSettings s)
         => JsonSerializer.Deserialize(
             JsonSerializer.Serialize(s, PersistenceJsonContext.Default.NexusSettings), PersistenceJsonContext.Default.NexusSettings)!;

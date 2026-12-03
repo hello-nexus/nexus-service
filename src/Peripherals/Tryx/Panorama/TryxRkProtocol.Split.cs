@@ -48,12 +48,14 @@ public static partial class TryxRkProtocol
     private const int SplitBadgeWidgetStep = 100;
     private const int SplitBadgeSize = 30;
     private const int SplitBadgeSizeLarge = 45;
+    // A badge row (text plus its pill padding) is drawn about twice as tall as its text size.
+    private const int SplitBadgeRowHeightFactor = 2;
     // The badge keeps this font whatever font the area uses.
     private const string SplitBadgeFont = "roboto-regular";
 
     /// <summary>
     /// f201 for the two split areas: per area its overlay widgets (the full-screen layout inside the area's
-    /// 1120 x 1080 box) then its badge widget. Both areas empty gives the empty f201 that clears the overlay.
+    /// own box) then its badge widget. Both areas empty gives the empty f201 that clears the overlay.
     /// For <paramref name="rotation"/> 180 the areas trade sides and each area's layout is mirrored, as the
     /// full-screen overlay is (inferred, not captured); 90 and 270 are not turned.
     /// </summary>
@@ -71,7 +73,7 @@ public static partial class TryxRkProtocol
 
     private static void AppendSplitArea(List<byte> f201Body, int area, TryxSplitAreaOverlay cfg, bool mirror)
     {
-        // Area ids start at 100 * area, clear of the badge widgets (300 and 400).
+        // Each area's widget ids start at a hundred per area, clear of the badge widget ids.
         var originX = (mirror ? 2 - area : area - 1) * SplitAreaWidth;
         AppendOverlayItems(
             f201Body, cfg.Lines, cfg.Positions, cfg.ColorRgb, cfg.Font, cfg.SizePercent, cfg.Align,
@@ -97,8 +99,10 @@ public static partial class TryxRkProtocol
         var badgeY = SplitBadgeInset;
         if (mirror)
         {
-            // The badge has no captured height, so only its origin is mirrored.
-            (badgeX, badgeY) = (OverlayPanelWidth - (badgeX + SplitBadgeWidth), OverlayPanelHeight - badgeY);
+            // The badge has no height on the wire, so mirror its top edge by the rows it draws.
+            var rows = (cfg.CpuBadge is not null ? 1 : 0) + (cfg.GpuBadge is not null ? 1 : 0);
+            var badgeHeight = rows * SplitBadgeRowHeightFactor * badgeSize;
+            (badgeX, badgeY) = (OverlayPanelWidth - (badgeX + SplitBadgeWidth), Math.Max(0, OverlayPanelHeight - (badgeY + badgeHeight)));
         }
         WriteVarintField(badge, 2, (ulong)badgeX);
         WriteVarintField(badge, 3, (ulong)badgeY);
@@ -116,7 +120,7 @@ public static partial class TryxRkProtocol
         WriteLengthDelimited(f201Body, 1, badge.ToArray());
     }
 
-    // elem { f1 id, f4?, f5 3, f6 from, f7 to, f8 font, f9 size, f10 0xDCDCDC, f11 "  name  " }
+    // elem { f1 id, f4?, f5 3, f6 from, f7 to, f8 font, f9 size, f10 light text, f11 padded name }
     private static byte[] SplitBadgeElement(int id, int f4, int from, int to, string name, int size)
     {
         var elem = new List<byte>();
