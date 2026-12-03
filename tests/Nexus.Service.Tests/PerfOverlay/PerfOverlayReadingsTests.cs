@@ -111,6 +111,22 @@ public class PerfOverlayReadingsTests
     }
 
     [Fact]
+    public void Smt_thread_loads_collapse_to_one_bar_per_physical_core()
+    {
+        var src = Src(cpu: new[]
+        {
+            S("Load", "CPU Total", 30),
+            S("Load", "CPU Core #1 Thread #1", 10),
+            S("Load", "CPU Core #1 Thread #2", 70),
+            S("Load", "CPU Core #2 Thread #1", 20),
+            S("Load", "CPU Core #2 Thread #2", 5),
+            S("Load", "CPU Core #3", 40),
+            S("Load", "CPU Core Max", 99),
+        });
+        Assert.Equal(new[] { 70.0, 20.0, 40.0 }, Read("cpu.cores", src).Cores);
+    }
+
+    [Fact]
     public void Ram_reads_physical_used_in_mb_with_its_capacity_and_grades_the_load()
     {
         var used = new HardwareSensor { Type = "Data", Name = "Memory Used", Value = 9.4443359375f, TheoreticalMaximum = 32 };

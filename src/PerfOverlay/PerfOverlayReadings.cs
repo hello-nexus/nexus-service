@@ -92,16 +92,35 @@ public static class PerfOverlayReadings
         return reading;
     }
 
-    /// <summary>Per-core load in percent, in the order the sensors list them.</summary>
+    /// <summary>Per-core load in percent, one entry per physical core in sensor order; an SMT core's thread loads ("CPU Core #N Thread #M") collapse to the busiest.</summary>
     private static double[]? CoreLoads(IReadOnlyList<HardwareSensor> cpu)
     {
+        const string prefix = "CPU Core #";
+        List<int>? ids = null;
         List<double>? loads = null;
         foreach (var s in cpu)
         {
             if (!string.Equals(s.Type, "Load", StringComparison.OrdinalIgnoreCase)) continue;
-            if (!s.Name.StartsWith("CPU Core #", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!s.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            var rest = s.Name.AsSpan(prefix.Length);
+            var digits = 0;
+            while (digits < rest.Length && char.IsAsciiDigit(rest[digits])) digits++;
+            if (digits == 0 || !int.TryParse(rest[..digits], out var core)) continue;
+            var tail = rest[digits..];
+            if (tail.Length > 0 && !tail.StartsWith(" Thread #", StringComparison.OrdinalIgnoreCase)) continue;
+            var load = Finite(s.Value) is { } v ? Math.Clamp(v, 0, 100) : 0;
+            ids ??= new List<int>();
             loads ??= new List<double>();
-            loads.Add(Finite(s.Value) is { } v ? Math.Clamp(v, 0, 100) : 0);
+            var at = ids.IndexOf(core);
+            if (at < 0)
+            {
+                ids.Add(core);
+                loads.Add(load);
+            }
+            else
+            {
+                loads[at] = Math.Max(loads[at], load);
+            }
         }
         return loads?.ToArray();
     }

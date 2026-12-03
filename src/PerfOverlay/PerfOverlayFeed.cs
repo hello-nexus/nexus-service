@@ -44,17 +44,19 @@ public sealed class PerfOverlayFeed
     {
         try
         {
-            var s = PerfOverlayRules.Normalized(_store.Load().PerfOverlay);
-            _fps.SetDemand(FpsDemandSource, s.Enabled && PerfOverlayRules.WantsFps(s));
+            ApplyDemand(PerfOverlayRules.Normalized(_store.Load().PerfOverlay));
         }
         catch { }
     }
+
+    private void ApplyDemand(PerfOverlaySettings normalized) =>
+        _fps.SetDemand(FpsDemandSource, normalized.Enabled && PerfOverlayRules.WantsFps(normalized));
 
     public PerfOverlayFeedResponse Read(int graphFrames)
     {
         var root = _store.Load();
         var s = PerfOverlayRules.Normalized(root.PerfOverlay);
-        UpdateDemand();
+        ApplyDemand(s);
         var response = new PerfOverlayFeedResponse();
         if (!s.Enabled)
             return response;

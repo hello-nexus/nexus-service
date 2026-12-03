@@ -496,6 +496,7 @@ internal static class TrayBootstrap
         };
 
         // The tray item's checkmark follows the overlay switch: pushed on connect and on every change.
+        var perfOverlayGate = new object();
         var lastPerfOverlay = trayStore.Load().PerfOverlay.Enabled;
         helperRegistry.Connected += _ =>
         {
@@ -506,10 +507,14 @@ internal static class TrayBootstrap
         {
             try
             {
-                var now = trayStore.Load().PerfOverlay.Enabled;
-                if (now == lastPerfOverlay) return;
-                lastPerfOverlay = now;
-                PerfOverlayCommands.PushStateAsync(helperRegistry, now).ObserveFaults();
+                // Read the store inside the gate so concurrent change events push in order and the last push is the current value.
+                lock (perfOverlayGate)
+                {
+                    var now = trayStore.Load().PerfOverlay.Enabled;
+                    if (now == lastPerfOverlay) return;
+                    lastPerfOverlay = now;
+                    PerfOverlayCommands.PushStateAsync(helperRegistry, now).ObserveFaults();
+                }
             }
             catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] push failed: {ex.Message}"); }
         };

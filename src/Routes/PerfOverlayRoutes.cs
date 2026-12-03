@@ -39,11 +39,10 @@ public static class PerfOverlayRoutes
             var name = PerfOverlayRules.CleanName(body?.Name);
             if (name is null)
                 return Results.BadRequest(Models.ApiResponse.Fail($"name must be 1 to {PerfOverlayRules.MaxPresetNameLength} characters"));
-            var saved = false;
-            store.Update(s => s.PerfOverlay = SavePreset(s.PerfOverlay, name, out saved));
-            return saved
-                ? Body(store, feed)
-                : Results.Json(Models.ApiResponse.Fail($"at most {PerfOverlayRules.MaxSavedPresets} saved presets"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+            if (PerfOverlayRules.Normalized(store.Load().PerfOverlay).SavedPresets.Count >= PerfOverlayRules.MaxSavedPresets)
+                return Results.Json(Models.ApiResponse.Fail($"at most {PerfOverlayRules.MaxSavedPresets} saved presets"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+            store.Update(s => s.PerfOverlay = SavePreset(s.PerfOverlay, name, out _));
+            return Body(store, feed);
         }).LocalhostOnly();
 
         app.MapPatch("/perf-overlay/presets/{id}", (string id, PerfOverlayPresetBody? body, IConfigStore store, PerfOverlayFeed feed) =>
@@ -51,16 +50,18 @@ public static class PerfOverlayRoutes
             var name = PerfOverlayRules.CleanName(body?.Name);
             if (name is null)
                 return Results.BadRequest(Models.ApiResponse.Fail($"name must be 1 to {PerfOverlayRules.MaxPresetNameLength} characters"));
-            var found = false;
-            store.Update(s => s.PerfOverlay = RenamePreset(s.PerfOverlay, id, name, out found));
-            return found ? Body(store, feed) : Results.NotFound(Models.ApiResponse.Fail("preset not found"));
+            if (!HasSavedPreset(store, id))
+                return Results.NotFound(Models.ApiResponse.Fail("preset not found"));
+            store.Update(s => s.PerfOverlay = RenamePreset(s.PerfOverlay, id, name, out _));
+            return Body(store, feed);
         }).LocalhostOnly();
 
         app.MapDelete("/perf-overlay/presets/{id}", (string id, IConfigStore store, PerfOverlayFeed feed) =>
         {
-            var found = false;
-            store.Update(s => s.PerfOverlay = DeletePreset(s.PerfOverlay, id, out found));
-            return found ? Body(store, feed) : Results.NotFound(Models.ApiResponse.Fail("preset not found"));
+            if (!HasSavedPreset(store, id))
+                return Results.NotFound(Models.ApiResponse.Fail("preset not found"));
+            store.Update(s => s.PerfOverlay = DeletePreset(s.PerfOverlay, id, out _));
+            return Body(store, feed);
         }).LocalhostOnly();
 
         // One request per overlay tick.
@@ -71,6 +72,9 @@ public static class PerfOverlayRoutes
             return Results.Json(feed.Read(frames ?? DefaultGraphFrames), AppJsonContext.Default.PerfOverlayFeedResponse);
         });
     }
+
+    private static bool HasSavedPreset(IConfigStore store, string id) =>
+        PerfOverlayRules.Normalized(store.Load().PerfOverlay).SavedPresets.Exists(p => p.Id == id);
 
     private static IResult Body(IConfigStore store, PerfOverlayFeed feed) =>
         Results.Json(ToResponse(store.Load().PerfOverlay, feed.Availability()), AppJsonContext.Default.PerfOverlaySettingsResponse);
