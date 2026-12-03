@@ -266,13 +266,13 @@ public class PerfOverlayRulesTests
     }
 
     [Theory]
-    [InlineData("gpu", new[] { "cpu.load", "cpu.temp", "cpu.clock", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" })]
-    [InlineData("cpu", new[] { "gpu.load", "gpu.temp", "gpu.clock", "gpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" })]
-    [InlineData("ram", new[] { "gpu.load", "gpu.temp", "gpu.clock", "gpu.power", "cpu.load", "cpu.temp", "cpu.clock", "cpu.power", "fps", "fps.low1", "fps.avg", "frametime" })]
-    [InlineData("fps", new[] { "gpu.load", "gpu.temp", "gpu.clock", "gpu.power", "cpu.load", "cpu.temp", "cpu.clock", "cpu.power", "ram.used", "frametime" })]
-    [InlineData("frametime", new[] { "gpu.load", "gpu.temp", "gpu.clock", "gpu.power", "cpu.load", "cpu.temp", "cpu.clock", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg" })]
-    [InlineData("clock", new[] { "gpu.load", "gpu.temp", "gpu.power", "cpu.load", "cpu.temp", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" })]
-    [InlineData("power", new[] { "gpu.load", "gpu.temp", "gpu.clock", "cpu.load", "cpu.temp", "cpu.clock", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" })]
+    [InlineData("gpu", new[] { "cpu.temp", "cpu.load", "cpu.clock", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" })]
+    [InlineData("cpu", new[] { "gpu.temp", "gpu.load", "gpu.clock", "gpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" })]
+    [InlineData("ram", new[] { "gpu.temp", "gpu.load", "gpu.clock", "gpu.power", "cpu.temp", "cpu.load", "cpu.clock", "cpu.power", "fps", "fps.low1", "fps.avg", "frametime" })]
+    [InlineData("fps", new[] { "gpu.temp", "gpu.load", "gpu.clock", "gpu.power", "cpu.temp", "cpu.load", "cpu.clock", "cpu.power", "ram.used", "frametime" })]
+    [InlineData("frametime", new[] { "gpu.temp", "gpu.load", "gpu.clock", "gpu.power", "cpu.temp", "cpu.load", "cpu.clock", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg" })]
+    [InlineData("clock", new[] { "gpu.temp", "gpu.load", "gpu.power", "cpu.temp", "cpu.load", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" })]
+    [InlineData("power", new[] { "gpu.temp", "gpu.load", "gpu.clock", "cpu.temp", "cpu.load", "cpu.clock", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" })]
     public void A_first_version_flag_turned_off_drops_its_items_and_marks_the_preset_custom(string off, string[] expected)
     {
         var old = new PerfOverlaySettings();
