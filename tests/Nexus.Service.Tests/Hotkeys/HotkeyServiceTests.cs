@@ -221,6 +221,18 @@ public sealed class HotkeyServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task A_later_default_whose_combo_a_disabled_binding_holds_arrives_unbound()
+    {
+        SeedBeforeTheToggleExisted();
+        var custom = ActionBinding("custom:f10", "Ctrl+Alt+F10", enabled: false);
+        Assert.Null(HotkeyService.Validate(custom));
+        await Service(macos: false).UpsertAsync(custom);
+
+        Service(macos: false, windows: true).SeedDefaults();
+        Assert.Null(_store.Load().Hotkeys.Bindings.Single(b => b.Id == HotkeyDefaults.PerfOverlayToggle).Combo);
+    }
+
+    [Fact]
     public async Task A_later_default_deleted_after_a_reset_stays_deleted()
     {
         var service = Service(macos: false);

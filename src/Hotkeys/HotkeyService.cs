@@ -420,8 +420,8 @@ public sealed class HotkeyService : IHostedService, IDisposable
                 }
                 if (!list.Any(b => b.Id == d.Id))
                 {
-                    // A later addition must not take a combo the user already uses; it arrives unbound instead.
-                    if (hotkeys.DefaultsSeeded && list.Any(b => b.Enabled && b.Combo == d.Combo))
+                    // A later addition must not take a combo the user already holds, even disabled; it arrives unbound instead.
+                    if (hotkeys.DefaultsSeeded && list.Any(b => b.Combo == d.Combo))
                     {
                         d.Combo = null;
                     }
