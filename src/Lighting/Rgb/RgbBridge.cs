@@ -255,9 +255,10 @@ public sealed class RgbBridge : IDisposable
     private const long HeartbeatMs = 1000;
     // Physical indices whose per-LED mode saves to device memory: no heartbeat, push on change only. Replaced wholesale on device-set change.
     private volatile HashSet<int> _physSaveOnly = new();
-    // Stable id -> default cap for devices that cannot take a per-frame stream; a LightingMaxRates entry wins. Replaced wholesale with _physStableIds.
+    // Stable id -> default per-device write cap (RgbDevice.DefaultMaxRateHz), for devices that cannot take a per-frame stream; a LightingMaxRates entry wins. Replaced wholesale with _physStableIds.
     private volatile Dictionary<string, int> _defaultRatesHz = new();
     internal const int EVisionDefaultCapHz = RgbDevice.EVisionDefaultCapHz;
+    internal const int DygmaDefaultCapHz = RgbDevice.DygmaDefaultCapHz;
     internal IReadOnlyDictionary<string, int> DefaultRatesHz => _defaultRatesHz;
     internal bool IsSaveOnlyPhysical(int physIdx) => _physSaveOnly.Contains(physIdx);
     // Physical index -> user cap in Hz for devices that have one, rebuilt every frame.
@@ -2628,9 +2629,12 @@ public sealed class RgbBridge : IDisposable
     // Set by the last ShouldPush call: the frame was held back by the rate cap, not by dedupe.
     private bool _pushDroppedByCap;
 
+    // Test seam: replaces the wall clock that dedupe, heartbeat and the rate cap read.
+    internal Func<long>? ClockMs { get; set; }
+
     internal bool ShouldPush(int physIdx, RgbColor[] buf, int capHz = 0, long? nowMs = null, bool saveOnly = false)
     {
-        var now = nowMs ?? Environment.TickCount64;
+        var now = nowMs ?? ClockMs?.Invoke() ?? Environment.TickCount64;
         _pushDroppedByCap = false;
         if (_lastPushed.TryGetValue(physIdx, out var last)
             && last.Length == buf.Length

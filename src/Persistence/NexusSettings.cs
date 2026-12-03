@@ -1575,6 +1575,102 @@ public sealed class TryxSettings
     public bool SlideshowFinishVideos { get; set; } = true;
     /// <summary>Turn the Panorama screen off while the PC is locked and restore its prior state on unlock.</summary>
     public bool SleepWhenLocked { get; set; } = true;
+    /// <summary>Full-screen play mode the panel runs itself (single, loop or shuffle).</summary>
+    public string PlayMode { get; set; } = "single";
+    /// <summary>Screen Splitting (two side-by-side areas); see <see cref="TryxSplitSettings"/>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TryxSplitSettings Split { get; set; } = new();
+
+    /// <summary>The persisted form of <see cref="Split"/>: absent from the file until split has been used,
+    /// so an install that never touches it keeps a file byte-identical to before. A loaded block is
+    /// cleaned on the way in, so damaged or old-shape files never reach the hub.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("split")]
+    public TryxSplitSettings? SplitStored
+    {
+        get => Split?.IsUntouched == false ? Split : null;
+        set => Split = Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub.NormalizeSplit(value);
+    }
+}
+
+/// <summary>Persisted Screen Splitting state. <see cref="Enabled"/> is the Full Screen / Split switch;
+/// the area clips are 1:1 panel file names and stay stored while the switch is off.</summary>
+public sealed class TryxSplitSettings
+{
+    // A damaged file can carry an explicit null for any of these; the setters keep them usable.
+    private string _leftMedia = "";
+    private string _rightMedia = "";
+    private TryxSplitAreaSettings _left = new();
+    private TryxSplitAreaSettings _right = new();
+    private Dictionary<string, string> _mediaAreas = new();
+
+    public bool Enabled { get; set; }
+    public string LeftMedia { get => _leftMedia; set => _leftMedia = value ?? ""; }
+    public string RightMedia { get => _rightMedia; set => _rightMedia = value ?? ""; }
+    public TryxSplitAreaSettings Left { get => _left; set => _left = value ?? new(); }
+    public TryxSplitAreaSettings Right { get => _right; set => _right = value ?? new(); }
+    /// <summary>1:1 clip name to the area ("left" or "right") whose gallery section holds it; a clip not listed belongs to both.</summary>
+    public Dictionary<string, string> MediaAreas { get => _mediaAreas; set => _mediaAreas = value ?? new(); }
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => !Enabled && LeftMedia.Length == 0 && RightMedia.Length == 0 && MediaAreas.Count == 0
+           && Left.IsUntouched && Right.IsUntouched;
+}
+
+/// <summary>One split area's overlay, stored like the full-screen one (same items, color, font, size,
+/// align and docked flag).</summary>
+public sealed class TryxSplitOverlaySettings
+{
+    private List<TryxOverlaySensorItemSettings> _items = new();
+    private string _color = "#ffffff";
+    private string _align = "left";
+    private string _font = "roboto-regular";
+
+    public List<TryxOverlaySensorItemSettings> Items { get => _items; set => _items = value ?? new(); }
+    public string Color { get => _color; set => _color = value ?? "#ffffff"; }
+    /// <summary>Left, center or right.</summary>
+    public string Align { get => _align; set => _align = value ?? "left"; }
+    public string Font { get => _font; set => _font = value ?? "roboto-regular"; }
+    public int Size { get; set; } = 100;
+    public bool Docked { get; set; }
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => Items.Count == 0 && Color == "#ffffff" && Align == "left" && Font == "roboto-regular" && Size == 100 && !Docked;
+}
+
+/// <summary>One split area: its overlay, the badges and the clip cycle.</summary>
+public sealed class TryxSplitAreaSettings
+{
+    private TryxSplitOverlaySettings _overlay = new();
+    private string _badgeSize = "normal";
+
+    public TryxSplitOverlaySettings Overlay { get => _overlay; set => _overlay = value ?? new(); }
+    // Early test builds stored a fixed sensor menu (catalog ids, white or black text) directly on the area.
+    // Read once from an old file and folded into Overlay on load; never written back.
+    public List<string>? Sensors { get; set; }
+    public string? Color { get; set; }
+    public string? Align { get; set; }
+    public string? Font { get; set; }
+    public bool CpuBadge { get; set; }
+    public bool GpuBadge { get; set; }
+    /// <summary>"normal" or "large".</summary>
+    public string BadgeSize { get => _badgeSize; set => _badgeSize = value ?? "normal"; }
+    /// <summary>Host-side clip cycle for this area while split is on; same knobs as the full-screen slideshow.</summary>
+    public bool SlideshowEnabled { get; set; }
+    public int SlideshowIntervalSec { get; set; } = Nexus.Service.Peripherals.Tryx.Panorama.TryxSlideshowConfig.DefaultIntervalSec;
+    public bool SlideshowShuffle { get; set; }
+    public bool SlideshowFinishVideos { get; set; } = true;
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => Overlay.IsUntouched && Sensors is null && Color is null && Align is null && Font is null
+           && !CpuBadge && !GpuBadge && BadgeSize == "normal"
+           && !SlideshowEnabled && SlideshowIntervalSec == Nexus.Service.Peripherals.Tryx.Panorama.TryxSlideshowConfig.DefaultIntervalSec
+           && !SlideshowShuffle && SlideshowFinishVideos;
 }
 
 /// <summary>One NZXT Kraken channel's firmware animation. <see cref="Colors"/> holds
