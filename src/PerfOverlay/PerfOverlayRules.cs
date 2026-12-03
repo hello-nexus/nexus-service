@@ -1,41 +1,236 @@
 using System;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.PerfOverlay;
 
 /// <summary>Allowed values of the performance overlay settings, and the clamp every read and write goes through.</summary>
-public static class PerfOverlayRules
+public static partial class PerfOverlayRules
 {
     public const int MinScalePercent = 50;
     public const int MaxScalePercent = 200;
+    public const int MaxOffsetPx = 400;
     public const int MaxDisplayIdLength = 256;
+    public const int MaxSavedPresets = 20;
+    public const int MaxPresetNameLength = 40;
+    public const int MaxPresetIdLength = 64;
 
-    public static readonly string[] Corners = { "top-left", "top-right", "bottom-left", "bottom-right" };
+    public static readonly string[] Corners = { "top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right" };
+    public static readonly string[] Layouts = { "stacked", "strip" };
+    public static readonly string[] GraphSizes = { "small", "medium", "large" };
 
-    /// <summary>A copy with every choice pulled back into its allowed set.</summary>
+    [GeneratedRegex("^#[0-9A-Fa-f]{6}$")]
+    private static partial Regex HexColor();
+
+    /// <summary>A copy with every choice pulled back into its allowed set; a config from the first version gets its item list here.</summary>
     public static PerfOverlaySettings Normalized(PerfOverlaySettings? source)
     {
         var s = source ?? new PerfOverlaySettings();
+        var saved = NormalizedSaved(s.SavedPresets);
+        var look = s.Items is null ? MigratedLook(s) : NormalizedLook(LookOf(s));
+        var preset = s.Items is null ? MigratedPresetId(s) : s.Preset ?? "";
+        if (!IsKnownPreset(preset, saved)) preset = PerfOverlayPresets.Custom;
         return new PerfOverlaySettings
         {
             Enabled = s.Enabled,
-            Corner = Array.IndexOf(Corners, s.Corner) >= 0 ? s.Corner : Corners[0],
             DisplayId = (s.DisplayId ?? "").Length <= MaxDisplayIdLength ? s.DisplayId ?? "" : "",
-            ScalePercent = Math.Clamp(s.ScalePercent, MinScalePercent, MaxScalePercent),
-            ShowGpu = s.ShowGpu,
-            ShowCpu = s.ShowCpu,
-            ShowRam = s.ShowRam,
-            ShowFps = s.ShowFps,
-            ShowFrametime = s.ShowFrametime,
-            ShowClock = s.ShowClock,
-            ShowPower = s.ShowPower,
-            Plate = s.Plate,
             HideFromCapture = s.HideFromCapture,
+            Corner = Array.IndexOf(Corners, s.Corner) >= 0 ? s.Corner : Corners[0],
+            OffsetX = Math.Clamp(s.OffsetX, 0, MaxOffsetPx),
+            OffsetY = Math.Clamp(s.OffsetY, 0, MaxOffsetPx),
+            ScalePercent = Math.Clamp(s.ScalePercent, MinScalePercent, MaxScalePercent),
+            Preset = preset,
+            Layout = look.Layout,
+            ValueColor = look.ValueColor,
+            LabelColor = look.LabelColor,
+            Outline = look.Outline,
+            Plate = look.Plate,
+            PlateOpacity = look.PlateOpacity,
+            PlateColor = look.PlateColor,
+            ThresholdColors = look.ThresholdColors,
+            GraphSize = look.GraphSize,
+            Items = look.Items,
+            SavedPresets = saved,
         };
     }
 
-    /// <summary>Whether the overlay needs fps capture: the fps row and the graph read it.</summary>
-    public static bool WantsFps(PerfOverlaySettings s) => s.ShowFps || s.ShowFrametime;
+    /// <summary>The preset-covered fields of the settings, as a standalone look.</summary>
+    public static PerfOverlayLook LookOf(PerfOverlaySettings s) => new()
+    {
+        Layout = s.Layout,
+        Items = s.Items is null ? new List<PerfOverlayItem>() : new List<PerfOverlayItem>(s.Items),
+        ValueColor = s.ValueColor,
+        LabelColor = s.LabelColor,
+        Outline = s.Outline,
+        Plate = s.Plate,
+        PlateOpacity = s.PlateOpacity,
+        PlateColor = s.PlateColor,
+        ThresholdColors = s.ThresholdColors,
+        GraphSize = s.GraphSize,
+    };
+
+    /// <summary>Replaces the preset-covered fields of <paramref name="s"/> with <paramref name="look"/>; every other field stays.</summary>
+    public static void ApplyLook(PerfOverlaySettings s, PerfOverlayLook look)
+    {
+        var l = NormalizedLook(look);
+        s.Layout = l.Layout;
+        s.Items = l.Items;
+        s.ValueColor = l.ValueColor;
+        s.LabelColor = l.LabelColor;
+        s.Outline = l.Outline;
+        s.Plate = l.Plate;
+        s.PlateOpacity = l.PlateOpacity;
+        s.PlateColor = l.PlateColor;
+        s.ThresholdColors = l.ThresholdColors;
+        s.GraphSize = l.GraphSize;
+    }
+
+    public static PerfOverlayLook NormalizedLook(PerfOverlayLook? source)
+    {
+        var l = source ?? new PerfOverlayLook();
+        return new PerfOverlayLook
+        {
+            Layout = Array.IndexOf(Layouts, l.Layout) >= 0 ? l.Layout : Layouts[0],
+            Items = NormalizedItems(l.Items),
+            ValueColor = Color(l.ValueColor) ?? PerfOverlayPresets.DefaultValueColor,
+            LabelColor = Color(l.LabelColor) ?? PerfOverlayPresets.DefaultLabelColor,
+            Outline = l.Outline,
+            Plate = l.Plate,
+            PlateOpacity = Math.Clamp(l.PlateOpacity, 0, 100),
+            PlateColor = Color(l.PlateColor) ?? PerfOverlayPresets.DefaultPlateColor,
+            ThresholdColors = l.ThresholdColors,
+            GraphSize = Array.IndexOf(GraphSizes, l.GraphSize) >= 0 ? l.GraphSize : "medium",
+        };
+    }
+
+    /// <summary>Unknown ids, modes the metric does not allow, and repeats are dropped; the order is kept.</summary>
+    public static List<PerfOverlayItem> NormalizedItems(IEnumerable<PerfOverlayItem?>? items)
+    {
+        var result = new List<PerfOverlayItem>();
+        if (items is null) return result;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in items)
+        {
+            if (item is null || PerfOverlayCatalog.Find(item.Id) is not { } metric) continue;
+            var mode = string.IsNullOrEmpty(item.Show) ? metric.DefaultMode : item.Show;
+            if (Array.IndexOf(metric.Modes, mode) < 0) continue;
+            if (!seen.Add(metric.Id)) continue;
+            result.Add(new PerfOverlayItem { Id = metric.Id, Show = mode, Color = Color(item.Color) });
+        }
+        return result;
+    }
+
+    /// <summary>"#RRGGBB" upper-cased, or null when <paramref name="value"/> is not one.</summary>
+    public static string? Color(string? value) => value is not null && HexColor().IsMatch(value) ? value.ToUpperInvariant() : null;
+
+    public static bool SameLook(PerfOverlayLook a, PerfOverlayLook b)
+    {
+        if (a.Layout != b.Layout || a.ValueColor != b.ValueColor || a.LabelColor != b.LabelColor || a.Outline != b.Outline
+            || a.Plate != b.Plate || a.PlateOpacity != b.PlateOpacity || a.PlateColor != b.PlateColor
+            || a.ThresholdColors != b.ThresholdColors || a.GraphSize != b.GraphSize || a.Items.Count != b.Items.Count)
+        {
+            return false;
+        }
+        for (var i = 0; i < a.Items.Count; i++)
+        {
+            if (a.Items[i].Id != b.Items[i].Id || a.Items[i].Show != b.Items[i].Show || a.Items[i].Color != b.Items[i].Color)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>The look a preset id stands for: a built-in, a saved one, or null for "custom" and unknown ids.</summary>
+    public static PerfOverlayLook? PresetLook(string? id, IReadOnlyList<PerfOverlaySavedPreset> saved)
+    {
+        if (PerfOverlayPresets.BuiltIn(id) is { } builtIn) return builtIn;
+        foreach (var p in saved)
+        {
+            if (p.Id == id) return NormalizedLook(p.Config);
+        }
+        return null;
+    }
+
+    /// <summary>True when the stored look no longer equals the preset it was last applied from.</summary>
+    public static bool PresetModified(PerfOverlaySettings normalized)
+    {
+        var preset = PresetLook(normalized.Preset, normalized.SavedPresets);
+        return preset is not null && !SameLook(LookOf(normalized), preset);
+    }
+
+    private static bool IsKnownPreset(string id, IReadOnlyList<PerfOverlaySavedPreset> saved)
+    {
+        if (id == PerfOverlayPresets.Custom) return true;
+        if (PerfOverlayPresets.IsBuiltIn(id)) return true;
+        foreach (var p in saved)
+        {
+            if (p.Id == id) return true;
+        }
+        return false;
+    }
+
+    private static List<PerfOverlaySavedPreset> NormalizedSaved(List<PerfOverlaySavedPreset>? source)
+    {
+        var result = new List<PerfOverlaySavedPreset>();
+        if (source is null) return result;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var p in source)
+        {
+            if (result.Count >= MaxSavedPresets) break;
+            var name = CleanName(p?.Name);
+            if (p is null || name is null || string.IsNullOrEmpty(p.Id) || p.Id.Length > MaxPresetIdLength
+                || PerfOverlayPresets.IsBuiltIn(p.Id) || p.Id == PerfOverlayPresets.Custom || !seen.Add(p.Id))
+            {
+                continue;
+            }
+            result.Add(new PerfOverlaySavedPreset { Id = p.Id, Name = name, Config = NormalizedLook(p.Config) });
+        }
+        return result;
+    }
+
+    /// <summary>A trimmed name of 1 to <see cref="MaxPresetNameLength"/> characters, or null.</summary>
+    public static string? CleanName(string? name)
+    {
+        var trimmed = name?.Trim();
+        return string.IsNullOrEmpty(trimmed) || trimmed.Length > MaxPresetNameLength ? null : trimmed;
+    }
+
+    // The first version's row switches: start from the standard look and drop what was off.
+    private static PerfOverlayLook MigratedLook(PerfOverlaySettings s)
+    {
+        var look = PerfOverlayPresets.BuiltIn(PerfOverlayPresets.Default)!;
+        look.Plate = s.Plate;
+        look.Items.RemoveAll(item => DroppedByLegacy(s, item.Id));
+        return NormalizedLook(look);
+    }
+
+    private static string MigratedPresetId(PerfOverlaySettings s) =>
+        s.ShowGpu is false || s.ShowCpu is false || s.ShowRam is false || s.ShowFps is false
+            || s.ShowFrametime is false || s.ShowClock is false || s.ShowPower is false
+            ? PerfOverlayPresets.Custom
+            : PerfOverlayPresets.Default;
+
+    private static bool DroppedByLegacy(PerfOverlaySettings s, string id) =>
+        (s.ShowGpu is false && id.StartsWith("gpu.", StringComparison.Ordinal))
+        || (s.ShowCpu is false && id.StartsWith("cpu.", StringComparison.Ordinal))
+        || (s.ShowRam is false && id == "ram.used")
+        || (s.ShowFps is false && id is "fps" or "fps.low1" or "fps.avg")
+        || (s.ShowFrametime is false && id == PerfOverlayCatalog.FrametimeId)
+        || (s.ShowClock is false && id is "gpu.clock" or "cpu.clock")
+        || (s.ShowPower is false && id is "gpu.power" or "cpu.power");
+
+    /// <summary>Whether the overlay needs fps capture: any fps metric or the frame-time graph reads it.</summary>
+    public static bool WantsFps(PerfOverlaySettings s)
+    {
+        if (s.Items is null) return false;
+        foreach (var item in s.Items)
+        {
+            if (PerfOverlayCatalog.IsFpsMetric(item.Id)) return true;
+        }
+        return false;
+    }
 
     /// <summary>Exclusion from screen capture needs Windows 10 2004 (build 19041).</summary>
     public static bool CaptureExclusionSupported(OperatingSystem os) =>

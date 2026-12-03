@@ -399,6 +399,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFeedResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayPresetBody))]
+[JsonSerializable(typeof(Nexus.Service.Persistence.PerfOverlayItem))]
+[JsonSerializable(typeof(Nexus.Service.Persistence.PerfOverlayLook))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.IdentifyDisplaysBody))]
 
 // Calendar
@@ -1154,6 +1157,9 @@ namespace Nexus.Service.Serialization;
 // Profiles pipe push/switch
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ProfileListPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ProfileSwitchPayload))]
+// Performance overlay tray item pipe push/toggle
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayStatePayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]
 #endif
 
 // Apps - manifest + listings (nexus.app/1 schema, sandboxed widget.mjs runtime)

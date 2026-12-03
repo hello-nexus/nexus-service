@@ -21,37 +21,100 @@ public static class PerfOverlayReadings
 
     private const double MbPerGb = 1024;
 
-    public static PerfOverlayDeviceDto Cpu(IReadOnlyList<HardwareSensor> cpu, (double Warn, double Critical) tempLimits)
+    /// <summary>The sensor lists a read works from; a list is null when no configured item needs it, so it was never read.</summary>
+    public readonly record struct Sources(
+        IReadOnlyList<HardwareSensor>? Cpu,
+        IReadOnlyList<HardwareSensor>? Gpu,
+        IReadOnlyList<HardwareSensor>? Memory,
+        (double Warn, double Critical) CpuTempLimits,
+        (double Warn, double Critical) GpuTempLimits);
+
+    /// <summary>The reading of one sensor-backed catalog id; fps and clock ids are not read here.</summary>
+    public static PerfOverlayReading Read(string id, in Sources src)
     {
         var none = Array.Empty<HardwareSensor>();
-        var temp = Finite(SummarySensors.ValueFrom(cpu, none, none, SummarySensorKind.CpuTemp));
-        return new PerfOverlayDeviceDto
+        var cpu = src.Cpu ?? none;
+        var gpu = src.Gpu ?? none;
+        var reading = new PerfOverlayReading { Id = id };
+        switch (id)
         {
-            TempC = temp,
-            TempLevel = Level(temp, tempLimits),
-            LoadPct = Finite(SummarySensors.ValueFrom(cpu, none, none, SummarySensorKind.CpuUsage)),
-            ClockMhz = Finite(SummarySensors.ValueFrom(cpu, none, none, SummarySensorKind.CpuClock)),
-            PowerW = Finite(Find(cpu, "Power", "Package")?.Value),
-        };
+            case "cpu.load":
+                reading.V = Finite(SummarySensors.ValueFrom(cpu, none, none, SummarySensorKind.CpuUsage));
+                break;
+            case "cpu.temp":
+                reading.V = Finite(SummarySensors.ValueFrom(cpu, none, none, SummarySensorKind.CpuTemp));
+                reading.Level = Level(reading.V, src.CpuTempLimits);
+                break;
+            case "cpu.clock":
+                reading.V = Finite(SummarySensors.ValueFrom(cpu, none, none, SummarySensorKind.CpuClock));
+                break;
+            case "cpu.power":
+                reading.V = Finite(Find(cpu, "Power", "Package")?.Value);
+                break;
+            case PerfOverlayCatalog.CoresId:
+                reading.Cores = CoreLoads(cpu);
+                reading.V = reading.Cores is { Length: > 0 } c ? Math.Round(Average(c), 1) : null;
+                break;
+            case "gpu.load":
+                reading.V = Finite(SummarySensors.ValueFrom(none, gpu, none, SummarySensorKind.GpuUsage));
+                break;
+            case "gpu.temp":
+                reading.V = Finite(SummarySensors.ValueFrom(none, gpu, none, SummarySensorKind.GpuTemp));
+                reading.Level = Level(reading.V, src.GpuTempLimits);
+                break;
+            case "gpu.hotspot":
+                reading.V = Finite((Find(gpu, "Temperature", "Hot Spot") ?? Find(gpu, "Temperature", "Hotspot"))?.Value);
+                break;
+            case "gpu.memtemp":
+                reading.V = Finite(Find(gpu, "Temperature", "Memory")?.Value);
+                break;
+            case "gpu.clock":
+                reading.V = Finite(SummarySensors.ValueFrom(none, gpu, none, SummarySensorKind.GpuClock));
+                break;
+            case "gpu.power":
+                reading.V = Finite((Find(gpu, "Power", "Package") ?? Find(gpu, "Power", "Board") ?? Find(gpu, "Power", null))?.Value);
+                break;
+            case "gpu.vram":
+                var vram = Find(gpu, "SmallData", "Used");
+                reading.V = Finite(vram?.Value);
+                reading.Total = vram is { TheoreticalMaximum: > 0f } ? Finite(vram.TheoreticalMaximum) : null;
+                break;
+            case "gpu.fan":
+                reading.V = Finite(Find(gpu, "Fan", null)?.Value);
+                break;
+            case "ram.used":
+                var ram = Ram(src.Memory ?? none);
+                reading.V = ram.UsedMb;
+                reading.Total = ram.TotalMb;
+                reading.Level = ram.Level;
+                break;
+        }
+        return reading;
     }
 
-    public static PerfOverlayDeviceDto Gpu(IReadOnlyList<HardwareSensor> gpu, (double Warn, double Critical) tempLimits)
+    /// <summary>Per-core load in percent, in the order the sensors list them.</summary>
+    private static double[]? CoreLoads(IReadOnlyList<HardwareSensor> cpu)
     {
-        var none = Array.Empty<HardwareSensor>();
-        var temp = Finite(SummarySensors.ValueFrom(none, gpu, none, SummarySensorKind.GpuTemp));
-        var power = Find(gpu, "Power", "Package") ?? Find(gpu, "Power", "Board") ?? Find(gpu, "Power", null);
-        return new PerfOverlayDeviceDto
+        List<double>? loads = null;
+        foreach (var s in cpu)
         {
-            TempC = temp,
-            TempLevel = Level(temp, tempLimits),
-            LoadPct = Finite(SummarySensors.ValueFrom(none, gpu, none, SummarySensorKind.GpuUsage)),
-            ClockMhz = Finite(SummarySensors.ValueFrom(none, gpu, none, SummarySensorKind.GpuClock)),
-            PowerW = Finite(power?.Value),
-        };
+            if (!string.Equals(s.Type, "Load", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!s.Name.StartsWith("CPU Core #", StringComparison.OrdinalIgnoreCase)) continue;
+            loads ??= new List<double>();
+            loads.Add(Finite(s.Value) is { } v ? Math.Clamp(v, 0, 100) : 0);
+        }
+        return loads?.ToArray();
     }
 
-    /// <summary>RAM in use; the memory provider reports Data sensors in GB.</summary>
-    public static PerfOverlayRamDto Ram(IReadOnlyList<HardwareSensor> memory)
+    private static double Average(double[] values)
+    {
+        double sum = 0;
+        foreach (var v in values) sum += v;
+        return sum / values.Length;
+    }
+
+    /// <summary>RAM in use and its capacity; the memory provider reports Data sensors in GB.</summary>
+    private static (double? UsedMb, double? TotalMb, string Level) Ram(IReadOnlyList<HardwareSensor> memory)
     {
         HardwareSensor? used = null;
         foreach (var s in memory)
@@ -64,11 +127,11 @@ public static class PerfOverlayReadings
         }
         var load = Finite(Find(memory, "Load", null)?.Value);
         var usedGb = Finite(used?.Value);
-        return new PerfOverlayRamDto
-        {
-            UsedMb = usedGb is { } gb ? Math.Round(gb * MbPerGb) : null,
-            Level = Level(load, (RamWarnPct, RamCriticalPct)),
-        };
+        var totalGb = used is { TheoreticalMaximum: > 0f } ? Finite(used.TheoreticalMaximum) : null;
+        return (
+            usedGb is { } gb ? Math.Round(gb * MbPerGb) : null,
+            totalGb is { } t ? Math.Round(t * MbPerGb) : null,
+            Level(load, (RamWarnPct, RamCriticalPct)));
     }
 
     /// <summary>Warn and critical temperatures for one device: its enabled built-in alert limit when set, else the defaults.</summary>

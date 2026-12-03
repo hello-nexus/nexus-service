@@ -12,6 +12,7 @@ internal sealed class StubSensorProvider : ISensorProvider
 {
     public int CpuSensorReads { get; private set; }
     public int MemorySensorReads { get; private set; }
+    public int GpuReads { get; private set; }
     public int ExtrasReads { get; private set; }
 
     public string GetCpuModel() => "test-cpu";
@@ -38,7 +39,11 @@ internal sealed class StubSensorProvider : ISensorProvider
     public List<HardwareComponent> MemoryModules { get; init; } = new();
     public IReadOnlyList<string> GetGpuModels() => Gpus.Select(g => g.Name).ToList();
     public IReadOnlyList<HardwareSensor> GetGpuSensors() => Gpus.SelectMany(g => g.Sensors).ToList();
-    public IReadOnlyList<GpuReadout> GetGpus() => Gpus;
+    public IReadOnlyList<GpuReadout> GetGpus()
+    {
+        GpuReads++;
+        return Gpus;
+    }
     public IReadOnlyList<HardwareSensor> GetMemorySensors()
     {
         MemorySensorReads++;

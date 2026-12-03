@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Auth;
@@ -19,16 +20,47 @@ public static class PerfOverlayRoutes
 
     public static void MapPerfOverlayEndpoints(this WebApplication app)
     {
-        app.MapGet("/perf-overlay", (IConfigStore store) =>
-            Results.Json(ToResponse(store.Load().PerfOverlay), AppJsonContext.Default.PerfOverlaySettingsResponse))
+        app.MapGet("/perf-overlay", (IConfigStore store, PerfOverlayFeed feed) =>
+            Body(store, feed))
             .LocalhostOnly();
 
-        app.MapPost("/perf-overlay", (PerfOverlaySettingsPatch? body, IConfigStore store) =>
+        app.MapPost("/perf-overlay", (PerfOverlaySettingsPatch? body, IConfigStore store, PerfOverlayFeed feed) =>
         {
             if (body is null)
                 return Results.BadRequest(Models.ApiResponse.Fail("settings required"));
+            if (body.Preset is not null && PerfOverlayRules.PresetLook(body.Preset, PerfOverlayRules.Normalized(store.Load().PerfOverlay).SavedPresets) is null)
+                return Results.BadRequest(Models.ApiResponse.Fail("unknown preset"));
             store.Update(s => s.PerfOverlay = Apply(s.PerfOverlay, body));
-            return Results.Json(ToResponse(store.Load().PerfOverlay), AppJsonContext.Default.PerfOverlaySettingsResponse);
+            return Body(store, feed);
+        }).LocalhostOnly();
+
+        app.MapPost("/perf-overlay/presets", (PerfOverlayPresetBody? body, IConfigStore store, PerfOverlayFeed feed) =>
+        {
+            var name = PerfOverlayRules.CleanName(body?.Name);
+            if (name is null)
+                return Results.BadRequest(Models.ApiResponse.Fail($"name must be 1 to {PerfOverlayRules.MaxPresetNameLength} characters"));
+            var saved = false;
+            store.Update(s => s.PerfOverlay = SavePreset(s.PerfOverlay, name, out saved));
+            return saved
+                ? Body(store, feed)
+                : Results.Json(Models.ApiResponse.Fail($"at most {PerfOverlayRules.MaxSavedPresets} saved presets"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+        }).LocalhostOnly();
+
+        app.MapPatch("/perf-overlay/presets/{id}", (string id, PerfOverlayPresetBody? body, IConfigStore store, PerfOverlayFeed feed) =>
+        {
+            var name = PerfOverlayRules.CleanName(body?.Name);
+            if (name is null)
+                return Results.BadRequest(Models.ApiResponse.Fail($"name must be 1 to {PerfOverlayRules.MaxPresetNameLength} characters"));
+            var found = false;
+            store.Update(s => s.PerfOverlay = RenamePreset(s.PerfOverlay, id, name, out found));
+            return found ? Body(store, feed) : Results.NotFound(Models.ApiResponse.Fail("preset not found"));
+        }).LocalhostOnly();
+
+        app.MapDelete("/perf-overlay/presets/{id}", (string id, IConfigStore store, PerfOverlayFeed feed) =>
+        {
+            var found = false;
+            store.Update(s => s.PerfOverlay = DeletePreset(s.PerfOverlay, id, out found));
+            return found ? Body(store, feed) : Results.NotFound(Models.ApiResponse.Fail("preset not found"));
         }).LocalhostOnly();
 
         // One request per overlay tick.
@@ -40,6 +72,9 @@ public static class PerfOverlayRoutes
         });
     }
 
+    private static IResult Body(IConfigStore store, PerfOverlayFeed feed) =>
+        Results.Json(ToResponse(store.Load().PerfOverlay, feed.Availability()), AppJsonContext.Default.PerfOverlaySettingsResponse);
+
     /// <summary>The perfOverlay block of /overlay/state.</summary>
     public static PerfOverlayStateDto State(PerfOverlaySettings stored)
     {
@@ -47,61 +82,129 @@ public static class PerfOverlayRoutes
         return new PerfOverlayStateDto
         {
             Enabled = s.Enabled && OperatingSystem.IsWindows(),
-            Corner = s.Corner,
             DisplayId = s.DisplayId,
-            ScalePercent = s.ScalePercent,
-            ShowGpu = s.ShowGpu,
-            ShowCpu = s.ShowCpu,
-            ShowRam = s.ShowRam,
-            ShowFps = s.ShowFps,
-            ShowFrametime = s.ShowFrametime,
-            ShowClock = s.ShowClock,
-            ShowPower = s.ShowPower,
-            Plate = s.Plate,
             HideFromCapture = s.HideFromCapture,
+            Corner = s.Corner,
+            OffsetX = s.OffsetX,
+            OffsetY = s.OffsetY,
+            ScalePercent = s.ScalePercent,
+            Layout = s.Layout,
+            ValueColor = s.ValueColor,
+            LabelColor = s.LabelColor,
+            Outline = s.Outline,
+            Plate = s.Plate,
+            PlateOpacity = s.PlateOpacity,
+            PlateColor = s.PlateColor,
+            ThresholdColors = s.ThresholdColors,
+            GraphSize = s.GraphSize,
+            Items = s.Items!,
         };
     }
 
-    /// <summary>The stored settings with <paramref name="patch"/> applied.</summary>
+    /// <summary>The stored settings with <paramref name="patch"/> applied: preset first, then the scalars, then the item list.</summary>
     internal static PerfOverlaySettings Apply(PerfOverlaySettings? current, PerfOverlaySettingsPatch patch)
     {
         var s = PerfOverlayRules.Normalized(current);
+        if (patch.Preset is not null && PerfOverlayRules.PresetLook(patch.Preset, s.SavedPresets) is { } look)
+        {
+            PerfOverlayRules.ApplyLook(s, look);
+            s.Preset = patch.Preset;
+        }
+        else if (patch.ResetPreset == true && PerfOverlayRules.PresetLook(s.Preset, s.SavedPresets) is { } reset)
+        {
+            PerfOverlayRules.ApplyLook(s, reset);
+        }
         if (patch.Enabled is { } enabled) s.Enabled = enabled;
-        if (patch.Corner is not null) s.Corner = patch.Corner;
         if (patch.DisplayId is not null) s.DisplayId = patch.DisplayId;
-        if (patch.ScalePercent is { } scale) s.ScalePercent = scale;
-        if (patch.ShowGpu is { } gpu) s.ShowGpu = gpu;
-        if (patch.ShowCpu is { } cpu) s.ShowCpu = cpu;
-        if (patch.ShowRam is { } ram) s.ShowRam = ram;
-        if (patch.ShowFps is { } fps) s.ShowFps = fps;
-        if (patch.ShowFrametime is { } frametime) s.ShowFrametime = frametime;
-        if (patch.ShowClock is { } clock) s.ShowClock = clock;
-        if (patch.ShowPower is { } power) s.ShowPower = power;
-        if (patch.Plate is { } plate) s.Plate = plate;
         if (patch.HideFromCapture is { } hide) s.HideFromCapture = hide;
+        if (patch.Corner is not null) s.Corner = patch.Corner;
+        if (patch.OffsetX is { } offsetX) s.OffsetX = offsetX;
+        if (patch.OffsetY is { } offsetY) s.OffsetY = offsetY;
+        if (patch.ScalePercent is { } scale) s.ScalePercent = scale;
+        if (patch.Layout is not null) s.Layout = patch.Layout;
+        if (patch.ValueColor is not null) s.ValueColor = patch.ValueColor;
+        if (patch.LabelColor is not null) s.LabelColor = patch.LabelColor;
+        if (patch.Outline is { } outline) s.Outline = outline;
+        if (patch.Plate is { } plate) s.Plate = plate;
+        if (patch.PlateOpacity is { } opacity) s.PlateOpacity = opacity;
+        if (patch.PlateColor is not null) s.PlateColor = patch.PlateColor;
+        if (patch.ThresholdColors is { } thresholds) s.ThresholdColors = thresholds;
+        if (patch.GraphSize is not null) s.GraphSize = patch.GraphSize;
+        if (patch.Items is not null) s.Items = patch.Items;
         return PerfOverlayRules.Normalized(s);
     }
 
-    private static PerfOverlaySettingsResponse ToResponse(PerfOverlaySettings stored)
+    /// <summary>Saves the current look as a new preset and selects it; <paramref name="saved"/> is false at the limit.</summary>
+    internal static PerfOverlaySettings SavePreset(PerfOverlaySettings? current, string name, out bool saved)
+    {
+        var s = PerfOverlayRules.Normalized(current);
+        saved = s.SavedPresets.Count < PerfOverlayRules.MaxSavedPresets;
+        if (!saved) return s;
+        var id = "u-" + Guid.NewGuid().ToString("N");
+        s.SavedPresets.Add(new PerfOverlaySavedPreset { Id = id, Name = name, Config = PerfOverlayRules.LookOf(s) });
+        s.Preset = id;
+        return PerfOverlayRules.Normalized(s);
+    }
+
+    internal static PerfOverlaySettings RenamePreset(PerfOverlaySettings? current, string id, string name, out bool found)
+    {
+        var s = PerfOverlayRules.Normalized(current);
+        var preset = s.SavedPresets.Find(p => p.Id == id);
+        found = preset is not null;
+        preset?.Name = name;
+        return s;
+    }
+
+    /// <summary>Deletes a saved preset. When it was selected the look stays and the selection becomes "custom".</summary>
+    internal static PerfOverlaySettings DeletePreset(PerfOverlaySettings? current, string id, out bool found)
+    {
+        var s = PerfOverlayRules.Normalized(current);
+        found = s.SavedPresets.RemoveAll(p => p.Id == id) > 0;
+        if (found && s.Preset == id) s.Preset = PerfOverlayPresets.Custom;
+        return s;
+    }
+
+    internal static PerfOverlaySettingsResponse ToResponse(PerfOverlaySettings stored, IReadOnlyDictionary<string, bool> availability)
     {
         var s = PerfOverlayRules.Normalized(stored);
-        return new PerfOverlaySettingsResponse
+        var response = new PerfOverlaySettingsResponse
         {
             Supported = OperatingSystem.IsWindows(),
             CaptureExclusionSupported = PerfOverlayRules.CaptureExclusionSupported(Environment.OSVersion),
             Enabled = s.Enabled,
-            Corner = s.Corner,
             DisplayId = s.DisplayId,
-            ScalePercent = s.ScalePercent,
-            ShowGpu = s.ShowGpu,
-            ShowCpu = s.ShowCpu,
-            ShowRam = s.ShowRam,
-            ShowFps = s.ShowFps,
-            ShowFrametime = s.ShowFrametime,
-            ShowClock = s.ShowClock,
-            ShowPower = s.ShowPower,
-            Plate = s.Plate,
             HideFromCapture = s.HideFromCapture,
+            Corner = s.Corner,
+            OffsetX = s.OffsetX,
+            OffsetY = s.OffsetY,
+            ScalePercent = s.ScalePercent,
+            Preset = s.Preset,
+            PresetModified = PerfOverlayRules.PresetModified(s),
+            Layout = s.Layout,
+            ValueColor = s.ValueColor,
+            LabelColor = s.LabelColor,
+            Outline = s.Outline,
+            Plate = s.Plate,
+            PlateOpacity = s.PlateOpacity,
+            PlateColor = s.PlateColor,
+            ThresholdColors = s.ThresholdColors,
+            GraphSize = s.GraphSize,
+            Items = s.Items!,
         };
+        foreach (var metric in PerfOverlayCatalog.All)
+        {
+            response.Catalog.Add(new PerfOverlayCatalogEntry
+            {
+                Id = metric.Id,
+                Group = metric.Group,
+                Modes = metric.Modes,
+                Available = !availability.TryGetValue(metric.Id, out var available) || available,
+            });
+        }
+        foreach (var id in PerfOverlayPresets.BuiltInIds)
+            response.Presets.Add(new PerfOverlayPresetDto { Id = id, BuiltIn = true, Config = PerfOverlayPresets.BuiltIn(id)! });
+        foreach (var saved in s.SavedPresets)
+            response.Presets.Add(new PerfOverlayPresetDto { Id = saved.Id, BuiltIn = false, Name = saved.Name, Config = saved.Config });
+        return response;
     }
 }

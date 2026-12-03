@@ -1,46 +1,38 @@
+using System.Collections.Generic;
+using Nexus.Service.PerfOverlay;
+using Nexus.Service.Persistence;
+
 namespace Nexus.Service.Models.PerfOverlay;
 
-/// <summary>GET /overlay/perf: one tick of the performance overlay, polled by nexus-overlay once a second.</summary>
+/// <summary>
+/// GET /overlay/perf: one tick of the performance overlay, polled by nexus-overlay once a second.
+/// One reading per configured item the service supplies, so the feed stays as small as the overlay's own list.
+/// </summary>
 public sealed class PerfOverlayFeedResponse
 {
     /// <summary>The focused window's exe resolves to an installed game.</summary>
     public bool Game { get; set; }
-    public PerfOverlayDeviceDto? Gpu { get; set; }
-    public PerfOverlayDeviceDto? Cpu { get; set; }
-    public PerfOverlayRamDto? Ram { get; set; }
-    /// <summary>Null while the focused app presents no frames.</summary>
-    public PerfOverlayFpsDto? Fps { get; set; }
-}
-
-/// <summary>One CPU or GPU row. A null reading has no sensor on this machine.</summary>
-public sealed class PerfOverlayDeviceDto
-{
-    public double? TempC { get; set; }
-    /// <summary>"ok" | "warn" | "critical".</summary>
-    public string TempLevel { get; set; } = PerfOverlayLevels.Ok;
-    public double? LoadPct { get; set; }
-    public double? ClockMhz { get; set; }
-    public double? PowerW { get; set; }
-}
-
-public sealed class PerfOverlayRamDto
-{
-    public double? UsedMb { get; set; }
-    /// <summary>"ok" | "warn" | "critical", from the memory load.</summary>
-    public string Level { get; set; } = PerfOverlayLevels.Ok;
-}
-
-public sealed class PerfOverlayFpsDto
-{
-    public double Fps { get; set; }
-    public double FrameMs { get; set; }
-    public double? AvgFps { get; set; }
-    public double? Low1Fps { get; set; }
-    public double? MedianMs { get; set; }
-    /// <summary>Graphics API of the presents when known (D3D12, Vulkan, ...); null labels the row FPS.</summary>
-    public string? Api { get; set; }
-    /// <summary>Newest present-to-present intervals in ms, oldest first.</summary>
+    /// <summary>The focused app presents frames (the fps pacing read succeeded).</summary>
+    public bool Presenting { get; set; }
+    /// <summary>In the order of the configured items; an item the service cannot read has no entry or a null value.</summary>
+    public List<PerfOverlayReading> Items { get; set; } = new();
+    /// <summary>Newest present-to-present intervals in ms, oldest first; empty unless the frame-time graph is shown.</summary>
     public float[] FrameTimesMs { get; set; } = System.Array.Empty<float>();
+    public double? MedianMs { get; set; }
+}
+
+/// <summary>One configured item's current reading.</summary>
+public sealed class PerfOverlayReading
+{
+    public string Id { get; set; } = "";
+    /// <summary>The value in the metric's unit (%, degC, MHz, W, MB, RPM, fps, ms); null has no reading.</summary>
+    public double? V { get; set; }
+    /// <summary>Capacity for a bar (total MB); null for an item with no such bound.</summary>
+    public double? Total { get; set; }
+    /// <summary>"ok" | "warn" | "critical"; only set for graded metrics (temperatures, RAM).</summary>
+    public string? Level { get; set; }
+    /// <summary>Per-core load in percent (cpu.cores only).</summary>
+    public double[]? Cores { get; set; }
 }
 
 public static class PerfOverlayLevels
@@ -50,22 +42,26 @@ public static class PerfOverlayLevels
     public const string Critical = "critical";
 }
 
-/// <summary>The perfOverlay block of GET /overlay/state.</summary>
+/// <summary>The perfOverlay block of GET /overlay/state: everything the overlay compiles its layout from.</summary>
 public sealed class PerfOverlayStateDto
 {
     public bool Enabled { get; set; }
-    public string Corner { get; set; } = "top-left";
     public string DisplayId { get; set; } = "";
-    public int ScalePercent { get; set; } = 100;
-    public bool ShowGpu { get; set; } = true;
-    public bool ShowCpu { get; set; } = true;
-    public bool ShowRam { get; set; } = true;
-    public bool ShowFps { get; set; } = true;
-    public bool ShowFrametime { get; set; } = true;
-    public bool ShowClock { get; set; } = true;
-    public bool ShowPower { get; set; } = true;
-    public bool Plate { get; set; }
     public bool HideFromCapture { get; set; }
+    public string Corner { get; set; } = "top-left";
+    public int OffsetX { get; set; }
+    public int OffsetY { get; set; }
+    public int ScalePercent { get; set; } = 100;
+    public string Layout { get; set; } = "stacked";
+    public string ValueColor { get; set; } = PerfOverlayPresets.DefaultValueColor;
+    public string LabelColor { get; set; } = PerfOverlayPresets.DefaultLabelColor;
+    public bool Outline { get; set; } = true;
+    public bool Plate { get; set; }
+    public int PlateOpacity { get; set; } = 60;
+    public string PlateColor { get; set; } = "#000000";
+    public bool ThresholdColors { get; set; } = true;
+    public string GraphSize { get; set; } = "medium";
+    public List<PerfOverlayItem> Items { get; set; } = new();
 }
 
 /// <summary>GET /perf-overlay: the stored settings plus what this machine supports.</summary>
@@ -74,34 +70,75 @@ public sealed class PerfOverlaySettingsResponse
     public bool Supported { get; set; }
     public bool CaptureExclusionSupported { get; set; }
     public bool Enabled { get; set; }
-    public string Corner { get; set; } = "top-left";
     public string DisplayId { get; set; } = "";
-    public int ScalePercent { get; set; } = 100;
-    public bool ShowGpu { get; set; } = true;
-    public bool ShowCpu { get; set; } = true;
-    public bool ShowRam { get; set; } = true;
-    public bool ShowFps { get; set; } = true;
-    public bool ShowFrametime { get; set; } = true;
-    public bool ShowClock { get; set; } = true;
-    public bool ShowPower { get; set; } = true;
-    public bool Plate { get; set; }
     public bool HideFromCapture { get; set; }
+    public string Corner { get; set; } = "top-left";
+    public int OffsetX { get; set; }
+    public int OffsetY { get; set; }
+    public int ScalePercent { get; set; } = 100;
+    public string Preset { get; set; } = "standard";
+    public bool PresetModified { get; set; }
+    public string Layout { get; set; } = "stacked";
+    public string ValueColor { get; set; } = PerfOverlayPresets.DefaultValueColor;
+    public string LabelColor { get; set; } = PerfOverlayPresets.DefaultLabelColor;
+    public bool Outline { get; set; } = true;
+    public bool Plate { get; set; }
+    public int PlateOpacity { get; set; } = 60;
+    public string PlateColor { get; set; } = "#000000";
+    public bool ThresholdColors { get; set; } = true;
+    public string GraphSize { get; set; } = "medium";
+    public List<PerfOverlayItem> Items { get; set; } = new();
+    public List<PerfOverlayCatalogEntry> Catalog { get; set; } = new();
+    public List<PerfOverlayPresetDto> Presets { get; set; } = new();
 }
 
-/// <summary>POST /perf-overlay: only the fields present change.</summary>
+/// <summary>A metric the overlay can show on this machine, with the modes it allows.</summary>
+public sealed class PerfOverlayCatalogEntry
+{
+    public string Id { get; set; } = "";
+    public string Group { get; set; } = "";
+    public string[] Modes { get; set; } = System.Array.Empty<string>();
+    public bool Available { get; set; }
+}
+
+public sealed class PerfOverlayPresetDto
+{
+    public string Id { get; set; } = "";
+    public bool BuiltIn { get; set; }
+    /// <summary>Null for a built-in, whose name the dashboard localizes from the id.</summary>
+    public string? Name { get; set; }
+    public PerfOverlayLook Config { get; set; } = new();
+}
+
+/// <summary>POST /perf-overlay: only the fields present change. Order of effect: preset, resetPreset, scalars, items.</summary>
 public sealed class PerfOverlaySettingsPatch
 {
     public bool? Enabled { get; set; }
-    public string? Corner { get; set; }
     public string? DisplayId { get; set; }
-    public int? ScalePercent { get; set; }
-    public bool? ShowGpu { get; set; }
-    public bool? ShowCpu { get; set; }
-    public bool? ShowRam { get; set; }
-    public bool? ShowFps { get; set; }
-    public bool? ShowFrametime { get; set; }
-    public bool? ShowClock { get; set; }
-    public bool? ShowPower { get; set; }
-    public bool? Plate { get; set; }
     public bool? HideFromCapture { get; set; }
+    public string? Corner { get; set; }
+    public int? OffsetX { get; set; }
+    public int? OffsetY { get; set; }
+    public int? ScalePercent { get; set; }
+    /// <summary>Applies a built-in or saved preset's look and selects it.</summary>
+    public string? Preset { get; set; }
+    /// <summary>Re-applies the current preset's look.</summary>
+    public bool? ResetPreset { get; set; }
+    public string? Layout { get; set; }
+    public string? ValueColor { get; set; }
+    public string? LabelColor { get; set; }
+    public bool? Outline { get; set; }
+    public bool? Plate { get; set; }
+    public int? PlateOpacity { get; set; }
+    public string? PlateColor { get; set; }
+    public bool? ThresholdColors { get; set; }
+    public string? GraphSize { get; set; }
+    /// <summary>Replaces the whole list.</summary>
+    public List<PerfOverlayItem>? Items { get; set; }
+}
+
+/// <summary>POST and PATCH /perf-overlay/presets: the name of the preset to save or rename.</summary>
+public sealed class PerfOverlayPresetBody
+{
+    public string? Name { get; set; }
 }

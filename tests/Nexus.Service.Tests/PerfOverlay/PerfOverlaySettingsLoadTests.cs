@@ -38,5 +38,30 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         Assert.True(s.Enabled);
         Assert.Equal("bottom-right", s.Corner);
         Assert.False(s.ShowRam);
+        var normalized = Nexus.Service.PerfOverlay.PerfOverlayRules.Normalized(s);
+        Assert.DoesNotContain(normalized.Items!, i => i.Id == "ram.used");
+        Assert.Equal("custom", normalized.Preset);
+    }
+
+    [Fact]
+    public void A_config_with_an_item_list_and_saved_presets_round_trips()
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        using (var store = new JsonConfigStore(path))
+        {
+            store.Update(x =>
+            {
+                x.PerfOverlay.Items = new List<PerfOverlayItem> { new() { Id = "gpu.load", Show = "bar", Color = "#112233" } };
+                x.PerfOverlay.SavedPresets.Add(new PerfOverlaySavedPreset { Id = "u-1", Name = "Mine", Config = new PerfOverlayLook { Layout = "strip" } });
+                x.PerfOverlay.Preset = "u-1";
+            });
+            store.FlushNow();
+        }
+        using var reread = new JsonConfigStore(path);
+        var s = reread.Load().PerfOverlay;
+        Assert.Equal("bar", Assert.Single(s.Items!).Show);
+        Assert.Equal("#112233", s.Items![0].Color);
+        Assert.Equal("strip", Assert.Single(s.SavedPresets).Config.Layout);
+        Assert.Equal("u-1", s.Preset);
     }
 }
