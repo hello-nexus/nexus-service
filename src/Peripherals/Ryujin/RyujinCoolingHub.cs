@@ -127,12 +127,18 @@ public sealed class RyujinCoolingHub : IDisposable
         }
     }
 
-    public void Attach(IHidDevice device)
+    private volatile int _productId = RyujinCoolingProtocol.ProductId;
+
+    /// <summary>USB product id of the attached cooler; the Extreme's while none has attached.</summary>
+    public int ProductId => _productId;
+
+    public void Attach(IHidDevice device, int productId = RyujinCoolingProtocol.ProductId)
     {
         lock (_stateLock)
         {
             _device?.Dispose();
             _device = device;
+            _productId = productId;
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
             ResetSession();
