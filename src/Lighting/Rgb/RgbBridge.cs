@@ -670,8 +670,8 @@ public sealed class RgbBridge : IDisposable
     /// of the partial one a rescan leaves, and reports what it wrote. A wait that
     /// runs out, or a null deadline, still pushes to the devices known by then.
     /// </summary>
-    internal Task<BlackoutReport> BlackoutSettledAsync(DateTime? settleUntilUtc, CancellationToken ct = default)
-        => BlackoutCoreAsync(settleUntilUtc, ct);
+    internal Task<BlackoutReport> BlackoutSettledAsync(DateTime? settleUntilUtc, CancellationToken ct = default, bool persistOff = false)
+        => BlackoutCoreAsync(settleUntilUtc, ct, persistOff);
 
     private volatile bool _shutdownBlankStarted;
     private readonly HashSet<string> _shutdownSkipLogged = new();
@@ -769,7 +769,7 @@ public sealed class RgbBridge : IDisposable
             || _refreshSemaphore.CurrentCount == 0;
     }
 
-    private async Task<BlackoutReport> BlackoutCoreAsync(DateTime? settleUntilUtc, CancellationToken ct)
+    private async Task<BlackoutReport> BlackoutCoreAsync(DateTime? settleUntilUtc, CancellationToken ct, bool persistOff = false)
     {
         if (!IsActive)
         {
@@ -842,7 +842,46 @@ public sealed class RgbBridge : IDisposable
         // baselines so the first frame after resume always reaches hardware.
         _lastPushed.Clear();
         _lastPushTicks.Clear();
-        return new BlackoutReport(pushed, known, unsettled ? BlackoutSkip.Unsettled : BlackoutSkip.None);
+        var (persisted, persistTargets) = persistOff
+            ? await PersistOffOnShutdownAsync(fullyUncontrolled, shutdownSkips, ct).ConfigureAwait(false)
+            : (0, 0);
+        return new BlackoutReport(pushed, known, unsettled ? BlackoutSkip.Unsettled : BlackoutSkip.None, persisted, persistTargets);
+    }
+
+    /// <summary>
+    /// OS shutdown only: commits "Off" to the Logitech G560 itself. Its live black is volatile and does
+    /// not hold once the host stops feeding it, so the speaker's LEDs stay lit through power-off. Each
+    /// save awaits the daemon's ACK, which comes after the controller thread ran it. The next start
+    /// takes the speaker back through the normal direct-mode claim. Bounded by <paramref name="ct"/>.
+    /// </summary>
+    private async Task<(int Persisted, int Targets)> PersistOffOnShutdownAsync(
+        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, CancellationToken ct)
+    {
+        var persisted = 0;
+        var targets = 0;
+        foreach (var device in Devices)
+        {
+            if (!device.IsLogitechG560
+                || shutdownSkips.Contains(device.Address)
+                || (fullyUncontrolled.TryGetValue(device.Address, out var skip) && skip)
+                || device.FindOffMode() is not { } off)
+            {
+                continue;
+            }
+            targets++;
+            try
+            {
+                if (_controller.IsConnected && await _controller.SaveModeAsync(device.Address, off, ct).ConfigureAwait(false))
+                {
+                    persisted++;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+        return (persisted, targets);
     }
 
     /// <summary>
@@ -3622,9 +3661,11 @@ internal enum BlackoutSkip
 }
 
 /// <summary>What a blackout push did: physicals written, physicals known, and why it stopped short if it did.</summary>
-internal readonly record struct BlackoutReport(int Pushed, int Known, BlackoutSkip Skipped)
+internal readonly record struct BlackoutReport(int Pushed, int Known, BlackoutSkip Skipped, int Persisted = 0, int PersistTargets = 0)
 {
-    public override string ToString() => Skipped switch
+    public override string ToString() => PersistTargets == 0 ? Base() : $"{Base()}, saved off {Persisted}/{PersistTargets}";
+
+    private string Base() => Skipped switch
     {
         BlackoutSkip.None => $"pushed {Pushed}/{Known}",
         BlackoutSkip.Inactive => "skipped:inactive",

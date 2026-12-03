@@ -92,6 +92,19 @@ public sealed class RgbDevice
         string.Equals(Vendor, "Logitech", StringComparison.OrdinalIgnoreCase)
         && Name.Contains("G560", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The mode that turns every zone off ("Off", no colors), or null when the controller lists none.</summary>
+    public RgbMode? FindOffMode()
+    {
+        foreach (var m in Modes)
+        {
+            if (m.Name == "Off" && m.ColorMode == 0u)
+            {
+                return m;
+            }
+        }
+        return null;
+    }
+
     /// <summary>The EVision keyboard controller family: per-LED writes blank the keys while it reloads from memory.</summary>
     public bool IsEVisionKeyboard =>
         string.Equals(Vendor, "EVision", StringComparison.OrdinalIgnoreCase)
