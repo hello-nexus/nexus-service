@@ -67,6 +67,7 @@ public sealed class HydroShift2Aio : BackgroundService
     private bool _pumpFanDirty;
     private byte[]? _ring;
     private int _ringFrames;
+    private int _ringLeds = HydroShift2Protocol.RingLedCount;
     private byte _ringInterval;
     private bool _ringDirty;
 
@@ -143,6 +144,19 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>A fan slot counts once it has reported a speed this connection, so a fan stopped at 0% keeps its channel.</summary>
     public bool FanPresent(int slot) { lock (_lock) { return _fanSeen[slot]; } }
 
+    /// <summary>The highest fan slot that has reported a speed, or -1 when none has; the ring upload reaches every LED up to it.</summary>
+    public int HighestFanSlot()
+    {
+        lock (_lock)
+        {
+            for (int i = _fanSeen.Length - 1; i >= 0; i--)
+            {
+                if (_fanSeen[i]) return i;
+            }
+            return -1;
+        }
+    }
+
     public int? PumpDuty { get { lock (_lock) { return _pumpDuty; } } }
 
     public int? FanDuty(int slot) { lock (_lock) { return _fanDuty[slot]; } }
@@ -174,13 +188,20 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>Sets the ring to one still frame of packed RGB; unchanged colours are not re-sent.</summary>
     public void SetRing(ReadOnlySpan<byte> rgb) => SetRingAnimation(rgb, 1, 1);
 
-    /// <summary>Sets the ring to an animation the firmware loops (packed RGB frames, interval in 0.625 ms ticks); an unchanged one is not re-sent. Returns true when a new animation was queued.</summary>
+    /// <summary>
+    /// Sets the ring, and the fans after it, to an animation the firmware loops (packed RGB frames
+    /// of <see cref="HydroShift2Protocol.RingLedCount"/> LEDs plus
+    /// <see cref="HydroShift2Protocol.FanLedCount"/> per fan slot, interval in 0.625 ms ticks); an
+    /// unchanged one is not re-sent. Returns true when a new animation was queued.
+    /// </summary>
     public bool SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks)
     {
+        var ledCount = frameCount > 0 ? frames.Length / frameCount / 3 : HydroShift2Protocol.RingLedCount;
         lock (_lock)
         {
-            if (_ring is not null && _ringFrames == frameCount && _ringInterval == intervalTicks && frames.SequenceEqual(_ring)) return false;
+            if (_ring is not null && _ringFrames == frameCount && _ringInterval == intervalTicks && _ringLeds == ledCount && frames.SequenceEqual(_ring)) return false;
             _ring = frames.ToArray();
+            _ringLeds = ledCount;
             _ringFrames = frameCount;
             _ringInterval = intervalTicks;
             _ringDirty = true;
@@ -254,13 +275,23 @@ public sealed class HydroShift2Aio : BackgroundService
             var reading = _hub.Exchange(pipe => _driver.ReadParams(pipe), (HydroShift2Params?)null);
             if (reading is not null)
             {
+                var fanAppeared = false;
                 lock (_lock)
                 {
                     _params = reading;
                     for (int i = 0; i < _fanSeen.Length; i++)
                     {
-                        _fanSeen[i] |= reading.FanRpm[i] > 0;
+                        if (reading.FanRpm[i] > 0 && !_fanSeen[i])
+                        {
+                            _fanSeen[i] = true;
+                            fanAppeared = true;
+                        }
                     }
+                }
+                if (fanAppeared)
+                {
+                    // Lighting zones follow the fans that report a speed; the writer then queues a wider upload.
+                    RaiseAvailabilityChanged();
                 }
             }
         }
@@ -399,6 +430,7 @@ public sealed class HydroShift2Aio : BackgroundService
     {
         byte[] ring;
         int frames;
+        int leds;
         byte interval;
         lock (_lock)
         {
@@ -414,11 +446,12 @@ public sealed class HydroShift2Aio : BackgroundService
             }
             ring = _ring;
             frames = _ringFrames;
+            leds = _ringLeds;
             interval = _ringInterval;
             _ringDirty = false;
         }
         _lastRingAt = now;
-        if (_hub.Exchange(pipe => _driver.PushRing(pipe, ring, frames, interval), false))
+        if (_hub.Exchange(pipe => _driver.PushRing(pipe, ring, frames, interval, leds), false))
         {
             _ringRetryMs = 0;
             return;

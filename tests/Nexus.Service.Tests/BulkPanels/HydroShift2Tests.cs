@@ -316,6 +316,57 @@ public class HydroShift2Tests
         Assert.False(aio.FanPresent(0));
     }
 
+    // GetParams reply recorded from L-Connect 3 polling a three-fan HydroShift II LCD-S 360CL: fan rpm 1081, 1091 and 1098.
+    private const string ThreeFanParamsHex = "FAC8F4CF59090000" + "0B03292929220439" + "0443044A0B52BB02E4E566E1";
+
+    [Fact]
+    public void Fans_that_report_a_speed_are_found_and_the_zones_follow()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        pipe.ParamsHex = ThreeFanParamsHex;
+        var changed = 0;
+        aio.AvailabilityChanged += () => changed++;
+
+        aio.Tick(11_500);
+
+        Assert.True(aio.FanPresent(0) && aio.FanPresent(1) && aio.FanPresent(2));
+        Assert.Equal(2, aio.HighestFanSlot());
+        Assert.Equal(1, changed);
+    }
+
+    [Fact]
+    public void Without_a_fan_reporting_the_ring_upload_stays_ring_only()
+    {
+        var (aio, _) = Attached();
+
+        aio.Tick(10_000);
+
+        Assert.Equal(-1, aio.HighestFanSlot());
+        Assert.Equal(HydroShift2Protocol.RingLedCount, HydroShift2Protocol.UploadLedCount(aio.HighestFanSlot()));
+    }
+
+    [Fact]
+    public void A_ring_and_fan_frame_goes_out_as_one_upload_with_every_led_counted()
+    {
+        var (aio, pipe) = Attached();
+        var frame = new byte[HydroShift2Protocol.UploadLedCount(2) * 3];
+        for (int i = HydroShift2Protocol.RingLedCount * 3; i < frame.Length; i += 3)
+        {
+            frame[i] = 0xEC;
+            frame[i + 1] = 0x08;
+            frame[i + 2] = 0x0C;
+        }
+
+        aio.SetRing(frame);
+        aio.Tick(10_000);
+
+        var upload = Assert.Single(pipe.Writes, w => Decrypt(w)[0] == HydroShift2Protocol.CommandPushRgb);
+        var payload = upload.AsSpan(512).ToArray();
+        Assert.Equal(HydroShift2Protocol.UploadLedCount(2), payload[^1]);
+        Assert.Equal(frame, TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data);
+    }
+
     [Fact]
     public void A_driven_pump_is_resent_on_the_firmware_cadence_and_stops_on_release()
     {
@@ -911,6 +962,7 @@ public class HydroShift2Tests
         public bool Silent { get; set; }
         public int ProductId { get; set; } = HydroShift2Protocol.ProductIdSquare;
         public bool ThrowOnFirstRead { get; set; }
+        public string ParamsHex { get; set; } = ParamsReplyHex;
         public int ReadsBeforeFirstWrite { get; private set; }
 
         public byte[] Commands => Writes.Select(w => Decrypt(w)[0]).ToArray();
@@ -931,7 +983,7 @@ public class HydroShift2Tests
                 Pending.Enqueue(command switch
                 {
                     HydroShift2Protocol.CommandGetVersion => Reply(VersionReplyHex),
-                    HydroShift2Protocol.CommandGetParams => Reply(ParamsReplyHex),
+                    HydroShift2Protocol.CommandGetParams => Reply(ParamsHex),
                     _ => Reply(command.ToString("X2") + "C8"),
                 });
             }

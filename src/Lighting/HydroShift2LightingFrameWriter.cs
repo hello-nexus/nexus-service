@@ -14,10 +14,12 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Lighting;
 
 /// <summary>
-/// Drives the HydroShift II ring: a ring effect, or the Lighting page. The ring plays an
-/// uploaded loop on its own clock, which the USB link cannot read, so a Lighting page effect
-/// that can be rendered ahead is captured as one seamless loop (its repeat, or a crossfaded
-/// seam) and uploaded once; anything else streams as rate-limited single frames.
+/// Drives the HydroShift II ring and its radiator fans: a ring effect, or the Lighting page.
+/// L-Connect sends them as one loop upload (the ring's LEDs, then each fan slot's), so this
+/// writer builds that one buffer and never uploads the blocks separately. The unit plays the
+/// loop on its own clock, which the USB link cannot read, so a Lighting page effect that can be
+/// rendered ahead is captured as one seamless loop (its repeat, or a crossfaded seam) and
+/// uploaded once; anything else streams as rate-limited single frames.
 /// </summary>
 public sealed class HydroShift2LightingFrameWriter : BackgroundService
 {
@@ -50,7 +52,13 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private readonly IConfigStore _store;
     private readonly Np50IdentifyTracker _identify;
     private readonly FeatureGates _gates;
-    private readonly byte[] _ring = new byte[HydroShift2Protocol.RingLedCount * 3];
+
+    /// <summary>One zone's LEDs inside the upload: the ring first, then a block per fan slot that reports a speed.</summary>
+    internal readonly record struct Block(string Id, int Offset, int Leds);
+
+    /// <summary>One zone's rendered frames, from the engine's raw colors.</summary>
+    internal readonly record struct LoopSource(string Id, int Offset, int Leds, IReadOnlyList<byte[]> Frames);
+
     private string? _effectSignature;
     private AheadRequest? _loopRequest;
     private string? _loopRequestContext;
@@ -92,6 +100,26 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
     }
 
+    /// <summary>The ring and every fan slot up to the highest that reports a speed, with the LED count of the upload that reaches them (the ring alone until a fan reports).</summary>
+    private Block[] CurrentBlocks(out int total)
+    {
+        var highest = _aio.HighestFanSlot();
+        var blocks = new List<Block>(1 + HydroShift2Protocol.FanSlots)
+        {
+            new(HydroShift2LightingDeviceProvider.RingZoneId, 0, HydroShift2Protocol.RingLedCount),
+        };
+        for (int slot = 0; slot <= highest; slot++)
+        {
+            if (_aio.FanPresent(slot))
+            {
+                blocks.Add(new Block(HydroShift2LightingDeviceProvider.FanZoneId(slot),
+                    HydroShift2Protocol.RingLedCount + (HydroShift2Protocol.FanLedCount * slot), HydroShift2Protocol.FanLedCount));
+            }
+        }
+        total = HydroShift2Protocol.UploadLedCount(highest);
+        return blocks.ToArray();
+    }
+
     private void Tick()
     {
         if (!_gates.Lighting || !_aio.IsAvailable)
@@ -101,6 +129,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             return;
         }
         var settings = _store.Load();
+        var blocks = CurrentBlocks(out var total);
         var id = HydroShift2LightingDeviceProvider.RingZoneId;
         // Uncontrolled: stop writing so the ring keeps whatever it last showed.
         if (settings.Devices.UncontrolledLightingDevices.Contains(id))
@@ -109,69 +138,91 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             DropLoop();
             return;
         }
-        // Ring uploads are rate-limited, so identify holds solid white rather than flashing.
-        if (_identify.TryGetActive(id, DateTime.UtcNow.Ticks, out _))
+        // Uploads are rate-limited, so identify holds solid white rather than flashing.
+        var identifying = false;
+        var identify = new byte[total * 3];
+        foreach (var block in blocks)
+        {
+            if (_identify.TryGetActive(block.Id, DateTime.UtcNow.Ticks, out _))
+            {
+                identifying = true;
+                identify.AsSpan(block.Offset * 3, block.Leds * 3).Fill(255);
+                _engine.Live.ReportSolid(block.Id, 255, 255, 255, block.Leds);
+            }
+        }
+        if (identifying)
         {
             _effectSignature = null;
             DropLoop();
-            Array.Fill(_ring, (byte)255);
-            _engine.Live.ReportSolid(id, 255, 255, 255, _ring.Length / 3);
-            _aio.SetRing(_ring);
+            _aio.SetRing(identify);
             return;
         }
         var ls = settings.Devices.HydroShift2Lighting;
         if (ls.Mode != HydroShift2LightingSettings.CanvasMode)
         {
             DropLoop();
-            TickEffect(settings, ls, id);
+            TickEffect(settings, ls, blocks, total);
             return;
         }
         _effectSignature = null;
 
-        var ids = new[] { id };
-        if (settings.Devices.DisabledLightingDevices.Contains(id) || !_engine.CanRenderAhead(ids))
+        var ids = new string[blocks.Length];
+        var anyDisabled = false;
+        for (int i = 0; i < blocks.Length; i++)
+        {
+            ids[i] = blocks[i].Id;
+            anyDisabled |= settings.Devices.DisabledLightingDevices.Contains(ids[i]);
+        }
+        if (anyDisabled || !_engine.CanRenderAhead(ids))
         {
             DropLoop();
-            TickLive(settings, id);
+            TickLive(settings, blocks, total);
             return;
         }
-        TickLoop(settings, id, ids);
+        TickLoop(settings, blocks, total, ids);
     }
 
-    private void TickLive(NexusSettings settings, string id)
+    private void TickLive(NexusSettings settings, Block[] blocks, int total)
     {
-        DeviceFrame? frame = null;
-        foreach (var candidate in _engine.Devices)
+        var sources = new DeviceFrame[blocks.Length];
+        for (int i = 0; i < blocks.Length; i++)
         {
-            if (candidate.Id == id) { frame = candidate; break; }
-        }
-        if (frame is null)
-        {
-            return;
-        }
-        Array.Clear(_ring);
-        if (!settings.Devices.DisabledLightingDevices.Contains(id))
-        {
-            ToRing(settings, id, frame.LedBytes, _ring);
-            if (_engine.Live.Enabled)
+            var id = blocks[i].Id;
+            sources[i] = Array.Find(_engine.Devices, d => d.Id == id)!;
+            // A block the engine does not list yet (a fan that just reported) waits for its frame, so the wider upload goes out once.
+            if (sources[i] is null)
             {
-                settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
-                _engine.Live.Report(id, frame.LedBytes, _ring.Length / 3,
-                    MasterBrightness.Resolve(settings).Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0), DeviceColorAdjust.For(pref), LiveScale.Adjust);
+                return;
             }
         }
-        else if (_engine.Live.Enabled)
+        var upload = new byte[total * 3];
+        for (int i = 0; i < blocks.Length; i++)
         {
-            _engine.Live.ReportSolid(id, 0, 0, 0, _ring.Length / 3);
+            var (id, offset, leds) = blocks[i];
+            var slice = upload.AsSpan(offset * 3, leds * 3);
+            if (!settings.Devices.DisabledLightingDevices.Contains(id))
+            {
+                ToRing(settings, id, sources[i].LedBytes, slice);
+                if (_engine.Live.Enabled)
+                {
+                    settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
+                    _engine.Live.Report(id, sources[i].LedBytes, leds,
+                        MasterBrightness.Resolve(settings).Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0), DeviceColorAdjust.For(pref), LiveScale.Adjust);
+                }
+            }
+            else if (_engine.Live.Enabled)
+            {
+                _engine.Live.ReportSolid(id, 0, 0, 0, leds);
+            }
         }
-        _aio.SetRing(_ring);
+        _aio.SetRing(upload);
     }
 
     /// <summary>Renders the effect ahead once per change of effect, layout or colour settings, and uploads it as a loop.</summary>
-    private void TickLoop(NexusSettings settings, string id, string[] ids)
+    private void TickLoop(NexusSettings settings, Block[] blocks, int total, string[] ids)
     {
-        ReportLoop(id);
-        var context = LoopContext(settings, id);
+        ReportLoop(blocks);
+        var context = LoopContext(settings, blocks);
         if (_loopRequest is { } request)
         {
             if (!request.Done.IsSet)
@@ -183,19 +234,32 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             {
                 return;
             }
-            var raw = new List<byte[]>(request.Frames.Length);
+            var raws = new List<byte[]>[blocks.Length];
+            for (int b = 0; b < blocks.Length; b++)
+            {
+                raws[b] = new List<byte[]>(request.Frames.Length);
+            }
             foreach (var rendered in request.Frames)
             {
-                var ring = Array.Find(rendered, d => d.Id == id);
-                if (ring is null)
+                for (int b = 0; b < blocks.Length; b++)
                 {
-                    // The ring left the engine's device list mid-render; the next tick asks again.
-                    return;
+                    var id = blocks[b].Id;
+                    var device = Array.Find(rendered, d => d.Id == id);
+                    if (device is null)
+                    {
+                        // A zone left the engine's device list mid-render; the next tick asks again.
+                        return;
+                    }
+                    raws[b].Add(device.LedBytes.ToArray());
                 }
-                raw.Add(ring.LedBytes.ToArray());
             }
-            var built = BuildLoop(settings, id, raw, LoopMasterBrightness(settings));
-            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {built.Count} frames from {raw.Count} rendered");
+            var loopSources = new LoopSource[blocks.Length];
+            for (int b = 0; b < blocks.Length; b++)
+            {
+                loopSources[b] = new LoopSource(blocks[b].Id, blocks[b].Offset, blocks[b].Leds, raws[b]);
+            }
+            var built = BuildLoop(settings, loopSources, total, LoopMasterBrightness(settings));
+            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {built.Count} frames from {raws[0].Count} rendered over {blocks.Length} zone(s)");
             var queued = _aio.SetRingAnimation(built.Upload, built.Count, built.Interval);
             var hadLoop = _loopLive is not null;
             _loopLive = built.Driven;
@@ -203,6 +267,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             _loopLiveCount = built.Count;
             _loopLiveFrameMs = built.Interval * HydroShift2Protocol.RingTickMs;
             _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
+            _loopBlocks = blocks;
             _loopContext = context;
             return;
         }
@@ -215,10 +280,13 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         {
             return;
         }
-        // A render requested before the engine lists the ring would come back without it.
-        if (Array.Find(_engine.Devices, d => d.Id == id) is null)
+        // A render requested before the engine lists a zone would come back without it.
+        foreach (var block in blocks)
         {
-            return;
+            if (Array.Find(_engine.Devices, d => d.Id == block.Id) is null)
+            {
+                return;
+            }
         }
         // The engine renders against Unix-epoch milliseconds.
         var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + LoopLeadMs;
@@ -252,49 +320,81 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private double _loopLiveFrameMs;
     private long _loopLiveStartMs;
 
-    /// <summary>Fits the rendered frames into an upload, plus the preview copies indexed by playback time: what the ring plays before the channel swap, and the same without brightness, decimated exactly as the upload.</summary>
+    private Block[]? _loopBlocks;
+
+    /// <summary>Single-zone form of <see cref="BuildLoop(NexusSettings, IReadOnlyList{LoopSource}, int, MasterLevel)"/>: the ring alone.</summary>
     internal static (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) BuildLoop(
-        NexusSettings settings, string id, IReadOnlyList<byte[]> source, MasterLevel master)
+        NexusSettings settings, string id, IReadOnlyList<byte[]> source, MasterLevel master) =>
+        BuildLoop(settings, new[] { new LoopSource(id, 0, HydroShift2Protocol.RingLedCount, source) }, HydroShift2Protocol.RingLedCount, master);
+
+    /// <summary>Fits the rendered frames of every zone into one upload of <paramref name="totalLeds"/> LEDs a frame, plus the preview copies indexed by playback time: what the unit plays before the channel swap, and the same without brightness, decimated exactly as the upload. Gaps between zones stay black.</summary>
+    internal static (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) BuildLoop(
+        NexusSettings settings, IReadOnlyList<LoopSource> sources, int totalLeds, MasterLevel master)
     {
-        var frames = new List<byte[]>(source.Count);
-        var plainFrames = new List<byte[]>(source.Count);
-        foreach (var raw in source)
+        var frameBytes = totalLeds * 3;
+        var frameCount = sources[0].Frames.Count;
+        var raws = new List<byte[]>(frameCount);
+        var frames = new List<byte[]>(frameCount);
+        var plainFrames = new List<byte[]>(frameCount);
+        for (int f = 0; f < frameCount; f++)
         {
-            var bytes = new byte[HydroShift2Protocol.RingLedCount * 3];
-            ToRing(settings, id, raw, bytes, master);
+            var raw = new byte[frameBytes];
+            var bytes = new byte[frameBytes];
+            var plainBytes = new byte[frameBytes];
+            foreach (var source in sources)
+            {
+                var src = source.Frames[f];
+                src.AsSpan(0, Math.Min(src.Length, source.Leds * 3)).CopyTo(raw.AsSpan(source.Offset * 3));
+                ToRing(settings, source.Id, src, bytes.AsSpan(source.Offset * 3, source.Leds * 3), master);
+                ToRing(settings, source.Id, src, plainBytes.AsSpan(source.Offset * 3, source.Leds * 3), master, false);
+            }
+            raws.Add(raw);
             frames.Add(bytes);
-            var plainBytes = new byte[bytes.Length];
-            ToRing(settings, id, raw, plainBytes, master, false);
             plainFrames.Add(plainBytes);
         }
-        var (packed, count) = FitLoop(source, frames);
+        var (packed, count) = FitLoop(raws, frames);
         // The plain copy is never uploaded; it follows the driven loop's decimation frame for frame.
-        byte[]? plainUpload = FitLoop(source, plainFrames).Frames;
+        byte[]? plainUpload = FitLoop(raws, plainFrames).Frames;
         var (upload, uploadCount, interval) = FitUpload(packed, count, LoopIntervalTicks, ref plainUpload);
-        settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
         var driven = (byte[])upload.Clone();
-        Unorder(pref?.ColorOrder, driven);
+        UnorderBlocks(settings, sources, frameBytes, driven);
         // A follower that did not survive decimation leaves the preview on the driven bytes.
         var plain = plainUpload is null ? driven : (byte[])plainUpload.Clone();
         if (plainUpload is not null)
         {
-            Unorder(pref?.ColorOrder, plain);
+            UnorderBlocks(settings, sources, frameBytes, plain);
         }
         return (upload, uploadCount, interval, driven, plain);
     }
 
+    private static void UnorderBlocks(NexusSettings settings, IReadOnlyList<LoopSource> sources, int frameBytes, byte[] frames)
+    {
+        for (int f = 0; f * frameBytes < frames.Length; f++)
+        {
+            foreach (var source in sources)
+            {
+                settings.Devices.LightingDevicePrefs.TryGetValue(source.Id, out var pref);
+                Unorder(pref?.ColorOrder, frames.AsSpan((f * frameBytes) + (source.Offset * 3), source.Leds * 3));
+            }
+        }
+    }
+
     private long _loopPreviewWarnedMs = long.MinValue;
 
-    // The ring loops the uploaded frames from the upload on; the phase is the upload time, since the unit does not report where it is in the loop.
-    private void ReportLoop(string id)
+    // The unit loops the uploaded frames from the upload on; the phase is the upload time, since the unit does not report where it is in the loop.
+    private void ReportLoop(Block[] blocks)
     {
-        if (_loopLive is not { } frames || !_engine.Live.Enabled)
+        if (_loopLive is not { } frames || !_engine.Live.Enabled || _loopBlocks is not { } playing)
         {
             return;
         }
         try
         {
-            ReportLoopFrame(_engine.Live, id, frames, _loopLivePlain, _loopLiveCount, _loopLiveFrameMs, Environment.TickCount64 - _loopLiveStartMs);
+            var elapsed = Environment.TickCount64 - _loopLiveStartMs;
+            foreach (var block in playing)
+            {
+                ReportLoopFrame(_engine.Live, block.Id, frames, _loopLivePlain, _loopLiveCount, _loopLiveFrameMs, elapsed, block.Offset, block.Leds);
+            }
         }
         catch (Exception ex)
         {
@@ -308,18 +408,21 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
     }
 
-    internal static void ReportLoopFrame(LiveLedSink live, string id, byte[] frames, byte[]? plainFrames, int count, double frameMs, long elapsedMs)
+    /// <summary>Reports the loop frame playing at <paramref name="elapsedMs"/> for the zone at <paramref name="offsetLeds"/> (the whole frame when <paramref name="blockLeds"/> is 0).</summary>
+    internal static void ReportLoopFrame(LiveLedSink live, string id, byte[] frames, byte[]? plainFrames, int count, double frameMs, long elapsedMs, int offsetLeds = 0, int blockLeds = 0)
     {
         var size = frames.Length / count;
         var index = count <= 1 ? 0 : (int)(elapsedMs / frameMs % count);
-        var driven = frames.AsSpan(index * size, size);
+        var length = blockLeds > 0 ? blockLeds * 3 : size;
+        var start = (index * size) + (offsetLeds * 3);
+        var driven = frames.AsSpan(start, length);
         if (plainFrames is not null && plainFrames.Length == frames.Length)
         {
-            live.ReportPair(id, driven, plainFrames.AsSpan(index * size, size), size / 3);
+            live.ReportPair(id, driven, plainFrames.AsSpan(start, length), length / 3);
         }
         else
         {
-            live.Report(id, driven, size / 3, 1.0, DeviceColorAdjust.Identity, LiveScale.Direct);
+            live.Report(id, driven, length / 3, 1.0, DeviceColorAdjust.Identity, LiveScale.Direct);
         }
     }
 
@@ -342,6 +445,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     {
         _loopLive = null;
         _loopLivePlain = null;
+        _loopBlocks = null;
         _settlingContext = null;
         _loopRequest?.Abandon();
         _loopRequest = null;
@@ -349,42 +453,48 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     }
 
     /// <summary>What a rendered loop depends on beyond the effect's own parameters, whose changes pause render-ahead and so restart it.</summary>
-    private string LoopContext(NexusSettings settings, string id)
+    private string LoopContext(NexusSettings settings, Block[] blocks)
     {
         var hc = new HashCode();
         hc.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_engine.CurrentEffect));
         hc.Add(LoopMasterBrightness(settings));
-        // The LED map (editor save, mapping, import). Hashed by value: bridge rebuilds hand the
-        // frame fresh arrays even when nothing in them changed.
-        if (Array.Find(_engine.Devices, d => d.Id == id) is { } live)
+        foreach (var block in blocks)
         {
-            foreach (var u in live.LedU ?? Array.Empty<float>()) hc.Add(u);
-            foreach (var v in live.LedV ?? Array.Empty<float>()) hc.Add(v);
-            foreach (var off in live.LedDisabled ?? Array.Empty<bool>()) hc.Add(off);
-        }
-        if (settings.Lighting.DeviceLayouts.TryGetValue(id, out var layout))
-        {
-            hc.Add(layout.X);
-            hc.Add(layout.Y);
-            hc.Add(layout.W);
-            hc.Add(layout.H);
-            hc.Add(layout.Rotation);
-        }
-        if (settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref))
-        {
-            hc.Add(pref.Brightness);
-            hc.Add(pref.AdjustRed);
-            hc.Add(pref.AdjustGreen);
-            hc.Add(pref.AdjustBlue);
-            hc.Add(pref.AdjustTemperature);
-            hc.Add(pref.AdjustSaturation);
-            hc.Add(pref.ColorOrder);
-        }
-        if (_engine.LedColorLocks?.TryGet(id, out var locks) == true)
-        {
-            foreach (var led in locks)
+            var id = block.Id;
+            hc.Add(id);
+            hc.Add(block.Offset);
+            // The LED map (editor save, mapping, import). Hashed by value: bridge rebuilds hand the
+            // frame fresh arrays even when nothing in them changed.
+            if (Array.Find(_engine.Devices, d => d.Id == id) is { } live)
             {
-                hc.Add(led);
+                foreach (var u in live.LedU ?? Array.Empty<float>()) hc.Add(u);
+                foreach (var v in live.LedV ?? Array.Empty<float>()) hc.Add(v);
+                foreach (var off in live.LedDisabled ?? Array.Empty<bool>()) hc.Add(off);
+            }
+            if (settings.Lighting.DeviceLayouts.TryGetValue(id, out var layout))
+            {
+                hc.Add(layout.X);
+                hc.Add(layout.Y);
+                hc.Add(layout.W);
+                hc.Add(layout.H);
+                hc.Add(layout.Rotation);
+            }
+            if (settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref))
+            {
+                hc.Add(pref.Brightness);
+                hc.Add(pref.AdjustRed);
+                hc.Add(pref.AdjustGreen);
+                hc.Add(pref.AdjustBlue);
+                hc.Add(pref.AdjustTemperature);
+                hc.Add(pref.AdjustSaturation);
+                hc.Add(pref.ColorOrder);
+            }
+            if (_engine.LedColorLocks?.TryGet(id, out var locks) == true)
+            {
+                foreach (var led in locks)
+                {
+                    hc.Add(led);
+                }
             }
         }
         return hc.ToHashCode().ToString(CultureInfo.InvariantCulture);
@@ -402,10 +512,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         return resolved with { Level = (float)(Math.Max(1, Math.Round(master * steps)) / steps) };
     }
 
-    private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, byte[] ring) =>
+    private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, Span<byte> ring) =>
         ToRing(settings, id, src, ring, MasterBrightness.Resolve(settings));
 
-    private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, byte[] ring, MasterLevel master, bool dimmed = true)
+    private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, Span<byte> ring, MasterLevel master, bool dimmed = true)
     {
         settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
         var level = master.Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0);
@@ -544,22 +654,9 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         return packed;
     }
 
-    /// <summary>Renders the chosen ring effect once per settings change; the pump head then loops it without further uploads.</summary>
-    private void TickEffect(NexusSettings settings, HydroShift2LightingSettings ls, string id)
+    /// <summary>Renders the chosen effect once per settings change, on the ring and on every fan from that fan's own card level; the pump head then loops it without further uploads.</summary>
+    private void TickEffect(NexusSettings settings, HydroShift2LightingSettings ls, Block[] blocks, int total)
     {
-        var mode = settings.Devices.DisabledLightingDevices.Contains(id) ? HydroShift2RingEffects.Off : ls.Mode;
-        settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
-        // The card and master brightness (and the blackouts that zero it) cap the effect's own
-        // level, rounded up so a dim setting dims the ring rather than switching it off.
-        var cap = MasterBrightness.Resolve(settings).Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0);
-        var level = Math.Min(ls.Brightness, (int)Math.Ceiling(cap * HydroShift2RingEffects.MaxLevel));
-        var signature = $"{mode}|{level}|{ls.Speed}|{ls.Direction}|{string.Join(',', ls.Colors)}|{pref?.ColorOrder}";
-        if (signature == _effectSignature)
-        {
-            return;
-        }
-        _effectSignature = signature;
-
         var colors = new List<(byte R, byte G, byte B)>(ls.Colors.Count);
         foreach (var hex in ls.Colors)
         {
@@ -568,21 +665,67 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 colors.Add(((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb));
             }
         }
-        var (frames, interval) = HydroShift2RingEffects.Render(mode, colors, level, ls.Speed, ls.Direction == 1);
-        var packed = new byte[frames.Count * _ring.Length];
-        for (int f = 0; f < frames.Count; f++)
+        var signature = new System.Text.StringBuilder($"{ls.Mode}|{ls.Speed}|{ls.Direction}|{string.Join(',', ls.Colors)}|{total}");
+        var modes = new string[blocks.Length];
+        var levels = new int[blocks.Length];
+        for (int b = 0; b < blocks.Length; b++)
         {
-            frames[f].CopyTo(packed, f * _ring.Length);
+            var id = blocks[b].Id;
+            modes[b] = settings.Devices.DisabledLightingDevices.Contains(id) ? HydroShift2RingEffects.Off : ls.Mode;
+            settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
+            // The card and master brightness (and the blackouts that zero it) cap the effect's own
+            // level, rounded up so a dim setting dims the zone rather than switching it off.
+            var cap = MasterBrightness.Resolve(settings).Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0);
+            levels[b] = Math.Min(ls.Brightness, (int)Math.Ceiling(cap * HydroShift2RingEffects.MaxLevel));
+            signature.Append($"|{id}:{modes[b]}:{levels[b]}:{pref?.ColorOrder}");
         }
-        // Permute the rendered output so generated colors (rainbow, twinkle, the
-        // default palette) follow the order too; the renderer is channel-symmetric.
-        if (DeviceColorAdjust.NormalizeOrder(pref?.ColorOrder) is not (null or "RGB"))
+        var sig = signature.ToString();
+        if (sig == _effectSignature)
         {
-            for (var i = 0; i + 2 < packed.Length; i += 3)
+            return;
+        }
+        _effectSignature = sig;
+
+        var rendered = new List<byte[]>[blocks.Length];
+        byte interval = 0;
+        var count = 1;
+        for (int b = 0; b < blocks.Length; b++)
+        {
+            settings.Devices.LightingDevicePrefs.TryGetValue(blocks[b].Id, out var pref);
+            var (frames, ticks) = HydroShift2RingEffects.Render(modes[b], colors, levels[b], ls.Speed, ls.Direction == 1);
+            // Permute the rendered output so generated colors (rainbow, twinkle, the
+            // default palette) follow the order too; the renderer is channel-symmetric.
+            if (DeviceColorAdjust.NormalizeOrder(pref?.ColorOrder) is not (null or "RGB"))
             {
-                DeviceColorAdjust.ReorderChannels(pref!.ColorOrder, ref packed[i], ref packed[i + 1], ref packed[i + 2]);
+                foreach (var frame in frames)
+                {
+                    for (var i = 0; i + 2 < frame.Length; i += 3)
+                    {
+                        DeviceColorAdjust.ReorderChannels(pref!.ColorOrder, ref frame[i], ref frame[i + 1], ref frame[i + 2]);
+                    }
+                }
+            }
+            rendered[b] = frames;
+            // A zone that is off renders one still frame, so the loop takes its timing from a zone that plays.
+            if (modes[b] != HydroShift2RingEffects.Off || interval == 0)
+            {
+                interval = ticks;
+            }
+            count = Math.Max(count, frames.Count);
+        }
+
+        var frameBytes = total * 3;
+        var packed = new byte[count * frameBytes];
+        for (int f = 0; f < count; f++)
+        {
+            for (int b = 0; b < blocks.Length; b++)
+            {
+                var source = rendered[b][f % rendered[b].Count];
+                source.AsSpan(0, Math.Min(source.Length, blocks[b].Leds * 3)).CopyTo(packed.AsSpan((f * frameBytes) + (blocks[b].Offset * 3)));
             }
         }
-        _aio.SetRingAnimation(packed, frames.Count, interval);
+        // More LEDs per frame than the ring alone can outgrow the unit's decompressor; the loop then halves its frame rate.
+        var (upload, uploadCount, uploadInterval) = FitUpload(packed, count, interval);
+        _aio.SetRingAnimation(upload, uploadCount, uploadInterval);
     }
 }

@@ -33,6 +33,12 @@ public static class HydroShift2Protocol
 
     public const int RingLedCount = 24;
 
+    /// <summary>LEDs L-Connect sends per radiator fan slot, after the ring's in the same upload (captured: 96 LEDs for the ring plus three fans).</summary>
+    public const int FanLedCount = 24;
+
+    /// <summary>LEDs in one upload that reaches the ring and fan slots 0 through <paramref name="highestSlot"/>; the ring alone when negative.</summary>
+    public static int UploadLedCount(int highestSlot) => RingLedCount + (FanLedCount * (Math.Clamp(highestSlot, -1, FanSlots - 1) + 1));
+
     /// <summary>Length of one ring clock tick, the unit of a ring animation's frame interval.</summary>
     public const double RingTickMs = 0.625;
     public const int FanSlots = 3;
@@ -83,15 +89,17 @@ public static class HydroShift2Protocol
     }, timestampMs);
 
     /// <summary>
-    /// A ring animation the firmware loops on its own: TinyUZ-compressed RGB for every LED of
-    /// every frame, then frame count (u16 BE), per-frame interval in 0.625 ms ticks and LED
-    /// count. The length rides params[4..8], not params[0..4].
+    /// An animation the firmware loops: TinyUZ-compressed RGB for every LED of every frame, then
+    /// frame count (u16 BE), per-frame interval in 0.625 ms ticks and LED count. The length rides
+    /// params[4..8], not params[0..4]. One frame is the ring's 24 LEDs, then 24 per fan slot in
+    /// slot order: the ring and the fans are the same upload, never separate commands.
     /// </summary>
-    public static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs)
+    public static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, int ledCount = RingLedCount)
     {
-        if (frameCount < 1 || frameCount > ushort.MaxValue || frames.Length != frameCount * RingLedCount * 3)
+        if (frameCount < 1 || frameCount > ushort.MaxValue || ledCount < RingLedCount || ledCount > UploadLedCount(FanSlots - 1)
+            || frames.Length != frameCount * ledCount * 3)
         {
-            throw new ArgumentException($"expected {RingLedCount * 3} bytes per frame", nameof(frames));
+            throw new ArgumentException($"expected {ledCount * 3} bytes per frame", nameof(frames));
         }
         var compressed = TinyUz.Compress(frames);
         var payload = new byte[compressed.Length + 4];
@@ -99,7 +107,7 @@ public static class HydroShift2Protocol
         payload[compressed.Length] = (byte)(frameCount >> 8);
         payload[compressed.Length + 1] = (byte)frameCount;
         payload[compressed.Length + 2] = Math.Max((byte)1, intervalTicks);
-        payload[compressed.Length + 3] = RingLedCount;
+        payload[compressed.Length + 3] = (byte)ledCount;
 
         Span<byte> parameters = stackalloc byte[8];
         WriteBigEndian(parameters[4..], payload.Length);

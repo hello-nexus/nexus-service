@@ -10,11 +10,34 @@ using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Lighting;
 
-/// <summary>The HydroShift II LCD-S or LCD-C pump-head ring, driven over USB as one fixed zone.</summary>
+/// <summary>The HydroShift II LCD-S or LCD-C pump-head ring, and the radiator fans that report a speed, driven over USB as fixed zones.</summary>
 public sealed class HydroShift2LightingDeviceProvider :
     ILightingDeviceProvider, ILightingFrameContributor, IDeviceStructureSource
 {
     public const string RingZoneId = HydroShift2LcdDriver.Id + ":ring";
+
+    /// <summary>Zone id of radiator fan slot <paramref name="slot"/> (0-based), named like the wireless link's "Fan N".</summary>
+    public static string FanZoneId(int slot) => $"{HydroShift2LcdDriver.Id}:fan{slot + 1}";
+
+    /// <summary>The fan slot (0-based) a zone id names, or -1 for the ring and anything else.</summary>
+    public static int FanSlotOf(string id)
+    {
+        for (int slot = 0; slot < HydroShift2Protocol.FanSlots; slot++)
+        {
+            if (id == FanZoneId(slot)) return slot;
+        }
+        return -1;
+    }
+
+    private IReadOnlyList<int> FanSlots()
+    {
+        var slots = new List<int>(HydroShift2Protocol.FanSlots);
+        for (int slot = 0; slot < HydroShift2Protocol.FanSlots; slot++)
+        {
+            if (_aio.FanPresent(slot)) slots.Add(slot);
+        }
+        return slots;
+    }
 
     private static readonly string SquareDeviceKey =
         DeviceKeyComputer.ForFirstParty(0x1CBE, HydroShift2Protocol.ProductIdSquare, "aio");
@@ -50,7 +73,7 @@ public sealed class HydroShift2LightingDeviceProvider :
             return resp;
         }
         var settings = _store.Load();
-        var structure = BuildStructure(_aio.Round);
+        var structure = BuildStructure(_aio.Round, FanSlots());
         foreach (var zone in ZoneResolution.Resolve(structure, settings))
         {
             resp.Devices.Add(BuildCard(structure, zone, settings));
@@ -63,14 +86,14 @@ public sealed class HydroShift2LightingDeviceProvider :
         var isOn = !settings.Devices.DisabledLightingDevices.Contains(zone.Id);
         settings.Devices.LightingDevicePrefs.TryGetValue(zone.Id, out var pref);
         settings.Lighting.DeviceLayouts.TryGetValue(zone.Id, out var layout);
-        var (defX, defY, defW, defH) = DefaultLayout;
+        var (defX, defY, defW, defH) = DefaultLayoutFor(zone.Id);
         return new LightingDevice
         {
             Id = zone.Id,
             DeviceKey = zone.DeviceKey,
             Name = zone.Name,
             Type = "ledstrip",
-            IconType = "aio",
+            IconType = FanSlotOf(zone.Id) >= 0 ? "fan" : "aio",
             LedsOn = isOn,
             Brightness = pref?.Brightness ?? 100,
             Hue = pref?.Hue ?? 0f,
@@ -125,7 +148,7 @@ public sealed class HydroShift2LightingDeviceProvider :
     });
 
     public IReadOnlyList<DeviceStructure> GetStructures() =>
-        IsConnected ? new[] { BuildStructure(_aio.Round) } : Array.Empty<DeviceStructure>();
+        IsConnected ? new[] { BuildStructure(_aio.Round, FanSlots()) } : Array.Empty<DeviceStructure>();
 
     public IReadOnlyList<DeviceFrame> BuildFrames(int startingIndex)
     {
@@ -134,12 +157,12 @@ public sealed class HydroShift2LightingDeviceProvider :
             return Array.Empty<DeviceFrame>();
         }
         var settings = _store.Load();
-        var frames = new List<DeviceFrame>(1);
+        var frames = new List<DeviceFrame>(1 + HydroShift2Protocol.FanSlots);
         var index = startingIndex;
-        foreach (var zone in ZoneResolution.Resolve(BuildStructure(_aio.Round), settings))
+        foreach (var zone in ZoneResolution.Resolve(BuildStructure(_aio.Round, FanSlots()), settings))
         {
             settings.Lighting.DeviceLayouts.TryGetValue(zone.Id, out var layout);
-            var (defX, defY, defW, defH) = DefaultLayout;
+            var (defX, defY, defW, defH) = DefaultLayoutFor(zone.Id);
             var x = layout?.X ?? defX;
             var y = layout?.Y ?? defY;
             var w = layout?.W ?? defW;
@@ -166,7 +189,7 @@ public sealed class HydroShift2LightingDeviceProvider :
         return frames;
     }
 
-    internal static DeviceStructure BuildStructure(bool round = false)
+    internal static DeviceStructure BuildStructure(bool round = false, IReadOnlyList<int>? fanSlots = null)
     {
         const int leds = HydroShift2Protocol.RingLedCount;
         var u = new float[leds];
@@ -203,6 +226,38 @@ public sealed class HydroShift2LightingDeviceProvider :
             LegacyZoneIndex = -1,
             Slices = { new ZoneSlice { Segment = 0, Start = 0, Count = leds } },
         });
+        // Each fan is its own 24-LED segment, in slot order; the writer lays them after the ring in one upload.
+        foreach (var slot in fanSlots ?? Array.Empty<int>())
+        {
+            var segment = structure.Segments.Count;
+            var fanU = new float[HydroShift2Protocol.FanLedCount];
+            var fanV = new float[HydroShift2Protocol.FanLedCount];
+            for (int i = 0; i < fanU.Length; i++)
+            {
+                (fanU[i], fanV[i]) = FanLedPosition(i);
+            }
+            var rawName = $"Fan {slot + 1}";
+            structure.Segments.Add(new StructureSegment
+            {
+                Index = segment,
+                Name = rawName,
+                LedCount = HydroShift2Protocol.FanLedCount,
+                FrameLedCount = HydroShift2Protocol.FanLedCount,
+                Resizable = false,
+                ZoneType = "linear",
+                DefaultU = fanU,
+                DefaultV = fanV,
+            });
+            structure.DefaultZones.Add(new DefaultZoneDef
+            {
+                Id = FanZoneId(slot),
+                Name = $"HydroShift II {rawName}",
+                RawName = rawName,
+                DeviceKey = deviceKey,
+                LegacyZoneIndex = -1,
+                Slices = { new ZoneSlice { Segment = segment, Start = 0, Count = HydroShift2Protocol.FanLedCount } },
+            });
+        }
         return structure;
     }
 
@@ -235,6 +290,15 @@ public sealed class HydroShift2LightingDeviceProvider :
         return (0.5f + (Radius * (float)Math.Cos(angle)), 0.5f + (Radius * (float)Math.Sin(angle)));
     }
 
-    /// <summary>A square on the effect canvas so the ring samples a spread of the effect rather than one patch.</summary>
-    private static (float X, float Y, float W, float H) DefaultLayout => (700f, 340f, 200f, 200f);
+    /// <summary>Where fan LED <paramref name="index"/> sits: evenly round the fan, LED 0 at the top, clockwise. The capture shows 24 LEDs per fan but not their physical order, so this is a placeholder the LED map editor can refine.</summary>
+    internal static (float U, float V) FanLedPosition(int index)
+    {
+        const float Radius = 0.42f;
+        var angle = (index / (double)HydroShift2Protocol.FanLedCount * 2.0 * Math.PI) - (Math.PI / 2.0);
+        return (0.5f + (Radius * (float)Math.Cos(angle)), 0.5f + (Radius * (float)Math.Sin(angle)));
+    }
+
+    /// <summary>A square on the effect canvas so the ring samples a spread of the effect rather than one patch; fans sit in the row the wireless link uses.</summary>
+    private static (float X, float Y, float W, float H) DefaultLayoutFor(string zoneId) =>
+        FanSlotOf(zoneId) is var slot and >= 0 ? Slv3LightingDeviceProvider.DefaultLayout(slot) : (700f, 340f, 200f, 200f);
 }
