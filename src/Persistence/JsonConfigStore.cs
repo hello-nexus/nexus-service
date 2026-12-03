@@ -572,6 +572,21 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         catch (Exception ex) { Console.Error.WriteLine($"[config-store] OnChanged handler threw: {ex.Message}"); }
     }
 
+    public bool TryUpdate(Func<NexusSettings, bool> mutator)
+    {
+        lock (_lock)
+        {
+            var doc = _cached ?? Load();
+            if (!mutator(doc)) return false;
+            _dirty = true;
+            ScheduleFlushLocked();
+        }
+        try
+        { OnChanged?.Invoke(); }
+        catch (Exception ex) { Console.Error.WriteLine($"[config-store] OnChanged handler threw: {ex.Message}"); }
+        return true;
+    }
+
     public void Read(Action<NexusSettings> reader)
     {
         lock (_lock)

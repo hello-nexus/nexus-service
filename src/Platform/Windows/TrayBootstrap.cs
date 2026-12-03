@@ -496,28 +496,56 @@ internal static class TrayBootstrap
         };
 
         // The tray item's checkmark follows the overlay switch: pushed on connect and on every change.
+        // Single-flight latest-value sender: one push runs at a time and re-reads the store before each, so the last
+        // push to complete always carries the current value, whatever order connects and changes arrive in.
         var perfOverlayGate = new object();
-        var lastPerfOverlay = trayStore.Load().PerfOverlay.Enabled;
-        helperRegistry.Connected += _ =>
+        var perfOverlaySending = false;
+        var perfOverlayAgain = false;
+        var perfOverlayForce = false;
+        bool? lastPerfOverlay = null;
+        void PushPerfOverlay(bool force)
         {
-            try { PerfOverlayCommands.PushStateAsync(helperRegistry, trayStore.Load().PerfOverlay.Enabled).ObserveFaults(); }
-            catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] push on connect failed: {ex.Message}"); }
-        };
-        trayStore.OnChanged += () =>
-        {
-            try
+            lock (perfOverlayGate)
             {
-                // Read the store inside the gate so concurrent change events push in order and the last push is the current value.
-                lock (perfOverlayGate)
+                perfOverlayForce |= force;
+                if (perfOverlaySending)
                 {
-                    var now = trayStore.Load().PerfOverlay.Enabled;
-                    if (now == lastPerfOverlay) return;
-                    lastPerfOverlay = now;
-                    PerfOverlayCommands.PushStateAsync(helperRegistry, now).ObserveFaults();
+                    perfOverlayAgain = true;
+                    return;
                 }
+                perfOverlaySending = true;
             }
-            catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] push failed: {ex.Message}"); }
-        };
+            _ = Task.Run(async () =>
+            {
+                while (true)
+                {
+                    bool value, send;
+                    lock (perfOverlayGate)
+                    {
+                        perfOverlayAgain = false;
+                        value = trayStore.Load().PerfOverlay.Enabled;
+                        send = perfOverlayForce || lastPerfOverlay != value;
+                        perfOverlayForce = false;
+                        if (send) lastPerfOverlay = value;
+                    }
+                    if (send)
+                    {
+                        try { await PerfOverlayCommands.PushStateAsync(helperRegistry, value).ConfigureAwait(false); }
+                        catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] push failed: {ex.Message}"); }
+                    }
+                    lock (perfOverlayGate)
+                    {
+                        if (!perfOverlayAgain)
+                        {
+                            perfOverlaySending = false;
+                            return;
+                        }
+                    }
+                }
+            });
+        }
+        helperRegistry.Connected += _ => PushPerfOverlay(force: true);
+        trayStore.OnChanged += () => PushPerfOverlay(force: false);
         helperRegistry.InboundEnvelope += (_, env) =>
         {
             if (env.Type != PerfOverlayCommands.ToggleType) return;

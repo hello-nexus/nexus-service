@@ -1,0 +1,78 @@
+using Nexus.Service.PerfOverlay;
+using Nexus.Service.Persistence;
+using Nexus.Service.Routes;
+
+namespace Nexus.Service.Tests.PerfOverlay;
+
+public sealed class PerfOverlayPresetRoutesTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "nexus-perf-overlay-presets-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly JsonConfigStore _store;
+    private int _changes;
+
+    public PerfOverlayPresetRoutesTests()
+    {
+        Directory.CreateDirectory(_dir);
+        _store = new JsonConfigStore(Path.Combine(_dir, "settings.json"));
+        _store.OnChanged += () => Interlocked.Increment(ref _changes);
+    }
+
+    public void Dispose()
+    {
+        _store.Dispose();
+        try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
+    }
+
+    [Fact]
+    public void A_rejected_update_writes_nothing_and_raises_nothing()
+    {
+        Assert.False(_store.TryUpdate(_ => false));
+        Assert.Equal(0, _changes);
+        Assert.True(_store.TryUpdate(s => { s.PerfOverlay.Enabled = true; return true; }));
+        Assert.Equal(1, _changes);
+        Assert.True(_store.Load().PerfOverlay.Enabled);
+    }
+
+    [Fact]
+    public void Unknown_and_built_in_ids_are_rejected_without_a_change_event()
+    {
+        Assert.False(PerfOverlayRoutes.RenameNamed(_store, "u-nope", "X"));
+        Assert.False(PerfOverlayRoutes.DeleteNamed(_store, "fps"));
+        Assert.Equal(0, _changes);
+    }
+
+    [Fact]
+    public void Two_concurrent_deletes_of_one_preset_succeed_exactly_once()
+    {
+        Assert.True(PerfOverlayRoutes.SaveNamed(_store, "Mine"));
+        var id = PerfOverlayRules.Normalized(_store.Load().PerfOverlay).SavedPresets[0].Id;
+        _changes = 0;
+        var results = new bool[8];
+        Parallel.For(0, results.Length, i => results[i] = PerfOverlayRoutes.DeleteNamed(_store, id));
+        Assert.Equal(1, results.Count(r => r));
+        Assert.Equal(1, _changes);
+        Assert.Empty(PerfOverlayRules.Normalized(_store.Load().PerfOverlay).SavedPresets);
+    }
+
+    [Fact]
+    public void Concurrent_saves_at_the_cap_add_exactly_one_and_report_the_rest_as_rejected()
+    {
+        for (var i = 0; i < PerfOverlayRules.MaxSavedPresets - 1; i++)
+            Assert.True(PerfOverlayRoutes.SaveNamed(_store, "p" + i));
+        _changes = 0;
+        var results = new bool[8];
+        Parallel.For(0, results.Length, i => results[i] = PerfOverlayRoutes.SaveNamed(_store, "race" + i));
+        Assert.Equal(1, results.Count(r => r));
+        Assert.Equal(1, _changes);
+        Assert.Equal(PerfOverlayRules.MaxSavedPresets, PerfOverlayRules.Normalized(_store.Load().PerfOverlay).SavedPresets.Count);
+    }
+
+    [Fact]
+    public void A_rename_changes_only_the_name_through_the_store()
+    {
+        Assert.True(PerfOverlayRoutes.SaveNamed(_store, "Old"));
+        var id = PerfOverlayRules.Normalized(_store.Load().PerfOverlay).SavedPresets[0].Id;
+        Assert.True(PerfOverlayRoutes.RenameNamed(_store, id, "New"));
+        Assert.Equal("New", PerfOverlayRules.Normalized(_store.Load().PerfOverlay).SavedPresets[0].Name);
+    }
+}
