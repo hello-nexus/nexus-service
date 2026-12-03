@@ -157,6 +157,8 @@ public class PerfOverlayRulesTests
         Assert.Equal("bar", detailed.Items.Single(i => i.Id == "gpu.vram").Show);
         Assert.Equal("bar", detailed.Items.Single(i => i.Id == "cpu.cores").Show);
         Assert.Equal("system.time", detailed.Items[^1].Id);
+        Assert.Equal(new[] { "gpu.load", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock", "gpu.power", "gpu.fan", "gpu.vram" }, Ids(detailed.Items.Take(8)));
+        Assert.Equal(new[] { "cpu.load", "cpu.temp", "cpu.clock", "cpu.power", "cpu.cores", "ram.used" }, Ids(detailed.Items.Skip(8).Take(6)));
 
         foreach (var id in PerfOverlayPresets.BuiltInIds)
         {

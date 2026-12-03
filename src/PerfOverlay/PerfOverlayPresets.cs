@@ -57,7 +57,7 @@ public static class PerfOverlayPresets
             "cpu.temp", "cpu.load", "cpu.clock", "cpu.power",
             "ram.used", "fps", "fps.low1", "fps.avg", "frametime:graph")),
         "detailed" => Look("stacked", Items(
-            "gpu.load:bar", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock", "gpu.power", "gpu.vram:bar", "gpu.fan",
+            "gpu.load:bar", "gpu.temp", "gpu.hotspot", "gpu.memtemp", "gpu.clock", "gpu.power", "gpu.fan", "gpu.vram:bar",
             "cpu.load:bar", "cpu.temp", "cpu.clock", "cpu.power", "cpu.cores:bar",
             "ram.used:bar",
             "fps", "fps.low1", "fps.avg", "frametime:graph",
