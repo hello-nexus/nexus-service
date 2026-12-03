@@ -21,6 +21,14 @@ runtime data directory).
   preference, applied through LibreHardwareMonitor's
   `StorageDevice.SmartUpdateCycleCount`. A SMART read is an ATA pass-through
   that reloads a parked head, which is why the interval is per drive.
+- Performance overlay (Windows, off by default): settings at `GET`/`POST
+  /perf-overlay` (`NexusSettings.PerfOverlay`, workstation-level), a 15 s live
+  preview lease at `POST /perf-overlay/preview` renewed by the open Settings
+  section, and `GET /overlay/perf` polled by nexus-overlay, which draws it
+  natively. The feed reuses the FPS ETW session (demand source `perf-overlay`,
+  dropped while off or hidden by the Ctrl+Alt+F10 shortcut) and a fixed
+  present-timestamp ring for frame times, average and 1% low; temperature
+  colors follow the built-in alert limits.
 - Each 1 Hz history sample, appended event, and privacy-session upsert also
   pushes live on the `monitoring/history-tail`, `monitoring/events`, and
   `monitoring/privacy` WebSocket topics, alongside HTTP polling.

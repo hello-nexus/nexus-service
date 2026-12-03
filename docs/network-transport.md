@@ -47,6 +47,12 @@ These route families landed after this document's prior pass. Their full
 endpoint lists are in `docs/openapi.json`; only transport-relevant behavior
 is called out here:
 
+- `/perf-overlay`, `/overlay/perf` (performance overlay, Windows) - the
+  Settings section renews `POST /perf-overlay/preview` while mounted (15 s
+  lease). nexus-overlay polls `GET /overlay/perf?frames=N&hotkey=<status>` at
+  the user's interval (250, 500 or 1000 ms) only while the overlay can show,
+  one small JSON per tick, and posts `POST /overlay/perf/hidden` when its
+  shortcut fires.
 - `/panel/streams/*` (streamed panels) - `GET /panel/streams/assignments` is a
   regular poll target; `POST /panel/streams/{sessionId}/ingest` is not
   request/reply, it is one long-lived chunked POST per stream session that

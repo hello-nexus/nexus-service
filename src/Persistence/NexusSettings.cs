@@ -62,6 +62,8 @@ public sealed class NexusSettings
     public FeaturesSettings Features { get; set; } = new();
     /// <summary>Sentry alert state: armed and the last alert time. NOT profile-scoped: it describes this workstation's lock state, not a persona.</summary>
     public SentrySettings Sentry { get; set; } = new();
+    /// <summary>The in-game performance overlay. NOT profile-scoped: workstation-level.</summary>
+    public PerfOverlaySettings PerfOverlay { get; set; } = new();
     /// <summary>Registered panel devices keyed by opaque deviceId. Each record carries the per-device layout + theme overrides + capabilities. NOT profile-scoped: device identity is hardware-level and survives profile switches.</summary>
     public Dictionary<string, Nexus.Service.Models.Panel.PanelDeviceRecord> PanelDevices { get; set; } = new();
     /// <summary>Written by the v29 migration, read to migrate profile files; null when nothing was paired.</summary>

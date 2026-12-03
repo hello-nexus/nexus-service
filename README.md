@@ -106,6 +106,7 @@ src/
   Reminders/           # reminder lists and items: local store (<NexusRoot>/reminders/reminders.json), atomic write-through
   Activity/            # screen time, app detection, audio analysis
   Games/  Fps/         # installed-game catalog, FPS capture and per-game sessions
+  PerfOverlay/         # in-game performance overlay (Windows): settings, preview lease, the feed nexus-overlay draws
   FocusModes/  Audio/  # focus modes; per-app volume mixer and audio playback
   Steam/ Discord/ Obs/ Twitch/ Klipy/ Integrations/   # third-party integrations (Klipy/ = GIF catalog, Integrations/ = Home Assistant)
   Diagnostics/         # event-log monitor, SMART/NVMe, GPU/cooling/memory checks, health model, support bundle

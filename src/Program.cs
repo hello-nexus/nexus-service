@@ -794,6 +794,7 @@ app.MapSentryEndpoints();
 app.MapPanelDeckEndpoints();
 app.MapStreamedPanelEndpoints();
 app.MapOverlayEndpoints();
+app.MapPerfOverlayEndpoints();
 app.MapWeatherEndpoints();
 app.MapCalendarEndpoints();
 app.MapReminderEndpoints();

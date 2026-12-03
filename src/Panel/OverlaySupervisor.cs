@@ -26,6 +26,7 @@ public sealed class OverlaySupervisor : BackgroundService
     private readonly Func<bool> _streamsWanted;
     private readonly Func<bool>? _identifyActive;
     private readonly Func<NexusSettings, bool>? _migrationCanAdvance;
+    private readonly Nexus.Service.PerfOverlay.PerfOverlayRuntime? _perfOverlay;
     private readonly SemaphoreSlim _wake = new(0, 1);
     private TimeSpan _backoff = MinBackoff;
     private DateTime _nextAttempt = DateTime.MinValue;
@@ -35,9 +36,10 @@ public sealed class OverlaySupervisor : BackgroundService
     /// <summary>Monotonic, so a wall-clock jump neither shortens nor stretches the migration bound.</summary>
     internal Func<long> MonoMs { get; set; } = () => Environment.TickCount64;
 
-    public OverlaySupervisor(IOverlayHost host, IConfigStore store, Func<bool> y70Present, Func<bool> streamsWanted, Func<bool>? identifyActive = null, Func<NexusSettings, bool>? migrationCanAdvance = null)
+    public OverlaySupervisor(IOverlayHost host, IConfigStore store, Func<bool> y70Present, Func<bool> streamsWanted, Func<bool>? identifyActive = null, Func<NexusSettings, bool>? migrationCanAdvance = null, Nexus.Service.PerfOverlay.PerfOverlayRuntime? perfOverlay = null)
     {
         _migrationCanAdvance = migrationCanAdvance;
+        _perfOverlay = perfOverlay;
         _host = host;
         _store = store;
         _y70Present = y70Present;
@@ -49,8 +51,9 @@ public sealed class OverlaySupervisor : BackgroundService
         => s.Overlay.Enabled == true && s.Overlay.HasWidgets && !s.Overlay.MigratedToPanels;
 
     // Pending legacy widgets need a host: the Windows migration waits for the monitor map it publishes.
-    public static bool Desired(NexusSettings s, bool y70Present, bool streamsWanted, bool migrationWantsHost = true)
-        => (LegacyPending(s) && migrationWantsHost)
+    public static bool Desired(NexusSettings s, bool y70Present, bool streamsWanted, bool migrationWantsHost = true, bool perfOverlayWanted = false)
+        => perfOverlayWanted
+           || (LegacyPending(s) && migrationWantsHost)
            || (s.Panel.AutoLaunch && y70Present)
            || streamsWanted
            || s.PanelDevices.Values.Any(r => !string.IsNullOrEmpty(r.DisplayId) && PanelHosting.IsOn(r));
@@ -62,6 +65,7 @@ public sealed class OverlaySupervisor : BackgroundService
 
         void Wake() { try { _wake.Release(); } catch (SemaphoreFullException) { } }
         _store.OnChanged += Wake;
+        _perfOverlay?.PreviewChanged += Wake;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -75,13 +79,14 @@ public sealed class OverlaySupervisor : BackgroundService
         finally
         {
             _store.OnChanged -= Wake;
+            _perfOverlay?.PreviewChanged -= Wake;
         }
     }
 
     internal void Reconcile(DateTime now)
     {
         var settings = _store.Load();
-        var desired = Desired(settings, _y70Present(), _streamsWanted(), MigrationWantsHost(settings));
+        var desired = Desired(settings, _y70Present(), _streamsWanted(), MigrationWantsHost(settings), PerfOverlayWanted(settings));
         if (desired && !_wasDesired) ResetBackoff();
         _wasDesired = desired;
 
@@ -101,6 +106,10 @@ public sealed class OverlaySupervisor : BackgroundService
         if (_host.Start()) _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, MaxBackoff.Ticks));
         else _backoff = MinBackoff;
     }
+
+    // The performance overlay is drawn only by the Windows host; it needs the process while on or previewing.
+    private bool PerfOverlayWanted(NexusSettings settings)
+        => OperatingSystem.IsWindows() && (settings.PerfOverlay.Enabled || _perfOverlay?.PreviewActive == true);
 
     // The term lapses after the migration's own grace, so an unresolvable target stops restarting the host.
     private bool MigrationWantsHost(NexusSettings settings)
