@@ -149,6 +149,15 @@ internal static class TrayBootstrap
                 catch (KeyNotFoundException) { /* stale id; ignore */ }
             });
 
+        // Same switch the Ctrl+Alt+F10 hotkey flips; an open Settings page refetches on prefs.
+        TrayIcon.ConfigurePerfOverlay(
+            isEnabled: () => store.Load().PerfOverlay.Enabled,
+            onToggle: () =>
+            {
+                store.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
+                PanelTopics.BroadcastPrefs(hub);
+            });
+
         TrayIcon.SetVisible(store.Load().Monitoring.ShowWindowsTrayIcon);
 
         store.OnChanged += () =>
@@ -484,6 +493,35 @@ internal static class TrayBootstrap
                 ServiceLog.Info($"[y70-sync] orientation re-assert requested='{orientation}' ok={res.Ok} detail='{res.Error}'");
             }
             catch (Exception ex) { Console.Error.WriteLine($"[y70-sync] initial orientation failed: {ex.Message}"); }
+        };
+
+        // The tray item's checkmark follows the overlay switch: pushed on connect and on every change.
+        var lastPerfOverlay = trayStore.Load().PerfOverlay.Enabled;
+        helperRegistry.Connected += _ =>
+        {
+            try { PerfOverlayCommands.PushStateAsync(helperRegistry, trayStore.Load().PerfOverlay.Enabled).ObserveFaults(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] push on connect failed: {ex.Message}"); }
+        };
+        trayStore.OnChanged += () =>
+        {
+            try
+            {
+                var now = trayStore.Load().PerfOverlay.Enabled;
+                if (now == lastPerfOverlay) return;
+                lastPerfOverlay = now;
+                PerfOverlayCommands.PushStateAsync(helperRegistry, now).ObserveFaults();
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] push failed: {ex.Message}"); }
+        };
+        helperRegistry.InboundEnvelope += (_, env) =>
+        {
+            if (env.Type != PerfOverlayCommands.ToggleType) return;
+            try
+            {
+                trayStore.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
+                PanelTopics.BroadcastPrefs(hub);
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] toggle failed: {ex.Message}"); }
         };
 
         helperRegistry.Connected += _ =>
