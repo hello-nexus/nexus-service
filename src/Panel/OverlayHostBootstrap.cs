@@ -68,18 +68,6 @@ internal static class OverlayHostBootstrap
                 catch { }
             };
         }
-#if WINDOWS
-        // Preview is not a settings edit, so the host is told directly.
-        var perfOverlay = app.Services.GetService<Nexus.Service.PerfOverlay.PerfOverlayRuntime>();
-        if (perfOverlay is not null && helperRegistry is not null)
-        {
-            perfOverlay.PreviewChanged += () =>
-            {
-                try { LifecycleCommands.NotifyOverlayPrefsChangedAsync(helperRegistry).ObserveFaults(); }
-                catch { }
-            };
-        }
-#endif
         store.OnChanged += () =>
         {
             try

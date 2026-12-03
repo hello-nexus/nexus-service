@@ -8,8 +8,6 @@ namespace Nexus.Service.Persistence;
 public sealed class PerfOverlaySettings
 {
     public bool Enabled { get; set; }
-    /// <summary>"games" (only while a game presents frames) or "always".</summary>
-    public string Show { get; set; } = "games";
     /// <summary>"top-left" | "top-right" | "bottom-left" | "bottom-right".</summary>
     public string Corner { get; set; } = "top-left";
     /// <summary>Stable display id; empty follows the game's display, else the primary.</summary>
@@ -24,7 +22,4 @@ public sealed class PerfOverlaySettings
     public bool ShowPower { get; set; } = true;
     public bool Plate { get; set; }
     public bool HideFromCapture { get; set; }
-    public int IntervalMs { get; set; } = 500;
-    /// <summary>Hidden with the show/hide shortcut while the feature stays on.</summary>
-    public bool Hidden { get; set; }
 }

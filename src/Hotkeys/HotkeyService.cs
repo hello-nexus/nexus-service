@@ -32,6 +32,7 @@ public sealed class HotkeyService : IHostedService, IDisposable
     private readonly IDeckActionExecutor _executor;
     private readonly MultiplexHub _hub;
     private readonly bool _macos;
+    private readonly bool _windows;
     private readonly SemaphoreSlim _reconcileGate = new(1, 1);
     private readonly object _stateLock = new();
 
@@ -53,18 +54,19 @@ public sealed class HotkeyService : IHostedService, IDisposable
     internal Func<HotkeyCombo, Task>? ReleaseModifiers { get; set; }
 
     public HotkeyService(IConfigStore store, IHotkeyRegistrar registrar, IDeckActionExecutor executor, MultiplexHub hub, Nexus.Service.Actions.SystemActions system)
-        : this(store, registrar, executor, hub, OperatingSystem.IsMacOS())
+        : this(store, registrar, executor, hub, OperatingSystem.IsMacOS(), OperatingSystem.IsWindows())
     {
         ReleaseModifiers = combo => ReleaseModifiersAsync(system, combo);
     }
 
-    internal HotkeyService(IConfigStore store, IHotkeyRegistrar registrar, IDeckActionExecutor executor, MultiplexHub hub, bool macos)
+    internal HotkeyService(IConfigStore store, IHotkeyRegistrar registrar, IDeckActionExecutor executor, MultiplexHub hub, bool macos, bool windows = false)
     {
         _store = store;
         _registrar = registrar;
         _executor = executor;
         _hub = hub;
         _macos = macos;
+        _windows = windows;
         _hub.RegisterSnapshotProvider(PanelTopics.Hotkeys, () => BuildEnvelope(BuildResponse()));
     }
 
@@ -245,7 +247,7 @@ public sealed class HotkeyService : IHostedService, IDisposable
     /// <summary>Re-creates or overwrites the built-in bindings with their defaults; custom bindings are untouched.</summary>
     public async Task ResetDefaultsAsync()
     {
-        var defaults = HotkeyDefaults.Build(_macos);
+        var defaults = HotkeyDefaults.Build(_macos, _windows);
         _store.Update(s =>
         {
             var list = s.Hotkeys.Bindings.ToList();
@@ -260,6 +262,7 @@ public sealed class HotkeyService : IHostedService, IDisposable
                 {
                     list.Add(d);
                 }
+                MarkSeeded(s.Hotkeys, d.Id);
             }
             s.Hotkeys.Bindings = list;
             s.Hotkeys.DefaultsSeeded = true;
@@ -402,25 +405,47 @@ public sealed class HotkeyService : IHostedService, IDisposable
         });
     }
 
+    /// <summary>Adds each built-in this install has not been given yet: all of them on the first run, a later addition once.</summary>
     internal void SeedDefaults()
     {
         _store.Update(s =>
         {
-            if (s.Hotkeys.DefaultsSeeded)
+            var hotkeys = s.Hotkeys;
+            var list = hotkeys.Bindings.ToList();
+            foreach (var d in HotkeyDefaults.Build(_macos, _windows))
             {
-                return;
-            }
-            var list = s.Hotkeys.Bindings.ToList();
-            foreach (var d in HotkeyDefaults.Build(_macos))
-            {
+                if (WasSeeded(hotkeys, d.Id))
+                {
+                    continue;
+                }
                 if (!list.Any(b => b.Id == d.Id))
                 {
+                    // A later addition must not take a combo the user already uses; it arrives unbound instead.
+                    if (hotkeys.DefaultsSeeded && list.Any(b => b.Enabled && b.Combo == d.Combo))
+                    {
+                        d.Combo = null;
+                    }
                     list.Add(d);
                 }
+                MarkSeeded(hotkeys, d.Id);
             }
-            s.Hotkeys.Bindings = list;
-            s.Hotkeys.DefaultsSeeded = true;
+            hotkeys.Bindings = list;
+            hotkeys.DefaultsSeeded = true;
         });
+    }
+
+    // The first seed covered every built-in but the later additions, which are recorded one by one.
+    private static bool WasSeeded(HotkeySettings hotkeys, string id)
+        => Array.IndexOf(HotkeyDefaults.AddedLater, id) >= 0
+            ? hotkeys.SeededLaterDefaults.Contains(id)
+            : hotkeys.DefaultsSeeded;
+
+    private static void MarkSeeded(HotkeySettings hotkeys, string id)
+    {
+        if (Array.IndexOf(HotkeyDefaults.AddedLater, id) >= 0 && !hotkeys.SeededLaterDefaults.Contains(id))
+        {
+            hotkeys.SeededLaterDefaults.Add(id);
+        }
     }
 
     private void Broadcast()

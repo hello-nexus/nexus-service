@@ -399,8 +399,6 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFeedResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
-[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayPreviewBody))]
-[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayHiddenBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.IdentifyDisplaysBody))]
 
 // Calendar

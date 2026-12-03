@@ -26,7 +26,6 @@ public sealed class OverlaySupervisor : BackgroundService
     private readonly Func<bool> _streamsWanted;
     private readonly Func<bool>? _identifyActive;
     private readonly Func<NexusSettings, bool>? _migrationCanAdvance;
-    private readonly Nexus.Service.PerfOverlay.PerfOverlayRuntime? _perfOverlay;
     private readonly SemaphoreSlim _wake = new(0, 1);
     private TimeSpan _backoff = MinBackoff;
     private DateTime _nextAttempt = DateTime.MinValue;
@@ -36,10 +35,9 @@ public sealed class OverlaySupervisor : BackgroundService
     /// <summary>Monotonic, so a wall-clock jump neither shortens nor stretches the migration bound.</summary>
     internal Func<long> MonoMs { get; set; } = () => Environment.TickCount64;
 
-    public OverlaySupervisor(IOverlayHost host, IConfigStore store, Func<bool> y70Present, Func<bool> streamsWanted, Func<bool>? identifyActive = null, Func<NexusSettings, bool>? migrationCanAdvance = null, Nexus.Service.PerfOverlay.PerfOverlayRuntime? perfOverlay = null)
+    public OverlaySupervisor(IOverlayHost host, IConfigStore store, Func<bool> y70Present, Func<bool> streamsWanted, Func<bool>? identifyActive = null, Func<NexusSettings, bool>? migrationCanAdvance = null)
     {
         _migrationCanAdvance = migrationCanAdvance;
-        _perfOverlay = perfOverlay;
         _host = host;
         _store = store;
         _y70Present = y70Present;
@@ -65,7 +63,6 @@ public sealed class OverlaySupervisor : BackgroundService
 
         void Wake() { try { _wake.Release(); } catch (SemaphoreFullException) { } }
         _store.OnChanged += Wake;
-        _perfOverlay?.PreviewChanged += Wake;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -79,7 +76,6 @@ public sealed class OverlaySupervisor : BackgroundService
         finally
         {
             _store.OnChanged -= Wake;
-            _perfOverlay?.PreviewChanged -= Wake;
         }
     }
 
@@ -107,9 +103,9 @@ public sealed class OverlaySupervisor : BackgroundService
         else _backoff = MinBackoff;
     }
 
-    // The performance overlay is drawn only by the Windows host; it needs the process while on or previewing.
-    private bool PerfOverlayWanted(NexusSettings settings)
-        => OperatingSystem.IsWindows() && (settings.PerfOverlay.Enabled || _perfOverlay?.PreviewActive == true);
+    // The performance overlay is drawn only by the Windows host; it needs the process while on.
+    private static bool PerfOverlayWanted(NexusSettings settings)
+        => OperatingSystem.IsWindows() && settings.PerfOverlay.Enabled;
 
     // The term lapses after the migration's own grace, so an unresolvable target stops restarting the host.
     private bool MigrationWantsHost(NexusSettings settings)

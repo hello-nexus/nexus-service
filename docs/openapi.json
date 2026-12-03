@@ -13344,34 +13344,6 @@
         }
       }
     },
-    "/perf-overlay/preview": {
-      "post": {
-        "tags": [
-          "Nexus"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "oneOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "$ref": "#/components/schemas/PerfOverlayPreviewBody"
-                  }
-                ]
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        }
-      }
-    },
     "/overlay/perf": {
       "get": {
         "tags": [
@@ -13389,43 +13361,8 @@
               ],
               "format": "int32"
             }
-          },
-          {
-            "name": "hotkey",
-            "in": "query",
-            "schema": {
-              "type": "string"
-            }
           }
         ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        }
-      }
-    },
-    "/overlay/perf/hidden": {
-      "post": {
-        "tags": [
-          "Nexus"
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "oneOf": [
-                  {
-                    "type": "null"
-                  },
-                  {
-                    "$ref": "#/components/schemas/PerfOverlayHiddenBody"
-                  }
-                ]
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "OK"
@@ -30420,14 +30357,6 @@
           }
         }
       },
-      "PerfOverlayPreviewBody": {
-        "type": "object",
-        "properties": {
-          "active": {
-            "type": "boolean"
-          }
-        }
-      },
       "PerfOverlaySettingsPatch": {
         "type": "object",
         "properties": {
@@ -30435,18 +30364,6 @@
             "type": [
               "null",
               "boolean"
-            ]
-          },
-          "hidden": {
-            "type": [
-              "null",
-              "boolean"
-            ]
-          },
-          "show": {
-            "type": [
-              "null",
-              "string"
             ]
           },
           "corner": {
@@ -30523,23 +30440,6 @@
               "null",
               "boolean"
             ]
-          },
-          "intervalMs": {
-            "pattern": "^-?(?:0|[1-9]\\d*)$",
-            "type": [
-              "null",
-              "integer",
-              "string"
-            ],
-            "format": "int32"
-          }
-        }
-      },
-      "PerfOverlayHiddenBody": {
-        "type": "object",
-        "properties": {
-          "hidden": {
-            "type": "boolean"
           }
         }
       }

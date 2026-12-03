@@ -2992,14 +2992,11 @@ public static class NexusServiceCollectionExtensions
                 return streams.GetAssignments().Assignments.Count > 0 || streams.MonitorProjectedPanelId() is not null;
             },
             () => sp.GetRequiredService<Nexus.Service.Panel.DisplayIdentifyService>().IsActive,
-            settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings),
-            sp.GetRequiredService<Nexus.Service.PerfOverlay.PerfOverlayRuntime>()));
-        services.AddSingleton<Nexus.Service.PerfOverlay.PerfOverlayRuntime>();
+            settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings)));
         services.AddSingleton(sp => new Nexus.Service.PerfOverlay.PerfOverlayFeed(
             sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),
             sp.GetRequiredService<Nexus.Service.Fps.IFpsProvider>(),
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
-            sp.GetRequiredService<Nexus.Service.PerfOverlay.PerfOverlayRuntime>(),
             sp.GetService<Nexus.Service.Activity.IFocusDetailsProvider>(),
             sp.GetService<Nexus.Service.Games.GameCatalog>()));
         services.AddSingleton<Nexus.Service.Panel.PanelPhonePairingService>();

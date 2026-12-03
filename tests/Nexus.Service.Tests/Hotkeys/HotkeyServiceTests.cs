@@ -68,7 +68,7 @@ public sealed class HotkeyServiceTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch { /* best-effort temp cleanup */ }
     }
 
-    private HotkeyService Service(bool macos = true) => new(_store, _registrar, _executor, _hub, macos);
+    private HotkeyService Service(bool macos = true, bool windows = false) => new(_store, _registrar, _executor, _hub, macos, windows);
 
     private static HotkeyBinding ActionBinding(string id, string? combo, bool enabled = true) => new()
     {
@@ -127,10 +127,110 @@ public sealed class HotkeyServiceTests : IDisposable
     [Fact]
     public void Defaults_use_ctrl_alt_on_windows()
     {
-        Service(macos: false).SeedDefaults();
+        Service(macos: false, windows: true).SeedDefaults();
         var combos = _store.Load().Hotkeys.Bindings.ToDictionary(b => b.Id, b => b.Combo);
         Assert.Equal("Ctrl+Alt+n", combos[HotkeyDefaults.ToggleWindow]);
         Assert.Equal("Ctrl+Alt+=", combos[HotkeyDefaults.BrightnessUp]);
+    }
+
+    [Fact]
+    public void The_performance_overlay_toggle_is_a_windows_default_on_ctrl_alt_f10()
+    {
+        Service(macos: false, windows: true).SeedDefaults();
+        var toggle = _store.Load().Hotkeys.Bindings.Single(b => b.Id == HotkeyDefaults.PerfOverlayToggle);
+        Assert.Equal(HotkeyCombo.Canonicalize("Ctrl+Alt+F10"), toggle.Combo);
+        Assert.True(toggle.Enabled);
+        Assert.Equal("perfOverlayToggle", toggle.Target.Action!.NexusAction!.Op);
+        Assert.Equal(new[] { HotkeyDefaults.PerfOverlayToggle }, _store.Load().Hotkeys.SeededLaterDefaults);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void The_performance_overlay_toggle_is_not_a_default_off_windows(bool macos)
+    {
+        Service(macos, windows: false).SeedDefaults();
+        Assert.DoesNotContain(_store.Load().Hotkeys.Bindings, b => b.Id == HotkeyDefaults.PerfOverlayToggle);
+    }
+
+    // An install seeded before the toggle existed: the first four built-ins, the flag set, nothing recorded.
+    private void SeedBeforeTheToggleExisted()
+    {
+        _store.Update(s =>
+        {
+            s.Hotkeys.Bindings = HotkeyDefaults.Build(macos: false, windows: false);
+            s.Hotkeys.DefaultsSeeded = true;
+        });
+    }
+
+    [Fact]
+    public async Task An_install_seeded_before_gets_the_later_default_once()
+    {
+        SeedBeforeTheToggleExisted();
+        await Service(macos: false).DeleteAsync(HotkeyDefaults.LightingToggle);
+        var service = Service(macos: false, windows: true);
+
+        service.SeedDefaults();
+        var bindings = _store.Load().Hotkeys.Bindings;
+        Assert.Single(bindings, b => b.Id == HotkeyDefaults.PerfOverlayToggle);
+        Assert.DoesNotContain(bindings, b => b.Id == HotkeyDefaults.LightingToggle);
+
+        service.SeedDefaults();
+        Assert.Single(_store.Load().Hotkeys.Bindings, b => b.Id == HotkeyDefaults.PerfOverlayToggle);
+    }
+
+    [Fact]
+    public async Task A_deleted_later_default_stays_deleted()
+    {
+        SeedBeforeTheToggleExisted();
+        var service = Service(macos: false, windows: true);
+        service.SeedDefaults();
+        await service.DeleteAsync(HotkeyDefaults.PerfOverlayToggle);
+
+        service.SeedDefaults();
+        Assert.DoesNotContain(_store.Load().Hotkeys.Bindings, b => b.Id == HotkeyDefaults.PerfOverlayToggle);
+    }
+
+    [Fact]
+    public async Task A_rebound_later_default_keeps_its_combo()
+    {
+        SeedBeforeTheToggleExisted();
+        var service = Service(macos: false, windows: true);
+        service.SeedDefaults();
+        var rebound = _store.Load().Hotkeys.Bindings.Single(b => b.Id == HotkeyDefaults.PerfOverlayToggle);
+        rebound.Combo = "Ctrl+Alt+F9";
+        Assert.Null(HotkeyService.Validate(rebound));
+        await service.UpsertAsync(rebound);
+
+        service.SeedDefaults();
+        Assert.Equal(HotkeyCombo.Canonicalize("Ctrl+Alt+F9"), _store.Load().Hotkeys.Bindings.Single(b => b.Id == HotkeyDefaults.PerfOverlayToggle).Combo);
+    }
+
+    [Fact]
+    public async Task A_later_default_whose_combo_is_taken_arrives_unbound()
+    {
+        SeedBeforeTheToggleExisted();
+        var custom = ActionBinding("custom:f10", "Ctrl+Alt+F10");
+        Assert.Null(HotkeyService.Validate(custom));
+        await Service(macos: false).UpsertAsync(custom);
+
+        Service(macos: false, windows: true).SeedDefaults();
+        var bindings = _store.Load().Hotkeys.Bindings;
+        Assert.Null(bindings.Single(b => b.Id == HotkeyDefaults.PerfOverlayToggle).Combo);
+        Assert.Equal(HotkeyCombo.Canonicalize("Ctrl+Alt+F10"), bindings.Single(b => b.Id == "custom:f10").Combo);
+    }
+
+    [Fact]
+    public async Task A_later_default_deleted_after_a_reset_stays_deleted()
+    {
+        var service = Service(macos: false);
+        service.SeedDefaults();
+        var windows = Service(macos: false, windows: true);
+        await windows.ResetDefaultsAsync();
+        await windows.DeleteAsync(HotkeyDefaults.PerfOverlayToggle);
+
+        windows.SeedDefaults();
+        Assert.DoesNotContain(_store.Load().Hotkeys.Bindings, b => b.Id == HotkeyDefaults.PerfOverlayToggle);
     }
 
     [Fact]

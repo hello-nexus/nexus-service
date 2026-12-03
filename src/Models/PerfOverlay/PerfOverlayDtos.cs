@@ -1,10 +1,8 @@
 namespace Nexus.Service.Models.PerfOverlay;
 
-/// <summary>GET /overlay/perf: one tick of the performance overlay, polled by nexus-overlay at the configured interval.</summary>
+/// <summary>GET /overlay/perf: one tick of the performance overlay, polled by nexus-overlay once a second.</summary>
 public sealed class PerfOverlayFeedResponse
 {
-    /// <summary>The Settings live-preview lease is active.</summary>
-    public bool Preview { get; set; }
     /// <summary>The focused window's exe resolves to an installed game.</summary>
     public bool Game { get; set; }
     public PerfOverlayDeviceDto? Gpu { get; set; }
@@ -56,9 +54,6 @@ public static class PerfOverlayLevels
 public sealed class PerfOverlayStateDto
 {
     public bool Enabled { get; set; }
-    public bool Preview { get; set; }
-    public bool Hidden { get; set; }
-    public string Show { get; set; } = "games";
     public string Corner { get; set; } = "top-left";
     public string DisplayId { get; set; } = "";
     public int ScalePercent { get; set; } = 100;
@@ -71,19 +66,14 @@ public sealed class PerfOverlayStateDto
     public bool ShowPower { get; set; } = true;
     public bool Plate { get; set; }
     public bool HideFromCapture { get; set; }
-    public int IntervalMs { get; set; } = 500;
 }
 
-/// <summary>GET /perf-overlay: the stored settings plus what this machine supports and what the host reported.</summary>
+/// <summary>GET /perf-overlay: the stored settings plus what this machine supports.</summary>
 public sealed class PerfOverlaySettingsResponse
 {
     public bool Supported { get; set; }
     public bool CaptureExclusionSupported { get; set; }
-    /// <summary>"" until the host reports, then "ok" | "in-use" | "failed".</summary>
-    public string HotkeyStatus { get; set; } = "";
     public bool Enabled { get; set; }
-    public bool Hidden { get; set; }
-    public string Show { get; set; } = "games";
     public string Corner { get; set; } = "top-left";
     public string DisplayId { get; set; } = "";
     public int ScalePercent { get; set; } = 100;
@@ -96,15 +86,12 @@ public sealed class PerfOverlaySettingsResponse
     public bool ShowPower { get; set; } = true;
     public bool Plate { get; set; }
     public bool HideFromCapture { get; set; }
-    public int IntervalMs { get; set; } = 500;
 }
 
 /// <summary>POST /perf-overlay: only the fields present change.</summary>
 public sealed class PerfOverlaySettingsPatch
 {
     public bool? Enabled { get; set; }
-    public bool? Hidden { get; set; }
-    public string? Show { get; set; }
     public string? Corner { get; set; }
     public string? DisplayId { get; set; }
     public int? ScalePercent { get; set; }
@@ -117,17 +104,4 @@ public sealed class PerfOverlaySettingsPatch
     public bool? ShowPower { get; set; }
     public bool? Plate { get; set; }
     public bool? HideFromCapture { get; set; }
-    public int? IntervalMs { get; set; }
-}
-
-/// <summary>POST /perf-overlay/preview: renew (true) or end (false) the live-preview lease.</summary>
-public sealed class PerfOverlayPreviewBody
-{
-    public bool Active { get; set; }
-}
-
-/// <summary>POST /overlay/perf/hidden: the host's show/hide shortcut fired.</summary>
-public sealed class PerfOverlayHiddenBody
-{
-    public bool Hidden { get; set; }
 }

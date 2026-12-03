@@ -47,12 +47,12 @@ These route families landed after this document's prior pass. Their full
 endpoint lists are in `docs/openapi.json`; only transport-relevant behavior
 is called out here:
 
-- `/perf-overlay`, `/overlay/perf` (performance overlay, Windows) - the
-  Settings section renews `POST /perf-overlay/preview` while mounted (15 s
-  lease). nexus-overlay polls `GET /overlay/perf?frames=N&hotkey=<status>` at
-  the user's interval (250, 500 or 1000 ms) only while the overlay can show,
-  one small JSON per tick, and posts `POST /overlay/perf/hidden` when its
-  shortcut fires.
+- `/perf-overlay`, `/overlay/perf` (performance overlay, Windows) -
+  nexus-overlay polls `GET /overlay/perf?frames=N` once a second while the
+  feature is on, one small JSON per tick (N is the frame-time graph's width in
+  pixels, at most 512). The Ctrl+Alt+F10 built-in hotkey flips the same
+  setting as the Settings switch and publishes `prefs`, so an open Settings
+  page refetches `GET /perf-overlay`.
 - `/panel/streams/*` (streamed panels) - `GET /panel/streams/assignments` is a
   regular poll target; `POST /panel/streams/{sessionId}/ingest` is not
   request/reply, it is one long-lived chunked POST per stream session that
@@ -264,7 +264,7 @@ Other slow / event-driven topics (e.g. `prefs`, `lighting`, `cooling`,
 | `benchmark/{runId}` | `BenchmarkRunner` | provider progress, documented around `500 ms` | Benchmark view | Benchmark progress and terminal state. |
 | `audio` | `IBeatsProvider.OnBeat`, broadcast from `AppBootstrap` | event-driven while audio capture is running | Lighting view audio preview | Audio level/bass/mid/high/beat/spectrum snapshot for shader preview. |
 | `panel/phone/presence` | subscription-count topic | no payload today | phone panel subscribes | Lets `/panel/status` count connected phone remotes. |
-| `prefs` | event-driven on every `POST /preferences` and `POST /profiles/{id}/switch` | `{revision: long}` | panel `usePanelTheme`, anything that reads global `Ui*` settings | Push-driven refetch. |
+| `prefs` | event-driven on every `POST /preferences` and `POST /profiles/{id}/switch`, and when the performance overlay hotkey flips the overlay | `{revision: long}` | panel `usePanelTheme`, anything that reads global `Ui*` settings | Push-driven refetch. |
 | `lighting` | event-driven on every `/lighting/*` mutation | `{revision: long}` | `LightingQuickWidget` and any future cross-device lighting subscriber | Push-driven refetch; replaces the prior 4s `setInterval(hydrate)` poll. |
 | `lighting/mapping-applied` | event-driven when a community mapping auto-applies to a first-seen device | mapping payload rides the frame directly | `MappingAppliedToasts` | Toast + one-click undo; fires alongside a regular `lighting` broadcast for state refetch. |
 | `cooling` | event-driven on every `/cooling/*` mutation | `{revision: long}` | `CoolingQuickWidget` | Push-driven refetch; replaces the prior 2s `setInterval(refresh)` poll. Distinct from `cooling-realtime` above. |

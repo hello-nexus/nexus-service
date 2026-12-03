@@ -19,7 +19,6 @@ public sealed class PerfOverlayFeed
     private readonly ISensorProvider _sensors;
     private readonly IFpsProvider _fps;
     private readonly IConfigStore _store;
-    private readonly PerfOverlayRuntime _runtime;
     private readonly IFocusDetailsProvider? _focus;
     private readonly GameCatalog? _catalog;
     private readonly object _gameGate = new();
@@ -28,27 +27,24 @@ public sealed class PerfOverlayFeed
     private long _lastExeCheckMs;
     private const long GameRecheckMs = 30_000;
 
-    public PerfOverlayFeed(ISensorProvider sensors, IFpsProvider fps, IConfigStore store, PerfOverlayRuntime runtime,
+    public PerfOverlayFeed(ISensorProvider sensors, IFpsProvider fps, IConfigStore store,
         IFocusDetailsProvider? focus = null, GameCatalog? catalog = null)
     {
         _sensors = sensors;
         _fps = fps;
         _store = store;
-        _runtime = runtime;
         _focus = focus;
         _catalog = catalog;
         _store.OnChanged += UpdateDemand;
-        _runtime.PreviewChanged += UpdateDemand;
     }
 
-    /// <summary>Asks for fps capture while the overlay is on and not hidden by its shortcut (or previewing), and something it shows reads fps.</summary>
+    /// <summary>Asks for fps capture while the overlay is on and something it shows reads fps.</summary>
     public void UpdateDemand()
     {
         try
         {
             var s = PerfOverlayRules.Normalized(_store.Load().PerfOverlay);
-            var preview = _runtime.PreviewActive;
-            _fps.SetDemand(FpsDemandSource, preview || (s.Enabled && !s.Hidden && PerfOverlayRules.WantsFps(s)));
+            _fps.SetDemand(FpsDemandSource, s.Enabled && PerfOverlayRules.WantsFps(s));
         }
         catch { }
     }
@@ -57,10 +53,9 @@ public sealed class PerfOverlayFeed
     {
         var root = _store.Load();
         var s = PerfOverlayRules.Normalized(root.PerfOverlay);
-        var preview = _runtime.PreviewActive;
         UpdateDemand();
-        var response = new PerfOverlayFeedResponse { Preview = preview };
-        if (!s.Enabled && !preview)
+        var response = new PerfOverlayFeedResponse();
+        if (!s.Enabled)
             return response;
 
         response.Game = FocusedIsGame();
