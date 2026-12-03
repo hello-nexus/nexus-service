@@ -100,8 +100,10 @@ public class HydroShift2FanRgbTests
         Assert.Equal("9f005fdf001fbf003f7f007f", Convert.ToHexString(frames.AsSpan(24 * 3, 12)).ToLowerInvariant());
     }
 
-    [Fact]
-    public void The_writers_static_red_scene_with_three_fans_is_the_captured_upload()
+    [Theory]
+    [InlineData(RedHex, "#ED090D")]
+    [InlineData(BlueHex, "#0015FF")]
+    public void The_writers_static_scene_with_three_fans_is_the_captured_upload(string capturedHex, string color)
     {
         // L-Connect's scene: ring off, all fans one static color at full level. The ring effects' own
         // full-level scaling trims a channel by one, so the input is the color that scales to the captured one.
@@ -109,13 +111,13 @@ public class HydroShift2FanRgbTests
         settings.Devices.DisabledLightingDevices = new List<string> { HydroShift2LightingDeviceProvider.RingZoneId };
         var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => true, out var total);
 
-        var (upload, count, interval) = HydroShift2LightingFrameWriter.BuildEffectUpload(settings, Static("#ED090D"), blocks, total, NoHold);
+        var (upload, count, interval) = HydroShift2LightingFrameWriter.BuildEffectUpload(settings, Static(color), blocks, total, NoHold);
 
-        var (frames, capturedCount, capturedInterval, capturedLeds) = Decode(RedHex);
+        var (frames, capturedCount, capturedInterval, capturedLeds) = Decode(capturedHex);
         Assert.Equal((capturedCount, capturedInterval, capturedLeds), (count, (int)interval, total));
         Assert.Equal(frames, upload);
         var payload = HydroShift2Protocol.EncodeRing(upload, count, interval, 5, total).AsSpan(512).ToArray();
-        Assert.Equal(Convert.FromHexString(RedHex)[^4..], payload[^4..]);
+        Assert.Equal(Convert.FromHexString(capturedHex)[^4..], payload[^4..]);
         Assert.Equal(frames, TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data);
     }
 
@@ -212,21 +214,24 @@ public class HydroShift2FanRgbTests
     }
 
     [Fact]
-    public void A_disabled_fan_is_dark_inside_the_loop_upload()
+    public void A_disabled_fan_is_dark_inside_the_loop_upload_through_the_real_zone_selection()
     {
         var settings = new NexusSettings();
+        settings.Devices.DisabledLightingDevices = new List<string> { HydroShift2LightingDeviceProvider.FanZoneId(1) };
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => true, out var total);
+        var plan = HydroShift2LightingFrameWriter.PlanCanvas(settings, blocks, NoHold, _ => true);
+        Assert.False(plan.Live);
         var raw = Enumerable.Range(0, 40).Select(_ => Enumerable.Repeat((byte)9, 24 * 3).ToArray()).ToList();
-        var sources = new[]
-        {
-            new HydroShift2LightingFrameWriter.LoopSource("ring", 0, 24, raw),
-            new HydroShift2LightingFrameWriter.LoopSource("fan3", 72, 24, raw),
-        };
+        var sources = HydroShift2LightingFrameWriter.LoopBlocks(blocks, plan.Ids)
+            .Select(b => new HydroShift2LightingFrameWriter.LoopSource(b.Id, b.Offset, b.Leds, raw))
+            .ToArray();
 
-        var built = HydroShift2LightingFrameWriter.BuildLoop(settings, sources, 96, MasterBrightness.Resolve(settings));
+        var built = HydroShift2LightingFrameWriter.BuildLoop(settings, sources, total, MasterBrightness.Resolve(settings));
 
-        var frame = built.Upload.AsSpan(0, 96 * 3).ToArray();
+        var frame = built.Upload.AsSpan(0, total * 3).ToArray();
         Assert.Equal(9, frame[0]);
-        Assert.All(frame[(24 * 3)..(72 * 3)], v => Assert.Equal(0, v));
+        Assert.Equal(9, frame[24 * 3]);
+        Assert.All(frame[(48 * 3)..(72 * 3)], v => Assert.Equal(0, v));
         Assert.Equal(9, frame[72 * 3]);
     }
 
@@ -268,6 +273,9 @@ public class HydroShift2FanRgbTests
 
         Assert.True(HydroShift2LightingFrameWriter.NothingRemembered(blocks, hold, new Dictionary<string, byte[]>()));
         Assert.False(HydroShift2LightingFrameWriter.NothingRemembered(blocks, NoHold, new Dictionary<string, byte[]>()));
+        // A fan with nothing remembered is only dark; it never stops the upload.
+        var fanHold = new HashSet<string> { HydroShift2LightingDeviceProvider.FanZoneId(0) };
+        Assert.False(HydroShift2LightingFrameWriter.NothingRemembered(blocks, fanHold, new Dictionary<string, byte[]>()));
     }
 
     [Fact]

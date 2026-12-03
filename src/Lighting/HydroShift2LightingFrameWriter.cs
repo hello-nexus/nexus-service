@@ -154,12 +154,12 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         return hold;
     }
 
-    /// <summary>True when a zone in <paramref name="hold"/> has no remembered frame: nothing may be uploaded then, so a zone that was never written is never written.</summary>
+    /// <summary>True when the ring is in <paramref name="hold"/> with no remembered frame: nothing may be uploaded then, so a ring that was never written is never written. A fan in that state is simply dark.</summary>
     internal static bool NothingRemembered(IReadOnlyList<Block> blocks, IReadOnlySet<string> hold, IReadOnlyDictionary<string, byte[]> sent)
     {
         foreach (var block in blocks)
         {
-            if (hold.Contains(block.Id) && !sent.ContainsKey(block.Id))
+            if (block.Id == HydroShift2LightingDeviceProvider.RingZoneId && hold.Contains(block.Id) && !sent.ContainsKey(block.Id))
             {
                 return true;
             }
@@ -167,7 +167,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         return false;
     }
 
-    /// <summary>Gives each zone in <paramref name="hold"/> its last sent frame on every frame of the upload; a zone with none stays dark and <see cref="NothingRemembered"/> stops the upload.</summary>
+    /// <summary>Gives each zone in <paramref name="hold"/> its last sent frame on every frame of the upload; a zone with none stays dark, and for the ring <see cref="NothingRemembered"/> stops the upload.</summary>
     internal static void FillHeld(
         byte[] upload, int count, int total, IReadOnlyList<Block> blocks, IReadOnlySet<string> hold, IReadOnlyDictionary<string, byte[]> sent)
     {
@@ -206,7 +206,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             if (!_heldWarned)
             {
                 _heldWarned = true;
-                ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] a zone under another app's control has nothing remembered; nothing is uploaded until it does");
+                ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] the ring is uncontrolled and has nothing remembered; nothing is uploaded until it does");
             }
             return false;
         }
@@ -302,43 +302,30 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     private void TickLive(NexusSettings settings, Block[] blocks, int total, IReadOnlySet<string> hold)
     {
-        var sources = new DeviceFrame?[blocks.Length];
-        var keep = hold;
-        for (int i = 0; i < blocks.Length; i++)
+        var upload = new byte[total * 3];
+        foreach (var block in blocks)
         {
-            var id = blocks[i].Id;
+            var (id, offset, leds) = block;
             if (hold.Contains(id))
             {
                 continue;
             }
-            sources[i] = Array.Find(_engine.Devices, d => d.Id == id);
-            if (sources[i] is null)
+            var slice = upload.AsSpan(offset * 3, leds * 3);
+            var source = Array.Find(_engine.Devices, d => d.Id == id);
+            if (source is null)
             {
-                // A zone the engine does not list yet (a fan that just reported) keeps its last bytes, or black, rather than holding the others back.
-                if (ReferenceEquals(keep, hold))
+                // A zone the engine does not list yet (a fan that just reported) keeps its last frame, or stays dark, and never holds the upload back.
+                if (_sent.TryGetValue(id, out var last))
                 {
-                    keep = new HashSet<string>(hold);
+                    last.CopyTo(slice);
                 }
-                ((HashSet<string>)keep).Add(id);
                 if (_missingLogged.Add(id))
                 {
-                    ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] {id} is not in the engine yet; its LEDs keep their last colors");
+                    ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] {id} is not listed by the engine; its LEDs keep their last colors");
                 }
-            }
-            else
-            {
-                _missingLogged.Remove(id);
-            }
-        }
-        var upload = new byte[total * 3];
-        for (int i = 0; i < blocks.Length; i++)
-        {
-            var (id, offset, leds) = blocks[i];
-            if (sources[i] is not { } source)
-            {
                 continue;
             }
-            var slice = upload.AsSpan(offset * 3, leds * 3);
+            _missingLogged.Remove(id);
             if (!settings.Devices.DisabledLightingDevices.Contains(id))
             {
                 ToRing(settings, id, source.LedBytes, slice);
@@ -354,11 +341,11 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 _engine.Live.ReportSolid(id, 0, 0, 0, leds);
             }
         }
-        Send(upload, 1, 1, total, blocks, keep);
+        Send(upload, 1, 1, total, blocks, hold);
     }
 
-    /// <summary>Renders the effect ahead once per change of effect, layout or colour settings, and uploads it as a loop.</summary>
-    private void TickLoop(NexusSettings settings, Block[] blocks, int total, string[] ids, IReadOnlySet<string> hold)
+    /// <summary>The zones a render-ahead covers, in upload order: <paramref name="blocks"/> narrowed to <paramref name="ids"/>.</summary>
+    internal static List<Block> LoopBlocks(IReadOnlyList<Block> blocks, string[] ids)
     {
         var loopBlocks = new List<Block>(ids.Length);
         foreach (var block in blocks)
@@ -367,9 +354,27 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             {
                 loopBlocks.Add(block);
             }
-            else if (!hold.Contains(block.Id) && _engine.Live.Enabled)
+        }
+        return loopBlocks;
+    }
+
+    internal IReadOnlyDictionary<string, byte[]> Sent => _sent;
+
+    /// <summary>Runs one lighting tick now.</summary>
+    internal void RunTick() => Tick();
+
+    /// <summary>Renders the effect ahead once per change of effect, layout or colour settings, and uploads it as a loop.</summary>
+    private void TickLoop(NexusSettings settings, Block[] blocks, int total, string[] ids, IReadOnlySet<string> hold)
+    {
+        var loopBlocks = LoopBlocks(blocks, ids);
+        if (_engine.Live.Enabled)
+        {
+            foreach (var block in blocks)
             {
-                _engine.Live.ReportSolid(block.Id, 0, 0, 0, block.Leds);
+                if (!hold.Contains(block.Id) && Array.IndexOf(ids, block.Id) < 0)
+                {
+                    _engine.Live.ReportSolid(block.Id, 0, 0, 0, block.Leds);
+                }
             }
         }
         ReportLoop();

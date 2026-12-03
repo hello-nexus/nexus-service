@@ -3,9 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using Nexus.Service.Cooling;
+using Nexus.Service.Devices;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Peripherals.LianLiWireless;
+using Nexus.Service.Persistence;
 using Xunit;
 
 namespace Nexus.Service.Tests.BulkPanels;
@@ -358,6 +360,95 @@ public class HydroShift2Tests
 
         Assert.False(aio.FanPresent(0));
         Assert.Equal(-1, aio.HighestFanSlot());
+    }
+
+    private static (Nexus.Service.Lighting.HydroShift2LightingFrameWriter Writer, HydroShift2Aio Aio, FirmwarePipe Pipe, NexusSettings Settings) WriterWithFans()
+    {
+        var (aio, pipe) = Attached();
+        pipe.ParamsHex = ThreeFanParamsHex;
+        aio.Tick(10_000);
+        var store = new TestableConfigStore(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hs2-writer-" + Guid.NewGuid().ToString("N") + ".json"));
+        var settings = store.Load();
+        settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2RingEffects.Static, Colors = new List<string> { "#FF0000" } };
+        var writer = new Nexus.Service.Lighting.HydroShift2LightingFrameWriter(new Nexus.Service.Lighting.Engine.LightingEngine(), aio, store, new Nexus.Service.Lighting.Np50IdentifyTracker());
+        pipe.Writes.Clear();
+        return (writer, aio, pipe, settings);
+    }
+
+    private static List<byte[]> Uploads(FirmwarePipe pipe) =>
+        pipe.Writes.Where(w => Decrypt(w)[0] == HydroShift2Protocol.CommandPushRgb).ToList();
+
+    private static byte[] FirstFrame(byte[] upload)
+    {
+        var payload = upload.AsSpan(512).ToArray();
+        return TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data[..(96 * 3)];
+    }
+
+    [Fact]
+    public void An_uncontrolled_fan_with_nothing_remembered_still_uploads_with_its_slot_dark()
+    {
+        var (writer, aio, pipe, settings) = WriterWithFans();
+        settings.Devices.UncontrolledLightingDevices = new List<string> { Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(0) };
+
+        writer.RunTick();
+        aio.Tick(20_000);
+
+        var frame = FirstFrame(Assert.Single(Uploads(pipe)));
+        Assert.Contains(frame[..(24 * 3)], v => v > 0);
+        Assert.All(frame[(24 * 3)..(48 * 3)], v => Assert.Equal(0, v));
+        Assert.Contains(frame[(48 * 3)..], v => v > 0);
+    }
+
+    [Fact]
+    public void An_uncontrolled_ring_with_nothing_remembered_uploads_nothing()
+    {
+        var (writer, aio, pipe, settings) = WriterWithFans();
+        settings.Devices.UncontrolledLightingDevices = new List<string> { Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId };
+
+        writer.RunTick();
+        aio.Tick(20_000);
+
+        Assert.Empty(Uploads(pipe));
+        Assert.DoesNotContain(Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId, writer.Sent.Keys);
+    }
+
+    [Fact]
+    public void What_was_sent_is_remembered_across_ticks_and_an_uncontrolled_ring_then_keeps_it()
+    {
+        var (writer, aio, pipe, settings) = WriterWithFans();
+        writer.RunTick();
+        aio.Tick(20_000);
+        var red = FirstFrame(Assert.Single(Uploads(pipe)));
+        Assert.Equal(254, red[0]);
+        Assert.Equal(254, writer.Sent[Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId][0]);
+
+        settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2RingEffects.Static, Colors = new List<string> { "#0000FF" } };
+        settings.Devices.UncontrolledLightingDevices = new List<string> { Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId };
+        writer.RunTick();
+        aio.Tick(30_000);
+
+        var second = FirstFrame(Uploads(pipe)[1]);
+        Assert.Equal(red[..(24 * 3)], second[..(24 * 3)]);
+        Assert.Equal(0, second[24 * 3]);
+        Assert.True(second[(24 * 3) + 2] > 0);
+    }
+
+    [Fact]
+    public void An_upload_the_encoder_refuses_is_dropped_without_a_hold_on_the_next_one()
+    {
+        var (aio, pipe) = Attached();
+        var random = new Random(5);
+        var tooBig = new byte[160 * 96 * 3];
+        random.NextBytes(tooBig);
+        aio.SetRingAnimation(tooBig, 160, 100);
+
+        aio.Tick(10_000);
+        aio.Tick(60_000);
+
+        Assert.Empty(Uploads(pipe));
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(62_000);
+        Assert.Single(Uploads(pipe));
     }
 
     [Fact]

@@ -70,6 +70,7 @@ public sealed class HydroShift2Aio : BackgroundService
     private int _ringLeds = HydroShift2Protocol.RingLedCount;
     private byte _ringInterval;
     private bool _ringDirty;
+    private bool _ringRefusedLogged;
 
     private long _lastParamsAt;
     private long _lastPumpFanAt;
@@ -457,11 +458,17 @@ public sealed class HydroShift2Aio : BackgroundService
         {
             sent = _hub.Exchange(pipe => _driver.PushRing(pipe, ring, frames, interval, leds), false);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
-            // An upload the encoder refuses (too large to compress) must not drop the ring for good.
-            ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] ring upload failed: {ex.Message}");
+            // The encoder refused this upload (too large to compress). Retrying it unchanged cannot work, and the unit was never asked, so no backoff either.
+            if (!_ringRefusedLogged)
+            {
+                _ringRefusedLogged = true;
+                ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] ring upload dropped: {ex.Message}");
+            }
+            return;
         }
+        _ringRefusedLogged = false;
         if (sent)
         {
             _ringRetryMs = 0;
