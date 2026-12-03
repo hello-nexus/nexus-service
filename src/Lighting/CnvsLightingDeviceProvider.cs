@@ -170,7 +170,7 @@ public sealed class CnvsLightingDeviceProvider :
 
     // ── IDeviceStructureSource ──
 
-    /// <summary>One structure for the single card so the LED map editor resolves the mat's LED space; one fixed segment, no authored geometry, so the resolver's linear default applies.</summary>
+    /// <summary>One structure for the single card so the LED map editor resolves the mat's LED space; one fixed segment carrying the ring default positions.</summary>
     public IReadOnlyList<DeviceStructure> GetStructures()
     {
         if (!_hub.IsConnected || string.IsNullOrEmpty(_hub.DeviceId))
@@ -180,6 +180,12 @@ public sealed class CnvsLightingDeviceProvider :
         var id = _hub.DeviceId;
         var key = DeviceKeyOf(_hub.ProductId);
         var structure = new DeviceStructure { DeviceId = id, Name = "HYTE CNVS", DeviceKey = key, Partitionable = false };
+        var u = new float[CnvsHub.LedCount];
+        var v = new float[CnvsHub.LedCount];
+        for (var i = 0; i < u.Length; i++)
+        {
+            (u[i], v[i]) = RingPosition(i);
+        }
         structure.Segments.Add(new StructureSegment
         {
             Index = 0,
@@ -188,6 +194,8 @@ public sealed class CnvsLightingDeviceProvider :
             FrameLedCount = CnvsHub.LedCount,
             Resizable = false,
             ZoneType = "linear",
+            DefaultU = u,
+            DefaultV = v,
         });
         structure.DefaultZones.Add(new DefaultZoneDef
         {
@@ -239,11 +247,33 @@ public sealed class CnvsLightingDeviceProvider :
         return new[] { _frame };
     }
 
-    /// <summary>Default canvas placement for the CNVS mat. Placed below the
-    /// MiniHub row so the three HYTE-device families coexist on a typical
-    /// canvas. User can drag and persist.</summary>
+    // LEDs per edge in wire order, clockwise from the top-left corner seen
+    // from above: top, right, bottom, left.
+    private static readonly int[] EdgeLedCounts = { 21, 3, 21, 5 };
+
+    /// <summary>Where LED <paramref name="index"/> sits on the mat's rectangular ring, as a fraction of the mat: wire order runs clockwise from the top-left corner (control box end cap), each edge's LEDs evenly spaced and inset by half a step so none sit on a corner.</summary>
+    internal static (float U, float V) RingPosition(int index)
+    {
+        var edge = 0;
+        var k = index;
+        while (edge < EdgeLedCounts.Length - 1 && k >= EdgeLedCounts[edge])
+        {
+            k -= EdgeLedCounts[edge];
+            edge++;
+        }
+        var t = (k + 0.5f) / EdgeLedCounts[edge];
+        return edge switch
+        {
+            0 => (t, 0f),
+            1 => (1f, t),
+            2 => (1f - t, 1f),
+            _ => (0f, 1f - t),
+        };
+    }
+
+    /// <summary>Default canvas placement for the CNVS mat: the real 900 x 370 mm outline, centered on the default canvas. User can drag and persist.</summary>
     private static (float x, float y, float w, float h) DefaultCnvsLayout()
     {
-        return (40f, 640f, 360f, 70f);
+        return (50f, 115f, 900f, 370f);
     }
 }
