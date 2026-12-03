@@ -7,8 +7,6 @@ namespace Nexus.Service.Tests.Cnvs;
 
 public class CnvsRingLayoutTests
 {
-    // Zero-based wire index: 21 top (left to right), 3 right (top to bottom),
-    // 21 bottom (right to left), 5 left (bottom to top).
     [Theory]
     [InlineData(0, 0.5f / 21f, 0f)]
     [InlineData(10, 10.5f / 21f, 0f)]

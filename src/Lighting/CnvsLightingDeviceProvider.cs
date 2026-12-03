@@ -248,7 +248,7 @@ public sealed class CnvsLightingDeviceProvider :
     }
 
     // LEDs per edge in wire order, clockwise from the top-left corner seen
-    // from above: top, right, bottom, left.
+    // from above: top, right, bottom, left. This is the measured physical order.
     private static readonly int[] EdgeLedCounts = { 21, 3, 21, 5 };
 
     /// <summary>Where LED <paramref name="index"/> sits on the mat's rectangular ring, as a fraction of the mat: wire order runs clockwise from the top-left corner (control box end cap), each edge's LEDs evenly spaced and inset by half a step so none sit on a corner.</summary>
@@ -271,9 +271,11 @@ public sealed class CnvsLightingDeviceProvider :
         };
     }
 
-    /// <summary>Default canvas placement for the CNVS mat: the real 900 x 370 mm outline, centered on the default canvas. User can drag and persist.</summary>
+    /// <summary>Default canvas placement for the CNVS mat. Placed below the
+    /// MiniHub row so the three HYTE-device families coexist on a typical
+    /// canvas. User can drag and persist.</summary>
     private static (float x, float y, float w, float h) DefaultCnvsLayout()
     {
-        return (50f, 115f, 900f, 370f);
+        return (40f, 640f, 360f, 70f);
     }
 }
