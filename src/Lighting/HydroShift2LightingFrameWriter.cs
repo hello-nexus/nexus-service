@@ -814,7 +814,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         var fade = Math.Min(LoopMatchFrames, count / 2);
         for (int i = 0; i < fade; i++)
         {
-            var alpha = (i + 1) / (double)fade;
+            var alpha = (i + 1) / (double)(fade + 1);
             var tail = (count - fade + i) * size;
             for (int c = 0; c < size; c++)
             {

@@ -206,8 +206,22 @@ public class HydroShift2LoopTests
 
         Assert.True(count < 100);
         Assert.Equal(160, interval);
-        Assert.Equal(original.AsSpan(0, size).ToArray(), frames.AsSpan((count - 1) * size, size).ToArray());
         Assert.Equal(original.AsSpan(0, size).ToArray(), frames.AsSpan(0, size).ToArray());
+        var fade = Math.Min(HydroShift2LightingFrameWriter.LoopMatchFrames, count / 2);
+        var start = original.AsSpan(0, size).ToArray();
+        var previous = long.MaxValue;
+        for (int i = 0; i < fade; i++)
+        {
+            var frame = frames.AsSpan((count - fade + i) * size, size);
+            long distance = 0;
+            for (int c = 0; c < size; c++)
+            {
+                distance += Math.Abs(frame[c] - start[c]);
+            }
+            Assert.True(distance < previous);
+            previous = distance;
+        }
+        Assert.NotEqual(start, frames.AsSpan((count - 1) * size, size).ToArray());
     }
 
     [Fact]
