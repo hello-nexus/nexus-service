@@ -13306,6 +13306,70 @@
         }
       }
     },
+    "/perf-overlay": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PerfOverlaySettingsPatch"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/overlay/perf": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "frames",
+            "in": "query",
+            "schema": {
+              "pattern": "^-?(?:0|[1-9]\\d*)$",
+              "type": [
+                "integer",
+                "string"
+              ],
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/weather": {
       "get": {
         "tags": [
@@ -30290,6 +30354,92 @@
               "string"
             ],
             "format": "double"
+          }
+        }
+      },
+      "PerfOverlaySettingsPatch": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "corner": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "displayId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "scalePercent": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "showGpu": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "showCpu": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "showRam": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "showFps": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "showFrametime": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "showClock": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "showPower": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "plate": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "hideFromCapture": {
+            "type": [
+              "null",
+              "boolean"
+            ]
           }
         }
       }

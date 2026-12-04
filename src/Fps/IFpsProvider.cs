@@ -18,4 +18,11 @@ public interface IFpsProvider : IDisposable
     /// False when capture is not running, no target pid is set, or the last
     /// present is older than the staleness window; fps is 0 in that case.</summary>
     bool TryReadCurrentFps(out double fps);
+
+    /// <summary>Frame pacing over the last <paramref name="window"/> of presents, with up to <paramref name="graphFrames"/> newest frame times; false under the same conditions as <see cref="TryReadCurrentFps"/>.</summary>
+    bool TryReadFramePacing(TimeSpan window, int graphFrames, out FramePacing? pacing)
+    {
+        pacing = null;
+        return false;
+    }
 }

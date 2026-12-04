@@ -132,6 +132,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxCloudInstallRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxEnableRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxBrightnessRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxPlayModeRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxRotationRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxPresetRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxMediaSelectRequest))]
@@ -139,6 +140,12 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayItem))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayItem[]))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSnapshot))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitAreaDto))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSlideshowRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitModeRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitMediaRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitOverlayRequest))]
 
 // Fan control
 [JsonSerializable(typeof(FanChannel))]
@@ -389,6 +396,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.StreamAssignmentsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.OverlayStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.OverlayIdentifyDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFeedResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.IdentifyDisplaysBody))]
 
 // Calendar
@@ -745,6 +755,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(UsbDeviceDetail))]
 [JsonSerializable(typeof(List<UsbDeviceDetail>))]
 [JsonSerializable(typeof(FirmwareStatusItem))]
+[JsonSerializable(typeof(RecoveryCandidate))]
 [JsonSerializable(typeof(List<FirmwareStatusItem>))]
 [JsonSerializable(typeof(FlashableImage))]
 [JsonSerializable(typeof(List<FlashableImage>))]

@@ -119,6 +119,9 @@ public sealed class Np50Hub : IDisposable, IDfuFlashTarget
     // ── IDfuFlashTarget ──
     string IDfuFlashTarget.FirmwareType => IsConnected ? "np50" : "";
     bool IDfuFlashTarget.CanFlash(string firmwareType) => firmwareType == "np50";
+    string IDfuFlashTarget.Serial => State.Serial;
+    // Distinct serials, so one board exposing several ports counts once.
+    int IDfuFlashTarget.BoardsPresent => _discovery.Discover().Select(p => p.Serial).Where(s => s.Length > 0).Distinct().Count();
 
     /// <summary>
     /// Drop the NP50 into DFU: write the OTA key + magic over the serial port,

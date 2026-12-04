@@ -36,6 +36,7 @@ public static class OverlayRoutes
                 Y70KeepCursorOff = s.Y70.KeepCursorOff,
                 Streams = streams.GetAssignments().Assignments,
                 Identify = identify.Current(),
+                PerfOverlay = PerfOverlayRoutes.State(s.PerfOverlay),
             };
             state.Assignments.AddRange(DisplayRoutes.ComposeAssignments(registry, topology, streams));
             return Results.Json(state, AppJsonContext.Default.OverlayStateResponse);

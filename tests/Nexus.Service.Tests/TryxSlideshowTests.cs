@@ -325,4 +325,40 @@ public class TryxSlideshowTests
         Assert.Null(s.Tick(() => Library, 22_999));
         Assert.Equal("b.mp4", s.Tick(() => Library, 23_000));
     }
+
+    [Fact]
+    public void Avoid_steps_over_that_clip_in_order_and_gives_up_when_nothing_else_is_left()
+    {
+        var s = Build();
+        s.Configure(On(intervalSec: 10), "a.mp4", Library, 0);
+
+        Assert.Equal("c.mp4", s.Tick(() => Library, 10_000, avoid: "b.mp4"));
+
+        var two = new[] { "a.mp4", "b.mp4" };
+        s.Configure(On(intervalSec: 10), "a.mp4", two, 100_000);
+        Assert.Null(s.Tick(() => two, 110_000, avoid: "b.mp4"));
+    }
+
+    [Fact]
+    public void Avoid_never_picks_that_clip_in_a_shuffle_lap_and_the_lap_set_stays_whole()
+    {
+        var clips = new[] { "a.mp4", "b.mp4", "c.mp4", "d.mp4" };
+        var s = Build(random: new Random(7).NextDouble);
+        s.Configure(On(intervalSec: 10, shuffle: true), "a.mp4", clips, 0);
+        var current = "a.mp4";
+        var seen = new HashSet<string>();
+        for (var i = 1; i <= 12; i++)
+        {
+            var next = s.Tick(() => clips, i * 10_000L, avoid: "b.mp4");
+            Assert.NotNull(next);
+            Assert.NotEqual("b.mp4", next);
+            Assert.NotEqual(current, next);
+            seen.Add(next!);
+            s.Rearm(next!, i * 10_000L);
+            current = next!;
+        }
+        Assert.Contains("a.mp4", seen);
+        Assert.Contains("c.mp4", seen);
+        Assert.Contains("d.mp4", seen);
+    }
 }

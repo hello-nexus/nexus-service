@@ -35,6 +35,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private readonly object _gate = new();
     private readonly object _transitionGate = new();
     private readonly FpsCalculator _calculator = new();
+    private readonly PresentTimeline _timeline = new();
     private readonly HashSet<string> _demands = new(StringComparer.Ordinal);
 
     private CancellationTokenSource? _cts;
@@ -282,6 +283,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
                         _targetPid = target.Pid;
                         _targetName = target.Name;
                         _calculator.Reset();
+                        _timeline.Reset();
                         _fps = 0;
                         _hasValue = false;
                         _lastPresentUtc = DateTime.MinValue;
@@ -348,6 +350,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
 
             _cleanExitStreak = 0;
             _fps = _calculator.AddFrameTicks(ticks);
+            _timeline.Add(ticks);
             _hasValue = _calculator.Count >= 2;
             _lastPresentUtc = Now();
         }
@@ -369,6 +372,55 @@ public sealed class WindowsFpsProvider : IFpsProvider
         }
         fps = 0;
         return false;
+    }
+
+    public bool TryReadFramePacing(TimeSpan window, int graphFrames, out FramePacing? pacing)
+    {
+        pacing = null;
+        var stamps = System.Buffers.ArrayPool<long>.Shared.Rent(PresentTimeline.DefaultCapacity);
+        try
+        {
+            double fps;
+            int count;
+            lock (_gate)
+            {
+                var isFresh = _cts is not null && _hasValue
+                    && (Now() - _lastPresentUtc).TotalMilliseconds <= StaleFrameMs;
+                if (!isFresh)
+                    return false;
+                fps = _fps;
+                count = _timeline.CopyWindow(window.Ticks, stamps);
+            }
+
+            // Sorting for the stats runs outside the lock the ETW callback takes per present.
+            var scratch = System.Buffers.ArrayPool<float>.Shared.Rent(Math.Max(1, count));
+            try
+            {
+                var run = new ReadOnlySpan<long>(stamps, 0, count);
+                var graph = new float[Math.Clamp(graphFrames, 0, Math.Max(0, count - 1))];
+                if (graph.Length > 0)
+                    FramePacingMath.Intervals(run[(count - graph.Length - 1)..], graph);
+                var (avg, low1, median) = FramePacingMath.Stats(run, scratch);
+                pacing = new FramePacing
+                {
+                    Fps = fps,
+                    FrameMs = fps > 0 ? 1000.0 / fps : 0,
+                    AvgFps = avg,
+                    Low1Fps = low1,
+                    MedianMs = median,
+                    FrameTimesMs = graph,
+                };
+                return true;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(scratch);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<long>.Shared.Return(stamps);
+        }
     }
 
     // Only the capture that is still current may fail it: a stale task's late
@@ -440,6 +492,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
         _hasValue = false;
         _lastPresentUtc = DateTime.MinValue;
         _calculator.Reset();
+        _timeline.Reset();
     }
 
     private static async Task IgnoreFaults(Task? task)
