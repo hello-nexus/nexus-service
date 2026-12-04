@@ -39,7 +39,6 @@ public sealed class WingmanWidgetListResponse
 public sealed class WingmanWidgetCapabilityRequest
 {
     public List<string>? Hosts { get; set; }
-    public List<string>? Actions { get; set; }
     public bool All { get; set; }
 }
 

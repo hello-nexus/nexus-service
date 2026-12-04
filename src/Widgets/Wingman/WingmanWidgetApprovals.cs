@@ -17,10 +17,10 @@ public sealed record WingmanWidgetCapabilityState(
 }
 
 /// <summary>
-/// Per-widget approval of the two capabilities that leave the display: internet hosts and device actions.
-/// A Wingman widget's declared hosts and actions are inert until listed here; every other app is unaffected.
-/// Approved entries are always intersected with the live manifest, so an approval can never widen what the
-/// manifest declares and an entry the author drops and re-adds must be approved again.
+/// Per-widget approval of internet hosts. A Wingman widget's declared hosts are inert until listed here; every other
+/// app is unaffected. Device actions need no approval: a local app may run every action its manifest declares, and
+/// Wingman can only declare the ones in the ceiling. Approved hosts are always intersected with the live manifest, so
+/// an approval can never widen what the manifest declares and a host the author drops and re-adds must be approved again.
 /// </summary>
 public sealed class WingmanWidgetApprovals
 {
@@ -42,56 +42,34 @@ public sealed class WingmanWidgetApprovals
         var requestedActions = Distinct(entry.Manifest.Capabilities.Dispatch, NormalizeAction);
         _store.Load().WingmanWidgetApprovals.TryGetValue(entry.Id, out var record);
         var hosts = record is null ? new List<string>() : requestedHosts.Where(h => record.Hosts.Contains(h, StringComparer.Ordinal)).ToList();
-        var actions = record is null ? new List<string>() : requestedActions.Where(a => record.Actions.Contains(a, StringComparer.Ordinal)).ToList();
-        return new WingmanWidgetCapabilityState(requestedHosts, requestedActions, hosts, actions);
+        return new WingmanWidgetCapabilityState(requestedHosts, requestedActions, hosts, requestedActions);
     }
 
     /// <summary>The net.fetch entries the proxy may honor for this app: the manifest's list for every app except a Wingman widget, which is held to the approved subset.</summary>
     public IReadOnlyList<string> EffectiveHosts(AppEntry entry) =>
         entry.Source == AppInstallPaths.Source.Wingman ? State(entry).ApprovedHosts : entry.Manifest.Capabilities.NetFetch;
 
-    /// <summary>Whether dispatch may run <paramref name="action"/> for this app.</summary>
-    public bool IsActionAllowed(AppEntry entry, string action) =>
-        entry.Source == AppInstallPaths.Source.Wingman
-            ? State(entry).ApprovedActions.Contains(action, StringComparer.Ordinal)
-            : entry.Manifest.Capabilities.Dispatch.Contains(action);
-
-    /// <summary>Approves the named entries, or every pending one when <paramref name="all"/>. Names the widget does not request are ignored.</summary>
-    public void Approve(AppEntry entry, IEnumerable<string>? hosts, IEnumerable<string>? actions, bool all)
+    /// <summary>Approves the named hosts, or every pending one when <paramref name="all"/>. Names the widget does not request are ignored; actions need no approval.</summary>
+    public void Approve(AppEntry entry, IEnumerable<string>? hosts, bool all)
     {
         var state = State(entry);
         var wantHosts = all ? state.PendingHosts : Match(state.RequestedHosts, hosts, NormalizeHost);
-        var wantActions = all ? state.PendingActions : Match(state.RequestedActions, actions, NormalizeAction);
-        Mutate(entry.Id, record =>
-        {
-            AddRange(record.Hosts, wantHosts);
-            AddRange(record.Actions, wantActions);
-        });
+        Mutate(entry.Id, record => AddRange(record.Hosts, wantHosts));
     }
 
-    /// <summary>Revokes the named entries, or every approved one when <paramref name="all"/>.</summary>
-    public void Revoke(AppEntry entry, IEnumerable<string>? hosts, IEnumerable<string>? actions, bool all)
+    /// <summary>Revokes the named hosts, or every approved one when <paramref name="all"/>.</summary>
+    public void Revoke(AppEntry entry, IEnumerable<string>? hosts, bool all)
     {
         var dropHosts = all ? null : Normalized(hosts, NormalizeHost);
-        var dropActions = all ? null : Normalized(actions, NormalizeAction);
-        Mutate(entry.Id, record =>
-        {
-            record.Hosts.RemoveAll(h => dropHosts is null || dropHosts.Contains(h));
-            record.Actions.RemoveAll(a => dropActions is null || dropActions.Contains(a));
-        });
+        Mutate(entry.Id, record => record.Hosts.RemoveAll(h => dropHosts is null || dropHosts.Contains(h)));
     }
 
-    /// <summary>Drops approvals the manifest no longer requests. Called after an update.</summary>
+    /// <summary>Drops host approvals the manifest no longer requests. Called after an update.</summary>
     public void Prune(AppEntry entry)
     {
         var requestedHosts = Distinct(entry.Manifest.Capabilities.NetFetch, NormalizeHost);
-        var requestedActions = Distinct(entry.Manifest.Capabilities.Dispatch, NormalizeAction);
         if (!_store.Load().WingmanWidgetApprovals.ContainsKey(entry.Id)) return;
-        Mutate(entry.Id, record =>
-        {
-            record.Hosts.RemoveAll(h => !requestedHosts.Contains(h, StringComparer.Ordinal));
-            record.Actions.RemoveAll(a => !requestedActions.Contains(a, StringComparer.Ordinal));
-        });
+        Mutate(entry.Id, record => record.Hosts.RemoveAll(h => !requestedHosts.Contains(h, StringComparer.Ordinal)));
     }
 
     public void Remove(string id)
@@ -109,7 +87,7 @@ public sealed class WingmanWidgetApprovals
                 s.WingmanWidgetApprovals[id] = record;
             }
             change(record);
-            if (record.Hosts.Count == 0 && record.Actions.Count == 0) s.WingmanWidgetApprovals.Remove(id);
+            if (record.Hosts.Count == 0) s.WingmanWidgetApprovals.Remove(id);
         });
 
     private static List<string> Distinct(IEnumerable<string> source, Func<string, string> normalize) =>

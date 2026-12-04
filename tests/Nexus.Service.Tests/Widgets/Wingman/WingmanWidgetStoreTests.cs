@@ -130,7 +130,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     {
         _store.Create(null, Spec(s => s.NetFetch = new List<string> { "api.example.com" }));
         Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
-        _approvals.Approve(entry, null, null, all: true);
+        _approvals.Approve(entry, null, all: true);
         Assert.True(_store.Delete("local.wingman.cpu").Ok);
         Assert.False(_registry.TryGet("local.wingman.cpu", out _));
         Assert.Empty(_config.Load().WingmanWidgetApprovals);
@@ -142,7 +142,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     {
         _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com" }));
         Assert.True(_registry.TryGet("local.wingman.cpu", out var v1));
-        _approvals.Approve(v1, new[] { "a.example.com" }, null, all: false);
+        _approvals.Approve(v1, new[] { "a.example.com" }, all: false);
 
         _store.Update("local.wingman.cpu", new WingmanWidgetSpec
         {
@@ -165,22 +165,28 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     }
 
     [Fact]
-    public void Dispatch_is_refused_until_approved_and_revocable()
+    public void Declared_actions_need_no_approval_but_hosts_still_do()
     {
         _store.Create(null, Spec(s =>
         {
             s.Dispatch = new List<string> { "displays.setBrightness" };
-            s.Code = WingmanWidgetValidatorTests.GoodCode + "useDispatch();";
+            s.NetFetch = new List<string> { "www.example.com" };
+            s.Code = WingmanWidgetValidatorTests.GoodCode + "useDispatch(); useFetch('x');";
         }));
         Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
-        Assert.False(_approvals.IsActionAllowed(entry, "displays.setBrightness"));
 
-        _approvals.Approve(entry, null, new[] { "displays.setBrightness" }, all: false);
-        Assert.True(_approvals.IsActionAllowed(entry, "displays.setBrightness"));
-        Assert.False(_approvals.IsActionAllowed(entry, "lighting.setColor"));
+        var state = _approvals.State(entry);
+        Assert.Equal(new[] { "displays.setBrightness" }, state.ApprovedActions);
+        Assert.Empty(state.PendingActions);
+        Assert.Empty(_approvals.EffectiveHosts(entry));
+        Assert.Equal(new[] { "www.example.com" }, state.PendingHosts);
 
-        _approvals.Revoke(entry, null, null, all: true);
-        Assert.False(_approvals.IsActionAllowed(entry, "displays.setBrightness"));
+        _approvals.Approve(entry, new[] { "www.example.com" }, all: false);
+        Assert.Equal(new[] { "www.example.com" }, _approvals.EffectiveHosts(entry));
+        _approvals.Revoke(entry, null, all: true);
+        Assert.Empty(_approvals.EffectiveHosts(entry));
+        // Revoking never takes an action away: there is nothing to approve.
+        Assert.Equal(new[] { "displays.setBrightness" }, _approvals.State(entry).ApprovedActions);
     }
 
     [Fact]
@@ -188,7 +194,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     {
         _store.Create(null, Spec());
         Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
-        _approvals.Approve(entry, new[] { "evil.example.com" }, new[] { "app.install" }, all: false);
+        _approvals.Approve(entry, new[] { "evil.example.com" }, all: false);
         Assert.Empty(_config.Load().WingmanWidgetApprovals);
     }
 
@@ -200,7 +206,6 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         File.WriteAllText(Path.Combine(dir, "widget.mjs"), "x");
         _registry.Refresh();
         Assert.True(_registry.TryGet("com.example.plain", out var plain));
-        Assert.True(_approvals.IsActionAllowed(plain, "displays.list"));
         Assert.Equal(new[] { "a.example.com" }, _approvals.EffectiveHosts(plain));
     }
 
@@ -220,7 +225,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         Assert.False(refused.Ok);
         Assert.Contains("approval", refused.Error);
 
-        _approvals.Approve(entry, null, null, all: true);
+        _approvals.Approve(entry, null, all: true);
         var served = await proxy.ExecuteAsync(request);
         Assert.True(served.Ok, served.Error);
 
@@ -229,7 +234,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         Assert.False(other.Ok);
         Assert.Contains("allowlist", other.Error);
 
-        _approvals.Revoke(entry, null, null, all: true);
+        _approvals.Revoke(entry, null, all: true);
         Assert.False((await proxy.ExecuteAsync(request)).Ok);
     }
 
@@ -282,7 +287,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     {
         _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com", "b.example.com" }));
         Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
-        _approvals.Approve(entry, new[] { "a.example.com" }, null, all: false);
+        _approvals.Approve(entry, new[] { "a.example.com" }, all: false);
         var dto = _store.ToDto(entry);
         Assert.Equal(2, dto.Requested.Hosts.Count);
         Assert.Equal(new[] { "a.example.com" }, dto.Approved.Hosts);
@@ -294,7 +299,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     {
         _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com" }));
         Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
-        _approvals.Approve(entry, null, null, all: true);
+        _approvals.Approve(entry, null, all: true);
         // Simulate a delete that lost the registry entry but left the approval (folder removed by hand).
         Directory.Delete(entry.RootPath, recursive: true);
         _registry.Refresh();
@@ -318,7 +323,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         if (OperatingSystem.IsWindows()) return;
         _store.Create(null, Spec(s => s.NetFetch = new List<string> { "a.example.com" }));
         Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
-        _approvals.Approve(entry, null, null, all: true);
+        _approvals.Approve(entry, null, all: true);
         // A read-only parent makes removing the widget folder fail.
         File.SetUnixFileMode(_wingmanRoot, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try

@@ -195,7 +195,8 @@ public class AppCloudHostBlockTests : IDisposable
         var entry = LocalApp("{\"dispatch\":[\"lighting.setMode\"],\"net.fetch\":[\"api.example.com\"],\"appData\":true}");
 
         Assert.True(consent.IsPending(entry));
-        Assert.Equal(new[] { "appData", "dispatch:lighting.setMode", "net.fetch:api.example.com" }, consent.Missing(entry));
+        // Device actions are not asked for: a local app runs every action its manifest declares.
+        Assert.Equal(new[] { "appData", "net.fetch:api.example.com" }, consent.Missing(entry));
 
         Assert.False(consent.Approve(entry, new[] { "appData" }));
         Assert.True(consent.IsPending(entry));
@@ -204,10 +205,11 @@ public class AppCloudHostBlockTests : IDisposable
         Assert.False(consent.IsPending(entry));
 
         File.WriteAllText(Path.Combine(entry.RootPath, "manifest.json"),
-            "{\"schema\":\"nexus.app/1\",\"id\":\"com.dev.consent\",\"name\":\"C\",\"version\":\"1.0.0\",\"runtime\":\"sdk\",\"sizes\":[\"2x2\"],\"capabilities\":{\"dispatch\":[\"lighting.setMode\",\"displays.setBrightness\"],\"net.fetch\":[\"api.example.com\"],\"appData\":true}}");
+            "{\"schema\":\"nexus.app/1\",\"id\":\"com.dev.consent\",\"name\":\"C\",\"version\":\"1.0.0\",\"runtime\":\"sdk\",\"sizes\":[\"2x2\"],\"capabilities\":{\"dispatch\":[\"lighting.setMode\",\"displays.setBrightness\"],\"net.fetch\":[\"api.example.com\",\"b.example.com\"],\"appData\":true}}");
         _rig.Registry.Refresh();
         Assert.True(_rig.Registry.TryGet("com.dev.consent", out var changed));
-        Assert.Equal(new[] { "dispatch:displays.setBrightness" }, consent.Missing(changed));
+        // A new host asks again; the new device action does not.
+        Assert.Equal(new[] { "net.fetch:b.example.com" }, consent.Missing(changed));
 
         File.WriteAllText(Path.Combine(entry.RootPath, "manifest.json"),
             "{\"schema\":\"nexus.app/1\",\"id\":\"com.dev.consent\",\"name\":\"C\",\"version\":\"1.0.0\",\"runtime\":\"sdk\",\"sizes\":[\"2x2\"],\"capabilities\":{\"appData\":true}}");
