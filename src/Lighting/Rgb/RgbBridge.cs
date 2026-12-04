@@ -564,11 +564,13 @@ public sealed class RgbBridge : IDisposable
         var limit = deadline is { } d && d < DaemonExitDeadline ? (d > DaemonDrainFloor ? d : DaemonDrainFloor) : DaemonExitDeadline;
         var started = Stopwatch.StartNew();
         return _proc.StopGracefulAsync(!graceful ? null : ct =>
-        {
-            // Time spent before the send (the send lock, a busy client thread) comes out of the daemon's budget.
-            var budget = limit - started.Elapsed - DaemonExitMargin;
-            return _controller.RequestGracefulExitAsync(budget > DaemonDrainFloor ? budget : DaemonDrainFloor, ct);
-        }, limit);
+            _controller.RequestGracefulExitAsync(() =>
+            {
+                // Evaluated right before the packet is written, so the send lock and a busy client thread
+                // have already taken their share of the deadline.
+                var budget = limit - started.Elapsed - DaemonExitMargin;
+                return budget > DaemonDrainFloor ? budget : DaemonDrainFloor;
+            }, ct), limit);
     }
 
     /// <summary>

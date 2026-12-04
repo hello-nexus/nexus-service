@@ -52,6 +52,7 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     private bool _oldDaemonLogged;
     // Pushes already queued when the socket drops all fail; only the first is logged.
     private int _pushFailureBurst;
+    private static readonly TimeSpan FrameAckPoll = TimeSpan.FromMilliseconds(5);
 
     /// <summary>Pushes that failed since the last success; a frame dropped by a freeze is not one.</summary>
     internal int PushFailureBurst => Volatile.Read(ref _pushFailureBurst);
@@ -209,9 +210,12 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     /// <summary>
     /// Sends the graceful-exit request: the daemon stops taking device writes, waits for every controller
     /// thread to finish its pending write, answers, and exits. The body carries the daemon's own budget as a
-    /// little-endian uint32 of milliseconds. Never throws.
+    /// little-endian uint32 of milliseconds, taken from <paramref name="drainBudget"/> right before the packet is
+    /// written, after every wait for the send lock and the request lock. A daemon without the request (an older
+    /// build) is waited on the old way instead: until every frame written has been ACKed, bounded by <paramref name="ct"/>,
+    /// so the kill that follows does not cut a transaction. Never throws.
     /// </summary>
-    public async Task<GracefulExitRequest> RequestGracefulExitAsync(TimeSpan drainBudget, CancellationToken ct = default)
+    public async Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default)
     {
         var session = Volatile.Read(ref _session);
         if (session is null || session.Closed || !session.Ready)
@@ -224,6 +228,7 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         {
             return GracefulExitRequest.Exiting;
         }
+        var sent = false;
         try
         {
             // The daemon reads this request after every frame written before it and drains them itself, so
@@ -243,15 +248,16 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                 }
                 session.ExitRequested = true;
                 var body = new byte[4];
-                BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)Math.Clamp(drainBudget.TotalMilliseconds, 0, uint.MaxValue));
+                BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)Math.Clamp(drainBudget().TotalMilliseconds, 0, uint.MaxValue));
+                sent = true;
                 var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusGracefulExit, 0,
                     body, null, replyOnly: false, ct).ConfigureAwait(false);
-                return status switch
+                if (status == OpenRgbProtocol.StatusUnsupported)
                 {
-                    OpenRgbProtocol.StatusOk => GracefulExitRequest.Drained,
-                    OpenRgbProtocol.StatusUnsupported => GracefulExitRequest.Unsupported,
-                    _ => GracefulExitRequest.Exiting,
-                };
+                    await WaitForFrameAcksAsync(session, ct).ConfigureAwait(false);
+                    return GracefulExitRequest.Unsupported;
+                }
+                return status == OpenRgbProtocol.StatusOk ? GracefulExitRequest.Drained : GracefulExitRequest.Exiting;
             }
             finally
             {
@@ -260,13 +266,30 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         }
         catch (OperationCanceledException)
         {
-            return GracefulExitRequest.Exiting;
+            return sent ? GracefulExitRequest.Exiting : GracefulExitRequest.NotSent;
         }
         catch (Exception)
         {
-            // The daemon exits right behind its answer, so a connection that drops here is the
+            // The daemon exits right behind its answer, so a connection that drops after the request left is the
             // expected shape of success as often as a failure; the caller waits for the exit either way.
-            return session.Closed ? GracefulExitRequest.Exiting : GracefulExitRequest.NotSent;
+            return sent && session.Closed ? GracefulExitRequest.Exiting : GracefulExitRequest.NotSent;
+        }
+    }
+
+    // The daemon ACKs a frame once its packet queue took it; waiting for those ACKs is all an older daemon offers
+    // short of the exit request, and keeps the kill that follows from cutting a write it is still handling.
+    private static async Task WaitForFrameAcksAsync(Session session, CancellationToken ct)
+    {
+        try
+        {
+            while (Volatile.Read(ref session.UnackedFrames) > 0 && !session.Closed)
+            {
+                await Task.Delay(FrameAckPoll, ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Out of time: the kill goes ahead.
         }
     }
 

@@ -21,10 +21,10 @@ public class RgbBridgeGracefulStopTests : IDisposable
         public event Action? DetectionProgress { add { } remove { } }
         public event Action<int, uint, uint>? WriteRejected { add { } remove { } }
 
-        public Task<GracefulExitRequest> RequestGracefulExitAsync(TimeSpan drainBudget, CancellationToken ct = default)
+        public Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default)
         {
             Calls.Add("request");
-            DrainBudget = drainBudget;
+            DrainBudget = drainBudget();
             OnRequest?.Invoke();
             return Task.FromResult(Answer());
         }
