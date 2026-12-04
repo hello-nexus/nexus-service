@@ -1,0 +1,47 @@
+using System;
+using System.Security.Cryptography;
+using System.Text;
+using Nexus.Service.Mcp;
+
+namespace Nexus.Service.Wingman;
+
+/// <summary>Open only while one Wingman job on an authoring-capable provider runs. The widget tools are
+/// callable only inside that window: in process (no token needed) or over /mcp/wingman with the per-job
+/// token in <see cref="JobHeader"/>, so an external MCP client holding the AI Integration token cannot
+/// author widgets.</summary>
+public sealed class WingmanAuthoringGate
+{
+    /// <summary>Request header a provider's MCP client sends the job token in.</summary>
+    public const string JobHeader = "X-Nexus-Wingman-Job";
+
+    private volatile string? _jobToken;
+
+    public bool Active => _jobToken is not null;
+
+    /// <summary>Opens the gate for one job and returns its token.</summary>
+    public string Open()
+    {
+        var bytes = RandomNumberGenerator.GetBytes(24);
+        var token = Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        _jobToken = token;
+        return token;
+    }
+
+    public void Close() => _jobToken = null;
+
+    public bool Accepts(string? token)
+    {
+        var current = _jobToken;
+        return current is not null && token is not null
+            && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(current), Encoding.UTF8.GetBytes(token));
+    }
+}
+
+/// <summary>Marks an MCP tool that exists only for a provider with authoring support, and only on the Wingman scope.</summary>
+public interface IWingmanAuthoringTool : IMcpTool
+{
+    bool Active { get; }
+
+    /// <summary>Whether an HTTP caller presenting <paramref name="jobToken"/> may see and call the tool.</summary>
+    bool AcceptsToken(string? jobToken);
+}

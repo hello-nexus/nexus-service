@@ -94,6 +94,7 @@ public sealed class WingmanProviderDto
     public string Id { get; set; } = "";
     public string Label { get; set; } = "";
     public bool Available { get; set; }
+    public bool SupportsAuthoring { get; set; }
     public List<WingmanModelDto> Models { get; set; } = new();
 }
 

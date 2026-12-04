@@ -347,6 +347,7 @@ public static class AppRoutes
         app.MapPost("/apps-api/dispatch",
             async (AppDispatchRequest body, AppRegistry registry,
                    AppActionRegistry actions, AppDispatchRateLimiter limiter,
+                   Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals,
                    IServiceProvider services, HttpContext ctx) =>
         {
             if (!AppIds.IsValid(body.AppId))
@@ -362,6 +363,11 @@ public static class AppRoutes
             if (!entry.Manifest.Capabilities.Dispatch.Contains(body.Action))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' not in manifest allowlist" },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
+            if (!approvals.IsActionAllowed(entry, body.Action))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' is waiting for the user's approval" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
             }
             if (!actions.TryGet(body.Action, out var handler))
@@ -699,6 +705,7 @@ public static class AppRoutes
         {
             AppInstallPaths.Source.User => "user",
             AppInstallPaths.Source.Bundled => "bundled",
+            AppInstallPaths.Source.Wingman => "wingman",
             _ => "unknown",
         };
 

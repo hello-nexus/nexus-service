@@ -85,6 +85,9 @@ public sealed class NexusSettings
     /// <summary>Hardware-app ids the user uninstalled by hand. Suppresses the auto-installer for good, so an app the user removed does not come back on the next boot even though its hardware is still attached. NOT profile-scoped.</summary>
     public List<string> UserRemovedApps { get; set; } = new();
 
+    /// <summary>Per-widget capability approvals for Wingman-authored widgets, keyed by app id. Hosts and actions the widget declares stay inert until listed here. NOT profile-scoped: the widget files live outside any profile.</summary>
+    public Dictionary<string, WingmanWidgetApprovalRecord> WingmanWidgetApprovals { get; set; } = new(System.StringComparer.Ordinal);
+
     /// <summary>User-overridden display name for this host PC. Empty means "fall back to Environment.MachineName". Surfaced in the panel tray header and in the QR/claim payload paired phones see. NOT profile-scoped: a host has one name regardless of which profile is active.</summary>
     public string HostDisplayName { get; set; } = "";
 
@@ -222,6 +225,13 @@ public sealed class NexusSettings
     public AiIntegrationSettings AiIntegration { get; set; } = new();
 }
 
+/// <summary>Hosts (net.fetch entries) and dispatch actions the user approved for one Wingman-authored widget.</summary>
+public sealed class WingmanWidgetApprovalRecord
+{
+    public List<string> Hosts { get; set; } = new();
+    public List<string> Actions { get; set; } = new();
+}
+
 /// <summary>
 /// AI Integration: an in-process MCP (Model Context Protocol) server an AI
 /// client can connect to for read/write access to this PC's hardware. Master
@@ -247,6 +257,8 @@ public sealed class AiIntegrationSettings
     public bool AllowHistory { get; set; } = true;
     /// <summary>Consent for the device-settings tools that change a device's own settings outside lighting (power, pump mode, sleep, speaker acoustics). Brightness and effect fields stay under <see cref="AllowLighting"/>.</summary>
     public bool AllowDevices { get; set; } = true;
+    /// <summary>Consent for the Wingman tools that author, update and delete the user's own widgets (display only; internet and device access still need per-widget approval).</summary>
+    public bool AllowWidgets { get; set; } = true;
 
     /// <summary>Active local assistant model id (e.g. "qwen3.5:4b"), or "" when
     /// none is selected. Runtime install state is derived, not persisted; only

@@ -43,6 +43,16 @@ public static class WingmanPrompt
         "Always use open, never prompt, for a choice naming a Nexus place (Open Cooling). " +
         "Omit if none fit.";
 
+    private const string AuthoringNote =
+        " To build a widget: call get_widget_authoring_guide first, then create_widget; it lands on the user's dashboard on its own. " +
+        "Fix a widget that fails to load with get_widget_errors and update_widget. Internet or device access a widget asks for waits for the user's approval: tell them.";
+
+    private const string NoAuthoringNote =
+        " Creating or editing widgets needs Wingman Cloud. If asked, say so in one sentence and do not try.";
+
+    /// <summary>The system prompt for a provider: widget authoring guidance only when it may author.</summary>
+    public static string For(bool supportsAuthoring) => System + (supportsAuthoring ? AuthoringNote : NoAuthoringNote);
+
     /// <summary>The user turn: the PC snapshot (when there is one) above the question.</summary>
     public static string ComposeRequest(string question, string? snapshot) =>
         string.IsNullOrEmpty(snapshot) ? question : $"PC snapshot:\n{snapshot}\n\nRequest: {question}";

@@ -99,10 +99,13 @@ public sealed class AppProxyService
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _inFlight = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, RateBucket> _rateBuckets = new(StringComparer.Ordinal);
 
-    public AppProxyService(IHttpClientFactory httpFactory, AppRegistry registry)
+    private readonly Wingman.WingmanWidgetApprovals? _approvals;
+
+    public AppProxyService(IHttpClientFactory httpFactory, AppRegistry registry, Wingman.WingmanWidgetApprovals? approvals = null)
     {
         _httpFactory = httpFactory;
         _registry = registry;
+        _approvals = approvals;
     }
 
     public async Task<AppProxyResponse> ExecuteAsync(AppProxyRequest req, CancellationToken ct = default)
@@ -133,10 +136,16 @@ public sealed class AppProxyService
 
         // Defense in depth: trust ONLY the manifest's allowlist, not what
         // the client claims.
-        var allowlist = entry.Manifest.Capabilities.NetFetch;
+        // A Wingman widget is held to the hosts the user approved; with no approval
+        // store wired, it gets none.
+        var allowlist = entry.Source == AppInstallPaths.Source.Wingman
+            ? _approvals?.EffectiveHosts(entry) ?? Array.Empty<string>()
+            : entry.Manifest.Capabilities.NetFetch;
         if (!HostInAllowlist(uri.Host, allowlist))
         {
-            resp.Error = $"host '{uri.Host}' is not in the manifest's net.fetch allowlist";
+            resp.Error = entry.Source == AppInstallPaths.Source.Wingman && HostInAllowlist(uri.Host, entry.Manifest.Capabilities.NetFetch)
+                ? $"host '{uri.Host}' is waiting for the user's approval"
+                : $"host '{uri.Host}' is not in the manifest's net.fetch allowlist";
             return resp;
         }
 

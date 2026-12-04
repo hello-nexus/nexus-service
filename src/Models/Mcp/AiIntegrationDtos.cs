@@ -22,6 +22,7 @@ public sealed class AiCapabilitiesDto
     public bool Profiles { get; set; } = true;
     public bool History { get; set; } = true;
     public bool Devices { get; set; } = true;
+    public bool Widgets { get; set; } = true;
 }
 
 /// <summary>Body for POST /ai/config. Every field is nullable so the handler can
@@ -41,4 +42,5 @@ public sealed class AiCapabilitiesPatch
     public bool? Profiles { get; set; }
     public bool? History { get; set; }
     public bool? Devices { get; set; }
+    public bool? Widgets { get; set; }
 }
