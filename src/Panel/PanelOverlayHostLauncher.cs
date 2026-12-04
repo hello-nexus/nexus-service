@@ -385,6 +385,11 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             Console.Error.WriteLine("[overlay-host] no active console user; deferring");
             return null;
         }
+        // A task run before the user's shell exists is accepted and starts nothing.
+        if (!Nexus.Service.Lifecycle.UserSessionReadiness.WaitForShellAsync(ConsoleSessionId()).GetAwaiter().GetResult())
+        {
+            Console.Error.WriteLine("[overlay-host] no shell in the console session yet; launching anyway");
+        }
         // Unique task name so concurrent spawns or stale tasks don't collide.
         var taskName = $"{LaunchTaskPrefix}{Environment.ProcessId}_{DateTime.UtcNow.Ticks}";
         try

@@ -35,6 +35,8 @@ internal static class UserHelperBootstrapper
     // (HelperClientLoop): a helper that is alive but backing off would
     // otherwise read as a failed spawn.
     private static readonly TimeSpan ConnectWait = TimeSpan.FromSeconds(30);
+    // A task run that produced no process at all is detected here instead of waiting out ConnectWait.
+    private static readonly TimeSpan SpawnProbe = TimeSpan.FromSeconds(6);
 
     // A drop is only acted on after this long, so a helper that reconnects or a service
     // stop that is already underway settles first.
@@ -238,16 +240,26 @@ internal static class UserHelperBootstrapper
                 return;
             }
 
+            // A logon notification precedes the user's shell; a task run before it is accepted but starts nothing.
+            var consoleSession = (int)WTSGetActiveConsoleSessionId();
+            if (!await UserSessionReadiness.WaitForShellAsync(consoleSession))
+            {
+                Console.Error.WriteLine($"[helper-bootstrap] no shell in session {consoleSession} after {UserSessionReadiness.ShellWait.TotalSeconds:0}s; launching anyway {tag}");
+            }
+
             var taskName = $"NexusHelperBootstrap_{Environment.ProcessId}_{DateTime.UtcNow.Ticks}";
             var launched = false;
             var connected = false;
+            var noProcess = false;
             try
             {
+                var before = NexusPidsInSession(consoleSession);
                 launched = CreateAndRun(taskName, username, $"\"{exePath}\" {HelperSpawnArg()}");
                 if (launched)
                 {
                     Console.WriteLine($"[helper-bootstrap] launched --helper as {username} {tag}");
-                    connected = await WaitForHelperAsync(ConnectWait);
+                    (connected, noProcess) = await ProbeSpawnAsync(consoleSession, before);
+                    if (!connected && !noProcess) connected = await WaitForHelperAsync(ConnectWait - SpawnProbe);
                 }
                 else
                 {
@@ -263,13 +275,50 @@ internal static class UserHelperBootstrapper
                 Schtasks("/Delete", "/TN", taskName, "/F");
             }
             if (connected) return;
-            if (launched) Console.Error.WriteLine($"[helper-bootstrap] no helper connected within {ConnectWait.TotalSeconds:0}s {tag}");
+            if (noProcess) Console.Error.WriteLine($"[helper-bootstrap] the task run started no process within {SpawnProbe.TotalSeconds:0}s; retrying {tag}");
+            else if (launched) Console.Error.WriteLine($"[helper-bootstrap] no helper connected within {ConnectWait.TotalSeconds:0}s {tag}");
             else await Task.Delay(5000);
         }
 
         // Distinguishes "never launched" from "alive but silent" (a stale
         // mutex holder, a pipe that cannot be reached) in the next bundle.
         Console.Error.WriteLine($"[helper-bootstrap] giving up after {LaunchAttempts} attempts ({trigger}); Nexus.exe processes in the console session: {CountNexusProcessesInConsoleSession()}");
+    }
+
+    private static List<int> NexusPidsInSession(int sessionId)
+    {
+        var pids = new List<int>();
+        try
+        {
+            foreach (var p in Process.GetProcessesByName("Nexus"))
+            {
+                using (p)
+                {
+                    try { if (p.SessionId == sessionId) pids.Add(p.Id); }
+                    catch { /* exited while enumerating */ }
+                }
+            }
+        }
+        catch { /* best-effort */ }
+        return pids;
+    }
+
+    /// <summary>
+    /// Waits for the helper pipe for up to <see cref="SpawnProbe"/>. <c>noProcess</c> is true when the
+    /// window ended with no connection and no Nexus.exe in the session that was not there before the
+    /// run: the scheduler accepted the task and started nothing, so waiting longer cannot help.
+    /// </summary>
+    private static async Task<(bool connected, bool noProcess)> ProbeSpawnAsync(int sessionId, List<int> before)
+    {
+        var deadline = DateTime.UtcNow + SpawnProbe;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (HelperConnected()) return (true, false);
+            if (NexusPidsInSession(sessionId).Exists(pid => !before.Contains(pid))) return (false, false);
+            await Task.Delay(500);
+        }
+        if (HelperConnected()) return (true, false);
+        return (false, !NexusPidsInSession(sessionId).Exists(pid => !before.Contains(pid)));
     }
 
     private static async Task<bool> WaitForHelperAsync(TimeSpan timeout)
