@@ -61,7 +61,8 @@ internal static class WindowsServiceHost
 
     // WTS session-change event types. The lock pair drives the blackout;
     // logon re-arms the user-session helper spawn; console connect and logon
-    // both signal that the console session may have changed.
+    // both signal that the console session may have changed; logoff tells
+    // holders of a key in that session's hive to close it so the hive unloads.
     private const uint WTS_CONSOLE_CONNECT = 0x1;
     private const uint WTS_SESSION_LOGON = 0x5;
     private const uint WTS_SESSION_LOGOFF = 0x6;
@@ -229,8 +230,8 @@ internal static class WindowsServiceHost
     /// <summary>A session took over the physical console (fast user switching); per-session state keyed to the console must follow it.</summary>
     internal static event Action? ConsoleSessionChanged;
 
-    /// <summary>A session is logging off; anything holding a key open in a user hive must close it so the hive can unload.</summary>
-    internal static event Action? SessionLogoff;
+    /// <summary>A session is logging off, with its id; anything holding a key open in that user's hive must close it so the hive can unload.</summary>
+    internal static event Action<uint>? SessionLogoff;
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
     private static uint ControlHandler(uint dwControl, uint dwEventType, IntPtr lpEventData, IntPtr lpContext)
@@ -257,9 +258,10 @@ internal static class WindowsServiceHost
                 // The only route to lock state from session 0: a service sees no
                 // window messages, and Microsoft.Win32.SystemEvents' SessionSwitch
                 // rides those. Delivered per session; the session id sits in
-                // lpEventData (WTSSESSION_NOTIFICATION) and is only logged. The
-                // lighting is the machine's, not a session's, so lock state is
-                // not keyed by it.
+                // lpEventData (WTSSESSION_NOTIFICATION); beyond the log line it is
+                // read only for logoff, whose consumers must tell the console
+                // user's session from any other; the rest treat the lighting as
+                // the machine's, not a session's.
                 try
                 {
                     var sessionId = lpEventData == IntPtr.Zero ? -1 : Marshal.ReadInt32(lpEventData, 4);
@@ -280,7 +282,11 @@ internal static class WindowsServiceHost
                 }
                 else if (dwEventType == WTS_SESSION_LOGOFF)
                 {
-                    try { SessionLogoff?.Invoke(); }
+                    try
+                    {
+                        // WTSSESSION_NOTIFICATION { uint cbSize; uint dwSessionId; }
+                        if (lpEventData != IntPtr.Zero) SessionLogoff?.Invoke((uint)System.Runtime.InteropServices.Marshal.ReadInt32(lpEventData, 4));
+                    }
                     catch { }
                 }
                 else if (dwEventType == WTS_CONSOLE_CONNECT)
