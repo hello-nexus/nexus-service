@@ -3996,14 +3996,22 @@ public partial class Slv3HubTests
         var (hub, _, _, _) = CreateConnectedHub();
         var a = IdentityRecord(3, new byte[] { 36, 36, 0, 0 }, 2);
         var starved = IdentityRecord(3, new byte[4], 2);
-        const long Interval = Slv3Hub.BindingLogIntervalMs;
+        const long Interval = Slv3Hub.IdentityLogIntervalMs;
 
         Assert.Contains("chain K identity slot 3", hub.TraceIdentityLocked("K", a, nowMs: 0));
         Assert.Null(hub.TraceIdentityLocked("K", a, nowMs: 5 * Interval));
         Assert.Contains("family Unknown", hub.TraceIdentityLocked("K", starved, nowMs: 5 * Interval + 1));
         Assert.Null(hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval));
-        Assert.Contains("family SlInf", hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval + 2));
+        var settled = hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval + 2);
+        Assert.Contains("family SlInf", settled);
+        Assert.DoesNotContain("suppressed", settled);
         Assert.NotNull(hub.TraceIdentityLocked("OTHER", a, nowMs: 6 * Interval + 2));
+
+        // Two changes inside the window are counted and reported once it elapses.
+        Assert.Null(hub.TraceIdentityLocked("K", starved, nowMs: 6 * Interval + 3));
+        Assert.Null(hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval + 4));
+        Assert.Null(hub.TraceIdentityLocked("K", starved, nowMs: 6 * Interval + 5));
+        Assert.Contains("after 2 suppressed change(s)", hub.TraceIdentityLocked("K", starved, nowMs: 7 * Interval + 2));
     }
 
     private static Slv3DeviceRecord Record(byte[] masterMac, byte rxType, byte channel, int fanCount = 3) =>

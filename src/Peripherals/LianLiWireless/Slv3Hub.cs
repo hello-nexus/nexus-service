@@ -83,6 +83,7 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly Dictionary<string, Slv3KnownChain> _knownChains = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Slv3BindingLog> _bindingLogs = new(StringComparer.Ordinal);
     internal const long BindingLogIntervalMs = 60_000;
+    internal const long IdentityLogIntervalMs = 60_000;
     private readonly Dictionary<string, Slv3IdentityLog> _identityLogs = new(StringComparer.Ordinal);
 
     // A validated record can still carry a corrupted MAC, so a new chain is
@@ -3236,20 +3237,29 @@ public sealed partial class Slv3Hub : IDisposable
         return line;
     }
 
-    // What the chain reports about itself and what the lighting path derives from it,
-    // logged on first sight and whenever it changes (at most once per
-    // BindingLogIntervalMs per chain, so a starving beacon cannot flood the log).
-    // A chain whose fan type classifies Unknown is the one a bundle needs this for.
+    // Rate limited because a starving beacon flaps these fields.
     internal string? TraceIdentityLocked(string key, Slv3DeviceRecord record, long nowMs)
     {
-        var text = DescribeIdentity(record);
-        if (_identityLogs.TryGetValue(key, out var last) && (last.Text == text || nowMs - last.LastMs < BindingLogIntervalMs))
+        if (!_identityLogs.TryGetValue(key, out var log))
         {
+            _identityLogs[key] = new Slv3IdentityLog(nowMs, record, record, 0);
+            return $"[lianli-wireless] chain {key} identity {DescribeIdentity(record)}";
+        }
+        var suppressed = log.Suppressed + (IdentityFieldsEqual(log.Seen, record) ? 0 : 1);
+        if (IdentityFieldsEqual(log.Logged, record) || nowMs - log.LastMs < IdentityLogIntervalMs)
+        {
+            _identityLogs[key] = log with { Seen = record, Suppressed = suppressed };
             return null;
         }
-        _identityLogs[key] = new Slv3IdentityLog(nowMs, text);
-        return $"[lianli-wireless] chain {key} identity {text}";
+        var after = suppressed > 1 ? $" after {suppressed - 1} suppressed change(s)" : "";
+        _identityLogs[key] = new Slv3IdentityLog(nowMs, record, record, 0);
+        return $"[lianli-wireless] chain {key} identity {DescribeIdentity(record)}{after}";
     }
+
+    // The fields DescribeIdentity prints; everything else it shows derives from these.
+    private static bool IdentityFieldsEqual(Slv3DeviceRecord a, Slv3DeviceRecord b) =>
+        a.RxType == b.RxType && a.DevType == b.DevType && a.FanCount == b.FanCount
+        && a.FansType.AsSpan().SequenceEqual(b.FansType);
 
     internal static string DescribeIdentity(Slv3DeviceRecord record)
     {
@@ -4648,7 +4658,7 @@ public sealed partial class Slv3Hub : IDisposable
 
     private readonly record struct Slv3BindingLog(long LastMs, int Unlogged);
 
-    private readonly record struct Slv3IdentityLog(long LastMs, string Text);
+    private readonly record struct Slv3IdentityLog(long LastMs, Slv3DeviceRecord Logged, Slv3DeviceRecord Seen, int Suppressed);
 
     // SwitchSeq is the cmdSeq of the last RF_AioSwitchWireless sent; 0 = none in flight.
     private sealed class Slv3AioControl
