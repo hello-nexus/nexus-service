@@ -123,7 +123,7 @@ public static partial class DevicesRoutes
             var settings = store.Load();
             if (defaults == true)
                 settings = DeviceMapDefaultsFacade(settings);
-            var response = BuildDeviceMapResponse(structure, settings, topology);
+            var response = BuildDeviceMapResponse(structure, settings, topology, reportDefaultAspect: true);
             return Results.Json(response, AppJsonContext.Default.DeviceMapResponse);
         });
 
@@ -282,6 +282,9 @@ public static partial class DevicesRoutes
         return response;
     }
 
+    // Only the device-map GET reports this. The chain preview must not: the
+    // editor posts whatever ratio it last received as a user ratio, which
+    // would pin a preview's aspect over every later mapping.
     // The canvas shape with no saved ratio: a lone zone's resolved aspect
     // (catalog seed or applied mapping). A multi-zone partition has no single
     // aspect, so the editor keeps its own fallback there.
@@ -297,7 +300,7 @@ public static partial class DevicesRoutes
     /// and override markers. Shared by the device-map GET and the chain
     /// preview, which resolves it against a detached settings copy.
     /// </summary>
-    internal static DeviceMapResponse BuildDeviceMapResponse(DeviceStructure structure, NexusSettings settings, ZoneTopology topology)
+    internal static DeviceMapResponse BuildDeviceMapResponse(DeviceStructure structure, NexusSettings settings, ZoneTopology topology, bool reportDefaultAspect = false)
     {
         var zones = topology.ZonesFor(structure, settings);
 
@@ -320,7 +323,7 @@ public static partial class DevicesRoutes
             IsDefaultPartition = zones.Count == 0 || zones[0].IsDefault,
             AspectRatio = settings.Devices.DeviceAspectRatios.TryGetValue(structure.DeviceId, out var ratio)
                 ? ratio
-                : DefaultZoneAspect(zones, layouts),
+                : reportDefaultAspect ? DefaultZoneAspect(zones, layouts) : 0f,
         };
 
         foreach (var seg in structure.Segments)

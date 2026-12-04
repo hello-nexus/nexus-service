@@ -152,10 +152,10 @@ public class StrimerResetDefaultTests : IDisposable
         var topology = Topology();
         var structure = topology.FindStructure(DeviceId)!;
 
-        var saved = DevicesRoutes.BuildDeviceMapResponse(structure, settings, topology);
-        var preview = DevicesRoutes.BuildDeviceMapResponse(structure, DevicesRoutes.DeviceMapDefaultsFacade(settings), topology);
+        var saved = DevicesRoutes.BuildDeviceMapResponse(structure, settings, topology, reportDefaultAspect: true);
+        var preview = DevicesRoutes.BuildDeviceMapResponse(structure, DevicesRoutes.DeviceMapDefaultsFacade(settings), topology, reportDefaultAspect: true);
         DevicesRoutes.ClearDeviceMapState(settings, DeviceId);
-        var result = DevicesRoutes.BuildDeviceMapResponse(structure, settings, topology);
+        var result = DevicesRoutes.BuildDeviceMapResponse(structure, settings, topology, reportDefaultAspect: true);
 
         Assert.Equal(2f, saved.AspectRatio);
         Assert.Equal(CatalogZone().AspectRatio!.Value, result.AspectRatio);
@@ -184,5 +184,95 @@ public class StrimerResetDefaultTests : IDisposable
         Slv3LightingDeviceProvider.ApplyCatalogDefaults(segment, ProductKey, 10);
         Assert.Null(segment.DefaultU);
         Assert.Null(segment.DefaultAspectRatio);
+    }
+}
+
+/// <summary>
+/// The device-map aspect fallback is device-agnostic: a lone zone reports its
+/// applied mapping's aspect, a multi-zone partition reports none, and the
+/// chain preview never reports a default (the editor would post it back as a
+/// user ratio).
+/// </summary>
+public class DeviceMapDefaultAspectTests : IDisposable
+{
+    private const string DeviceId = "test:dev1";
+    private const string ZoneId = DeviceId + ":main";
+
+    private readonly TempDir _dir = new();
+    private readonly LightingEngine _engine = new();
+
+    private sealed class Source : IDeviceStructureSource
+    {
+        public IReadOnlyList<DeviceStructure> GetStructures()
+        {
+            var structure = new DeviceStructure { DeviceId = DeviceId, Name = "Dev", DeviceKey = "k" };
+            structure.Segments.Add(new StructureSegment
+            {
+                Index = 0, Name = "Seg", LedCount = 8, FrameLedCount = 8, MaxLedCount = 8,
+            });
+            structure.DefaultZones.Add(new DefaultZoneDef
+            {
+                Id = ZoneId, Name = "Main", RawName = "Main", DeviceKey = "k", LegacyZoneIndex = -1,
+                Slices = { new ZoneSlice { Segment = 0, Start = 0, Count = 8 } },
+            });
+            return new[] { structure };
+        }
+    }
+
+    private ZoneTopology Topology() => new(
+        new IDeviceStructureSource[] { new Source() },
+        new TestableConfigStore(_dir.At("settings.json")),
+        _engine,
+        new ContributorFrameLayouts());
+
+    public void Dispose()
+    {
+        _engine.Dispose();
+        _dir.Dispose();
+    }
+
+    private static NexusSettings WithMapping()
+    {
+        var zone = new MappingZone { ZoneIndex = 0, LedCount = 8, AspectRatio = 2.5f };
+        for (var i = 0; i < 8; i++)
+            zone.Leds.Add(new MappingLed { I = i, U = i / 7f, V = 0.5f });
+        var artifact = new MappingArtifact { Name = "m" };
+        artifact.Zones.Add(zone);
+        var settings = new NexusSettings();
+        settings.Devices.AppliedMappings[ZoneId] = PortChainWriter.AppliedRef(artifact);
+        return settings;
+    }
+
+    [Fact]
+    public void Single_zone_reports_its_applied_mapping_aspect_on_get()
+    {
+        var topology = Topology();
+        var response = DevicesRoutes.BuildDeviceMapResponse(topology.FindStructure(DeviceId)!, WithMapping(), topology,
+            reportDefaultAspect: true);
+        Assert.Equal(2.5f, response.AspectRatio);
+    }
+
+    [Fact]
+    public void Chain_preview_response_does_not_carry_the_default_aspect()
+    {
+        var topology = Topology();
+        var response = DevicesRoutes.BuildDeviceMapResponse(topology.FindStructure(DeviceId)!, WithMapping(), topology);
+        Assert.Equal(0f, response.AspectRatio);
+    }
+
+    [Fact]
+    public void Multi_zone_partition_reports_no_aspect()
+    {
+        var settings = WithMapping();
+        settings.Devices.ZonePartitions[DeviceId] = new List<ZoneDef>
+        {
+            new() { Name = "A", Slices = { new ZoneSlice { Segment = 0, Start = 0, Count = 4 } } },
+            new() { Name = "B", Slices = { new ZoneSlice { Segment = 0, Start = 4, Count = 4 } } },
+        };
+        settings.Devices.AppliedMappings[ZoneResolution.CustomZoneId(DeviceId, 0)] = settings.Devices.AppliedMappings[ZoneId];
+        var topology = Topology();
+        var response = DevicesRoutes.BuildDeviceMapResponse(topology.FindStructure(DeviceId)!, settings, topology,
+            reportDefaultAspect: true);
+        Assert.Equal(0f, response.AspectRatio);
     }
 }
