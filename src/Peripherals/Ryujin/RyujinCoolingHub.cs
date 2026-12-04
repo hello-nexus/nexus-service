@@ -145,16 +145,14 @@ public sealed class RyujinCoolingHub : IDisposable
         }
     }
 
-    private volatile bool _brightnessRequested;
+    private int _brightnessRequested;
 
     /// <summary>A user asked for a brightness; the worker writes it once and the request is spent.</summary>
-    public void NoteBrightnessRequest() => _brightnessRequested = true;
+    public void NoteBrightnessRequest() => Volatile.Write(ref _brightnessRequested, 1);
 
     internal bool TakeBrightnessRequest()
     {
-        bool had = _brightnessRequested;
-        _brightnessRequested = false;
-        return had;
+        return Interlocked.Exchange(ref _brightnessRequested, 0) == 1;
     }
 
     private int _readBackBrightness = -1;
@@ -201,7 +199,7 @@ public sealed class RyujinCoolingHub : IDisposable
                 _upload = RyujinUploadState.Idle;
             }
             _productId = productId;
-            _brightnessRequested = false;
+            Volatile.Write(ref _brightnessRequested, 0);
             _firmware = "";
             _readBackBrightness = -1;
             _statusHeld = false;

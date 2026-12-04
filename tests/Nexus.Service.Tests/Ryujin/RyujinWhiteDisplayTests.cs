@@ -928,7 +928,7 @@ public class RyujinWhiteDisplayTests
         Assert.Equal(RyujinMonitorProtocol.DefaultBrightness, store.Load().Devices.RyujinDisplay.Brightness);
     }
 
-    private static (RyujinCoolingWorker Worker, RyujinCoolingHub Hub, InMemoryConfigStore Store, string File) UploadSetup(RyujinDeviceFake fake, BulkReplyingFake bulk, Action<Nexus.Service.Persistence.RyujinDisplaySettings> seed, int fileBytes)
+    private static (RyujinCoolingWorker Worker, RyujinCoolingHub Hub, InMemoryConfigStore Store, string File) UploadSetup(RyujinDeviceFake fake, IBulkUsbPipeFactory bulk, Action<Nexus.Service.Persistence.RyujinDisplaySettings> seed, int fileBytes)
     {
         var gif = Gif(fileBytes);
         var file = Path.Combine(Path.GetTempPath(), "ryujin-white-" + Guid.NewGuid().ToString("N") + ".gif");
@@ -989,7 +989,7 @@ public class RyujinWhiteDisplayTests
     {
         var fake = ScriptedWhite();
         var bulk = new BulkReplyingFake(fake, freeBefore: 100);
-        // A 200 KB file, 100 KB free, and 150 KB stored by Nexus.
+        // The file is larger than the free space; the file Nexus stored would make room only if it were in this slot.
         var (worker, hub, store, file) = UploadSetup(fake, bulk, d =>
         {
             d.StoredBytes = 150 * 1024;
@@ -1042,7 +1042,12 @@ public class RyujinWhiteDisplayTests
             await worker.StartAsync(CancellationToken.None);
             // The first play gets no reply and fails; it is not tried again by itself.
             Assert.True(SpinWait.SpinUntil(() => Plays() == 1, 10000));
-            await Task.Delay(500);
+            int cycles = worker.Cycles;
+            for (int i = 0; i < 3; i++)
+            {
+                hub.Wake.Release();
+            }
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 3, 10000));
             Assert.Equal(1, Plays());
 
             answer = true;
@@ -1117,6 +1122,118 @@ public class RyujinWhiteDisplayTests
 
         Assert.Equal("idle", hub.Upload.State);
         hub.Detach();
+    }
+
+    [Fact]
+    public async Task A_second_request_after_a_failed_one_writes_again()
+    {
+        var fake = ScriptedWhite();
+        var prior = fake.OnWrite;
+        int attempts = 0;
+        fake.OnWrite = w =>
+        {
+            if (w[1] == 0x5C && w[2] == 0x01 && Interlocked.Increment(ref attempts) == 1)
+            {
+                return;
+            }
+            prior!(w);
+        };
+        var (worker, hub, _, store, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.Firmware.Length > 0, 10000));
+            store.Update(s => s.Devices.RyujinDisplay.Brightness = 55);
+            hub.NoteBrightnessRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref attempts) == 1, 10000));
+
+            hub.NoteBrightnessRequest();
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => hub.ReadBackBrightness == 55, 10000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+
+        Assert.Equal(2, fake.Writes.ToArray().Count(w => w[1] == 0x5C && w[2] == 0x01));
+    }
+
+    [Fact]
+    public async Task A_request_for_the_brightness_the_screen_already_reports_writes_nothing()
+    {
+        var fake = ScriptedWhite();
+        var (worker, hub, _, store, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.Firmware.Length > 0, 10000));
+            store.Update(s => s.Devices.RyujinDisplay.Brightness = 100);
+            hub.NoteBrightnessRequest();
+            int cycles = worker.Cycles;
+            for (int i = 0; i < 3; i++)
+            {
+                hub.Wake.Release();
+            }
+            Assert.True(SpinWait.SpinUntil(() => worker.Cycles >= cycles + 3, 10000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+
+        Assert.DoesNotContain(fake.Writes.ToArray(), w => w[1] == 0x5C && w[2] == 0x01);
+    }
+
+    [Fact]
+    public void A_brightness_request_made_while_no_cooler_is_attached_is_dropped_at_the_next_attach()
+    {
+        var hub = new RyujinCoolingHub();
+        hub.NoteBrightnessRequest();
+
+        hub.Attach(new RyujinDeviceFake(), 0x1ADA);
+
+        Assert.False(hub.TakeBrightnessRequest());
+        hub.NoteBrightnessRequest();
+        Assert.True(hub.TakeBrightnessRequest());
+        Assert.False(hub.TakeBrightnessRequest());
+        hub.Detach();
+    }
+
+    private sealed class ThrowingBulkFactory : IBulkUsbPipeFactory
+    {
+        public IBulkUsbPipe? Open(int vendorId, int productId, byte writePipeId, byte readPipeId) => throw new InvalidOperationException("no pipe");
+    }
+
+    [Fact]
+    public async Task An_exception_before_the_erase_keeps_the_record_of_the_stored_file()
+    {
+        var fake = ScriptedWhite();
+        var (worker, hub, store, file) = UploadSetup(fake, new ThrowingBulkFactory(), d =>
+        {
+            d.StoredBytes = 5000;
+            d.StoredPid = 0x1ADA;
+            d.StoredFileSlot = 1;
+            d.UploadedSha = "OLD";
+        }, 4096 + 10);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => store.Load().Devices.RyujinDisplay.UploadFailedSha.Length > 0, 20000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            File.Delete(file);
+            hub.Detach();
+        }
+
+        var d = store.Load().Devices.RyujinDisplay;
+        Assert.Equal((5000L, 0x1ADA, 1, "OLD"), (d.StoredBytes, d.StoredPid, d.StoredFileSlot, d.UploadedSha));
+        Assert.DoesNotContain(fake.Writes.ToArray(), w => w[1] == 0x73);
     }
 
     // ---- the connect loop ----

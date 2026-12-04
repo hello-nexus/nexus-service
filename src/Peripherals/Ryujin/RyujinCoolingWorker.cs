@@ -64,6 +64,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     private int _gateChecks;
 
+    /// <summary>Session loop iterations so far; a test waits on it instead of sleeping.</summary>
+    internal int Cycles => Volatile.Read(ref _cycles);
+
+    private int _cycles;
+
     internal Func<DateTime> Now { get; set; } = () => DateTime.Now;
 
     public RyujinCoolingWorker(
@@ -173,6 +178,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         long nextCycle = 0;
         while (!ct.IsCancellationRequested && _gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
         {
+            Interlocked.Increment(ref _cycles);
             if (ApplyScreenMode(ct) | ApplyDisplayChange())
             {
                 nextCycle = 0;
@@ -318,13 +324,13 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// White Edition: one user request is one attempt, a read, a write of the changed bytes and a read-back. The
     /// write is skipped when the screen already reports the wanted value, and a failed attempt waits for the next request.
     /// </summary>
-    private void ApplyWhiteBrightness(RyujinDisplaySettings wanted)
+    private void ApplyWhiteBrightness(RyujinDisplaySettings wanted, bool requested)
     {
         if (_whiteHid is not { } white)
         {
             return;
         }
-        if (_hub.TakeBrightnessRequest())
+        if (requested)
         {
             _brightnessPending = true;
         }
@@ -440,8 +446,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
         return true;
     }
 
+    private RyujinWhiteDisplay? _uploadDisplay;
+
     private bool UploadMedia(string sha, CancellationToken ct)
     {
+        _uploadDisplay = null;
         try
         {
             return UploadMediaCore(sha, ct);
@@ -452,9 +461,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         catch (Exception ex)
         {
-            if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+            if (_uploadDisplay is { Erased: true })
             {
-                // Whether the erase ran is unknown.
                 ForgetStoredFile();
             }
             RecordFailure(sha, $"{ex.GetType().Name}: {ex.Message}");
@@ -519,6 +527,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             // Nothing else is written to the cooler for the length of the transfer: no keepalive, no polls.
             // The silence is expected, so the last status keeps counting as live for its length.
             var white = new RyujinWhiteDisplay(WhiteUploadLink(device, pipe, profile), ServiceLog.Info, ServiceLog.Warn) { AbortCheck = abortCheck };
+            _uploadDisplay = white;
             var window = System.Diagnostics.Stopwatch.StartNew();
             _hub.HoldStatus(true);
             try
@@ -605,10 +614,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// <summary>Sends the settings the user changed since the last send: a rotation or sensor selection change re-selects the layout (and returns true so the next cycle sends the new sensor frames at once), a brightness change is the burst of three settings reports, each behind a DC.</summary>
     private bool ApplyDisplayChange()
     {
+        // Taken before the settings are read: a request is noted after its setting is stored.
+        bool requested = _hub.TakeBrightnessRequest();
         var wanted = _store.Load().Devices.RyujinDisplay;
         if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
         {
-            ApplyWhiteBrightness(wanted);
+            ApplyWhiteBrightness(wanted, requested);
             return false;
         }
         int wantedCount = RyujinMonitorSensors.NormalizeCount(wanted.SensorCount);
