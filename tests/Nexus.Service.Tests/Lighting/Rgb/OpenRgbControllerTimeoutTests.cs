@@ -314,64 +314,6 @@ public class OpenRgbControllerTimeoutTests
     }
 
     [Fact]
-    public async Task Quiesce_waits_for_the_ACK_of_every_frame_already_written()
-    {
-        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true) { HoldFrameAcks = true };
-        await using var controller = new OpenRgbController(port: daemon.Port);
-        Assert.True(await controller.TryConnectAsync());
-        var frame = new RgbColor[16];
-        await controller.PushFrameAsync(0, frame);
-        await controller.PushFrameAsync(0, frame);
-
-        var quiesce = controller.QuiesceAsync(TimeSpan.FromSeconds(5));
-        await Task.Delay(300);
-        Assert.False(quiesce.IsCompleted, "quiesce returned with frames still unacknowledged");
-
-        await daemon.ReleaseHeldAcksAsync();
-        await quiesce.WaitAsync(TimeSpan.FromSeconds(3));
-    }
-
-    [Fact]
-    public async Task Quiesce_drops_frames_dispatched_after_it_started()
-    {
-        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true);
-        await using var controller = new OpenRgbController(port: daemon.Port);
-        Assert.True(await controller.TryConnectAsync());
-        var frame = new RgbColor[16];
-        await controller.PushFrameAsync(0, frame);
-        await controller.QuiesceAsync(TimeSpan.FromSeconds(2));
-
-        await controller.PushFrameAsync(0, frame);
-        await controller.PushFrameAsync(0, frame);
-        await Task.Delay(200);
-
-        Assert.Equal(1, daemon.Received.Count(id => id == OpenRgbProtocol.PacketId.RgbControllerUpdateLeds));
-    }
-
-    [Fact]
-    public async Task Quiesce_against_a_silent_daemon_stays_within_its_budget()
-    {
-        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: false);
-        await using var controller = new OpenRgbController(port: daemon.Port);
-        Assert.True(await controller.TryConnectAsync());
-
-        var budget = TimeSpan.FromMilliseconds(400);
-        var elapsed = await TimeAsync(() => controller.QuiesceAsync(budget));
-
-        Assert.True(elapsed < budget + Slack, $"quiesce took {elapsed}");
-    }
-
-    [Fact]
-    public async Task Quiesce_without_a_session_returns_at_once()
-    {
-        await using var controller = new OpenRgbController(port: 1);
-
-        var elapsed = await TimeAsync(() => controller.QuiesceAsync(TimeSpan.FromSeconds(5)));
-
-        Assert.True(elapsed < TimeSpan.FromMilliseconds(500), $"quiesce took {elapsed}");
-    }
-
-    [Fact]
     public async Task GracefulExit_answered_ok_reports_drained_and_carries_the_drain_budget()
     {
         await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true);

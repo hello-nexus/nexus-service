@@ -545,23 +545,18 @@ public sealed class RgbBridge : IDisposable
     internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(750);
     // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
     private static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
-    private static readonly TimeSpan DaemonDrainFloor = TimeSpan.FromMilliseconds(100);
     // Covers the stop task's other steps: waiting for a deferred spawn, the process kill and the socket close.
     private static readonly TimeSpan StopTaskSlack = TimeSpan.FromSeconds(4);
 
     /// <summary>
     /// Stops the daemon so the device writes it already holds still reach the hardware: freeze frame
-    /// output, wait for the daemon's ACK of every frame, then ask it to finish its controller writes and
-    /// exit, and kill it only if it has not exited by <see cref="DaemonExitDeadline"/>. Never throws.
+    /// output and ask it to drain the frames it holds, finish its controller writes and exit; it is killed
+    /// only if it has not exited by <see cref="DaemonExitDeadline"/>. Waiting for the frames' ACKs first would
+    /// spend the budget on a controller whose write blocks the daemon's packet handler. Never throws.
     /// </summary>
     internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonAsync(bool graceful = true) =>
-        _proc.StopGracefulAsync(!graceful ? null : async ct =>
-        {
-            var sw = Stopwatch.StartNew();
-            await _controller.QuiesceAsync(DaemonExitDeadline / 2).ConfigureAwait(false);
-            var drain = DaemonExitDeadline - sw.Elapsed - DaemonExitMargin;
-            return await _controller.RequestGracefulExitAsync(drain > DaemonDrainFloor ? drain : DaemonDrainFloor, ct).ConfigureAwait(false);
-        }, DaemonExitDeadline);
+        _proc.StopGracefulAsync(!graceful ? null : ct =>
+            _controller.RequestGracefulExitAsync(DaemonExitDeadline - DaemonExitMargin, ct), DaemonExitDeadline);
 
     /// <summary>
     /// Take the bridge offline: disconnect from the SDK server and stop the

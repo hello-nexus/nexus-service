@@ -21,12 +21,6 @@ public class RgbBridgeGracefulStopTests : IDisposable
         public event Action? DetectionProgress { add { } remove { } }
         public event Action<int, uint, uint>? WriteRejected { add { } remove { } }
 
-        public Task QuiesceAsync(TimeSpan budget)
-        {
-            Calls.Add("quiesce");
-            return Task.CompletedTask;
-        }
-
         public Task<GracefulExitRequest> RequestGracefulExitAsync(TimeSpan drainBudget, CancellationToken ct = default)
         {
             Calls.Add("request");
@@ -85,7 +79,7 @@ public class RgbBridgeGracefulStopTests : IDisposable
     }
 
     [NonWindowsFact]
-    public async Task Stop_freezes_output_first_then_asks_the_daemon_with_a_drain_budget_below_the_kill_deadline()
+    public async Task Stop_asks_the_daemon_with_a_drain_budget_below_the_kill_deadline()
     {
         AdoptChild(honorsFlag: true);
         var sw = Stopwatch.StartNew();
@@ -93,7 +87,7 @@ public class RgbBridgeGracefulStopTests : IDisposable
         var outcome = await _bridge.StopDaemonAsync();
 
         Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.Exited, outcome);
-        Assert.Equal(new[] { "quiesce", "request" }, _controller.Calls);
+        Assert.Equal(new[] { "request" }, _controller.Calls);
         Assert.True(_controller.DrainBudget > TimeSpan.Zero);
         Assert.True(_controller.DrainBudget < RgbBridge.DaemonExitDeadline, $"drain budget {_controller.DrainBudget} is not under the deadline");
         Assert.True(sw.Elapsed < RgbBridge.DaemonExitDeadline, $"stop took {sw.Elapsed}");
