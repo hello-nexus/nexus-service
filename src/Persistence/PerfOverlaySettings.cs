@@ -30,8 +30,6 @@ public sealed class PerfOverlaySettings
     public bool Outline { get; set; } = true;
     /// <summary>Backing plate opacity in percent: 0 draws no plate (the default), up to 100. The plate color is fixed.</summary>
     public int PlateOpacity { get; set; }
-    /// <summary>Read only from a config written when the plate had an on switch (off becomes opacity 0); never written.</summary>
-    public bool? Plate { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
     /// <summary>The shown items in order; null on a new install or a config from the first version, which reads as the standard preset's shipped items.</summary>
@@ -61,8 +59,6 @@ public sealed class PerfOverlayItem
     public string Show { get; set; } = "number";
     /// <summary>"#RRGGBB"; null draws with the look's value color.</summary>
     public string? Color { get; set; }
-    /// <summary>Read only from a list written by an earlier dev build (an entry with on:false is dropped); never written.</summary>
-    public bool? On { get; set; }
 }
 
 /// <summary>The fields a preset covers. Never the enable switch, display, capture exclusion, anchor, offsets or scale.</summary>
@@ -75,8 +71,6 @@ public sealed class PerfOverlayLook
     public bool Outline { get; set; } = true;
     /// <summary>Backing plate opacity in percent: 0 draws no plate (the default), up to 100. The plate color is fixed.</summary>
     public int PlateOpacity { get; set; }
-    /// <summary>Read only from a config written when the plate had an on switch (off becomes opacity 0); never written.</summary>
-    public bool? Plate { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
 }

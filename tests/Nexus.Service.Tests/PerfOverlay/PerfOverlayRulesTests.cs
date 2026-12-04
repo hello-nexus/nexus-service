@@ -32,7 +32,6 @@ public class PerfOverlayRulesTests
         Assert.Equal("stacked", s.Layout);
         Assert.True(s.Outline && s.ThresholdColors);
         Assert.Equal(0, s.PlateOpacity);
-        Assert.Null(s.Plate);
         Assert.False(s.HideFromCapture);
     }
 
@@ -88,7 +87,6 @@ public class PerfOverlayRulesTests
         Assert.Equal(new[] { "cpu.temp", "fps", "gpu.load" }, Ids(items));
         Assert.Equal("#12AB34", items[1].Color);
         Assert.Equal("bar", items[2].Show);
-        Assert.All(items, i => Assert.Null(i.On));
     }
 
     [Theory]
@@ -264,44 +262,6 @@ public class PerfOverlayRulesTests
         Assert.Empty(PerfOverlayRules.NormalizedItems(new[] { S(new string('s', PerfOverlayRules.MaxSensorIdLength + 1), "a") }));
     }
 
-    [Fact]
-    public void Entries_from_the_earlier_dev_lists_migrate_off_ones_dropped_and_bare_metric_ids_become_metric_items()
-    {
-        var items = PerfOverlayRules.NormalizedItems(new[]
-        {
-            new PerfOverlayItem { Id = "gpu.temp", Show = "number", On = true },
-            new PerfOverlayItem { Id = "gpu.fan", Show = "number", On = false },
-            new PerfOverlayItem { Id = "ram.used", Show = "bar" },
-            new PerfOverlayItem { Id = "gpu.load", Show = "bar", Color = "#00FF00", On = true },
-        });
-        Assert.Equal(new[] { "gpu.temp", "ram.used", "gpu.load" }, Ids(items));
-        Assert.Equal(new[] { "gpu.temp", "ram.used", "gpu.load" }, items.Select(i => i.Metric));
-        Assert.Equal(new[] { "GPU", "RAM", "GPU" }, items.Select(i => i.Label));
-        Assert.Equal("#00FF00", items[2].Color);
-        Assert.All(items, i => Assert.Null(i.On));
-    }
-
-    [Fact]
-    public void A_stored_list_without_a_flag_roundtrips_through_the_settings_file()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), "perf-ovl-r5-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var file = Path.Combine(dir, "settings.json");
-            File.WriteAllText(file, "{\"schemaVersion\": " + NexusSettings.CurrentSchemaVersion
-                + ", \"perfOverlay\": {\"preset\":\"fps\",\"items\":[{\"id\":\"fps\",\"show\":\"number\",\"on\":true},{\"id\":\"gpu.fan\",\"show\":\"number\",\"on\":false}]}}");
-            using var store = new JsonConfigStore(file);
-            var s = PerfOverlayRules.Normalized(store.Load().PerfOverlay);
-            Assert.Equal(new[] { "fps" }, Ids(s.Items!));
-            Assert.Equal("FPS", s.Items![0].Label);
-        }
-        finally
-        {
-            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
-        }
-    }
-
     // ---- presets
 
     [Fact]
@@ -473,21 +433,13 @@ public class PerfOverlayRulesTests
     }
 
     [Fact]
-    public void The_retired_custom_selection_becomes_standard_with_the_current_look_as_its_override()
+    public void The_wire_body_carries_only_the_plate_opacity()
     {
-        var s = PerfOverlayRules.Normalized(new PerfOverlaySettings
-        {
-            Preset = "custom", ValueColor = "#00FF00", Layout = "strip",
-            Items = new List<PerfOverlayItem> { M("fps"), M("gpu.load", "bar") },
-        });
-        Assert.Equal("standard", s.Preset);
-        Assert.Equal("#00FF00", s.ValueColor);
-        Assert.Equal("strip", s.Layout);
-        Assert.Equal(new[] { "fps", "gpu.load" }, Ids(s.Items!));
-        Assert.Equal("#00FF00", s.PresetOverrides["standard"].ValueColor);
-        var again = PerfOverlayRules.Normalized(s);
-        Assert.Equal("standard", again.Preset);
-        Assert.Equal(Ids(s.Items!), Ids(again.Items!));
+        var response = PerfOverlayRoutes.ToResponse(PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { PlateOpacity = 55 }), new Dictionary<string, bool>());
+        var json = System.Text.Json.JsonSerializer.Serialize(response, Nexus.Service.Serialization.AppJsonContext.Default.PerfOverlaySettingsResponse);
+        Assert.DoesNotContain("plateColor", json);
+        Assert.DoesNotContain("\"plate\":", json);
+        Assert.Contains("\"plateOpacity\":55", json);
     }
 
     [Fact]

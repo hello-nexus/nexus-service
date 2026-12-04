@@ -10,8 +10,6 @@ namespace Nexus.Service.PerfOverlay;
 /// </summary>
 public static class PerfOverlayPresets
 {
-    /// <summary>The pseudo-preset earlier builds selected after an edit; a stored selection of it migrates to <see cref="Default"/>.</summary>
-    public const string LegacyCustom = "custom";
     public const string Default = "standard";
     public const string DefaultValueColor = "#FF8A1F";
     public const string DefaultLabelColor = "#C9CED8";

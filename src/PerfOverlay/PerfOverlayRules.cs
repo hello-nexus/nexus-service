@@ -25,9 +25,9 @@ public static partial class PerfOverlayRules
     private static partial Regex HexColor();
 
     /// <summary>
-    /// A copy with every choice pulled back into its allowed set; a config from the first version gets its item list here.
+    /// A copy with every choice pulled back into its allowed set; a config with no item list gets the shipped standard look.
     /// The look always belongs to the selected preset: a look that differs from it is stored into that preset (a built-in's
-    /// override, or the saved preset), which also migrates the retired "custom" selection to <c>standard</c>.
+    /// override, or the saved preset). An unknown selection falls back to <c>standard</c>.
     /// </summary>
     public static PerfOverlaySettings Normalized(PerfOverlaySettings? source, Func<string, string?>? sensorType = null)
     {
@@ -35,13 +35,10 @@ public static partial class PerfOverlayRules
         var saved = NormalizedSaved(s.SavedPresets);
         var overrides = NormalizedOverrides(s.PresetOverrides);
         var names = NormalizedNames(s.PresetNames);
-        var look = s.Items is null ? MigratedLook(s) : NormalizedLook(LookOf(s), sensorType);
-        var preset = s.Items is null ? MigratedPresetId(s) : s.Preset ?? "";
-        if (preset == PerfOverlayPresets.LegacyCustom)
-        {
-            preset = PerfOverlayPresets.Default;
-        }
-        else if (!IsKnownPreset(preset, saved))
+        // No item list (a new install) is the shipped standard look.
+        var look = s.Items is null ? NormalizedLook(PerfOverlayPresets.BuiltIn(PerfOverlayPresets.Default)) : NormalizedLook(LookOf(s), sensorType);
+        var preset = s.Items is null ? PerfOverlayPresets.Default : s.Preset ?? "";
+        if (!IsKnownPreset(preset, saved))
         {
             preset = PerfOverlayPresets.Default;
             look = NormalizedLook(PresetLook(preset, overrides, saved));
@@ -118,7 +115,6 @@ public static partial class PerfOverlayRules
         ValueColor = s.ValueColor,
         LabelColor = s.LabelColor,
         Outline = s.Outline,
-        Plate = s.Plate,
         PlateOpacity = s.PlateOpacity,
         ThresholdColors = s.ThresholdColors,
         GraphSize = s.GraphSize,
@@ -133,17 +129,9 @@ public static partial class PerfOverlayRules
         s.ValueColor = l.ValueColor;
         s.LabelColor = l.LabelColor;
         s.Outline = l.Outline;
-        s.Plate = null;
         s.PlateOpacity = l.PlateOpacity;
         s.ThresholdColors = l.ThresholdColors;
         s.GraphSize = l.GraphSize;
-    }
-
-    /// <summary>The plate opacity of a look, 0 to 100. A look from before the plate had a single slider (it carries the old on switch) migrates: off is 0, on keeps its opacity (60, the old default, when none was stored).</summary>
-    private static int PlateOpacityOf(PerfOverlayLook l)
-    {
-        if (l.Plate is not { } on) return Math.Clamp(l.PlateOpacity, 0, 100);
-        return on ? (l.PlateOpacity > 0 ? Math.Clamp(l.PlateOpacity, 0, 100) : 60) : 0;
     }
 
     public static PerfOverlayLook NormalizedLook(PerfOverlayLook? source, Func<string, string?>? sensorType = null)
@@ -156,7 +144,7 @@ public static partial class PerfOverlayRules
             ValueColor = Color(l.ValueColor) ?? PerfOverlayPresets.DefaultValueColor,
             LabelColor = Color(l.LabelColor) ?? PerfOverlayPresets.DefaultLabelColor,
             Outline = l.Outline,
-            PlateOpacity = PlateOpacityOf(l),
+            PlateOpacity = Math.Clamp(l.PlateOpacity, 0, 100),
             ThresholdColors = l.ThresholdColors,
             GraphSize = Array.IndexOf(GraphSizes, l.GraphSize) >= 0 ? l.GraphSize : "medium",
         };
@@ -172,7 +160,6 @@ public static partial class PerfOverlayRules
     /// metric (Auto), a sensor id, or both, in which case the sensor wins and the metric is the Auto fallback. A mode the effective
     /// source does not allow falls back to number or the metric's default.
     /// <paramref name="sensorType"/> maps a sensor id to its type where known (null when not), so bars stay on percent sensors.
-    /// An entry from an earlier dev build (a bare metric id, or on:false) is migrated here.
     /// </summary>
     public static List<PerfOverlayItem> NormalizedItems(IEnumerable<PerfOverlayItem?>? items, Func<string, string?>? sensorType = null)
     {
@@ -181,13 +168,11 @@ public static partial class PerfOverlayRules
         foreach (var item in items ?? Array.Empty<PerfOverlayItem?>())
         {
             if (result.Count >= MaxItems) break;
-            if (item is null || item.On == false) continue;
+            if (item is null) continue;
             // A metric is the Auto source and a sensor id overrides it; an item needs at least one. An invalid sensor id is
             // dropped when a metric remains to fall back on, and an unknown metric is dropped when a sensor remains.
             var metricId = item.Metric is { Length: > 0 } && PerfOverlayCatalog.Find(item.Metric) is not null ? item.Metric : null;
             var sensorId = item.Sensor is { Length: > 0 } && item.Sensor.Length <= MaxSensorIdLength ? item.Sensor : null;
-            // A list from the first customization builds named only the metric, in the row id.
-            if (metricId is null && sensorId is null && PerfOverlayCatalog.Find(item.Id) is not null) metricId = item.Id;
             if (metricId is null && sensorId is null) continue;
 
             // The modes are those of the effective source: the sensor when set, else the metric.
@@ -295,7 +280,7 @@ public static partial class PerfOverlayRules
             if (result.Count >= MaxSavedPresets) break;
             var name = CleanName(p?.Name);
             if (p is null || name is null || string.IsNullOrEmpty(p.Id) || p.Id.Length > MaxPresetIdLength
-                || PerfOverlayPresets.IsBuiltIn(p.Id) || p.Id == PerfOverlayPresets.LegacyCustom || !seen.Add(p.Id))
+                || PerfOverlayPresets.IsBuiltIn(p.Id) || !seen.Add(p.Id))
             {
                 continue;
             }
@@ -310,11 +295,6 @@ public static partial class PerfOverlayRules
         var trimmed = name?.Trim();
         return string.IsNullOrEmpty(trimmed) || trimmed.Length > MaxPresetNameLength ? null : trimmed;
     }
-
-    // A config with no item list is a new install or one from the first version (whose row switches are ignored): both get the shipped standard look.
-    private static PerfOverlayLook MigratedLook(PerfOverlaySettings s) => NormalizedLook(PerfOverlayPresets.BuiltIn(PerfOverlayPresets.Default));
-
-    private static string MigratedPresetId(PerfOverlaySettings s) => PerfOverlayPresets.Default;
 
     /// <summary>Whether the overlay needs fps capture: any fps metric or the frame-time graph reads it.</summary>
     public static bool WantsFps(PerfOverlaySettings s)

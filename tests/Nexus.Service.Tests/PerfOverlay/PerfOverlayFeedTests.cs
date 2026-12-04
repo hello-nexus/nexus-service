@@ -57,7 +57,7 @@ public class PerfOverlayFeedTests
         s.PerfOverlay.Items = specs.Select(spec =>
         {
             var parts = spec.Split(':');
-            return new PerfOverlayItem { Id = parts[0], Show = parts.Length > 1 ? parts[1] : PerfOverlayCatalog.Find(parts[0])!.DefaultMode };
+            return new PerfOverlayItem { Id = parts[0], Metric = parts[0], Label = PerfOverlayCatalog.Find(parts[0])!.DefaultLabel, Show = parts.Length > 1 ? parts[1] : PerfOverlayCatalog.Find(parts[0])!.DefaultMode };
         }).ToList();
     });
 
@@ -110,27 +110,6 @@ public class PerfOverlayFeedTests
         Assert.Equal(1, sensors.MemorySensorReads);
         Assert.Equal(1, sensors.CpuSensorReads);
         Assert.Equal(1, sensors.GpuReads);
-    }
-
-    [Fact]
-    public void Off_items_are_not_read_and_do_not_ask_for_fps_capture()
-    {
-        var (feed, fps, store, sensors) = Build();
-        store.Update(s =>
-        {
-            s.PerfOverlay.Enabled = true;
-            s.PerfOverlay.Items = new List<PerfOverlayItem>
-            {
-                new() { Id = "cpu.load", Show = "number", On = false },
-                new() { Id = "fps", Show = "number", On = false },
-                new() { Id = "gpu.load", Show = "number", On = true },
-            };
-        });
-        var r = feed.Read();
-        Assert.Equal(new[] { "gpu.load" }, r.Items.Select(i => i.Id));
-        Assert.Equal(0, sensors.CpuSensorReads);
-        Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
-        Assert.Equal(0, fps.PacingReads);
     }
 
     [Fact]
