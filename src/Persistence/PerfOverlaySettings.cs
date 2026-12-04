@@ -34,25 +34,16 @@ public sealed class PerfOverlaySettings
     public bool? Plate { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
-    /// <summary>The full catalog in the user's order once normalized; null on a config written before the item list existed, which the first read derives from the legacy flags.</summary>
+    /// <summary>The shown items in order; null on a new install or a config from the first version, which reads as the standard preset's shipped items.</summary>
     public List<PerfOverlayItem>? Items { get; set; }
 
     public List<PerfOverlaySavedPreset> SavedPresets { get; set; } = new();
 
-    /// <summary>The user's edits to a built-in preset, keyed by its id; absent means the built-in as shipped. Holds on items only.</summary>
+    /// <summary>The user's edits to a built-in preset, keyed by its id; absent means the built-in as shipped.</summary>
     public Dictionary<string, PerfOverlayLook> PresetOverrides { get; set; } = new();
 
     /// <summary>The user's names for built-in presets, keyed by id; absent means the dashboard's localized default.</summary>
     public Dictionary<string, string> PresetNames { get; set; } = new();
-
-    // First version's row switches. Read once to derive Items, never written again.
-    public bool? ShowGpu { get; set; }
-    public bool? ShowCpu { get; set; }
-    public bool? ShowRam { get; set; }
-    public bool? ShowFps { get; set; }
-    public bool? ShowFrametime { get; set; }
-    public bool? ShowClock { get; set; }
-    public bool? ShowPower { get; set; }
 }
 
 /// <summary>One shown line item: a label and exactly one source (a catalog metric or a hardware sensor id). Also the wire shape.</summary>

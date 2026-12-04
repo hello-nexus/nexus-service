@@ -311,30 +311,10 @@ public static partial class PerfOverlayRules
         return string.IsNullOrEmpty(trimmed) || trimmed.Length > MaxPresetNameLength ? null : trimmed;
     }
 
-    // The first version's row switches: start from the standard look and drop what was off.
-    private static PerfOverlayLook MigratedLook(PerfOverlaySettings s)
-    {
-        var look = PerfOverlayPresets.BuiltIn(PerfOverlayPresets.Default)!;
-        look.Plate = s.Plate;
-        look.PlateOpacity = s.PlateOpacity;
-        look.Items.RemoveAll(item => DroppedByLegacy(s, item.Id));
-        return NormalizedLook(look);
-    }
+    // A config with no item list is a new install or one from the first version (whose row switches are ignored): both get the shipped standard look.
+    private static PerfOverlayLook MigratedLook(PerfOverlaySettings s) => NormalizedLook(PerfOverlayPresets.BuiltIn(PerfOverlayPresets.Default));
 
-    private static string MigratedPresetId(PerfOverlaySettings s) =>
-        s.ShowGpu is false || s.ShowCpu is false || s.ShowRam is false || s.ShowFps is false
-            || s.ShowFrametime is false || s.ShowClock is false || s.ShowPower is false
-            ? PerfOverlayPresets.LegacyCustom
-            : PerfOverlayPresets.Default;
-
-    private static bool DroppedByLegacy(PerfOverlaySettings s, string id) =>
-        (s.ShowGpu is false && id.StartsWith("gpu.", StringComparison.Ordinal))
-        || (s.ShowCpu is false && id.StartsWith("cpu.", StringComparison.Ordinal))
-        || (s.ShowRam is false && id == "ram.used")
-        || (s.ShowFps is false && id is "fps" or "fps.low1" or "fps.avg")
-        || (s.ShowFrametime is false && id == PerfOverlayCatalog.FrametimeId)
-        || (s.ShowClock is false && id is "gpu.clock" or "cpu.clock")
-        || (s.ShowPower is false && id is "gpu.power" or "cpu.power");
+    private static string MigratedPresetId(PerfOverlaySettings s) => PerfOverlayPresets.Default;
 
     /// <summary>Whether the overlay needs fps capture: any fps metric or the frame-time graph reads it.</summary>
     public static bool WantsFps(PerfOverlaySettings s)

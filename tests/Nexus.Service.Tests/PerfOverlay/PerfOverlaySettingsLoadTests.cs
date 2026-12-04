@@ -37,11 +37,9 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         Assert.False(File.Exists(path + ".corrupt"));
         Assert.True(s.Enabled);
         Assert.Equal("bottom-right", s.Corner);
-        Assert.False(s.ShowRam);
         var normalized = Nexus.Service.PerfOverlay.PerfOverlayRules.Normalized(s);
-        Assert.DoesNotContain(normalized.Items!, i => i.Id == "ram.used" && i.On == true);
         Assert.Equal("standard", normalized.Preset);
-        Assert.DoesNotContain(normalized.PresetOverrides["standard"].Items, i => i.Id == "ram.used");
+        Assert.Empty(normalized.PresetOverrides);
     }
 
     [Fact]
