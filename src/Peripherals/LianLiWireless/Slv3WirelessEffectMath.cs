@@ -143,33 +143,16 @@ internal static class Slv3WirelessEffectMath
     }
 
     /// <summary>
-    /// Picks the next smaller frame count and its whole-tick interval. The wire
-    /// carries only whole ticks, so a plain frameCount/nextCount stretch would
-    /// leave a fraction. Among the counts between half and three quarters of the
-    /// current one, this takes the one whose whole interval reproduces the loop
-    /// duration most closely (exactly when the duration divides evenly), so the
-    /// speed the user chose survives the size-budget shrink.
+    /// Next smaller frame count (three quarters of the current one) with the
+    /// whole-tick interval closest to the same loop duration. The wire carries
+    /// only whole ticks, so the plain frameCount/nextCount stretch is rounded;
+    /// the loop duration error is at most half a tick per frame.
     /// </summary>
     internal static (int FrameCount, int IntervalTicks) NextFrameCount(int frameCount, int intervalTicks)
     {
-        var loopTicks = (long)frameCount * intervalTicks;
-        var upper = Math.Max(1, frameCount * 3 / 4);
-        var lower = Math.Min(upper, (frameCount + 1) / 2);
-        var bestCount = upper;
-        var bestTicks = 1;
-        var bestError = long.MaxValue;
-        for (var count = upper; count >= lower; count--)
-        {
-            var ticks = Math.Max(1, (int)((loopTicks + count / 2) / count));
-            var error = Math.Abs(loopTicks - (long)count * ticks);
-            if (error < bestError)
-            {
-                bestError = error;
-                bestCount = count;
-                bestTicks = ticks;
-            }
-        }
-        return (bestCount, bestTicks);
+        var count = Math.Max(1, frameCount * 3 / 4);
+        var ticks = Math.Max(1, (int)(((long)frameCount * intervalTicks + count / 2) / count));
+        return (count, ticks);
     }
 
     /// <summary>TinyUz throws rather than returning an oversized stream; that case reads here as "does not fit".</summary>

@@ -34,7 +34,7 @@ public static partial class Slv3StrimerEffects
 {
     public const int SpeedLevels = 5;
 
-    private static readonly int[] SpeedMultiplier = { 7, 6, 5, 4, 3 };
+    internal static readonly int[] SpeedMultiplier = { 7, 6, 5, 4, 3 };
 
     private static readonly (int Lanes, int LedsPerLane)[] ValidGeometries =
     {

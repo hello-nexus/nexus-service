@@ -228,7 +228,7 @@ public static partial class Slv3StrimerEffects
 
     private static RawAnimation Contest(EffectContext ctx)
     {
-        // Whole-tick interval: one more frame at the whole base keeps the loop length within a percent of the original fractional base.
+        // Frame count times base sets the loop length; the base must be whole ticks.
         const int frameCount = 49;
         const double trail = 1.5;
         return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
@@ -271,7 +271,7 @@ public static partial class Slv3StrimerEffects
 
     private static RawAnimation BulletStack(EffectContext ctx)
     {
-        // Whole-tick interval: one more frame at the whole base keeps the loop length within a percent of the original fractional base.
+        // Frame count times base sets the loop length; the base must be whole ticks.
         const int frameCount = 49;
         return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
@@ -615,7 +615,7 @@ public static partial class Slv3StrimerEffects
 
     private static RawAnimation Mixing(EffectContext ctx)
     {
-        // Whole-tick interval: the frame count scales by the base ratio so the loop length is unchanged.
+        // Frame count times base sets the loop length; the base must be whole ticks.
         const int frameCount = 34;
         return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 8), (buf, f) =>
         {
@@ -702,7 +702,7 @@ public static partial class Slv3StrimerEffects
 
     private static RawAnimation BlowUp(EffectContext ctx)
     {
-        // Whole-tick interval: the frame count scales by the base ratio so the loop length is unchanged.
+        // Frame count times base sets the loop length; the base must be whole ticks.
         const int frameCount = 31;
         var center = (ctx.LedsPerLane - 1) / 2.0;
         return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 15), (buf, f) =>

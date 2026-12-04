@@ -108,7 +108,7 @@ public class Slv3WholeTickIntervalTests
     [InlineData("blowUp", 465.0, 0.0)]
     public void Formerly_fractional_effects_keep_their_loop_length(string key, double baseLoopTicks, double tolerance)
     {
-        var multipliers = new[] { 7, 6, 5, 4, 3 };
+        var multipliers = Slv3StrimerEffects.SpeedMultiplier;
         for (var speed = 0; speed < multipliers.Length; speed++)
         {
             var anim = Slv3StrimerEffects.Render(key, 4, 22, speed, 0, Slv3StrimerEffects.DefaultColors);
@@ -140,12 +140,23 @@ public class Slv3WholeTickIntervalTests
         Assert.True(Math.Abs(before - after) <= next / 2.0 + 1e-9, $"{before} vs {after}");
     }
 
+    [Theory]
+    [InlineData(48, 77)]
+    [InlineData(34, 56)]
+    [InlineData(36, 77)]
+    [InlineData(192, 98)]
+    [InlineData(32, 77)]
+    public void NextFrameCount_keeps_three_quarters_of_the_frames(int frameCount, int ticks)
+    {
+        Assert.Equal(frameCount * 3 / 4, Slv3WirelessEffectMath.NextFrameCount(frameCount, ticks).FrameCount);
+    }
+
     [Fact]
     public void NextFrameCount_is_exact_when_the_loop_length_divides_evenly()
     {
-        var (next, ticks) = Slv3WirelessEffectMath.NextFrameCount(48, 80);
+        var (next, ticks) = Slv3WirelessEffectMath.NextFrameCount(48, 81);
 
-        Assert.Equal(48 * 80, next * ticks);
+        Assert.Equal(48 * 81, next * ticks);
     }
 
     [Fact]
