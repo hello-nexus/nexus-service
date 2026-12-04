@@ -132,6 +132,10 @@ public sealed class CloudProfileLibraryService
 
     public async Task<CloudActionResult> ImportAsync(CloudImportRequest request, CancellationToken ct)
     {
+        if (_accounts.ActiveAccountId is { } active && CloudLibraryOwnership.IsForeign(_store, active))
+        {
+            return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
+        }
         var fetched = await FetchAsync(request.InstallId, request.ProfileId, ct).ConfigureAwait(false);
         if (!fetched.Success)
         {

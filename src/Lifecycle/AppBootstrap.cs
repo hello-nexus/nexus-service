@@ -390,6 +390,10 @@ internal static class AppBootstrap
         var cloudAccounts = app.Services.GetRequiredService<Nexus.Service.Cloud.CloudAccountService>();
         cloudAccounts.OnAccountActivated += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
         cloudAccounts.OnAccountLoggedOut += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
+        if (app.Services.GetService<Nexus.Service.Cloud.CloudProfileSyncService>() is { } profileSync)
+        {
+            profileSync.OnLibraryDecisionChanged += () => PanelTopics.BroadcastCloudAccounts(muxHub);
+        }
         // Graceful stops; an SCM stop skips ApplicationStopping, so FastServiceShutdown calls it directly.
         app.Lifetime.ApplicationStopping.Register(cloudAccounts.QuiesceForShutdown);
 

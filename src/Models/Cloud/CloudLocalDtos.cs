@@ -141,6 +141,15 @@ public sealed class CloudSyncStatusResponse : ApiResponse
     public string LastSyncAt { get; set; } = "";
     public List<CloudSyncConflictDto> Conflicts { get; set; } = new();
     public List<CloudSyncProfileDto> Profiles { get; set; } = new();
+
+    /// <summary>Set while the signed-in account has not yet decided what to do with a library that belongs to another account. Profiles stay empty and nothing uploads until it is answered.</summary>
+    public string? LibraryDecisionAccountId { get; set; }
+}
+
+public sealed class CloudLibraryDecisionBody
+{
+    /// <summary>True adopts the profiles on this PC for the signed-in account; false replaces them with that account's cloud profiles.</summary>
+    public bool Keep { get; set; }
 }
 
 public sealed class CloudSyncNowBody

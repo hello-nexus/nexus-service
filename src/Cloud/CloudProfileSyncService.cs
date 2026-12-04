@@ -74,13 +74,24 @@ public sealed class CloudProfileSyncService : BackgroundService
         LastSyncAt = _lastSyncAt,
         Conflicts = _conflicts.Values.ToList(),
         Profiles = BuildProfileStatuses(),
+        LibraryDecisionAccountId = PendingDecisionAccountId,
     };
+
+    /// <summary>The signed-in account that still has to decide about a library belonging to another account; null when none does.</summary>
+    internal string? PendingDecisionAccountId =>
+        _accounts.ActiveAccountId is { } active && string.Equals(CloudLibraryOwnership.PendingAccount(_store), active, StringComparison.Ordinal)
+            ? active
+            : null;
+
+    /// <summary>Raised when the pending keep-or-replace question appears or is answered, so a connected dashboard refetches.</summary>
+    public event Action? OnLibraryDecisionChanged;
 
     /// <summary>Local manifest entries for the active account joined with that account's per-profile ProfileSync records. A profile never synced yet reports the unsynced sentinel defaults. Empty when logged out.</summary>
     private List<CloudSyncProfileDto> BuildProfileStatuses()
     {
-        if (_accounts.ActiveAccountId is not { } accountId)
+        if (_accounts.ActiveAccountId is not { } accountId || CloudLibraryOwnership.IsForeign(_store, accountId))
         {
+            // Another account's profiles are never listed as this account's.
             return new List<CloudSyncProfileDto>();
         }
 
@@ -110,6 +121,10 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             return CloudActionResult.Ok();
         }
+        if (CloudLibraryOwnership.IsForeign(_store, accountId) && _pendingSwitch?.To != accountId)
+        {
+            return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
+        }
         await RunGuardedAsync(() =>
         {
             _pushFailure = null;
@@ -135,6 +150,10 @@ public sealed class CloudProfileSyncService : BackgroundService
         if (!_conflicts.TryGetValue(profileId, out var conflict))
         {
             return CloudActionResult.Fail("not_found", "No conflict for this profile.", 404);
+        }
+        if (CloudLibraryOwnership.IsForeign(_store, accountId))
+        {
+            return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
         }
 
         await _syncGate.WaitAsync(ct).ConfigureAwait(false);
@@ -218,6 +237,12 @@ public sealed class CloudProfileSyncService : BackgroundService
         // local library. Task.Run keeps the switch off the firing HTTP route's thread.
         _accounts.OnAccountSwitching += (from, to) =>
         {
+            // A library that belongs to neither side of this switch (a third account's, still
+            // awaiting an answer) is not this switch's to replace; the activation handler asks.
+            if (CloudLibraryOwnership.Owner(_store) is { } owner && !string.Equals(owner, from, StringComparison.Ordinal))
+            {
+                return;
+            }
             // Announced synchronously, before the Task.Run dispatch: a manual
             // RunSyncPassAsync reaching the gate first must already see the
             // pending switch, or it would push the outgoing library under the
@@ -226,6 +251,12 @@ public sealed class CloudProfileSyncService : BackgroundService
             _ = Task.Run(() => RunGuardedAsync(() => HandleSwitchAsync(from, to, CancellationToken.None), CancellationToken.None));
         };
         _accounts.OnAccountLoggedOut += ClearLocalState;
+        _accounts.OnAccountActivated += HandleActivation;
+        // A library that predates ownership belongs to the account already signed in on it.
+        if (_accounts.ActiveAccountId is { } active)
+        {
+            CloudLibraryOwnership.AdoptIfUnowned(_store, active);
+        }
 
         // No periodic pass and no pass at boot: profiles reach the cloud only
         // when the user asks (TriggerNowAsync), so nothing is uploaded behind their
@@ -275,8 +306,74 @@ public sealed class CloudProfileSyncService : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Decides who the local library belongs to when an account becomes active. An ownerless
+    /// library is adopted by the first account. A library owned by a different account is left
+    /// untouched and the question is recorded; nothing lists or uploads it for the newcomer
+    /// until <see cref="ResolveLibraryDecisionAsync"/> answers it. A switch from an active
+    /// account keeps its archive-and-replace path (see the switching handler).
+    /// </summary>
+    internal void HandleActivation(string accountId)
+    {
+        if (_pendingSwitch?.To == accountId)
+        {
+            return;
+        }
+        if (CloudLibraryOwnership.AdoptIfUnowned(_store, accountId))
+        {
+            if (CloudLibraryOwnership.PendingAccount(_store) is not null)
+            {
+                CloudLibraryOwnership.SetPending(_store, null);
+                OnLibraryDecisionChanged?.Invoke();
+            }
+            return;
+        }
+        CloudLibraryOwnership.SetPending(_store, accountId);
+        _store.FlushNow();
+        OnLibraryDecisionChanged?.Invoke();
+    }
+
+    /// <summary>
+    /// Answers the pending question for the signed-in account. Keep: the library on this PC
+    /// becomes that account's, and reaches its cloud on a normal Back up. Replace: the existing
+    /// archive-and-replace switch runs, so the previous owner's library is archived locally,
+    /// never uploaded, and the PC starts from the account's own cloud profiles.
+    /// </summary>
+    public async Task<CloudActionResult> ResolveLibraryDecisionAsync(bool keep, CancellationToken ct)
+    {
+        if (_accounts.ActiveAccountId is not { } accountId || !string.Equals(CloudLibraryOwnership.PendingAccount(_store), accountId, StringComparison.Ordinal))
+        {
+            return CloudActionResult.Fail("not_found", "There is nothing to decide.", 404);
+        }
+        var owner = CloudLibraryOwnership.Owner(_store);
+        CloudActionResult? failure = null;
+        await RunGuardedAsync(async () =>
+        {
+            if (keep || owner is null)
+            {
+                _pendingSwitch = null;
+                CloudLibraryOwnership.Set(_store, accountId);
+                _store.FlushNow();
+                return;
+            }
+            AnnounceSwitch(owner, accountId);
+            await HandleSwitchAsync(owner, accountId, ct).ConfigureAwait(false);
+            if (CloudLibraryOwnership.IsForeign(_store, accountId))
+            {
+                failure = CloudActionResult.Fail(_state == "offline" ? "offline" : "switch_failed", "Could not load this account's cloud profiles.", 502);
+            }
+        }, ct).ConfigureAwait(false);
+        OnLibraryDecisionChanged?.Invoke();
+        return failure ?? CloudActionResult.Ok();
+    }
+
     private void ClearLocalState(string accountId)
     {
+        if (CloudLibraryOwnership.PendingAccount(_store) == accountId)
+        {
+            CloudLibraryOwnership.SetPending(_store, null);
+            OnLibraryDecisionChanged?.Invoke();
+        }
         if (accountId == _pendingSwitch?.To)
         {
             // The account a stalled switch was retrying into was just logged
@@ -317,6 +414,13 @@ public sealed class CloudProfileSyncService : BackgroundService
         if (_pendingSwitch is { } pending && pending.To == accountId)
         {
             await HandleSwitchAsync(pending.From, accountId, ct).ConfigureAwait(false);
+            return;
+        }
+
+        // A library that belongs to another account never syncs under this one.
+        if (!CloudLibraryOwnership.AdoptIfUnowned(_store, accountId))
+        {
+            _state = "idle";
             return;
         }
 
@@ -761,6 +865,7 @@ public sealed class CloudProfileSyncService : BackgroundService
             // to touch local state now. The outgoing library is archived
             // locally, never uploaded.
             ReplaceLocalLibrary(toAccountId, cloudRows, pulled);
+            CloudLibraryOwnership.Set(_store, toAccountId);
 
             _pendingSwitch = null;
             _state = "idle";

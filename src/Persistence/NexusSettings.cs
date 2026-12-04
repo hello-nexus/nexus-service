@@ -2917,6 +2917,21 @@ public sealed class AuthSettings
 
     /// <summary>Id of the currently active cloud account, or null when logged out of all. Must match the <see cref="CloudAccountRecord.AccountId"/> of an entry in <see cref="CloudAccounts"/>.</summary>
     public string? ActiveCloudAccountId { get; set; }
+
+    /// <summary>
+    /// The cloud account this machine's local profile library belongs to. Install-scoped and
+    /// never profile-synced; survives logout, which is the only reason it exists: after a
+    /// logout nothing else says whose profiles are on disk. Null for a library that never
+    /// belonged to an account, which the first account to sign in adopts.
+    /// </summary>
+    public string? LibraryOwnerAccountId { get; set; }
+
+    /// <summary>
+    /// The account that signed in while the library belonged to a different one and has not yet
+    /// been asked to keep or replace it. While set, nothing in the library is listed or uploaded
+    /// for that account. Persisted so the question survives a restart or a closed dashboard.
+    /// </summary>
+    public string? PendingLibraryAccountId { get; set; }
 }
 
 /// <summary>
