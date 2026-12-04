@@ -105,7 +105,7 @@ public static partial class PerfOverlayRules
     }
 
     /// <summary>
-    /// The full catalog in the user's order: unknown ids, modes the metric does not allow and repeats are dropped, and every
+    /// The full catalog in the user's order: unknown ids and repeats are dropped, a mode the metric does not allow falls back to its default (position, color and on flag kept), and every
     /// catalog id missing from the list is appended off with its default mode. An entry without an on flag reads as on.
     /// </summary>
     public static List<PerfOverlayItem> NormalizedItems(IEnumerable<PerfOverlayItem?>? items)
@@ -115,9 +115,8 @@ public static partial class PerfOverlayRules
         foreach (var item in items ?? Array.Empty<PerfOverlayItem?>())
         {
             if (item is null || PerfOverlayCatalog.Find(item.Id) is not { } metric) continue;
-            var mode = string.IsNullOrEmpty(item.Show) ? metric.DefaultMode : item.Show;
-            if (Array.IndexOf(metric.Modes, mode) < 0) continue;
             if (!seen.Add(metric.Id)) continue;
+            var mode = item.Show is { Length: > 0 } && Array.IndexOf(metric.Modes, item.Show) >= 0 ? item.Show : metric.DefaultMode;
             result.Add(new PerfOverlayItem { Id = metric.Id, Show = mode, Color = Color(item.Color), On = item.On ?? true });
         }
         foreach (var metric in PerfOverlayCatalog.All)

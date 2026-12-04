@@ -144,6 +144,8 @@ public sealed class PerfOverlaySettingsPatch
 public sealed class PerfOverlayEditingBody
 {
     public bool Editing { get; set; }
+    /// <summary>A string the dashboard generates per modal open, so several open modals hold the lease independently; absent means one anonymous holder.</summary>
+    public string? Client { get; set; }
 }
 
 /// <summary>POST and PATCH /perf-overlay/presets: the name of the preset to save or rename.</summary>

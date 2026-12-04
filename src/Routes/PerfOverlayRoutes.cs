@@ -60,7 +60,7 @@ public static class PerfOverlayRoutes
         {
             if (body is null)
                 return Results.BadRequest(Models.ApiResponse.Fail("editing required"));
-            editing.Set(body.Editing);
+            editing.Set(body.Editing, body.Client);
             return Results.Ok(Models.ApiResponse.Ok());
         }).LocalhostOnly();
 

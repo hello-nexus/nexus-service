@@ -82,7 +82,7 @@ public class PerfOverlayRulesTests
     }
 
     [Fact]
-    public void Items_drop_unknown_ids_disallowed_modes_and_duplicates_and_keep_the_order()
+    public void Items_drop_unknown_ids_and_duplicates_fix_modes_and_keep_the_order()
     {
         var s = PerfOverlayRules.Normalized(new PerfOverlaySettings
         {
@@ -100,14 +100,15 @@ public class PerfOverlayRulesTests
                 Item("gpu.clock", "number", "#12ab34"),
             },
         });
-        Assert.Equal(new[] { "cpu.temp", "gpu.load", "cpu.cores", "ram.used", "gpu.temp", "gpu.clock" }, Ids(s.Items!));
+        Assert.Equal(new[] { "cpu.temp", "gpu.hotspot", "fps", "gpu.load", "cpu.cores", "ram.used", "gpu.temp", "gpu.clock" }, Ids(s.Items!));
         Assert.Equal(PerfOverlayCatalog.All.Length, s.Items!.Count);
         Assert.Equal(AllIds(s.Items).Distinct().Count(), s.Items.Count);
         Assert.Equal("number", s.Items![0].Show);
-        Assert.Equal("bar", s.Items[1].Show);
-        Assert.Equal("number", s.Items[3].Show);
-        Assert.Null(s.Items[4].Color);
-        Assert.Equal("#12AB34", s.Items[5].Color);
+        Assert.Equal("number", s.Items[1].Show);
+        Assert.Equal("bar", s.Items[3].Show);
+        Assert.Equal("number", s.Items[5].Show);
+        Assert.Null(s.Items[6].Color);
+        Assert.Equal("#12AB34", s.Items[7].Color);
     }
 
     [Fact]
@@ -117,6 +118,30 @@ public class PerfOverlayRulesTests
         foreach (var m in PerfOverlayCatalog.All)
             Assert.Contains(m.DefaultMode, m.Modes);
         Assert.Equal(PerfOverlayCatalog.All.Length, PerfOverlayCatalog.All.Select(m => m.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public void A_disallowed_mode_falls_back_to_the_default_and_keeps_position_color_and_on_flag()
+    {
+        var s = PerfOverlayRules.Normalized(new PerfOverlaySettings
+        {
+            Items = new List<PerfOverlayItem>
+            {
+                new() { Id = "cpu.temp", Show = "number", On = true },
+                new() { Id = "gpu.hotspot", Show = "graph", Color = "#112233", On = true },
+                new() { Id = "fps", Show = "bar", On = false },
+                new() { Id = "frametime", Show = "bar", On = true },
+            },
+        });
+        Assert.Equal(new[] { "cpu.temp", "gpu.hotspot", "fps", "frametime" }, AllIds(s.Items!).Take(4));
+        Assert.Equal("number", s.Items![1].Show);
+        Assert.Equal("#112233", s.Items[1].Color);
+        Assert.True(s.Items[1].On);
+        Assert.Equal("number", s.Items[2].Show);
+        Assert.False(s.Items[2].On);
+        Assert.Equal("graph", s.Items[3].Show);
+        Assert.True(s.Items[3].On);
+        Assert.Equal(PerfOverlayCatalog.All.Length, s.Items.Count);
     }
 
     [Fact]
