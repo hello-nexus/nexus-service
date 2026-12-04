@@ -19,6 +19,14 @@ internal static class AppActionHelpers
         return doc.RootElement.Clone();
     }
 
+    /// <summary>A source-generated serialization of <paramref name="value"/> as a detached element, for a handler's result.</summary>
+    public static JsonElement ToElement<T>(T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> typeInfo)
+    {
+        var json = JsonSerializer.Serialize(value, typeInfo);
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
     public static string? Str(Dictionary<string, JsonElement>? args, string key)
         => args != null && args.TryGetValue(key, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() : null;
 

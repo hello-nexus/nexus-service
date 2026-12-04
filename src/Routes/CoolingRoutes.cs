@@ -229,50 +229,30 @@ public static class CoolingRoutes
         app.MapGet("/cooling/sources", (IFanControlProvider f) =>
             new GetTemperatureSourcesResponse { Sources = new(f.GetTemperatureSources()) }).AllowPanel();
 
-        app.MapPost("/cooling/fan/{id}/speed", (string id, SetFanSpeedBody body, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, Nexus.Service.Telemetry.ITelemetry telemetry, FeatureGates gates) =>
+        app.MapPost("/cooling/fan/{id}/speed", (string id, SetFanSpeedBody body, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, Nexus.Service.Telemetry.ITelemetry telemetry, FeatureGates gates, CurveEngine? engine = null) =>
         {
             if (!gates.Cooling)
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
             id = Uri.UnescapeDataString(id);
-            // A channel the user marked not controlled takes no write, so
-            // recording a Manual intent for it would be a lie the UI reads back
-            // as a mode - and CurveEngine would replay that duty the moment
-            // control came back. Report what is actually true instead.
-            if (!FanControlledState.IsControlled(id, store.Load()))
+            var response = FanSpeedWrites.SetManual(id, body.Speed, f, store, engine);
+            if (response.Mode == Nexus.Service.Models.Cooling.FanModes.Manual)
             {
-                return Results.Ok(new SetFanSpeedResponse { ChannelId = id, Speed = 0, Mode = Nexus.Service.Models.Cooling.FanModes.Auto });
+                PanelTopics.BroadcastCooling(hub);
+                CaptureFanWrite(telemetry, body, response.Speed);
             }
-            // Detach from any curve first. Otherwise CurveEngine would
-            // re-drive the fan on the next tick (silent overriding the user's
-            // manual choice) and the active-preset derivation would still
-            // count this fan as on the shared preset, leaving the chip lit.
-            FanProfiles.DetachFanFromCurves(id, store);
-            var actual = f.SetFanSpeed(id, body.Speed);
-            store.Update(s => s.Cooling.ManualSpeeds[id] = actual);
-            var derivedAfterSpeed = FanProfiles.DerivePresetFromCurves(store, f);
-            store.Update(s => s.Cooling.ActivePreset = derivedAfterSpeed);
-            PanelTopics.BroadcastCooling(hub);
-            CaptureFanWrite(telemetry, body, actual);
-            return Results.Ok(new SetFanSpeedResponse { ChannelId = id, Speed = actual, Mode = Nexus.Service.Models.Cooling.FanModes.Manual });
+            return Results.Ok(response);
         });
 
-        app.MapPost("/cooling/fan/{id}/auto", (string id, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, FeatureGates gates) =>
+        app.MapPost("/cooling/fan/{id}/auto", (string id, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, FeatureGates gates, CurveEngine? engine = null) =>
         {
             if (!gates.Cooling)
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
             id = Uri.UnescapeDataString(id);
-            // Same rationale as /speed: drop any curve attachment so the BIOS
-            // release actually persists past the next CurveEngine tick, and so
-            // derivation sees this fan as truly off-preset.
-            FanProfiles.DetachFanFromCurves(id, store);
-            f.ReleaseFan(id);
-            store.Update(s => s.Cooling.ManualSpeeds.Remove(id));
-            var derivedAfterAuto = FanProfiles.DerivePresetFromCurves(store, f);
-            store.Update(s => s.Cooling.ActivePreset = derivedAfterAuto);
+            FanSpeedWrites.ReleaseToAuto(id, f, store, engine);
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
         });
@@ -432,15 +412,12 @@ public static class CoolingRoutes
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
-            var profile = FanProfiles.GetBuiltInProfiles()
-                .Find(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
-            // "auto" is accepted as a synonym for "off" via FanProfiles.Apply itself.
-            var isAutoSynonym = string.Equals(name, "auto", StringComparison.OrdinalIgnoreCase);
-            if (profile is null && !isAutoSynonym)
+            // "auto" resolves to "off" here, the same as for the app action.
+            var requested = FanProfiles.ResolveBuiltInName(name);
+            if (requested is null)
             {
                 return Results.BadRequest(new ApplyProfileResponse { Error = true, Msg = $"Unknown profile: {name}" });
             }
-            var requested = isAutoSynonym ? "off" : profile!.Name;
             var applied = FanProfiles.Apply(requested, f, store);
             PanelTopics.BroadcastCooling(hub);
             if (ShouldCapturePreset(source))

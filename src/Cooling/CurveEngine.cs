@@ -145,6 +145,14 @@ public sealed class CurveEngine : BackgroundService
     public int GetInterval() => _intervalMs;
     public void SetInterval(int ms) => _intervalMs = Math.Max(500, ms);
 
+    /// <summary>
+    /// A caller wrote this channel's duty outside the engine (the manual speed route, an app).
+    /// The engine's own record of what it last wrote is stale, and a guard override that equals
+    /// that record would be skipped as already applied, leaving the caller's duty on the fan
+    /// for the whole trip. Forgetting it makes the next tick assert the guard's duty again.
+    /// </summary>
+    public void NoteExternalWrite(string channelId) => ForgetWrite(channelId);
+
     /// <summary>Makes the next tick replay the stored manual duty of each id
     /// through the normal path (feature gate, thermal guard, clamps), for a
     /// caller that just rewrote those duties.</summary>

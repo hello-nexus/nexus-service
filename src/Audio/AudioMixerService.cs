@@ -326,6 +326,21 @@ public sealed class AudioMixerService : IDisposable
         return head;
     }
 
+    /// <summary>
+    /// Makes <paramref name="deviceId"/> the default output or input and tells open mixers. The
+    /// routes and the app actions both come here, so the provider call and the notification
+    /// cannot drift apart.
+    /// </summary>
+    public bool SetDefaultDevice(bool output, string deviceId)
+    {
+        var set = output ? _devices.SetDefaultOutput(deviceId) : _devices.SetDefaultInput(deviceId);
+        if (set)
+        {
+            NotifyEndpointsChanged();
+        }
+        return set;
+    }
+
     /// <summary>The default output or input moved, so open mixers must re-read
     /// the device list rather than wait out their poll.</summary>
     public void NotifyEndpointsChanged() => BumpConfig();

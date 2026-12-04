@@ -2869,6 +2869,7 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.LightingActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.LightingEffectActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.AudioActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.ProfileActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.AppInstallActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.SystemSpecsActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.DeviceListActions.RegisterAll(registry);

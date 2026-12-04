@@ -1,0 +1,449 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Cooling;
+using Nexus.Service.Lifecycle;
+using Nexus.Service.Lighting.Rgb;
+using Nexus.Service.Models.Cooling;
+using Nexus.Service.Models.Sensors;
+using Nexus.Service.Persistence;
+using Nexus.Service.Sockets;
+using Nexus.Service.Widgets;
+using Nexus.Service.Widgets.AppActions;
+using Xunit;
+using static Nexus.Service.Tests.Widgets.AppActions.AppActionTestSupport;
+
+namespace Nexus.Service.Tests.Widgets.AppActions;
+
+/// <summary>
+/// The cooling writes an app can make, and the safety Nexus keeps in charge of them: the duty each
+/// provider will accept (its pump and fan minimums) and the thermal guard, which the curve engine
+/// applies on every tick to whatever manual duty is stored. The engine tests drive the real
+/// <see cref="CurveEngine"/> and <see cref="ThermalGuardController"/> against a fake fan provider;
+/// the minimum test drives the real Commander Core provider against a fake transport. Nothing
+/// here touches hardware.
+/// </summary>
+public class CoolingControlActionsTests
+{
+    private sealed class Fans : IFanControlProvider
+    {
+        public readonly List<FanChannel> Channels = new()
+        {
+            new FanChannel { Id = "f1", Name = "Fan 1" },
+            new FanChannel { Id = "f2", Name = "Fan 2" },
+        };
+        public float CpuTemp = 40f;
+        public readonly List<(string Id, int Duty)> Driven = new();
+        public readonly List<(string Id, int Duty)> Set = new();
+        public readonly List<string> Released = new();
+
+        public IReadOnlyList<FanChannel> GetFanChannels() => Channels;
+        public IReadOnlyList<TemperatureSource> GetTemperatureSources() =>
+            new[] { new TemperatureSource { Id = "cpu", Name = "Core (Tctl/Tdie)", Category = "CPU", Value = CpuTemp } };
+        public float? ReadTemperature(string sensorId) => CpuTemp;
+        public int SetFanSpeed(string channelId, int dutyPercent)
+        {
+            Set.Add((channelId, dutyPercent));
+            return dutyPercent;
+        }
+        public void DriveFanSpeed(string channelId, int dutyPercent) => Driven.Add((channelId, dutyPercent));
+        public void ReleaseFan(string channelId) => Released.Add(channelId);
+        public void ReleaseAll() { }
+        public bool ReleaseRestoresHardwareControl(string channelId) => true;
+        public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
+            IReadOnlyList<string> fanIds, IProgress<FanCalibrationProgress> progress, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<FanCalibration>>(new List<FanCalibration>());
+    }
+
+    private sealed class Rig
+    {
+        public Fans Fans { get; } = new();
+        public InMemoryConfigStore Store { get; }
+        public MultiplexHub Hub { get; } = new();
+        public long[] Clock { get; } = { 1_000_000 };
+        public CurveEngine Engine { get; }
+        public AppActionRegistry Registry { get; } = new();
+        public IServiceProvider Services { get; }
+
+        public Rig(bool withEngine = true, IFanControlProvider? fans = null, InMemoryConfigStore? store = null)
+        {
+            Store = store ?? new InMemoryConfigStore();
+            var guard = new ThermalGuardController(Fans, Store, Hub);
+            Engine = new CurveEngine(Fans, Store, Hub, new FeatureGates(Store), guard) { Clock = () => Clock[0] };
+            CoolingActions.RegisterAll(Registry);
+            var services = new ServiceCollection()
+                .AddSingleton(fans ?? Fans)
+                .AddSingleton<IConfigStore>(Store)
+                .AddSingleton(Hub)
+                .AddSingleton(new FeatureGates(Store));
+            if (withEngine)
+            {
+                services.AddSingleton(Engine);
+            }
+            Services = services.BuildServiceProvider();
+        }
+
+        public Task<JsonElement?> Run(string action, string? args = null) => Call(Registry, Services, action, args);
+
+        // Ticks once a second, as the engine does.
+        public void Tick(int count = 1)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                Clock[0] += 1000;
+                Engine.Tick();
+            }
+        }
+    }
+
+    private static bool Ok(JsonElement? r) => r!.Value.GetProperty("ok").GetBoolean();
+
+    private static string? Message(JsonElement? r) =>
+        r!.Value.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
+
+    private static CurveDocument Flat(string output, int speed) => new()
+    {
+        Id = "c-" + output,
+        Name = "c-" + output,
+        Type = "Flat",
+        Input = new CurveInputDocument { Id = "cpu", Type = "Temperature" },
+        Outputs = { new CurveOutputDocument { Id = output, Type = "Fan" } },
+        Flat = new FlatCurveData { Speed = speed },
+    };
+
+    [Fact]
+    public async Task Profiles_lists_the_built_in_profiles_and_the_active_one()
+    {
+        var rig = new Rig();
+        rig.Store.Update(s => s.Cooling.ActivePreset = "balanced");
+
+        var result = await rig.Run("cooling.profiles");
+
+        var names = result!.Value.GetProperty("profiles").EnumerateArray().Select(p => p.GetProperty("name").GetString()).ToArray();
+        Assert.Equal(new[] { "off", "silent", "balanced", "turbo", "max", "custom" }, names);
+        Assert.Equal("balanced", result.Value.GetProperty("active").GetString());
+    }
+
+    [Theory]
+    [InlineData("max", "max")]
+    [InlineData("MAX", "max")]
+    [InlineData("auto", "off")]
+    public async Task Apply_profile_runs_the_profile_apply_the_deck_runs(string asked, string applied)
+    {
+        var rig = new Rig();
+
+        var result = await rig.Run("cooling.applyProfile", $"{{\"name\":\"{asked}\"}}");
+
+        Assert.True(Ok(result));
+        Assert.Equal(applied, result!.Value.GetProperty("applied").GetString());
+        Assert.Equal(applied, rig.Store.Load().Cooling.ActivePreset);
+    }
+
+    [Theory]
+    [InlineData("{\"name\":\"turbo9\"}", "unknown profile")]
+    [InlineData("{}", "missing name")]
+    [InlineData("{\"name\":7}", "missing name")]
+    public async Task Apply_profile_rejects_a_bad_name_without_touching_the_fans(string args, string message)
+    {
+        var rig = new Rig();
+        var before = rig.Store.Load().Cooling.ActivePreset;
+
+        var result = await rig.Run("cooling.applyProfile", args);
+
+        Assert.False(Ok(result));
+        Assert.Equal(message, Message(result));
+        Assert.Equal(before, rig.Store.Load().Cooling.ActivePreset);
+        Assert.Empty(rig.Fans.Released);
+    }
+
+    [Fact]
+    public async Task Writes_are_refused_while_cooling_is_turned_off_in_settings()
+    {
+        var rig = new Rig();
+        rig.Store.Update(s => s.Features.Cooling = false);
+
+        foreach (var (action, args) in new[]
+        {
+            ("cooling.applyProfile", "{\"name\":\"max\"}"),
+            ("cooling.applyPreset", "{\"id\":\"p\"}"),
+            ("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}"),
+            ("cooling.releaseFan", "{\"channel\":\"f1\"}"),
+        })
+        {
+            var result = await rig.Run(action, args);
+            Assert.False(Ok(result), action);
+            Assert.Equal("cooling disabled", Message(result));
+        }
+        Assert.Empty(rig.Fans.Set);
+        Assert.Empty(rig.Fans.Released);
+    }
+
+    [Fact]
+    public async Task Presets_lists_the_saved_presets_and_applying_one_activates_it()
+    {
+        var rig = new Rig();
+        rig.Store.Update(s => s.Cooling.Presets.Add(new CoolingPreset { Id = "night", Name = "Night", Mode = "silent" }));
+
+        var list = await rig.Run("cooling.presets");
+        var applied = await rig.Run("cooling.applyPreset", "{\"id\":\"night\"}");
+
+        var preset = list!.Value.GetProperty("presets")[0];
+        Assert.Equal("night", preset.GetProperty("id").GetString());
+        Assert.Equal("silent", preset.GetProperty("mode").GetString());
+        Assert.True(Ok(applied));
+        Assert.Equal("night", rig.Store.Load().Cooling.ActivePresetId);
+        Assert.Equal("silent", rig.Store.Load().Cooling.ActivePreset);
+    }
+
+    [Theory]
+    [InlineData("{\"id\":\"nope\"}", "unknown preset")]
+    [InlineData("{}", "missing id")]
+    public async Task Apply_preset_rejects_a_bad_id(string args, string message)
+    {
+        var rig = new Rig();
+
+        var result = await rig.Run("cooling.applyPreset", args);
+
+        Assert.False(Ok(result));
+        Assert.Equal(message, Message(result));
+        Assert.Null(rig.Store.Load().Cooling.ActivePresetId);
+    }
+
+    [Theory]
+    [InlineData("{\"percent\":50}", "missing channel")]
+    [InlineData("{\"channel\":\"f1\"}", "percent must be a number from 0 to 100")]
+    [InlineData("{\"channel\":\"f1\",\"percent\":\"50\"}", "percent must be a number from 0 to 100")]
+    [InlineData("{\"channel\":\"f1\",\"percent\":-1}", "percent must be a number from 0 to 100")]
+    [InlineData("{\"channel\":\"f1\",\"percent\":100.5}", "percent must be a number from 0 to 100")]
+    [InlineData("{\"channel\":\"f1\",\"percent\":1e999}", "percent must be a number from 0 to 100")]
+    [InlineData("{\"channel\":\"ghost\",\"percent\":50}", "unknown fan channel")]
+    public async Task Set_fan_speed_rejects_bad_arguments_before_any_write(string args, string message)
+    {
+        var rig = new Rig();
+
+        var result = await rig.Run("cooling.setFanSpeed", args);
+
+        Assert.False(Ok(result));
+        Assert.Equal(message, Message(result));
+        Assert.Empty(rig.Fans.Set);
+        Assert.Empty(rig.Store.Load().Cooling.ManualSpeeds);
+    }
+
+    [Fact]
+    public async Task Set_fan_speed_holds_the_fan_manually_and_detaches_it_from_its_curve()
+    {
+        var rig = new Rig();
+        rig.Store.Update(s => s.Cooling.Curves.Add(Flat("f1", 30)));
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":62.4}");
+
+        Assert.True(Ok(result));
+        Assert.Equal(62, result!.Value.GetProperty("percent").GetInt32());
+        Assert.Equal(FanModes.Manual, result.Value.GetProperty("mode").GetString());
+        Assert.Equal(("f1", 62), Assert.Single(rig.Fans.Set));
+        Assert.Equal(62, rig.Store.Load().Cooling.ManualSpeeds["f1"]);
+        Assert.Empty(rig.Store.Load().Cooling.Curves.SelectMany(c => c.Outputs));
+    }
+
+    [Fact]
+    public async Task Set_fan_speed_is_refused_for_a_fan_the_user_took_out_of_nexus_control()
+    {
+        var rig = new Rig();
+        rig.Store.Update(s => s.Cooling.UncontrolledFanChannels = new List<string> { "f1" });
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}");
+
+        Assert.False(Ok(result));
+        Assert.Equal("this fan is not under Nexus control", Message(result));
+        Assert.Empty(rig.Fans.Set);
+        Assert.Empty(rig.Store.Load().Cooling.ManualSpeeds);
+    }
+
+    [Fact]
+    public async Task Set_fan_speed_is_refused_for_a_telemetry_only_channel()
+    {
+        var rig = new Rig();
+        rig.Fans.Channels.Add(new FanChannel { Id = "ro", Name = "Pump", ReadOnly = true });
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"ro\",\"percent\":50}");
+
+        Assert.False(Ok(result));
+        Assert.Equal("this channel is read-only", Message(result));
+        Assert.Empty(rig.Fans.Set);
+    }
+
+    [Fact]
+    public async Task Release_fan_hands_the_fan_back_and_drops_its_manual_duty()
+    {
+        var rig = new Rig();
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":40}");
+
+        var result = await rig.Run("cooling.releaseFan", "{\"channel\":\"f2\"}");
+
+        Assert.True(Ok(result));
+        Assert.Equal(new[] { "f2" }, rig.Fans.Released);
+        Assert.False(rig.Store.Load().Cooling.ManualSpeeds.ContainsKey("f2"));
+        Assert.False(Ok(await rig.Run("cooling.releaseFan", "{\"channel\":\"ghost\"}")));
+    }
+
+    [Fact]
+    public async Task A_write_announces_the_cooling_topic()
+    {
+        var rig = new Rig();
+        var announced = 0;
+        rig.Hub.OnBroadcastForTest += (topic, _) => { if (topic == PanelTopics.Cooling) announced++; };
+        using var sub = rig.Hub.AddTestSubscription(PanelTopics.Cooling);
+
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}");
+        await rig.Run("cooling.applyProfile", "{\"name\":\"silent\"}");
+
+        Assert.Equal(2, announced);
+    }
+
+    // ---- Safety: the minimums ----
+
+    private sealed class CoreSource : CommanderCoreCoolingProvider.ISource
+    {
+        public IReadOnlyList<CommanderCoreCoolingProvider.Endpoint> Endpoints() =>
+            new[] { new CommanderCoreCoolingProvider.Endpoint("openrgb-l-HID__a", "Corsair Commander Core", 3) };
+    }
+
+    private sealed class CoreTransport : INexusCoolingTransport
+    {
+        public List<List<(int Channel, int Duty)>> Writes { get; } = new();
+
+        public Task<NexusCoolingStatusResult> GetCoolingStatusAsync(int address, CancellationToken ct = default)
+        {
+            var channels = new List<CommanderCoreChannel>
+            {
+                new(true, 2357, null), new(true, 918, null), new(true, 903, null), new(true, 501, null),
+                new(false, 0, null), new(false, 0, null), new(false, 0, null),
+            };
+            var status = new CommanderCoreStatus(true, 0x0C1C, 100, channels, new[] { new CommanderCoreTemperature(true, 27.5f) });
+            return Task.FromResult(new NexusCoolingStatusResult(NexusCoolingOutcome.Ok, status));
+        }
+
+        public Task<NexusCoolingOutcome> SetCoolingDutiesAsync(int address, IReadOnlyList<(int Channel, int Duty)> duties, CancellationToken ct = default)
+        {
+            Writes.Add(duties.ToList());
+            return Task.FromResult(NexusCoolingOutcome.Ok);
+        }
+    }
+
+    [Fact]
+    public async Task An_app_cannot_set_a_pump_below_its_floor_and_is_told_what_landed()
+    {
+        var transport = new CoreTransport();
+        var store = new InMemoryConfigStore();
+        var provider = new CommanderCoreCoolingProvider(new CoreSource(), transport, store, () => new DateTime(2026, 10, 22, 12, 0, 0, DateTimeKind.Utc));
+        await provider.PollOnceAsync(CancellationToken.None);
+        var pump = provider.GetFanChannels().Single(c => c.Kind == FanKinds.Pump);
+        var rig = new Rig(fans: provider, store: store);
+
+        var result = await rig.Run("cooling.setFanSpeed", $"{{\"channel\":\"{pump.Id}\",\"percent\":5}}");
+        await provider.PollOnceAsync(CancellationToken.None);
+
+        Assert.True(Ok(result));
+        Assert.Equal(50, result!.Value.GetProperty("percent").GetInt32());
+        Assert.Equal("the device holds this fan at its own minimum", Message(result));
+        Assert.Equal(50, rig.Store.Load().Cooling.ManualSpeeds[pump.Id]);
+        Assert.Equal((0, 50), Assert.Single(transport.Writes)[0]);
+    }
+
+    [Fact]
+    public async Task A_duty_above_the_range_never_reaches_the_provider_even_past_the_action_check()
+    {
+        // The chokepoint clamps independently of the action's own range check.
+        Assert.Equal(100, CoolingSafety.ClampDuty(250));
+        Assert.Equal(0, CoolingSafety.ClampDuty(-5));
+        var rig = new Rig();
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":101}");
+
+        Assert.False(Ok(result));
+        Assert.Empty(rig.Fans.Set);
+    }
+
+    // ---- Safety: the thermal guard ----
+
+    // Holds a temperature past the default limit, one tick per second, until the limit trip fires.
+    private static void Trip(Rig rig)
+    {
+        rig.Fans.CpuTemp = 99f;
+        rig.Engine.Tick();
+        rig.Tick(5);
+    }
+
+    [Fact]
+    public async Task During_a_trip_a_low_app_speed_is_raised_to_full_by_the_next_tick()
+    {
+        var rig = new Rig();
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+        Assert.Equal(100, rig.Fans.Driven.Last(d => d.Id == "f2").Duty);
+        var drivenBefore = rig.Fans.Driven.Count;
+
+        // The app now tries to turn the fan down in the middle of the trip.
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":5}");
+        Assert.True(Ok(result));
+        Assert.Equal(("f2", 5), rig.Fans.Set.Last());
+        rig.Tick();
+
+        Assert.True(rig.Fans.Driven.Count > drivenBefore);
+        Assert.Equal(("f2", 100), rig.Fans.Driven.Last());
+        // The app's own intent stays stored: the guard overrides the duty, it does not rewrite the choice.
+        Assert.Equal(5, rig.Store.Load().Cooling.ManualSpeeds["f2"]);
+    }
+
+    [Fact]
+    public async Task During_a_trip_releasing_a_fan_does_not_stop_the_guard_driving_it()
+    {
+        var rig = new Rig();
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+
+        await rig.Run("cooling.releaseFan", "{\"channel\":\"f2\"}");
+        rig.Tick(2);
+
+        Assert.Equal(("f2", 100), rig.Fans.Driven.Last(d => d.Id == "f2"));
+    }
+
+    [Fact]
+    public async Task Once_the_trip_ends_the_apps_speed_is_back_in_force()
+    {
+        var rig = new Rig();
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+
+        rig.Fans.CpuTemp = 40f;
+        rig.Tick(70);
+
+        Assert.Equal(30, rig.Store.Load().Cooling.ManualSpeeds["f2"]);
+        Assert.Equal(("f2", 30), rig.Fans.Driven.Last(d => d.Id == "f2"));
+    }
+
+    [Fact]
+    public async Task Without_the_engine_note_the_guard_would_miss_a_write_that_equals_its_own_last_one()
+    {
+        // The reason SetManual tells the engine: the guard's duty equals what it last wrote, so it
+        // would skip as already applied while the app's lower duty sat on the fan. This pins the
+        // mechanism, so a change to the engine's write record cannot reopen it unseen.
+        var rig = new Rig(withEngine: false);
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+        var drivenBefore = rig.Fans.Driven.Count;
+
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":5}");
+        rig.Tick();
+
+        Assert.Equal(drivenBefore, rig.Fans.Driven.Count);
+    }
+}

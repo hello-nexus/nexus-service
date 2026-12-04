@@ -144,3 +144,83 @@ public sealed class AppLightingPresetsDto
     [JsonPropertyName("presets")] public List<AppLightingPresetDto> Presets { get; set; } = new();
     [JsonPropertyName("activeId")] public string? ActiveId { get; set; }
 }
+
+/// <summary>One built-in fan profile a widget can apply.</summary>
+public sealed class AppFanProfileDto
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("description")] public string Description { get; set; } = "";
+}
+
+/// <summary>Built-in fan profiles and the one in effect.</summary>
+public sealed class AppCoolingProfilesDto
+{
+    [JsonPropertyName("profiles")] public List<AppFanProfileDto> Profiles { get; set; } = new();
+    [JsonPropertyName("active")] public string Active { get; set; } = "";
+}
+
+/// <summary>One saved cooling preset; <c>mode</c> is the built-in profile it restores.</summary>
+public sealed class AppCoolingPresetDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("mode")] public string Mode { get; set; } = "";
+}
+
+public sealed class AppCoolingPresetsDto
+{
+    [JsonPropertyName("presets")] public List<AppCoolingPresetDto> Presets { get; set; } = new();
+    [JsonPropertyName("activeId")] public string? ActiveId { get; set; }
+}
+
+/// <summary>Result of a manual fan speed write: what the hardware accepted, which can differ from what was asked.</summary>
+public sealed class AppFanWriteDto
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("message")] public string? Message { get; set; }
+    [JsonPropertyName("channel")] public string Channel { get; set; } = "";
+    [JsonPropertyName("percent")] public int Percent { get; set; }
+    [JsonPropertyName("mode")] public string Mode { get; set; } = "";
+}
+
+public sealed class AppProfileDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+}
+
+/// <summary>Settings profiles and the active one.</summary>
+public sealed class AppProfilesDto
+{
+    [JsonPropertyName("profiles")] public List<AppProfileDto> Profiles { get; set; } = new();
+    [JsonPropertyName("activeId")] public string? ActiveId { get; set; }
+}
+
+/// <summary>One app strip of the volume mixer. Meter peaks are left out: they change every frame and would make a topic refetch endlessly.</summary>
+public sealed class AppAudioSessionDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("volume")] public double Volume { get; set; }
+    [JsonPropertyName("muted")] public bool Muted { get; set; }
+    [JsonPropertyName("active")] public bool Active { get; set; }
+}
+
+public sealed class AppAudioMixerDto
+{
+    [JsonPropertyName("supported")] public bool Supported { get; set; }
+    [JsonPropertyName("sessions")] public List<AppAudioSessionDto> Sessions { get; set; } = new();
+}
+
+public sealed class AppAudioDeviceDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("isDefault")] public bool IsDefault { get; set; }
+}
+
+public sealed class AppAudioDevicesDto
+{
+    [JsonPropertyName("outputs")] public List<AppAudioDeviceDto> Outputs { get; set; } = new();
+    [JsonPropertyName("inputs")] public List<AppAudioDeviceDto> Inputs { get; set; } = new();
+}
