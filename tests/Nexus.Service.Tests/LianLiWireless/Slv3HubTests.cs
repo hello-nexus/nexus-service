@@ -786,6 +786,73 @@ public partial class Slv3HubTests
         }
     }
 
+    private static readonly byte[] GarbledMasterMac = Convert.FromHexString("AABBCC757575");
+
+    // A USB-owned unit that is steadily USB-owned (no arrival to explain anything) and bound to us on the default channel, slot 4.
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, ManualClock Clock, SimulatedFan Fan) SteadyWiredBoundUnit()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, clock) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        tx.SentFrames.Clear();
+        return (hub, net, tx, clock, fan);
+    }
+
+    private static void Garble(SimulatedFan fan)
+    {
+        fan.MasterMac = GarbledMasterMac;
+        fan.Channel = 117;
+        fan.RxType = 117;
+    }
+
+    [Fact]
+    public void A_usb_unit_that_reads_as_fill_bytes_after_a_blind_spell_is_bound_again_at_its_last_good_pipe()
+    {
+        var (hub, _, tx, _, fan) = SteadyWiredBoundUnit();
+        Garble(fan);
+        Ticks(hub, 3);
+
+        Assert.NotEmpty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
+        Assert.Empty(BindFramesAt(tx, 117, 117));
+    }
+
+    [Fact]
+    public void A_fill_byte_usb_unit_is_rebound_three_times_an_hour_then_left_alone()
+    {
+        var (hub, _, tx, clock, fan) = SteadyWiredBoundUnit();
+
+        for (var cycle = 1; cycle <= 4; cycle++)
+        {
+            tx.SentFrames.Clear();
+            Garble(fan);
+            Ticks(hub, 3);
+            Assert.Equal(cycle <= 3, CountBindFrames(tx) >= 1);
+            if (cycle > 3)
+            {
+                break;
+            }
+            Assert.True(hub.State.Fans[0].BoundToUs);
+            clock.AdvanceMs(30_000);
+        }
+    }
+
+    [Fact]
+    public void A_usb_unit_reporting_a_real_foreign_master_with_a_valid_pipe_is_not_rebound_without_a_reset()
+    {
+        var (hub, _, tx, _, fan) = SteadyWiredBoundUnit();
+        fan.MasterMac = OtherMasterMac;
+        fan.RxType = 2;
+        fan.Channel = 11;
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+        Assert.False(hub.State.Fans[0].BoundToUs);
+    }
+
     [Fact]
     public void A_usb_unit_this_hub_unbound_itself_is_not_bound_again_by_a_reset()
     {
