@@ -29,6 +29,22 @@ internal static class OverlayHostBootstrap
 #if WINDOWS
         var helperRegistry = app.Services.GetService<HelperRegistry>();
 #endif
+        // A lease change is not a settings edit, so the host is told directly (renewals raise nothing).
+        var perfEditing = app.Services.GetService<PerfOverlay.PerfOverlayEditing>();
+        if (perfEditing is not null)
+        {
+            perfEditing.Changed += () =>
+            {
+                try
+                {
+#if WINDOWS
+                    if (helperRegistry is not null)
+                        LifecycleCommands.NotifyOverlayPrefsChangedAsync(helperRegistry).ObserveFaults();
+#endif
+                }
+                catch { }
+            };
+        }
 #if LINUX
         var linuxKiosks = app.Services.GetService<Platform.Linux.LinuxPanelKioskHost>();
 #endif

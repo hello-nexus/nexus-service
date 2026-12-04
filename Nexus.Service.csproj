@@ -833,6 +833,14 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </None>
+    <!-- ARM64-only loader stub for OpenRGB's PawnIOLib.dll (see Bundled\win-x64\openrgb-arm64\NOTICE).
+         Published to its own folder so the openrgb\ payload is identical to before; the installer
+         copies it over openrgb\PawnIOLib.dll on an ARM64 OS and keeps it out of {app} everywhere. -->
+    <None Include="Bundled\win-x64\openrgb-arm64\PawnIOLib.dll" Condition="Exists('Bundled\win-x64\openrgb-arm64\PawnIOLib.dll')">
+      <Link>openrgb-arm64\PawnIOLib.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </None>
     <None Include="Bundled\win-x64\pawnio\modules\*.bin" Condition="Exists('Bundled\win-x64\pawnio\modules')">
       <Link>openrgb\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

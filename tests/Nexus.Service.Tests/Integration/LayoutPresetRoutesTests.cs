@@ -861,6 +861,62 @@ public sealed class LayoutPresetRoutesTests : IClassFixture<StubDeviceHostFactor
         Assert.Equal(0.25f, preset.DevicePrefs["dev-a"].Hue);
     }
 
+    private sealed class BrightnessRecorder : ILightingDeviceProvider
+    {
+        private readonly ILightingDeviceProvider _inner;
+        public readonly List<(string Id, int Brightness)> Calls = new();
+        public BrightnessRecorder(ILightingDeviceProvider inner) => _inner = inner;
+        public bool IsConnected => _inner.IsConnected;
+        public Nexus.Service.Models.Devices.GetLightingDevicesResponse GetAll() => _inner.GetAll();
+        public void SetDisabled(IReadOnlyList<string> ids) => _inner.SetDisabled(ids);
+        public void SetPower(string id, bool on) => _inner.SetPower(id, on);
+        public void SetBrightness(string id, int brightness) { Calls.Add((id, brightness)); _inner.SetBrightness(id, brightness); }
+        public void SetHue(string id, float hue) => _inner.SetHue(id, hue);
+        public void SetSaturation(string id, float saturation) => _inner.SetSaturation(id, saturation);
+        public void SetZoneLedCount(string id, int count) => _inner.SetZoneLedCount(id, count);
+        public void Identify(string id, int durationMs) => _inner.Identify(id, durationMs);
+    }
+
+    [Fact]
+    public async Task The_keeb_brightness_is_captured_into_the_preset_and_set_back_once_on_activate()
+    {
+        var recorder = (BrightnessRecorder?)null;
+        using var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<ILightingDeviceProvider>();
+            services.AddSingleton<ILightingDeviceProvider>(sp =>
+                recorder = new BrightnessRecorder(new StubDeviceProvider(sp.GetRequiredService<IConfigStore>())));
+        }));
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", factory.Services.GetRequiredService<TokenService>().Token);
+        var store = factory.Services.GetRequiredService<IConfigStore>();
+        store.Update(s =>
+        {
+            s.Keeb.FirmwareLighting.Brightness = 35;
+            s.Devices.LightingDevicePrefs["keeb:K1:keys"] = new LightingDevicePreference { Brightness = 100 };
+            s.Devices.LightingDevicePrefs["keeb:K1:underglow"] = new LightingDevicePreference { Brightness = 100 };
+        });
+
+        var createRes = await client.PostAsync(
+            "/devices/lighting-devices/layout-presets",
+            Json("""{"name":"Dim keys"}"""));
+        Assert.Equal(HttpStatusCode.OK, createRes.StatusCode);
+        using var createDoc = JsonDocument.Parse(await createRes.Content.ReadAsStringAsync());
+        var id = createDoc.RootElement.GetProperty("preset").GetProperty("id").GetString()!;
+
+        var preset = store.Load().Lighting.LayoutPresets[0];
+        Assert.Equal(35, preset.DevicePrefs!["keeb:K1:keys"].Brightness);
+        Assert.Equal(35, preset.DevicePrefs["keeb:K1:underglow"].Brightness);
+
+        recorder!.Calls.Clear();
+        var activate = await client.PostAsync(
+            $"/devices/lighting-devices/layout-presets/{id}/activate", Json("{}"));
+        Assert.Equal(HttpStatusCode.OK, activate.StatusCode);
+
+        Assert.Equal(new[] { ("keeb:K1:keys", 35) }, recorder.Calls.ToArray());
+    }
+
     // Colour tuning rides on the same per-device preference the preset copies.
     // The first cut of the copy dropped the trim fields, so saving a trim wrote
     // a neutral copy into the active preset and the next activate reverted it.

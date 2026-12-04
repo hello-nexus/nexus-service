@@ -134,6 +134,7 @@ public static partial class DevicesRoutes
             // copy cannot rewrite the outgoing preset on the way past.
             preset.DevicePins = DeepCopyPins(s.Lighting.DevicePins);
             preset.DevicePrefs = DeepCopyDevicePrefs(s.Devices.LightingDevicePrefs);
+            RecordKeebBrightness(preset.DevicePrefs, s);
         });
     }
 
@@ -234,6 +235,22 @@ public static partial class DevicesRoutes
         }
         preset.DevicePins = DeepCopyPins(settings.Lighting.DevicePins);
         preset.DevicePrefs = DeepCopyDevicePrefs(settings.Devices.LightingDevicePrefs);
+        RecordKeebBrightness(preset.DevicePrefs, settings);
+    }
+
+    /// <summary>The keeb has one brightness, so a preset records it as every keeb zone's level.</summary>
+    private static void RecordKeebBrightness(
+        Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> prefs,
+        Nexus.Service.Persistence.NexusSettings settings)
+    {
+        var shared = Nexus.Service.Persistence.KeebSharedBrightness.Percent(settings);
+        foreach (var kv in prefs)
+        {
+            if (Nexus.Service.Persistence.KeebSharedBrightness.IsKeebZoneId(kv.Key))
+            {
+                kv.Value.Brightness = shared;
+            }
+        }
     }
 
     private static Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> DeepCopyDevicePrefs(
@@ -301,8 +318,10 @@ public static partial class DevicesRoutes
             Nexus.Service.Lighting.LightingWriteHealth writeHealth) =>
         {
             var all = ld.GetAll();
+            Dictionary<string, string> names = new();
+            store.Read(s => names = Nexus.Service.Lighting.LightingDeviceNames.Merge(s.Lighting.DeviceNames, s.Cooling.FanNames));
             var lighting = store.Load().Lighting;
-            Nexus.Service.Lighting.LightingDeviceNames.Apply(all.Devices, lighting.DeviceNames);
+            Nexus.Service.Lighting.LightingDeviceNames.Apply(all.Devices, names);
             Nexus.Service.Lighting.Engine.DeviceFrameIndex.Apply(all.Devices, engine.Devices);
             writeHealth.Apply(all.Devices);
             foreach (var device in all.Devices)
@@ -363,17 +382,12 @@ public static partial class DevicesRoutes
             Nexus.Service.Persistence.IConfigStore store,
             Nexus.Service.Sockets.MultiplexHub hub) =>
         {
-            store.Update(s =>
+            var chain = false;
+            store.Update(s => chain = Nexus.Service.Lighting.LightingDeviceNames.SetName(s, body.Id, body.Name));
+            if (chain)
             {
-                if (string.IsNullOrWhiteSpace(body.Name))
-                {
-                    s.Lighting.DeviceNames.Remove(body.Id);
-                }
-                else
-                {
-                    s.Lighting.DeviceNames[body.Id] = body.Name.Trim();
-                }
-            });
+                Nexus.Service.Sockets.PanelTopics.BroadcastCooling(hub);
+            }
             Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             return Results.Ok(ApiResponse.Ok());
         });

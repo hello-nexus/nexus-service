@@ -250,6 +250,28 @@ public sealed partial class ProfileManager : IDisposable
                 _store.Update(s => s.KeebBrightnessProfilesMigrated = true);
             }
         });
+
+        // Files below the fold schema fold once and files that arrive later (import, older export) are not folded; the marker waits for every file so a failed write retries.
+        RunSeedStep("keeb shared brightness migration", () =>
+        {
+            if (!root.KeebSharedBrightnessProfilesMigrated)
+            {
+                var factor = _store.Load().KeebSharedBrightnessFoldPercent;
+                var allWritten = true;
+                foreach (var p in _manifest.Profiles)
+                {
+                    allWritten &= TryWriteProfile(p.Id, "keeb shared brightness migration", () => MigrateProfileKeebSharedBrightness(p.Id, factor));
+                }
+                if (allWritten)
+                {
+                    _store.Update(s =>
+                    {
+                        s.KeebSharedBrightnessProfilesMigrated = true;
+                        s.KeebSharedBrightnessFoldPercent = 100;
+                    });
+                }
+            }
+        });
     }
 
     private static void RunSeedStep(string what, Action step)
@@ -264,15 +286,17 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    private static void TryWriteProfile(string profileId, string what, Action write)
+    private static bool TryWriteProfile(string profileId, string what, Action write)
     {
         try
         {
             write();
+            return true;
         }
         catch (Exception ex)
         {
             Nexus.Service.Platform.ServiceLog.Error($"[profiles] {what} failed for {profileId}: {ex.GetType().Name}: {ex.Message}");
+            return false;
         }
     }
 
@@ -1244,6 +1268,17 @@ public sealed partial class ProfileManager : IDisposable
         WriteAtomic(ProfileFilePath(profileId), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
     }
 
+    /// <summary>Folds the workstation's recorded keys zone factor into a profile file's keeb firmware level, rewriting the file only when it changed.</summary>
+    private void MigrateProfileKeebSharedBrightness(string profileId, int factorPercent)
+    {
+        var data = ReadProfileFile(profileId);
+        if (!KeebSharedBrightness.ApplyProfile(data, factorPercent))
+        {
+            return;
+        }
+        WriteAtomic(ProfileFilePath(profileId), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
+    }
+
     /// <summary>Reads the on-disk profile file, applies the named categories from <paramref name="source"/> via <see cref="ProfileSharing.ApplyCategory"/>, and writes it back atomically. Used to mirror shared-category writes to the Primary, and to propagate values when sharing is turned off.</summary>
     private void UpdateProfileFile(string profileId, IEnumerable<string> categories, NexusSettings source)
     {
@@ -1270,6 +1305,7 @@ public sealed partial class ProfileManager : IDisposable
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(target);
         Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(target, _store.Load().UsbMonitorPanelPairs);
         Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(target, _store.Load().Ui.LightingDashboardMode);
+        KeebSharedBrightness.ApplyProfile(target, _store.Load().KeebSharedBrightnessFoldPercent);
 
         foreach (var cat in categories)
         {

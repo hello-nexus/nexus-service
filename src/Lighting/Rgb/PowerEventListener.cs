@@ -100,6 +100,8 @@ public sealed class PowerEventListener : IHostedService, IDisposable
         else if (e.Mode == PowerModes.Resume)
         {
             ServiceLog.Info("[power-events] system resumed - bouncing OpenRGB subprocess");
+            // Arming touches no hardware; the next sensor walk repairs a Super I/O chip only if it reads dead.
+            Nexus.Service.Sensors.SuperIoDeadChipWatch.Shared.Arm("resume");
             // First, ahead of the diagnostics and device work below: a call there that waits on a held lock must not keep the fans from being driven again.
             try { _curveEngine?.OnSystemResumed(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] curve engine resume failed: {ex.Message}"); }

@@ -1,0 +1,95 @@
+using Nexus.Service.Fps;
+
+namespace Nexus.Service.Tests.Fps;
+
+public class PresentTimelineTests
+{
+    private static long[] Window(PresentTimeline t, long windowTicks = long.MaxValue / 4)
+    {
+        var dest = new long[PresentTimeline.DefaultCapacity];
+        var n = t.CopyWindow(windowTicks, dest);
+        return dest[..n];
+    }
+
+    [Fact]
+    public void In_order_presents_are_kept_oldest_first()
+    {
+        var t = new PresentTimeline(8);
+        t.Add(10);
+        t.Add(20);
+        t.Add(30);
+        Assert.Equal(new long[] { 10, 20, 30 }, Window(t));
+    }
+
+    [Fact]
+    public void A_full_ring_drops_the_oldest()
+    {
+        var t = new PresentTimeline(4);
+        for (var i = 1; i <= 6; i++) t.Add(i * 10);
+        Assert.Equal(new long[] { 30, 40, 50, 60 }, Window(t));
+    }
+
+    [Fact]
+    public void A_late_present_is_moved_back_into_order()
+    {
+        var t = new PresentTimeline(8);
+        t.Add(10);
+        t.Add(30);
+        t.Add(40);
+        t.Add(20);
+        Assert.Equal(new long[] { 10, 20, 30, 40 }, Window(t));
+    }
+
+    [Fact]
+    public void A_late_present_in_a_full_ring_keeps_order_and_capacity()
+    {
+        var t = new PresentTimeline(4);
+        t.Add(10);
+        t.Add(20);
+        t.Add(40);
+        t.Add(50);
+        t.Add(30);
+        Assert.Equal(new long[] { 20, 30, 40, 50 }, Window(t));
+    }
+
+    [Fact]
+    public void A_present_older_than_a_full_ring_is_dropped()
+    {
+        var t = new PresentTimeline(3);
+        t.Add(20);
+        t.Add(30);
+        t.Add(40);
+        t.Add(10);
+        Assert.Equal(new long[] { 20, 30, 40 }, Window(t));
+    }
+
+    [Fact]
+    public void Duplicates_are_dropped()
+    {
+        var t = new PresentTimeline(8);
+        t.Add(10);
+        t.Add(20);
+        t.Add(20);
+        t.Add(10);
+        Assert.Equal(new long[] { 10, 20 }, Window(t));
+    }
+
+    [Fact]
+    public void Window_keeps_only_stamps_close_to_the_newest()
+    {
+        var t = new PresentTimeline(16);
+        for (var i = 0; i < 10; i++) t.Add(i * 100);
+        Assert.Equal(new long[] { 700, 800, 900 }, Window(t, 200));
+    }
+
+    [Fact]
+    public void Reset_empties_the_ring()
+    {
+        var t = new PresentTimeline(8);
+        t.Add(10);
+        t.Reset();
+        Assert.Empty(Window(t));
+        t.Add(5);
+        Assert.Equal(new long[] { 5 }, Window(t));
+    }
+}

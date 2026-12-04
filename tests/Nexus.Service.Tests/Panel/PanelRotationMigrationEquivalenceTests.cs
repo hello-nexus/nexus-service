@@ -171,6 +171,11 @@ public class PanelRotationMigrationEquivalenceTests : IDisposable
     public void The_frame_the_filter_sends_matches_what_the_old_flags_sent(string name, bool? flip, bool? mirror, bool? portrait)
     {
         var family = Get(name);
+        if (family.Name.StartsWith("fan-", StringComparison.Ordinal))
+        {
+            // The Lian Li screens' rotation is their firmware rotation now (FanLcdHardwareRotationTests covers the fold).
+            return;
+        }
         var (clone, stored, _) = LoadMigrated(family, flip, mirror, portrait);
         var (w, h) = family.Small;
         var frame = Asymmetric(w, h);
@@ -205,6 +210,11 @@ public class PanelRotationMigrationEquivalenceTests : IDisposable
     public void A_touch_lands_on_the_same_source_pixel_as_before(string name, bool? flip, bool? mirror, bool? portrait)
     {
         var family = Get(name);
+        if (family.Name.StartsWith("fan-", StringComparison.Ordinal))
+        {
+            // The Lian Li screens' rotation is their firmware rotation now (FanLcdHardwareRotationTests covers the fold).
+            return;
+        }
         if (family.Kind == Kind.Inert)
         {
             return;
@@ -271,7 +281,8 @@ public class PanelRotationMigrationEquivalenceTests : IDisposable
         var family = Get(name);
         var (clone, _, _) = LoadMigrated(family, flip, mirror, portrait);
         // origin/main read both flags for these transports, except the Kraken, which never read them.
-        var oldFlip = family.Kind == Kind.Oriented && flip == true;
+        // The Lian Li fan screens no longer turn frames in software: FanLcdHardwareRotationMigration folds the flip into the firmware rotation.
+        var oldFlip = family.Kind == Kind.Oriented && flip == true && !family.Name.StartsWith("fan-", StringComparison.Ordinal);
         var oldMirror = family.Kind == Kind.Oriented && mirror == true;
 
         var oldSide = Send(family, null, frame => OldApply(frame, family.Width, family.Height, oldFlip, oldMirror));

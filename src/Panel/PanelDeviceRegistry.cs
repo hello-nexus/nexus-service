@@ -27,9 +27,12 @@ public sealed class PanelDeviceRegistry
     /// <summary>The Windows overlay and the macOS helper can host a see-through kiosk; the Linux kiosk is opaque.</summary>
     internal bool SeeThroughHost { get; init; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
 
-    public PanelDeviceRegistry(IConfigStore store)
+    private readonly Streams.IFirmwareRotationSource? _firmwareRotation;
+
+    public PanelDeviceRegistry(IConfigStore store, Streams.IFirmwareRotationSource? firmwareRotation = null)
     {
         _store = store;
+        _firmwareRotation = firmwareRotation;
     }
 
     /// <summary>
@@ -684,6 +687,21 @@ public sealed class PanelDeviceRegistry
         return Clone(record);
     }
 
+    /// <summary>
+    /// The software orientation a frame transport applies: the stored rotation and mirror. A firmware-rotated screen's
+    /// rotation lives on the screen, so it reads 0 here and the frame path never takes the screen lookup.
+    /// </summary>
+    public bool TryGetOrientation(string id, out int rotation, out bool mirror)
+    {
+        rotation = 0;
+        mirror = false;
+        if (string.IsNullOrWhiteSpace(id) || !_store.Load().PanelDevices.TryGetValue(id, out var record))
+            return false;
+        rotation = PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family) ? 0 : PanelRotation.Effective(record);
+        mirror = record.Mirror ?? false;
+        return true;
+    }
+
     private const long TouchIntervalMs = 30_000;
 
     /// <summary>Highest frame cap a patch stores.</summary>
@@ -764,7 +782,9 @@ public sealed class PanelDeviceRegistry
             }
             // Resolved before the layout writes: a patch that turns the glass and saves a layout means the
             // layout for the new rotation.
-            if (PanelRotation.TryResolve(record, patch, out var rotation) && rotation is { } turn)
+            // A firmware-rotated screen keeps its rotation on the screen's own settings (FanLcdPanelRotation), not on the record.
+            if (!PanelRotation.IsFirmwareRotatedFamily(record.Capabilities?.Family)
+                && PanelRotation.TryResolve(record, patch, out var rotation) && rotation is { } turn)
             {
                 record.Rotation = turn == 0 ? null : turn;
                 record.Flip180 = null;
@@ -1310,7 +1330,10 @@ public sealed class PanelDeviceRegistry
     }
 
     // The response clone: DisplayFingerprint and SiblingDisplayIds stay in the store, off the wire.
-    private static PanelDeviceRecord Clone(PanelDeviceRecord r)
+    // A firmware-rotated screen keeps its rotation on its own settings, so a clone reads it from there.
+    private int? FirmwareRotationOf(PanelDeviceRecord r) => _firmwareRotation?.DegreesOf(r.Id);
+
+    private PanelDeviceRecord Clone(PanelDeviceRecord r)
     {
         return new PanelDeviceRecord
         {
@@ -1361,7 +1384,8 @@ public sealed class PanelDeviceRegistry
             AutoOrient = r.AutoOrient,
             KeepCursorOff = r.KeepCursorOff,
             AlwaysOnTop = r.AlwaysOnTop,
-            Rotation = PanelRotation.Effective(r),
+            // These screens never report a stored rotation: it is the screen's degrees, or 0 while the screen is unknown.
+            Rotation = PanelRotation.IsFirmwareRotatedFamily(r.Capabilities?.Family) ? FirmwareRotationOf(r) ?? 0 : PanelRotation.Effective(r),
             SupportedRotations = PanelRotation.SupportedFor(r.Capabilities),
             Mirror = r.Mirror,
             LcdBrightness = r.LcdBrightness,

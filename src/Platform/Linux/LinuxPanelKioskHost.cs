@@ -429,7 +429,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
             if (!_noBrowserLogged)
             {
                 _noBrowserLogged = true;
-                Console.Error.WriteLine("[panel-kiosk] no supported browser found; monitor panels need a Chromium-family browser or Firefox installed");
+                Console.Error.WriteLine("[panel-kiosk] no supported browser found; monitor panels need a Chromium-family browser, Firefox or a Firefox fork (Zen, LibreWolf, Floorp, CachyOS browser, Waterfox) installed");
             }
             return;
         }
@@ -549,6 +549,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
 
     // Prefs that would otherwise open a welcome, privacy-notice, default-browser,
     // restore-session or safe-mode page over the panel. user.js re-applies them every start.
+    // resistFingerprinting (on by default in LibreWolf) forces UTC and a light scheme on widgets.
     internal const string FirefoxUserJs = """
 user_pref("browser.shell.checkDefaultBrowser", false);
 user_pref("browser.aboutwelcome.enabled", false);
@@ -559,6 +560,9 @@ user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
 user_pref("browser.sessionstore.resume_from_crash", false);
 user_pref("toolkit.startup.max_resumed_crashes", -1);
 user_pref("browser.tabs.warnOnClose", false);
+user_pref("zen.welcome-screen.seen", true);
+user_pref("floorp.browser.welcome.page.shown", true);
+user_pref("privacy.resistFingerprinting", false);
 
 """;
 

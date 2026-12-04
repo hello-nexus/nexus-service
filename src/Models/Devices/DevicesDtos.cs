@@ -79,9 +79,31 @@ public sealed class FirmwareStatusItem
     public bool NeedsRecovery { get; set; }
     /// <summary>
     /// "identifying" (reading the device), "ready" (FirmwareType identified, image bundled;
-    /// recover via POST /devices/firmware/recover) or "unsupported"; empty on normal rows.
+    /// recover via POST /devices/firmware/recover), "choose" (the user picks from
+    /// <see cref="RecoveryCandidates"/>; FirmwareType stays empty) or "unsupported"; empty on normal rows.
     /// </summary>
     public string RecoveryState { get; set; } = "";
+    /// <summary>
+    /// Only when <see cref="RecoveryState"/> is "choose": the products the stranded board may be,
+    /// the first one likeliest. Pass the chosen <see cref="RecoveryCandidate.FirmwareType"/> and
+    /// <see cref="RecoveryCandidate.Version"/> to POST /devices/firmware/recover.
+    /// </summary>
+    public List<RecoveryCandidate> RecoveryCandidates { get; set; } = new();
+    /// <summary>
+    /// On the row of the device now running an image the user chose during a recovery: the other
+    /// products it can be flashed back to via POST /devices/firmware/recover-again. Empty otherwise,
+    /// and after a service restart.
+    /// </summary>
+    public List<RecoveryCandidate> RecoverAgain { get; set; } = new();
+}
+
+public sealed class RecoveryCandidate
+{
+    /// <summary>Firmware-catalog key.</summary>
+    public string FirmwareType { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>Latest bundled version.</summary>
+    public string Version { get; set; } = "";
 }
 
 public sealed class FlashableImage
@@ -121,6 +143,11 @@ public sealed class FlashStatusDto
 public sealed class FlashStartResponse : ApiResponse
 {
     public bool Started { get; set; }
+    /// <summary>
+    /// Machine code for a refused recovery (see <see cref="RecoveryRefusal"/>); empty otherwise.
+    /// <see cref="ApiResponse.Msg"/> stays English for logs.
+    /// </summary>
+    public string Reason { get; set; } = "";
 }
 
 // ----- /devices/usb/all - raw USB device list with full details -----
@@ -251,6 +278,8 @@ public class LightingDevice
     public bool RateCapSupported { get; set; }
     /// <summary>The user's cap in updates per second. Null means no cap.</summary>
     public int? MaxRateHz { get; set; }
+    /// <summary>The cap in updates per second the device runs at until the user picks one. Null means none.</summary>
+    public int? DefaultMaxRateHz { get; set; }
     /// <summary>How the card's LEDs read the canvas: "led" (a small spot, the default), "nearest", "rows" or "columns" (the mean of the LED's nearest-LED cell, the last two with the cells stretched into bands).</summary>
     public string Sampling { get; set; } = Nexus.Service.Lighting.Engine.SamplingModes.Led;
     /// <summary>How the card's LED combines the canvas pixels it reads: "standard" (plain mean, the default), "vivid" (linear-light mean) or "ignore-black" (mean of the non-near-black pixels).</summary>
