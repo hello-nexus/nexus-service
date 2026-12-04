@@ -78,14 +78,18 @@ public class StaticModeTests : IDisposable
         Assert.Equal("static", result!.Value.GetProperty("applied").GetString());
     }
 
-    private async Task<JsonElement?> SetModeAsync(string mode, bool seedColor = false)
+    private async Task<JsonElement?> SetModeAsync(string mode, bool seedColor = false, bool gateFeatures = false)
     {
         var registry = new Nexus.Service.Widgets.AppActionRegistry();
         Nexus.Service.Widgets.AppActions.LightingActions.RegisterAll(registry);
-        var services = new ServiceCollection()
+        var collection = new ServiceCollection()
             .AddSingleton<ILightingProvider>(_provider)
-            .AddSingleton<IConfigStore>(_store)
-            .BuildServiceProvider();
+            .AddSingleton<IConfigStore>(_store);
+        if (gateFeatures)
+        {
+            collection.AddSingleton(new Nexus.Service.Lifecycle.FeatureGates(_store));
+        }
+        var services = collection.BuildServiceProvider();
         if (seedColor)
         {
             Assert.True(registry.TryGet("lighting.setColor", out var color));
@@ -95,19 +99,27 @@ public class StaticModeTests : IDisposable
         return await handler(services, new Dictionary<string, JsonElement> { ["mode"] = JsonDocument.Parse($"\"{mode}\"").RootElement }, CancellationToken.None);
     }
 
-    [Theory]
-    [InlineData("rainbow")]
-    [InlineData("static")]
-    public async Task The_set_mode_app_action_switches_the_running_effect_after_set_color(string mode)
+    [Fact]
+    public async Task The_set_mode_app_action_switches_to_an_animate_effect_after_set_color()
     {
-        await SetModeAsync(mode, seedColor: true);
+        var result = await SetModeAsync("rainbow", seedColor: true);
 
-        Assert.Equal(mode, _provider.GetSync());
-        Assert.NotEqual("none", _engine.CurrentEffectName);
-        if (mode == "rainbow")
-        {
-            Assert.Equal("rainbow", _engine.CurrentEffectName);
-        }
+        Assert.True(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal("rainbow", _engine.CurrentEffectName);
+        Assert.Equal("rainbow", _provider.GetSync());
+    }
+
+    [Fact]
+    public async Task The_set_mode_app_action_switches_to_the_static_look_after_set_color()
+    {
+        await SetModeAsync("rainbow", seedColor: true);
+
+        var result = await SetModeAsync("static");
+
+        Assert.True(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.True(_engine.Frozen);
+        Assert.Equal(StaticEffectCatalog.Coerce(_store.Load().Lighting.Static.Effect), _engine.CurrentEffectName);
+        Assert.Equal("static", _provider.GetSync());
     }
 
     [Fact]
@@ -119,6 +131,41 @@ public class StaticModeTests : IDisposable
 
         Assert.Equal("none", _engine.CurrentEffectName);
         Assert.Equal("none", _store.Load().Lighting.Sync);
+    }
+
+    [Theory]
+    [InlineData("foo")]
+    [InlineData("animate")]
+    [InlineData("gif")]
+    [InlineData("media")]
+    public async Task The_set_mode_app_action_rejects_an_unstartable_mode_without_writing(string mode)
+    {
+        await SetModeAsync("rainbow", seedColor: true);
+        var syncBefore = _store.Load().Lighting.Sync;
+        var animateBefore = _store.Load().Lighting.Animate.Effect;
+        var engineBefore = _engine.CurrentEffectName;
+
+        var result = await SetModeAsync(mode);
+
+        Assert.False(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal(syncBefore, _store.Load().Lighting.Sync);
+        Assert.Equal(animateBefore, _store.Load().Lighting.Animate.Effect);
+        Assert.Equal(engineBefore, _engine.CurrentEffectName);
+        Assert.False(_store.Load().Lighting.Animate.States.ContainsKey(mode));
+    }
+
+    [Fact]
+    public async Task The_set_mode_app_action_refuses_while_lighting_is_disabled_without_writing()
+    {
+        // FeatureGates reads off until features onboarding completes.
+        _store.Update(s => { s.FeaturesOnboardingCompleted = false; });
+        var syncBefore = _store.Load().Lighting.Sync;
+
+        var result = await SetModeAsync("rainbow", gateFeatures: true);
+
+        Assert.False(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal(syncBefore, _store.Load().Lighting.Sync);
+        Assert.Equal("none", _engine.CurrentEffectName);
     }
 
     [Fact]
