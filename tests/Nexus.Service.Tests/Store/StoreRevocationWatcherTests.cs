@@ -51,4 +51,31 @@ public class StoreRevocationWatcherTests
         Assert.Empty(_uninstalled);
         Assert.Equal(0, _announced);
     }
+
+    [Fact]
+    public void The_installed_view_includes_user_root_apps_the_load_gate_holds_back()
+    {
+        var root = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexus-rev-" + System.Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            var dir = System.IO.Path.Combine(root, "com.x.held");
+            System.IO.Directory.CreateDirectory(dir);
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "manifest.json"),
+                "{\"schema\":\"nexus.app/1\",\"id\":\"com.x.held\",\"name\":\"H\",\"version\":\"1.2.0\",\"runtime\":\"sdk\"}");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "widget.mjs"), "export default 1;");
+            var store = new Nexus.Service.Tests.TestableConfigStore(System.IO.Path.Combine(root, "settings.json"));
+            store.Update(s => s.AppSources.Seeded = true);
+            var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(root, AppInstallPaths.Source.User) }, new AppLoadPolicy(store));
+            Assert.False(registry.TryGet("com.x.held", out _));
+
+            var installed = StoreRevocationWatcher.InstalledIncludingHeldBack(registry);
+
+            var held = Assert.Single(installed);
+            Assert.Equal(("com.x.held", "1.2.0", AppInstallPaths.Source.User), (held.Id, held.Manifest.Version, held.Source));
+        }
+        finally
+        {
+            try { System.IO.Directory.Delete(root, recursive: true); } catch { /* best effort */ }
+        }
+    }
 }

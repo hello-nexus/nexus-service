@@ -2797,7 +2797,23 @@ public static class NexusServiceCollectionExtensions
     /// </summary>
     public static IServiceCollection AddNexusWidgets(this IServiceCollection services)
     {
-        services.AddSingleton<Nexus.Service.Widgets.AppRegistry>();
+        services.AddSingleton<Nexus.Service.Widgets.AppRegistry>(sp => new Nexus.Service.Widgets.AppRegistry(
+            () => Nexus.Service.Widgets.AppInstallPaths.EnumerateAll(),
+            new Nexus.Service.Widgets.AppLoadPolicy(sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>())));
+        services.AddSingleton<Nexus.Service.Widgets.AppSideLoadConsent>();
+        services.AddSingleton<Nexus.Service.Widgets.AppSourceMigration>(sp =>
+        {
+            var entitlements = sp.GetRequiredService<Nexus.Service.Store.StoreEntitlements>();
+            return new Nexus.Service.Widgets.AppSourceMigration(
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
+                sp.GetRequiredService<Nexus.Service.Store.StoreCatalogProxy>().ProbeAsync,
+                entitlements.OwnedAppIdsAsync,
+                (id, work, ct) => Nexus.Service.Widgets.AppInstallGates.RunAsync(id, work, ct),
+                () => Nexus.Service.Sockets.PanelTopics.BroadcastAppsChanged(sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
+        });
+        services.AddHostedService<Nexus.Service.Widgets.AppSourceWorker>();
+        services.AddHostedService<Nexus.Service.Widgets.LocalAppWatcher>();
         services.AddSingleton(sp => Nexus.Service.Widgets.WidgetSettingsServiceWiring.Create(
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
             sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),

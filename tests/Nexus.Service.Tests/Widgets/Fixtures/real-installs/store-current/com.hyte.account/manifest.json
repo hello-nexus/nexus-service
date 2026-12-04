@@ -1,0 +1,46 @@
+{
+  "schema": "nexus.app/1",
+  "id": "com.hyte.account",
+  "name": "HYTE",
+  "version": "0.2.0",
+  "description": "Sign in with your hyte.com account to see your profile, saved addresses and order history, with shipment tracking when the carrier provides it.\n\nMy Products lists the HYTE hardware connected to this System, each linked to its troubleshooting guides.\n\nSupport puts the HYTE Help Center, email support, warranty service and Route shipping claims one click away.\n\nThe app is read-only: it never stores your password, never shows card details and never changes your account.",
+  "tagline": "Your HYTE account",
+  "listed": false,
+  "author": {
+    "name": "HYTE",
+    "url": "https://hyte.com"
+  },
+  "icon": "assets/icon.svg",
+  "runtime": "sdk",
+  "page": true,
+  "single_instance": true,
+  "surfaces": [
+    "dashboard"
+  ],
+  "sizes": [
+    "2x2"
+  ],
+  "default_size": "2x2",
+  "capabilities": {
+    "sensors.read": [],
+    "rgb.read": false,
+    "rgb.write": false,
+    "net.fetch": [
+      "api.hellonexus.com",
+      "hyte.com",
+      "*.hyte.com",
+      "claims.route.com",
+      "*.ups.com",
+      "*.fedex.com",
+      "*.usps.com",
+      "*.dhl.com"
+    ],
+    "dispatch": [
+      "system.openUrl",
+      "devices.list"
+    ],
+    "config": false,
+    "code": "worker",
+    "telemetry": true
+  }
+}

@@ -60,6 +60,8 @@ public sealed class StoreRevokedVersion
 /// </summary>
 public sealed class StoreCatalogApp
 {
+    [JsonPropertyName("id")] public string? Id { get; set; }
+
     /// <summary>Newest version this client can run, or null when none can.</summary>
     [JsonPropertyName("latest")] public StoreCatalogVersion? Latest { get; set; }
 

@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -221,6 +222,35 @@ public sealed class StoreEntitlementsTests : IDisposable
         Assert.True(library.Offline);
         Assert.Single(library.Purchases);
     }
+    [Fact]
+    public async Task Owned_ids_are_only_real_entitlements_never_what_is_installed_here()
+    {
+        WriteApp("com.hellonexus.aquarium", "1.0.2", "Aquarium");
+        var (ent, api, _) = Make(signedIn: true);
+        api.OnSendRaw = (_, _, _, _) => CloudApiResult<CloudRawResponse>.Ok(new CloudRawResponse
+        {
+            Body = "{\"entitlements\":[{\"appId\":\"com.hellonexus.ina\",\"acquiredAt\":\"2026-08-30T00:00:00Z\",\"priceCents\":0,\"name\":\"Ina\",\"listed\":true}]}",
+        });
+
+        var owned = await ent.OwnedAppIdsAsync(CancellationToken.None);
+
+        Assert.Equal(new[] { "com.hellonexus.ina" }, owned!.ToArray());
+        Assert.DoesNotContain("com.hellonexus.aquarium", owned!);
+    }
+
+    [Fact]
+    public async Task Owned_ids_are_empty_without_an_account_and_null_when_the_library_cannot_be_read()
+    {
+        WriteApp("com.hellonexus.aquarium", "1.0.2", "Aquarium");
+        var (signedOut, outApi, _) = Make(signedIn: false);
+        Assert.Empty((await signedOut.OwnedAppIdsAsync(CancellationToken.None))!);
+        Assert.Equal(0, outApi.SendRawCalls);
+
+        var (ent, api, _) = Make(signedIn: true);
+        api.OnSendRaw = (_, _, _, _) => CloudApiResult<CloudRawResponse>.NetworkError("offline");
+        Assert.Null(await ent.OwnedAppIdsAsync(CancellationToken.None));
+    }
+
     [Fact]
     public void DirectorySize_still_counts_the_rest_when_one_entry_cannot_be_read()
     {

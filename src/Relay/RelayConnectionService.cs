@@ -185,6 +185,7 @@ public sealed class RelayConnectionService : BackgroundService
                 && string.Equals(uri.Scheme, Uri.UriSchemeWss, StringComparison.Ordinal))
             {
                 Endpoint = uri;
+                Nexus.Service.Widgets.NexusCloudHosts.Learn(uri.Host);
                 _pairing.RelayRegionTag = dir.Nearest;
                 _log.LogInformation("relay: nearest region {Tag} -> {Url}", dir.Nearest, url);
             }

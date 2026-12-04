@@ -3,8 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Models.Widgets;
+using Nexus.Service.Serialization;
 using Nexus.Service.Widgets;
 
 namespace Nexus.Service.Store;
@@ -25,6 +28,10 @@ namespace Nexus.Service.Store;
 /// has a pointer), so the catalog can answer with versions this machine can
 /// actually install.
 /// </remarks>
+public enum StoreProbeOutcome { Known, Absent, Unavailable }
+
+public readonly record struct StoreProbe(StoreProbeOutcome Outcome, StoreCatalogVersion? Latest);
+
 public sealed class StoreCatalogProxy
 {
     private readonly HttpClient _http;
@@ -48,6 +55,65 @@ public sealed class StoreCatalogProxy
     {
         if (!AppIds.IsValid(appId)) return null;
         return RewriteMedia(await GetAsync($"/store/apps/{appId}{Query(nexusVersion, touch, locale)}", ct));
+    }
+
+    /// <summary>
+    /// Asks the store's explicit existence route whether it knows an app id. Absent needs that route's own
+    /// <c>{"appId":..,"exists":false}</c> plus a healthy control read; any other answer, including an API that
+    /// has no such route yet, is Unavailable.
+    /// </summary>
+    public async Task<StoreProbe> ProbeAsync(string appId, CancellationToken ct)
+    {
+        if (!AppIds.IsValid(appId)) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+        try
+        {
+            using var res = await _http.GetAsync(CloudApiBase() + $"/store/apps/{appId}/exists", ct).ConfigureAwait(false);
+            if (!res.IsSuccessStatusCode) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+            var exists = ParseExists(await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false), appId);
+            if (exists is null) return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+
+            if (exists.Value)
+            {
+                // The latest signed record is optional: an app the store knows is Known without it.
+                StoreCatalogVersion? latest = null;
+                try
+                {
+                    var detail = await GetAsync($"/store/apps/{appId}{Query(null, null)}", ct).ConfigureAwait(false);
+                    latest = detail is null ? null : JsonSerializer.Deserialize(detail, AppJsonContext.Default.StoreCatalogApp)?.Latest;
+                }
+                catch (JsonException)
+                {
+                    latest = null;
+                }
+                return new StoreProbe(StoreProbeOutcome.Known, latest);
+            }
+
+            var control = await GetAsync("/store/revoked", ct).ConfigureAwait(false);
+            var healthy = control is not null && JsonSerializer.Deserialize(control, AppJsonContext.Default.StoreRevokedResponse) is not null;
+            return new StoreProbe(healthy ? StoreProbeOutcome.Absent : StoreProbeOutcome.Unavailable, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return new StoreProbe(StoreProbeOutcome.Unavailable, null);
+        }
+    }
+
+    /// <summary>The route's answer for this id, or null when the body is not exactly that answer.</summary>
+    internal static bool? ParseExists(string body, string appId)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("appId", out var id) || id.ValueKind != JsonValueKind.String || id.GetString() != appId) return null;
+            if (!root.TryGetProperty("exists", out var exists) || exists.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return null;
+            return exists.GetBoolean();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Versions the store has pulled. Returns null when unreachable.</summary>

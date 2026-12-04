@@ -23,9 +23,13 @@ public static class AppInstallPaths
         User,
         /// <summary><c>apps/</c> next to the service binary.</summary>
         Bundled,
+        /// <summary><c>apps-local/</c> in the data folder: side-loaded apps, scanned only in Developer mode.</summary>
+        Local,
         /// <summary><c>apps-wingman/</c> in the user data dir: widgets Wingman authored. Last in shadowing order and limited to <see cref="WingmanWidgetIds.Prefix"/> ids.</summary>
         Wingman,
     }
+
+    public const string LocalRootName = "apps-local";
 
     public readonly record struct Root(string Path, Source Source);
 
@@ -43,13 +47,25 @@ public static class AppInstallPaths
         }
         var bundled = string.IsNullOrEmpty(baseDir) ? AppContext.BaseDirectory : baseDir;
         roots.Add(new Root(Path.Combine(bundled, "apps"), Source.Bundled));
+        return roots;
+    }
+
+    /// <summary>Every root including the side-load root, which the registry gates on Developer mode.</summary>
+    public static IReadOnlyList<Root> EnumerateAll(string? baseDir = null)
+    {
+        var roots = new List<Root>(Enumerate(baseDir));
+        if (LocalRoot() is { } local) roots.Add(new Root(local, Source.Local));
 #if DEV_TOOLS
-        if (!string.IsNullOrEmpty(appData))
-        {
-            roots.Add(new Root(Path.Combine(appData, WingmanDirName), Source.Wingman));
-        }
+        // Last in shadowing order: a Wingman widget never shadows a bundled, Marketplace or side-loaded app.
+        if (WingmanRoot() is { } wingman) roots.Add(new Root(wingman, Source.Wingman));
 #endif
         return roots;
+    }
+
+    public static string? LocalRoot()
+    {
+        var appData = ResolveAppData();
+        return string.IsNullOrEmpty(appData) ? null : Path.Combine(appData, LocalRootName);
     }
 
     public const string WingmanDirName = "apps-wingman";
@@ -107,6 +123,7 @@ public static class AppInstallPaths
             if (string.IsNullOrEmpty(appData))
                 return;
             SecureDir(Path.Combine(appData, "apps"));
+            SecureDir(Path.Combine(appData, LocalRootName));
 #if DEV_TOOLS
             SecureDir(Path.Combine(appData, WingmanDirName));
 #endif

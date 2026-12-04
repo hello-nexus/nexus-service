@@ -90,6 +90,15 @@ public sealed class NexusSettings
     /// <summary>Per-widget capability approvals for Wingman-authored widgets, keyed by app id. Hosts and actions the widget declares stay inert until listed here. NOT profile-scoped: the widget files live outside any profile.</summary>
     public Dictionary<string, WingmanWidgetApprovalRecord> WingmanWidgetApprovals { get; set; } = new(System.StringComparer.Ordinal);
 
+    /// <summary>Allows apps from outside the Marketplace to load (the side-load root, and user-root apps with no provenance). Off by default. NOT profile-scoped.</summary>
+    public bool DeveloperMode { get; set; }
+
+    /// <summary>Where each user-root app without a verified receipt came from, and the apps moved to the side-load root. NOT profile-scoped.</summary>
+    public Nexus.Service.Widgets.AppSourceState AppSources { get; set; } = new();
+
+    /// <summary>Capability grants the user approved per side-loaded app id (see <see cref="Nexus.Service.Store.AppCapabilityGrants"/>); an app asking for more than listed waits for approval again. NOT profile-scoped.</summary>
+    public Dictionary<string, List<string>> DevAppGrants { get; set; } = new();
+
     /// <summary>User-overridden display name for this host PC. Empty means "fall back to Environment.MachineName". Surfaced in the panel tray header and in the QR/claim payload paired phones see. NOT profile-scoped: a host has one name regardless of which profile is active.</summary>
     public string HostDisplayName { get; set; } = "";
 

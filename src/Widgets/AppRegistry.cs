@@ -1,8 +1,10 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
+using System.Text;
 using System.Text.Json;
+using System.Threading;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Widgets.Wingman;
 using Nexus.Service.Serialization;
@@ -11,68 +13,105 @@ namespace Nexus.Service.Widgets;
 
 /// <summary>
 /// Discovers and caches installed widgets. Scanning is lazy on first read +
-/// explicit <see cref="Refresh"/>; Phase 0 does not watch the filesystem.
+/// explicit <see cref="Refresh"/>.
 /// </summary>
 /// <remarks>
 /// The registry is a singleton. Lookups are <see cref="StringComparer.Ordinal"/>
-/// to match URL path semantics.
+/// to match URL path semantics. A scan builds a complete snapshot and swaps it in
+/// whole, so a reader never sees a half-built or empty registry.
 /// </remarks>
 public sealed class AppRegistry
 {
+    private sealed class Snapshot
+    {
+        public Dictionary<string, AppEntry> Entries { get; } = new(StringComparer.Ordinal);
+        public List<AppOffEntry> Off { get; } = new();
+        public List<AppOffEntry> Refused { get; } = new();
+        public List<AppOffEntry> HeldBackUser { get; } = new();
+        public string Signature { get; set; } = "";
+    }
+
     private readonly Func<IReadOnlyList<AppInstallPaths.Root>> _rootsProvider;
-    private readonly object _loadGate = new();
-    // Replaced whole on every scan, so a reader holds either the old set or the new one, never a half-filled one.
-    private volatile ConcurrentDictionary<string, AppEntry>? _entries;
+    private readonly IAppLoadPolicy? _policy;
+    private readonly object _scanLock = new();
+    private Snapshot? _snapshot;
 
     public AppRegistry() : this(() => AppInstallPaths.Enumerate()) { }
 
-    /// <summary>
-    /// Test seam: lets unit tests point the registry at a fixture directory.
-    /// </summary>
-    public AppRegistry(Func<IReadOnlyList<AppInstallPaths.Root>> rootsProvider)
+    /// <summary>Test seam: lets unit tests point the registry at a fixture directory. Without a policy every discovered app loads.</summary>
+    public AppRegistry(Func<IReadOnlyList<AppInstallPaths.Root>> rootsProvider, IAppLoadPolicy? policy = null)
     {
         _rootsProvider = rootsProvider;
+        _policy = policy;
     }
 
-    public IReadOnlyCollection<AppEntry> All()
-    {
-        return (IReadOnlyCollection<AppEntry>)Current().Values;
-    }
+    public IReadOnlyCollection<AppEntry> All() => Current().Entries.Values;
 
-    public bool TryGet(string id, out AppEntry entry)
-    {
-        return Current().TryGetValue(id, out entry!);
-    }
+    public bool TryGet(string id, out AppEntry entry) => Current().Entries.TryGetValue(id, out entry!);
 
-    public void Refresh()
+    /// <summary>Apps found on disk that are not loaded (Developer mode off, id collision, no provenance).</summary>
+    public IReadOnlyList<AppOffEntry> Off() => Current().Off;
+
+    /// <summary>User-root apps the load gate holds back, including copies shadowed by an app of the same id from another root.</summary>
+    public IReadOnlyList<AppOffEntry> HeldBackUserRoot() => Current().HeldBackUser;
+
+    /// <summary>Side-loaded or Wingman copies refused because their id belongs to another app; never the loaded app.</summary>
+    public IReadOnlyList<AppOffEntry> Refused() => Current().Refused;
+
+    /// <summary>Rescans every root and swaps the result in atomically. True when the visible set or any app's content changed.</summary>
+    public bool Refresh()
     {
-        lock (_loadGate)
+        lock (_scanLock)
         {
-            _entries = Scan();
+            var before = _snapshot?.Signature;
+            var next = Scan();
+            _snapshot = next;
+            return before is null || before != next.Signature;
         }
     }
 
-    private ConcurrentDictionary<string, AppEntry> Current()
+    private Snapshot Current()
     {
-        var current = _entries;
-        if (current is not null) return current;
-        lock (_loadGate)
+        var snap = Volatile.Read(ref _snapshot);
+        if (snap is not null) return snap;
+        lock (_scanLock)
         {
-            return _entries ??= Scan();
+            return _snapshot ??= Scan();
         }
     }
 
-    private ConcurrentDictionary<string, AppEntry> Scan()
+    private Snapshot Scan()
     {
-        var entries = new ConcurrentDictionary<string, AppEntry>(StringComparer.Ordinal);
+        var snap = new Snapshot();
+        var session = _policy?.Begin();
+        // Ids present in the user or bundled roots, loaded or not: a side-loaded copy of one is refused.
+        var reserved = new HashSet<string>(StringComparer.Ordinal);
         foreach (var root in _rootsProvider())
         {
-            LoadRoot(root, entries);
+            LoadRoot(root, session, snap, reserved);
         }
-        return entries;
+        // Held-back user-root copies are kept even when a bundled app of the same id shadows them, so revocation still sees them.
+        snap.HeldBackUser.AddRange(snap.Off.Where(o => o.Source == AppInstallPaths.Source.User));
+        // An id that loads is never also reported as off.
+        snap.Off.RemoveAll(o => snap.Entries.ContainsKey(o.Id));
+        var sb = new StringBuilder();
+        foreach (var e in snap.Entries.Values.OrderBy(e => e.Id, StringComparer.Ordinal))
+        {
+            sb.Append(e.Id).Append('|').Append(e.Manifest.Version).Append('|').Append(e.Origin).Append('|').Append(e.ContentHash).Append('\n');
+        }
+        foreach (var o in snap.Off.OrderBy(o => o.Id, StringComparer.Ordinal))
+        {
+            sb.Append("off|").Append(o.Id).Append('|').Append(o.Version).Append('|').Append(o.Reason).Append('\n');
+        }
+        foreach (var r in snap.Refused.OrderBy(r => r.Id, StringComparer.Ordinal))
+        {
+            sb.Append("refused|").Append(r.Id).Append('|').Append(r.Version).Append('\n');
+        }
+        snap.Signature = sb.ToString();
+        return snap;
     }
 
-    private static void LoadRoot(AppInstallPaths.Root root, ConcurrentDictionary<string, AppEntry> entries)
+    private static void LoadRoot(AppInstallPaths.Root root, IAppLoadSession? session, Snapshot snap, HashSet<string> reserved)
     {
         if (!Directory.Exists(root.Path)) return;
         foreach (var dir in Directory.EnumerateDirectories(root.Path))
@@ -109,6 +148,46 @@ public sealed class AppRegistry
                     manifest.DefaultSize = manifest.Sizes[0];
                 }
 
+                var isLocalRoot = root.Source == AppInstallPaths.Source.Local;
+                // Side-loaded and Wingman roots trail the others; only the Marketplace, user and bundled roots own ids.
+                var isTrailingRoot = isLocalRoot || root.Source == AppInstallPaths.Source.Wingman;
+                if (!isTrailingRoot) reserved.Add(manifest.Id);
+
+                // A side-loaded or Wingman copy of an id another root owns is refused before anything else, loaded or not.
+                if (isTrailingRoot && (reserved.Contains(manifest.Id) || snap.Entries.ContainsKey(manifest.Id)))
+                {
+                    snap.Refused.Add(new AppOffEntry
+                    {
+                        Id = manifest.Id,
+                        Name = manifest.Name,
+                        Version = manifest.Version,
+                        Source = root.Source,
+                        Reason = AppOffReasons.IdCollision,
+                    });
+                    continue;
+                }
+
+                var decision = session?.Decide(root, dir, manifest) ?? AppLoadDecision.Load(
+                    isLocalRoot ? AppOrigin.Local
+                    : root.Source == AppInstallPaths.Source.Wingman ? AppOrigin.Wingman
+                    : root.Source == AppInstallPaths.Source.Bundled ? AppOrigin.Bundled : AppOrigin.Legacy);
+                // First write wins. Roots are enumerated in shadowing order
+                // (user, then bundled, then side-loaded), so a side-loaded copy
+                // never shadows an app from a higher-precedence root.
+                if (decision.OffReason is { } offReason)
+                {
+                    snap.Off.Add(new AppOffEntry
+                    {
+                        Id = manifest.Id,
+                        Name = manifest.Name,
+                        Version = manifest.Version,
+                        Source = root.Source,
+                        Reason = offReason,
+                    });
+                    continue;
+                }
+
+                var origin = decision.Origin!.Value;
                 // A `driver` block - which lets the host fetch and run a native
                 // executable - is honored only for a bundled app (one shipped in
                 // the trusted build / OEM image). A user-installed app
@@ -128,18 +207,18 @@ public sealed class AppRegistry
                     RootPath = dir,
                     Manifest = manifest,
                     Source = root.Source,
+                    Origin = origin,
+                    ContentHash = origin is AppOrigin.Local or AppOrigin.Unverified ? ComputeContentHash(dir) : null,
                 };
-                // First write wins. Roots are enumerated in shadowing order
-                // (user, then bundled), so later roots cannot overwrite
-                // an entry from a higher-precedence root.
-                entries.TryAdd(manifest.Id, entry);
+                snap.Entries.TryAdd(manifest.Id, entry);
             }
-            catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Malformed or unreadable manifests are skipped rather than
-                // failing service startup.
+                // One bad folder (unreadable or malformed manifest, a corrupt receipt) is skipped; it must never take the scan down.
                 Console.Error.WriteLine($"[widgets] skipping {dir}: {ex.GetType().Name}: {ex.Message}");
             }
         }
     }
+
+    internal static string? ComputeContentHash(string dir) => AppServedFiles.ContentHash(dir);
 }

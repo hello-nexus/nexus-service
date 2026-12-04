@@ -1,0 +1,3 @@
+- Sign in with your hyte.com account to see your profile, addresses and orders, with shipment tracking.
+- My Products links each connected HYTE device to its troubleshooting guides.
+- Sends anonymous usage statistics to help improve the app. Turn off Help improve Nexus in Nexus settings to stop them.

@@ -1,0 +1,37 @@
+{
+  "schema": "nexus.app/1",
+  "id": "com.ibuypower.control",
+  "name": "iBUYPOWER",
+  "version": "1.5.0",
+  "description": "iBUYPOWER app for iBUYPOWER systems. Shows system identity, specs, Windows activation and warranty status.\n\nNeed help? The Support tab links to iBUYPOWER support, FAQ and policies, exports a support bundle for iBUYPOWER support, and finds the nearest Micro Center for in-person support and repairs.",
+  "tagline": "Your system at a glance",
+  "category": "system",
+  "author": {
+    "name": "iBUYPOWER",
+    "url": "https://www.ibuypower.com"
+  },
+  "icon": "assets/ibuypower-mark.svg",
+  "min_nexus_version": "3.1.10-beta.1",
+  "runtime": "sdk",
+  "listed": false,
+  "page": true,
+  "surfaces": [
+    "desktop"
+  ],
+  "sizes": [
+    "2x2",
+    "4x2",
+    "4x4"
+  ],
+  "default_size": "4x2",
+  "renderers": ["renderer.mjs"],
+  "capabilities": {
+    "sensors.read": [],
+    "rgb.read": false,
+    "rgb.write": false,
+    "net.fetch": ["e645f404c07e0ac86.ibuypower.com", "tiles.openfreemap.org"],
+    "dispatch": ["system.specs", "diagnostics.supportBundle"],
+    "config": false,
+    "code": "worker"
+  }
+}
