@@ -1027,8 +1027,9 @@ return 0;
 // driver tools (plain Process.Start children, so no kill-job holds them), and
 // reap the cross-session UI the kill-job can't hold (overlay host + tray
 // helper). A wedged hub, deck, or disconnected helper can't push the exit past
-// the cap; everything else - the sockets, serial, remaining HID, GPU, OpenRGB -
-// dies with the process.
+// the cap, and OpenRGB is asked to finish its pending device writes and exit
+// (the kill-job is the backstop); everything else - the sockets, serial,
+// remaining HID, GPU - dies with the process.
 static void FastServiceShutdown(WebApplication app)
 {
     var sp = app.Services;
@@ -1102,6 +1103,21 @@ static void FastServiceShutdown(WebApplication app)
             catch { }
         }),
         lightsOff,
+        // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
+        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land.
+        Task.Run(async () =>
+        {
+            try
+            {
+                await lightsOff.ConfigureAwait(false);
+                var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
+                if (rgb is not null)
+                {
+                    await rgb.StopDaemonAsync().ConfigureAwait(false);
+                }
+            }
+            catch { }
+        }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()?.ResetConnectedSurfacesForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.Nollie.NollieConnectionWorker>()?.ReleaseAllForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurvePlayer>()?.ReleaseForShutdown(); } catch { } }),

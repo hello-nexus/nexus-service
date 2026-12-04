@@ -29,6 +29,10 @@ public class OpenRgbControllerTimeoutTests
         public readonly System.Collections.Concurrent.ConcurrentQueue<OpenRgbProtocol.PacketId> Received = new();
         /// <summary>While true, frame ACKs are withheld, like a daemon whose controller thread has not taken them yet.</summary>
         public volatile bool HoldFrameAcks;
+        /// <summary>Status the daemon ACKs a graceful-exit request with: ok when honored, unsupported like an older daemon. Null leaves it unanswered.</summary>
+        public uint? GracefulExitStatus = 0;
+        /// <summary>Body of the last graceful-exit request.</summary>
+        public volatile byte[]? GracefulExitBody;
         private readonly System.Collections.Concurrent.ConcurrentQueue<OpenRgbProtocol.PacketId> _heldAcks = new();
         private NetworkStream? _stream;
 
@@ -97,8 +101,17 @@ public class OpenRgbControllerTimeoutTests
                         await Task.Delay(Timeout.Infinite, _cts.Token);
                         return;
                     }
-                    var (id, _) = await ReadPacketAsync(stream);
+                    var (id, requestBody) = await ReadPacketAsync(stream);
                     Received.Enqueue(id);
+                    if (id == OpenRgbProtocol.PacketId.NexusGracefulExit)
+                    {
+                        GracefulExitBody = requestBody;
+                        if (GracefulExitStatus is { } exitStatus)
+                        {
+                            await AckAsync(stream, id, exitStatus);
+                        }
+                        continue;
+                    }
                     if (!_answerRequests)
                     {
                         await Task.Delay(Timeout.Infinite, _cts.Token);
@@ -139,10 +152,11 @@ public class OpenRgbControllerTimeoutTests
             return (id, body);
         }
 
-        private static Task AckAsync(NetworkStream stream, OpenRgbProtocol.PacketId acked)
+        private static Task AckAsync(NetworkStream stream, OpenRgbProtocol.PacketId acked, uint status = 0)
         {
             var body = new byte[8];
             BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)acked);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), status);
             return WriteReplyAsync(stream, OpenRgbProtocol.PacketId.Ack, body);
         }
 
@@ -355,5 +369,66 @@ public class OpenRgbControllerTimeoutTests
         var elapsed = await TimeAsync(() => controller.QuiesceAsync(TimeSpan.FromSeconds(5)));
 
         Assert.True(elapsed < TimeSpan.FromMilliseconds(500), $"quiesce took {elapsed}");
+    }
+
+    [Fact]
+    public async Task GracefulExit_answered_ok_reports_drained_and_carries_the_drain_budget()
+    {
+        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        var result = await controller.RequestGracefulExitAsync(TimeSpan.FromMilliseconds(750), new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token);
+
+        Assert.Equal(GracefulExitRequest.Drained, result);
+        Assert.Equal(750u, BinaryPrimitives.ReadUInt32LittleEndian(daemon.GracefulExitBody!));
+    }
+
+    [Fact]
+    public async Task GracefulExit_an_older_daemon_answers_unsupported()
+    {
+        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true) { GracefulExitStatus = OpenRgbProtocol.StatusUnsupported };
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        var result = await controller.RequestGracefulExitAsync(TimeSpan.FromMilliseconds(750), new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token);
+
+        Assert.Equal(GracefulExitRequest.Unsupported, result);
+    }
+
+    [Fact]
+    public async Task GracefulExit_a_daemon_that_never_answers_ends_with_the_caller_deadline()
+    {
+        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true) { GracefulExitStatus = null };
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        var deadline = TimeSpan.FromMilliseconds(400);
+        using var cts = new CancellationTokenSource(deadline);
+        var elapsed = await TimeAsync(async () => Assert.Equal(GracefulExitRequest.Exiting, await controller.RequestGracefulExitAsync(deadline, cts.Token)));
+
+        Assert.True(elapsed < deadline + Slack, $"request took {elapsed}");
+    }
+
+    [Fact]
+    public async Task GracefulExit_without_a_session_sends_nothing()
+    {
+        await using var controller = new OpenRgbController(port: 1);
+
+        Assert.Equal(GracefulExitRequest.NotSent, await controller.RequestGracefulExitAsync(TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public async Task GracefulExit_freezes_frames_sent_after_it()
+    {
+        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        await controller.RequestGracefulExitAsync(TimeSpan.FromSeconds(1), new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token);
+        await controller.PushFrameAsync(0, new RgbColor[16]);
+        await Task.Delay(200);
+
+        Assert.DoesNotContain(OpenRgbProtocol.PacketId.RgbControllerUpdateLeds, daemon.Received);
     }
 }

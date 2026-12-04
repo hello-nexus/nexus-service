@@ -537,14 +537,36 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
-    internal static readonly TimeSpan LinuxQuiesceBudget = TimeSpan.FromSeconds(1.5);
+    /// <summary>
+    /// Time the daemon gets, from the start of a stop, to finish its pending device writes and exit
+    /// before it is killed. Headroom for a slow bus, and the cap on the added stop time when the daemon
+    /// is wedged: with the kill wait it must stay inside the teardown cap of a plain service stop.
+    /// </summary>
+    internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(750);
+    // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
+    private static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
+    private static readonly TimeSpan DaemonDrainFloor = TimeSpan.FromMilliseconds(100);
     // Covers the stop task's other steps: waiting for a deferred spawn, the process kill and the socket close.
-    private static readonly TimeSpan LinuxStopTaskSlack = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan StopTaskSlack = TimeSpan.FromSeconds(4);
 
     /// <summary>
-    /// Take the bridge offline: disconnect from the SDK server and hard-kill the
-    /// subprocess. Nothing is written to hardware here - a caller that needs the
-    /// devices dark awaits <see cref="BlackoutAsync"/> first.
+    /// Stops the daemon so the device writes it already holds still reach the hardware: freeze frame
+    /// output, wait for the daemon's ACK of every frame, then ask it to finish its controller writes and
+    /// exit, and kill it only if it has not exited by <see cref="DaemonExitDeadline"/>. Never throws.
+    /// </summary>
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonAsync(bool graceful = true) =>
+        _proc.StopGracefulAsync(!graceful ? null : async ct =>
+        {
+            var sw = Stopwatch.StartNew();
+            await _controller.QuiesceAsync(DaemonExitDeadline / 2).ConfigureAwait(false);
+            var drain = DaemonExitDeadline - sw.Elapsed - DaemonExitMargin;
+            return await _controller.RequestGracefulExitAsync(drain > DaemonDrainFloor ? drain : DaemonDrainFloor, ct).ConfigureAwait(false);
+        }, DaemonExitDeadline);
+
+    /// <summary>
+    /// Take the bridge offline: disconnect from the SDK server and stop the
+    /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware here - a caller
+    /// that needs the devices dark awaits <see cref="BlackoutAsync"/> first.
     /// </summary>
     public void Deactivate()
     {
@@ -610,16 +632,10 @@ public sealed class RgbBridge : IDisposable
                 { await pendingStart.ConfigureAwait(false); }
                 catch { }
             }
-            // OpenRGB drives DIMM RGB over the SMBus shared with SPD hubs and PMICs;
-            // let the last queued frame land before the kill can cut a transaction.
-            if (OperatingSystem.IsLinux())
-            {
-                try
-                { await _controller.QuiesceAsync(LinuxQuiesceBudget).ConfigureAwait(false); }
-                catch { }
-            }
-            // Kill before disconnect: the kill is what frees a request parked on a silent daemon.
-            _proc.Stop();
+            // OpenRGB drives DIMM RGB over the SMBus shared with SPD hubs and PMICs; the last
+            // queued frame must land before the daemon goes, or a kill can cut a transaction.
+            // Stop before disconnect: the exit (or the kill behind its deadline) is what frees a request parked on a silent daemon.
+            await StopDaemonAsync().ConfigureAwait(false);
             try
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
@@ -1460,7 +1476,8 @@ public sealed class RgbBridge : IDisposable
         Interlocked.Exchange(ref _daemonFailures, 0);
         _ = Task.Run(async () =>
         {
-            _proc.Stop();
+            // A daemon that is wedged, or whose devices just re-enumerated after sleep, has no writes worth waiting for.
+            await StopDaemonAsync(graceful: reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume")).ConfigureAwait(false);
             try
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
@@ -3827,11 +3844,8 @@ public sealed class RgbBridge : IDisposable
             _disposed = true;
         }
         Deactivate();
-        // The process exits right after disposal; without the join the quiesce and the kill race it.
-        if (OperatingSystem.IsLinux())
-        {
-            AwaitShutdown(LinuxQuiesceBudget + LinuxStopTaskSlack);
-        }
+        // The process exits right after disposal; without the join the drain and the kill race it.
+        AwaitShutdown(DaemonExitDeadline + StopTaskSlack);
     }
 }
 

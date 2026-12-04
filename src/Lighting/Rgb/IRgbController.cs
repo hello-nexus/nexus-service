@@ -36,6 +36,14 @@ public interface IRgbController : IAsyncDisposable
     /// </summary>
     Task QuiesceAsync(TimeSpan budget) => Task.CompletedTask;
 
+    /// <summary>
+    /// Asks the daemon to finish the device writes it holds and exit. <paramref name="drainBudget"/> is the
+    /// time the daemon itself may spend; <paramref name="ct"/> bounds the wait for its answer. Call after
+    /// <see cref="QuiesceAsync"/>. A daemon that cannot honor it answers <see cref="GracefulExitRequest.Unsupported"/>.
+    /// </summary>
+    Task<GracefulExitRequest> RequestGracefulExitAsync(TimeSpan drainBudget, CancellationToken ct = default) =>
+        Task.FromResult(GracefulExitRequest.NotSent);
+
     /// <summary>Controller addresses in list order; touches no controller, so a controller stuck on its bus cannot stall it.</summary>
     Task<IReadOnlyList<int>> GetControllerAddressesAsync(CancellationToken ct = default);
 
