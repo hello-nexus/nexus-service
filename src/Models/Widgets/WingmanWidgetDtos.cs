@@ -46,7 +46,7 @@ public sealed class WingmanWidgetCapabilityRequest
 /// <summary>Body the web host posts when a Wingman widget fails to boot or throws.</summary>
 public sealed class WingmanWidgetErrorReport
 {
-    /// <summary>boot-error, worker-error, unhandled-rejection, callback-error or log-error.</summary>
+    /// <summary>boot-error, worker-error, unhandled-rejection, callback-error, log-error or contract-issue.</summary>
     public string Kind { get; set; } = "";
     public string Message { get; set; } = "";
     public int? Line { get; set; }
