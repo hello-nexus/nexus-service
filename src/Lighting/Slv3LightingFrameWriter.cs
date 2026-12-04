@@ -142,22 +142,36 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
+    private enum StreamState { Open, GateOff, Disconnected, NoDevices }
+
+    /// <summary>Whether this writer streams at all right now; the one answer <see cref="Tick"/> and <see cref="IdentifyChain"/> both act on.</summary>
+    private StreamState CurrentStreamState() =>
+        !_gates.Lighting ? StreamState.GateOff
+        : !_hub.IsConnected ? StreamState.Disconnected
+        : _engine.Devices.Length == 0 ? StreamState.NoDevices
+        : StreamState.Open;
+
+    /// <summary>Whether <see cref="Tick"/> streams this chain, or hands it back to firmware because every zone is uncontrolled.</summary>
+    private static bool ChainStreams(IReadOnlyList<ResolvedZone> zones, IReadOnlyList<string> uncontrolled) =>
+        !ZoneResolution.IsFullyUncontrolled(zones, uncontrolled);
+
     /// <summary>
     /// Flashes every zone of a chain through the frames this writer streams, for <paramref name="durationMs"/> counted
-    /// from the first tick that renders it; the chain's effect resumes through the normal path when it lapses. False
-    /// when this writer will not render the chain (the same conditions <see cref="Tick"/> applies), so the caller never
-    /// gets a flash that is scheduled but never shown.
+    /// from the first pushed frame that carries it; the chain's effect resumes through the normal path when it lapses.
+    /// False when this writer will not stream the chain, so the caller never gets a flash that is scheduled but never
+    /// shown. A chain accepted here that still cannot be pushed for the lapse (its sends keep failing) is a chain the
+    /// radio is not reaching, which RF_Select would not reach either, so no fallback is sent for it.
     /// </summary>
     internal bool IdentifyChain(string macHex, int durationMs)
     {
-        if (!_gates.Lighting || !_hub.IsConnected || _engine.Devices.Length == 0) return false;
+        if (CurrentStreamState() != StreamState.Open) return false;
         var settings = _store.Load();
         foreach (var structure in _provider.BuildStructures())
         {
             if (!string.Equals(Slv3LightingDeviceProvider.MacFromDeviceId(structure.DeviceId), macHex, StringComparison.OrdinalIgnoreCase)) continue;
             var zones = ZoneResolution.Resolve(structure, settings);
-            if (zones.Count == 0 || ZoneResolution.IsFullyUncontrolled(zones, settings.Devices.UncontrolledLightingDevices)) return false;
-            foreach (var zone in zones) _identify.Schedule(zone.Id, durationMs, startOnFirstRead: true);
+            if (zones.Count == 0 || !ChainStreams(zones, settings.Devices.UncontrolledLightingDevices)) return false;
+            foreach (var zone in zones) _identify.Schedule(zone.Id, durationMs, startOnShown: true);
             return true;
         }
         return false;
@@ -165,12 +179,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     internal void Tick()
     {
-        if (!_gates.Lighting)
+        var streamState = CurrentStreamState();
+        if (streamState == StreamState.GateOff)
         {
             FreezeRollingChains();
             return;
         }
-        if (!_hub.IsConnected)
+        if (streamState == StreamState.Disconnected)
         {
             _lastSent.Clear();
             _lastPushTicks.Clear();
@@ -184,7 +199,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         ReconcileMotherboardArgb(settings, _nowTicks() / TimeSpan.TicksPerMillisecond);
 
         var devices = _engine.Devices;
-        if (devices.Length == 0) return;
+        if (streamState == StreamState.NoDevices) return;
         // One read per tick: the engine takes its lock for it, and Stop holds that lock while disposing effects.
         var effectActive = _engine.HasActiveEffect;
 
@@ -218,7 +233,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             liveMacs.Add(macHex);
 
             var zones = ZoneResolution.Resolve(structure, settings);
-            if (ZoneResolution.IsFullyUncontrolled(zones, uncontrolled))
+            if (!ChainStreams(zones, uncontrolled))
             {
                 // Every zone of this chain is uncontrolled: stop streaming to it
                 // so its reactive/onboard mode can take over.
@@ -321,6 +336,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 _lastSent[pushMac] = (pushHash, sentEffectIndexHex);
                 _presetBaseSent.Remove(pushMac);
+                // The frame just pushed carried any flash these zones had pending, so its duration starts now.
+                foreach (var zone in _liveZones[pushMac]) _identify.MarkShown(zone.Id, nowTicks);
             }
         }
         // Only the chain actually pushed (or already showing the same bytes) publishes; the rest keep their last output on show.

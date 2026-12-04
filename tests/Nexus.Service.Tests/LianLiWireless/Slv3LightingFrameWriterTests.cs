@@ -1737,7 +1737,10 @@ public class Slv3LightingFrameWriterTests
         now += 600 * TimeSpan.TicksPerMillisecond;
         tx.SentFrames.Clear();
         writer.Tick();
-        Assert.True(RgbSyncFrames(tx).Count == 0 || !SameFrames(baseline, RgbSyncFrames(tx)));
+        // Still inside the duration: the blinking flash keeps pushing, and none of it is the resumed effect.
+        var during = RgbSyncFrames(tx);
+        Assert.NotEmpty(during);
+        Assert.False(SameFrames(baseline, during));
 
         now += 1_500 * TimeSpan.TicksPerMillisecond;
         tx.SentFrames.Clear();
@@ -1746,16 +1749,85 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
-    public void Identify_duration_counts_from_the_first_read_not_from_the_request()
+    public void Identify_duration_counts_from_the_push_not_from_the_request_or_a_read()
     {
         var tracker = new Np50IdentifyTracker();
-        tracker.Schedule("z", 1_000, startOnFirstRead: true);
-        var first = DateTime.UtcNow.Ticks + TimeSpan.FromSeconds(10).Ticks;
+        tracker.Schedule("z", 1_000, startOnShown: true);
+        var later = DateTime.UtcNow.Ticks + TimeSpan.FromSeconds(10).Ticks;
 
-        Assert.True(tracker.TryGetActive("z", first, out var start));
-        Assert.Equal(first, start);
-        Assert.True(tracker.TryGetActive("z", first + 900 * TimeSpan.TicksPerMillisecond, out _));
-        Assert.False(tracker.TryGetActive("z", first + 1_100 * TimeSpan.TicksPerMillisecond, out _));
+        // Reads, however late, neither start nor spend the flash.
+        Assert.True(tracker.TryGetActive("z", later, out _));
+        Assert.True(tracker.TryGetActive("z", later + TimeSpan.FromSeconds(5).Ticks, out _));
+
+        tracker.MarkShown("z", later);
+        Assert.True(tracker.TryGetActive("z", later + 900 * TimeSpan.TicksPerMillisecond, out var start));
+        Assert.Equal(later, start);
+        Assert.False(tracker.TryGetActive("z", later + 1_100 * TimeSpan.TicksPerMillisecond, out _));
+    }
+
+    [Fact]
+    public void An_unshown_flash_lapses_unseen_after_the_acceptance_window()
+    {
+        var tracker = new Np50IdentifyTracker();
+        tracker.Schedule("z", 1_000, startOnShown: true);
+        var now = DateTime.UtcNow.Ticks;
+
+        Assert.True(tracker.TryGetActive("z", now + TimeSpan.FromSeconds(20).Ticks, out _));
+        Assert.False(tracker.TryGetActive("z", now + TimeSpan.FromSeconds(40).Ticks, out _));
+        // A late push finds nothing to start.
+        tracker.MarkShown("z", now + TimeSpan.FromSeconds(41).Ticks);
+        Assert.False(tracker.TryGetActive("z", now + TimeSpan.FromSeconds(41).Ticks, out _));
+    }
+
+    [Fact]
+    public async Task A_held_chain_keeps_its_flash_until_a_frame_carrying_it_is_pushed()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var (_, _, tx, _, engine, writer, frames) = CreateBoundSetup(() => now);
+        try
+        {
+            await StartActiveEngine(engine);
+            FillAll(frames, 159, 0, 113);
+            writer.Tick();
+            Assert.NotEmpty(RgbSyncFrames(tx));
+            var baseline = RgbSyncFrames(tx);
+
+            // The chain's frame is rebuilt unpainted, so the writer holds it back while the flash waits.
+            var fresh = frames.ConvertAll(f => new DeviceFrame(f.Index, f.Id, f.LedCount));
+            engine.UpdateDevices(fresh.ToArray());
+            Assert.True(writer.IdentifyChain(Convert.ToHexString(FanMac), 1_000));
+            tx.SentFrames.Clear();
+            for (var i = 0; i < 4; i++)
+            {
+                now += 500 * TimeSpan.TicksPerMillisecond;
+                writer.Tick();
+            }
+            Assert.Empty(RgbSyncFrames(tx));
+
+            // Painted at last: the flash goes out, well past its duration since the request, and still shows afterwards.
+            FillAll(fresh, 159, 0, 113);
+            now += 500 * TimeSpan.TicksPerMillisecond;
+            writer.Tick();
+            var flash = RgbSyncFrames(tx);
+            Assert.NotEmpty(flash);
+            Assert.False(SameFrames(baseline, flash));
+
+            now += 600 * TimeSpan.TicksPerMillisecond;
+            tx.SentFrames.Clear();
+            writer.Tick();
+            var during = RgbSyncFrames(tx);
+            Assert.NotEmpty(during);
+            Assert.False(SameFrames(baseline, during));
+
+            now += 1_000 * TimeSpan.TicksPerMillisecond;
+            tx.SentFrames.Clear();
+            writer.Tick();
+            Assert.True(SameFrames(baseline, RgbSyncFrames(tx)));
+        }
+        finally
+        {
+            engine.Stop();
+        }
     }
 
     [Fact]

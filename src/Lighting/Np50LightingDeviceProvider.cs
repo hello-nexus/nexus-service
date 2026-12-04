@@ -474,24 +474,25 @@ public sealed class Np50IdentifyTracker
     private readonly object _lock = new();
     private readonly Dictionary<string, (long startTicks, long expirationTicks)> _entries = new();
 
-    // A flash scheduled to start on its first read: the duration it still owes, until a writer reads it.
+    // Flashes whose clock waits for a frame that carries them to be pushed, mapped to the duration each owes.
     private readonly Dictionary<string, long> _unstartedDurations = new();
 
-    /// <summary>Longest an unread <c>startOnFirstRead</c> flash waits for a writer before it lapses unseen.</summary>
+    /// <summary>Longest a flash waits for its first pushed frame before it lapses unseen.</summary>
     private static readonly long UnstartedLapseTicks = TimeSpan.FromSeconds(30).Ticks;
 
     /// <summary>
-    /// Schedules a flash. With <paramref name="startOnFirstRead"/> the duration counts from the first
-    /// <see cref="TryGetActive"/> (when a writer first renders it), so a writer busy elsewhere cannot consume it unseen.
+    /// Schedules a flash. With <paramref name="startOnShown"/> the flash is composed from now but its duration counts
+    /// from <see cref="MarkShown"/>, when a frame carrying it is actually pushed, so a writer that holds or defers the
+    /// chain cannot use the flash up unseen.
     /// </summary>
-    public void Schedule(string id, int durationMs, bool startOnFirstRead = false)
+    public void Schedule(string id, int durationMs, bool startOnShown = false)
     {
         if (string.IsNullOrEmpty(id)) return;
         var now = DateTime.UtcNow.Ticks;
         var dur = TimeSpan.FromMilliseconds(Math.Max(1, durationMs)).Ticks;
         lock (_lock)
         {
-            if (startOnFirstRead)
+            if (startOnShown)
             {
                 _entries[id] = (now, now + dur + UnstartedLapseTicks);
                 _unstartedDurations[id] = dur;
@@ -500,6 +501,18 @@ public sealed class Np50IdentifyTracker
             {
                 _entries[id] = (now, now + dur);
                 _unstartedDurations.Remove(id);
+            }
+        }
+    }
+
+    /// <summary>Starts the clock of a <c>startOnShown</c> flash that has not started yet; a started or unknown id is left alone.</summary>
+    public void MarkShown(string id, long nowTicks)
+    {
+        lock (_lock)
+        {
+            if (_entries.ContainsKey(id) && _unstartedDurations.Remove(id, out var owed))
+            {
+                _entries[id] = (nowTicks, nowTicks + owed);
             }
         }
     }
@@ -524,11 +537,6 @@ public sealed class Np50IdentifyTracker
         {
             if (_entries.TryGetValue(id, out var entry) && nowTicks < entry.expirationTicks)
             {
-                if (_unstartedDurations.Remove(id, out var owed))
-                {
-                    entry = (nowTicks, nowTicks + owed);
-                    _entries[id] = entry;
-                }
                 startTicks = entry.startTicks;
                 return true;
             }
