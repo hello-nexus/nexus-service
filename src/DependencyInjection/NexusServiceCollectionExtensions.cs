@@ -3285,7 +3285,8 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetBrightnessTool>();
         // The render routes and the dispatch route resolve this in every build; only the tool that starts captures is dev-tools.
         services.AddSingleton(_ => new Nexus.Service.Panel.Streams.WidgetCaptureSignals(
-            Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.LiveActions));
+            Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.LiveActions,
+            Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.StandIns));
 #if DEV_TOOLS
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.GetWidgetAuthoringGuideTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.CreateWidgetTool>();

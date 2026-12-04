@@ -505,45 +505,53 @@ public sealed class RenderWidgetTool : WidgetToolBase
         string? unavailable = null;
         using var callLimit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         callLimit.CancelAfter(TimeSpan.FromSeconds(limits.MaxCallSeconds));
-        foreach (var size in sizes)
+        try
         {
-            WidgetRenderResult result;
-            if (unavailable is null && System.Diagnostics.Stopwatch.GetElapsedTime(callStarted) >= TimeSpan.FromSeconds(limits.MaxCallSeconds))
+            foreach (var size in sizes)
             {
-                unavailable = $"The call reached its {limits.MaxCallSeconds} s limit.";
-            }
-            if (unavailable is not null)
-            {
-                result = WidgetRenderResult.Skipped(size, unavailable);
-            }
-            else
-            {
-                try
+                WidgetRenderResult result;
+                if (unavailable is null && System.Diagnostics.Stopwatch.GetElapsedTime(callStarted) >= TimeSpan.FromSeconds(limits.MaxCallSeconds))
                 {
-                    result = await _renderer.RenderAsync(id, size, callLimit.Token).ConfigureAwait(false);
+                    unavailable = $"The call reached its {limits.MaxCallSeconds} s limit.";
                 }
-                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                if (unavailable is not null)
                 {
-                    result = WidgetRenderResult.Skipped(size, $"The call reached its {limits.MaxCallSeconds} s limit.");
-                    unavailable = result.Reason;
+                    result = WidgetRenderResult.Skipped(size, unavailable);
                 }
-                if (result.Status is WidgetRenderStatus.NoRenderer or WidgetRenderStatus.HostRefused)
+                else
                 {
-                    unavailable = result.Reason ?? "No renderer is available.";
+                    try
+                    {
+                        result = await _renderer.RenderAsync(id, size, callLimit.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        result = WidgetRenderResult.Skipped(size, $"The call reached its {limits.MaxCallSeconds} s limit.");
+                        unavailable = result.Reason;
+                    }
+                    if (result.Status is WidgetRenderStatus.NoRenderer or WidgetRenderStatus.HostRefused)
+                    {
+                        unavailable = result.Reason ?? "No renderer is available.";
+                    }
                 }
+                if (result.IsInfrastructureFailure)
+                {
+                    refunds++;
+                }
+                results.Add(result);
             }
-            if (result.IsInfrastructureFailure)
-            {
-                refunds++;
-            }
-            results.Add(result);
         }
-        _authoring.RefundRenders(refunds);
+        finally
+        {
+            // Reserved sizes that were never rendered (cancelled, thrown or skipped) cost nothing.
+            _authoring.RefundRenders(refunds + (sizes.Count - results.Count));
+        }
 
         var images = results.Where(r => r.Status == WidgetRenderStatus.Rendered)
             .Select(r => new McpImage("image/png", r.Png)).ToList();
         var errors = results.SelectMany(r => r.Errors).Distinct().ToList();
         var attempted = results.SelectMany(r => r.AttemptedActions).Distinct().ToList();
+        var standIns = results.SelectMany(r => r.StandInActions).Distinct().ToList();
         var version = _store.TryGet(id, out var current) ? current.Manifest.Version : entry.Manifest.Version;
         var text = Json(w =>
         {
@@ -590,6 +598,11 @@ public sealed class RenderWidgetTool : WidgetToolBase
             {
                 WriteList(w, "attemptedActions", attempted);
                 w.WriteString("attemptedActionsNote", "The widget called these host actions during the render. They did not run and answered with a preview result; the tile shows what it draws after that answer.");
+            }
+            if (standIns.Count > 0)
+            {
+                WriteList(w, "sampleDataActions", standIns);
+                w.WriteString("sampleDataNote", "These reads carry personal data, so during a render they answered with sample data. The tile shows that sample data, not the user's.");
             }
             var dto = _store.ToDto(entry);
             if (dto.Pending.Hosts.Count > 0 || dto.Pending.Actions.Count > 0)

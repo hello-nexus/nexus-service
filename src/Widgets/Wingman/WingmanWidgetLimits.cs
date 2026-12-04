@@ -90,6 +90,8 @@ public sealed record WingmanRenderLimits
     public required int MaxImageBytes { get; init; }
     /// <summary>The read-only host actions a widget may run during a render; every other action is answered with a preview.</summary>
     public required IReadOnlySet<string> LiveActions { get; init; }
+    /// <summary>Sample answers for reads that carry personal data, which a widget gets instead during a render.</summary>
+    public required IReadOnlyDictionary<string, JsonElement> StandIns { get; init; }
 
     internal static WingmanRenderLimits Parse(JsonElement e) => new()
     {
@@ -107,5 +109,6 @@ public sealed record WingmanRenderLimits
         MaxSettleMs = e.GetProperty("maxSettleMs").GetInt32(),
         MaxImageBytes = e.GetProperty("maxImageBytes").GetInt32(),
         LiveActions = e.GetProperty("liveActions").EnumerateArray().Select(x => x.GetString()!).ToHashSet(StringComparer.Ordinal),
+        StandIns = e.GetProperty("standIns").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.Clone(), StringComparer.Ordinal),
     };
 }

@@ -87,13 +87,12 @@ public static class WingmanWidgetRoutes
             {
                 return Results.Json(ApiResponse.Fail("body missing or malformed"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
-            if (!store.Errors.Add(id, report))
+            switch (TakeReport(id, report, store.Errors, captures))
             {
-                return Results.Json(ApiResponse.Fail("unknown kind or empty message"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
-            }
-            if (captures.TryGet(report.CaptureId, out var capture))
-            {
-                capture.AddError(report.Kind, report.Message, report.Line);
+                case ErrorIntake.Invalid:
+                    return Results.Json(ApiResponse.Fail("unknown kind or empty message"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+                case ErrorIntake.Captured:
+                    return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
             }
             store.NotifyError(id);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
@@ -109,6 +108,26 @@ public static class WingmanWidgetRoutes
                 _ => Results.Json(ApiResponse.Fail("Unknown state."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest),
             };
         });
+    }
+
+    internal enum ErrorIntake { Stored, Captured, Invalid }
+
+    /// <summary>A render page's errors belong to its capture alone: a tagged report never reaches the user's error history or its listeners, even when the capture has ended.</summary>
+    internal static ErrorIntake TakeReport(string appId, WingmanWidgetErrorReport report, WingmanWidgetErrors errors, WidgetCaptureSignals captures)
+    {
+        if (string.IsNullOrEmpty(report.CaptureId))
+        {
+            return errors.Add(appId, report) ? ErrorIntake.Stored : ErrorIntake.Invalid;
+        }
+        if (!WingmanWidgetErrors.IsKnownKind(report.Kind) || string.IsNullOrWhiteSpace(report.Message))
+        {
+            return ErrorIntake.Invalid;
+        }
+        if (captures.TryGet(report.CaptureId, out var capture))
+        {
+            capture.AddError(report.Kind, report.Message, report.Line);
+        }
+        return ErrorIntake.Captured;
     }
 
     private const int MaxReportBytes = 4096;

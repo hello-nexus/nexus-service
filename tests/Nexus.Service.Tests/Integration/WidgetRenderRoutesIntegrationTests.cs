@@ -6,7 +6,7 @@ using Nexus.Service.Panel.Streams;
 
 namespace Nexus.Service.Tests.Integration;
 
-/// <summary>The route a render host calls, through the real route table and auth. The page's ready route is dev-tools only and covered by WidgetCaptureSignalTests.</summary>
+/// <summary>The routes a render host and a render page call that exist in every build, through the real route table and auth. The page's ready route is dev-tools only and covered by WidgetCaptureSignalTests.</summary>
 public sealed class WidgetRenderRoutesIntegrationTests : IClassFixture<NexusAppFactory>
 {
     private readonly NexusAppFactory _factory;
@@ -47,5 +47,53 @@ public sealed class WidgetRenderRoutesIntegrationTests : IClassFixture<NexusAppF
         Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
         Assert.Null(capture.Refusal);
+    }
+
+    private async Task<System.Text.Json.JsonElement> Dispatch(string action, string? capture)
+    {
+        var res = await Authed().PostAsJsonAsync("/apps-api/dispatch", new { appId = "local.wingman.not-installed", action, args = new { }, renderCapture = capture });
+        return await res.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+    }
+
+    [Theory]
+    [InlineData("lighting.setColor")]
+    [InlineData("lighting.setMode")]
+    [InlineData("media.transport")]
+    [InlineData("media.setVolume")]
+    [InlineData("displays.setBrightness")]
+    [InlineData("some.future.write")]
+    public async Task A_tagged_write_never_runs_even_when_its_capture_is_no_longer_registered(string action)
+    {
+        var body = await Dispatch(action, "a-capture-that-ended");
+
+        Assert.True(body.GetProperty("ok").GetBoolean());
+        Assert.True(body.GetProperty("result").GetProperty("preview").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_tagged_personal_data_read_answers_with_sample_data()
+    {
+        var media = await Dispatch("media.nowPlaying", "a-capture-that-ended");
+        var specs = await Dispatch("system.specs", "a-capture-that-ended");
+
+        Assert.Equal("Sample Song", media.GetProperty("result").GetProperty("song").GetProperty("title").GetString());
+        Assert.Equal("SAMPLE-0000", specs.GetProperty("result").GetProperty("serial").GetString());
+    }
+
+    [Fact]
+    public async Task A_tagged_harmless_read_goes_on_to_the_normal_checks()
+    {
+        var body = await Dispatch("lighting.state", "a-capture-that-ended");
+
+        Assert.False(body.GetProperty("ok").GetBoolean());
+        Assert.Equal("widget not installed", body.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task An_untagged_write_is_not_intercepted()
+    {
+        var body = await Dispatch("lighting.setColor", null);
+
+        Assert.Equal("widget not installed", body.GetProperty("error").GetString());
     }
 }

@@ -19,7 +19,7 @@ public sealed class WidgetCaptureTests : IDisposable
     private readonly string _storePath = Path.Combine(Path.GetTempPath(), "nexus-wcap-st-" + Guid.NewGuid().ToString("N") + ".json");
     private readonly StreamedPanelCoordinator _coordinator;
     private readonly SemaphoreSlim _wake = new(0);
-    private readonly WidgetCaptureSignal _signal = new("cap1", new HashSet<string>());
+    private readonly WidgetCaptureSignal _signal = new("cap1");
     private int _overlayWakes;
 
     public WidgetCaptureTests()

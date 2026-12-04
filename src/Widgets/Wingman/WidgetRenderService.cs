@@ -30,13 +30,14 @@ public sealed record WidgetRenderResult(
     string? Reason,
     WidgetReadyKind Ready,
     IReadOnlyList<WidgetCaptureError> Errors,
-    IReadOnlyList<string> AttemptedActions)
+    IReadOnlyList<string> AttemptedActions,
+    IReadOnlyList<string> StandInActions)
 {
     /// <summary>The renderer, not the widget, is why there is no image; such a render costs nothing.</summary>
     public bool IsInfrastructureFailure => Status is WidgetRenderStatus.NoRenderer or WidgetRenderStatus.TimedOut or WidgetRenderStatus.HostRefused or WidgetRenderStatus.BadFrame or WidgetRenderStatus.Skipped;
 
     public static WidgetRenderResult Skipped(string size, string reason) =>
-        new(size, WidgetRenderStatus.Skipped, 0, 0, Array.Empty<byte>(), false, reason, WidgetReadyKind.None, Array.Empty<WidgetCaptureError>(), Array.Empty<string>());
+        new(size, WidgetRenderStatus.Skipped, 0, 0, Array.Empty<byte>(), false, reason, WidgetReadyKind.None, Array.Empty<WidgetCaptureError>(), Array.Empty<string>(), Array.Empty<string>());
 }
 
 /// <summary>Renders one widget tile with the platform's off-screen panel renderer and encodes it as PNG.</summary>
@@ -44,7 +45,7 @@ public sealed class WidgetRenderService
 {
     public const string PagePrefix = "widget-render~";
 
-    // Colour distance (sum of channel differences) under which two pixels read as the same fill.
+    // Color distance (sum of channel differences) under which two pixels read as the same fill.
     private const int FillTolerance = 24;
     // A tile with fewer differing pixels than this share of its inner area reads as empty.
     private const double EmptyPixelShare = 0.0005;
@@ -84,7 +85,7 @@ public sealed class WidgetRenderService
         if (_capturer is null || ViewportCssSize(size, Limits) is not { } viewport)
         {
             var reason = _capturer is null ? "This build has no off-screen renderer." : $"'{size}' is not a tile size.";
-            return new WidgetRenderResult(size, WidgetRenderStatus.NoRenderer, 0, 0, Array.Empty<byte>(), false, reason, WidgetReadyKind.None, Array.Empty<WidgetCaptureError>(), Array.Empty<string>());
+            return new WidgetRenderResult(size, WidgetRenderStatus.NoRenderer, 0, 0, Array.Empty<byte>(), false, reason, WidgetReadyKind.None, Array.Empty<WidgetCaptureError>(), Array.Empty<string>(), Array.Empty<string>());
         }
         await _one.WaitAsync(ct).ConfigureAwait(false);
         var signal = _signals.Start();
@@ -99,6 +100,7 @@ public sealed class WidgetRenderService
                 TimeSpan.FromSeconds(Limits.TotalTimeoutSeconds));
             var request = new WidgetCaptureRequest(PanelDeviceId(widgetId, size, signal.CaptureId), viewport.Width, viewport.Height, Limits.Dpr, signal);
             var capture = await _capturer.CaptureAsync(request, timing, ct).ConfigureAwait(false);
+            var ready = signal.Snapshot();
             if (capture.Status != WidgetCaptureStatus.Captured)
             {
                 var status = capture.Status switch
@@ -109,18 +111,18 @@ public sealed class WidgetRenderService
                     WidgetCaptureStatus.HostRefused => WidgetRenderStatus.HostRefused,
                     _ => WidgetRenderStatus.NoRenderer,
                 };
-                return new WidgetRenderResult(size, status, 0, 0, Array.Empty<byte>(), false, capture.Reason, signal.Ready, signal.Errors(), signal.AttemptedActions());
+                return new WidgetRenderResult(size, status, 0, 0, Array.Empty<byte>(), false, capture.Reason, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions());
             }
 
-            var (x, y, w, h) = TileRegion(signal.Tile, Limits.Dpr, capture.Width, capture.Height);
+            var (x, y, w, h) = TileRegion(ready.Tile, Limits.Dpr, capture.Width, capture.Height);
             var pixels = Crop(capture.Bgra, capture.Width, x, y, w, h);
             var png = PngWriter.EncodeBgra(w, h, pixels);
             if (png.Length > Limits.MaxImageBytes)
             {
-                return new WidgetRenderResult(size, WidgetRenderStatus.ImageTooLarge, w, h, Array.Empty<byte>(), false, null, signal.Ready, signal.Errors(), signal.AttemptedActions());
+                return new WidgetRenderResult(size, WidgetRenderStatus.ImageTooLarge, w, h, Array.Empty<byte>(), false, null, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions());
             }
-            var empty = signal.Ready == WidgetReadyKind.Ready && LooksEmpty(pixels, w, h, PageBackground(capture.Bgra));
-            return new WidgetRenderResult(size, WidgetRenderStatus.Rendered, w, h, png, empty, signal.ReadyDetail, signal.Ready, signal.Errors(), signal.AttemptedActions());
+            var empty = ready.Kind == WidgetReadyKind.Ready && LooksEmpty(pixels, w, h, PageBackground(capture.Bgra));
+            return new WidgetRenderResult(size, WidgetRenderStatus.Rendered, w, h, png, empty, ready.Detail, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions());
         }
         finally
         {

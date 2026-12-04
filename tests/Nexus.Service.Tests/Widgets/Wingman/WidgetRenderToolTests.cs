@@ -38,7 +38,7 @@ public sealed class WidgetRenderToolTests : IDisposable
     public void Dispose() => _dir.Dispose();
 
     private RenderWidgetTool NewTool(WingmanRenderLimits limits, IWidgetFrameCapturer? capturer = null) =>
-        new(_gate, _store, new WidgetRenderService(capturer ?? _capturer, new WidgetCaptureSignals(limits.LiveActions), limits));
+        new(_gate, _store, new WidgetRenderService(capturer ?? _capturer, new WidgetCaptureSignals(limits.LiveActions, limits.StandIns), limits));
 
     private async Task CreateWidget(params string[] sizes)
     {
@@ -369,8 +369,7 @@ public sealed class WidgetRenderToolTests : IDisposable
         await CreateWidget("2x2");
         _capturer.OnCapture = r =>
         {
-            r.Signal.SuppressDispatch("lighting.setColor");
-            r.Signal.SuppressDispatch("lighting.state");
+            r.Signal.NoteAttempted("lighting.setColor");
         };
 
         var result = await Render(new { id = Id });
@@ -378,6 +377,46 @@ public sealed class WidgetRenderToolTests : IDisposable
         using var doc = JsonDocument.Parse(result.Text);
         Assert.Equal(new[] { "lighting.setColor" }, doc.RootElement.GetProperty("attemptedActions").EnumerateArray().Select(e => e.GetString()));
         Assert.Contains("did not run", doc.RootElement.GetProperty("attemptedActionsNote").GetString());
+    }
+
+    [Fact]
+    public async Task Personal_data_reads_that_answered_with_sample_data_are_reported()
+    {
+        await CreateWidget("2x2");
+        _capturer.OnCapture = r => r.Signal.NoteStandIn("system.specs");
+
+        var result = await Render(new { id = Id });
+
+        using var doc = JsonDocument.Parse(result.Text);
+        Assert.Equal(new[] { "system.specs" }, doc.RootElement.GetProperty("sampleDataActions").EnumerateArray().Select(e => e.GetString()));
+        Assert.Contains("sample data", doc.RootElement.GetProperty("sampleDataNote").GetString());
+    }
+
+    [Fact]
+    public async Task A_render_that_throws_refunds_every_reserved_size()
+    {
+        await CreateWidget("2x2", "4x2");
+        _capturer.OnCapture = _ => throw new InvalidOperationException("capture broke");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Render(new { id = Id }));
+
+        Assert.Equal(0, _gate.RendersUsed);
+    }
+
+    [Fact]
+    public async Task A_cancelled_call_charges_only_the_sizes_that_rendered()
+    {
+        await CreateWidget("2x2", "4x2");
+        using var cts = new CancellationTokenSource();
+        _capturer.OnCapture = r =>
+        {
+            if (r.CssWidth > 250) cts.Cancel();
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            _tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { id = Id }), cts.Token));
+
+        Assert.Equal(1, _gate.RendersUsed);
     }
 
     [Fact]
@@ -423,7 +462,7 @@ public sealed class WidgetRenderToolTests : IDisposable
     public async Task Without_a_capturer_the_result_is_no_renderer()
     {
         await CreateWidget("2x2");
-        var tool = new RenderWidgetTool(_gate, _store, new WidgetRenderService(null, new WidgetCaptureSignals(_limits.LiveActions), _limits));
+        var tool = new RenderWidgetTool(_gate, _store, new WidgetRenderService(null, new WidgetCaptureSignals(_limits.LiveActions, _limits.StandIns), _limits));
 
         var result = await Render(new { id = Id }, tool);
 
@@ -457,6 +496,7 @@ public sealed class WidgetRenderToolTests : IDisposable
             ct.ThrowIfCancellationRequested();
             Requests.Add(request);
             OnCapture?.Invoke(request);
+            ct.ThrowIfCancellationRequested();
             var status = StatusFor?.Invoke(request) ?? Status;
             if (status != WidgetCaptureStatus.Captured)
             {

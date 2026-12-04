@@ -136,23 +136,24 @@ public sealed partial class StreamedPanelCoordinator : IWidgetFrameCapturer
             var live = session.State == StreamSessionState.Live;
             if (live && boundAt == 0) boundAt = now;
 
+            var ready = signal.Snapshot();
             if (signal.Refusal is { } refusal) return Result(WidgetCaptureStatus.HostRefused, refusal);
             if (!live && latest is null && unavailable?.Invoke() is { } reason) return Result(WidgetCaptureStatus.HostRefused, reason);
-            if (signal.Ready == WidgetReadyKind.NotFound) return Result(WidgetCaptureStatus.NeverMounted, signal.ReadyDetail);
+            if (ready.Kind == WidgetReadyKind.NotFound) return Result(WidgetCaptureStatus.NeverMounted, ready.Detail);
 
-            if (signal.Ready != WidgetReadyKind.None && latest is not null)
+            if (ready.Kind != WidgetReadyKind.None && latest is not null)
             {
-                var sinceFrame = Stopwatch.GetElapsedTime(Math.Max(lastFrameAt, signal.ReadyAtTimestamp), now);
-                var sinceReady = Stopwatch.GetElapsedTime(signal.ReadyAtTimestamp, now);
+                var sinceFrame = Stopwatch.GetElapsedTime(Math.Max(lastFrameAt, ready.AtTimestamp), now);
+                var sinceReady = Stopwatch.GetElapsedTime(ready.AtTimestamp, now);
                 if (sinceFrame >= timing.Quiet || sinceReady >= timing.MaxSettle) return Result(WidgetCaptureStatus.Captured, null);
             }
 
             if (boundAt == 0 && Stopwatch.GetElapsedTime(start, now) >= timing.Bind) return Result(WidgetCaptureStatus.NoRenderer, null);
             if (boundAt != 0 && latest is null && Stopwatch.GetElapsedTime(boundAt, now) >= timing.Frame) return Result(live ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.NoRenderer, null);
-            if (latest is not null && signal.Ready == WidgetReadyKind.None && Stopwatch.GetElapsedTime(firstFrameAt, now) >= timing.Mount) return Result(live ? WidgetCaptureStatus.NeverMounted : WidgetCaptureStatus.NoRenderer, null);
+            if (latest is not null && ready.Kind == WidgetReadyKind.None && Stopwatch.GetElapsedTime(firstFrameAt, now) >= timing.Mount) return Result(live ? WidgetCaptureStatus.NeverMounted : WidgetCaptureStatus.NoRenderer, null);
             if (Stopwatch.GetElapsedTime(start, now) >= timing.Total)
             {
-                if (signal.Ready != WidgetReadyKind.None && latest is not null) return Result(WidgetCaptureStatus.Captured, null);
+                if (ready.Kind != WidgetReadyKind.None && latest is not null) return Result(WidgetCaptureStatus.Captured, null);
                 return Result(latest is not null ? WidgetCaptureStatus.NeverMounted : boundAt != 0 ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.NoRenderer, null);
             }
 

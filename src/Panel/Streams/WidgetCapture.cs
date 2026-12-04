@@ -48,39 +48,52 @@ public sealed class WidgetCaptureSignal
     private const int MaxErrors = 5;
 
     private readonly object _gate = new();
-    private readonly IReadOnlySet<string> _liveActions;
     private readonly List<WidgetCaptureError> _errors = new();
     private readonly List<string> _attempted = new();
+    private readonly List<string> _standIns = new();
+    private WidgetReadyKind _ready;
+    private string? _readyDetail;
+    private WidgetTileRect? _tile;
+    private long _readyAtTimestamp;
+    private string? _refusal;
 
-    public WidgetCaptureSignal(string captureId, IReadOnlySet<string> liveActions)
+    public WidgetCaptureSignal(string captureId)
     {
         CaptureId = captureId;
-        _liveActions = liveActions;
     }
 
     public string CaptureId { get; }
 
-    public WidgetReadyKind Ready { get; private set; }
-    public string? ReadyDetail { get; private set; }
-    public WidgetTileRect? Tile { get; private set; }
-    public long ReadyAtTimestamp { get; private set; }
-    public string? Refusal { get; private set; }
+    /// <summary>The ready report as one consistent read; the kind, detail, tile and time are written together under the lock.</summary>
+    public WidgetReadySnapshot Snapshot()
+    {
+        lock (_gate) return new WidgetReadySnapshot(_ready, _readyDetail, _tile, _readyAtTimestamp);
+    }
+
+    public WidgetReadyKind Ready => Snapshot().Kind;
+    public string? ReadyDetail => Snapshot().Detail;
+    public WidgetTileRect? Tile => Snapshot().Tile;
+
+    public string? Refusal
+    {
+        get { lock (_gate) return _refusal; }
+    }
 
     public void MarkReady(WidgetReadyKind kind, string? detail, WidgetTileRect? tile)
     {
         lock (_gate)
         {
-            if (Ready != WidgetReadyKind.None) return;
-            Ready = kind;
-            ReadyDetail = detail is { Length: > MaxMessageChars } ? detail[..MaxMessageChars] : detail;
-            Tile = tile;
-            ReadyAtTimestamp = Stopwatch.GetTimestamp();
+            if (_ready != WidgetReadyKind.None) return;
+            _readyDetail = detail is { Length: > MaxMessageChars } ? detail[..MaxMessageChars] : detail;
+            _tile = tile;
+            _readyAtTimestamp = Stopwatch.GetTimestamp();
+            _ready = kind;
         }
     }
 
     public void Refuse(string reason)
     {
-        lock (_gate) Refusal ??= reason.Length > MaxMessageChars ? reason[..MaxMessageChars] : reason;
+        lock (_gate) _refusal ??= reason.Length > MaxMessageChars ? reason[..MaxMessageChars] : reason;
     }
 
     public void AddError(string kind, string message, int? line)
@@ -94,21 +107,20 @@ public sealed class WidgetCaptureSignal
         }
     }
 
-    /// <summary>
-    /// True when a host action from this capture must not run: only the read actions in the limits do. The
-    /// attempt is recorded either way so the render result can tell the author what the widget tried.
-    /// </summary>
-    public bool SuppressDispatch(string action)
+    public void NoteAttempted(string action)
     {
-        var suppress = !_liveActions.Contains(action);
-        if (suppress)
+        lock (_gate)
         {
-            lock (_gate)
-            {
-                if (!_attempted.Contains(action)) _attempted.Add(action);
-            }
+            if (!_attempted.Contains(action)) _attempted.Add(action);
         }
-        return suppress;
+    }
+
+    public void NoteStandIn(string action)
+    {
+        lock (_gate)
+        {
+            if (!_standIns.Contains(action)) _standIns.Add(action);
+        }
     }
 
     public IReadOnlyList<WidgetCaptureError> Errors()
@@ -120,25 +132,55 @@ public sealed class WidgetCaptureSignal
     {
         lock (_gate) return _attempted.ToArray();
     }
+
+    /// <summary>Read actions that answered with sample data instead of the user's.</summary>
+    public IReadOnlyList<string> StandInActions()
+    {
+        lock (_gate) return _standIns.ToArray();
+    }
 }
 
 public sealed record WidgetCaptureError(string Kind, string Message, int? Line);
+
+public readonly record struct WidgetReadySnapshot(WidgetReadyKind Kind, string? Detail, WidgetTileRect? Tile, long AtTimestamp);
+
+public enum WidgetDispatchGate { Run, Preview, StandIn }
 
 /// <summary>The captures in flight, found by the id their page carries.</summary>
 public sealed class WidgetCaptureSignals
 {
     private readonly ConcurrentDictionary<string, WidgetCaptureSignal> _byId = new(StringComparer.Ordinal);
     private readonly IReadOnlySet<string> _liveActions;
+    private readonly IReadOnlyDictionary<string, System.Text.Json.JsonElement> _standIns;
 
-    public WidgetCaptureSignals(IReadOnlySet<string> liveActions)
+    public WidgetCaptureSignals(IReadOnlySet<string> liveActions, IReadOnlyDictionary<string, System.Text.Json.JsonElement> standIns)
     {
         _liveActions = liveActions;
+        _standIns = standIns;
+    }
+
+    /// <summary>
+    /// What a host action carrying a render capture tag may do. Any tag, registered or not, only ever runs a live-list
+    /// action: a page that outlives its capture must not reach a device. Personal-data reads answer with their stand-in.
+    /// </summary>
+    public WidgetDispatchGate Gate(string captureId, string action, out System.Text.Json.JsonElement standIn)
+    {
+        standIn = default;
+        TryGet(captureId, out var signal);
+        if (_standIns.TryGetValue(action, out standIn))
+        {
+            signal?.NoteStandIn(action);
+            return WidgetDispatchGate.StandIn;
+        }
+        if (_liveActions.Contains(action)) return WidgetDispatchGate.Run;
+        signal?.NoteAttempted(action);
+        return WidgetDispatchGate.Preview;
     }
 
     public WidgetCaptureSignal Start()
     {
         var bytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(9);
-        var signal = new WidgetCaptureSignal(Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('='), _liveActions);
+        var signal = new WidgetCaptureSignal(Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('='));
         _byId[signal.CaptureId] = signal;
         return signal;
     }

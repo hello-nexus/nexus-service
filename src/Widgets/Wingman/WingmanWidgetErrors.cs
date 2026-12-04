@@ -16,6 +16,8 @@ public sealed class WingmanWidgetErrors
     private readonly object _gate = new();
     private readonly Dictionary<string, List<WingmanWidgetErrorEntry>> _byApp = new(StringComparer.Ordinal);
 
+    public static bool IsKnownKind(string kind) => Kinds.Contains(kind);
+
     /// <summary>Returns false for a report that names no known kind or carries no message.</summary>
     public bool Add(string appId, WingmanWidgetErrorReport report)
     {

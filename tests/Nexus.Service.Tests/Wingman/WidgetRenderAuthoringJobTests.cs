@@ -36,7 +36,7 @@ public sealed class WidgetRenderAuthoringJobTests : IDisposable
         var tools = new McpToolRegistry(new IMcpTool[]
         {
             new CreateWidgetTool(_gate, _store),
-            new RenderWidgetTool(_gate, _store, new WidgetRenderService(_capturer, new WidgetCaptureSignals(_limits.LiveActions), _limits)),
+            new RenderWidgetTool(_gate, _store, new WidgetRenderService(_capturer, new WidgetCaptureSignals(_limits.LiveActions, _limits.StandIns), _limits)),
         }, _config, new NullAudit());
         _provider = new ScriptedProvider(_store);
         _service = new WingmanService(new IWingmanProvider[] { _provider }, _config, tools, new WingmanStreamStore(Path.Combine(_dir.Root, "stream.json")), gate: _gate);
@@ -66,7 +66,7 @@ public sealed class WidgetRenderAuthoringJobTests : IDisposable
         Assert.False(_gate.Active);
         var calls = _capturer.Calls;
 
-        var after = await new RenderWidgetTool(_gate, _store, new WidgetRenderService(_capturer, new WidgetCaptureSignals(_limits.LiveActions), _limits))
+        var after = await new RenderWidgetTool(_gate, _store, new WidgetRenderService(_capturer, new WidgetCaptureSignals(_limits.LiveActions, _limits.StandIns), _limits))
             .ExecuteAsync(JsonSerializer.SerializeToElement(new { id = "local.wingman.cpu" }), CancellationToken.None);
 
         Assert.True(after.IsError);
