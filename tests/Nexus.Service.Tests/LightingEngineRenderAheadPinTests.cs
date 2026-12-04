@@ -556,8 +556,9 @@ public class LightingEngineRenderAheadPinTests
         using var gpu = new GpuContext(160, 90);
         if (!GpuAvailable(gpu)) return;
         using var rig = new Rig(new RampEffect());
-        var shader = new ShaderEffect("breathing", gpu, "void main() { fragColor = vec4(1.0); }")
+        var shader = new ShaderEffect("breathing", gpu, "")
         {
+            TestRender = (canvas, _) => { canvas.Fill(1, 2, 3); return true; },
             ExtraParams = new Dictionary<string, float> { ["u_aHue"] = 0.1f },
         };
         rig.Engine.SetEffect(shader);
@@ -594,5 +595,32 @@ public class LightingEngineRenderAheadPinTests
             await Task.Delay(5);
         }
         Assert.NotEqual(before, writer.LoopContext(settings, blocks, hold, total, ids));
+    }
+
+    [Fact]
+    public async Task Swapping_in_an_identical_shader_keeps_the_signature_but_restarts_the_settle_window()
+    {
+        using var gpu = new GpuContext(160, 90);
+        if (!GpuAvailable(gpu)) return;
+        using var rig = new Rig(new RampEffect());
+        ShaderEffect Make() => new("breathing", gpu, "")
+        {
+            TestRender = (canvas, _) => { canvas.Fill(1, 2, 3); return true; },
+            ExtraParams = new Dictionary<string, float> { ["u_aHue"] = 0.1f },
+        };
+        rig.Engine.SetEffect(Make());
+        Assert.True(await rig.RollsEventually("d-1"));
+        var ids = new[] { "d-1" };
+        var before = rig.Engine.AheadSignature(ids);
+        rig.Engine.SetEffect(Make());
+        Assert.True(await rig.BecomesFalse("d-1"));
+        Assert.Equal(before, rig.Engine.AheadSignature(ids));
+        Assert.True(await rig.RollsEventually("d-1"));
+    }
+
+    [Fact]
+    public void The_params_digest_treats_null_and_empty_alike()
+    {
+        Assert.Equal(LightingEngine.ParamsDigest(null), LightingEngine.ParamsDigest(new Dictionary<string, float>()));
     }
 }

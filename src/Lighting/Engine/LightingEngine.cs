@@ -1596,8 +1596,16 @@ public sealed partial class LightingEngine : IDisposable
         return NeedsGlobal(deviceIds) ? HashCode.Combine(sig, Volatile.Read(ref _aheadParamsSig)) : sig;
     }
 
+    private IEffect? _aheadEffectSeen;
+
     private void TrackAheadParams(IEffect effect)
     {
+        // A swap to an identical-looking effect keeps the signature, but its render still restarts the settle window.
+        if (!ReferenceEquals(effect, _aheadEffectSeen))
+        {
+            _aheadEffectSeen = effect;
+            Volatile.Write(ref _aheadParamsChangedMs, Environment.TickCount64);
+        }
         if (effect is not Gpu.ShaderEffect shader)
         {
             SetAheadSig(HashCode.Combine(effect));
@@ -1611,7 +1619,7 @@ public sealed partial class LightingEngine : IDisposable
     /// <summary>Order-independent digest of a parameter set by value, so re-posting identical settings in a new dictionary does not read as an edit.</summary>
     internal static int ParamsDigest(IReadOnlyDictionary<string, float>? extra)
     {
-        if (extra is null)
+        if (extra is null || extra.Count == 0)
         {
             return 0;
         }
