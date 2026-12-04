@@ -53,24 +53,23 @@ public class HydroShift2LoopTests
             .ToList();
     }
 
-    private static double HourDriftMs(double truePeriodFrames, HydroShift2LightingFrameWriter.LoopCandidate chosen)
-    {
-        var trueTicks = truePeriodFrames * HydroShift2LightingFrameWriter.LoopIntervalTicks;
-        var perCycleMs = Math.Abs((chosen.Count * chosen.Ticks) - trueTicks) * HydroShift2Protocol.RingTickMs;
-        return 3_600_000 / (trueTicks * HydroShift2Protocol.RingTickMs) * perCycleMs;
-    }
+    private static readonly double ToleranceTicks = 0.05 * HydroShift2LightingFrameWriter.LoopIntervalTicks;
+
+    private static HydroShift2LightingFrameWriter.LoopSource[] Ring(List<byte[]> frames) =>
+        new[] { new HydroShift2LightingFrameWriter.LoopSource("ring", 0, HydroShift2Protocol.RingLedCount, frames) };
 
     [Fact]
-    public void A_fractional_period_is_found_to_a_fraction_of_a_frame_and_planned_to_stay_in_step_for_an_hour()
+    public void A_fractional_period_is_found_to_a_fraction_of_a_frame_and_planned_within_the_detection_noise()
     {
         const double period = 479.4;
-        var frames = Periodic(period);
 
-        var found = HydroShift2LightingFrameWriter.FindRepeat(frames, Pre, Search);
+        var found = HydroShift2LightingFrameWriter.FindRepeat(Periodic(period), Pre, Search);
 
         Assert.InRange(found, period - 0.05, period + 0.05);
         var chosen = HydroShift2LightingFrameWriter.PlanCandidates(found)[0];
-        Assert.InRange(HourDriftMs(period, chosen), 0, 50);
+        Assert.InRange(chosen.ErrorTicks, 0, ToleranceTicks);
+        Assert.True(chosen.Ticks > HydroShift2LightingFrameWriter.LoopIntervalTicks);
+        Assert.False(HydroShift2LightingFrameWriter.OnSearchGrid(chosen));
     }
 
     [Fact]
@@ -91,26 +90,75 @@ public class HydroShift2LoopTests
         var found = HydroShift2LightingFrameWriter.FindRepeat(frames, Pre, Search);
         var chosen = HydroShift2LightingFrameWriter.PlanCandidates(found)[0];
 
-        Assert.Equal(period, Math.Round(found));
-        Assert.Equal(new HydroShift2LightingFrameWriter.LoopCandidate(period, HydroShift2LightingFrameWriter.LoopIntervalTicks, chosen.ErrorTicks), chosen);
-        Assert.InRange(chosen.ErrorTicks, 0, 1);
-        var sources = new[] { new HydroShift2LightingFrameWriter.LoopSource("ring", 0, HydroShift2Protocol.RingLedCount, frames) };
+        Assert.Equal(period, chosen.Count);
+        Assert.Equal(HydroShift2LightingFrameWriter.LoopIntervalTicks, chosen.Ticks);
+        Assert.True(HydroShift2LightingFrameWriter.OnSearchGrid(chosen));
         var settings = new NexusSettings();
-        var composed = HydroShift2LightingFrameWriter.Compose(settings, sources, HydroShift2Protocol.RingLedCount, MasterBrightness.Resolve(settings));
-        var loop = HydroShift2LightingFrameWriter.BuildPeriod(settings, sources, composed, Pre, chosen, HydroShift2Protocol.RingLedCount, 0);
+        var composed = HydroShift2LightingFrameWriter.Compose(settings, Ring(frames), HydroShift2Protocol.RingLedCount, MasterBrightness.Resolve(settings));
+        var loop = HydroShift2LightingFrameWriter.BuildPeriod(settings, Ring(frames), composed, Pre, 1, chosen, HydroShift2Protocol.RingLedCount);
         Assert.NotNull(loop);
-        Assert.Equal(period, loop!.Count);
-        Assert.Equal(period * FrameBytes, loop.Upload.Length);
+        Assert.Equal(period, loop!.Value.Count);
+        Assert.Equal(period * FrameBytes, loop.Value.Upload.Length);
+    }
+
+    [Theory]
+    [InlineData(37.4)]
+    [InlineData(53.8)]
+    [InlineData(90.5)]
+    public void A_short_fractional_period_keeps_as_many_frames_as_its_uncertainty_allows(double period)
+    {
+        var all = HydroShift2LightingFrameWriter.PlanCandidates(period);
+        var chosen = all[0];
+
+        Assert.InRange(chosen.ErrorTicks, 0, ToleranceTicks);
+        Assert.Equal(all.Where(c => c.ErrorTicks <= ToleranceTicks).Max(c => c.Count), chosen.Count);
     }
 
     [Fact]
-    public void A_fractional_period_picks_the_interval_that_lands_nearest_it_not_a_stride_of_the_search_step()
+    public void A_period_the_search_grid_carries_is_cut_from_the_search_frames_with_no_second_render()
     {
-        var chosen = HydroShift2LightingFrameWriter.PlanCandidates(479.4)[0];
+        var frames = Periodic(40);
+        var settings = new NexusSettings();
+        var composed = HydroShift2LightingFrameWriter.Compose(settings, Ring(frames), HydroShift2Protocol.RingLedCount, MasterBrightness.Resolve(settings));
+        var candidate = new HydroShift2LightingFrameWriter.LoopCandidate(20, 2 * HydroShift2LightingFrameWriter.LoopIntervalTicks, 0);
 
-        Assert.True(chosen.Ticks > HydroShift2LightingFrameWriter.LoopIntervalTicks);
-        Assert.True(chosen.Ticks <= byte.MaxValue);
-        Assert.InRange(chosen.ErrorTicks, 0, 1);
+        var loop = HydroShift2LightingFrameWriter.BuildPeriod(settings, Ring(frames), composed, Pre, 2, candidate, HydroShift2Protocol.RingLedCount);
+
+        Assert.True(HydroShift2LightingFrameWriter.OnSearchGrid(candidate));
+        Assert.Equal(composed.Frames[Pre + 6], loop!.Value.Upload[(3 * FrameBytes)..(4 * FrameBytes)]);
+    }
+
+    [Fact]
+    public void An_integer_period_uploads_the_same_bytes_as_before()
+    {
+        var frames = Render((f, c) => (byte)(((f % 37) * 7) + c));
+
+        AssertSameAsSeamPath(frames);
+    }
+
+    [Fact]
+    public void A_still_effect_uploads_the_same_bytes_as_before()
+    {
+        AssertSameAsSeamPath(Render((_, c) => (byte)(c * 3)));
+    }
+
+    /// <summary>BuildLoop's repeat path is the pre-period code (shortest repeat, one frame each search step), so the period planner must match it byte for byte.</summary>
+    private static void AssertSameAsSeamPath(List<byte[]> frames)
+    {
+        var settings = new NexusSettings();
+        var master = MasterBrightness.Resolve(settings);
+        var before = HydroShift2LightingFrameWriter.BuildLoop(settings, "ring", frames, master);
+        var found = HydroShift2LightingFrameWriter.FindRepeat(frames, Pre, frames.Count - Pre);
+        var chosen = HydroShift2LightingFrameWriter.PlanCandidates(found)[0];
+        var composed = HydroShift2LightingFrameWriter.Compose(settings, Ring(frames), HydroShift2Protocol.RingLedCount, master);
+
+        var after = HydroShift2LightingFrameWriter.BuildPeriod(settings, Ring(frames), composed, Pre, 1, chosen, HydroShift2Protocol.RingLedCount)!.Value;
+
+        Assert.Equal(before.Count, after.Count);
+        Assert.Equal(before.Interval, after.Interval);
+        Assert.Equal(before.Upload, after.Upload);
+        Assert.Equal(before.Driven, after.Driven);
+        Assert.Equal(before.Plain, after.Plain);
     }
 
     [Fact]
@@ -132,44 +180,19 @@ public class HydroShift2LoopTests
     }
 
     [Fact]
-    public void A_loop_starts_at_the_frame_the_live_devices_are_showing_when_it_begins()
+    public void A_loop_the_ring_would_refuse_is_not_sent_and_remembers_nothing()
     {
-        var frames = Enumerable.Range(0, 5).SelectMany(f => new byte[] { (byte)f, (byte)f, (byte)f }).ToArray();
+        var writer = new HydroShift2LightingFrameWriter(null!, null!, null!, null!);
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => false, out var total);
+        var random = new Random(5);
+        var upload = new byte[300 * total * 3];
+        random.NextBytes(upload);
 
-        var shift = HydroShift2LightingFrameWriter.LoopShift(1_000 + 240, 1_000, 100, 5);
-        var rotated = HydroShift2LightingFrameWriter.RotateFrames(frames, 5, shift);
+        var queued = writer.SendLoop(upload, 300, 80, total, blocks, new HashSet<string>(), out var refused);
 
-        Assert.Equal(2, shift);
-        Assert.Equal(new byte[] { 2, 2, 2, 3, 3, 3, 4, 4, 4, 0, 0, 0, 1, 1, 1 }, rotated);
-        Assert.Equal(4, HydroShift2LightingFrameWriter.LoopShift(1_000 - 100, 1_000, 100, 5));
-        Assert.Equal(2, HydroShift2LightingFrameWriter.LoopShift(1_000 + (7 * 100), 1_000, 100, 5));
-        Assert.Equal(-1, HydroShift2LightingFrameWriter.PhaseError(4, 0, 5));
-        Assert.Equal(2, HydroShift2LightingFrameWriter.PhaseError(2, 0, 5));
-    }
-
-    [Theory]
-    [InlineData(50.0, 0, 29_000, 0, false)]
-    [InlineData(50.0, 0, 30_000, 0, true)]
-    [InlineData(159.0, 0, 40_000, 0, false)]
-    [InlineData(159.0, 0, 80_000, 0, true)]
-    [InlineData(50.0, 3, 1_000, 0, true)]
-    [InlineData(50.0, 3, 1_000, 2, false)]
-    [InlineData(50.0, 1, 1_000, 0, false)]
-    public void A_loop_is_uploaded_again_when_the_phase_is_out_or_the_clock_could_have_drifted(
-        double intervalMs, int errorFrames, long elapsedMs, int corrections, bool due)
-    {
-        Assert.Equal(due, HydroShift2LightingFrameWriter.ResyncDue(10_000 + elapsedMs, 10_000, intervalMs, errorFrames, corrections));
-    }
-
-    [Fact]
-    public void Finding_a_repeat_over_the_whole_search_window_is_timed()
-    {
-        var frames = Periodic(479.4);
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        HydroShift2LightingFrameWriter.FindRepeat(frames, Pre, Search);
-        watch.Stop();
-        Console.WriteLine($"FindRepeat 24 LEDs: {watch.ElapsedMilliseconds} ms");
-        Assert.True(watch.ElapsedMilliseconds < 5_000);
+        Assert.True(refused);
+        Assert.False(queued);
+        Assert.Empty(writer.Sent);
     }
 
     [Fact]

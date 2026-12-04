@@ -203,6 +203,34 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
 
     private bool Send(byte[] upload, int count, byte interval, int total, Block[] blocks, IReadOnlySet<string> hold)
     {
+        if (!Prepare(upload, count, total, blocks, hold))
+        {
+            return false;
+        }
+        Record(upload, count, total, blocks, hold, _sent);
+        return _aio.SetRingAnimation(upload, count, interval);
+    }
+
+    /// <summary>As <see cref="Send"/> for a loop, checking that the bytes that go out, held zones filled in, compress into the ring's decompressor; a loop that does not is <paramref name="refused"/> and nothing is sent, so the caller can pick another.</summary>
+    internal bool SendLoop(byte[] upload, int count, byte interval, int total, Block[] blocks, IReadOnlySet<string> hold, out bool refused)
+    {
+        refused = false;
+        if (!Prepare(upload, count, total, blocks, hold))
+        {
+            return false;
+        }
+        if (count > 1 && !FitsRing(upload))
+        {
+            refused = true;
+            return false;
+        }
+        Record(upload, count, total, blocks, hold, _sent);
+        return _aio.SetRingAnimation(upload, count, interval);
+    }
+
+    /// <summary>Fills held zones into <paramref name="upload"/>; false while the ring is uncontrolled with nothing remembered, when nothing may be sent.</summary>
+    private bool Prepare(byte[] upload, int count, int total, Block[] blocks, IReadOnlySet<string> hold)
+    {
         if (NothingRemembered(blocks, hold, _sent))
         {
             if (!_heldWarned)
@@ -214,8 +242,7 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
         }
         _heldWarned = false;
         FillHeld(upload, count, total, blocks, hold, _sent);
-        Record(upload, count, total, blocks, hold, _sent);
-        return _aio.SetRingAnimation(upload, count, interval);
+        return true;
     }
 
     /// <summary>
@@ -438,10 +465,6 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
         if (_loopContext == context)
         {
             _settlingContext = null;
-            if (_period is { } period)
-            {
-                ServicePeriod(period, total, blocks, hold);
-            }
             return;
         }
         if (!HasSettled(ref _settlingContext, ref _settlingSince, context, Environment.TickCount64))
@@ -456,7 +479,6 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
                 return;
             }
         }
-        _period = null;
         _search = null;
         // The engine renders against Unix-epoch milliseconds.
         var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + LoopLeadMs;
@@ -647,7 +669,6 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
         _loopRequest?.Abandon();
         _loopRequest = null;
         _loopContext = null;
-        _period = null;
         _search = null;
     }
 

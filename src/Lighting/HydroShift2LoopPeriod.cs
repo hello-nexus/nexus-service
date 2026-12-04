@@ -1,7 +1,5 @@
 using System;
 using System.Collections.Generic;
-using Nexus.Service.Lifecycle;
-using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
@@ -9,43 +7,22 @@ using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting;
 
+// Open item: the loop's phase against the live devices and the ring-vs-host clock rate are unmeasured; the loop is uploaded once per settled change and starts at its first frame.
 public sealed partial class HydroShift2LightingFrameWriter
 {
-    /// <summary>Drift of the unit's clock against the host assumed when scheduling a re-sync; the unit's real tick accuracy is not documented.</summary>
-    private const double LoopSkewPpm = 1000;
-    /// <summary>Shortest wait between re-syncs: each upload holds the pipe the LCD stream shares for a few hundred ms.</summary>
-    private const long LoopResyncMinMs = 30_000;
-    /// <summary>Phase error under which a loop counts as in step with the live devices.</summary>
-    private const double LoopPhaseToleranceMs = 100;
-    private const int LoopMaxCorrections = 2;
-    private const long LoopMaxLagMs = 5_000;
     private const int LoopMaxRenderAttempts = 3;
     /// <summary>After an upload that did not fit, the next candidate has at most this share of its frames.</summary>
     private const double LoopShrinkOnMiss = 0.85;
+    /// <summary>Uncertainty of the fitted period, in search frames: a candidate nearer the period than this is as good as an exact one.</summary>
+    private const double LoopPeriodNoiseFrames = 0.05;
 
     /// <summary>A frame count and interval whose product is nearest the period, and how far it is off in ring ticks.</summary>
     internal readonly record struct LoopCandidate(int Count, int Ticks, double ErrorTicks);
 
-    /// <summary>A repeating loop: the unrotated upload, the time its first frame shows, and what is known of where the unit is in it.</summary>
-    internal sealed class PeriodLoop
-    {
-        public byte[] Upload = Array.Empty<byte>();
-        public byte[] Driven = Array.Empty<byte>();
-        public byte[] Plain = Array.Empty<byte>();
-        public int Count;
-        public byte Interval;
-        public long OriginMs;
-        public int Rotation;
-        public long SentAtMs;
-        public bool Awaiting;
-        public long SeenSeq;
-        public long AnchorMs;
-        public long LagMs;
-        public int Corrections;
-        public double IntervalMs => Interval * HydroShift2Protocol.RingTickMs;
-    }
+    /// <summary>A loop ready to upload, with the preview copies indexed by playback time.</summary>
+    internal readonly record struct BuiltLoop(byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain);
 
-    /// <summary>The state between the search render and the upload: the repeat found and the candidates that remain.</summary>
+    /// <summary>The state between the search render and the upload: the frames, the candidates that remain, and the one being rendered.</summary>
     private sealed class PeriodSearch
     {
         public Composed Composed;
@@ -58,14 +35,17 @@ public sealed partial class HydroShift2LightingFrameWriter
         public long OriginMs;
     }
 
-    private PeriodLoop? _period;
     private PeriodSearch? _search;
     private long _searchStartMs;
 
-    /// <summary>Every frame count that can carry a period of <paramref name="periodFrames"/> search frames at a whole interval between the search step and the byte cap, best first: least error in whole ticks, then most frames.</summary>
+    /// <summary>
+    /// Every frame count that can carry a period of <paramref name="periodFrames"/> search frames at a whole interval between the
+    /// search step and the byte cap. Counts within the period's uncertainty come first, most frames first; the rest follow by error.
+    /// </summary>
     internal static List<LoopCandidate> PlanCandidates(double periodFrames)
     {
         var ticks = periodFrames * LoopIntervalTicks;
+        var tolerance = LoopPeriodNoiseFrames * LoopIntervalTicks;
         var most = Math.Min((int)Math.Round(periodFrames), ushort.MaxValue);
         var fewest = Math.Max(1, (int)Math.Ceiling(ticks / byte.MaxValue));
         var list = new List<LoopCandidate>(Math.Max(0, most - fewest + 1));
@@ -76,8 +56,12 @@ public sealed partial class HydroShift2LightingFrameWriter
         }
         list.Sort((a, b) =>
         {
-            var byError = Math.Round(a.ErrorTicks).CompareTo(Math.Round(b.ErrorTicks));
-            return byError != 0 ? byError : b.Count.CompareTo(a.Count);
+            var aNear = a.ErrorTicks <= tolerance;
+            if (aNear != (b.ErrorTicks <= tolerance))
+            {
+                return aNear ? -1 : 1;
+            }
+            return aNear ? b.Count.CompareTo(a.Count) : a.ErrorTicks.CompareTo(b.ErrorTicks);
         });
         return list;
     }
@@ -100,18 +84,11 @@ public sealed partial class HydroShift2LightingFrameWriter
         return null;
     }
 
-    /// <summary>The frames, from the search render, nearest the times a candidate's frames show; its interval is the search step itself when the grid already matches.</summary>
-    private static byte[] Resample(IReadOnlyList<byte[]> frames, int first, LoopCandidate candidate)
-    {
-        var size = frames[first].Length;
-        var packed = new byte[candidate.Count * size];
-        for (int k = 0; k < candidate.Count; k++)
-        {
-            var index = first + (int)Math.Round(k * candidate.Ticks * HydroShift2Protocol.RingTickMs / LoopFrameMs);
-            frames[index].CopyTo(packed, k * size);
-        }
-        return packed;
-    }
+    /// <summary>Whether a candidate's times fall on the search render's own frames, so no second render is needed.</summary>
+    internal static bool OnSearchGrid(LoopCandidate candidate) => candidate.Ticks % LoopIntervalTicks == 0;
+
+    /// <summary>The search frames a grid candidate shows, spaced by its interval.</summary>
+    private static int GridStride(LoopCandidate candidate) => candidate.Ticks / LoopIntervalTicks;
 
     private static bool FitsRing(byte[] frames)
     {
@@ -124,45 +101,6 @@ public sealed partial class HydroShift2LightingFrameWriter
         {
             return false;
         }
-    }
-
-    /// <summary>The number of frames a loop must start into so that, when it begins at <paramref name="applyMs"/>, it shows what the live devices show then.</summary>
-    internal static int LoopShift(long applyMs, long originMs, double intervalMs, int count)
-    {
-        var frames = (long)Math.Round((applyMs - originMs) / intervalMs);
-        return (int)(((frames % count) + count) % count);
-    }
-
-    /// <summary>The loop's frames starting at <paramref name="shift"/>, wrapping.</summary>
-    internal static byte[] RotateFrames(byte[] frames, int count, int shift)
-    {
-        var size = frames.Length / count;
-        var rotated = new byte[frames.Length];
-        var split = shift * size;
-        Array.Copy(frames, split, rotated, 0, frames.Length - split);
-        Array.Copy(frames, 0, rotated, frames.Length - split, split);
-        return rotated;
-    }
-
-    /// <summary>How many frames ahead of <paramref name="sent"/> the loop should have started, wrapped into half a loop either way.</summary>
-    internal static int PhaseError(int needed, int sent, int count)
-    {
-        var d = (((needed - sent) % count) + count) % count;
-        return d > count / 2 ? d - count : d;
-    }
-
-    /// <summary>
-    /// Whether to upload the loop again rotated to the present: at once while the phase is out by more than the tolerance
-    /// (up to <see cref="LoopMaxCorrections"/> times in a row), otherwise once the assumed clock skew would have moved it half a frame.
-    /// </summary>
-    internal static bool ResyncDue(long nowMs, long anchorMs, double intervalMs, int errorFrames, int corrections)
-    {
-        if (Math.Abs(errorFrames) * intervalMs > LoopPhaseToleranceMs && corrections < LoopMaxCorrections)
-        {
-            return true;
-        }
-        var skewWait = (long)(intervalMs / 2 / (LoopSkewPpm * 1e-6));
-        return nowMs - anchorMs >= Math.Max(LoopResyncMinMs, skewWait);
     }
 
     private void FinishSearch(
@@ -196,9 +134,10 @@ public sealed partial class HydroShift2LightingFrameWriter
     {
         search.Rendering = false;
         var composed = Compose(settings, sources, total, LoopMasterBrightness(settings), blocks, hold, _sent);
-        if (BuildPeriod(settings, sources, composed, 0, search.Current, total, search.OriginMs) is { } loop)
+        if (BuildPeriod(settings, sources, composed, 0, 1, search.Current, total) is { } loop
+            && AdoptLoop(loop, LoopBlocks(blocks, ids), total, blocks, hold, context))
         {
-            AdoptPeriod(loop, context, LoopBlocks(blocks, ids), total, blocks, hold);
+            _search = null;
             return;
         }
         if (NextPeriodStep(settings, search, total, blocks, hold, context, ids))
@@ -208,53 +147,67 @@ public sealed partial class HydroShift2LightingFrameWriter
         SendSeam(settings, search.Sources, LoopBlocks(blocks, ids), total, blocks, hold, context);
     }
 
-    /// <summary>Picks the next candidate that should fit and either uploads it from the search frames or asks for a render at exactly its times; false when none remains.</summary>
+    /// <summary>Picks the next candidate that should fit and uploads it from the search frames when its times are on their grid, otherwise asks for a render at exactly its times; false when none remains.</summary>
     private bool NextPeriodStep(
         NexusSettings settings, PeriodSearch search, int total, Block[] blocks, IReadOnlySet<string> hold, string context, string[] ids)
     {
         const int pre = LoopMatchFrames;
-        var chosen = search.Attempts < LoopMaxRenderAttempts
-            ? ChooseCandidate(search.Candidates, ref search.MaxCount, c => FitsRing(Resample(search.Composed.Frames, pre, c)))
-            : null;
-        if (chosen is not { } candidate)
+        while (search.Attempts < LoopMaxRenderAttempts
+            && ChooseCandidate(search.Candidates, ref search.MaxCount, c => OnSearchGrid(c) || FitsRing(SearchFrames(search, c))) is { } candidate)
         {
-            return false;
-        }
-        search.Current = candidate;
-        search.Attempts++;
-        search.MaxCount = (int)(candidate.Count * LoopShrinkOnMiss);
-        if (candidate.Ticks == LoopIntervalTicks)
-        {
-            if (BuildPeriod(settings, search.Sources, search.Composed, pre, candidate, total, search.OriginMs) is { } loop)
+            search.Current = candidate;
+            search.Attempts++;
+            search.MaxCount = (int)(candidate.Count * LoopShrinkOnMiss);
+            if (OnSearchGrid(candidate))
             {
-                AdoptPeriod(loop, context, LoopBlocks(blocks, ids), total, blocks, hold);
-                return true;
+                if (BuildPeriod(settings, search.Sources, search.Composed, pre, GridStride(candidate), candidate, total) is { } loop
+                    && AdoptLoop(loop, LoopBlocks(blocks, ids), total, blocks, hold, context))
+                {
+                    _search = null;
+                    return true;
+                }
+                continue;
             }
-            return NextPeriodStep(settings, search, total, blocks, hold, context, ids);
+            var times = new long[candidate.Count];
+            for (int k = 0; k < times.Length; k++)
+            {
+                times[k] = search.OriginMs + (long)Math.Round(k * candidate.Ticks * HydroShift2Protocol.RingTickMs);
+            }
+            search.Rendering = true;
+            _search = search;
+            _loopRequest = _engine.RequestAhead(ids, times);
+            _loopRequestContext = context;
+            return true;
         }
-        var times = new long[candidate.Count];
-        for (int k = 0; k < times.Length; k++)
-        {
-            times[k] = search.OriginMs + (long)Math.Round(k * candidate.Ticks * HydroShift2Protocol.RingTickMs);
-        }
-        search.Rendering = true;
-        _search = search;
-        _loopRequest = _engine.RequestAhead(ids, times);
-        _loopRequestContext = context;
-        return true;
+        return false;
     }
 
-    /// <summary>The loop of <paramref name="candidate"/>'s frames from <paramref name="first"/> of <paramref name="composed"/>; null when its upload does not fit.</summary>
-    internal static PeriodLoop? BuildPeriod(
-        NexusSettings settings, IReadOnlyList<LoopSource> sources, Composed composed, int first, LoopCandidate candidate, int total, long originMs)
+    /// <summary>The search frames nearest the times a candidate's frames show, to judge its fit before rendering it.</summary>
+    private static byte[] SearchFrames(PeriodSearch search, LoopCandidate candidate)
     {
-        var upload = new byte[candidate.Count * total * 3];
-        var plain = new byte[upload.Length];
-        var size = total * 3;
+        var frames = search.Composed.Frames;
+        const int pre = LoopMatchFrames;
+        var size = frames[pre].Length;
+        var packed = new byte[candidate.Count * size];
         for (int k = 0; k < candidate.Count; k++)
         {
-            composed.Frames[first + k].CopyTo(upload, k * size);
-            composed.Plain[first + k].CopyTo(plain, k * size);
+            var index = pre + (int)Math.Round(k * candidate.Ticks * HydroShift2Protocol.RingTickMs / LoopFrameMs);
+            frames[index].CopyTo(packed, k * size);
+        }
+        return packed;
+    }
+
+    /// <summary>The loop of <paramref name="candidate"/>'s frames, every <paramref name="stride"/>th of <paramref name="composed"/> from <paramref name="first"/>; null when its upload does not fit.</summary>
+    internal static BuiltLoop? BuildPeriod(
+        NexusSettings settings, IReadOnlyList<LoopSource> sources, Composed composed, int first, int stride, LoopCandidate candidate, int total)
+    {
+        var size = total * 3;
+        var upload = new byte[candidate.Count * size];
+        var plain = new byte[upload.Length];
+        for (int k = 0; k < candidate.Count; k++)
+        {
+            composed.Frames[first + (k * stride)].CopyTo(upload, k * size);
+            composed.Plain[first + (k * stride)].CopyTo(plain, k * size);
         }
         if (!FitsRing(upload))
         {
@@ -263,90 +216,43 @@ public sealed partial class HydroShift2LightingFrameWriter
         var driven = (byte[])upload.Clone();
         UnorderBlocks(settings, sources, size, driven);
         UnorderBlocks(settings, sources, size, plain);
-        return new PeriodLoop
-        {
-            Upload = upload,
-            Driven = driven,
-            Plain = plain,
-            Count = candidate.Count,
-            Interval = (byte)candidate.Ticks,
-            OriginMs = originMs,
-        };
+        return new BuiltLoop(upload, candidate.Count, (byte)candidate.Ticks, driven, plain);
     }
 
-    private void AdoptPeriod(
-        PeriodLoop loop, string context, IReadOnlyList<Block> loopBlocks, int total, Block[] blocks, IReadOnlySet<string> hold)
+    /// <summary>Uploads <paramref name="loop"/> and starts its preview; false when the ring would refuse the bytes that go out, so nothing changed.</summary>
+    private bool AdoptLoop(BuiltLoop loop, IReadOnlyList<Block> loopBlocks, int total, Block[] blocks, IReadOnlySet<string> hold, string context)
     {
-        _search = null;
-        loop.SeenSeq = _aio.RingApplied.Seq;
-        _period = loop;
+        var queued = SendLoop(loop.Upload, loop.Count, loop.Interval, total, blocks, hold, out var refused);
+        if (refused)
+        {
+            return false;
+        }
+        var hadLoop = _loopLive is not null;
+        _loopLive = loop.Driven;
+        _loopLivePlain = loop.Plain;
+        _loopLiveCount = loop.Count;
+        _loopLiveFrameMs = loop.Interval * HydroShift2Protocol.RingTickMs;
+        _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
         _loopBlocks = loopBlocks.ToArray();
         _loopContext = context;
-        SendPeriod(loop, total, blocks, hold);
-        ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: whole period, {loop.Count} frames at {loop.Interval} ticks");
+        return true;
     }
 
-    private void SendPeriod(PeriodLoop loop, int total, Block[] blocks, IReadOnlySet<string> hold)
-    {
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        loop.Rotation = LoopShift(now + loop.LagMs + LoopLeadMs, loop.OriginMs, loop.IntervalMs, loop.Count);
-        var queued = Send(RotateFrames(loop.Upload, loop.Count, loop.Rotation), loop.Count, loop.Interval, total, blocks, hold);
-        var hadLoop = _loopLive is not null;
-        _loopLive = RotateFrames(loop.Driven, loop.Count, loop.Rotation);
-        _loopLivePlain = RotateFrames(loop.Plain, loop.Count, loop.Rotation);
-        _loopLiveCount = loop.Count;
-        _loopLiveFrameMs = loop.IntervalMs;
-        _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
-        loop.SentAtMs = now;
-        loop.Awaiting = queued;
-        // An identical upload is not re-sent: the loop playing is already in step.
-        loop.AnchorMs = queued ? 0 : now;
-    }
-
-    private void ServicePeriod(PeriodLoop loop, int total, Block[] blocks, IReadOnlySet<string> hold)
-    {
-        var applied = _aio.RingApplied;
-        if (applied.Seq != loop.SeenSeq)
-        {
-            loop.SeenSeq = applied.Seq;
-            loop.AnchorMs = applied.EpochMs + LoopLeadMs;
-            if (loop.Awaiting)
-            {
-                loop.LagMs = Math.Clamp(applied.EpochMs - loop.SentAtMs, 0, LoopMaxLagMs);
-                loop.Awaiting = false;
-            }
-        }
-        if (loop.AnchorMs == 0)
-        {
-            return;
-        }
-        var error = PhaseError(LoopShift(loop.AnchorMs, loop.OriginMs, loop.IntervalMs, loop.Count), loop.Rotation, loop.Count);
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        if (!ResyncDue(now, loop.AnchorMs, loop.IntervalMs, error, loop.Corrections))
-        {
-            return;
-        }
-        loop.Corrections = Math.Abs(error) * loop.IntervalMs > LoopPhaseToleranceMs ? loop.Corrections + 1 : 0;
-        SendPeriod(loop, total, blocks, hold);
-    }
-
-    /// <summary>Uploads the seam loop of an effect that does not repeat, or whose period does not fit.</summary>
+    /// <summary>Uploads the seam loop of an effect that does not repeat, or whose period does not fit; if the ring would refuse even that, a still frame, so the previous effect never keeps playing.</summary>
     private void SendSeam(
         NexusSettings settings, LoopSource[] sources, IReadOnlyList<Block> loopBlocks, int total, Block[] blocks,
         IReadOnlySet<string> hold, string context)
     {
         _search = null;
-        _period = null;
         var built = BuildLoop(settings, sources, total, LoopMasterBrightness(settings), blocks, hold, _sent);
         ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {built.Count} frames from {sources[0].Frames.Count} rendered over {loopBlocks.Count} zone(s)");
-        var queued = Send(built.Upload, built.Count, built.Interval, total, blocks, hold);
-        var hadLoop = _loopLive is not null;
-        _loopLive = built.Driven;
-        _loopLivePlain = built.Plain;
-        _loopLiveCount = built.Count;
-        _loopLiveFrameMs = built.Interval * HydroShift2Protocol.RingTickMs;
-        _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
-        _loopBlocks = loopBlocks.ToArray();
-        _loopContext = context;
+        var loop = new BuiltLoop(built.Upload, built.Count, built.Interval, built.Driven, built.Plain);
+        if (AdoptLoop(loop, loopBlocks, total, blocks, hold, context))
+        {
+            return;
+        }
+        ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] ring loop refused by the decompressor; sending its first frame");
+        var size = total * 3;
+        AdoptLoop(new BuiltLoop(built.Upload[..size], 1, 1, built.Driven[..size], built.Plain[..size]), loopBlocks, total, blocks, hold, context);
     }
 }

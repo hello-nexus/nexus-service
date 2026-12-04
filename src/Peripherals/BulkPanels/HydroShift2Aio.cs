@@ -70,8 +70,6 @@ public sealed class HydroShift2Aio : BackgroundService
     private int _ringLeds = HydroShift2Protocol.RingLedCount;
     private byte _ringInterval;
     private bool _ringDirty;
-    private long _ringAppliedSeq;
-    private long _ringAppliedAtMs;
     private bool _ringRefusedLogged;
 
     private long _lastParamsAt;
@@ -188,18 +186,6 @@ public sealed class HydroShift2Aio : BackgroundService
             if (_fanDuty[slot] == dutyPercent) return;
             _fanDuty[slot] = dutyPercent;
             _pumpFanDirty = true;
-        }
-    }
-
-    /// <summary>Counts the ring uploads the unit answered, with the Unix-epoch time of the latest, so a writer can tell when a loop it uploaded began playing, including a re-send the unit took on its own.</summary>
-    internal (long Seq, long EpochMs) RingApplied
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return (_ringAppliedSeq, _ringAppliedAtMs);
-            }
         }
     }
 
@@ -506,11 +492,6 @@ public sealed class HydroShift2Aio : BackgroundService
             }
             _ringRetryMs = 0;
             _ringBackoffUntil = 0;
-            lock (_lock)
-            {
-                _ringAppliedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                _ringAppliedSeq++;
-            }
             return;
         }
         // Retrying while the firmware still ignores uploads keeps the glass stalled, so back off.
