@@ -833,13 +833,9 @@ internal static class WindowsServiceInstaller
             var body = http.GetStringAsync($"http://127.0.0.1:{ServicePort}/service/flash-active").GetAwaiter().GetResult();
             return body.Contains("\"active\":true", StringComparison.Ordinal) ? FlashProbe.Active : FlashProbe.Idle;
         }
-        catch (System.Threading.Tasks.TaskCanceledException)
-        {
-            return FlashProbe.TimedOut;
-        }
         catch
         {
-            return FlashProbe.Unreachable;
+            return FlashProbe.NoAnswer;
         }
     }
 

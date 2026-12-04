@@ -747,7 +747,6 @@ const
   // Send and receive get a little longer so a busy service still answers.
   FlashHttpConnectMs = 1000;
   FlashHttpIoMs = 2000;
-  FlashHttpWaitSec = 2;
   FlashInProgressMsg = 'A device firmware update is still in progress, and stopping Nexus now could leave the device unusable. Wait for the update to finish, then run Setup again.';
 
 function SetTimer(hWnd, nIDEvent, uElapse, lpTimerFunc: Longword): Longword;
@@ -763,9 +762,41 @@ var
   FlashWaitCleared: Boolean;
   FlashSawActive: Boolean;
 
-// 0 nothing answered, 1 idle, 2 flash active, 3 timed out. Async request so a
-// timeout comes back as False from WaitForResponse instead of a locale-dependent
-// exception; a refused connection still raises.
+type
+  TNxServiceStatus = record
+    dwServiceType, dwCurrentState, dwControlsAccepted, dwWin32ExitCode,
+    dwServiceSpecificExitCode, dwCheckPoint, dwWaitHint: Cardinal;
+  end;
+
+function NxOpenSCManager(Machine, Database: String; Access: Cardinal): Cardinal;
+external 'OpenSCManagerW@advapi32.dll stdcall';
+function NxOpenService(SCM: Cardinal; Name: String; Access: Cardinal): Cardinal;
+external 'OpenServiceW@advapi32.dll stdcall';
+function NxQueryServiceStatus(Svc: Cardinal; var Status: TNxServiceStatus): Boolean;
+external 'QueryServiceStatus@advapi32.dll stdcall';
+function NxCloseServiceHandle(H: Cardinal): Boolean;
+external 'CloseServiceHandle@advapi32.dll stdcall';
+
+// Running or stop-pending, by the numeric state, so it holds in every locale.
+function NexusServiceLive(): Boolean;
+var
+  SCM, Svc: Cardinal;
+  St: TNxServiceStatus;
+begin
+  Result := False;
+  SCM := NxOpenSCManager('', 'ServicesActive', 1); // SC_MANAGER_CONNECT
+  if SCM = 0 then exit;
+  Svc := NxOpenService(SCM, 'NexusService', 4); // SERVICE_QUERY_STATUS
+  if Svc <> 0 then
+  begin
+    if NxQueryServiceStatus(Svc, St) then
+      Result := (St.dwCurrentState = 4) or (St.dwCurrentState = 3);
+    NxCloseServiceHandle(Svc);
+  end;
+  NxCloseServiceHandle(SCM);
+end;
+
+// 0 no answer (refused or timed out), 1 idle, 2 flash active.
 function QueryFlashState(): Integer;
 var
   Req: Variant;
@@ -774,11 +805,9 @@ begin
   try
     Req := CreateOleObject('WinHttp.WinHttpRequest.5.1');
     Req.SetTimeouts(FlashHttpConnectMs, FlashHttpConnectMs, FlashHttpIoMs, FlashHttpIoMs);
-    Req.Open('GET', 'http://127.0.0.1:{#NexusServicePort}/service/flash-active', True);
+    Req.Open('GET', 'http://127.0.0.1:{#NexusServicePort}/service/flash-active', False);
     Req.Send('');
-    if not Req.WaitForResponse(FlashHttpWaitSec) then
-      Result := 3
-    else if Req.Status = 200 then
+    if Req.Status = 200 then
     begin
       if Pos('"active":true', String(Req.ResponseText)) > 0 then
         Result := 2
@@ -790,13 +819,15 @@ begin
   end;
 end;
 
-// Same rule as FlashProbeRule in the service installer: a timeout only means
-// "busy" once an earlier probe in this wait saw a flash.
+// Same rule as FlashProbeRule in the service installer: no answer only means
+// "busy" once an earlier probe in this wait saw a flash, and only while the
+// service is still live (the exception text that tells a refusal from a timeout
+// is localized, so it is not used).
 function FlashKeepWaiting(State: Integer): Boolean;
 begin
   if State = 2 then
     FlashSawActive := True;
-  Result := (State = 2) or ((State = 3) and FlashSawActive);
+  Result := (State = 2) or ((State = 0) and FlashSawActive and NexusServiceLive());
 end;
 
 function FlashBudgetSpent(): Boolean;
