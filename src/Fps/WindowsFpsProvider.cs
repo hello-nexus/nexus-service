@@ -46,6 +46,8 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private string _targetName = "";
     private double _fps;
     private bool _hasValue;
+    // The newest present the graph peak has covered; guarded by _gate.
+    private long _peakConsumedTicks;
     private DateTime _lastPresentUtc = DateTime.MinValue;
     private DateTime _nextStartAllowedUtc = DateTime.MinValue;
     private DateTime _lastErrorLoggedUtc = DateTime.MinValue;
@@ -284,6 +286,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
                         _targetName = target.Name;
                         _calculator.Reset();
                         _timeline.Reset();
+                        _peakConsumedTicks = 0;
                         _fps = 0;
                         _hasValue = false;
                         _lastPresentUtc = DateTime.MinValue;
@@ -382,6 +385,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
         {
             double fps;
             int count;
+            long peakSince;
             lock (_gate)
             {
                 var isFresh = _cts is not null && _hasValue
@@ -390,6 +394,9 @@ public sealed class WindowsFpsProvider : IFpsProvider
                     return false;
                 fps = _fps;
                 count = _timeline.CopyWindow(window.Ticks, stamps);
+                // The peak covers everything since the previous read, so a late tick loses no spike.
+                peakSince = _peakConsumedTicks;
+                if (count > 0) _peakConsumedTicks = stamps[count - 1];
             }
 
             // Sorting for the stats runs outside the lock the ETW callback takes per present.
@@ -405,7 +412,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
                     AvgFps = avg,
                     Low1Fps = low1,
                     MedianMs = median,
-                    PeakMs = FramePacingMath.PeakInterval(run),
+                    PeakMs = FramePacingMath.PeakInterval(run, peakSince),
                 };
                 return true;
             }
@@ -490,6 +497,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
         _lastPresentUtc = DateTime.MinValue;
         _calculator.Reset();
         _timeline.Reset();
+        _peakConsumedTicks = 0;
     }
 
     private static async Task IgnoreFaults(Task? task)

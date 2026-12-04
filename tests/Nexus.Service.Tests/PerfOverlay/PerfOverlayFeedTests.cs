@@ -259,6 +259,47 @@ public class PerfOverlayFeedTests
         Assert.Equal(before, sensors.CpuSensorReads);
     }
 
+    private sealed class CountingStore : IConfigStore
+    {
+        private readonly NexusSettings _settings = new();
+        public int Loads;
+        public string SettingsPath => ":memory:";
+        public NexusSettings Load() { Loads++; return _settings; }
+        public void Update(Action<NexusSettings> mutator) { mutator(_settings); OnChanged?.Invoke(); }
+        public void Reload() { }
+        public void FlushNow() { }
+        public event Action? OnChanged;
+    }
+
+    [Fact]
+    public void A_tick_reads_the_cached_shown_items_and_a_settings_change_rebuilds_them_once()
+    {
+        var sensors = new StubSensorProvider();
+        var store = new CountingStore();
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
+        store.Update(s => { s.PerfOverlay.Enabled = true; s.PerfOverlay.Items = new List<PerfOverlayItem> { new() { Id = "a", Label = "CPU", Metric = "cpu.load", Show = "number" } }; });
+        feed.Read();
+        var loads = store.Loads;
+        for (var i = 0; i < 6; i++) Assert.Single(feed.Read().Items);
+        Assert.Equal(loads, store.Loads);
+
+        store.Update(s => s.PerfOverlay.Items = new List<PerfOverlayItem> { new() { Id = "a", Label = "CPU", Metric = "cpu.load", Show = "number" }, new() { Id = "b", Label = "CPU", Metric = "cpu.load", Show = "number" } });
+        Assert.Equal(2, feed.Read().Items.Count);
+    }
+
+    [Fact]
+    public void A_missing_sensor_never_walks_the_hardware_on_a_tick()
+    {
+        var (feed, _, store, sensors) = Build();
+        ShowItems(store, Sensor("a", "ghost/1"), Sensor("b", "cpu/load"));
+        feed.Read();
+        var extras = sensors.ExtrasReads;
+        var storage = sensors.StorageReads;
+        var mobo = sensors.MotherboardCachedReads + sensors.MotherboardReads;
+        for (var i = 0; i < 20; i++) Assert.Equal(new[] { "b" }, feed.Read().Items.Select(r => r.Id));
+        Assert.Equal((extras, storage, mobo), (sensors.ExtrasReads, sensors.StorageReads, sensors.MotherboardCachedReads + sensors.MotherboardReads));
+    }
+
     [Fact]
     public void An_unknown_sensor_has_no_reading_and_does_not_rebuild_the_index_on_every_tick()
     {

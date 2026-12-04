@@ -13349,20 +13349,160 @@
         "tags": [
           "Nexus"
         ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/perf-overlay/presets": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PerfOverlayPresetBody"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/perf-overlay/presets/{id}": {
+      "patch": {
+        "tags": [
+          "Nexus"
+        ],
         "parameters": [
           {
-            "name": "frames",
-            "in": "query",
+            "name": "id",
+            "in": "path",
+            "required": true,
             "schema": {
-              "pattern": "^-?(?:0|[1-9]\\d*)$",
-              "type": [
-                "integer",
-                "string"
-              ],
-              "format": "int32"
+              "type": "string"
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PerfOverlayPresetBody"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/perf-overlay/reset": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PerfOverlayResetBody"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/perf-overlay/sources": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/perf-overlay/editing": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PerfOverlayEditingBody"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK"
@@ -30366,17 +30506,41 @@
               "boolean"
             ]
           },
+          "displayId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "hideFromCapture": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
           "corner": {
             "type": [
               "null",
               "string"
             ]
           },
-          "displayId": {
+          "offsetX": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
               "null",
+              "integer",
               "string"
-            ]
+            ],
+            "format": "int32"
+          },
+          "offsetY": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           },
           "scalePercent": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
@@ -30387,58 +30551,135 @@
             ],
             "format": "int32"
           },
-          "showGpu": {
+          "preset": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "layout": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "valueColor": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "labelColor": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "outline": {
             "type": [
               "null",
               "boolean"
             ]
           },
-          "showCpu": {
+          "plateOpacity": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "thresholdColors": {
             "type": [
               "null",
               "boolean"
             ]
           },
-          "showRam": {
+          "graphSize": {
             "type": [
               "null",
-              "boolean"
+              "string"
             ]
           },
-          "showFps": {
+          "items": {
             "type": [
               "null",
-              "boolean"
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/PerfOverlayItem"
+            }
+          }
+        }
+      },
+      "PerfOverlayEditingBody": {
+        "type": "object",
+        "properties": {
+          "editing": {
+            "type": "boolean"
+          },
+          "client": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "PerfOverlayItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": [
+              "null",
+              "string"
             ]
           },
-          "showFrametime": {
+          "metric": {
             "type": [
               "null",
-              "boolean"
+              "string"
             ]
           },
-          "showClock": {
+          "sensor": {
             "type": [
               "null",
-              "boolean"
+              "string"
             ]
           },
-          "showPower": {
-            "type": [
-              "null",
-              "boolean"
-            ]
+          "show": {
+            "type": "string"
           },
-          "plate": {
+          "color": {
             "type": [
               "null",
-              "boolean"
+              "string"
             ]
-          },
-          "hideFromCapture": {
+          }
+        }
+      },
+      "PerfOverlayPresetBody": {
+        "type": "object",
+        "properties": {
+          "name": {
             "type": [
               "null",
-              "boolean"
+              "string"
+            ]
+          }
+        }
+      },
+      "PerfOverlayResetBody": {
+        "type": "object",
+        "properties": {
+          "part": {
+            "type": [
+              "null",
+              "string"
             ]
           }
         }

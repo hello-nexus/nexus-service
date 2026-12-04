@@ -48,11 +48,13 @@ endpoint lists are in `docs/openapi.json`; only transport-relevant behavior
 is called out here:
 
 - `/perf-overlay`, `/overlay/perf` (performance overlay, Windows) -
-  nexus-overlay polls `GET /overlay/perf?frames=N` once a second while the
-  feature is on, one small JSON per tick (N is the frame-time graph's width in
-  pixels, at most 512). The Ctrl+Alt+F10 built-in hotkey flips the same
-  setting as the Settings switch and publishes `prefs`, so an open Settings
-  page refetches `GET /perf-overlay`.
+  nexus-overlay polls `GET /overlay/perf` once a second while the feature is
+  on, one small JSON per tick (a reading per shown item, plus the worst frame
+  time of the last second for the frame-time graph). The Ctrl+Alt+F10 built-in
+  hotkey flips the same setting as the Settings switch and publishes `prefs`,
+  so an open Settings page refetches `GET /perf-overlay`. While Customize is
+  open the dashboard heartbeats `POST /perf-overlay/editing` and the service
+  pushes the overlay's state on each transition.
 - `/panel/streams/*` (streamed panels) - `GET /panel/streams/assignments` is a
   regular poll target; `POST /panel/streams/{sessionId}/ingest` is not
   request/reply, it is one long-lived chunked POST per stream session that

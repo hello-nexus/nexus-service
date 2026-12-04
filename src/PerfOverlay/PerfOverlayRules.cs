@@ -24,11 +24,7 @@ public static partial class PerfOverlayRules
     [GeneratedRegex("^#[0-9A-Fa-f]{6}$")]
     private static partial Regex HexColor();
 
-    /// <summary>
-    /// A copy with every choice pulled back into its allowed set; a config with no item list gets the shipped standard look.
-    /// The look always belongs to the selected preset: a look that differs from it is stored into that preset (a built-in's
-    /// override, or the saved preset). An unknown selection falls back to <c>standard</c>.
-    /// </summary>
+    /// <summary>A copy with every choice pulled into its allowed set; no item list means the shipped standard look, a changed look is stored into the selected preset, and an unknown selection falls back to standard.</summary>
     public static PerfOverlaySettings Normalized(PerfOverlaySettings? source, Func<string, string?>? sensorType = null)
     {
         var s = source ?? new PerfOverlaySettings();
@@ -155,12 +151,7 @@ public static partial class PerfOverlayRules
     public const int MaxRowIdLength = 24;
     public const int MaxSensorIdLength = 256;
 
-    /// <summary>
-    /// The shown items in order, at most <see cref="MaxItems"/>. An item needs a row id (made up when missing) and a source: a catalog
-    /// metric (Auto), a sensor id, or both, in which case the sensor wins and the metric is the Auto fallback. A mode the effective
-    /// source does not allow falls back to number or the metric's default.
-    /// <paramref name="sensorType"/> maps a sensor id to its type where known (null when not), so bars stay on percent sensors.
-    /// </summary>
+    /// <summary>The shown items in order up to the cap: a row id, and a metric (Auto), a sensor id or both (the sensor wins); a mode the effective source disallows falls back, and <paramref name="sensorType"/> keeps bars on percent sensors.</summary>
     public static List<PerfOverlayItem> NormalizedItems(IEnumerable<PerfOverlayItem?>? items, Func<string, string?>? sensorType = null)
     {
         var result = new List<PerfOverlayItem>();
@@ -169,8 +160,8 @@ public static partial class PerfOverlayRules
         {
             if (result.Count >= MaxItems) break;
             if (item is null) continue;
-            // A metric is the Auto source and a sensor id overrides it; an item needs at least one. An invalid sensor id is
-            // dropped when a metric remains to fall back on, and an unknown metric is dropped when a sensor remains.
+            // An empty or over-long sensor id is dropped when a metric remains to fall back on, and an unknown metric is dropped when a sensor remains;
+            // a well-formed id no hardware has is kept as a row with no reading.
             var metricId = item.Metric is { Length: > 0 } && PerfOverlayCatalog.Find(item.Metric) is not null ? item.Metric : null;
             var sensorId = item.Sensor is { Length: > 0 } && item.Sensor.Length <= MaxSensorIdLength ? item.Sensor : null;
             if (metricId is null && sensorId is null) continue;
@@ -289,7 +280,7 @@ public static partial class PerfOverlayRules
         return result;
     }
 
-    /// <summary>A trimmed name of 1 to <see cref="MaxPresetNameLength"/> characters, or null.</summary>
+    /// <summary>A trimmed name within <see cref="MaxPresetNameLength"/> that is not empty, or null.</summary>
     public static string? CleanName(string? name)
     {
         var trimmed = name?.Trim();

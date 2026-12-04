@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Auth;
@@ -27,11 +28,10 @@ public static class PerfOverlayRoutes
         {
             if (body is null)
                 return Results.BadRequest(Models.ApiResponse.Fail("settings required"));
-            if (body.Preset is not null && !IsKnownPreset(PerfOverlayRules.Normalized(store.Load().PerfOverlay), body.Preset))
-                return Results.BadRequest(Models.ApiResponse.Fail("unknown preset"));
             if (body.Items is not null && body.Items.Exists(i => i?.Sensor is { Length: > 0 })) feed.SensorIndex.EnsureBuilt();
-            store.Update(s => s.PerfOverlay = Apply(s.PerfOverlay, body, feed.SensorIndex.TypeOf));
-            return Body(store, feed);
+            return ApplyPatch(store, body, feed.SensorIndex.TypeOf)
+                ? Body(store, feed)
+                : Results.BadRequest(Models.ApiResponse.Fail("unknown preset"));
         }).LocalhostOnly();
 
         app.MapPost("/perf-overlay/presets", (PerfOverlayPresetBody? body, IConfigStore store, PerfOverlayFeed feed) =>
@@ -48,11 +48,10 @@ public static class PerfOverlayRoutes
         {
             if (PerfOverlayPresets.IsBuiltIn(id))
             {
-                // A built-in may be renamed to anything valid; an empty name (or its id) goes back to the default.
-                var raw = body?.Name?.Trim() ?? "";
-                if (raw.Length > 0 && PerfOverlayRules.CleanName(raw) is null)
-                    return Results.BadRequest(Models.ApiResponse.Fail($"name must be 1 to {PerfOverlayRules.MaxPresetNameLength} characters"));
-                RenameBuiltIn(store, id, raw);
+                // A built-in may be renamed to anything valid; only an explicit empty name (or its id) goes back to the default.
+                if (BuiltInNameError(body?.Name) is { } error)
+                    return Results.BadRequest(Models.ApiResponse.Fail(error));
+                RenameBuiltIn(store, id, body!.Name!.Trim());
                 return Body(store, feed);
             }
             var name = PerfOverlayRules.CleanName(body?.Name);
@@ -97,6 +96,39 @@ public static class PerfOverlayRoutes
         });
     }
 
+    /// <summary>The problem with a built-in's new name, or null: a missing name is an error and only an explicit empty one clears it.</summary>
+    internal static string? BuiltInNameError(string? name)
+    {
+        if (name is null) return "name required";
+        var trimmed = name.Trim();
+        return trimmed.Length > 0 && PerfOverlayRules.CleanName(trimmed) is null
+            ? $"name must be empty or up to {PerfOverlayRules.MaxPresetNameLength} characters"
+            : null;
+    }
+
+    /// <summary>Applies a settings patch inside one store lock; false for an unknown preset, and a patch that changes nothing writes and notifies nothing.</summary>
+    internal static bool ApplyPatch(IConfigStore store, PerfOverlaySettingsPatch patch, Func<string, string?>? sensorType = null)
+    {
+        var known = true;
+        store.TryUpdate(s =>
+        {
+            var current = PerfOverlayRules.Normalized(s.PerfOverlay);
+            if (patch.Preset is not null && PerfOverlayRules.PresetLook(patch.Preset, current.PresetOverrides, current.SavedPresets) is null)
+            {
+                known = false;
+                return false;
+            }
+            var next = Apply(s.PerfOverlay, patch, sensorType);
+            if (SameSettings(current, next)) return false;
+            s.PerfOverlay = next;
+            return true;
+        });
+        return known;
+    }
+
+    private static bool SameSettings(PerfOverlaySettings a, PerfOverlaySettings b) =>
+        JsonSerializer.Serialize(a, PersistenceJsonContext.Default.PerfOverlaySettings) == JsonSerializer.Serialize(b, PersistenceJsonContext.Default.PerfOverlaySettings);
+
     // Each write decides and commits inside one store lock, so a rejection writes and notifies nothing, whatever races it.
     internal static bool SaveNamed(IConfigStore store, string name) => store.TryUpdate(s =>
     {
@@ -138,9 +170,6 @@ public static class PerfOverlayRoutes
         if (found) s.PerfOverlay = next;
         return found;
     });
-
-    private static bool IsKnownPreset(PerfOverlaySettings normalized, string id) =>
-        PerfOverlayRules.PresetLook(id, normalized.PresetOverrides, normalized.SavedPresets) is not null;
 
     /// <summary>Resets one tab inside one store lock: returns the HTTP status (200, or 409 for data or look on a saved preset); a reset that changes nothing writes and notifies nothing.</summary>
     internal static int ResetPart(IConfigStore store, string part)

@@ -129,4 +129,55 @@ public sealed class PerfOverlayPresetRoutesTests : IDisposable
         Assert.Equal("#00FF00", s.PresetOverrides["detailed"].ValueColor);
         Assert.Equal("#00FF00", s.ValueColor);
     }
+
+    private static Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch Patch(Action<Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch> set)
+    {
+        var patch = new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch();
+        set(patch);
+        return patch;
+    }
+
+    [Fact]
+    public void A_settings_patch_that_changes_nothing_writes_and_notifies_nothing()
+    {
+        Assert.True(PerfOverlayRoutes.ApplyPatch(_store, Patch(p => p.Corner = "top-right")));
+        _changes = 0;
+        Assert.True(PerfOverlayRoutes.ApplyPatch(_store, Patch(p => p.Corner = "top-right")));
+        Assert.True(PerfOverlayRoutes.ApplyPatch(_store, Patch(_ => { })));
+        Assert.True(PerfOverlayRoutes.ApplyPatch(_store, Patch(p => p.Preset = "standard")));
+        Assert.Equal(0, _changes);
+        Assert.True(PerfOverlayRoutes.ApplyPatch(_store, Patch(p => p.Corner = "bottom-left")));
+        Assert.Equal(1, _changes);
+    }
+
+    [Fact]
+    public void An_unknown_preset_is_rejected_inside_the_lock_and_writes_nothing()
+    {
+        Assert.False(PerfOverlayRoutes.ApplyPatch(_store, Patch(p => { p.Preset = "nope"; p.Corner = "bottom-right"; })));
+        Assert.Equal(0, _changes);
+        Assert.Equal("top-left", PerfOverlayRules.Normalized(_store.Load().PerfOverlay).Corner);
+    }
+
+    [Fact]
+    public void Concurrent_identical_patches_change_the_store_once()
+    {
+        Parallel.For(0, 8, _ => PerfOverlayRoutes.ApplyPatch(_store, Patch(p => p.ScalePercent = 150)));
+        Assert.Equal(1, _changes);
+    }
+
+    [Theory]
+    [InlineData(null, "name required")]
+    [InlineData("", null)]
+    [InlineData("   ", null)]
+    [InlineData("Mine", null)]
+    public void A_built_ins_name_must_be_given_and_only_an_explicit_empty_one_clears_it(string? name, string? error)
+    {
+        Assert.Equal(error, PerfOverlayRoutes.BuiltInNameError(name));
+    }
+
+    [Fact]
+    public void An_over_long_built_in_name_is_an_error()
+    {
+        Assert.NotNull(PerfOverlayRoutes.BuiltInNameError(new string('x', PerfOverlayRules.MaxPresetNameLength + 1)));
+    }
 }

@@ -11,7 +11,7 @@ public sealed class FramePacing
     /// <summary>1000 / the 99th percentile frame time in the window; null until the window holds enough frames.</summary>
     public double? Low1Fps { get; init; }
     public double? MedianMs { get; init; }
-    /// <summary>The longest present-to-present interval in ms among the frames of the last <see cref="FramePacingMath.PeakWindowTicks"/>; null when there is none.</summary>
+    /// <summary>The longest present-to-present interval in ms among the frames since the previous read (the last second on the first); null when there is none.</summary>
     public double? PeakMs { get; init; }
 }
 
@@ -21,16 +21,17 @@ internal static class FramePacingMath
     /// <summary>The fewest intervals a 1% low is reported from, so the 99th percentile is not just the single slowest frame.</summary>
     public const int MinIntervalsForLow = 100;
 
-    /// <summary>The window the graph's per-tick peak covers.</summary>
+    /// <summary>How far back the first peak read looks.</summary>
     public const long PeakWindowTicks = TimeSpan.TicksPerSecond;
 
-    /// <summary>The longest gap between consecutive stamps whose later stamp is within <see cref="PeakWindowTicks"/> of the newest; null with fewer than two stamps.</summary>
-    public static double? PeakInterval(ReadOnlySpan<long> ticks)
+    /// <summary>The longest gap between consecutive stamps whose later stamp is after <paramref name="sinceTicks"/> (the last second when it is 0); null when there is none.</summary>
+    public static double? PeakInterval(ReadOnlySpan<long> ticks, long sinceTicks = 0)
     {
         if (ticks.Length < 2) return null;
         var newest = ticks[^1];
+        var from = sinceTicks > 0 ? sinceTicks : newest - PeakWindowTicks;
         long longest = 0;
-        for (var i = ticks.Length - 1; i > 0 && newest - ticks[i] <= PeakWindowTicks; i--)
+        for (var i = ticks.Length - 1; i > 0 && ticks[i] > from; i--)
         {
             var gap = ticks[i] - ticks[i - 1];
             if (gap > longest) longest = gap;

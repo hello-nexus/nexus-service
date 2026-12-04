@@ -47,7 +47,19 @@ public sealed class PerfOverlayDefaultsTests : IDisposable
     private static Nexus.Service.Models.PerfOverlay.PerfOverlayStateDto PerfOverlayRoutes_State(PerfOverlaySettings raw) =>
         Nexus.Service.Routes.PerfOverlayRoutes.State(raw);
 
-    // ---- 2. the standard preset
+    // ---- 2. the Ctrl+Alt+F10 hotkey (the upgrade seeding, once, is pinned in HotkeyServiceTests)
+
+    [Fact]
+    public void A_new_windows_install_gets_the_toggle_hotkey_on_ctrl_alt_f10_as_a_later_default_and_other_platforms_get_none()
+    {
+        var toggle = Nexus.Service.Hotkeys.HotkeyDefaults.Build(macos: false, windows: true).Single(b => b.Id == Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
+        Assert.Equal(Nexus.Service.Hotkeys.HotkeyCombo.Canonicalize("Ctrl+Alt+F10"), toggle.Combo);
+        Assert.True(toggle.Enabled);
+        Assert.Contains(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle, Nexus.Service.Hotkeys.HotkeyDefaults.AddedLater);
+        Assert.DoesNotContain(Nexus.Service.Hotkeys.HotkeyDefaults.Build(macos: true, windows: false), b => b.Id == Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
+    }
+
+    // ---- 3. the standard preset
 
     [Fact]
     public void A_new_install_gets_the_standard_preset_with_its_shipped_look_and_no_override()

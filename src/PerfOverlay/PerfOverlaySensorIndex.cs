@@ -5,9 +5,15 @@ using Nexus.Service.Sensors;
 
 namespace Nexus.Service.PerfOverlay;
 
+public enum PerfSourceKind { Cpu, Memory, Motherboard, Gpu, Storage, Extra }
+
+/// <summary>Where a sensor list comes from, parsed once at index build so a tick does no string work.</summary>
+public readonly record struct PerfSourceRef(PerfSourceKind Kind, string Id = "", string List = "");
+
 /// <summary>One piece of hardware and its sensors, as the picker lists them.</summary>
 public sealed class PerfOverlayHardware
 {
+    public PerfSourceRef Source { get; init; }
     public string Key { get; init; } = "";
     public string Name { get; init; } = "";
     /// <summary>"cpu" | "gpu" | "memory" | "motherboard" | "storage" | "network" | "cooler" | "psu" | "battery" | "controller" | "module".</summary>
@@ -15,16 +21,12 @@ public sealed class PerfOverlayHardware
     public List<HardwareSensor> Sensors { get; init; } = new();
 }
 
-/// <summary>
-/// Sensor id to its hardware source, rebuilt only when asked for (the picker) or when an id the overlay needs is unknown and
-/// hardware may have appeared, so a tick never walks the hardware list. Reading a value then touches one source list per
-/// distinct source the shown items use.
-/// </summary>
+/// <summary>Sensor id to its hardware source, rebuilt only for the picker or when a settings change shows an unknown id; a tick never walks the hardware.</summary>
 public sealed class PerfOverlaySensorIndex
 {
     private const long MinRebuildGapMs = 30_000;
 
-    public sealed record Entry(string SourceKey, string Type, string Name);
+    public sealed record Entry(PerfSourceRef Source, string Type, string Name);
 
     private readonly ISensorProvider _sensors;
     private readonly object _gate = new();
@@ -40,21 +42,21 @@ public sealed class PerfOverlaySensorIndex
     public List<PerfOverlayHardware> Rebuild()
     {
         var hardware = new List<PerfOverlayHardware>();
-        void Add(string key, string name, string kind, IReadOnlyList<HardwareSensor>? sensors)
+        void Add(PerfSourceRef source, string key, string name, string kind, IReadOnlyList<HardwareSensor>? sensors)
         {
             if (sensors is null || sensors.Count == 0) return;
-            hardware.Add(new PerfOverlayHardware { Key = key, Name = name, Kind = kind, Sensors = new List<HardwareSensor>(sensors) });
+            hardware.Add(new PerfOverlayHardware { Source = source, Key = key, Name = name, Kind = kind, Sensors = new List<HardwareSensor>(sensors) });
         }
-        Add("cpu", Safe(() => _sensors.GetCpuModel(), "CPU") ?? "CPU", "cpu", Safe(_sensors.GetCpuSensors));
+        Add(new PerfSourceRef(PerfSourceKind.Cpu), "cpu", Safe(() => _sensors.GetCpuModel(), "CPU") ?? "CPU", "cpu", Safe(_sensors.GetCpuSensors));
         foreach (var gpu in Safe(_sensors.GetGpus) ?? Array.Empty<GpuReadout>())
-            Add("gpu:" + gpu.Id, gpu.Name, "gpu", gpu.Sensors);
-        Add("mem", "Memory", "memory", Safe(_sensors.GetMemorySensors));
-        Add("mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", Safe(_sensors.GetMotherboardSensorsCached));
+            Add(new PerfSourceRef(PerfSourceKind.Gpu, gpu.Id), "gpu:" + gpu.Id, gpu.Name, "gpu", gpu.Sensors);
+        Add(new PerfSourceRef(PerfSourceKind.Memory), "mem", "Memory", "memory", Safe(_sensors.GetMemorySensors));
+        Add(new PerfSourceRef(PerfSourceKind.Motherboard), "mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", Safe(_sensors.GetMotherboardSensorsCached));
         var storage = Safe(() => _sensors.GetStorageComponents(true));
         if (storage is not null)
         {
             foreach (var (key, component) in storage)
-                Add("storage:" + key, component.Name, "storage", component.Sensors);
+                Add(new PerfSourceRef(PerfSourceKind.Storage, key), "storage:" + key, component.Name, "storage", component.Sensors);
         }
         var extras = Safe(_sensors.GetSensorExtras);
         if (extras is not null)
@@ -73,7 +75,7 @@ public sealed class PerfOverlaySensorIndex
         foreach (var h in hardware)
         {
             foreach (var s in h.Sensors)
-                map.TryAdd(s.Id, new Entry(h.Key, s.Type, s.Name));
+                map.TryAdd(s.Id, new Entry(h.Source, s.Type, s.Name));
         }
         lock (_gate)
         {
@@ -88,7 +90,7 @@ public sealed class PerfOverlaySensorIndex
         foreach (var c in components)
         {
             if (c.Sensors.Count > 0)
-                hardware.Add(new PerfOverlayHardware { Key = "extra:" + list + ":" + c.Id, Name = c.Name, Kind = kind, Sensors = new List<HardwareSensor>(c.Sensors) });
+                hardware.Add(new PerfOverlayHardware { Source = new PerfSourceRef(PerfSourceKind.Extra, c.Id, list), Key = "extra:" + list + ":" + c.Id, Name = c.Name, Kind = kind, Sensors = new List<HardwareSensor>(c.Sensors) });
         }
     }
 
@@ -127,11 +129,7 @@ public sealed class PerfOverlaySensorIndex
     }
 }
 
-/// <summary>
-/// The hardware lists one overlay tick reads. Each list is fetched from the provider at most once per tick however many shown
-/// items use it, so metrics and sensors on the same hardware share one read; a list nothing shown uses is never fetched.
-/// The motherboard comes from the cached reader, which leaves the Super I/O refresh to the monitoring pipeline.
-/// </summary>
+/// <summary>The hardware lists one overlay tick reads, each fetched at most once per tick and shared by metrics and sensors; the motherboard comes from the cached reader.</summary>
 public sealed class PerfOverlayTickSources
 {
     private readonly ISensorProvider _sensors;
@@ -145,6 +143,15 @@ public sealed class PerfOverlayTickSources
         _sensors = sensors;
     }
 
+    /// <summary>Starts a new tick: every list is fetched again on first use.</summary>
+    public void Reset()
+    {
+        _cpu = _memory = _mobo = null;
+        _gpus = null;
+        _storage = null;
+        _extras = null;
+    }
+
     public IReadOnlyList<HardwareSensor> Cpu => _cpu ??= _sensors.GetCpuSensors();
     public IReadOnlyList<HardwareSensor> Memory => _memory ??= _sensors.GetMemorySensors();
     public IReadOnlyList<GpuReadout> Gpus => _gpus ??= _sensors.GetGpus();
@@ -152,44 +159,43 @@ public sealed class PerfOverlayTickSources
     private IReadOnlyDictionary<string, StorageComponent> Storage => _storage ??= _sensors.GetStorageComponents(true);
     private SensorExtras Extras => _extras ??= _sensors.GetSensorExtras();
 
-    /// <summary>The sensor list behind a source key of <see cref="PerfOverlaySensorIndex"/>; null when it is gone.</summary>
-    public IReadOnlyList<HardwareSensor>? ListFor(string key)
+    /// <summary>The sensor list behind a parsed source; null when it is gone.</summary>
+    public IReadOnlyList<HardwareSensor>? ListFor(in PerfSourceRef source)
     {
         try
         {
-            if (key == "cpu") return Cpu;
-            if (key == "mem") return Memory;
-            if (key == "mobo") return Motherboard;
-            if (key.StartsWith("gpu:", StringComparison.Ordinal))
+            switch (source.Kind)
             {
-                var id = key[4..];
-                foreach (var g in Gpus)
-                {
-                    if (g.Id == id) return g.Sensors;
-                }
-                return null;
-            }
-            if (key.StartsWith("storage:", StringComparison.Ordinal))
-                return Storage.TryGetValue(key[8..], out var drive) ? drive.Sensors : null;
-            if (key.StartsWith("extra:", StringComparison.Ordinal))
-            {
-                var rest = key[6..];
-                var colon = rest.IndexOf(':');
-                var list = rest[..colon];
-                var id = rest[(colon + 1)..];
-                var components = list switch
-                {
-                    "battery" => Extras.Batteries,
-                    "nic" => Extras.Nics,
-                    "cooler" => Extras.Coolers,
-                    "fan" => Extras.FanSensors,
-                    "psu" => Extras.Psus,
-                    "nvme" => Extras.NvmeStorage,
-                    "ec" => Extras.EmbeddedControllers,
-                    "dimm" => Extras.MemoryModules,
-                    _ => null,
-                };
-                return components?.Find(c => c.Id == id)?.Sensors;
+                case PerfSourceKind.Cpu: return Cpu;
+                case PerfSourceKind.Memory: return Memory;
+                case PerfSourceKind.Motherboard: return Motherboard;
+                case PerfSourceKind.Gpu:
+                    foreach (var g in Gpus)
+                    {
+                        if (g.Id == source.Id) return g.Sensors;
+                    }
+                    return null;
+                case PerfSourceKind.Storage:
+                    return Storage.TryGetValue(source.Id, out var drive) ? drive.Sensors : null;
+                case PerfSourceKind.Extra:
+                    var components = source.List switch
+                    {
+                        "battery" => Extras.Batteries,
+                        "nic" => Extras.Nics,
+                        "cooler" => Extras.Coolers,
+                        "fan" => Extras.FanSensors,
+                        "psu" => Extras.Psus,
+                        "nvme" => Extras.NvmeStorage,
+                        "ec" => Extras.EmbeddedControllers,
+                        "dimm" => Extras.MemoryModules,
+                        _ => null,
+                    };
+                    if (components is null) return null;
+                    foreach (var c in components)
+                    {
+                        if (c.Id == source.Id) return c.Sensors;
+                    }
+                    return null;
             }
         }
         catch

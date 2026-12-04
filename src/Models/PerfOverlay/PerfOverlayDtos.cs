@@ -50,16 +50,16 @@ public sealed class PerfOverlayStateDto
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
-    /// <summary>Percent 0 to 100 of a quarter of the work-area width, inward from the anchored edge; the overlay turns it into pixels.</summary>
+    /// <summary>Percent of a quarter of the work-area width, inward from the anchored edge; the overlay turns it into pixels.</summary>
     public int OffsetX { get; set; }
-    /// <summary>Percent 0 to 100 of a quarter of the work-area height.</summary>
+    /// <summary>Percent of a quarter of the work-area height.</summary>
     public int OffsetY { get; set; }
     public int ScalePercent { get; set; } = 100;
     public string Layout { get; set; } = "stacked";
     public string ValueColor { get; set; } = PerfOverlayPresets.DefaultValueColor;
     public string LabelColor { get; set; } = PerfOverlayPresets.DefaultLabelColor;
     public bool Outline { get; set; } = true;
-    /// <summary>Backing plate opacity in percent; 0 draws none. The plate color is fixed.</summary>
+    /// <summary>Backing plate opacity in percent; zero draws none. The plate color is fixed.</summary>
     public int PlateOpacity { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
@@ -98,9 +98,9 @@ public sealed class PerfOverlaySettingsResponse
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
-    /// <summary>Percent 0 to 100 of a quarter of the work-area width, inward from the anchored edge; the overlay turns it into pixels.</summary>
+    /// <summary>Percent of a quarter of the work-area width, inward from the anchored edge; the overlay turns it into pixels.</summary>
     public int OffsetX { get; set; }
-    /// <summary>Percent 0 to 100 of a quarter of the work-area height.</summary>
+    /// <summary>Percent of a quarter of the work-area height.</summary>
     public int OffsetY { get; set; }
     public int ScalePercent { get; set; } = 100;
     public string Preset { get; set; } = "standard";
@@ -108,7 +108,7 @@ public sealed class PerfOverlaySettingsResponse
     public string ValueColor { get; set; } = PerfOverlayPresets.DefaultValueColor;
     public string LabelColor { get; set; } = PerfOverlayPresets.DefaultLabelColor;
     public bool Outline { get; set; } = true;
-    /// <summary>Backing plate opacity in percent; 0 draws none. The plate color is fixed.</summary>
+    /// <summary>Backing plate opacity in percent; zero draws none. The plate color is fixed.</summary>
     public int PlateOpacity { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
@@ -134,7 +134,7 @@ public sealed class PerfOverlayPresetDto
     public bool BuiltIn { get; set; }
     /// <summary>Null for a built-in the user has not renamed (the dashboard localizes its name from the id).</summary>
     public string? Name { get; set; }
-    /// <summary>The effective look: a built-in's override if it has one, else the built-in. Items are the on ones only.</summary>
+    /// <summary>The effective look: a built-in's override if it has one, else the built-in. Items are the shown ones.</summary>
     public PerfOverlayLook Config { get; set; } = new();
 }
 
@@ -145,7 +145,7 @@ public sealed class PerfOverlaySettingsPatch
     public string? DisplayId { get; set; }
     public bool? HideFromCapture { get; set; }
     public string? Corner { get; set; }
-    /// <summary>Percent 0 to 100 (see the GET body).</summary>
+    /// <summary>Percent (see the GET body).</summary>
     public int? OffsetX { get; set; }
     public int? OffsetY { get; set; }
     public int? ScalePercent { get; set; }
@@ -201,7 +201,7 @@ public sealed class PerfOverlayHardwareSource
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Kind { get; set; } = "";
-    /// <summary>The short group a new item's label starts with: GPU, CPU, RAM, MB, DISK, NET, else the first 6 characters of the name.</summary>
+    /// <summary>The short group a new item's label starts with: GPU, CPU, RAM, MB, DISK, NET, else the first characters of the name.</summary>
     public string Group { get; set; } = "";
     public List<PerfOverlaySensorSource> Sensors { get; set; } = new();
 }

@@ -15,7 +15,7 @@ public sealed class PerfOverlaySettings
     public bool HideFromCapture { get; set; }
     /// <summary>"top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right".</summary>
     public string Corner { get; set; } = "top-left";
-    /// <summary>Inward offset from the anchored edges in percent, 0 to 100; 100 is a quarter of the work-area width (X) or height (Y).</summary>
+    /// <summary>Inward offset from the anchored edges in percent of a quarter of the work-area width (X) or height (Y).</summary>
     public int OffsetX { get; set; }
     public int OffsetY { get; set; }
     public int ScalePercent { get; set; } = 100;
@@ -28,11 +28,11 @@ public sealed class PerfOverlaySettings
     public string ValueColor { get; set; } = "#FF8A1F";
     public string LabelColor { get; set; } = "#C9CED8";
     public bool Outline { get; set; } = true;
-    /// <summary>Backing plate opacity in percent: 0 draws no plate (the default), up to 100. The plate color is fixed.</summary>
+    /// <summary>Backing plate opacity in percent; zero draws no plate. The plate color is fixed.</summary>
     public int PlateOpacity { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
-    /// <summary>The shown items in order; null on a new install or a config from the first version, which reads as the standard preset's shipped items.</summary>
+    /// <summary>The shown items in order; null on a new install, which reads as the standard preset's shipped items.</summary>
     public List<PerfOverlayItem>? Items { get; set; }
 
     public List<PerfOverlaySavedPreset> SavedPresets { get; set; } = new();
@@ -49,7 +49,7 @@ public sealed class PerfOverlayItem
 {
     /// <summary>A short stable row id, unique within the list.</summary>
     public string Id { get; set; } = "";
-    /// <summary>The line label (up to 6 characters, may be empty for an unlabeled line); consecutive items with the same label share a line.</summary>
+    /// <summary>The line label, short and possibly empty for an unlabeled line; consecutive items with the same label share a line.</summary>
     public string? Label { get; set; }
     /// <summary>A catalog metric id (frame stats, cpu.cores, the auto-resolved hardware metrics): the Auto source, used when <see cref="Sensor"/> is null. At least one of the two is set.</summary>
     public string? Metric { get; set; }
@@ -69,7 +69,7 @@ public sealed class PerfOverlayLook
     public string ValueColor { get; set; } = "#FF8A1F";
     public string LabelColor { get; set; } = "#C9CED8";
     public bool Outline { get; set; } = true;
-    /// <summary>Backing plate opacity in percent: 0 draws no plate (the default), up to 100. The plate color is fixed.</summary>
+    /// <summary>Backing plate opacity in percent; zero draws no plate. The plate color is fixed.</summary>
     public int PlateOpacity { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";

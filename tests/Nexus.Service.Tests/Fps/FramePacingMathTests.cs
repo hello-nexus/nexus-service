@@ -106,4 +106,36 @@ public class FramePacingMathTests
         Assert.Null(FramePacingMath.PeakInterval(Array.Empty<long>()));
         Assert.Null(FramePacingMath.PeakInterval(new long[] { 5 }));
     }
+
+    [Fact]
+    public void A_late_read_still_sees_a_spike_that_landed_after_the_last_second_of_the_gap()
+    {
+        // Reads 1.3 s apart: the 150 ms frame ends 1.15 s before the newest present, past a fixed one-second window.
+        var ticks = Run(120, 4, stutterAtSeconds: 2.85, stutterMs: 150);
+        var newest = ticks[^1];
+        var previousRead = newest - (long)(1.3 * TimeSpan.TicksPerSecond);
+        Assert.InRange(FramePacingMath.PeakInterval(ticks)!.Value, 8, 9);
+        Assert.InRange(FramePacingMath.PeakInterval(ticks, previousRead)!.Value, 149, 151);
+    }
+
+    [Fact]
+    public void Peaks_read_in_sequence_cover_every_frame_once()
+    {
+        var ticks = Run(120, 6, stutterAtSeconds: 3.2, stutterMs: 200);
+        long Stamp(double seconds) => ticks.Last(t => t <= (long)(seconds * TimeSpan.TicksPerSecond));
+        var firstRead = Stamp(3.0);
+        var secondRead = Stamp(4.4);
+        var up = ticks.Where(t => t <= secondRead).ToArray();
+        Assert.InRange(FramePacingMath.PeakInterval(up, firstRead)!.Value, 199, 201);
+        // The next read, whose window starts where this one ended, does not see it again.
+        var later = ticks.ToArray();
+        Assert.InRange(FramePacingMath.PeakInterval(later, secondRead)!.Value, 8, 9);
+    }
+
+    [Fact]
+    public void Nothing_new_since_the_last_read_has_no_peak()
+    {
+        var ticks = Run(60, 2);
+        Assert.Null(FramePacingMath.PeakInterval(ticks, ticks[^1]));
+    }
 }

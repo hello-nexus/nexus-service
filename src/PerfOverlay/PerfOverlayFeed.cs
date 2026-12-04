@@ -40,7 +40,21 @@ public sealed class PerfOverlayFeed
         _store = store;
         _focus = focus;
         _catalog = catalog;
-        _store.OnChanged += UpdateDemand;
+        _tick = new PerfOverlayTickSources(sensors);
+        _store.OnChanged += OnSettingsChanged;
+    }
+
+    // The normalized settings block, built once per settings change so a tick only reads the cached shown items.
+    private sealed record Compiled(bool Enabled, PerfOverlayItem[] Items, Needs Needs, bool WantsFps);
+
+    private readonly object _readGate = new();
+    private readonly PerfOverlayTickSources _tick;
+    private Compiled? _compiled;
+
+    private void OnSettingsChanged()
+    {
+        lock (_readGate) _compiled = null;
+        UpdateDemand();
     }
 
     /// <summary>Asks for fps capture while the overlay is on and something it shows reads fps.</summary>
@@ -48,33 +62,53 @@ public sealed class PerfOverlayFeed
     {
         try
         {
-            ApplyDemand(PerfOverlayRules.Normalized(_store.Load().PerfOverlay));
+            lock (_readGate) _ = Current();
         }
         catch { }
     }
 
-    private void ApplyDemand(PerfOverlaySettings normalized) =>
-        _fps.SetDemand(FpsDemandSource, normalized.Enabled && PerfOverlayRules.WantsFps(normalized));
+    private Compiled Current()
+    {
+        if (_compiled is { } cached) return cached;
+        var s = PerfOverlayRules.Normalized(_store.Load().PerfOverlay);
+        var items = s.Items!.ToArray();
+        // A settings change is the moment a sensor id the index does not know may have appeared; the tick never rebuilds it.
+        foreach (var item in items)
+        {
+            if (item.Sensor is { } sensor) SensorIndex.Find(sensor);
+        }
+        var compiled = new Compiled(s.Enabled, items, Needs.Of(items), PerfOverlayRules.WantsFps(s));
+        _fps.SetDemand(FpsDemandSource, compiled.Enabled && compiled.WantsFps);
+        _compiled = compiled;
+        return compiled;
+    }
 
     public PerfOverlayFeedResponse Read()
     {
-        var root = _store.Load();
-        var s = PerfOverlayRules.Normalized(root.PerfOverlay);
-        ApplyDemand(s);
+        lock (_readGate)
+        {
+            return ReadLocked();
+        }
+    }
+
+    private PerfOverlayFeedResponse ReadLocked()
+    {
+        var compiled = Current();
         var response = new PerfOverlayFeedResponse();
-        if (!s.Enabled)
+        if (!compiled.Enabled)
             return response;
 
         response.Game = FocusedIsGame();
-        var items = s.Items!;
-        var needs = Needs.Of(items);
+        var items = compiled.Items;
+        var needs = compiled.Needs;
 
         // One read per hardware list per tick, shared by metrics and sensors; a list no shown item uses is never read.
-        var tick = new PerfOverlayTickSources(_sensors);
+        var tick = _tick;
+        tick.Reset();
         var cpu = needs.Cpu ? tick.Cpu : null;
         var gpu = needs.Gpu ? SummarySensors.PrimaryGpu(tick.Gpus) : null;
         var memory = needs.Memory ? tick.Memory : null;
-        var rules = needs.TempLevels ? root.Diagnostics?.SensorAlerts : null;
+        var rules = needs.TempLevels ? _store.Load().Diagnostics?.SensorAlerts : null;
         var sources = new PerfOverlayReadings.Sources(
             cpu,
             gpu?.Sensors,
@@ -120,7 +154,8 @@ public sealed class PerfOverlayFeed
     private PerfOverlayReading ReadSensor(string sensorId, PerfOverlayTickSources tick)
     {
         var reading = new PerfOverlayReading();
-        if (SensorIndex.Find(sensorId) is not { } entry || tick.ListFor(entry.SourceKey) is not { } list) return reading;
+        // A sensor the index does not know has no reading; only a settings change or the picker rebuilds the index.
+        if (SensorIndex.Find(sensorId, allowRebuild: false) is not { } entry || tick.ListFor(entry.Source) is not { } list) return reading;
         foreach (var sensor in list)
         {
             if (sensor.Id != sensorId) continue;
@@ -150,7 +185,7 @@ public sealed class PerfOverlayFeed
     {
         public bool TempLevels => CpuTemp || GpuTemp;
 
-        public static Needs Of(List<PerfOverlayItem> items)
+        public static Needs Of(PerfOverlayItem[] items)
         {
             bool cpu = false, gpu = false, memory = false, cpuTemp = false, gpuTemp = false, fps = false, graph = false;
             foreach (var item in items)
