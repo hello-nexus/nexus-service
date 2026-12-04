@@ -21,7 +21,8 @@ public sealed class Slv3StrimerAnimation
 {
     public required byte[] Frames { get; init; }
     public required int FrameCount { get; init; }
-    public required double IntervalMs { get; init; }
+    /// <summary>Whole firmware ticks per frame; see <see cref="Slv3RgbFrame.BuildPackets"/> for why it is never fractional.</summary>
+    public required int IntervalTicks { get; init; }
 }
 
 /// <summary>
@@ -33,7 +34,7 @@ public static partial class Slv3StrimerEffects
 {
     public const int SpeedLevels = 5;
 
-    private static readonly double[] SpeedMultiplier = { 7.0, 6.0, 5.0, 4.0, 3.0 };
+    private static readonly int[] SpeedMultiplier = { 7, 6, 5, 4, 3 };
 
     private static readonly (int Lanes, int LedsPerLane)[] ValidGeometries =
     {
@@ -142,7 +143,8 @@ public static partial class Slv3StrimerEffects
         return resolved;
     }
 
-    internal static double ScaledInterval(int speed, double baseMs) => baseMs * SpeedMultiplier[speed];
+    /// <summary>Whole-tick interval for a speed level; <paramref name="baseTicks"/> is whole so every speed multiplier yields a whole count.</summary>
+    internal static int ScaledInterval(int speed, int baseTicks) => baseTicks * SpeedMultiplier[speed];
 
     /// <summary>Shared per-effect render state: geometry, user intent and resolved colors.</summary>
     private readonly struct EffectContext

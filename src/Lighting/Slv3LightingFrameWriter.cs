@@ -44,7 +44,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     // Static single-frame animation: the interval only matters if the
     // firmware were looping multiple frames, which direct mode never sends.
-    private const int IntervalMs = 100;
+    private const int IntervalTicks = 100;
 
     // Floor between two upload attempts of a Strimer's pre-rendered animation:
     // a max-size upload is dozens of RF payloads, so a brightness drag sends
@@ -292,7 +292,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // first) keeps later ticks inside a window's join range.
         if (pushMac is not null)
         {
-            var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalMs, out var sentEffectIndexHex);
+            var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalTicks, out var sentEffectIndexHex);
             livePushed = pushed;
             // Stamped on failure too, or a failing chain stays oldest and takes every slot.
             _lastPushTicks[pushMac] = nowTicks;
@@ -634,7 +634,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     // Starts at the chain's remembered divisor and steps down while the firmware cap refuses the payload.
-    internal async Task<bool> UploadWindowAsync(string macHex, ChainRolling st, byte[] full, int ledCount, long firstFrame, int startDivisor, double interval, long windowId = -1, int frames = WindowFrames)
+    internal async Task<bool> UploadWindowAsync(string macHex, ChainRolling st, byte[] full, int ledCount, long firstFrame, int startDivisor, int interval, long windowId = -1, int frames = WindowFrames)
     {
         var result = Slv3Hub.WindowUploadResult.TooLarge;
         var used = startDivisor;
@@ -848,7 +848,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
-    private double WindowInterval => WindowIntervalTicks * _windowStretch;
+    private int WindowInterval => WindowIntervalTicks * _windowStretch;
 
     private int Frames => _planFrames;
 
@@ -1335,7 +1335,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             colors[i] = new RgbColor(payload[o], payload[o + 1], payload[o + 2]);
         }
-        if (_hub.SendRgbFrame(macHex, colors, PassThroughBrightnessPercent, IntervalMs, out var effectIndexHex))
+        if (_hub.SendRgbFrame(macHex, colors, PassThroughBrightnessPercent, IntervalTicks, out var effectIndexHex))
         {
             _lastSent[macHex] = (ComputeHash(colors), effectIndexHex);
             _presetBaseSent.Remove(macHex);
@@ -1682,7 +1682,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         Slv3StrimerAnimation animation;
         if (brightnessPercent == 0)
         {
-            animation = new Slv3StrimerAnimation { Frames = new byte[ledCount * 3], FrameCount = 1, IntervalMs = IntervalMs };
+            animation = new Slv3StrimerAnimation { Frames = new byte[ledCount * 3], FrameCount = 1, IntervalTicks = IntervalTicks };
         }
         else
         {
@@ -1704,13 +1704,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 {
                     DeviceColorAdjust.ReorderChannels(presetOrder, ref permuted[i], ref permuted[i + 1], ref permuted[i + 2]);
                 }
-                animation = new Slv3StrimerAnimation { Frames = permuted, FrameCount = animation.FrameCount, IntervalMs = animation.IntervalMs };
+                animation = new Slv3StrimerAnimation { Frames = permuted, FrameCount = animation.FrameCount, IntervalTicks = animation.IntervalTicks };
             }
         }
 
         _lastPushTicks[macHex] = nowTicks;
         if (_hub.SendRgbAnimation(
-                macHex, animation.Frames, ledCount, animation.FrameCount, animation.IntervalMs, brightnessPercent, out var sentEffectIndexHex))
+                macHex, animation.Frames, ledCount, animation.FrameCount, animation.IntervalTicks, brightnessPercent, out var sentEffectIndexHex))
         {
             _lastSent[macHex] = (sig, sentEffectIndexHex);
             _presetBaseSent[macHex] = baseSig;
