@@ -406,7 +406,7 @@ public static class AppRoutes
             }
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.
-            if (!limiter.TryAcquire(body.AppId))
+            if (!limiter.TryAcquire(AppDispatchRateLimiter.BucketFor(body.AppId, body.Args)))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "rate limit exceeded" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 429);
