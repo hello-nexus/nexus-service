@@ -27,9 +27,10 @@ public sealed class PerfOverlaySettings
     public string ValueColor { get; set; } = "#FF8A1F";
     public string LabelColor { get; set; } = "#C9CED8";
     public bool Outline { get; set; } = true;
-    public bool Plate { get; set; }
-    public int PlateOpacity { get; set; } = 60;
-    public string PlateColor { get; set; } = "#000000";
+    /// <summary>Backing plate opacity in percent: 0 draws no plate (the default), up to 100. The plate color is fixed.</summary>
+    public int PlateOpacity { get; set; }
+    /// <summary>Read only from a config written when the plate had an on switch (off becomes opacity 0); never written.</summary>
+    public bool? Plate { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
     /// <summary>The full catalog in the user's order once normalized; null on a config written before the item list existed, which the first read derives from the legacy flags.</summary>
@@ -80,9 +81,10 @@ public sealed class PerfOverlayLook
     public string ValueColor { get; set; } = "#FF8A1F";
     public string LabelColor { get; set; } = "#C9CED8";
     public bool Outline { get; set; } = true;
-    public bool Plate { get; set; }
-    public int PlateOpacity { get; set; } = 60;
-    public string PlateColor { get; set; } = "#000000";
+    /// <summary>Backing plate opacity in percent: 0 draws no plate (the default), up to 100. The plate color is fixed.</summary>
+    public int PlateOpacity { get; set; }
+    /// <summary>Read only from a config written when the plate had an on switch (off becomes opacity 0); never written.</summary>
+    public bool? Plate { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
 }

@@ -31,7 +31,8 @@ public class PerfOverlayRulesTests
         Assert.Equal(Ids(PerfOverlayPresets.BuiltIn("standard")!.Items), Ids(s.Items!));
         Assert.Equal("stacked", s.Layout);
         Assert.True(s.Outline && s.ThresholdColors);
-        Assert.False(s.Plate);
+        Assert.Equal(0, s.PlateOpacity);
+        Assert.Null(s.Plate);
         Assert.False(s.HideFromCapture);
     }
 
@@ -267,7 +268,7 @@ public class PerfOverlayRulesTests
         string[] Metrics(PerfOverlayLook l) => l.Items.Select(i => i.Metric!).ToArray();
         var fps = PerfOverlayPresets.BuiltIn("fps")!;
         Assert.Equal(new[] { "fps" }, Metrics(fps));
-        Assert.False(fps.Plate);
+        Assert.Equal(0, fps.PlateOpacity);
 
         var frames = PerfOverlayPresets.BuiltIn("frames")!;
         Assert.Equal(new[] { "fps", "fps.low1", "fps.avg", "frametime" }, Metrics(frames));
@@ -276,7 +277,6 @@ public class PerfOverlayRulesTests
 
         var strip = PerfOverlayPresets.BuiltIn("strip")!;
         Assert.Equal("strip", strip.Layout);
-        Assert.True(strip.Plate);
         Assert.Equal(60, strip.PlateOpacity);
         Assert.Equal(new[] { "fps", "fps.low1", "frametime", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram" }, Metrics(strip));
         Assert.Equal("VRAM", strip.Items[^1].Label);
@@ -284,7 +284,7 @@ public class PerfOverlayRulesTests
 
         var standard = PerfOverlayPresets.BuiltIn("standard")!;
         Assert.Equal("stacked", standard.Layout);
-        Assert.False(standard.Plate);
+        Assert.Equal(0, standard.PlateOpacity);
         Assert.Equal(new[] { "gpu.temp", "gpu.load", "gpu.clock", "gpu.power", "cpu.temp", "cpu.load", "cpu.clock", "cpu.power", "ram.used", "fps", "fps.low1", "fps.avg", "frametime" }, Metrics(standard));
         Assert.Equal(new[] { "GPU", "GPU", "GPU", "GPU", "CPU", "CPU", "CPU", "CPU", "RAM", "FPS", "FPS", "FPS", "FPS" }, standard.Items.Select(i => i.Label));
 
@@ -462,10 +462,11 @@ public class PerfOverlayRulesTests
     [Fact]
     public void A_first_version_config_with_nothing_off_becomes_the_standard_preset_and_keeps_the_plate()
     {
-        var s = PerfOverlayRules.Normalized(new PerfOverlaySettings { ShowGpu = true, ShowCpu = true, Plate = true, Corner = "bottom-left" });
+        var s = PerfOverlayRules.Normalized(new PerfOverlaySettings { ShowGpu = true, ShowCpu = true, Plate = true, PlateOpacity = 45, Corner = "bottom-left" });
         Assert.Equal("standard", s.Preset);
         Assert.Equal(PerfOverlayPresets.BuiltIn("standard")!.Items.Count, s.Items!.Count);
-        Assert.True(s.Plate);
+        Assert.Equal(45, s.PlateOpacity);
+        Assert.Null(s.Plate);
         Assert.Equal("bottom-left", s.Corner);
     }
 
@@ -494,6 +495,55 @@ public class PerfOverlayRulesTests
         Assert.Equal(expected, Ids(s.Items!));
         Assert.Equal("standard", s.Preset);
         Assert.Equal(expected, Ids(s.PresetOverrides["standard"].Items));
+    }
+
+    [Fact]
+    public void The_plate_on_switch_migrates_off_to_zero_and_on_keeps_its_opacity_for_the_look_saved_presets_and_overrides()
+    {
+        var off = PerfOverlayRules.NormalizedLook(new PerfOverlayLook { Plate = false, PlateOpacity = 70, Items = PerfOverlayPresets.BuiltIn("fps")!.Items });
+        var on = PerfOverlayRules.NormalizedLook(new PerfOverlayLook { Plate = true, PlateOpacity = 35, Items = PerfOverlayPresets.BuiltIn("fps")!.Items });
+        var onWithoutOpacity = PerfOverlayRules.NormalizedLook(new PerfOverlayLook { Plate = true, PlateOpacity = 0, Items = PerfOverlayPresets.BuiltIn("fps")!.Items });
+        Assert.Equal((0, 35, 60), (off.PlateOpacity, on.PlateOpacity, onWithoutOpacity.PlateOpacity));
+        Assert.All(new[] { off, on, onWithoutOpacity }, l => Assert.Null(l.Plate));
+
+        var s = PerfOverlayRules.Normalized(new PerfOverlaySettings
+        {
+            Preset = "u-1",
+            Items = PerfOverlayPresets.BuiltIn("fps")!.Items,
+            Plate = true,
+            PlateOpacity = 50,
+            SavedPresets = new List<PerfOverlaySavedPreset> { new() { Id = "u-1", Name = "Mine", Config = new PerfOverlayLook { Plate = false, PlateOpacity = 80, Items = PerfOverlayPresets.BuiltIn("fps")!.Items } } },
+            PresetOverrides = new Dictionary<string, PerfOverlayLook> { ["frames"] = new PerfOverlayLook { Plate = true, PlateOpacity = 40, Items = PerfOverlayPresets.BuiltIn("frames")!.Items } },
+        });
+        Assert.Equal(50, s.PlateOpacity);
+        Assert.Equal(50, s.SavedPresets.Single().Config.PlateOpacity);
+        Assert.Equal(40, s.PresetOverrides["frames"].PlateOpacity);
+        Assert.Null(s.Plate);
+    }
+
+    [Fact]
+    public void A_stored_plate_color_is_dropped_and_the_plate_fields_roundtrip_through_the_file()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "perf-ovl-plate-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var file = Path.Combine(dir, "settings.json");
+            File.WriteAllText(file, "{\"schemaVersion\": " + NexusSettings.CurrentSchemaVersion
+                + ", \"perfOverlay\": {\"preset\":\"fps\",\"plate\":true,\"plateOpacity\":55,\"plateColor\":\"#FF0000\",\"items\":[{\"id\":\"fps\",\"metric\":\"fps\",\"label\":\"FPS\",\"show\":\"number\"}]}}");
+            using var store = new JsonConfigStore(file);
+            var s = PerfOverlayRules.Normalized(store.Load().PerfOverlay);
+            Assert.Equal(55, s.PlateOpacity);
+            var response = PerfOverlayRoutes.ToResponse(store.Load().PerfOverlay, new Dictionary<string, bool>());
+            var json = System.Text.Json.JsonSerializer.Serialize(response, Nexus.Service.Serialization.AppJsonContext.Default.PerfOverlaySettingsResponse);
+            Assert.DoesNotContain("plateColor", json);
+            Assert.DoesNotContain("\"plate\":", json);
+            Assert.Contains("\"plateOpacity\":55", json);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
+        }
     }
 
     [Fact]
@@ -527,12 +577,12 @@ public class PerfOverlayRulesTests
     public void Resetting_look_restores_the_built_ins_look_and_leaves_the_items()
     {
         var applied = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "detailed" });
-        var edited = PerfOverlayRoutes.Apply(applied, new PerfOverlaySettingsPatch { ValueColor = "#00FF00", GraphSize = "small", Plate = false, Items = new List<PerfOverlayItem> { M("fps") } });
+        var edited = PerfOverlayRoutes.Apply(applied, new PerfOverlaySettingsPatch { ValueColor = "#00FF00", GraphSize = "small", PlateOpacity = 0, Items = new List<PerfOverlayItem> { M("fps") } });
         var reset = PerfOverlayRoutes.ResetPart(edited, "look", out _, out var changed);
         Assert.True(changed);
         Assert.Equal(PerfOverlayPresets.DefaultValueColor, reset.ValueColor);
         Assert.Equal("large", reset.GraphSize);
-        Assert.True(reset.Plate);
+        Assert.Equal(70, reset.PlateOpacity);
         Assert.Equal(new[] { "fps" }, Ids(reset.Items!));
         Assert.Equal(new[] { "fps" }, Ids(reset.PresetOverrides["detailed"].Items));
     }
@@ -627,11 +677,11 @@ public class PerfOverlayRulesTests
         Assert.Equal("stacked", other.Layout);
         var back = PerfOverlayRoutes.Apply(other, new PerfOverlaySettingsPatch { Preset = id });
         Assert.Equal("strip", back.Layout);
-        var edited = PerfOverlayRoutes.Apply(back, new PerfOverlaySettingsPatch { Plate = false });
-        Assert.False(edited.SavedPresets.Single().Config.Plate);
+        var edited = PerfOverlayRoutes.Apply(back, new PerfOverlaySettingsPatch { PlateOpacity = 25 });
+        Assert.Equal(25, edited.SavedPresets.Single().Config.PlateOpacity);
         Assert.False(edited.PresetOverrides.ContainsKey("strip"));
         var reselected = PerfOverlayRoutes.Apply(PerfOverlayRoutes.Apply(edited, new PerfOverlaySettingsPatch { Preset = "fps" }), new PerfOverlaySettingsPatch { Preset = id });
-        Assert.False(reselected.Plate);
+        Assert.Equal(25, reselected.PlateOpacity);
     }
 
     [Fact]

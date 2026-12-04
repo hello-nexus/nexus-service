@@ -56,9 +56,8 @@ public sealed class PerfOverlayStateDto
     public string ValueColor { get; set; } = PerfOverlayPresets.DefaultValueColor;
     public string LabelColor { get; set; } = PerfOverlayPresets.DefaultLabelColor;
     public bool Outline { get; set; } = true;
-    public bool Plate { get; set; }
-    public int PlateOpacity { get; set; } = 60;
-    public string PlateColor { get; set; } = "#000000";
+    /// <summary>Backing plate opacity in percent; 0 draws none. The plate color is fixed.</summary>
+    public int PlateOpacity { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
     /// <summary>The shown items in order, each with what the overlay needs to draw it.</summary>
@@ -104,9 +103,8 @@ public sealed class PerfOverlaySettingsResponse
     public string ValueColor { get; set; } = PerfOverlayPresets.DefaultValueColor;
     public string LabelColor { get; set; } = PerfOverlayPresets.DefaultLabelColor;
     public bool Outline { get; set; } = true;
-    public bool Plate { get; set; }
-    public int PlateOpacity { get; set; } = 60;
-    public string PlateColor { get; set; } = "#000000";
+    /// <summary>Backing plate opacity in percent; 0 draws none. The plate color is fixed.</summary>
+    public int PlateOpacity { get; set; }
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
     public List<PerfOverlayItem> Items { get; set; } = new();
@@ -151,9 +149,7 @@ public sealed class PerfOverlaySettingsPatch
     public string? ValueColor { get; set; }
     public string? LabelColor { get; set; }
     public bool? Outline { get; set; }
-    public bool? Plate { get; set; }
     public int? PlateOpacity { get; set; }
-    public string? PlateColor { get; set; }
     public bool? ThresholdColors { get; set; }
     public string? GraphSize { get; set; }
     /// <summary>Replaces the whole list.</summary>

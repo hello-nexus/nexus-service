@@ -237,9 +237,7 @@ public static class PerfOverlayRoutes
             ValueColor = s.ValueColor,
             LabelColor = s.LabelColor,
             Outline = s.Outline,
-            Plate = s.Plate,
             PlateOpacity = s.PlateOpacity,
-            PlateColor = s.PlateColor,
             ThresholdColors = s.ThresholdColors,
             GraphSize = s.GraphSize,
             Items = StateItems(s.Items!, sensorType),
@@ -294,9 +292,7 @@ public static class PerfOverlayRoutes
         if (patch.ValueColor is not null) s.ValueColor = patch.ValueColor;
         if (patch.LabelColor is not null) s.LabelColor = patch.LabelColor;
         if (patch.Outline is { } outline) s.Outline = outline;
-        if (patch.Plate is { } plate) s.Plate = plate;
         if (patch.PlateOpacity is { } opacity) s.PlateOpacity = opacity;
-        if (patch.PlateColor is not null) s.PlateColor = patch.PlateColor;
         if (patch.ThresholdColors is { } thresholds) s.ThresholdColors = thresholds;
         if (patch.GraphSize is not null) s.GraphSize = patch.GraphSize;
         if (patch.Items is not null) s.Items = patch.Items;
@@ -356,9 +352,7 @@ public static class PerfOverlayRoutes
             ValueColor = s.ValueColor,
             LabelColor = s.LabelColor,
             Outline = s.Outline,
-            Plate = s.Plate,
             PlateOpacity = s.PlateOpacity,
-            PlateColor = s.PlateColor,
             ThresholdColors = s.ThresholdColors,
             GraphSize = s.GraphSize,
             Items = s.Items!,

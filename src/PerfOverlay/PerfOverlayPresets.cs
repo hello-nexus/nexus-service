@@ -15,7 +15,6 @@ public static class PerfOverlayPresets
     public const string Default = "standard";
     public const string DefaultValueColor = "#FF8A1F";
     public const string DefaultLabelColor = "#C9CED8";
-    public const string DefaultPlateColor = "#000000";
 
     public static readonly string[] BuiltInIds = { "fps", "frames", "strip", "standard", "detailed" };
 
@@ -47,16 +46,14 @@ public static class PerfOverlayPresets
         return items;
     }
 
-    private static PerfOverlayLook Look(string layout, PerfOverlayItem[] items, bool plate = false, int plateOpacity = 60, string graphSize = "medium") => new()
+    private static PerfOverlayLook Look(string layout, PerfOverlayItem[] items, int plateOpacity = 0, string graphSize = "medium") => new()
     {
         Layout = layout,
         Items = new List<PerfOverlayItem>(items),
         ValueColor = DefaultValueColor,
         LabelColor = DefaultLabelColor,
         Outline = true,
-        Plate = plate,
         PlateOpacity = plateOpacity,
-        PlateColor = DefaultPlateColor,
         ThresholdColors = true,
         GraphSize = graphSize,
     };
@@ -66,7 +63,7 @@ public static class PerfOverlayPresets
     {
         "fps" => Look("stacked", Items("fps")),
         "frames" => Look("stacked", Items("fps", "fps.low1", "fps.avg", "frametime:graph")),
-        "strip" => Look("strip", Items("fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram@VRAM"), plate: true, plateOpacity: 60),
+        "strip" => Look("strip", Items("fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram@VRAM"), plateOpacity: 60),
         "standard" => Look("stacked", Items(
             "gpu.temp", "gpu.load", "gpu.clock", "gpu.power",
             "cpu.temp", "cpu.load", "cpu.clock", "cpu.power",
@@ -76,7 +73,7 @@ public static class PerfOverlayPresets
             "cpu.load:bar", "cpu.temp", "cpu.clock", "cpu.power", "cpu.cores:bar",
             "ram.used:bar",
             "fps", "fps.low1", "fps.avg", "frametime:graph",
-            "system.time"), plate: true, plateOpacity: 70, graphSize: "large"),
+            "system.time"), plateOpacity: 70, graphSize: "large"),
         _ => null,
     };
 

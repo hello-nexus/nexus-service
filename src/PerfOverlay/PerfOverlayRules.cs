@@ -60,9 +60,7 @@ public static partial class PerfOverlayRules
             ValueColor = look.ValueColor,
             LabelColor = look.LabelColor,
             Outline = look.Outline,
-            Plate = look.Plate,
             PlateOpacity = look.PlateOpacity,
-            PlateColor = look.PlateColor,
             ThresholdColors = look.ThresholdColors,
             GraphSize = look.GraphSize,
             Items = look.Items,
@@ -121,7 +119,6 @@ public static partial class PerfOverlayRules
         Outline = s.Outline,
         Plate = s.Plate,
         PlateOpacity = s.PlateOpacity,
-        PlateColor = s.PlateColor,
         ThresholdColors = s.ThresholdColors,
         GraphSize = s.GraphSize,
     };
@@ -135,11 +132,17 @@ public static partial class PerfOverlayRules
         s.ValueColor = l.ValueColor;
         s.LabelColor = l.LabelColor;
         s.Outline = l.Outline;
-        s.Plate = l.Plate;
+        s.Plate = null;
         s.PlateOpacity = l.PlateOpacity;
-        s.PlateColor = l.PlateColor;
         s.ThresholdColors = l.ThresholdColors;
         s.GraphSize = l.GraphSize;
+    }
+
+    /// <summary>The plate opacity of a look, 0 to 100. A look from before the plate had a single slider (it carries the old on switch) migrates: off is 0, on keeps its opacity (60, the old default, when none was stored).</summary>
+    private static int PlateOpacityOf(PerfOverlayLook l)
+    {
+        if (l.Plate is not { } on) return Math.Clamp(l.PlateOpacity, 0, 100);
+        return on ? (l.PlateOpacity > 0 ? Math.Clamp(l.PlateOpacity, 0, 100) : 60) : 0;
     }
 
     public static PerfOverlayLook NormalizedLook(PerfOverlayLook? source, Func<string, string?>? sensorType = null)
@@ -152,9 +155,7 @@ public static partial class PerfOverlayRules
             ValueColor = Color(l.ValueColor) ?? PerfOverlayPresets.DefaultValueColor,
             LabelColor = Color(l.LabelColor) ?? PerfOverlayPresets.DefaultLabelColor,
             Outline = l.Outline,
-            Plate = l.Plate,
-            PlateOpacity = Math.Clamp(l.PlateOpacity, 0, 100),
-            PlateColor = Color(l.PlateColor) ?? PerfOverlayPresets.DefaultPlateColor,
+            PlateOpacity = PlateOpacityOf(l),
             ThresholdColors = l.ThresholdColors,
             GraphSize = Array.IndexOf(GraphSizes, l.GraphSize) >= 0 ? l.GraphSize : "medium",
         };
@@ -237,7 +238,7 @@ public static partial class PerfOverlayRules
     public static bool SameLook(PerfOverlayLook a, PerfOverlayLook b)
     {
         if (a.Layout != b.Layout || a.ValueColor != b.ValueColor || a.LabelColor != b.LabelColor || a.Outline != b.Outline
-            || a.Plate != b.Plate || a.PlateOpacity != b.PlateOpacity || a.PlateColor != b.PlateColor
+            || a.PlateOpacity != b.PlateOpacity
             || a.ThresholdColors != b.ThresholdColors || a.GraphSize != b.GraphSize)
         {
             return false;
@@ -312,6 +313,7 @@ public static partial class PerfOverlayRules
     {
         var look = PerfOverlayPresets.BuiltIn(PerfOverlayPresets.Default)!;
         look.Plate = s.Plate;
+        look.PlateOpacity = s.PlateOpacity;
         look.Items.RemoveAll(item => DroppedByLegacy(s, item.Id));
         return NormalizedLook(look);
     }
