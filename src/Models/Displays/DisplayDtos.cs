@@ -120,4 +120,6 @@ public static class DisplayBrightnessWriteStatuses
     public const string Applied = "applied";
     public const string Unsupported = "unsupported";
     public const string Failed = "failed";
+    /// <summary>A live drag step on a target with no cheap preview path: nothing was written, the committing call writes.</summary>
+    public const string Ignored = "ignored";
 }
