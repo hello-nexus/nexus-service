@@ -13,8 +13,15 @@ public sealed partial class HydroShift2LightingFrameWriter
     private const int LoopMaxRenderAttempts = 3;
     /// <summary>After an upload that did not fit, the next candidate has at most this share of its frames.</summary>
     private const double LoopShrinkOnMiss = 0.85;
-    /// <summary>Uncertainty of the fitted period, in search frames: a candidate nearer the period than this is as good as an exact one.</summary>
-    private const double LoopPeriodNoiseFrames = 0.05;
+    /// <summary>
+    /// How far, in search frames, the fitted period can be off: the loosest error the noisy-dip case accepts. A loop whose length
+    /// is nearer the period than this is as good as an exact one, so a period is only re-timed off the search grid when the grid's
+    /// own rounding error is larger than the detection error.
+    /// </summary>
+    internal const double LoopPeriodNoiseFrames = 0.25;
+    /// <summary>Share of the grid's frames a re-timed loop must keep, and the longest interval it may use as a multiple of the search step; past either it is worse to watch than the grid's rounding error.</summary>
+    internal const double LoopFrameFloor = 0.9;
+    internal const int LoopMaxRetimedStepFactor = 2;
 
     /// <summary>A frame count and interval whose product is nearest the period, and how far it is off in ring ticks.</summary>
     internal readonly record struct LoopCandidate(int Count, int Ticks, double ErrorTicks);
@@ -39,8 +46,9 @@ public sealed partial class HydroShift2LightingFrameWriter
     private long _searchStartMs;
 
     /// <summary>
-    /// Every frame count that can carry a period of <paramref name="periodFrames"/> search frames at a whole interval between the
-    /// search step and the byte cap. Counts within the period's uncertainty come first, most frames first; the rest follow by error.
+    /// Frame counts that can carry a period of <paramref name="periodFrames"/> search frames, best first: the search grid (one frame per
+    /// search step, the period rounded) when its error is within the detection noise; otherwise the most frames that land within the
+    /// noise while keeping most of the grid's frames and a short interval, then the grid; then the rest, most frames first.
     /// </summary>
     internal static List<LoopCandidate> PlanCandidates(double periodFrames)
     {
@@ -48,22 +56,26 @@ public sealed partial class HydroShift2LightingFrameWriter
         var tolerance = LoopPeriodNoiseFrames * LoopIntervalTicks;
         var most = Math.Min((int)Math.Round(periodFrames), ushort.MaxValue);
         var fewest = Math.Max(1, (int)Math.Ceiling(ticks / byte.MaxValue));
-        var list = new List<LoopCandidate>(Math.Max(0, most - fewest + 1));
+        var grid = new LoopCandidate(most, LoopIntervalTicks, Math.Abs((most * LoopIntervalTicks) - ticks));
+        var all = new List<LoopCandidate>(Math.Max(0, most - fewest + 1));
         for (int n = fewest; n <= most; n++)
         {
             var interval = Math.Clamp((int)Math.Round(ticks / n), LoopIntervalTicks, byte.MaxValue);
-            list.Add(new LoopCandidate(n, interval, Math.Abs((n * interval) - ticks)));
+            all.Add(new LoopCandidate(n, interval, Math.Abs((n * interval) - ticks)));
         }
-        list.Sort((a, b) =>
+        var ordered = new List<LoopCandidate>(all.Count + 1);
+        if (grid.ErrorTicks > tolerance)
         {
-            var aNear = a.ErrorTicks <= tolerance;
-            if (aNear != (b.ErrorTicks <= tolerance))
-            {
-                return aNear ? -1 : 1;
-            }
-            return aNear ? b.Count.CompareTo(a.Count) : a.ErrorTicks.CompareTo(b.ErrorTicks);
-        });
-        return list;
+            var floor = (int)Math.Ceiling(LoopFrameFloor * most);
+            var retimed = all.FindAll(c => c.ErrorTicks <= tolerance && c.Count >= floor && c.Ticks <= LoopMaxRetimedStepFactor * LoopIntervalTicks);
+            retimed.Sort((a, b) => b.Count.CompareTo(a.Count));
+            ordered.AddRange(retimed);
+        }
+        ordered.Add(grid);
+        var rest = all.FindAll(c => !ordered.Contains(c));
+        rest.Sort((a, b) => b.Count != a.Count ? b.Count.CompareTo(a.Count) : a.ErrorTicks.CompareTo(b.ErrorTicks));
+        ordered.AddRange(rest);
+        return ordered;
     }
 
     /// <summary>The first candidate with at most <paramref name="maxCount"/> frames that <paramref name="fits"/>; a miss caps the frames of every later try, so the search shrinks geometrically.</summary>
@@ -134,8 +146,7 @@ public sealed partial class HydroShift2LightingFrameWriter
     {
         search.Rendering = false;
         var composed = Compose(settings, sources, total, LoopMasterBrightness(settings), blocks, hold, _sent);
-        if (BuildPeriod(settings, sources, composed, 0, 1, search.Current, total) is { } loop
-            && AdoptLoop(loop, LoopBlocks(blocks, ids), total, blocks, hold, context))
+        if (AdoptLoop(BuildPeriod(settings, sources, composed, 0, 1, search.Current, total), LoopBlocks(blocks, ids), total, blocks, hold, context, check: true))
         {
             _search = null;
             return;
@@ -153,15 +164,15 @@ public sealed partial class HydroShift2LightingFrameWriter
     {
         const int pre = LoopMatchFrames;
         while (search.Attempts < LoopMaxRenderAttempts
-            && ChooseCandidate(search.Candidates, ref search.MaxCount, c => OnSearchGrid(c) || FitsRing(SearchFrames(search, c))) is { } candidate)
+            && ChooseCandidate(search.Candidates, ref search.MaxCount, c => FitsRing(SearchFrames(search, c))) is { } candidate)
         {
             search.Current = candidate;
             search.Attempts++;
             search.MaxCount = (int)(candidate.Count * LoopShrinkOnMiss);
             if (OnSearchGrid(candidate))
             {
-                if (BuildPeriod(settings, search.Sources, search.Composed, pre, GridStride(candidate), candidate, total) is { } loop
-                    && AdoptLoop(loop, LoopBlocks(blocks, ids), total, blocks, hold, context))
+                var loop = BuildPeriod(settings, search.Sources, search.Composed, pre, GridStride(candidate), candidate, total);
+                if (AdoptLoop(loop, LoopBlocks(blocks, ids), total, blocks, hold, context, check: true))
                 {
                     _search = null;
                     return true;
@@ -175,8 +186,7 @@ public sealed partial class HydroShift2LightingFrameWriter
             }
             search.Rendering = true;
             _search = search;
-            _loopRequest = _engine.RequestAhead(ids, times);
-            _loopRequestContext = context;
+            RequestWindow(ids, times, context);
             return true;
         }
         return false;
@@ -197,8 +207,8 @@ public sealed partial class HydroShift2LightingFrameWriter
         return packed;
     }
 
-    /// <summary>The loop of <paramref name="candidate"/>'s frames, every <paramref name="stride"/>th of <paramref name="composed"/> from <paramref name="first"/>; null when its upload does not fit.</summary>
-    internal static BuiltLoop? BuildPeriod(
+    /// <summary>The loop of <paramref name="candidate"/>'s frames, every <paramref name="stride"/>th of <paramref name="composed"/> from <paramref name="first"/>; the ring's size limit is checked when it is sent.</summary>
+    internal static BuiltLoop BuildPeriod(
         NexusSettings settings, IReadOnlyList<LoopSource> sources, Composed composed, int first, int stride, LoopCandidate candidate, int total)
     {
         var size = total * 3;
@@ -209,10 +219,6 @@ public sealed partial class HydroShift2LightingFrameWriter
             composed.Frames[first + (k * stride)].CopyTo(upload, k * size);
             composed.Plain[first + (k * stride)].CopyTo(plain, k * size);
         }
-        if (!FitsRing(upload))
-        {
-            return null;
-        }
         var driven = (byte[])upload.Clone();
         UnorderBlocks(settings, sources, size, driven);
         UnorderBlocks(settings, sources, size, plain);
@@ -220,12 +226,20 @@ public sealed partial class HydroShift2LightingFrameWriter
     }
 
     /// <summary>Uploads <paramref name="loop"/> and starts its preview; false when the ring would refuse the bytes that go out, so nothing changed.</summary>
-    private bool AdoptLoop(BuiltLoop loop, IReadOnlyList<Block> loopBlocks, int total, Block[] blocks, IReadOnlySet<string> hold, string context)
+    private bool AdoptLoop(BuiltLoop loop, IReadOnlyList<Block> loopBlocks, int total, Block[] blocks, IReadOnlySet<string> hold, string context, bool check)
     {
-        var queued = SendLoop(loop.Upload, loop.Count, loop.Interval, total, blocks, hold, out var refused);
-        if (refused)
+        bool queued;
+        if (check)
         {
-            return false;
+            queued = SendLoop(loop.Upload, loop.Count, loop.Interval, total, blocks, hold, out var refused);
+            if (refused)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            queued = Send(loop.Upload, loop.Count, loop.Interval, total, blocks, hold);
         }
         var hadLoop = _loopLive is not null;
         _loopLive = loop.Driven;
@@ -238,7 +252,7 @@ public sealed partial class HydroShift2LightingFrameWriter
         return true;
     }
 
-    /// <summary>Uploads the seam loop of an effect that does not repeat, or whose period does not fit; if the ring would refuse even that, a still frame, so the previous effect never keeps playing.</summary>
+    /// <summary>Uploads the seam loop of an effect that does not repeat, or whose period does not fit; its size was checked when it was fitted.</summary>
     private void SendSeam(
         NexusSettings settings, LoopSource[] sources, IReadOnlyList<Block> loopBlocks, int total, Block[] blocks,
         IReadOnlySet<string> hold, string context)
@@ -246,13 +260,6 @@ public sealed partial class HydroShift2LightingFrameWriter
         _search = null;
         var built = BuildLoop(settings, sources, total, LoopMasterBrightness(settings), blocks, hold, _sent);
         ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {built.Count} frames from {sources[0].Frames.Count} rendered over {loopBlocks.Count} zone(s)");
-        var loop = new BuiltLoop(built.Upload, built.Count, built.Interval, built.Driven, built.Plain);
-        if (AdoptLoop(loop, loopBlocks, total, blocks, hold, context))
-        {
-            return;
-        }
-        ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] ring loop refused by the decompressor; sending its first frame");
-        var size = total * 3;
-        AdoptLoop(new BuiltLoop(built.Upload[..size], 1, 1, built.Driven[..size], built.Plain[..size]), loopBlocks, total, blocks, hold, context);
+        AdoptLoop(new BuiltLoop(built.Upload, built.Count, built.Interval, built.Driven, built.Plain), loopBlocks, total, blocks, hold, context, check: false);
     }
 }

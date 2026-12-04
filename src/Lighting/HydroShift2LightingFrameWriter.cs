@@ -63,8 +63,8 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
     internal readonly record struct LoopSource(string Id, int Offset, int Leds, IReadOnlyList<byte[]> Frames);
 
     private string? _effectSignature;
-    private AheadRequest? _loopRequest;
-    private string? _loopRequestContext;
+    private ChunkedAhead? _ahead;
+    private string? _aheadContext;
     private string? _loopContext;
     private string? _settlingContext;
     private long _settlingSince;
@@ -397,6 +397,29 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
 
     internal IReadOnlyDictionary<string, byte[]> Sent => _sent;
 
+    /// <summary>Asks the engine for <paramref name="ticks"/> in short pieces, so other devices' windows interleave.</summary>
+    internal void RequestWindow(string[] ids, long[] ticks, string context)
+    {
+        _ahead = new ChunkedAhead(_engine, ids, ticks);
+        _aheadContext = context;
+        _ahead.Poll();
+    }
+
+    /// <summary>Drops an in-flight render whose context is no longer current, so the next one does not queue behind it and its frames are never used.</summary>
+    internal bool DiscardStaleAhead(string context)
+    {
+        if (_ahead is not { } ahead || _aheadContext == context)
+        {
+            return false;
+        }
+        ahead.Abandon();
+        _ahead = null;
+        _search = null;
+        return true;
+    }
+
+    internal bool HasAheadInFlight => _ahead is not null;
+
     /// <summary>Runs one lighting tick now.</summary>
     internal void RunTick() => Tick();
 
@@ -416,29 +439,31 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
         }
         ReportLoop();
         var context = LoopContext(settings, blocks, hold, total, ids);
-        if (_loopRequest is { } request)
+        DiscardStaleAhead(context);
+        if (_ahead is { } ahead)
         {
-            if (!request.Done.IsSet)
+            if (ahead.Poll() is not { } finished)
             {
                 return;
             }
-            _loopRequest = null;
-            if (request.Frames is null || _loopRequestContext != context)
+            _ahead = null;
+            if (!finished)
             {
                 _search = null;
                 return;
             }
+            var rendered = ahead.Frames;
             var raws = new List<byte[]>[loopBlocks.Count];
             for (int b = 0; b < loopBlocks.Count; b++)
             {
-                raws[b] = new List<byte[]>(request.Frames.Length);
+                raws[b] = new List<byte[]>(rendered.Length);
             }
-            foreach (var rendered in request.Frames)
+            foreach (var frame in rendered)
             {
                 for (int b = 0; b < loopBlocks.Count; b++)
                 {
                     var id = loopBlocks[b].Id;
-                    var device = Array.Find(rendered, d => d.Id == id);
+                    var device = Array.Find(frame, d => d.Id == id);
                     if (device is null)
                     {
                         // A zone left the engine's device list mid-render; the next tick asks again.
@@ -488,8 +513,7 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
             ticks[k] = start + (long)(k * LoopFrameMs);
         }
         _searchStartMs = start;
-        _loopRequest = _engine.RequestAhead(ids, ticks);
-        _loopRequestContext = context;
+        RequestWindow(ids, ticks, context);
     }
 
     /// <summary>True once <paramref name="context"/> has been seen unchanged for <see cref="LoopSettleMs"/>; any change restarts the wait.</summary>
@@ -666,8 +690,8 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
         _loopLivePlain = null;
         _loopBlocks = null;
         _settlingContext = null;
-        _loopRequest?.Abandon();
-        _loopRequest = null;
+        _ahead?.Abandon();
+        _ahead = null;
         _loopContext = null;
         _search = null;
     }
@@ -801,47 +825,65 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
     /// </summary>
     internal static double FindRepeat(IReadOnlyList<byte[]> source, int pre, int body)
     {
-        var diff = new double[body - LoopMatchFrames + 1];
-        var largest = 0.0;
-        for (int length = LoopMinFrames / 2; length < diff.Length; length++)
+        var lengths = body - LoopMatchFrames + 1;
+        double Diff(int length, double limit = double.MaxValue) => MeanDifference(source, pre, pre + length, body - length, limit);
+        var still = true;
+        for (int length = LoopMinFrames / 2; length < lengths; length++)
         {
-            diff[length] = MeanDifference(source, pre, pre + length, body - length);
-            largest = Math.Max(largest, diff[length]);
+            if (Diff(length, LoopMatchTolerance) > LoopMatchTolerance)
+            {
+                still = false;
+                break;
+            }
         }
-        var still = largest <= LoopMatchTolerance;
-        for (int length = LoopMinFrames; length < diff.Length; length++)
+        if (still)
         {
-            if (diff[length] > LoopMatchTolerance
-                || (!still && diff[length / 2] < LoopHalfPeriodContrast * Math.Max(diff[length], 1.0)))
+            return LoopMinFrames;
+        }
+        for (int length = LoopMinFrames; length < lengths; length++)
+        {
+            var d = Diff(length, LoopMatchTolerance);
+            if (d > LoopMatchTolerance)
             {
                 continue;
             }
-            if (still)
+            var contrast = LoopHalfPeriodContrast * Math.Max(d, 1.0);
+            if (Diff(length / 2, contrast) < contrast)
             {
-                return length;
+                continue;
             }
             var best = length;
-            for (int k = length + 1; k < diff.Length && diff[k] <= LoopMatchTolerance; k++)
+            var bestDiff = d;
+            for (int k = length + 1; k < lengths; k++)
             {
-                if (diff[k] < diff[best])
+                var dk = Diff(k, LoopMatchTolerance);
+                if (dk > LoopMatchTolerance)
+                {
+                    break;
+                }
+                if (dk < bestDiff)
                 {
                     best = k;
+                    bestDiff = dk;
                 }
             }
-            return best + DipOffset(diff, best);
+            return best + DipOffset(best, lengths, Diff);
         }
         return 0;
     }
 
     /// <summary>Where, within half a frame of <paramref name="at"/>, the V through its neighbours bottoms out.</summary>
-    private static double DipOffset(double[] diff, int at)
+    private static double DipOffset(int at, int lengths, Func<int, double, double> diff)
     {
-        if (at < 1 || at + 1 >= diff.Length)
+        if (at < 1 || at + 1 >= lengths)
         {
             return 0;
         }
-        var slope = Math.Max(diff[at - 1], diff[at + 1]) - diff[at];
-        return slope <= 1e-9 ? 0 : Math.Clamp(0.5 * (diff[at - 1] - diff[at + 1]) / slope, -0.5, 0.5);
+        var before = diff(at - 1, double.MaxValue);
+        var here = diff(at, double.MaxValue);
+        var after = diff(at + 1, double.MaxValue);
+        var slope = Math.Max(before, after) - here;
+        return slope <= 1e-9 ? 0 : Math.Clamp(0.5 * (before - after) / slope, -0.5, 0.5);
     }
 
     internal static (byte[] Frames, int Count) FitLoop(IReadOnlyList<byte[]> frames) => FitLoop(frames, frames);
@@ -915,10 +957,20 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
         }
     }
 
-    private static double MeanDifference(IReadOnlyList<byte[]> frames, int a, int b, int count)
+    /// <summary>Mean absolute per-channel difference of <paramref name="count"/> frames from <paramref name="a"/> and <paramref name="b"/>; once the sum passes what <paramref name="limit"/> allows, the exact value no longer matters and a value above the limit is returned early.</summary>
+    private static double MeanDifference(IReadOnlyList<byte[]> frames, int a, int b, int count, double limit = double.MaxValue)
     {
         long sum = 0;
         long n = 0;
+        for (int k = 0; k < count; k++)
+        {
+            n += frames[a + k].Length;
+        }
+        if (n == 0)
+        {
+            return double.MaxValue;
+        }
+        var allowed = limit * n;
         for (int k = 0; k < count; k++)
         {
             var x = frames[a + k];
@@ -926,10 +978,13 @@ public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
             for (int c = 0; c < x.Length; c++)
             {
                 sum += Math.Abs(x[c] - y[c]);
-                n++;
+            }
+            if (sum > allowed)
+            {
+                return limit * 2 + 1;
             }
         }
-        return n == 0 ? double.MaxValue : sum / (double)n;
+        return sum / (double)n;
     }
 
     private static byte[] Pack(IReadOnlyList<byte[]> frames, int first, int count)

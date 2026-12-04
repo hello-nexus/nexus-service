@@ -85,6 +85,10 @@ public class LightingEngineRenderAheadPinTests
 
         public bool Can(params string[] ids) => Engine.CanRenderAhead(With(ids));
 
+        public string[] Ids(params string[] ids) => With(ids);
+
+        public AheadRequest Request(long[] ticks, params string[] ids) => Engine.RequestAhead(With(ids), ticks);
+
         public void Dispose() => Engine.Dispose();
 
         public async Task<bool> RollsEventually(params string[] ids)
@@ -156,6 +160,66 @@ public class LightingEngineRenderAheadPinTests
             Assert.NotNull(req.Frames);
             return req.Frames!;
         }
+    }
+
+    [Fact]
+    public async Task A_long_window_in_pieces_lets_another_devices_request_in_between_and_the_whole_window_still_arrives()
+    {
+        using var rig = new Rig(new RampEffect());
+        Assert.True(await rig.RollsEventually("d-0", "d-1"));
+        var ticks = Enumerable.Range(0, 640).Select(i => (long)i * 50).ToArray();
+        var other = Enumerable.Range(0, 30).Select(i => (long)i * 50).ToArray();
+
+        // One request for the whole window: another device's request queued behind it waits for all of it.
+        var whole = rig.Request(ticks, "d-0");
+        var behind = rig.Request(other, "d-1");
+        Assert.True(behind.Done.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(whole.Done.IsSet);
+
+        // The same window in pieces: the request queued after the first piece is served before the window is complete.
+        var pieces = new ChunkedAhead(rig.Engine, rig.Ids("d-0"), ticks);
+        Assert.Null(pieces.Poll());
+        var queuedAt = Environment.TickCount64;
+        var between = rig.Request(other, "d-1");
+        var finished = false;
+        while (!between.Done.IsSet)
+        {
+            finished = pieces.Poll() is true;
+            Assert.False(finished, "the window completed before the other request was served");
+            await Task.Delay(2);
+        }
+        var waitedMs = Environment.TickCount64 - queuedAt;
+        Assert.NotNull(between.Frames);
+        // A rolling-window writer for another device gives a window up after this long.
+        Assert.True(waitedMs < 1350, $"waited {waitedMs} ms");
+        bool? result;
+        var end = Environment.TickCount64 + 20_000;
+        while ((result = pieces.Poll()) is null && Environment.TickCount64 < end)
+        {
+            await Task.Delay(2);
+        }
+        Assert.True(result);
+        Assert.All(pieces.Frames, frame => Assert.NotNull(frame));
+        Assert.Equal(ticks.Length, pieces.Frames.Length);
+    }
+
+    [Fact]
+    public async Task A_render_whose_context_went_stale_is_dropped_so_the_next_one_does_not_wait_behind_it()
+    {
+        using var rig = new Rig(new RampEffect());
+        Assert.True(await rig.RollsEventually("d-0"));
+        var writer = new HydroShift2LightingFrameWriter(rig.Engine, null!, null!, null!);
+        var ticks = Enumerable.Range(0, 640).Select(i => (long)i * 50).ToArray();
+
+        writer.RequestWindow(rig.Ids("d-0"), ticks, "a");
+        Assert.True(writer.HasAheadInFlight);
+        Assert.False(writer.DiscardStaleAhead("a"));
+        Assert.True(writer.HasAheadInFlight);
+
+        Assert.True(writer.DiscardStaleAhead("b"));
+        Assert.False(writer.HasAheadInFlight);
+        writer.RequestWindow(rig.Ids("d-0"), ticks[..32], "b");
+        Assert.True(writer.HasAheadInFlight);
     }
 
     private static byte[] Led(DeviceFrame frame, int i) => frame.LedBytes.ToArray().Skip(i * 3).Take(3).ToArray();
