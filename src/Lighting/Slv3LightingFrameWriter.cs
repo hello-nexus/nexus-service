@@ -199,7 +199,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         ReconcileMotherboardArgb(settings, _nowTicks() / TimeSpan.TicksPerMillisecond);
 
         var devices = _engine.Devices;
-        if (streamState == StreamState.NoDevices) return;
+        if (devices.Length == 0) return;
         // One read per tick: the engine takes its lock for it, and Stop holds that lock while disposing effects.
         var effectActive = _engine.HasActiveEffect;
 
@@ -219,6 +219,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _planChains = 0;
         _planLeds = 0;
         _liveZones.Clear();
+        _liveFlashing.Clear();
         _liveEqual.Clear();
         var rollingChains = 0;
         string? pushMac = null;
@@ -279,6 +280,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             SegmentFrameComposer.Compose(
                 structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, _segmentBuffers, _engine.Live, stageLive: true);
             _liveZones[macHex] = zones;
+            // Only a flash active in this composed frame is carried by its push; one scheduled later waits for the next.
+            foreach (var zone in zones)
+            {
+                if (!_identify.TryGetActive(zone.Id, nowTicks, out _)) continue;
+                if (!_liveFlashing.TryGetValue(macHex, out var flashing)) _liveFlashing[macHex] = flashing = new List<string>();
+                flashing.Add(zone.Id);
+            }
 
             var totalLeds = FillWireBuffer(macHex, structure);
             if (totalLeds == 0) continue;
@@ -336,8 +344,12 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 _lastSent[pushMac] = (pushHash, sentEffectIndexHex);
                 _presetBaseSent.Remove(pushMac);
-                // The frame just pushed carried any flash these zones had pending, so its duration starts now.
-                foreach (var zone in _liveZones[pushMac]) _identify.MarkShown(zone.Id, nowTicks);
+                // The send blocks, so the flash it carried started showing at its end, not at tick start.
+                if (_liveFlashing.TryGetValue(pushMac, out var carried))
+                {
+                    var shownTicks = _nowTicks();
+                    foreach (var id in carried) _identify.MarkShown(id, shownTicks);
+                }
             }
         }
         // Only the chain actually pushed (or already showing the same bytes) publishes; the rest keep their last output on show.
@@ -705,6 +717,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private double _planCycleMs = WindowPeriodMs;
     private double _windowRequestPeriodMs = WindowPeriodMs;
     private readonly Dictionary<string, IReadOnlyList<ResolvedZone>> _liveZones = new();
+    private readonly Dictionary<string, List<string>> _liveFlashing = new();
     private readonly HashSet<string> _liveEqual = new();
     private int _planChains;
     private int _planLeds;

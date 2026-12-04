@@ -1880,4 +1880,61 @@ public class Slv3LightingFrameWriterTests
         Assert.True(Nexus.Service.Routes.Slv3Routes.Identify(Convert.ToHexString(other), hub, writer));
         Assert.NotEmpty(SelectFrames(tx));
     }
+
+    [Fact]
+    public void A_failed_send_does_not_start_the_flash_clock()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var (_, _, tx, _, _, writer, frames) = CreateBoundSetup(() => now);
+        FillAll(frames, 10, 20, 30);
+        writer.Tick();
+        var baseline = RgbSyncFrames(tx);
+        Assert.True(writer.IdentifyChain(Convert.ToHexString(FanMac), 1_000));
+
+        tx.FailSends = true;
+        for (var i = 0; i < 4; i++)
+        {
+            now += 500 * TimeSpan.TicksPerMillisecond;
+            writer.Tick();
+        }
+
+        // Two seconds of failing pushes spent none of the 1 s flash: the first push that lands still carries it.
+        tx.FailSends = false;
+        tx.SentFrames.Clear();
+        now += 500 * TimeSpan.TicksPerMillisecond;
+        writer.Tick();
+        var landed = RgbSyncFrames(tx);
+        Assert.NotEmpty(landed);
+        Assert.False(SameFrames(baseline, landed));
+    }
+
+    [Fact]
+    public void A_flash_scheduled_while_a_push_is_in_flight_is_not_started_by_that_push()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var (_, _, tx, _, _, writer, frames) = CreateBoundSetup(() => now);
+        FillAll(frames, 10, 20, 30);
+        writer.Tick();
+
+        // The next push carries new colors and no flash; the flash is requested while that push is on the air.
+        FillAll(frames, 20, 30, 40);
+        now += 500 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        tx.OnSend = () =>
+        {
+            tx.OnSend = null;
+            Assert.True(writer.IdentifyChain(Convert.ToHexString(FanMac), 1_000));
+        };
+        writer.Tick();
+        var withoutFlash = RgbSyncFrames(tx);
+        Assert.NotEmpty(withoutFlash);
+
+        // Well past the duration since that push, the flash has still not been shown, so it goes out now.
+        now += 1_500 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        writer.Tick();
+        var flash = RgbSyncFrames(tx);
+        Assert.NotEmpty(flash);
+        Assert.False(SameFrames(withoutFlash, flash));
+    }
 }
