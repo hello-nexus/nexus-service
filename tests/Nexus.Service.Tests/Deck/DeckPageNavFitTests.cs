@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Nexus.Service.Deck;
 using Nexus.Service.Persistence;
+using Nexus.Service.Peripherals.StreamDeck;
 using Xunit;
 
 namespace Nexus.Service.Tests.Deck;
@@ -85,5 +86,27 @@ public sealed class DeckPageNavFitTests
         Assert.Equal(2, stored.Pages.Count);
         Assert.All(stored.Pages.SelectMany(p => p.Slots), s => Assert.NotEqual(true, s.Auto));
         Assert.Equal(4, stored.Pages[0].Slots.Count);
+    }
+
+    [Fact]
+    public void InputOnlyModel_HasNoKeyDisplays_ScreenedModelsDo()
+    {
+        Assert.False(StreamDeckModels.ByProductId(0x0086)!.HasKeyDisplays);
+        Assert.All(StreamDeckModels.All.Where(m => m.Name != "Pedal"), m => Assert.True(m.HasKeyDisplays));
+    }
+
+    [Fact]
+    public void DisplayLessSurface_KeepsAuthoredKeysOnEveryPage()
+    {
+        var settings = Settings(
+            new List<DeckSlot> { Labeled("A"), Labeled("B"), Labeled("C") },
+            new List<DeckSlot> { Labeled("D"), Labeled("E"), Labeled("F") });
+        settings.Presets[0].Cols = 3;
+        var pedal = StreamDeckModels.ByProductId(0x0086)!;
+
+        var fitted = DeckInstanceResolver.ResolveFittedConfig(
+            settings, "streamdeck:S1", pedal.Columns, pedal.Rows, DeckTargetKind.Physical, pedal.HasKeyDisplays);
+
+        Assert.Equal("A,B,C|D,E,F", Describe(fitted));
     }
 }

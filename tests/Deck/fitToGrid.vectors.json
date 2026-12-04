@@ -310,6 +310,17 @@
       "targetKind": "widget",
       "preset": {"pages":[{"slots":[{"label":"a"}]},{"slots":[{"label":"b"},{"label":"c"},{"label":"d"},{"label":"e"},{"action":{"type":"page","op":"prev"}}]}]},
       "expected": {"pages":[{"slots":[{"label":"a"},{},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"b"},{"label":"c"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"d"},{"label":"e"},{"action":{"type":"page","op":"prev"}}]}]}
+    },
+    {
+      "name": "multi_page_without_page_nav_keeps_authored_keys_display_less_surface",
+      "presetCols": 3,
+      "presetRows": 1,
+      "targetCols": 3,
+      "targetRows": 1,
+      "targetKind": "physical",
+      "pageNav": false,
+      "preset": {"pages":[{"slots":[{"label":"A"},{"label":"B"},{"label":"C"}]},{"slots":[{"label":"D"},{"label":"E"},{"label":"F"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"A"},{"label":"B"},{"label":"C"}]},{"slots":[{"label":"D"},{"label":"E"},{"label":"F"}]}]}
     }
   ]
 }

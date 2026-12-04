@@ -158,18 +158,20 @@ public static class DeckConfigNavigation
 
     /// <summary>
     /// Projects a host-wide preset (authored at presetCols x presetRows) onto a
-    /// concrete instance grid: same key count and folder-reservation rules as
-    /// the preset's own grid returns the preset's config unchanged (same
-    /// reference - callers must treat it as read-only); otherwise each
-    /// authored page is trimmed of trailing empty slots, padded when it fits
-    /// the target key count, or chunked across synthetic next/prev pages
-    /// (DeckSlot.Auto) when it does not. Folders are trimmed and truncated to
-    /// the target's own folder capacity (slotCountAtDepth semantics) rather
-    /// than paginated - DeckFolder has no page axis to chunk onto. Never
-    /// persisted: callers resolve this fresh from the stored preset on every
-    /// read.
+    /// concrete instance grid. Each authored page is trimmed of trailing empty
+    /// slots, padded when it fits, or chunked across synthetic next/prev pages
+    /// (DeckSlot.Auto) when it does not. With pageNav, every page of a
+    /// multi-page deck also reserves auto prev/next keys for its neighbours,
+    /// and goto targets are retargeted onto the displayed pages. A single-page
+    /// deck, or any deck on a surface without pageNav (input-only models), of
+    /// the same key count and folder-reservation rules as the preset's own
+    /// grid returns the preset's config unchanged (same reference - callers
+    /// must treat it as read-only). Folders are trimmed and truncated to the
+    /// target's own folder capacity (slotCountAtDepth semantics) rather than
+    /// paginated - DeckFolder has no page axis to chunk onto. Never persisted:
+    /// callers resolve this fresh from the stored preset on every read.
     /// </summary>
-    public static DeckConfig FitToGrid(int presetCols, int presetRows, DeckConfig presetDeck, int targetCols, int targetRows, DeckTargetKind kind)
+    public static DeckConfig FitToGrid(int presetCols, int presetRows, DeckConfig presetDeck, int targetCols, int targetRows, DeckTargetKind kind, bool pageNav = true)
     {
         var targetKeyCount = targetCols * targetRows;
         if (targetKeyCount <= 0)
@@ -177,8 +179,9 @@ public static class DeckConfigNavigation
             return new DeckConfig();
         }
         // A multi-page deck needs auto nav keys even on its own grid, so only a
-        // single-page deck of the same key count is returned as-is.
-        if (presetCols * presetRows == targetKeyCount && presetDeck.Pages.Count <= 1)
+        // single-page deck (or one on a surface without nav) of the same key
+        // count is returned as-is.
+        if (presetCols * presetRows == targetKeyCount && (presetDeck.Pages.Count <= 1 || !pageNav))
         {
             return presetDeck;
         }
@@ -189,7 +192,7 @@ public static class DeckConfigNavigation
         // own key sits in the chunk that would carry the auto one. Fit-time
         // only; the stored preset never holds these keys. Nav does not wrap
         // (the first page has no prev, the last no next), same as overflow
-        // chunks.
+        // chunks. Without pageNav only overflow chunks get nav.
         var lastPage = presetDeck.Pages.Count - 1;
         var pageStarts = new List<int>();
         for (var pageIndex = 0; pageIndex < presetDeck.Pages.Count; pageIndex++)
@@ -197,7 +200,7 @@ public static class DeckConfigNavigation
             var page = presetDeck.Pages[pageIndex];
             var trimmed = TrimTrailingEmpty(page.Slots);
             pageStarts.Add(outPages.Count);
-            foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, pageIndex > 0, pageIndex < lastPage))
+            foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, pageNav && pageIndex > 0, pageNav && pageIndex < lastPage))
             {
                 var fitted = chunk.Select(slot => FitSlot(slot, kind, targetKeyCount, depth: 0)).ToList();
                 outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials) });
