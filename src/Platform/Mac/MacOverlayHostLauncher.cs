@@ -32,6 +32,9 @@ public sealed class MacOverlayHostLauncher : IOverlayHost
     private DateTime _lastSpawnUtc = DateTime.MinValue;
     private int _consecutiveFailures;
     private volatile bool _stopRequested;
+    private volatile string? _unavailableReason;
+
+    public string? UnavailableReason => _unavailableReason;
 
     public MacOverlayHostLauncher(TokenService tokens)
     {
@@ -52,8 +55,10 @@ public sealed class MacOverlayHostLauncher : IOverlayHost
             if (helperPath is null || !File.Exists(helperPath))
             {
                 Console.Error.WriteLine($"[overlay-helper] helper not found at '{helperPath ?? "<null>"}'; the .app bundle's build-app.sh must compile and copy nexus-overlay-helper. Panel kiosks disabled.");
+                _unavailableReason = "The Nexus overlay helper is missing from the app bundle, so there is no off-screen renderer.";
                 return false;
             }
+            _unavailableReason = null;
 
             try
             {

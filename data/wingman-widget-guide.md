@@ -115,6 +115,100 @@ Props are listed as name, then =values for an enum, =kind otherwise; * marks a r
 - PromptDialog(open*=boolean, title*, message, placeholder, initialValue, maxLength=number, confirmLabel, cancelLabel, required=boolean, charset=any|digits|identifier, error; events onValueChange, onConfirm, onCancel): The native one-line text prompt. `open` is controlled by the app; set `error` to reject a confirm.
 - Popover(open*=boolean, trigger*=node, placement=bottom-start|bottom-end|right-start|right-end|top-start|top-end|left-start, ariaLabel, grow=boolean; events onClose) takes children: A card shown beside the `trigger` prop while `open`, kept inside the tile. Its children are the card content.
 
+OBJECT SHAPES (every item, option, row and payload type the components take; one row per field)
+Field names are exact and a field not listed here does not exist: a tab is { key, label }, never { value, label }. A * field is required. An item missing a required field renders nothing or breaks the component.
+- SliderMark
+  value*: number - Position on the scale, in [min, max].
+  label*: string
+  detail: string
+  tone: color
+  side: above|below - 'above' sits over the track with no pointer; default 'below', pointing up at the value.
+  large: boolean - Larger detail text, for a headline figure.
+- ManipulableTransform: The transform of a `Manipulable`: centre as 0..1 of the layer box, scale multiplier, rotation in degrees.
+  x*: number
+  y*: number
+  scale*: number
+  rotation*: number
+- ChartCandle: One candle of a `mode: 'candle'` series. `t` is epoch milliseconds; give it on every candle or on none, since one candle without it makes the index the x of all of them. A swapped `h` and `l` are put right, and both are widened to hold `o` and `c`. A close at or above the open draws in the good tone, a lower close in the bad tone.
+  t: number
+  o*: number
+  h*: number
+  l*: number
+  c*: number
+- ChartSeriesInput
+  values: number[] - The y values. Not used by a candle series, which sends `candles` instead.
+  candles: ChartCandle[] - Axis mode, candle series: the candles (see Limits).
+  tone: color
+  area: boolean
+  x: number[] - Axis mode: the time of each value, in epoch milliseconds. Without it the index is the x.
+  name: string - Axis mode: the legend and tooltip name.
+  mode: line|bar|candle - Axis mode: draw this series as `line`, `bar` or `candle`; overrides the chart `mode`. A candle series reads `candles`, ignores `tone`, and implies `axes`.
+- ChartThreshold
+  value*: number
+  tone: tone
+- ChartBand
+  from*: number
+  to*: number
+  tone: tone
+- ViewHeaderTab
+  key*: string
+  label*: string
+  disabled: boolean
+  icon: icon
+  tooltip: string
+  ariaLabel: string
+- SegmentedOption
+  key*: string
+  label: string
+  icon: icon
+- SelectOption
+  value*: string
+  label*: string
+  icon: icon - Icon name drawn before the label.
+  description: string - A dimmer second line under the label in the menu.
+  disabled: boolean
+  divider: boolean - A thin rule between groups. `value` and `label` are ignored.
+  header: boolean - A non-selectable section heading drawn from `label`.
+- ChipGroupOption
+  key*: string
+  label: string
+  disabled: boolean
+  tooltip: string - Hover explanation. Not for a disabled chip: it cannot take focus.
+  ariaLabel: string - Accessible name for a chip whose label is only a glyph.
+- CurvePoint
+  x*: number
+  y*: number
+- MediaGridItem: The media library grid - the real MediaGrid the panel-background picker uses. `thumbs` maps an item id to a thumbnail URL; `durationSec` (when > 0) marks an animated clip so the tile shows its length.
+  id*: string
+  name*: string
+  durationSec: number
+- InfoRow
+  label*: string
+  value*: string | number
+  tone: tone
+- NoticeAction
+  key*: string
+  label*: string
+- TabsTab
+  key*: string
+  label*: string
+  icon: icon
+  disabled: boolean
+  tooltip: string
+  ariaLabel: string
+- SettingRowState: The state chip a `SettingRow` can carry beside its control.
+  label*: string
+  tone: neutral|accent|good|warn
+- StatusRowChip: The chip on a `StatusRow`.
+  label*: string
+  tone: color
+- CalendarMonth: A month shown by `Calendar`: `month` runs 1 to 12.
+  year*: number
+  month*: number
+- BrushPoint: A point of the silhouette behind a `Brush`.
+  t*: number
+  v*: number
+
 ICON NAMES (lowercase, for every icon prop)
 activity alert-circle app-window arrow-down arrow-down-right arrow-left arrow-right arrow-up arrow-up-right battery battery-charging battery-low bell bitcoin bluetooth bookmark calendar camera cart chart check check-circle chevron-down chevron-left chevron-right chevron-up clock cloud cloud-drizzle cloud-fog cloud-lightning cloud-moon cloud-rain cloud-rain-wind cloud-snow cloud-sun coffee coins copy cpu dollar download droplet dumbbell edit external-link eye eye-off fan file film filter flag flame folder gamepad gauge globe hand-helping hard-drive hash headphones heart help-circle home hourglass image info key laptop leaf life-buoy lightbulb line-chart link list lock mail map-pin memory menu message-circle mic mic-off minus monitor monitor-pc moon more music navigation news package-open palette pause phone pie-chart play plug plus power radio refresh rocket rotate-ccw save search server settings share shield skip-back skip-forward smartphone snowflake sparkles square star sticker sun sunrise sunset tag thermometer timer trash trending-down trending-up trophy tv umbrella unlock upload user users video volume volume-off warning wifi wifi-off wind wrench x x-circle zap zoom-in
 
@@ -151,8 +245,11 @@ Display widgets (sensors, charts, local state, app data) run immediately. Intern
 
 WORKFLOW
 1. create_widget (it validates; fix every listed error and call again). On success it is added to the dashboard the user is on, unless place is false.
-2. If the user reports it blank or broken, call get_widget_errors, then update_widget with a corrected 'code'. list_widgets with an id returns the current source. Every update bumps the version automatically.
-3. Keep the widget small and robust: guard undefined sensor values, never assume fetched data has a shape, cap history arrays.
+2. LOOK AT IT. After every create_widget and every update_widget, call render_widget with the widget id. It renders each declared size with the real Nexus panel renderer, live data and the user's theme, and returns one PNG per size plus the widget's runtime errors and any device action it tried. During a render, actions that change a device (lighting, media, display brightness) do not run and answer with a preview result; harmless reads run live, while reads of personal data (system.specs, screentime.today, media.nowPlaying) answer with sample data so nothing personal is in the image. A widget that waits on a write result must still draw a sensible tile. You have a budget of 12 renders per job: render all sizes once after the first create, then only the sizes a change affects.
+3. Inspect every image before you tell the user it is done. Check for: text or shapes clipped or overflowing the tile, a blank or placeholder-only tile, values that are -- or undefined when data should exist, low contrast or unreadable small text, cramped or misaligned layout, wrong or missing units, content that does not use the space of a larger size. If a render reports runtime errors or says the tile rendered empty, fix that first.
+4. Fix what you find with update_widget, then render again. Stop when every size looks right or the render budget is used. If the renderer is unavailable (render_widget says so), say that you could not check the result visually instead of claiming it looks right.
+5. In your final message say what you checked per size and anything that still looks off. If the user reports it blank or broken later, call get_widget_errors, then update_widget with a corrected 'code'. list_widgets with an id returns the current source. Every update bumps the version automatically.
+6. Keep the widget small and robust: guard undefined sensor values, never assume fetched data has a shape, cap history arrays.
 
 EXAMPLE 1: sensor ring (a sensor setting picks the reading)
 // No build step and no import statements: a worker has no import map, so everything

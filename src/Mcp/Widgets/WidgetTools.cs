@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Mcp.Tools;
 using Nexus.Service.Models.Widgets;
+using Nexus.Service.Panel.Streams;
 using Nexus.Service.Widgets;
 using Nexus.Service.Widgets.Wingman;
 using Nexus.Service.Wingman;
@@ -441,6 +442,191 @@ public sealed class GetWidgetErrorsTool : WidgetToolBase
             w.WriteEndArray();
         })));
     }
+}
+
+public sealed class RenderWidgetTool : WidgetToolBase
+{
+    private readonly WingmanAuthoringGate _authoring;
+    private readonly WingmanWidgetStore _store;
+    private readonly WidgetRenderService _renderer;
+
+    public RenderWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store, WidgetRenderService renderer) : base(gate)
+    {
+        _authoring = gate;
+        _store = store;
+        _renderer = renderer;
+    }
+
+    public override string Name => "render_widget";
+    public override string Title => "Render Widget";
+    public override string Description => "Renders a Wingman widget with the real Nexus panel renderer (live data, the user's theme, the tile's real size) and returns one PNG per size plus the runtime errors the widget reported during the render and any device action it tried (those do not run during a render). Call it after every create_widget and update_widget, look at each image for clipping, empty or placeholder content, contrast, cramped layout and wrong units, then fix with update_widget. Each size that renders costs one render from the job's budget; a render the renderer could not do costs nothing.";
+    public override bool ReadOnly => true;
+    public override string InputSchemaJson =>
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Declared sizes to render; default all of them.\"}},\"required\":[\"id\"],\"additionalProperties\":false}";
+
+    protected override async Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
+    {
+        var id = McpArgs.StringArg(args, "id");
+        if (id is null || !_store.TryGet(id, out var entry))
+        {
+            return McpToolExecutionResult.Error($"No Wingman widget '{id}'. Call list_widgets for the ids.");
+        }
+        var declared = entry.Manifest.Sizes;
+        var sizes = new List<string>();
+        if (McpArgs.TryGetArray(args, "sizes", out var array))
+        {
+            foreach (var item in array.EnumerateArray())
+            {
+                var size = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
+                if (size is null || !declared.Contains(size))
+                {
+                    return McpToolExecutionResult.Error($"'{size}' is not a size of this widget. Declared sizes: {string.Join(", ", declared)}.");
+                }
+                if (!sizes.Contains(size))
+                {
+                    sizes.Add(size);
+                }
+            }
+        }
+        if (sizes.Count == 0)
+        {
+            sizes.AddRange(declared.Distinct());
+        }
+
+        var limits = _renderer.Limits;
+        if (!_authoring.TryUseRenders(sizes.Count, limits.MaxRendersPerJob))
+        {
+            return McpToolExecutionResult.Error($"Render budget: {_authoring.RendersUsed} of {limits.MaxRendersPerJob} renders used this job and {sizes.Count} more were requested. Render fewer sizes, or stop and tell the user what you could not check.");
+        }
+
+        var results = new List<WidgetRenderResult>();
+        var callStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+        var refunds = 0;
+        string? unavailable = null;
+        using var callLimit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        callLimit.CancelAfter(TimeSpan.FromSeconds(limits.MaxCallSeconds));
+        try
+        {
+            foreach (var size in sizes)
+            {
+                WidgetRenderResult result;
+                if (unavailable is null && System.Diagnostics.Stopwatch.GetElapsedTime(callStarted) >= TimeSpan.FromSeconds(limits.MaxCallSeconds))
+                {
+                    unavailable = $"The call reached its {limits.MaxCallSeconds} s limit.";
+                }
+                if (unavailable is not null)
+                {
+                    result = WidgetRenderResult.Skipped(size, unavailable);
+                }
+                else
+                {
+                    try
+                    {
+                        result = await _renderer.RenderAsync(id, size, callLimit.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                    {
+                        result = WidgetRenderResult.Skipped(size, $"The call reached its {limits.MaxCallSeconds} s limit.");
+                        unavailable = result.Reason;
+                    }
+                    if (result.Status is WidgetRenderStatus.NoRenderer or WidgetRenderStatus.HostRefused)
+                    {
+                        unavailable = result.Reason ?? "No renderer is available.";
+                    }
+                }
+                if (result.IsInfrastructureFailure)
+                {
+                    refunds++;
+                }
+                results.Add(result);
+            }
+        }
+        finally
+        {
+            // Reserved sizes that were never rendered (cancelled, thrown or skipped) cost nothing.
+            _authoring.RefundRenders(refunds + (sizes.Count - results.Count));
+        }
+
+        var images = results.Where(r => r.Status == WidgetRenderStatus.Rendered)
+            .Select(r => new McpImage("image/png", r.Png)).ToList();
+        var errors = results.SelectMany(r => r.Errors).Distinct().ToList();
+        var attempted = results.SelectMany(r => r.AttemptedActions).Distinct().ToList();
+        var standIns = results.SelectMany(r => r.StandInActions).Distinct().ToList();
+        var version = _store.TryGet(id, out var current) ? current.Manifest.Version : entry.Manifest.Version;
+        var text = Json(w =>
+        {
+            w.WriteString("id", id);
+            w.WriteString("version", version);
+            w.WriteNumber("imagePixelRatio", limits.Dpr);
+            w.WriteStartObject("renderBudget");
+            w.WriteNumber("used", _authoring.RendersUsed);
+            w.WriteNumber("max", limits.MaxRendersPerJob);
+            w.WriteEndObject();
+            w.WriteStartArray("renders");
+            foreach (var r in results)
+            {
+                w.WriteStartObject();
+                w.WriteString("size", r.Size);
+                w.WriteBoolean("rendered", r.Status == WidgetRenderStatus.Rendered);
+                if (r.Status == WidgetRenderStatus.Rendered)
+                {
+                    w.WriteNumber("width", r.Width);
+                    w.WriteNumber("height", r.Height);
+                }
+                var note = NoteFor(r, limits);
+                if (note is not null)
+                {
+                    w.WriteString("note", note);
+                }
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            w.WriteStartArray("errors");
+            foreach (var error in errors)
+            {
+                w.WriteStartObject();
+                w.WriteString("kind", error.Kind);
+                w.WriteString("message", error.Message);
+                if (error.Line is { } line)
+                {
+                    w.WriteNumber("line", line);
+                }
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            if (attempted.Count > 0)
+            {
+                WriteList(w, "attemptedActions", attempted);
+                w.WriteString("attemptedActionsNote", "The widget called these host actions during the render. They did not run and answered with a preview result; the tile shows what it draws after that answer.");
+            }
+            if (standIns.Count > 0)
+            {
+                WriteList(w, "sampleDataActions", standIns);
+                w.WriteString("sampleDataNote", "These reads carry personal data, so during a render they answered with sample data. The tile shows that sample data, not the user's.");
+            }
+            var dto = _store.ToDto(entry);
+            if (dto.Pending.Hosts.Count > 0 || dto.Pending.Actions.Count > 0)
+            {
+                w.WriteString("approval", "Declared hosts or actions are still waiting for the user's approval, so data that needs them shows its waiting state here.");
+            }
+            w.WriteString("order", "Images follow this text in the order of renders where rendered is true.");
+        });
+        return images.Count == 0 ? McpToolExecutionResult.Error(text) : McpToolExecutionResult.Ok(text, images);
+    }
+
+    private static string? NoteFor(WidgetRenderResult r, WingmanRenderLimits limits) => r.Status switch
+    {
+        WidgetRenderStatus.Rendered when r.Ready == WidgetReadyKind.MountError => $"The widget failed to mount{(string.IsNullOrEmpty(r.Reason) ? "" : $": {r.Reason}")}. The image shows what the user would see.",
+        WidgetRenderStatus.Rendered when r.LooksEmpty => "The tile rendered empty: nothing but the background is drawn. Check mount(), the root Stack and that data guards do not return null.",
+        WidgetRenderStatus.Rendered => null,
+        WidgetRenderStatus.NeverMounted => $"The widget never mounted: the page drew but did not report the widget running within {limits.MountTimeoutSeconds} s{(string.IsNullOrEmpty(r.Reason) ? "" : $" ({r.Reason})")}. Look for a load error in errors, a missing mount() call or a blocking loop at load.",
+        WidgetRenderStatus.NoRenderer => $"No renderer available: {r.Reason ?? $"no off-screen panel renderer connected within {limits.BindTimeoutSeconds} s"}. The check could not be done and cost no render; do not claim the widget looks right.",
+        WidgetRenderStatus.HostRefused => $"No renderer available: {r.Reason}. The check could not be done and cost no render; do not claim the widget looks right.",
+        WidgetRenderStatus.TimedOut => $"The renderer connected but delivered no frame within {limits.FrameTimeoutSeconds} s. The check could not be done and cost no render.",
+        WidgetRenderStatus.BadFrame => "The renderer delivered a frame of an unexpected size. The check could not be done and cost no render.",
+        WidgetRenderStatus.Skipped => $"Skipped: {r.Reason} It cost no render.",
+        _ => $"The image exceeded {limits.MaxImageBytes} bytes and was not returned.",
+    };
 }
 
 public sealed class DeleteWidgetTool : WidgetToolBase

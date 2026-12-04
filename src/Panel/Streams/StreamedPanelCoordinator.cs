@@ -23,7 +23,7 @@ namespace Nexus.Service.Panel.Streams;
 /// NexusSettings, and overlay lifetime is handled here (Start when sessions
 /// exist; teardown rides the overlay's idle-exit).
 /// </summary>
-public sealed class StreamedPanelCoordinator : BackgroundService
+public sealed partial class StreamedPanelCoordinator : BackgroundService
 {
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
     // Absorbs the D213's known bus drops on host power events without
@@ -887,6 +887,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         var response = new StreamAssignmentsResponse();
         lock (_lock)
         {
+            AddCaptureAssignments(response);
             if (_renderingPaused) return response;
 
             foreach (var ds in _bySerial.Values)
@@ -924,6 +925,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         HttpContext? superseded = null;
         StreamSession? session = null;
         long generation = 0;
+        if (TryBindCapture(sessionId, ctx) is { } capture) return capture;
         lock (_lock)
         {
             if (_bySessionId.TryGetValue(sessionId, out var ds) && !ds.Session.Closed)
@@ -957,6 +959,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
 
     public void OnIngestClosed(string sessionId, HttpContext ctx)
     {
+        if (OnCaptureIngestClosed(sessionId, ctx)) return;
         lock (_lock)
         {
             if (!_bySessionId.TryGetValue(sessionId, out var ds)) return;

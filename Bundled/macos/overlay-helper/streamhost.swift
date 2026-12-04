@@ -31,6 +31,22 @@ struct StreamAssignment {
     let touch: Bool
 }
 
+/// Tells the service why a stream session cannot render, so a capture waiting on it fails at once.
+func reportStreamFault(_ opts: Options, _ sessionId: String, _ reason: String) {
+    var c = URLComponents()
+    c.scheme = "http"
+    c.host = "localhost"
+    c.port = opts.port
+    c.path = "/panel/streams/\(sessionId)/fault"
+    c.queryItems = [URLQueryItem(name: "token", value: opts.token)]
+    guard let url = c.url else { return }
+    var request = URLRequest(url: url)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.httpBody = try? JSONSerialization.data(withJSONObject: ["reason": reason])
+    URLSession.shared.dataTask(with: request).resume()
+}
+
 final class StreamHostController {
     /// Same cadence as nexus-overlay's state poll on Windows.
     private static let pollInterval: TimeInterval = 5
@@ -42,6 +58,8 @@ final class StreamHostController {
     private var fetchInFlight = false
     private var fetchQueued = false
     private var deniedUntil = Date.distantPast
+    // Sessions already told the service about the standing denial, so a waiting capture fails at once without a repost every poll.
+    private var deniedReported = Set<String>()
     private var unsupportedLogged = Set<String>()
 
     init(_ opts: Options) { self.opts = opts }
@@ -114,7 +132,14 @@ final class StreamHostController {
             streamLog("closed session=\(sessionId) (unassigned)")
         }
 
-        guard Date() >= deniedUntil else { return }
+        deniedReported.formIntersection(desired.keys)
+        guard Date() >= deniedUntil else {
+            // No host is spawned during the backoff, so each new session hears the denial from here.
+            for sessionId in desired.keys.sorted() where hosts[sessionId] == nil && deniedReported.insert(sessionId).inserted {
+                reportStreamFault(opts, sessionId, StreamPanelHost.screenRecordingDenied)
+            }
+            return
+        }
         for sessionId in desired.keys.sorted() where hosts[sessionId] == nil {
             let a = desired[sessionId]!
             // Every USB screen takes raw frames; only the dev-tools D213 board asks for H.264.
@@ -250,6 +275,13 @@ final class StreamPanelHost: NSObject, WKNavigationDelegate, SCStreamOutput, SCS
         window.close()
     }
 
+    static let screenRecordingDenied = "Screen Recording permission is not granted to Nexus; it is enabled in System Settings > Privacy & Security > Screen Recording"
+
+    /// Tells the service why this session cannot render, so a capture waiting on it fails at once.
+    private func reportFault(_ reason: String) {
+        reportStreamFault(opts, sessionId, reason)
+    }
+
     private func fault(denied: Bool) {
         if closed { return }
         let callback = onFault
@@ -334,9 +366,11 @@ final class StreamPanelHost: NSObject, WKNavigationDelegate, SCStreamOutput, SCS
                 // Lists Nexus under Screen Recording and shows the prompt; capture inherits the grant.
                 _ = CGRequestScreenCaptureAccess()
                 streamLog("session=\(sessionId) Screen Recording is not granted; enable Nexus in System Settings > Privacy & Security > Screen Recording")
+                reportFault(Self.screenRecordingDenied)
                 fault(denied: true)
             } else {
                 streamLog("session=\(sessionId) own window not capturable: \(error?.localizedDescription ?? "not listed")")
+                reportFault("The render window could not be captured: \(error?.localizedDescription ?? "it is not listed by the system")")
                 fault(denied: false)
             }
             return
@@ -378,7 +412,9 @@ final class StreamPanelHost: NSObject, WKNavigationDelegate, SCStreamOutput, SCS
                 guard let self = self, !self.closed else { return }
                 if let error = error {
                     streamLog("session=\(self.sessionId) capture start failed: \(error.localizedDescription)")
-                    self.fault(denied: !CGPreflightScreenCaptureAccess())
+                    let denied = !CGPreflightScreenCaptureAccess()
+                    self.reportFault(denied ? Self.screenRecordingDenied : "Capture could not start: \(error.localizedDescription)")
+                    self.fault(denied: denied)
                     return
                 }
                 streamLog("session=\(self.sessionId) capture started")

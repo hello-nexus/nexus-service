@@ -16,6 +16,129 @@
   "maxSelectOptions": 12,
   "maxSettingLabelChars": 40,
   "maxCodeBytes": 131072,
+  "render": {
+    "cellPx": 90,
+    "gapPx": 8.1,
+    "viewportMarginPx": 16,
+    "dpr": 2,
+    "maxRendersPerJob": 12,
+    "bindTimeoutSeconds": 30,
+    "frameTimeoutSeconds": 20,
+    "mountTimeoutSeconds": 20,
+    "totalTimeoutSeconds": 60,
+    "maxCallSeconds": 150,
+    "quietMs": 800,
+    "maxSettleMs": 6000,
+    "maxImageBytes": 1048576,
+    "liveActions": [
+      "displays.list",
+      "displays.panelVariant",
+      "devices.list",
+      "cooling.state",
+      "lighting.state"
+    ],
+    "standIns": {
+      "system.specs": {
+        "manufacturer": "Sample Co",
+        "model": "Sample PC",
+        "family": "Sample",
+        "serial": "SAMPLE-0000",
+        "windowsProductKey": "XXXXX-XXXXX-XXXXX-XXXXX-XXXXX",
+        "windowsActivated": true,
+        "pcName": "SAMPLE-PC",
+        "osBuild": "Windows 11 Pro 26100",
+        "processor": "Sample CPU 3.0 GHz",
+        "motherboard": "Sample Board",
+        "memory": "32 GB",
+        "storage": "1 TB SSD",
+        "graphicsCard": "Sample GPU",
+        "monitor": "Sample Monitor 27 in",
+        "soundCard": "Sample Audio",
+        "networkCard": "Sample Ethernet",
+        "nexusVersion": "0.0.0"
+      },
+      "screentime.today": {
+        "focus": {
+          "name": "Sample App",
+          "totalMs": 4500000,
+          "formatted": "1h 15m"
+        },
+        "history": [
+          {
+            "name": "Sample App",
+            "totalMs": 4500000,
+            "formatted": "1h 15m",
+            "pctOfMax": 100
+          },
+          {
+            "name": "Sample Browser",
+            "totalMs": 2700000,
+            "formatted": "45m",
+            "pctOfMax": 60
+          },
+          {
+            "name": "Sample Game",
+            "totalMs": 900000,
+            "formatted": "15m",
+            "pctOfMax": 20
+          }
+        ],
+        "totalMs": 8100000,
+        "totalFormatted": "2h 15m",
+        "maxMs": 4500000,
+        "hasData": true
+      },
+      "media.nowPlaying": {
+        "sourceAppName": "Sample Player",
+        "isFocused": true,
+        "textColor": "#ffffff",
+        "dominantColor": {
+          "r": 59,
+          "g": 130,
+          "b": 246,
+          "a": 255
+        },
+        "colorPalette": [
+          {
+            "r": 59,
+            "g": 130,
+            "b": 246,
+            "a": 255
+          },
+          {
+            "r": 30,
+            "g": 58,
+            "b": 138,
+            "a": 255
+          }
+        ],
+        "song": {
+          "title": "Sample Song",
+          "artist": "Sample Artist",
+          "album": "Sample Album",
+          "artVersion": 0
+        },
+        "playback": {
+          "shuffled": false,
+          "repeatMode": "None",
+          "playing": true,
+          "stopped": false,
+          "positionMs": 62000,
+          "durationMs": 210000,
+          "playbackRate": 1
+        },
+        "controls": {
+          "isPrevEnabled": true,
+          "isNextEnabled": true,
+          "isShuffleEnabled": true,
+          "isRepeatModeEnabled": true,
+          "isPlayEnabled": true,
+          "isPauseEnabled": true,
+          "isSeekEnabled": true
+        }
+      }
+    }
+  },
   "sensorFamilies": [
     "cpu",
     "gpu",

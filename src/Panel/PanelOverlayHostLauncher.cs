@@ -41,6 +41,9 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
     private volatile bool _starting;
     private bool _waitingForLogon;
     private bool _missingHostLogged;
+    private volatile string? _unavailableReason;
+
+    public string? UnavailableReason => _unavailableReason;
     private static bool _oobeStartFailureLogged;
     /// <summary>Bumped by every Stop so an in-flight spawn abandons the process it started instead of adopting it.</summary>
     private int _spawnGeneration;
@@ -108,6 +111,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
                 _missingHostLogged = true;
                 Console.Error.WriteLine($"[overlay-host] nexus-overlay.exe not found at expected path '{hostPath ?? "<null>"}'; the PublishOverlayHost target must populate <publish>/overlay/. Panel kiosks disabled.");
             }
+            _unavailableReason = "The Nexus overlay host (nexus-overlay.exe) is not installed, so there is no off-screen renderer.";
             return false;
         }
         if (System.Security.Principal.WindowsIdentity.GetCurrent().IsSystem
@@ -115,9 +119,11 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         {
             if (!_waitingForLogon) Console.WriteLine("[overlay-host] no active console user; waiting for logon");
             _waitingForLogon = true;
+            _unavailableReason = "No user is signed in at the console, so there is no desktop session for the off-screen renderer.";
             return false;
         }
         _waitingForLogon = false;
+        _unavailableReason = null;
 
         int generation;
         lock (_lock)

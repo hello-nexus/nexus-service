@@ -428,6 +428,14 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             writer.WriteString("type", "text");
             writer.WriteString("text", text);
             writer.WriteEndObject();
+            foreach (var image in result.Images ?? Array.Empty<McpImage>())
+            {
+                writer.WriteStartObject();
+                writer.WriteString("type", "image");
+                writer.WriteBase64String("data", image.Data);
+                writer.WriteString("mimeType", image.MimeType);
+                writer.WriteEndObject();
+            }
             writer.WriteEndArray();
             writer.WriteBoolean("isError", result.IsError);
             writer.WriteEndObject();

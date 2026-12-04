@@ -357,8 +357,23 @@ public static class AppRoutes
             async (AppDispatchRequest body, AppRegistry registry,
                    AppActionRegistry actions, AppDispatchRateLimiter limiter,
                    Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals,
-                   AppSideLoadConsent consent, IServiceProvider services, HttpContext ctx) =>
+                   AppSideLoadConsent consent, Nexus.Service.Panel.Streams.WidgetCaptureSignals captures, IServiceProvider services, HttpContext ctx) =>
         {
+            // A render capture is not the user using the widget. Any tag, registered or not (a page can outlive its
+            // capture), only runs the harmless reads; personal-data reads get sample data and the rest a preview.
+            if (!string.IsNullOrEmpty(body.RenderCapture))
+            {
+                switch (captures.Gate(body.RenderCapture, body.Action, out var standIn))
+                {
+                    case Nexus.Service.Panel.Streams.WidgetDispatchGate.StandIn:
+                        return Results.Json(new AppDispatchResponse { Ok = true, Result = standIn }, AppJsonContext.Default.AppDispatchResponse);
+                    case Nexus.Service.Panel.Streams.WidgetDispatchGate.Preview:
+                        using (var preview = System.Text.Json.JsonDocument.Parse("{\"preview\":true}"))
+                        {
+                            return Results.Json(new AppDispatchResponse { Ok = true, Result = preview.RootElement.Clone() }, AppJsonContext.Default.AppDispatchResponse);
+                        }
+                }
+            }
             if (!AppIds.IsValid(body.AppId))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "invalid widget id" },
