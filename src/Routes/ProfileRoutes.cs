@@ -18,18 +18,29 @@ namespace Nexus.Service.Routes;
 
 public static class ProfileRoutes
 {
+    /// <summary>Logins (SIDs, account names) are for the desktop app only; relayed and panel or phone sessions never see them.</summary>
+    internal static ListProfilesResponse BuildList(ProfileManager pm, ProfileAssignmentService assignments, bool isDesktop)
+    {
+        var manifest = pm.GetManifest();
+        var list = new ListProfilesResponse
+        {
+            Profiles = manifest.Profiles,
+            ActiveId = manifest.ActiveProfileId,
+        };
+        if (isDesktop)
+        {
+            list.Assignments = assignments.AssignmentDtos();
+            list.Session = assignments.SessionDto();
+        }
+        return list;
+    }
+
     public static void MapProfileEndpoints(this WebApplication app)
     {
-        app.MapGet("/profiles", (ProfileManager pm, ProfileAssignmentService assignments) =>
+        app.MapGet("/profiles", (HttpContext ctx, ProfileManager pm, ProfileAssignmentService assignments) =>
         {
-            var manifest = pm.GetManifest();
-            return new ListProfilesResponse
-            {
-                Profiles = manifest.Profiles,
-                ActiveId = manifest.ActiveProfileId,
-                Assignments = assignments.AssignmentDtos(),
-                Session = assignments.SessionDto(),
-            };
+            var isDesktop = ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var desktop) && desktop is true;
+            return BuildList(pm, assignments, isDesktop);
         });
 
         app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto());

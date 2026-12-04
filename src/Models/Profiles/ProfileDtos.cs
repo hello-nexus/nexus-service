@@ -7,8 +7,10 @@ public class ListProfilesResponse : ApiResponse
 {
     public List<ProfileEntry> Profiles { get; set; } = new();
     public string ActiveId { get; set; } = "";
-    public List<ProfileAssignmentDto> Assignments { get; set; } = new();
-    public SessionUserDto Session { get; set; } = new();
+    /// <summary>Omitted for non-desktop callers.</summary>
+    public List<ProfileAssignmentDto>? Assignments { get; set; }
+    /// <summary>Omitted for non-desktop callers.</summary>
+    public SessionUserDto? Session { get; set; }
 }
 
 public sealed class ProfileAssignmentDto

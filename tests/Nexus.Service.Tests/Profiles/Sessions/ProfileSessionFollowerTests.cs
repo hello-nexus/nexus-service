@@ -346,4 +346,23 @@ public class ProfileSessionFollowerTests
 
         await readers;
     }
+
+    [Fact]
+    public void The_profile_list_omits_assignments_and_session_for_non_desktop_callers()
+    {
+        using var f = new SessionFixture();
+        f.Store.Update(s => s.ProfileAssignments = new List<ProfileAssignment> { new() { UserId = "S-9", ProfileId = f.Active, DisplayName = "x" } });
+        f.Source.SignIn(FakeSessionSource.Admin());
+
+        var relayed = Nexus.Service.Routes.ProfileRoutes.BuildList(f.Profiles, f.Service, isDesktop: false);
+        var desktop = Nexus.Service.Routes.ProfileRoutes.BuildList(f.Profiles, f.Service, isDesktop: true);
+
+        Assert.Null(relayed.Assignments);
+        Assert.Null(relayed.Session);
+        var json = System.Text.Json.JsonSerializer.Serialize(relayed, Nexus.Service.Serialization.AppJsonContext.Default.ListProfilesResponse);
+        Assert.DoesNotContain("assignments", json);
+        Assert.DoesNotContain("session", json);
+        Assert.Single(desktop.Assignments!);
+        Assert.NotNull(desktop.Session);
+    }
 }
