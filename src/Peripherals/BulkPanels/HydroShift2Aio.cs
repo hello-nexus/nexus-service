@@ -297,6 +297,12 @@ public sealed class HydroShift2Aio : BackgroundService
         }
     }
 
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
+        ReleaseUploadLog(Environment.TickCount64);
+    }
+
     internal void Tick(long now)
     {
         if (!_hub.IsConnected)
@@ -508,7 +514,8 @@ public sealed class HydroShift2Aio : BackgroundService
         string? settled = null;
         lock (_lock)
         {
-            if (_pendingUploadLog is not null && now - _lastStillUploadAt >= StreamWindowMs)
+            // Both the quiet period and the per-minute cap must have passed, so a slow source stays bounded too.
+            if (_pendingUploadLog is not null && now - _lastStillUploadAt >= StreamWindowMs && now - _lastUploadLogAt >= StreamLogIntervalMs)
             {
                 // The stream the last upload belonged to has settled, so that final upload is the one worth keeping.
                 settled = _pendingUploadLog;

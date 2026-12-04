@@ -504,6 +504,8 @@ public class HydroShift2Tests : IDisposable
     [InlineData(1_000)]
     [InlineData(2_000)]
     [InlineData(5_000)]
+    [InlineData(11_000)]
+    [InlineData(30_000)]
     public void A_live_stream_of_stills_stays_bounded_whatever_its_pace(long changeEveryMs)
     {
         var (aio, _) = Attached();
@@ -514,11 +516,11 @@ public class HydroShift2Tests : IDisposable
         var now = Stream(aio, 10_000, 15 * 60_000, changeEveryMs);
 
         Assert.InRange(lines.Count, 1, 20);
-        Assert.Contains(lines.Skip(1), l => l.Contains("earlier stream uploads not logged"));
+        Assert.Contains(lines.Skip(1), l => l.Contains("earlier stream uploads not logged") || changeEveryMs >= 11_000);
 
         // The last stream upload is logged once the source goes quiet.
         var before = lines.Count;
-        Run(aio, now, 15_000);
+        Run(aio, now, 75_000);
         Assert.InRange(lines.Count, before, before + 1);
     }
 
@@ -662,67 +664,182 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
-    public async Task A_static_pin_recoloured_from_the_swatches_is_a_user_change_through_the_writer()
+    public async Task Stopping_the_service_writes_a_held_upload_line()
     {
-        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hs2-pin-" + Guid.NewGuid().ToString("N") + ".json");
-        _tempFiles.Add(path);
-        var (aio, pipe) = Attached();
-        pipe.ParamsHex = ThreeFanParamsHex;
-        aio.Tick(10_000);
+        var (aio, _) = Attached();
         var lines = new List<string>();
         aio.UploadLog = lines.Add;
-        var store = new TestableConfigStore(path);
-        var settings = store.Load();
-        settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2LightingSettings.CanvasMode };
-        var pins = new Nexus.Service.Lighting.DevicePinTracker();
-        using var engine = new Nexus.Service.Lighting.Engine.LightingEngine { Pins = pins, FrameIntervalMs = 10 };
-        var ids = new[]
-        {
-            Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId,
-            Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(0),
-            Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(1),
-            Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(2),
-        };
-        engine.UpdateDevices(ids.Select((id, i) => new Nexus.Service.Lighting.Engine.DeviceFrame(i, id, 24, i * 100, 100, 90, 90, 0)).ToArray());
-        engine.SetEffect(new Nexus.Service.Lighting.Engine.Effects.FlatColorEffect(0, 255, 0));
-        var writer = new Nexus.Service.Lighting.HydroShift2LightingFrameWriter(engine, aio, store, new Nexus.Service.Lighting.Np50IdentifyTracker());
-        long now = 10_000;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        aio.SetRingAnimation(Solid(0, 255, 0), 1, 1, userChange: false);
+        aio.Tick(12_200);
+        Assert.Single(lines);
 
-        // A few gate periods of loop time, with real time between them for the engine thread to render.
-        async Task<string?> LineMatching(int from, string pattern)
+        await aio.StopAsync(default);
+
+        Assert.Equal(2, lines.Count);
+        Assert.Contains("first LED ring #00FF00", lines[1]);
+    }
+
+    // A live source whose colour the test sets: the effect object, and so the lighting configuration, never changes.
+    private sealed class SetColourEffect : Nexus.Service.Lighting.Engine.IEffect
+    {
+        public volatile byte Shade = 10;
+        public string Name => "set-colour";
+        public void RenderFrame(Nexus.Service.Lighting.Engine.CanvasBuffer canvas, double tickMs) => canvas.Fill(Shade, 0, 0);
+        public void Dispose() { }
+    }
+
+    private sealed class LiveRig : IDisposable
+    {
+        public readonly Nexus.Service.Lighting.Engine.LightingEngine Engine;
+        public readonly Nexus.Service.Lighting.HydroShift2LightingFrameWriter Writer;
+        public readonly HydroShift2Aio Aio;
+        public readonly NexusSettings Settings;
+        public readonly List<string> Lines = new();
+        public readonly SetColourEffect Effect = new();
+        public readonly string[] Ids;
+        public readonly Nexus.Service.Lighting.DevicePinTracker Pins = new();
+        public long Now = 10_000;
+        public long ClockMs = 1_000_000;
+
+        public LiveRig(HydroShift2Tests owner)
         {
-            for (int i = 0; i < 4; i++)
+            var (aio, pipe) = Attached();
+            pipe.ParamsHex = ThreeFanParamsHex;
+            Aio = aio;
+            Aio.Tick(Now);
+            Aio.UploadLog = Lines.Add;
+            var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hs2-live-" + Guid.NewGuid().ToString("N") + ".json");
+            owner._tempFiles.Add(path);
+            var store = new TestableConfigStore(path);
+            Settings = store.Load();
+            Settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2LightingSettings.CanvasMode };
+            Engine = new Nexus.Service.Lighting.Engine.LightingEngine { Pins = Pins, FrameIntervalMs = 10 };
+            Ids = new[]
             {
-                writer.RunTick();
-                now += 2_100;
-                aio.Tick(now);
-                var hit = lines.Skip(from).FirstOrDefault(l => System.Text.RegularExpressions.Regex.IsMatch(l, pattern));
-                if (hit is not null)
+                Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId,
+                Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(0),
+                Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(1),
+                Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(2),
+            };
+            Engine.UpdateDevices(Ids.Select((id, i) => new Nexus.Service.Lighting.Engine.DeviceFrame(i, id, 24, i * 100, 100, 90, 90, 0)).ToArray());
+            Engine.SetEffect(Effect);
+            Writer = new Nexus.Service.Lighting.HydroShift2LightingFrameWriter(Engine, Aio, store, new Nexus.Service.Lighting.Np50IdentifyTracker())
+            {
+                Clock = () => ClockMs,
+            };
+        }
+
+        public int RingFirstByte() => Engine.Devices.First(d => d.Id == Ids[0]).LedBytes[0];
+
+        // Waits on the engine's own frame events, so no fixed sleep decides the outcome.
+        public async Task Until(Func<bool> condition)
+        {
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnFrame()
+            {
+                if (condition())
                 {
-                    return hit;
+                    done.TrySetResult();
                 }
-                await Task.Delay(150);
             }
-            return null;
+            Engine.FramePublished += OnFrame;
+            try
+            {
+                OnFrame();
+                await done.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                Engine.FramePublished -= OnFrame;
+            }
         }
 
-        foreach (var id in ids)
+        public async Task ShowShade(byte shade)
         {
-            pins.Set(id, new DevicePin { Kind = DevicePinKinds.Static, Color = "#102030" });
+            Effect.Shade = shade;
+            await Until(() => RingFirstByte() == shade);
         }
-        Assert.NotNull(await LineMatching(0, @"first LED ring #1[0-9A-F]2[0-9A-F]3[0-9A-F]"));
-        // Let the engine settle on the pins so the next change is the swatch alone.
-        await Task.Delay(500);
-        var before = lines.Count;
-        foreach (var id in ids)
+
+        public void Tick()
         {
-            pins.Set(id, new DevicePin { Kind = DevicePinKinds.Static, Color = "#FF0000" });
+            Writer.RunTick();
+            Now += 2_100;
+            Aio.Tick(Now);
         }
 
-        var swatch = await LineMatching(before, @"first LED ring #F[0-9A-F]0000");
+        public void Dispose() => Engine.Dispose();
+    }
 
-        Assert.NotNull(swatch);
-        Assert.DoesNotContain("not logged", swatch);
+    [Fact]
+    public async Task A_new_look_that_renders_late_is_still_the_users_change()
+    {
+        using var rig = new LiveRig(this);
+        await rig.ShowShade(10);
+        rig.Tick();
+        Assert.Single(rig.Lines);
+
+        // A configuration change whose new look has not rendered yet, for far longer than any short settle.
+        rig.Settings.Lighting.DeviceLayouts[rig.Ids[0]] = new DeviceLayout { X = 321 };
+        rig.Tick();
+        rig.ClockMs += 20_000;
+        rig.Tick();
+        await rig.ShowShade(20);
+        rig.Tick();
+
+        Assert.Equal(2, rig.Lines.Count);
+        Assert.DoesNotContain(rig.Lines, l => l.Contains("not logged"));
+    }
+
+    [Fact]
+    public async Task A_change_whose_content_never_moves_does_not_leave_the_user_flag_latched()
+    {
+        using var rig = new LiveRig(this);
+        await rig.ShowShade(10);
+        rig.Tick();
+        Assert.Single(rig.Lines);
+
+        rig.Settings.Lighting.DeviceLayouts[rig.Ids[0]] = new DeviceLayout { X = 321 };
+        rig.Tick();
+        rig.ClockMs += 31_000;
+        rig.Tick();
+        await rig.ShowShade(20);
+        rig.Tick();
+
+        // Plain live content now, inside the per-minute cap: held, not logged.
+        Assert.Single(rig.Lines);
+    }
+
+    [Fact]
+    public async Task A_static_pin_recoloured_from_the_swatches_is_a_user_change_through_the_writer()
+    {
+        using var rig = new LiveRig(this);
+        await rig.ShowShade(10);
+        rig.Tick();
+        Assert.Single(rig.Lines);
+        var before = rig.Engine.AheadSignature(rig.Ids);
+
+        foreach (var id in rig.Ids)
+        {
+            rig.Pins.Set(id, new DevicePin { Kind = DevicePinKinds.Static, Color = "#102030" });
+        }
+        await rig.Until(() => rig.Engine.AheadSignature(rig.Ids) != before && rig.RingFirstByte() == 0x10);
+        rig.Tick();
+        Assert.Equal(2, rig.Lines.Count);
+
+        var pinned = rig.Engine.AheadSignature(rig.Ids);
+        foreach (var id in rig.Ids)
+        {
+            rig.Pins.Set(id, new DevicePin { Kind = DevicePinKinds.Static, Color = "#FF0000" });
+        }
+        await rig.Until(() => rig.Engine.AheadSignature(rig.Ids) != pinned && rig.RingFirstByte() == 0xFF);
+        rig.Tick();
+
+        Assert.Equal(3, rig.Lines.Count);
+        Assert.Matches(@"first LED ring #F[0-9A-F]0000", rig.Lines[^1]);
+        Assert.DoesNotContain("not logged", rig.Lines[^1]);
     }
 
     [Fact]

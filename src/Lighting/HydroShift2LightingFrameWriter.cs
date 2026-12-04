@@ -62,10 +62,15 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     private string? _effectSignature;
     private string? _liveConfig;
-    private long _liveConfigChangedMs;
 
-    /// <summary>The engine renders a new look a few frames after the configuration that asks for it, so uploads for this long after a change still belong to it.</summary>
-    private const long LiveChangeSettleMs = 3_000;
+    // After a configuration change the engine, or a cold shader compile, may take a while to render the new look. Uploads stay user changes until the rendered content moves, or this cap passes if it never does.
+    private bool _liveLatched;
+    private byte[]? _liveLatchBaseline;
+    private long _liveLatchedAtMs;
+    private const long LiveLatchCapMs = 30_000;
+
+    /// <summary>Milliseconds clock for the latch cap; tests replace it.</summary>
+    internal Func<long> Clock { get; set; } = () => Environment.TickCount64;
     private AheadRequest? _loopRequest;
     private string? _loopRequestContext;
     private string? _loopContext;
@@ -364,11 +369,20 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         var config = LoopContext(settings, blocks, hold, total, Array.ConvertAll(blocks, b => b.Id));
         var changed = config != _liveConfig;
         _liveConfig = config;
+        var now = Clock();
         if (changed)
         {
-            _liveConfigChangedMs = Environment.TickCount64;
+            _liveLatched = true;
+            _liveLatchedAtMs = now;
+            _liveLatchBaseline = (byte[])upload.Clone();
         }
-        var userChange = changed || Environment.TickCount64 - _liveConfigChangedMs < LiveChangeSettleMs;
+        var userChange = _liveLatched;
+        if (_liveLatched && !changed && (now - _liveLatchedAtMs >= LiveLatchCapMs || !upload.AsSpan().SequenceEqual(_liveLatchBaseline)))
+        {
+            // This upload still carries the change; the next one is live content again.
+            _liveLatched = false;
+            _liveLatchBaseline = null;
+        }
         Send(upload, 1, 1, total, blocks, hold, userChange);
     }
 
