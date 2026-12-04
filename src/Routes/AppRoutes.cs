@@ -97,13 +97,13 @@ public static class AppRoutes
         }).AllowPanel();
 
         app.MapGet("/apps-api/instance/{instanceId}/settings",
-            (string instanceId, WidgetSettingsService settings) =>
+            (string instanceId, string? appId, WidgetSettingsService settings) =>
         {
             // Instance ids are GUIDs assigned at widget-placement time, so we
             // don't apply the marketplace-id charset whitelist. The service
             // returns an empty doc when the id doesn't resolve to a known
             // placement - the SPA renders that as "no settings".
-            return Results.Json(settings.Get(instanceId), AppJsonContext.Default.WidgetSettingsDocument);
+            return Results.Json(settings.Get(instanceId, appId), AppJsonContext.Default.WidgetSettingsDocument);
         }).AllowPanel();
 
         // The widget host posts this when an app widget mounts and hourly while it stays mounted; the settings

@@ -47,23 +47,25 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     };
 
     [Fact]
-    public async Task Create_installs_requests_placement_and_reports_the_id()
+    public async Task Create_installs_without_placing_and_reports_the_id_first()
     {
         var result = await Call("create_widget", CreateArgs());
         Assert.False(result.IsError, result.Text);
         using var doc = JsonDocument.Parse(result.Text);
         Assert.Equal("local.wingman.cpu-chart", doc.RootElement.GetProperty("id").GetString());
         Assert.Equal("1.0.0", doc.RootElement.GetProperty("version").GetString());
-        Assert.Equal("requested", doc.RootElement.GetProperty("placement").GetString());
+        Assert.False(doc.RootElement.TryGetProperty("placement", out _));
+        // The web reads the id from the start of the persisted, truncated action summary.
+        Assert.StartsWith("{\"ok\":true,\"id\":\"local.wingman.cpu-chart\"", result.Text);
     }
 
     [Fact]
-    public async Task Create_with_place_false_does_not_request_placement()
+    public async Task Create_with_place_true_requests_placement()
     {
         var args = (Dictionary<string, object?>)CreateArgs();
-        args["place"] = false;
+        args["place"] = true;
         using var doc = JsonDocument.Parse((await Call("create_widget", args)).Text);
-        Assert.False(doc.RootElement.TryGetProperty("placement", out _));
+        Assert.Equal("requested", doc.RootElement.GetProperty("placement").GetString());
     }
 
     [Theory]

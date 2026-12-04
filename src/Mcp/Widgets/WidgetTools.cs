@@ -278,7 +278,7 @@ public sealed class CreateWidgetTool : WidgetToolBase
 
     public override string Name => "create_widget";
     public override string Title => "Create Widget";
-    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it and adds it to the dashboard the user is on. Read get_widget_authoring_guide first. Internet hosts and device actions it declares wait for the user's approval.";
+    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. Internet hosts and device actions it declares wait for the user's approval.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>
@@ -300,7 +300,7 @@ public sealed class CreateWidgetTool : WidgetToolBase
         {
             return Task.FromResult(Failure(result));
         }
-        var placeRequested = !HasFalse(args, "place");
+        var placeRequested = HasTrue(args, "place");
         string? requestId = null;
         if (placeRequested && _store.TryGet(result.Id!, out var entry))
         {
@@ -309,8 +309,8 @@ public sealed class CreateWidgetTool : WidgetToolBase
         return Task.FromResult(McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, placeRequested, requestId)));
     }
 
-    private static bool HasFalse(JsonElement? args, string name) =>
-        args is { } a && a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.False;
+    private static bool HasTrue(JsonElement? args, string name) =>
+        args is { } a && a.ValueKind == JsonValueKind.Object && a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
 }
 
 public sealed class UpdateWidgetTool : WidgetToolBase

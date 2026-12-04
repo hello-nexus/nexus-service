@@ -43,9 +43,10 @@ public sealed class WidgetSettingsService
     /// defaults supply the full key set; the placement's persisted overrides
     /// (if any) win on key collision. Returns an empty document if the
     /// placement isn't found or its type doesn't resolve to a known
-    /// marketplace widget.
+    /// marketplace widget, unless the caller names the app, whose manifest
+    /// defaults then answer for an instance not yet placed.
     /// </summary>
-    public WidgetSettingsDocument Get(string instanceId)
+    public WidgetSettingsDocument Get(string instanceId, string? appId = null)
     {
         var doc = new WidgetSettingsDocument { AppId = instanceId };
         _store.Read(s =>
@@ -53,6 +54,14 @@ public sealed class WidgetSettingsService
             if (TryBuild(s, instanceId, out var built))
             {
                 doc = built;
+            }
+            else if (!string.IsNullOrEmpty(appId) && _registry.TryGet(appId, out var known))
+            {
+                // A tile mounts before its placement is saved: the app it names still supplies its defaults.
+                foreach (var entry in known.Manifest.Settings)
+                {
+                    doc.Values[entry.Key] = Clone(entry.Default);
+                }
             }
             doc.Revision = Interlocked.Read(ref _revision);
         });
