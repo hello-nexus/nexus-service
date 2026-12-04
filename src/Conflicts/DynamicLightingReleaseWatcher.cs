@@ -26,6 +26,20 @@ internal sealed class DynamicLightingReleaseTracker
     }
 }
 
+/// <summary>What the watcher reacts to and waits on, kept pure so the decisions are testable.</summary>
+internal static class DynamicLightingWatchRules
+{
+    /// <summary>A logoff ends the watch only when it is the session whose hive the watch holds open.</summary>
+    public static bool LogoffEndsWatch(uint? watchedSession, uint loggedOffSession) => watchedSession == loggedOffSession;
+
+    /// <summary>
+    /// A hive load or unload is worth waking for only while a registration is armed and no console logoff is
+    /// pending: after one, the same user's hive still resolves, so only the next logon or console connect may
+    /// reopen it.
+    /// </summary>
+    public static bool WaitsOnHives(bool hiveArmed, bool afterConsoleLogoff) => hiveArmed && !afterConsoleLogoff;
+}
+
 /// <summary>
 /// Raises <paramref name="onReleased"/> when the console user switches Windows Dynamic Lighting off.
 /// Windows hands every LampArray back in autonomous mode at that moment, which no write to the
@@ -56,6 +70,14 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
         SafeWaitHandle eventHandle,
         [MarshalAs(UnmanagedType.Bool)] bool asynchronous);
 
+    [LibraryImport("kernel32.dll")]
+    private static partial uint WTSGetActiveConsoleSessionId();
+
+    private const uint NoSession = 0xFFFFFFFF;
+
+    // The console session whose hive the watch holds open; read from the session-change callback thread.
+    private long _watchedSession = -1;
+
     protected override Task ExecuteAsync(CancellationToken stoppingToken)
     {
         return Task.Factory.StartNew(() => Run(stoppingToken), stoppingToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -68,29 +90,35 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
         using var loggingOff = new AutoResetEvent(false);
         using var hivesChanged = new AutoResetEvent(false);
         void OnSession() => sessionChanged.Set();
-        void OnLogoff() => loggingOff.Set();
+        void OnLogoff(uint session)
+        {
+            var watched = Interlocked.Read(ref _watchedSession);
+            if (DynamicLightingWatchRules.LogoffEndsWatch(watched < 0 ? null : (uint)watched, session)) loggingOff.Set();
+        }
         WindowsServiceHost.ConsoleSessionChanged += OnSession;
         WindowsServiceHost.SessionLogoff += OnLogoff;
         try
         {
             var tracker = new DynamicLightingReleaseTracker();
+            var hiveArmed = false;
             while (!ct.IsCancellationRequested)
             {
-                // Armed before the resolve, so a hive that loads in between still wakes the wait below.
-                var armed = RegNotifyChangeKeyValue(Registry.Users.Handle, false, NotifyChangeName | NotifyThreadAgnostic, hivesChanged.SafeWaitHandle, true) == 0;
+                // Armed before the resolve, so a hive that loads in between still wakes the wait below. A registration fires once, so it is re-armed only after it has.
+                if (!hiveArmed) hiveArmed = RegNotifyChangeKeyValue(Registry.Users.Handle, false, NotifyChangeName | NotifyThreadAgnostic, hivesChanged.SafeWaitHandle, true) == 0;
                 var loggedOff = false;
                 try { loggedOff = Watch(tracker, sessionChanged, loggingOff, ct); }
                 catch (Exception ex) { ServiceLog.Warn($"[conflicts] dynamic lighting watch failed: {ex.Message}"); }
+                Interlocked.Exchange(ref _watchedSession, -1);
                 if (ct.IsCancellationRequested) return;
-                // The keys are closed now; only the unload that follows is worth waking for, not a load that signalled during the watch.
-                if (loggedOff)
+                // The user's hive is not loaded yet, the watch broke, or the console user logged off.
+                if (DynamicLightingWatchRules.WaitsOnHives(hiveArmed, loggedOff))
                 {
-                    hivesChanged.Reset();
-                    armed = RegNotifyChangeKeyValue(Registry.Users.Handle, false, NotifyChangeName | NotifyThreadAgnostic, hivesChanged.SafeWaitHandle, true) == 0;
+                    if (WaitHandle.WaitAny(new WaitHandle[] { hivesChanged, sessionChanged, ct.WaitHandle }) == 0) hiveArmed = false;
                 }
-                // The user's hive is not loaded yet, the watch broke, or a logoff closed it: a hive load or unload under HKEY_USERS or a console session event is what changes the answer.
-                if (armed) WaitHandle.WaitAny(new WaitHandle[] { hivesChanged, sessionChanged, ct.WaitHandle });
-                else WaitHandle.WaitAny(new WaitHandle[] { sessionChanged, ct.WaitHandle });
+                else
+                {
+                    WaitHandle.WaitAny(new WaitHandle[] { sessionChanged, ct.WaitHandle });
+                }
             }
         }
         finally
@@ -100,12 +128,16 @@ public sealed partial class DynamicLightingReleaseWatcher : BackgroundService
         }
     }
 
-    // Returns when the console session changed, a logoff began (the keys close on return so the hive can unload), or the key could not be watched.
+    // Returns true when the console user's session began logging off (the keys close on return so the hive can unload); false when the console session changed or the key could not be watched.
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private bool Watch(DynamicLightingReleaseTracker tracker, AutoResetEvent sessionChanged, AutoResetEvent loggingOff, CancellationToken ct)
     {
         var sid = ConsoleUserSid.Resolve(MicrosoftPath, quietIfHiveMissing: true);
         if (sid is null) return false;
+        var session = WTSGetActiveConsoleSessionId();
+        if (session == NoSession) return false;
+        Interlocked.Exchange(ref _watchedSession, session);
+        loggingOff.Reset();
 
         using var notify = new AutoResetEvent(false);
         while (!ct.IsCancellationRequested)

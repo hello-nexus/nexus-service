@@ -280,7 +280,12 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
                     var ok = slot.Device.SetFeature(LampArrayProtocol.BuildControl(slot.Ids, autonomous: false));
                     if (slot.ForceRetake) ServiceLog.Info($"[galleon-sd-dials] autonomous off ok={ok}");
                     else if (slot.Sends < ProbeSends || !ok) Log($"autonomous off ok={ok}");
-                    if (!ok) return RecordFailureLocked(slot, "control");
+                    if (!ok)
+                    {
+                        // Retries inside a forced retake fall back to the normal failure pacing and logging.
+                        slot.ForceRetake = false;
+                        return RecordFailureLocked(slot, "control");
+                    }
                     slot.Taken = true;
                     slot.NeedsRetake = false;
                     slot.ForceRetake = false;
