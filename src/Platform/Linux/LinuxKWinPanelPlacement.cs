@@ -15,8 +15,7 @@ namespace Nexus.Service.Platform.Linux;
 /// places a new fullscreen window on the primary screen, so without this the
 /// kiosk lands on the desktop monitor and self-registers with that monitor's
 /// viewport. Same install path as LinuxScreenTimeProvider's nexus-focus script:
-/// written under the session user's kwin scripts dir and loaded over D-Bus on
-/// every start. Non-KDE compositors: the calls fail and are logged.
+/// written by KWinScriptInstall and loaded over D-Bus on every start. Non-KDE compositors: the calls fail and are logged.
 /// </summary>
 internal static class LinuxKWinPanelPlacement
 {
@@ -337,22 +336,7 @@ internal static class LinuxKWinPanelPlacement
     {
         try
         {
-            var home = Environment.GetEnvironmentVariable("HOME");
-            if (string.IsNullOrEmpty(home)) return null;
-            var baseDir = Path.Combine(home, ".local", "share", "kwin", "scripts", PluginName);
-            var codeDir = Path.Combine(baseDir, "contents", "code");
-            Directory.CreateDirectory(codeDir);
-            AtomicJsonFile.Write(Path.Combine(baseDir, "metadata.json"), MetadataJson);
-            var main = Path.Combine(codeDir, "main.js");
-            AtomicJsonFile.Write(main, Script(connector));
-            // Written by the root daemon into the user's home: hand it to the
-            // user so their own KDE tooling can manage the package.
-            if (LinuxSession.SessionUid is { } uid && LinuxSession.SessionGid is { } gid)
-            {
-                foreach (var path in new[] { baseDir, Path.Combine(baseDir, "contents"), codeDir, Path.Combine(baseDir, "metadata.json"), main })
-                    LinuxSysfs.TryChown(path, uid, gid);
-            }
-            return main;
+            return KWinScriptInstall.Install(PluginName, MetadataJson, Script(connector));
         }
         catch (Exception ex)
         {

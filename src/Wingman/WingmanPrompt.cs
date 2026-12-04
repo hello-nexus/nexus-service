@@ -45,7 +45,7 @@ public static class WingmanPrompt
 
     private const string AuthoringNote =
         " To build a widget: call get_widget_authoring_guide first, then create_widget; it does not land on a dashboard on its own: the user previews it in Nexus and adds it where they want, so do not call place_widget unless they ask. " +
-        "Fix a widget that fails to load with get_widget_errors and update_widget. Internet or device access a widget asks for waits for the user's approval: tell them.";
+        "Fix a widget that fails to load with get_widget_errors and update_widget. Internet hosts a widget asks for wait for the user's approval: tell them. Device actions it declares run without approval.";
 
     private const string NoAuthoringNote =
         " Creating or editing widgets needs Wingman Cloud. If asked, say so in one sentence and do not try.";

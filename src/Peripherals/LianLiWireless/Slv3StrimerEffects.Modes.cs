@@ -49,7 +49,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Rainbow(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 22.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 22), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -66,7 +66,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation RainbowWave(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 20.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 20), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -85,7 +85,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation RainbowMorph(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 22.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 22), (buf, f) =>
         {
             var sign = ctx.Direction != 0 ? -1.0 : 1.0;
             var color = Hue(sign * f / frameCount);
@@ -100,7 +100,7 @@ public static partial class Slv3StrimerEffects
     }
 
     private static RawAnimation StaticFill(EffectContext ctx) =>
-        Loop(1, ctx.Lanes, ctx.LedsPerLane, 1000.0, (buf, f) =>
+        Loop(1, ctx.Lanes, ctx.LedsPerLane, 1000, (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -114,7 +114,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Breathing(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 20.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 20), (buf, f) =>
         {
             var brightness = 0.05 + 0.95 * Breath((double)f / frameCount);
             var color = Scale(ctx.Colors[0], brightness);
@@ -131,7 +131,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Wave(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 22.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 22), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -163,7 +163,7 @@ public static partial class Slv3StrimerEffects
         }
         const int holdFrames = 6;
         var frameCount = segments * holdFrames;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 18.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 18), (buf, f) =>
         {
             var revealed = f / holdFrames + 1;
             for (var lane = 0; lane < ctx.Lanes; lane++)
@@ -188,7 +188,7 @@ public static partial class Slv3StrimerEffects
         const int colorCount = 6;
         const int frameCount = colorCount * steps;
         var total = ctx.Lanes * ctx.LedsPerLane;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 24.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 24), (buf, f) =>
         {
             var colorIndex = f / steps;
             var step = f % steps;
@@ -210,7 +210,7 @@ public static partial class Slv3StrimerEffects
     {
         const int perColor = 16;
         const int frameCount = 6 * perColor;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var colorIndex = f / perColor;
             var t = (double)(f % perColor) / perColor;
@@ -228,9 +228,10 @@ public static partial class Slv3StrimerEffects
 
     private static RawAnimation Contest(EffectContext ctx)
     {
-        const int frameCount = 48;
+        // Frame count times base sets the loop length; the base must be whole ticks.
+        const int frameCount = 49;
         const double trail = 1.5;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.3), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -249,7 +250,7 @@ public static partial class Slv3StrimerEffects
     {
         const int frameCount = 24;
         var half = ctx.LedsPerLane / 2;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var swapped = f / (frameCount / 2) % 2 == 1;
             for (var lane = 0; lane < ctx.Lanes; lane++)
@@ -270,8 +271,9 @@ public static partial class Slv3StrimerEffects
 
     private static RawAnimation BulletStack(EffectContext ctx)
     {
-        const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.3), (buf, f) =>
+        // Frame count times base sets the loop length; the base must be whole ticks.
+        const int frameCount = 49;
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var travel = BounceTravel((double)f / frameCount);
             var center = travel * (ctx.LedsPerLane - 1);
@@ -297,7 +299,7 @@ public static partial class Slv3StrimerEffects
                 phase[lane, led] = rng.NextDouble();
             }
         }
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -315,7 +317,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Parallel(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -334,7 +336,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation ShockWave(EffectContext ctx)
     {
         const int frameCount = 36;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var travel = (double)f / frameCount;
             var center = travel * (ctx.LedsPerLane - 1);
@@ -351,7 +353,7 @@ public static partial class Slv3StrimerEffects
         const int frameCount = 32;
         var white = new RgbColor(255, 255, 255);
         var center = (ctx.LedsPerLane - 1) / 2.0;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var radius = (double)f / frameCount * (ctx.LedsPerLane / 2.0 + 2);
             var fade = 1.0 - (double)f / frameCount;
@@ -378,7 +380,7 @@ public static partial class Slv3StrimerEffects
         {
             offsets[lane] = rng.NextDouble();
         }
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -404,7 +406,7 @@ public static partial class Slv3StrimerEffects
         {
             starts[i] = rng.NextDouble();
         }
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -426,7 +428,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Endless(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -446,7 +448,7 @@ public static partial class Slv3StrimerEffects
     {
         const int frameCount = 40;
         const double blockLen = 4.0;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var travel = BounceTravel((double)f / frameCount);
             var center = travel * (ctx.LedsPerLane - 1);
@@ -467,7 +469,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation River(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -490,7 +492,7 @@ public static partial class Slv3StrimerEffects
     {
         const int frameCount = 32;
         var half = ctx.LedsPerLane / 2;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var t = (double)f / frameCount;
             var filled = (int)(t * half);
@@ -514,7 +516,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Pioneer(EffectContext ctx)
     {
         const int frameCount = 40;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var t = (double)f / frameCount;
             var lead = t * (ctx.LedsPerLane - 1);
@@ -542,7 +544,7 @@ public static partial class Slv3StrimerEffects
         {
             flicker[i] = i == 0 ? 1.0 : 0.6 + 0.4 * rng.NextDouble();
         }
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var t = (double)f / frameCount;
             var center = t * (ctx.LedsPerLane - 1);
@@ -557,7 +559,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Transformation(EffectContext ctx)
     {
         const int frameCount = 32;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var mix = Breath((double)f / frameCount);
             var color = Lerp(ctx.Colors[0], ctx.Colors[1], mix);
@@ -574,7 +576,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation GradientRibbon(EffectContext ctx)
     {
         const int frameCount = 40;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -596,7 +598,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Snooker(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             for (var lane = 0; lane < ctx.Lanes; lane++)
             {
@@ -613,8 +615,9 @@ public static partial class Slv3StrimerEffects
 
     private static RawAnimation Mixing(EffectContext ctx)
     {
-        const int frameCount = 32;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 8.5), (buf, f) =>
+        // Frame count times base sets the loop length; the base must be whole ticks.
+        const int frameCount = 34;
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 8), (buf, f) =>
         {
             var t = (double)f / frameCount;
             var meet = t * (ctx.LedsPerLane / 2.0);
@@ -645,7 +648,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation PingPong(EffectContext ctx)
     {
         const int frameCount = 40;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 12.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 12), (buf, f) =>
         {
             var phase = (double)f / frameCount;
             var travel = BounceTravel(phase);
@@ -662,7 +665,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Runway(EffectContext ctx)
     {
         const int frameCount = 40;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 12.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 12), (buf, f) =>
         {
             var dim = Scale(ctx.Colors[1], 0.15);
             var t = (double)f / frameCount;
@@ -681,7 +684,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Tide(EffectContext ctx)
     {
         const int frameCount = 48;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 11), (buf, f) =>
         {
             var wash = Breath((double)f / frameCount) * ctx.LedsPerLane;
             for (var lane = 0; lane < ctx.Lanes; lane++)
@@ -699,9 +702,10 @@ public static partial class Slv3StrimerEffects
 
     private static RawAnimation BlowUp(EffectContext ctx)
     {
-        const int frameCount = 30;
+        // Frame count times base sets the loop length; the base must be whole ticks.
+        const int frameCount = 31;
         var center = (ctx.LedsPerLane - 1) / 2.0;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 15.5), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 15), (buf, f) =>
         {
             var t = (double)f / frameCount;
             var radius = t * (ctx.LedsPerLane / 2.0 + 2);
@@ -722,7 +726,7 @@ public static partial class Slv3StrimerEffects
     private static RawAnimation Meteor(EffectContext ctx)
     {
         const int frameCount = 30;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 15.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 15), (buf, f) =>
         {
             var t = (double)f / frameCount;
             var center = t * (ctx.LedsPerLane + 8) - 4;
@@ -747,7 +751,7 @@ public static partial class Slv3StrimerEffects
         var blocks = Math.Min(6, ctx.LedsPerLane);
         var blockLen = ctx.LedsPerLane / blocks;
         var frameCount = blocks * perBlock + perBlock;
-        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 16.0), (buf, f) =>
+        return Loop(frameCount, ctx.Lanes, ctx.LedsPerLane, ScaledInterval(ctx.Speed, 16), (buf, f) =>
         {
             var filled = Math.Min(blocks, f / perBlock);
             for (var lane = 0; lane < ctx.Lanes; lane++)

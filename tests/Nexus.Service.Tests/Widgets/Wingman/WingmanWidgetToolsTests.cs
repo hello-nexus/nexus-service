@@ -84,7 +84,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task Create_reports_pending_approval_for_hosts_and_actions()
+    public async Task Create_reports_pending_approval_for_hosts_only()
     {
         var caps = new Dictionary<string, object>
         {
@@ -96,7 +96,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
         Assert.False(result.IsError, result.Text);
         using var doc = JsonDocument.Parse(result.Text);
         Assert.Equal("api.open-meteo.com", doc.RootElement.GetProperty("pending").GetProperty("hosts")[0].GetString());
-        Assert.Equal("lighting.setColor", doc.RootElement.GetProperty("pending").GetProperty("actions")[0].GetString());
+        Assert.Equal(0, doc.RootElement.GetProperty("pending").GetProperty("actions").GetArrayLength());
     }
 
     [Fact]

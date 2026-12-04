@@ -243,7 +243,7 @@ DISPATCH ACTIONS YOU MAY DECLARE (call with SDK.useDispatch() or SDK.useHostActi
 - system.specs (read) args none result `{ manufacturer, model, family, serial, windowsProductKey, windowsActivated, pcName, osBuild, processor, motherboard, memory, storage, graphicsCard, monitor, soundCard, networkCard, nexusVersion }` Note: Contains the PC serial number and Windows product key. Show it only when the user asks for it.
 
 APPROVAL
-Display widgets (sensors, charts, local state, app data) run immediately. Internet hosts and device actions are accepted but INERT until the user approves them in Nexus: net.fetch calls and dispatch calls are refused with "waiting for the user's approval". When you declare any, tell the user plainly which hosts and actions need approval, and render a sensible empty state meanwhile (the call result is an error, not data). Approvals carry over across code updates: an update that adds hosts or actions needs approval for the new ones only. A host or action you drop loses its approval.
+Display widgets (sensors, charts, local state, app data) run immediately, and so do the device actions you declare in capabilities.dispatch: they need no approval, but only the actions listed in the ceiling above can be declared. Internet hosts are accepted but INERT until the user approves them in Nexus: net.fetch calls are refused with "waiting for the user's approval". When you declare any host, tell the user plainly which ones need approval, and render a sensible empty state meanwhile (the call result is an error, not data). Host approvals carry over across code updates: an update that adds hosts needs approval for the new ones only. A host you drop loses its approval.
 
 WORKFLOW
 1. create_widget (it validates; fix every listed error and call again). On success it is installed and shown in the user's live preview; it is NOT added to any dashboard unless you pass place true, because the user chooses where it goes.
@@ -283,7 +283,7 @@ function App() {
 mount(App);
 with: sizes ["2x2"], capabilities {"sensors.read":["cpu.*"]}, settings [{"key":"sensor","type":"sensor","label":"Sensor","filter":"cpu.*","default":"cpu.*.temperature.*"}]
 
-EXAMPLE 2: fetched data plus a control (needs approval for the host and the action)
+EXAMPLE 2: fetched data plus a control (the host needs approval, the action does not)
 const { SDK, UI, React } = globalThis.__nexusRuntime;
 const { mount, useFetch, useDispatch } = SDK;
 const { Stack, Text, Button, Badge } = UI;

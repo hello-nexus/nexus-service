@@ -278,13 +278,13 @@ public sealed class CreateWidgetTool : WidgetToolBase
 
     public override string Name => "create_widget";
     public override string Title => "Create Widget";
-    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. Internet hosts and device actions it declares wait for the user's approval.";
+    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. Internet hosts it declares wait for the user's approval; device actions it declares run without approval.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Optional slug; default from name.\"}," +
         SpecSchemaProperties +
-        ",\"place\":{\"type\":\"boolean\",\"description\":\"Add to the user's dashboard (default true).\"}" +
+        ",\"place\":{\"type\":\"boolean\",\"description\":\"Also add to the user's dashboard now (default false: the user previews it and picks where it goes).\"}" +
         "},\"required\":[\"name\",\"sizes\",\"code\"],\"additionalProperties\":false}";
 
     protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
@@ -324,7 +324,7 @@ public sealed class UpdateWidgetTool : WidgetToolBase
 
     public override string Name => "update_widget";
     public override string Title => "Update Widget";
-    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Existing approvals carry over; only hosts or actions it newly adds wait for the user's approval.";
+    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Existing host approvals carry over; only hosts it newly adds wait for the user's approval.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>
@@ -361,7 +361,7 @@ public sealed class ListWidgetsTool : WidgetToolBase
 
     public override string Name => "list_widgets";
     public override string Title => "List Widgets";
-    public override string Description => "Lists the widgets Wingman made with version, sizes and what is approved or waiting for approval. With 'id', also returns that widget's current source.";
+    public override string Description => "Lists the widgets Wingman made with version, sizes and which internet hosts are approved or waiting for approval. With 'id', also returns that widget's current source.";
     public override bool ReadOnly => true;
     public override string InputSchemaJson => "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"}},\"additionalProperties\":false}";
 
@@ -605,9 +605,9 @@ public sealed class RenderWidgetTool : WidgetToolBase
                 w.WriteString("sampleDataNote", "These reads carry personal data, so during a render they answered with sample data. The tile shows that sample data, not the user's.");
             }
             var dto = _store.ToDto(entry);
-            if (dto.Pending.Hosts.Count > 0 || dto.Pending.Actions.Count > 0)
+            if (dto.Pending.Hosts.Count > 0)
             {
-                w.WriteString("approval", "Declared hosts or actions are still waiting for the user's approval, so data that needs them shows its waiting state here.");
+                w.WriteString("approval", "Declared internet hosts are still waiting for the user's approval, so data that needs them shows its waiting state here.");
             }
             w.WriteString("order", "Images follow this text in the order of renders where rendered is true.");
         });
@@ -715,9 +715,9 @@ internal static class WidgetResults
             if (result.Id is not null && store.TryGet(result.Id, out var entry))
             {
                 var dto = store.ToDto(entry);
-                if (dto.Pending.Hosts.Count > 0 || dto.Pending.Actions.Count > 0)
+                if (dto.Pending.Hosts.Count > 0)
                 {
-                    w.WriteString("approvalNeeded", "These stay inert until the user approves them in Nexus. Tell the user.");
+                    w.WriteString("approvalNeeded", "These internet hosts stay inert until the user approves them in Nexus. Tell the user.");
                     w.WritePropertyName("pending");
                     WriteCapabilities(w, dto.Pending);
                 }

@@ -389,14 +389,9 @@ public static class AppRoutes
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = ConsentRequired },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
             }
-            if (!entry.Manifest.Capabilities.Dispatch.Contains(body.Action))
-            {
-                return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' not in manifest allowlist" },
-                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
-            }
             if (!approvals.IsActionAllowed(entry, body.Action))
             {
-                return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' is waiting for the user's approval" },
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' not in manifest allowlist" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
             }
             if (!actions.TryGet(body.Action, out var handler))

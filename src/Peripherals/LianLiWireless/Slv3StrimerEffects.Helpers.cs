@@ -27,8 +27,8 @@ public static partial class Slv3StrimerEffects
         byte[] buf, int frame, EffectContext ctx, int lane, double centerPos, double trailLen, RgbColor color, int direction) =>
         Slv3WirelessEffectMath.PaintMarker(buf, frame, ctx.Lanes, ctx.LedsPerLane, lane, centerPos, trailLen, color, direction);
 
-    private static RawAnimation Loop(int frameCount, int lanes, int ledsPerLane, double intervalMs, Action<byte[], int> paint) =>
-        Slv3WirelessEffectMath.Loop(frameCount, lanes, ledsPerLane, intervalMs, paint);
+    private static RawAnimation Loop(int frameCount, int lanes, int ledsPerLane, int intervalTicks, Action<byte[], int> paint) =>
+        Slv3WirelessEffectMath.Loop(frameCount, lanes, ledsPerLane, intervalTicks, paint);
 
     private static Slv3StrimerAnimation Finalize(RawAnimation raw, int lanes, int ledsPerLane) =>
         Slv3WirelessEffectMath.Finalize(raw, lanes, ledsPerLane);

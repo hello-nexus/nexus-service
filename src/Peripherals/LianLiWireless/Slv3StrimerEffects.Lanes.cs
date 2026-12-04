@@ -47,7 +47,7 @@ public static partial class Slv3StrimerEffects
         }
 
         const int frameCount = 48;
-        var intervalMs = SpeedMultiplier[ClampSpeed(speed)] * 20.0;
+        var intervalTicks = SpeedMultiplier[ClampSpeed(speed)] * 20;
         var buf = AllocateFrames(frameCount, lanes, ledsPerLane);
         for (var lane = 0; lane < lanes; lane++)
         {
@@ -62,6 +62,6 @@ public static partial class Slv3StrimerEffects
                 }
             }
         }
-        return Finalize(new RawAnimation(buf, frameCount, intervalMs), lanes, ledsPerLane);
+        return Finalize(new RawAnimation(buf, frameCount, intervalTicks), lanes, ledsPerLane);
     }
 }
