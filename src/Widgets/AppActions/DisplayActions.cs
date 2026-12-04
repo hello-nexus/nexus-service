@@ -43,6 +43,8 @@ public static class DisplayActions
 
         // Args: id (from displays.list), value (whole number 0..100), live (optional, true on a drag
         // step). A bad argument returns a failed result with the reason, never null or a thrown error.
+        // Only a streamed panel has a cheap preview path, so a live step on any other target is answered
+        // "ignored" and writes nothing; the committing call is the one that reaches the hardware.
         registry.Register("displays.setBrightness", async (services, args, ct) =>
         {
             var id = Str(args, "id") ?? "";
@@ -55,10 +57,17 @@ public static class DisplayActions
             {
                 result = panels.Set(id, brightness, live);
             }
+            else if (live)
+            {
+                result = new DisplayBrightnessDto
+                {
+                    Id = id,
+                    RequestedBrightness = brightness,
+                    Status = DisplayBrightnessWriteStatuses.Ignored,
+                };
+            }
             else
             {
-                // The controller already coalesces per display (newest target wins, paced by the
-                // provider's write interval), so a drag cannot flood the monitor bus.
                 var controller = services.GetRequiredService<DisplayBrightnessController>();
                 result = await controller.SetBrightnessAsync(id, brightness, ct);
             }
@@ -103,7 +112,7 @@ public static class DisplayActions
         return doc.RootElement.Clone();
     }
 
-    /// <summary>The value argument as a whole percent 0..100. A number or a numeric string; a fraction, a
+    /// <summary>The value argument as a whole percent 0..100. A JSON number, or a whole number in a string (kept for older widgets); a fraction, a
     /// non-finite value or anything else is refused with the reason.</summary>
     internal static bool TryWholePercent(Dictionary<string, JsonElement>? args, out int percent, out string problem)
     {
@@ -115,8 +124,13 @@ public static class DisplayActions
         {
             if (!el.TryGetDouble(out number)) return false;
         }
-        else if (el.ValueKind != JsonValueKind.String
-            || !double.TryParse(el.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out number))
+        else if (el.ValueKind == JsonValueKind.String
+            && int.TryParse(el.GetString(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var whole))
+        {
+            // Widgets written before the argument was checked may pass the level as text; a whole number in text stays accepted.
+            number = whole;
+        }
+        else
         {
             return false;
         }
