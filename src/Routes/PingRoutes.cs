@@ -6,6 +6,11 @@ namespace Nexus.Service.Routes;
 
 public static class PingRoutes
 {
+    internal static IResult FlashActive(HttpContext ctx, Nexus.Service.Devices.Firmware.FlashGate gate) =>
+        Nexus.Service.Auth.AuthRequestPolicy.IsLoopbackRemote(ctx) && Nexus.Service.Auth.AuthRequestPolicy.IsLocalHostHeader(ctx)
+            ? Results.Content(gate.IsFlashing ? "{\"active\":true}" : "{\"active\":false}", "application/json")
+            : Results.NotFound();
+
     public static void MapPingEndpoints(this WebApplication app)
     {
         var platform = RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "macos"
@@ -23,6 +28,10 @@ public static class PingRoutes
             Platform = platform,
             MachineName = pairing.MachineName,
         });
+
+        // Read by the installer before it stops the service: it carries no token, so
+        // this is loopback-only and exposes a single boolean.
+        app.MapGet("/service/flash-active", FlashActive);
 
         // Bare-bones health and config endpoints for the HYTE OEM Q-series
         // launcher (`com.companyname.thiccapp`). Its RN bootstrap polls

@@ -71,8 +71,8 @@ public sealed class HotkeyRoutesTests : IDisposable
     }
 
     // The DI-built service picks its defaults from the host OS, so derive the expectation the same way.
-    private static readonly string ToggleWindowCombo =
-        HotkeyDefaults.Build(OperatingSystem.IsMacOS()).Single(b => b.Id == HotkeyDefaults.ToggleWindow).Combo!;
+    private static readonly List<HotkeyBinding> HostDefaults = HotkeyDefaults.Build(OperatingSystem.IsMacOS(), OperatingSystem.IsWindows());
+    private static readonly string ToggleWindowCombo = HostDefaults.Single(b => b.Id == HotkeyDefaults.ToggleWindow).Combo!;
 
     private static StringContent Json(string body) => new(body, Encoding.UTF8, "application/json");
 
@@ -93,7 +93,7 @@ public sealed class HotkeyRoutesTests : IDisposable
         Assert.True(body.GetProperty("supported").GetBoolean());
         Assert.Equal("macos", body.GetProperty("platform").GetString());
         Assert.False(body.GetProperty("suspended").GetBoolean());
-        Assert.Equal(4, body.GetProperty("bindings").GetArrayLength());
+        Assert.Equal(HostDefaults.Count, body.GetProperty("bindings").GetArrayLength());
         Assert.Equal("active", Binding(body, HotkeyDefaults.ToggleWindow).GetProperty("status").GetString());
     }
 
@@ -204,7 +204,7 @@ public sealed class HotkeyRoutesTests : IDisposable
     {
         var client = DesktopClient();
         var body = await Read(await client.DeleteAsync("/hotkeys/" + HotkeyDefaults.LightingToggle));
-        Assert.Equal(3, body.GetProperty("bindings").GetArrayLength());
+        Assert.Equal(HostDefaults.Count - 1, body.GetProperty("bindings").GetArrayLength());
 
         var res = await client.DeleteAsync("/hotkeys/never-existed");
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
@@ -220,7 +220,7 @@ public sealed class HotkeyRoutesTests : IDisposable
 
         var body = await Read(await client.PostAsync("/hotkeys/reset-defaults", Json("{}")));
 
-        Assert.Equal(4, body.GetProperty("bindings").GetArrayLength());
+        Assert.Equal(HostDefaults.Count, body.GetProperty("bindings").GetArrayLength());
         var toggle = Binding(body, HotkeyDefaults.ToggleWindow);
         Assert.Equal(ToggleWindowCombo, toggle.GetProperty("combo").GetString());
         Assert.True(toggle.GetProperty("enabled").GetBoolean());
@@ -237,7 +237,7 @@ public sealed class HotkeyRoutesTests : IDisposable
 
         var resumed = await Read(await client.PostAsync("/hotkeys/suspend", Json("{\"suspended\":false}")));
         Assert.False(resumed.GetProperty("suspended").GetBoolean());
-        Assert.Equal(4, _registrar.Last.Count);
+        Assert.Equal(HostDefaults.Count, _registrar.Last.Count);
         _factory.Services.GetRequiredService<HotkeyService>().Dispose();
     }
 

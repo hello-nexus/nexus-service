@@ -21,6 +21,18 @@ runtime data directory).
   preference, applied through LibreHardwareMonitor's
   `StorageDevice.SmartUpdateCycleCount`. A SMART read is an ATA pass-through
   that reloads a parked head, which is why the interval is per drive.
+- Performance overlay (Windows, off by default): settings at `GET`/`POST
+  /perf-overlay` (`NexusSettings.PerfOverlay`, workstation-level) and
+  `GET /overlay/perf` polled by nexus-overlay, which draws it natively and
+  keeps it up while on. The Windows built-in hotkey `builtin:perf-overlay-toggle`
+  (Ctrl+Alt+F10, nexus op `perfOverlayToggle`) flips the same `enabled`
+  setting. The feed reuses the FPS ETW session (demand source `perf-overlay`,
+  dropped while off) and a fixed present-timestamp ring for frame times,
+  average and 1% low; temperature colors follow the built-in alert limits.
+- Built-in hotkeys are seeded once (`HotkeySettings.DefaultsSeeded`); one added
+  later is listed in `HotkeyDefaults.AddedLater` and seeded once more per
+  install (`SeededLaterDefaults`), unbound if its combo is already taken, so a
+  deleted or rebound built-in never comes back.
 - Each 1 Hz history sample, appended event, and privacy-session upsert also
   pushes live on the `monitoring/history-tail`, `monitoring/events`, and
   `monitoring/privacy` WebSocket topics, alongside HTTP polling.

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Nexus.Service.Platform.Linux;
+using Nexus.Service.Platform.Linux.DBus;
 using Xunit;
 
 namespace Nexus.Service.Tests;
@@ -294,5 +295,119 @@ public class LinuxPanelKioskHostTests
             LinuxBrowsers.FlatpakAppId("/var/lib/flatpak/exports/bin/com.brave.Browser"));
         Assert.Null(LinuxBrowsers.FlatpakAppId("/usr/bin/chromium"));
         Assert.Null(LinuxBrowsers.FlatpakAppId("/snap/bin/chromium"));
+    }
+
+    [Theory]
+    [InlineData("org.kde.KWin", "", ":1.42", true)]
+    [InlineData("org.kde.KWin", ":1.5", ":1.42", true)]
+    [InlineData("org.kde.KWin", ":1.5", "", false)]
+    [InlineData("org.kde.Other", "", ":1.42", false)]
+    public void KWinAppeared_OnlyWhenKWinGainsOwner(string name, string oldOwner, string newOwner, bool expected)
+    {
+        var w = new DBusWriter();
+        w.WriteString(name);
+        w.WriteString(oldOwner);
+        w.WriteString(newOwner);
+        Assert.Equal(expected, LinuxKWinPanelPlacement.KWinAppeared(w.ToArray()));
+    }
+
+    [Fact]
+    public void KWinAppeared_MalformedBodyIsFalse()
+    {
+        Assert.False(LinuxKWinPanelPlacement.KWinAppeared(Array.Empty<byte>()));
+    }
+
+    [Theory]
+    [InlineData(false, null, "DP-1", false, true)]
+    [InlineData(true, "DP-1", "DP-1", false, false)]
+    [InlineData(true, "DP-1", "DP-2", false, true)]
+    [InlineData(true, "DP-1", "DP-1", true, true)]
+    public void NeedsLoad_ReloadsOnFailureConnectorChangeOrForce(bool loaded, string? loadedConnector, string wanted, bool force, bool expected)
+    {
+        Assert.Equal(expected, LinuxKWinPanelPlacement.NeedsLoad(loaded, loadedConnector, wanted, force));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task BusChangeGate_WakesWaiterAndNeverMissesEarlierChange()
+    {
+        var gate = new LinuxKWinPanelPlacement.BusChangeGate();
+        var seen = gate.Version;
+        gate.Signal(busChanged: true);
+        Assert.True(gate.WaitAfterAsync(seen).IsCompletedSuccessfully);
+
+        var current = gate.Version;
+        var pending = gate.WaitAfterAsync(current);
+        Assert.False(pending.IsCompleted);
+        gate.Signal(busChanged: true);
+        await pending.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void BusChangeGate_SpawnSignalWakesButKeepsGeneration()
+    {
+        var gate = new LinuxKWinPanelPlacement.BusChangeGate();
+        var generation = gate.Generation;
+        var seen = gate.Version;
+        gate.Signal(busChanged: false);
+        Assert.NotEqual(seen, gate.Version);
+        Assert.Equal(generation, gate.Generation);
+        gate.Signal(busChanged: true);
+        Assert.NotEqual(generation, gate.Generation);
+    }
+
+    [Fact]
+    public void ReadReport_ReturnsTheString_AndNullForAMalformedBody()
+    {
+        var w = new DBusWriter();
+        w.WriteString("class=nexus-panel-y70 from=HDMI-A-1 target=DP-1");
+        Assert.Equal("class=nexus-panel-y70 from=HDMI-A-1 target=DP-1", LinuxKWinPanelPlacement.ReadReport(w.ToArray()));
+        Assert.Null(LinuxKWinPanelPlacement.ReadReport(Array.Empty<byte>()));
+    }
+
+    [Fact]
+    public void Script_ReportsToTheServiceNameTheHostOwns()
+    {
+        var script = LinuxKWinPanelPlacement.Script("DP-1");
+        Assert.Contains("callDBus(\"org.nexus.PanelPlacement\", \"/PanelPlacement\", \"org.nexus.PanelPlacement\", \"Report\"", script);
+        Assert.Contains("const TARGET_OUTPUT = \"DP-1\";", script);
+    }
+
+    [Fact]
+    public void Metadata_ParsesAndIsEnabledByDefault_SoScriptingStartKeepsTheScriptLoaded()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(LinuxKWinPanelPlacement.MetadataJson);
+        var plugin = doc.RootElement.GetProperty("KPlugin");
+        Assert.True(plugin.GetProperty("EnabledByDefault").GetBoolean());
+        Assert.Equal("nexus-panel-y70", plugin.GetProperty("Id").GetString());
+    }
+
+    [Fact]
+    public void SanitizeReport_DropsControlCharactersAndCapsLength()
+    {
+        Assert.Equal("class=x from=A", LinuxKWinPanelPlacement.SanitizeReport("class=x\r\n from=A\u001b"));
+        Assert.Equal(200, LinuxKWinPanelPlacement.SanitizeReport(new string('a', 5000)).Length);
+        Assert.Equal("ab", LinuxKWinPanelPlacement.SanitizeReport("a\u202Eb\u200B"));
+        var split = LinuxKWinPanelPlacement.SanitizeReport(new string('a', 199) + "\U0001F600");
+        Assert.Equal(199, split.Length);
+        Assert.False(char.IsHighSurrogate(split[^1]));
+    }
+
+    [Theory]
+    [InlineData(-1, false)]
+    [InlineData(0, true)]
+    [InlineData(7, true)]
+    public void IsLoadedScriptId_RejectsKWinsFailureCode(int id, bool expected)
+    {
+        Assert.Equal(expected, LinuxKWinPanelPlacement.IsLoadedScriptId(id));
+    }
+
+    [Fact]
+    public void Script_ReportsNoWindowTitleAndDedupesPerWindow()
+    {
+        var script = LinuxKWinPanelPlacement.Script("DP-1");
+        Assert.DoesNotContain("caption=", script);
+        Assert.DoesNotContain("w.caption +", script);
+        Assert.Contains("text !== last", script);
+        Assert.Contains("\"unmatched \" + describe(w)", script);
     }
 }

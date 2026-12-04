@@ -31,6 +31,9 @@ public sealed class LiveLedSink
         public int Length = -1;
         public long StampMs;
         public byte[] Staged = Array.Empty<byte>();
+        // The same LEDs with the color trim applied and no brightness (black while the multiplier is zero), for the dashboard strip.
+        public byte[] Plain = Array.Empty<byte>();
+        public byte[] StagedPlain = Array.Empty<byte>();
         public int StagedLength = -1;
     }
 
@@ -81,19 +84,27 @@ public sealed class LiveLedSink
         lock (e.Lock)
         {
             ref var buffer = ref staged ? ref e.Staged : ref e.Bytes;
+            ref var plainBuffer = ref staged ? ref e.StagedPlain : ref e.Plain;
             if (buffer.Length < count * 3)
             {
                 buffer = new byte[count * 3];
             }
+            if (plainBuffer.Length < count * 3)
+            {
+                plainBuffer = new byte[count * 3];
+            }
             var dst = buffer.AsSpan(0, count * 3);
+            var plain = plainBuffer.AsSpan(0, count * 3);
             if (hasIdentify)
             {
                 var elapsedMs = (nowTicks - identifyStartTicks) / TimeSpan.TicksPerMillisecond;
                 dst.Fill((elapsedMs / identifyHalfPeriodMs) % 2 == 0 ? (byte)255 : (byte)0);
+                dst.CopyTo(plain);
             }
             else
             {
                 Compute(dst, src, count, mul, adjust, scale);
+                Compute(plain, src, count, mul > 0.0 ? 1.0 : 0.0, adjust, scale);
             }
             if (staged)
             {
@@ -107,8 +118,12 @@ public sealed class LiveLedSink
         }
     }
 
-    /// <summary>Report one color shown on every LED of a device, for rings the writer drives with a single color.</summary>
-    public void ReportSolid(string id, byte r, byte g, byte b, int ledCount)
+    /// <summary>Report one color shown on every LED of a device, for rings the writer drives with a single color. The strip shows the same color.</summary>
+    public void ReportSolid(string id, byte r, byte g, byte b, int ledCount) =>
+        ReportSolid(id, r, g, b, ledCount, r, g, b);
+
+    /// <summary>Report one driven color per LED plus the color it has before brightness, which the dashboard strip shows.</summary>
+    public void ReportSolid(string id, byte r, byte g, byte b, int ledCount, byte plainR, byte plainG, byte plainB)
     {
         if (!Enabled)
         {
@@ -122,13 +137,46 @@ public sealed class LiveLedSink
             {
                 e.Bytes = new byte[n];
             }
+            if (e.Plain.Length < n)
+            {
+                e.Plain = new byte[n];
+            }
             for (var i = 0; i < n; i += 3)
             {
                 e.Bytes[i] = r;
                 e.Bytes[i + 1] = g;
                 e.Bytes[i + 2] = b;
+                e.Plain[i] = plainR;
+                e.Plain[i + 1] = plainG;
+                e.Plain[i + 2] = plainB;
             }
             e.Length = n;
+            e.StampMs = Clock();
+        }
+    }
+
+    /// <summary>Publish driven bytes and the matching bytes before brightness, for writers that upload a pre-rendered loop.</summary>
+    public void ReportPair(string id, ReadOnlySpan<byte> driven, ReadOnlySpan<byte> plain, int ledCount)
+    {
+        if (!Enabled)
+        {
+            return;
+        }
+        var count = Math.Max(0, Math.Min(ledCount, Math.Min(driven.Length, plain.Length) / 3));
+        var e = EntryFor(id);
+        lock (e.Lock)
+        {
+            if (e.Bytes.Length < count * 3)
+            {
+                e.Bytes = new byte[count * 3];
+            }
+            if (e.Plain.Length < count * 3)
+            {
+                e.Plain = new byte[count * 3];
+            }
+            driven[..(count * 3)].CopyTo(e.Bytes);
+            plain[..(count * 3)].CopyTo(e.Plain);
+            e.Length = count * 3;
             e.StampMs = Clock();
         }
     }
@@ -170,7 +218,12 @@ public sealed class LiveLedSink
             {
                 e.Bytes = new byte[e.Staged.Length];
             }
+            if (e.Plain.Length < e.StagedLength)
+            {
+                e.Plain = new byte[e.StagedPlain.Length];
+            }
             Buffer.BlockCopy(e.Staged, 0, e.Bytes, 0, e.StagedLength);
+            Buffer.BlockCopy(e.StagedPlain, 0, e.Plain, 0, e.StagedLength);
             e.Length = e.StagedLength;
             e.StagedLength = -1;
             e.StampMs = Clock();
@@ -233,6 +286,7 @@ public sealed class LiveLedSink
             var from = Math.Min(e.StagedLength, firstLed * 3);
             var to = Math.Min(e.StagedLength, (firstLed + count) * 3);
             Array.Clear(e.Staged, from, to - from);
+            Array.Clear(e.StagedPlain, from, to - from);
         }
     }
 
@@ -251,6 +305,26 @@ public sealed class LiveLedSink
             }
             var n = Math.Min(e.Length, dst.Length);
             e.Bytes.AsSpan(0, n).CopyTo(dst);
+            return n;
+        }
+    }
+
+    /// <summary>Like <see cref="CopyFresh(string, Span{byte})"/>, also copying the bytes before brightness into <paramref name="plainDst"/> under the same lock so the two always agree in length.</summary>
+    public int CopyFresh(string id, Span<byte> dst, Span<byte> plainDst)
+    {
+        if (!_entries.TryGetValue(id, out var e))
+        {
+            return -1;
+        }
+        lock (e.Lock)
+        {
+            if (e.Length < 0 || Clock() - e.StampMs > FreshMs)
+            {
+                return -1;
+            }
+            var n = Math.Min(e.Length, Math.Min(dst.Length, plainDst.Length));
+            e.Bytes.AsSpan(0, n).CopyTo(dst);
+            e.Plain.AsSpan(0, n).CopyTo(plainDst);
             return n;
         }
     }

@@ -208,7 +208,7 @@ public sealed class Galahad2LightingFrameWriter : IHostedService, IDisposable
         {
             if (frame.Id == id && frame.LedCount > 0)
             {
-                _engine.Live.ReportSolid(id, AtBrightnessStep(r, step), AtBrightnessStep(g, step), AtBrightnessStep(b, step), frame.LedCount);
+                _engine.Live.ReportSolid(id, AtBrightnessStep(r, step), AtBrightnessStep(g, step), AtBrightnessStep(b, step), frame.LedCount, step == 0 ? (byte)0 : r, step == 0 ? (byte)0 : g, step == 0 ? (byte)0 : b);
                 return;
             }
         }

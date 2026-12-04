@@ -20,7 +20,8 @@ public static class PanelRotation
     /// by the transport. A few families keep the half turn only (see
     /// <see cref="IsSoftwareHalfTurnFamily"/>). The Lian Li square LCDs take all four, written to
     /// the screen's firmware rotation (see <see cref="IsFirmwareRotatedFamily"/>). The 8.8 inch strip maps its quarter turns onto its
-    /// firmware portrait mode. A surface that does not run through an orientation filter (kiosk
+    /// firmware portrait mode. The Trofeo Vision bar is on the monitor surface but takes pushed
+    /// frames, so it turns like the cooler screens. A surface that does not run through an orientation filter (kiosk
     /// displays, phones, the Kraken) takes none.
     /// </summary>
     public static IReadOnlyList<int> SupportedFor(PanelDeviceCapabilities? caps)
@@ -47,7 +48,8 @@ public static class PanelRotation
         {
             return HalfTurn;
         }
-        if (caps.Surface is not (PanelSurfaces.LcdRound or PanelSurfaces.LcdSquare or PanelSurfaces.LcdWide))
+        if (caps.Surface is not (PanelSurfaces.LcdRound or PanelSurfaces.LcdSquare or PanelSurfaces.LcdWide)
+            && !IsPushedFrameMonitorFamily(caps.Family))
         {
             return None;
         }
@@ -72,6 +74,11 @@ public static class PanelRotation
         && (string.Equals(family, Streams.ApexOledPanelDiscovery.Id, StringComparison.Ordinal)
             || string.Equals(family, Peripherals.BulkPanels.HydroShift2CurveLcdDriver.Id, StringComparison.Ordinal)
             || string.Equals(family, Peripherals.CorsairLink.CorsairLinkLcd.DeviceId, StringComparison.Ordinal));
+
+    // A bulk bar screen that lays out a page of widgets as a monitor but takes pushed frames like the cooler screens,
+    // so its transport turns a quarter-turned render back to the native layout.
+    private static bool IsPushedFrameMonitorFamily(string? family) =>
+        string.Equals(family, Peripherals.BulkPanels.TrofeoVisionPanelDriver.Id, StringComparison.Ordinal);
 
     /// <summary>
     /// The Lian Li square LCDs (wired TL, TL Flex, SL wireless). The panel's rotation is the screen's firmware

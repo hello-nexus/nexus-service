@@ -39,6 +39,7 @@ public static class TrayIcon
     private const int IDM_OPEN_SETTINGS = 2;
     private const int IDM_SHUTDOWN = 3;
     private const int IDM_OPEN_DEVICES = 4;
+    private const int IDM_PERF_OVERLAY = 5;
     // Profile command ids occupy [IDM_PROFILE_BASE, IDM_PROFILE_BASE + count).
     // 0x100 stays well clear of the fixed IDM_* ids above.
     private const int IDM_PROFILE_BASE = 0x100;
@@ -185,6 +186,8 @@ public static class TrayIcon
     private static Func<bool>? _isAutostartEnabled;
     private static Func<(System.Collections.Generic.IReadOnlyList<(string Id, string Name)> Items, string ActiveId)>? _getProfiles;
     private static Action<string>? _onSwitchProfile;
+    private static Func<bool>? _isPerfOverlayEnabled;
+    private static Action? _onTogglePerfOverlay;
     // Rebuilt on every right-click menu open; maps submenu index to profile id.
     private static readonly System.Collections.Generic.List<string> _profileMenuIds = new();
     private static WndProcDelegate? _pinnedProc; // prevent GC
@@ -246,6 +249,17 @@ public static class TrayIcon
     {
         _getProfiles = getProfiles;
         _onSwitchProfile = onSwitchProfile;
+    }
+
+    /// <summary>
+    /// Wire the checkable "Performance overlay" item. <paramref name="isEnabled"/> is read each
+    /// time the menu opens (the menu is rebuilt per right-click), so the checkmark always follows
+    /// the setting; <paramref name="onToggle"/> flips it. Both run on the tray window thread.
+    /// </summary>
+    public static void ConfigurePerfOverlay(Func<bool> isEnabled, Action onToggle)
+    {
+        _isPerfOverlayEnabled = isEnabled;
+        _onTogglePerfOverlay = onToggle;
     }
 
     public static void Show(int servicePort, Action onExit, Action? onTogglePanel = null, Func<bool>? isPanelRunning = null)
@@ -591,6 +605,13 @@ public static class TrayIcon
                     AppendMenu(menu, MF_STRING, IDM_OPEN_APP, "Open");
                     AppendMenu(menu, MF_STRING, IDM_OPEN_SETTINGS, "Settings");
                     AppendMenu(menu, MF_STRING, IDM_OPEN_DEVICES, "Devices");
+                    if (_isPerfOverlayEnabled is not null)
+                    {
+                        var perfEnabled = false;
+                        try { perfEnabled = _isPerfOverlayEnabled(); }
+                        catch { /* unchecked on any read failure */ }
+                        AppendMenu(menu, MF_STRING | (perfEnabled ? MF_CHECKED : MF_UNCHECKED), IDM_PERF_OVERLAY, "Performance overlay");
+                    }
                     var profilesPos = -1;
                     _profileMenuIds.Clear();
                     if (_getProfiles is not null)
@@ -726,6 +747,10 @@ public static class TrayIcon
                 else if (id == IDM_OPEN_DEVICES)
                 {
                     OpenLocalWindow(servicePort: 0, path: "/system/devices");
+                }
+                else if (id == IDM_PERF_OVERLAY)
+                {
+                    try { _onTogglePerfOverlay?.Invoke(); } catch { }
                 }
                 else if (id == IDM_SHUTDOWN)
                 {

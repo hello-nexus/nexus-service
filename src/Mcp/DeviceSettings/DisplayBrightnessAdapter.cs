@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Linq;
+using Nexus.Service.Mcp;
 using Nexus.Service.Models.Displays;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Platform.Displays;
@@ -18,6 +19,8 @@ public sealed class DisplayBrightnessAdapter : IDeviceSettingsAdapter
 
     public string Family => "display";
 
+    public bool Owns(string deviceId) => _displays.ListDisplays().Displays.Any(d => d.Id == deviceId);
+
     public IReadOnlyList<McpDeviceSettingsDevice> Describe() =>
         _displays.ListDisplays().Displays
             .Where(d => d.BrightnessControl.Supported && d.BrightnessControl.Current is not null)
@@ -28,7 +31,7 @@ public sealed class DisplayBrightnessAdapter : IDeviceSettingsAdapter
                 Family = Family,
                 Fields =
                 {
-                    new McpDeviceSettingField
+                    new McpDeviceSettingField(McpCapability.Lighting)
                     {
                         Name = "brightness",
                         Type = "int",

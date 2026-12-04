@@ -55,6 +55,7 @@ public static class OpenRgbProtocol
         RgbControllerSignalUpdate = 1150,
         SetCustomMode = 1100,
         RgbControllerUpdateMode = 1101,
+        RgbControllerSaveMode = 1102,
         RgbControllerUpdateLeds = 1050,
         RgbControllerUpdateZoneLeds = 1051,
         RgbControllerResizeZone = 1000,

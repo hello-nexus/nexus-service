@@ -15,6 +15,8 @@ public static partial class QSeriesLogcatExcerpt
     internal const string PidCommand = "pidof com.hellonexus.qshell || ps -A | grep com.hellonexus.qshell";
     internal const string ScopedLogcatCommandFormat = "logcat -d -v threadtime -t 2000 --pid={0}";
     internal const string ErrorLogcatCommand = "logcat -d -v threadtime -t 300 '*:E'";
+    /// <summary>The whole events buffer, bounded by the filter and the byte cap. A reboot clears it, so after a recovery reboot only the new boot is visible.</summary>
+    internal const string EventsLogcatCommand = "logcat -d -b events -v threadtime";
     internal const string QshellPackageCommand = "dumpsys package com.hellonexus.qshell";
     internal const string WebViewPackageCommand = "dumpsys package com.android.webview";
     internal const string ActivityCommand = "dumpsys activity activities";
@@ -129,28 +131,40 @@ public static partial class QSeriesLogcatExcerpt
     [GeneratedRegex(@"^\S+\s+\S+\s+\d+\s+\d+\s+[VDIWEF]\s+(?:chromium|cr_\w*|ReactNative\w*|WebView\w*|AndroidRuntime|DEBUG|libc|ActivityManager|\w*qshell\w*)\s*:", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
     private static partial Regex ErrorKeep();
 
+    // Renderer lifecycle in the events buffer: process start, death and kill, and system_server wtf, about the WebView, its sandboxed renderer or qshell.
+    [GeneratedRegex(@"(?<![A-Za-z_])(?:am_proc_start|am_proc_died|am_kill|am_wtf)(?![A-Za-z_])", RegexOptions.CultureInvariant, 2000)]
+    private static partial Regex EventTag();
+
+    [GeneratedRegex(@"com\.android\.webview|sandboxed_process|SandboxedProcessService|com\.hellonexus\.qshell", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, 2000)]
+    private static partial Regex RendererSubject();
+
     /// <summary>Lines worth keeping, lines carrying account or credential patterns dropped, newest lines kept within <paramref name="maxBytes"/>.</summary>
     /// <param name="errorsOnly">True for the system-wide error tail: only the web stack, crash, ANR and process-death lines are kept.</param>
+    /// <param name="eventsOnly">True for the events buffer: only process start, death, kill and wtf lines about the WebView, its sandboxed renderer or qshell are kept.</param>
     /// <param name="scoped">True for output already limited to the qshell process or to errors, where every non-noise line is kept; otherwise lines must match the relevant tags.</param>
-    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default, bool scoped = false, bool errorsOnly = false)
+    internal static string FilterLogcat(string raw, int maxBytes = MaxLogcatBytes, CancellationToken budget = default, bool scoped = false, bool errorsOnly = false, bool eventsOnly = false)
     {
         var kept = new List<string>();
         var truncated = false;
-        foreach (var full in Lines(raw))
+        // logcat prints oldest first; the events filter walks newest first so a spent budget drops the oldest lines, as the byte cap does.
+        var source = eventsOnly ? Lines(raw).Reverse() : Lines(raw);
+        foreach (var full in source)
         {
-            if (budget.IsCancellationRequested)
+            // An events read keeps its newest match even when the budget is already spent.
+            if (budget.IsCancellationRequested && (!eventsOnly || kept.Count > 0))
             {
                 truncated = true;
                 break;
             }
             // Match on a window past the cap so a secret straddling the cut is seen whole, yet every regex runs on bounded input.
             var line = full.Length > MaxLineChars + MatchWindowExtra ? full[..(MaxLineChars + MatchWindowExtra)] : full;
-            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || (errorsOnly && !ErrorKeep().IsMatch(line)) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || HasNetworkIdentity(line) || HasOpaqueBlob(line))
+            if (Noise().IsMatch(line) || (!scoped && !Keep().IsMatch(Bracketed().Replace(line, ""))) || (errorsOnly && !ErrorKeep().IsMatch(line)) || (eventsOnly && !(EventTag().IsMatch(line) && RendererSubject().IsMatch(line))) || Drop().IsMatch(line) || SensitiveName().IsMatch(line) || SensitiveSubstring().IsMatch(line) || HasNetworkIdentity(line) || HasOpaqueBlob(line))
             {
                 continue;
             }
             kept.Add(CutAtCap(line));
         }
+        if (eventsOnly) kept.Reverse();
         var total = 0;
         var start = kept.Count;
         while (start > 0)
@@ -294,6 +308,8 @@ public static partial class QSeriesLogcatExcerpt
             await Probe("qshell package", QshellPackageCommand, FilterPackageDump);
             await Probe("webview package", WebViewPackageCommand, FilterPackageDump);
             await Probe("resumed activity", ActivityCommand, FilterActivityDump);
+            // Before the process and error logcats, the heavy reads that can spend the total budget: the renderer events are what the bundle exists to show.
+            await Probe("renderer lifecycle (events)", EventsLogcatCommand, raw => FilterLogcat(raw, MaxLogcatBytes, budget.Token, scoped: true, eventsOnly: true));
             string? pidRaw = null;
             var pidTitle = "qshell process";
             var pidIndex = sections.Count;

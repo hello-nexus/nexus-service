@@ -20,6 +20,18 @@ public interface IConfigStore
     void Update(System.Action<NexusSettings> mutator);
 
     /// <summary>
+    /// Like <see cref="Update"/>, but the mutator returns whether it changed anything: false leaves the document
+    /// untouched and raises nothing, and the check and the write happen under one lock. A mutator that returns
+    /// false must not have mutated. The default raises OnChanged either way; stores with a lock override it.
+    /// </summary>
+    bool TryUpdate(System.Func<NexusSettings, bool> mutator)
+    {
+        var changed = false;
+        Update(s => changed = mutator(s));
+        return changed;
+    }
+
+    /// <summary>
     /// Runs <paramref name="reader"/> against the settings document without
     /// marking it dirty or raising OnChanged; the reader must not mutate. This
     /// default takes no lock, so a store with concurrent writers overrides it to

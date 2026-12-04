@@ -394,7 +394,7 @@ public class BulkPanelDriverTests
     {
         IBulkPanelDriver[] drivers =
         {
-            new ThermalrightPanelDriver(), new RyujinPanelDriver(), new UniversalScreen88Driver(),
+            new ThermalrightPanelDriver(), new TrofeoVisionPanelDriver(), new RyujinPanelDriver(), new UniversalScreen88Driver(),
             new ZMatricesPanelDriver(), new ZMatricesPanelDriver(ZMatricesModel.MaxE87), new HydroShift2LcdDriver(), new HydroShift2CurveLcdDriver(),
         };
 

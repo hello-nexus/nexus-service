@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 
 namespace Nexus.Service.Platform.Linux;
 
@@ -112,8 +113,43 @@ internal static class LinuxBrowsers
 
     private static readonly string[] FirefoxNames = { "firefox", "firefox-esr" };
 
-    /// <summary>Kiosk fallback when no Chromium-family browser exists; most distros ship Firefox by default.</summary>
+    internal static readonly string[] FirefoxForkNames =
+    {
+        "zen-browser", "zen", "librewolf", "floorp", "cachy-browser", "waterfox",
+    };
+
+    internal static readonly string[] FirefoxForkFlatpakIds =
+    {
+        "app.zen_browser.zen", "io.gitlab.librewolf-community", "one.ablaze.floorp",
+        "net.waterfox.waterfox",
+    };
+
+    /// <summary>Kiosk fallback when no Chromium-family browser exists: Firefox first, then its forks.</summary>
     public static string[] FirefoxFamily()
+    {
+        var userFlatpakBin = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            ".local", "share", "flatpak", "exports", "bin");
+        var forkCurated = new List<string>();
+        foreach (var id in FirefoxForkFlatpakIds)
+        {
+            forkCurated.Add(Path.Combine(userFlatpakBin, id));
+            forkCurated.Add(SysFlatpakBin + "/" + id);
+        }
+        // Forks are appended after every real Firefox path, never merged into one
+        // sweep: the sweep is directory-major, so a fork in /usr/bin would otherwise
+        // beat firefox in /usr/local/bin.
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var ordered = new List<string>();
+        foreach (var path in FirefoxOnly().Concat(Candidates(forkCurated, SearchDirs(), FirefoxForkNames)))
+        {
+            if (seen.Add(path))
+                ordered.Add(path);
+        }
+        return ordered.ToArray();
+    }
+
+    private static string[] FirefoxOnly()
     {
         var userFlatpakBin = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),

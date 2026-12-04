@@ -16,7 +16,7 @@ public class BundledFirmwareCatalogTests
     [Fact]
     public void Scans_the_embedded_firmware_for_every_bundled_device()
     {
-        Assert.Equal(new[] { "np50", "q60", "y70-infinite", "y70-truly" }, _catalog.DeviceIds.OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(new[] { "np50", "q60", "smarthub", "y70-infinite", "y70-truly" }, _catalog.DeviceIds.OrderBy(x => x, StringComparer.Ordinal));
     }
 
     [Fact]

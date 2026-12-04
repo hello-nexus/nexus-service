@@ -60,10 +60,12 @@ public sealed class ApkFlasher
     private readonly AdbInstallRunner _installRunner;
     private readonly AdbUninstallRunner? _uninstallRunner;
     private readonly FlashGate _flashGate;
+    private readonly Action<string>? _requestPanelReboot;
 
     /// <summary>Production constructor.</summary>
-    public ApkFlasher(IAdbDeviceRegistry deviceRegistry, ExternalToolManager toolManager, FlashGate flashGate)
+    public ApkFlasher(IAdbDeviceRegistry deviceRegistry, ExternalToolManager toolManager, FlashGate flashGate, Nexus.Service.QSeries.QSeriesPortWatcher? watcher = null)
     {
+        _requestPanelReboot = watcher is null ? null : serial => watcher.RequestReboot(serial, "reboot after qshell install");
         _deviceRegistry = deviceRegistry;
         _fetchManifest = ct => toolManager.GetLatestAsync(QshellSpec, ct);
         _downloadApk = ct => toolManager.ResolveAsync(QshellSpec, ct);
@@ -78,8 +80,10 @@ public sealed class ApkFlasher
         ManifestFetcher manifestFetcher,
         ApkDownloader apkDownloader,
         AdbInstallRunner? installRunner = null,
-        AdbUninstallRunner? uninstallRunner = null)
+        AdbUninstallRunner? uninstallRunner = null,
+        Action<string>? requestPanelReboot = null)
     {
+        _requestPanelReboot = requestPanelReboot;
         _deviceRegistry = deviceRegistry;
         _flashGate = flashGate;
         _fetchManifest = manifestFetcher;
@@ -157,12 +161,16 @@ public sealed class ApkFlasher
         status.Message = "Preparing...";
         status.Success = false;
         status.Error = "";
-        _ = Task.Run(() => RunAsync(device, factoryReset, CancellationToken.None));
+        LastRun = Task.Run(() => RunAsync(device, factoryReset, CancellationToken.None));
         return true;
     }
 
+    /// <summary>The most recent flash task, so a test can wait for it to finish past its finally.</summary>
+    internal Task? LastRun { get; private set; }
+
     private async Task RunAsync(IAdbDeviceTarget device, bool factoryReset, CancellationToken ct)
     {
+        var rebootAfterRelease = false;
         try
         {
             Set("preparing", 5, "Preparing...");
@@ -296,6 +304,11 @@ public sealed class ApkFlasher
                 return;
             }
 
+            // Killing qshell (install or uninstall) leaves Android unable to start a WebView renderer
+            // until the panel reboots. Requested once the gate is released: a slow activation tail on a
+            // degraded link could otherwise outlast the request's validity window.
+            rebootAfterRelease = true;
+
             // cmd package set-home-activity prints "Success" on API 30+ (empty on
             // some builds); a real failure prints an error (e.g. the APK declares no
             // HOME intent). Treat Success/empty as ok, any other output as failure.
@@ -334,6 +347,14 @@ public sealed class ApkFlasher
         finally
         {
             _flashGate.Release();
+            if (rebootAfterRelease)
+            {
+                if (_requestPanelReboot is not null)
+                {
+                    _requestPanelReboot(device.Serial);
+                    ServiceLog.Info($"[apk-flash] {device.Serial}: install succeeded; panel reboot requested so the WebView renderer restarts");
+                }
+            }
         }
     }
 

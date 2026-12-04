@@ -55,6 +55,9 @@ internal static class WindowsUserHelper
 
     private static volatile ProfileSnapshot s_profiles = new(Array.Empty<(string, string)>(), "");
 
+    // Latest perfoverlay.state push: the tray item's checkmark.
+    private static volatile bool s_perfOverlayEnabled;
+
     public static int Run(string[] args)
     {
         Diag("WindowsUserHelper.Run entered");
@@ -341,6 +344,21 @@ internal static class WindowsUserHelper
             }
             s_profiles = new ProfileSnapshot(items, payload.ActiveId);
         }).Register(handlerRegistry);
+
+        new PerfOverlayStateHandler(enabled => s_perfOverlayEnabled = enabled).Register(handlerRegistry);
+        Platform.Windows.TrayIcon.ConfigurePerfOverlay(
+            isEnabled: () => s_perfOverlayEnabled,
+            onToggle: () =>
+            {
+                try
+                {
+                    _ = outbound.SendAsync(
+                        type: PerfOverlayCommands.ToggleType,
+                        payload: new PerfOverlayTogglePayload(),
+                        payloadType: AppJsonContext.Default.PerfOverlayTogglePayload);
+                }
+                catch { /* best-effort */ }
+            });
 
         Platform.Windows.TrayIcon.ConfigureProfiles(
             getProfiles: () =>

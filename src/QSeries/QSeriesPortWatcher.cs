@@ -382,10 +382,17 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (_knownQSeriesSerials.Count == 0) return;
         if (_tunnelMonitor?.IsActive != true) return;
 
-        // No bytes at all this run anchors on run start: a shutdown moments
+        // Silence of the page, not the shell: qshell's own retries put bytes through
+        // the tunnel while the page never loaded.
+        if (_tunnelMonitor.AuthenticatedSockets > 0
+            || _tunnelMonitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+        {
+            return;
+        }
+        // No page socket at all this run anchors on run start: a shutdown moments
         // after service start must not reboot a panel whose reconnect is still
         // in flight (Windows Update restart chains).
-        var last = _tunnelMonitor.LastInboundActivityUnixMs;
+        var last = _tunnelMonitor.LastPageSocketUnixMs;
         var referenceMs = last > 0 ? last : _runStartedAt.ToUnixTimeMilliseconds();
         var silenceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - referenceMs;
         if (silenceMs < ShutdownRebootSilence.TotalMilliseconds) return;
@@ -929,6 +936,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
 
         var seenSerials = new HashSet<string>(StringComparer.Ordinal);
+        _onlineQSeriesPanelCount = DistinctPanelCount(
+            deviceList
+                .Where(d => !string.IsNullOrEmpty(d.Serial) && d.State == DeviceState.Online && IsQSeries(d))
+                .Select(d => d.Serial),
+            _promoted.Select(kv => (kv.Key, $"{kv.Value.IpAddress}:{kv.Value.Port}")));
 
         // Promote any not-yet-promoted online USB Q-series to TCP before applying the
         // reverse, so it lands on the transport that survives USB hiccups.
@@ -965,11 +977,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
             // stream. The gate covers all of that; InstallInProgress covers only
             // the install, and goes blind entirely once a wipe drops the panel off
             // adb and the device target is unregistered.
-            if (FlashActive || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true) continue;
+            if (FlashActive || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true)
+            {
+                _qshellReprobeAfterInstall.Add(device.Serial);
+                continue;
+            }
 
             // Consumed after the flash guard above, so a reboot requested mid-flash
             // waits for the transport instead of aborting the flash.
-            if (TakeRebootRequest() && await RebootOnRequestAsync(device, "reboot requested by user", ct))
+            if (TakeRebootRequest(device.Serial, out var rebootReason) && await RebootOnRequestAsync(device, rebootReason, ct))
             {
                 continue; // rebooting; the reverse/qshell passes would race the shutdown
             }
@@ -1037,6 +1053,14 @@ public sealed class QSeriesPortWatcher : BackgroundService
         foreach (var key in _qshellVersionCodeBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
         {
             _qshellVersionCodeBySerial.Remove(key);
+        }
+        _pageRecoveryDeferredLogged.RemoveWhere(k => !seenSerials.Contains(k));
+        _episodes.Prune(seenSerials);
+        _episodeLoopLogged.RemoveWhere(k => !seenSerials.Contains(k));
+        _qshellReprobeAfterInstall.RemoveWhere(k => !seenSerials.Contains(k));
+        foreach (var key in _lastQshellProbeBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
+        {
+            _lastQshellProbeBySerial.Remove(key);
         }
         _qshellPresenceUnknownLogged.RemoveWhere(k => !seenSerials.Contains(k));
         _activityMissingBySerial.RemoveWhere(k => !seenSerials.Contains(k));
@@ -2140,53 +2164,55 @@ public sealed class QSeriesPortWatcher : BackgroundService
         catch (SemaphoreFullException) { }
     }
 
-    /// <summary>
-    /// When a user reboot was requested, else null. Stamped rather than a bare
-    /// flag: a factory reset drops the panel off adb, so an unconsumed request
-    /// would otherwise latch and reboot the panel unprompted whenever it next
-    /// attaches. Read and written only under <see cref="_rebootRequestLock"/>.
-    /// </summary>
-    private DateTimeOffset? _rebootRequestedAt;
-    private readonly object _rebootRequestLock = new();
-
-    /// <summary>How long a queued reboot request stays valid.</summary>
-    private static readonly TimeSpan RebootRequestWindow = TimeSpan.FromMinutes(2);
+    private readonly RebootRequestQueue _rebootRequests = new();
+    private readonly object _recordMissingLock = new();
 
     /// <summary>
-    /// Called from POST /devices/qseries/reboot. The reboot runs on the tick
-    /// thread, which owns the transport and the per-serial reboot dictionaries;
-    /// issuing it from the request thread would mutate those unsynchronised.
-    /// Not per-serial: a host drives one Q-series panel, so the first panel the
-    /// tick reaches consumes the flag.
+    /// Queues a reboot for the tick thread, which owns the transport and the per-serial reboot dictionaries;
+    /// issuing it from the caller's thread would mutate those unsynchronised. Callers are the Restart panel
+    /// route (no serial, any panel takes it) and the post-install reboot (the installed panel's serial,
+    /// matching a USB serial and its promoted TCP alias); see <see cref="RebootRequestQueue"/>.
     /// </summary>
-    internal void RequestReboot()
+    internal void RequestReboot(string? serial = null, string reason = "reboot requested by user")
     {
-        lock (_rebootRequestLock) _rebootRequestedAt = DateTimeOffset.UtcNow;
+        _rebootRequests.Add(serial, reason, DateTimeOffset.UtcNow);
         try { _wake.Release(); }
         catch (SemaphoreFullException) { }
     }
 
     /// <summary>
     /// Stale-session detection on the tunnel listener (the only client adb
-    /// reverse points there). qshell pairs and allocates once at boot and its
-    /// loaded page never re-checks, so after a reinstall that purged the store
-    /// it keeps talking to the service without ever authenticating, or, once
-    /// re-paired over HTTP, fetches a record that is gone. The remedy is the
-    /// same reboot as Restart panel; an <c>am force-stop</c> + start leaves
-    /// qshell 0.1.4 on its splash for good. The grace must exceed the SPA's
-    /// reconnect cap (nexus-web useMultiplexSocket RECONNECT_MAX_MS, 60 s):
-    /// a healthy page authenticates at its socket upgrade within that, a
-    /// bootstrapping qshell at its allocate call within seconds of contact.
+    /// reverse points there). qshell pairs and allocates at boot and its loaded
+    /// page never re-checks, so after a reinstall that purged the store the page
+    /// keeps talking to the service without ever opening its authenticated
+    /// socket, or, once re-paired over HTTP, fetches a record that is gone. Stale
+    /// means: tunnel bytes since first sighting, no page socket opened since the
+    /// liveness anchor (first sighting, or the last qshell restart), no bundle
+    /// fetch still loading, and the grace elapsed from first sighting. qshell's own calls never
+    /// count as the page. The remedy is the same reboot as Restart panel; an
+    /// <c>am force-stop</c> + start leaves qshell 0.1.4 on its splash for good. The
+    /// grace must exceed the SPA's reconnect cap (nexus-web useMultiplexSocket
+    /// RECONNECT_MAX_MS, 60 s), the longest a healthy page waits to retry its socket.
     /// </summary>
     internal static readonly TimeSpan StaleSessionGrace = TimeSpan.FromSeconds(120);
 
-    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastAuthorizedMs, int authenticatedSockets, long firstSeenAtMs, long nowMs) =>
+    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketOpenedMs, int authenticatedSockets, bool pageLoading, bool recentlyLive, long firstSeenAtMs, long livenessAnchorMs, long nowMs) =>
         authenticatedSockets == 0
+        && !pageLoading
+        && !recentlyLive
         && tunnelLastInboundMs >= firstSeenAtMs
-        && tunnelLastAuthorizedMs < firstSeenAtMs
+        && tunnelLastPageSocketOpenedMs < livenessAnchorMs
         && nowMs - firstSeenAtMs >= (long)StaleSessionGrace.TotalMilliseconds;
 
-    /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_rebootRequestLock"/>.</summary>
+    /// <summary>The stale-session decision as the watcher reads it: the page-open stamp, never the open-or-close one.</summary>
+    internal static bool StaleSessionDetected(
+        Nexus.Service.Panel.PanelTunnelMonitor monitor, QshellEpisodeTracker episodes, string serial, long firstSeenAtMs, long nowMs) =>
+        StaleSessionDetected(
+            monitor.LastInboundActivityUnixMs, monitor.LastPageSocketOpenedUnixMs, monitor.AuthenticatedSockets,
+            monitor.PageLoading(nowMs), episodes.RecentlyLive(serial, nowMs, (long)StaleSessionGrace.TotalMilliseconds),
+            firstSeenAtMs, episodes.AnchorMs(serial, firstSeenAtMs), nowMs);
+
+    /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_recordMissingLock"/>.</summary>
     private (string Id, DateTimeOffset At)? _recordMissingSighting;
 
     /// <summary>Time a panel keeps answering after <c>adb reboot</c> returns (measured 1-2 s on a Q60).</summary>
@@ -2200,7 +2226,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     private void NoteRecordMissing(string id)
     {
-        lock (_rebootRequestLock)
+        lock (_recordMissingLock)
         {
             var first = _recordMissingSighting is null;
             _recordMissingSighting = (id, DateTimeOffset.UtcNow);
@@ -2229,7 +2255,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
         string? reason = null;
         (string Id, DateTimeOffset At)? missing;
-        lock (_rebootRequestLock) missing = _recordMissingSighting;
+        lock (_recordMissingLock) missing = _recordMissingSighting;
         // A sighting from the old page landing in the seconds a reboot takes
         // to go down survives the clear; ignore that window.
         if (missing is { } sighting && sighting.At >= firstSeenAt
@@ -2238,13 +2264,14 @@ public sealed class QSeriesPortWatcher : BackgroundService
             reason = $"stale panel session: fetched record {sighting.Id}, which is gone";
         }
         else if (StaleSessionDetected(
-                     _tunnelMonitor.LastInboundActivityUnixMs,
-                     _tunnelMonitor.LastAuthorizedUnixMs,
-                     _tunnelMonitor.AuthenticatedSockets,
+                     _tunnelMonitor,
+                     _episodes,
+                     device.Serial,
                      firstSeenAt.ToUnixTimeMilliseconds(),
-                     now.ToUnixTimeMilliseconds()))
+                     now.ToUnixTimeMilliseconds())
+                 && !DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "no page socket"))
         {
-            reason = $"stale panel session: unauthenticated {(now - firstSeenAt).TotalSeconds:F0}s after first sighting";
+            reason = $"stale panel session: no page socket {(now - firstSeenAt).TotalSeconds:F0}s after first sighting";
         }
         if (reason is null) return;
 
@@ -2273,24 +2300,20 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>Every reboot path calls this: a sighting surviving the reboot would bounce the fresh session.</summary>
     private void ClearStaleSessionState()
     {
-        lock (_rebootRequestLock) _recordMissingSighting = null;
+        lock (_recordMissingLock) _recordMissingSighting = null;
     }
 
-    /// <summary>Takes a pending reboot request if one is still within its window.</summary>
-    private bool TakeRebootRequest()
-    {
-        lock (_rebootRequestLock)
-        {
-            if (_rebootRequestedAt is not { } at) return false;
-            _rebootRequestedAt = null;
-            if (DateTimeOffset.UtcNow - at > RebootRequestWindow)
-            {
-                ServiceLog.Info($"[qseries-port-watcher] discarding a reboot request queued {(DateTimeOffset.UtcNow - at).TotalSeconds:F0}s ago");
-                return false;
-            }
-            return true;
-        }
-    }
+    private bool TakeRebootRequest(string deviceSerial, out string reason) =>
+        _rebootRequests.TryTake(deviceSerial, DateTimeOffset.UtcNow, SameTransport, out reason);
+
+    /// <summary>True for the same serial, or a USB serial and the TCP serial it was promoted to.</summary>
+    private bool SameTransport(string a, string b) =>
+        IsSameTransport(a, b, _promoted.ToDictionary(kv => kv.Key, kv => $"{kv.Value.IpAddress}:{kv.Value.Port}", StringComparer.Ordinal));
+
+    internal static bool IsSameTransport(string a, string b, IReadOnlyDictionary<string, string> tcpByUsbSerial) =>
+        string.Equals(a, b, StringComparison.Ordinal)
+        || (tcpByUsbSerial.TryGetValue(a, out var tcpA) && string.Equals(tcpA, b, StringComparison.Ordinal))
+        || (tcpByUsbSerial.TryGetValue(b, out var tcpB) && string.Equals(tcpB, a, StringComparison.Ordinal));
 
     /// <summary>A timed-out reboot call may still have rebooted the panel, so callers count it as attempted.</summary>
     internal static bool RebootMayHaveHappened(Exception ex) => ex is TimeoutException;
@@ -2341,11 +2364,12 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>
     /// Grace after first sighting before an escalation reboot when the panel cannot
-    /// be proven stranded sooner (<see cref="StrandedBeforeGrace"/>): the record's
-    /// <c>LastSeenAt</c> moves only once a cold bootstrap has loaded the SPA over
-    /// USB-FFS, which takes ~2 min.
+    /// be proven stranded sooner (<see cref="StrandedBeforeGrace"/>): a cold
+    /// bootstrap loads the SPA and opens its socket over USB-FFS within it, and a
+    /// page still fetching its code bundle (<see cref="Nexus.Service.Panel.PanelTunnelMonitor.PageLoading"/>)
+    /// holds the reboot off.
     /// </summary>
-    private static readonly TimeSpan EscalationGrace = TimeSpan.FromSeconds(180);
+    internal static readonly TimeSpan EscalationGrace = TimeSpan.FromSeconds(180);
 
     /// <summary>
     /// Tunnel silence that proves a running qshell is stranded: its bootstrap pings
@@ -2359,6 +2383,156 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// out of boot loaded the panel page 17 s after <c>am start</c>.
     /// </summary>
     internal static readonly TimeSpan QshellBootstrapStartBound = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// First qshell versionCode that recovers its own page: a render watchdog from when it sets the page,
+    /// reload with backoff, and a remount on renderer death (hello-nexus/hyte-qseries-android, 0.1.7). It
+    /// also sends a recovering heartbeat while its page is not rendered. From here the panel app owns
+    /// page-level recovery and the service reboots only for transport symptoms, or as a last resort after
+    /// <see cref="QshellPageRecoveryLastResort"/>.
+    /// </summary>
+    internal const int QshellSelfRecoveringVersionCode = 8;
+
+    /// <summary>How recent a recovering heartbeat must be for qshell to count as recovering; spans several heartbeats.</summary>
+    internal static readonly TimeSpan QshellRecoveringGrace = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Longest the service defers page-level reboots to a self-recovering qshell: its watchdog plus its
+    /// reload backoff cap make one recovery cycle a few minutes, so this spans several full cycles.
+    /// </summary>
+    internal static readonly TimeSpan QshellPageRecoveryLastResort = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// True when a page-level symptom (no page socket, stranded page) belongs to qshell: it is new enough
+    /// to recover its page, it announced recovery within <see cref="QshellRecoveringGrace"/>, and the
+    /// last-resort bound has not passed. A rendered page sends no heartbeat, so one whose socket never
+    /// authenticates keeps the normal stale-session path. Unknown or older versions keep the service gates.
+    /// The heartbeat is host-wide: every panel reverses to the same tunnel port and qshell does not know its
+    /// adb serial, so with two or more panels attached one panel's heartbeat cannot be attributed and never
+    /// defers another's reboot (the service gates apply to all of them).
+    /// </summary>
+    internal static bool QshellOwnsPageRecovery(int? versionCode, long lastRecoveringMs, long nowMs, TimeSpan sinceFirstSeen, int attachedPanels) =>
+        attachedPanels == 1
+        && versionCode >= QshellSelfRecoveringVersionCode
+        && nowMs - lastRecoveringMs < (long)QshellRecoveringGrace.TotalMilliseconds
+        && sinceFirstSeen < QshellPageRecoveryLastResort;
+
+    /// <summary>Distinct Q-series panels online this tick; set before the per-device passes.</summary>
+    private int _onlineQSeriesPanelCount;
+
+    /// <summary>
+    /// Distinct panels among the online Q-series serials. A promoted panel is online as both its USB
+    /// serial and its TCP serial, which count once.
+    /// </summary>
+    internal static int DistinctPanelCount(IEnumerable<string> onlineSerials, IEnumerable<(string UsbSerial, string TcpSerial)> promotions)
+    {
+        var online = new HashSet<string>(onlineSerials, StringComparer.Ordinal);
+        foreach (var (usb, tcp) in promotions)
+        {
+            if (online.Contains(usb)) online.Remove(tcp);
+        }
+        return online.Count;
+    }
+
+    private bool DefersPageRecoveryToQshell(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now, string symptom)
+    {
+        if (_tunnelMonitor is null) return false;
+        var version = _qshellVersionCodeBySerial.TryGetValue(serial, out var v) ? v : (int?)null;
+        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastQshellRecoveringUnixMs, now.ToUnixTimeMilliseconds(), now - firstSeenAt, _onlineQSeriesPanelCount))
+        {
+            return false;
+        }
+        if (_pageRecoveryDeferredLogged.Add(serial))
+        {
+            ServiceLog.Info(
+                $"[qseries-port-watcher] {serial}: {symptom}, but qshell versionCode={version} reports it is recovering its own page; deferring any reboot for up to {QshellPageRecoveryLastResort.TotalMinutes:F0} min");
+        }
+        return true;
+    }
+
+    internal static int? ParseFirstPid(string output)
+    {
+        var first = output.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return first is not null && int.TryParse(first, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) && pid > 0 ? pid : null;
+    }
+
+    private readonly QshellEpisodeTracker _episodes = new();
+
+    /// <summary>Pid of qshell, or null when it is not running; <c>Read</c> is false when the read itself failed (an exception or the bound), which says nothing about the process.</summary>
+    private async Task<(bool Read, int? Pid)> ReadQshellPidAsync(DeviceData device, CancellationToken ct)
+    {
+        try
+        {
+            return (true, ParseFirstPid(await RunBoundedShellAsync(device, "pidof -s " + QshellPackage, ct)));
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell pid read failed: {ex.GetType().Name}");
+            return (false, null);
+        }
+    }
+
+    /// <summary>
+    /// A qshell restart that leaves USB alone (install -r, force-stop, a crash) never re-arms first sighting, so a
+    /// socket closed by the old page would count as liveness for the whole run. The liveness anchor moves on every
+    /// restart; the episode clock restarts only when the page was seen live (see <see cref="QshellEpisodeTracker"/>).
+    /// Also samples the page's liveness for the tracker. Read once per tick, after first sighting has baselined.
+    /// Returns true when the restart re-armed first sighting: the tracker then already holds the new pid and the anchor.
+    /// </summary>
+    private async Task<bool> NoteQshellRestartAsync(DeviceData device, CancellationToken ct)
+    {
+        if (!_qshellFirstSeenThisRun.Contains(device.Serial)) return false;
+        var (read, pid) = await ReadQshellPidAsync(device, ct);
+        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var socketOpen = (_tunnelMonitor?.AuthenticatedSockets ?? 0) > 0;
+        var lastOpened = _tunnelMonitor?.LastPageSocketOpenedUnixMs ?? 0;
+        if (!read)
+        {
+            _episodes.Sample(device.Serial, nowMs, socketOpen, lastOpened);
+            return false;
+        }
+        var change = _episodes.Observe(device.Serial, pid, nowMs, socketOpen, lastOpened);
+        switch (change)
+        {
+            case QshellEpisodeTracker.Change.NewEpisode:
+                _qshellFirstSeenThisRun.Remove(device.Serial);
+                _pageRecoveryDeferredLogged.Remove(device.Serial);
+                _episodeLoopLogged.Remove(device.Serial);
+                ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted after its page had been live; starting a fresh recovery episode");
+                return true;
+            case QshellEpisodeTracker.Change.LoopBounded:
+                if (_episodeLoopLogged.Add(device.Serial))
+                {
+                    ServiceLog.Info(
+                        $"[qseries-port-watcher] {device.Serial}: qshell restarted {_episodes.EpisodesInWindow(device.Serial, nowMs) + 1} times in {QshellEpisodeTracker.LoopWindow.TotalMinutes:F0} min, treating as a crash loop; restarts no longer reset the recovery clock and the panel reboots on the normal gates");
+                }
+                break;
+            case QshellEpisodeTracker.Change.AnchorMoved:
+                ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell restarted before its page was live; the recovery clock keeps running");
+                break;
+        }
+        return false;
+    }
+
+    private readonly HashSet<string> _episodeLoopLogged = new(StringComparer.Ordinal);
+
+    /// <summary>Spacing of version re-probes while the installed version is unknown or qshell absent.</summary>
+    internal static readonly TimeSpan QshellVersionReprobeInterval = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Whether to read the qshell versionCode again: it is missing or not installed (an early-boot probe can
+    /// leave it unknown, a later install can add it), rate-limited, or an install just finished (an in-place
+    /// upgrade keeps a stale value).
+    /// </summary>
+    internal static bool ShouldReprobeQshellVersion(int? known, TimeSpan sinceLastProbe, bool installFinished) =>
+        installFinished || ((known is null or < 0) && sinceLastProbe >= QshellVersionReprobeInterval);
+
+    private readonly Dictionary<string, DateTimeOffset> _lastQshellProbeBySerial = new(StringComparer.Ordinal);
+
+    /// <summary>Serials with an install seen since their last conclusive version read; cleared by an Installed or Absent result.</summary>
+    private readonly HashSet<string> _qshellReprobeAfterInstall = new(StringComparer.Ordinal);
+
+    private readonly HashSet<string> _pageRecoveryDeferredLogged = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Whether a panel silent since first sighting is stranded before
@@ -2478,15 +2652,37 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private async Task EnsureQshellForegroundAsync(DeviceData device, CancellationToken ct)
     {
+        var restartRearm = await NoteQshellRestartAsync(device, ct);
         if (!_qshellFirstSeenThisRun.Contains(device.Serial))
         {
             _qshellFirstSeenThisRun.Add(device.Serial);
-            _firstSeenAtBySerial[device.Serial] = DateTimeOffset.UtcNow;
+            var seenAt = DateTimeOffset.UtcNow;
+            _firstSeenAtBySerial[device.Serial] = seenAt;
+            // A restart-driven re-arm keeps the tracker's anchor and pid; any other re-arm baselines them, with the
+            // anchor taken before the read so a socket opened meanwhile counts.
+            if (!restartRearm)
+            {
+                _episodes.Baseline(device.Serial, (await ReadQshellPidAsync(device, ct)).Pid, seenAt.ToUnixTimeMilliseconds());
+            }
+            _tunnelMonitor?.RequestLog.Rearm();
             _escalationSuppressLogged.Remove(device.Serial);
             // One authoritative read per attach: anchors the escalation gate before
             // EscalationGrace can elapse, and records the app version. The focus
             // check below establishes neither.
-            await ProbeQshellPresenceAsync(device, "panel attached", ct);
+            var attached = await ProbeQshellPresenceAsync(device, "panel attached", ct);
+            if (attached != QshellPresence.Unknown) _qshellReprobeAfterInstall.Remove(device.Serial);
+        }
+        else
+        {
+            var knownVersion = _qshellVersionCodeBySerial.TryGetValue(device.Serial, out var kv) ? kv : (int?)null;
+            var sinceProbe = _lastQshellProbeBySerial.TryGetValue(device.Serial, out var probedAt)
+                ? DateTimeOffset.UtcNow - probedAt
+                : TimeSpan.MaxValue;
+            if (ShouldReprobeQshellVersion(knownVersion, sinceProbe, _qshellReprobeAfterInstall.Contains(device.Serial)))
+            {
+                var reprobed = await ProbeQshellPresenceAsync(device, "version re-probe", ct);
+                if (reprobed != QshellPresence.Unknown) _qshellReprobeAfterInstall.Remove(device.Serial);
+            }
         }
 
         // Device-side grep narrows the verbose dumpsys (busybox grep present on
@@ -2612,6 +2808,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private async Task<QshellPresence> ProbeQshellPresenceAsync(DeviceData device, string reason, CancellationToken ct)
     {
+        _lastQshellProbeBySerial[device.Serial] = DateTimeOffset.UtcNow;
         var receiver = new ConsoleOutputReceiver();
         string output;
         try
@@ -3187,6 +3384,20 @@ public sealed class QSeriesPortWatcher : BackgroundService
             return false;
         }
 
+        // The panel adds MTP to its own gadget shortly after boot, and that re-enumeration
+        // can keep the same PID. A panel that has only just booted is making its own switch,
+        // so a reseat verdict there reboots it for nothing (including right after a service
+        // upgrade, when the previous process's reboot is not remembered). An unreadable
+        // uptime keeps the reseat behavior.
+        var uptime = await ReadDeviceUptimeSecondsAsync(device, ct);
+        if (IsPanelBootTimeSwitch(uptime))
+        {
+            _qshellFirstSeenThisRun.Remove(device.Serial);
+            ServiceLog.Info(
+                $"[qseries-port-watcher] {device.Serial}: transport id {lastTransportId} -> {transportId} {uptime:F0}s after panel boot; treating as its own USB function switch, not a reseat, no reboot");
+            return false;
+        }
+
         _lastQshellRebootBySerial[device.Serial] = now;
         try
         {
@@ -3202,6 +3413,51 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 $"[qseries-port-watcher] {device.Serial}: reseat reboot failed: {ex.GetType().Name}: {ex.Message}; re-arming first-sighting handling");
             _qshellFirstSeenThisRun.Remove(device.Serial);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Panel uptime window in which a same-PID transport change is the panel's own boot-time
+    /// USB function switch (adding MTP lands within seconds of boot), with margin for a
+    /// slow boot.
+    /// </summary>
+    internal static readonly TimeSpan PanelBootSwitchWindow = TimeSpan.FromSeconds(90);
+
+    internal static bool IsPanelBootTimeSwitch(double? uptimeSeconds) =>
+        uptimeSeconds is double up && up >= 0 && up < PanelBootSwitchWindow.TotalSeconds;
+
+    /// <summary>First field of <c>/proc/uptime</c> in seconds; null when absent or not a number.</summary>
+    internal static double? ParseUptimeSeconds(string? output)
+    {
+        var first = output?.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return first is not null
+            && double.TryParse(first, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+            && double.IsFinite(seconds)
+            ? seconds
+            : null;
+    }
+
+    /// <summary>Longest a diagnostic shell read may hold the tick; a degraded link can stall one for good.</summary>
+    internal static readonly TimeSpan ShellProbeTimeout = TimeSpan.FromSeconds(5);
+
+    private Task<string> RunBoundedShellAsync(DeviceData device, string command, CancellationToken ct) =>
+        TimedAdbClient.Bounded($"adb shell '{command.Split(' ')[0]} ...'", ShellProbeTimeout, async t =>
+        {
+            var receiver = new ConsoleOutputReceiver();
+            await _client.ExecuteShellCommandAsync(device, command, receiver, t);
+            return receiver.ToString();
+        }, ct);
+
+    private async Task<double?> ReadDeviceUptimeSecondsAsync(DeviceData device, CancellationToken ct)
+    {
+        try
+        {
+            return ParseUptimeSeconds(await RunBoundedShellAsync(device, "cat /proc/uptime", ct));
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: uptime unreadable ({ex.GetType().Name}); treating reseat as a reseat");
+            return null;
         }
     }
 
@@ -3360,10 +3616,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
     ///
     /// Gated on real liveness so the common restart (tunnel fine, or a reverse
     /// remove+re-add cleared a soft wedge) never reboots. With the tunnel
-    /// listener active the signal is inbound bytes on the tunnel port
-    /// (WebSocket keepalive pongs included), whose only intended client is the
-    /// panel's adb tunnel (caveats on <c>PanelTunnelMonitor</c>), so an open
-    /// desktop dashboard cannot mask a stranded panel. Legacy
+    /// listener active the signal is the loaded page (<see cref="PanelContactedSince"/>):
+    /// its multiplex socket, or a bundle fetch still loading. qshell's own bytes
+    /// and calls do not count, and an open desktop dashboard cannot mask a stranded
+    /// panel (caveats on <c>PanelTunnelMonitor</c>). Legacy
     /// fallback (tunnel port unbound): the record's <c>LastSeenAt</c>, which any
     /// local client's GET bumps - that variant risks a missed reboot while the
     /// dashboard is open, never a spurious one. A panel still silent past
@@ -3417,14 +3673,20 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // Liveness gate: skip the reboot if the panel contacted the service since we
         // started watching it this run. A reboot here would bounce a recovered panel
         // through the splash.
-        if (PanelContactedSince(
-                _tunnelMonitor?.IsActive == true ? _tunnelMonitor.LastInboundActivityUnixMs : null,
+        if (PageContacted(
+                _tunnelMonitor?.IsActive == true ? _tunnelMonitor : null,
+                _episodes,
+                device.Serial,
                 QSeriesPanelLastSeenUtcMs(),
-                firstSeenAt.ToUnixTimeMilliseconds()))
+                firstSeenAt.ToUnixTimeMilliseconds(),
+                now.ToUnixTimeMilliseconds()))
         {
             _postRebootReenumSerials.Remove(device.Serial);
             return;
         }
+
+        // A self-recovering qshell reloads its own page while it sends the recovering heartbeat.
+        if (DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "the page is not connected")) return;
 
         if (ResetBudgetForResume(
                 device.Serial,
@@ -3454,7 +3716,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             return;
         }
 
-        var silence = $"panel never contacted the service {sinceFirstSeen.TotalSeconds:F0}s after first sighting";
+        var silence = $"panel page never loaded or connected {sinceFirstSeen.TotalSeconds:F0}s after first sighting";
         if (beforeGrace)
         {
             var qshellUptime = await ReadQshellUptimeAsync(device, ct);
@@ -3516,17 +3778,15 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>How long the qshell process has run; null when it is not running or the read fails.</summary>
     private async Task<TimeSpan?> ReadQshellUptimeAsync(DeviceData device, CancellationToken ct)
     {
-        var receiver = new ConsoleOutputReceiver();
         try
         {
-            await _client.ExecuteShellCommandAsync(device, QshellUptimeCommand, receiver, ct);
+            return ParseProcessUptime(await RunBoundedShellAsync(device, QshellUptimeCommand, ct));
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: qshell uptime read failed: {ex.GetType().Name}");
             return null;
         }
-        return ParseProcessUptime(receiver.ToString());
     }
 
     /// <summary>
@@ -3576,17 +3836,28 @@ public sealed class QSeriesPortWatcher : BackgroundService
     }
 
     /// <summary>
-    /// Escalation liveness decision. When the tunnel monitor is active
-    /// (<paramref name="tunnelLastInboundMs"/> non-null), only tunnel activity
-    /// counts - the record's <c>LastSeenAt</c> is ignored because any local
-    /// client's GET bumps it (the desktop dashboard masking a stranded panel is
-    /// the failure this replaces). Legacy fallback compares the record instead.
+    /// The escalation gate as the watcher reads it: the page is contacted when it is live since the liveness anchor
+    /// or was seen live within the reconnect window (a dropped socket's gap, which a healthy page closes within the stale grace).
     /// </summary>
-    internal static bool PanelContactedSince(long? tunnelLastInboundMs, long? recordLastSeenMs, long firstSeenAtMs)
+    internal static bool PageContacted(
+        Nexus.Service.Panel.PanelTunnelMonitor? tunnel, QshellEpisodeTracker episodes, string serial, long? recordLastSeenMs, long firstSeenAtMs, long nowMs) =>
+        PanelContactedSince(tunnel, recordLastSeenMs, episodes.AnchorMs(serial, firstSeenAtMs))
+        || (tunnel is not null && episodes.RecentlyLive(serial, nowMs, (long)StaleSessionGrace.TotalMilliseconds));
+
+    /// <summary>
+    /// Escalation liveness decision. When the tunnel monitor is active, only the page counts:
+    /// a multiplex socket open or opened since first sighting, or the SPA bundle (static assets)
+    /// still loading. Bytes and calls to qshell's own endpoints (ping, pair, allocate) do not: its
+    /// retries produce them while the page never loads, and the record's <c>LastSeenAt</c> is
+    /// ignored for the same reason (allocate touches it, as does any local client's GET, e.g.
+    /// the desktop dashboard). The legacy fallback, used only when the tunnel listener could
+    /// not bind, compares the record instead.
+    /// </summary>
+    internal static bool PanelContactedSince(Nexus.Service.Panel.PanelTunnelMonitor? tunnel, long? recordLastSeenMs, long firstSeenAtMs)
     {
-        if (tunnelLastInboundMs is long tunnelMs)
+        if (tunnel is not null)
         {
-            return tunnelMs >= firstSeenAtMs;
+            return tunnel.PageLiveSince(firstSeenAtMs) || tunnel.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         }
         return recordLastSeenMs is long recordMs && recordMs >= firstSeenAtMs;
     }

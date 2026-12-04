@@ -193,17 +193,22 @@ internal static class WindowsServiceHost
             try { s_appExitCode = s_appTask.GetAwaiter().GetResult(); }
             catch { s_appExitCode = -1; }
 
-            ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+            // A failed run must not report STOPPED: with failure actions on crash only, the
+            // SCM restarts a service whose process dies without having reported STOPPED.
+            if (s_appExitCode == 0)
+            {
+                ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+            }
         }
         finally
         {
             s_stoppedEvent.Set();
         }
 
-        // SCM now has a clean STOPPED. Exit immediately rather than returning to
-        // the dispatcher and unwinding the host (DisposeAsync) or blocking on a
-        // lingering foreground thread. A clean stop means no failure-action
-        // restart, and the process death reaps every child via its kill-job.
+        // Exit immediately rather than returning to the dispatcher and unwinding the
+        // host (DisposeAsync) or blocking on a lingering foreground thread. After a
+        // clean STOPPED the SCM does not restart; after a failed run (no STOPPED
+        // reported) the failure actions do. Process death reaps every child via its kill-job.
         Environment.Exit(s_appExitCode);
     }
 
@@ -296,6 +301,22 @@ internal static class WindowsServiceHost
             return -1;
         }
     }
+
+    /// <summary>Ends the process from the stop watchdog. STOPPED is reported first on a clean
+    /// exit code, as ServiceMain does: a process dying without it reads as a crash and
+    /// triggers the restart failure action.</summary>
+    internal static void ReportStoppedAndExit(int exitCode)
+    {
+        if (exitCode == 0)
+        {
+            ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+        }
+        Environment.Exit(exitCode);
+    }
+
+    /// <summary>Keeps the SCM from timing the service out while shutdown waits on a flash.</summary>
+    internal static void ReportStopPending(uint waitHintMs)
+        => ReportStatus(SERVICE_STOP_PENDING, waitHintMs, controlsAccepted: 0);
 
     private static void ReportStatus(uint state, uint waitHintMs, uint controlsAccepted)
     {

@@ -70,6 +70,8 @@ internal static class Slv3TestHub
     {
         public byte[] MasterMac { get; } = Convert.FromHexString("AABBCCDDEEFF");
         public List<SimulatedFan> Fans { get; } = new();
+        /// <summary>The RX answers every poll with no device list, as during a busy spell.</summary>
+        public bool RxBusy { get; set; }
     }
 
     public sealed class FakeTxTransport : ISlv3Transport
@@ -197,6 +199,12 @@ internal static class Slv3TestHub
 
         public byte[] RfRead(int expectedLen)
         {
+            if (_net.RxBusy)
+            {
+                var busy = new byte[Slv3Protocol.UsbPacketSize];
+                busy[1] = 0x03;
+                return busy;
+            }
             var buf = new byte[Slv3Protocol.RecordHeaderLength + _net.Fans.Count * Slv3Protocol.RecordLength];
             buf[0] = Slv3Protocol.UsbSendRf;
             buf[1] = (byte)_net.Fans.Count;
