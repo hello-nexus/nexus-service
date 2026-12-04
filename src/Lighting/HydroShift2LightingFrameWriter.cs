@@ -623,8 +623,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         _loopContext = null;
     }
 
-    /// <summary>What a rendered loop depends on beyond the effect's own parameters, whose changes pause render-ahead and so restart it.</summary>
-    private string LoopContext(NexusSettings settings, Block[] blocks, IReadOnlySet<string> hold, int total, string[] ids)
+    /// <summary>What a rendered loop depends on: the effect object, the pins and settings of the zones it covers (the engine's ahead signature), and each zone's layout, LED map and card settings. A change restarts render-ahead.</summary>
+    internal string LoopContext(NexusSettings settings, Block[] blocks, IReadOnlySet<string> hold, int total, string[] ids)
     {
         var hc = new HashCode();
         hc.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_engine.CurrentEffect));

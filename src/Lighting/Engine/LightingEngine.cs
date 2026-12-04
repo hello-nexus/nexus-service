@@ -1605,7 +1605,22 @@ public sealed partial class LightingEngine : IDisposable
         }
         SetAheadSig(HashCode.Combine(
             HashCode.Combine(shader.Speed, shader.Intensity, shader.Hue, shader.Colorize, shader.Saturation, shader.Contrast, shader.AudioBoost),
-            shader.ExtraParams, FullFrameSampling, shader));
+            ParamsDigest(shader.ExtraParams), FullFrameSampling, shader.Name));
+    }
+
+    /// <summary>Order-independent digest of a parameter set by value, so re-posting identical settings in a new dictionary does not read as an edit.</summary>
+    internal static int ParamsDigest(IReadOnlyDictionary<string, float>? extra)
+    {
+        if (extra is null)
+        {
+            return 0;
+        }
+        var acc = 0;
+        foreach (var kv in extra)
+        {
+            unchecked { acc += HashCode.Combine(kv.Key, kv.Value); }
+        }
+        return HashCode.Combine(acc, extra.Count);
     }
 
     private void SetAheadSig(int sig)

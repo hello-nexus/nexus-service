@@ -508,19 +508,91 @@ public class LightingEngineRenderAheadPinTests
         var followsGlobal = rig.Engine.AheadSignature(ids);
         rig.Pins.Set("d-0", Pin(DevicePinKinds.Animate, "plasma"));
         var pinned = await rig.SignatureChangesFrom(ids, followsGlobal);
+        Assert.True(await rig.RollsEventually("d-0"));
+        pinned = rig.Engine.AheadSignature(ids);
         rig.Tag = "t2";
         await rig.SignatureChangesFrom(ids, pinned);
     }
 
     [Fact]
-    public async Task The_ahead_signature_of_a_pinned_zone_ignores_the_global_and_other_zones()
+    public async Task The_ahead_signature_of_a_pinned_zone_ignores_a_global_change_and_other_zones()
     {
         using var rig = new Rig(new RampEffect());
         rig.Pins.Set("d-0", Pin(DevicePinKinds.Animate, "plasma"));
         Assert.True(await rig.RollsEventually("d-0"));
         var before = rig.Engine.AheadSignature(new[] { "d-0" });
         rig.Pins.Set("d-1", Pin(DevicePinKinds.Animate, "plasma"));
+        rig.Engine.SetEffect(new FlatColorEffect(255, 0, 0));
         await rig.WaitFrames(20);
         Assert.Equal(before, rig.Engine.AheadSignature(new[] { "d-0" }));
+    }
+
+    [Fact]
+    public async Task Removing_a_pin_moves_the_ahead_signature()
+    {
+        using var rig = new Rig(new RampEffect());
+        var ids = new[] { "d-0" };
+        var start = rig.Engine.AheadSignature(ids);
+        rig.Pins.Set("d-0", Pin(DevicePinKinds.Animate, "plasma"));
+        var pinned = await rig.SignatureChangesFrom(ids, start);
+        rig.Pins.Clear("d-0");
+        await rig.SignatureChangesFrom(ids, pinned);
+    }
+
+    [Fact]
+    public void The_params_digest_depends_on_values_not_on_the_dictionary_instance()
+    {
+        var a = new Dictionary<string, float> { ["u_aHue"] = 0.1f, ["u_bHue"] = 0.5f };
+        var b = new Dictionary<string, float> { ["u_bHue"] = 0.5f, ["u_aHue"] = 0.1f };
+        var c = new Dictionary<string, float> { ["u_aHue"] = 0.2f, ["u_bHue"] = 0.5f };
+        Assert.Equal(LightingEngine.ParamsDigest(a), LightingEngine.ParamsDigest(b));
+        Assert.NotEqual(LightingEngine.ParamsDigest(a), LightingEngine.ParamsDigest(c));
+        Assert.NotEqual(LightingEngine.ParamsDigest(null), LightingEngine.ParamsDigest(a));
+    }
+
+    [Fact]
+    public async Task An_in_place_shader_edit_moves_the_signature_and_an_identical_repost_does_not()
+    {
+        using var gpu = new GpuContext(160, 90);
+        if (!GpuAvailable(gpu)) return;
+        using var rig = new Rig(new RampEffect());
+        var shader = new ShaderEffect("breathing", gpu, "void main() { fragColor = vec4(1.0); }")
+        {
+            ExtraParams = new Dictionary<string, float> { ["u_aHue"] = 0.1f },
+        };
+        rig.Engine.SetEffect(shader);
+        await rig.WaitFrames(20);
+        var ids = new[] { "d-1" };
+        var before = rig.Engine.AheadSignature(ids);
+        shader.ExtraParams = new Dictionary<string, float> { ["u_aHue"] = 0.1f };
+        await rig.WaitFrames(20);
+        Assert.Equal(before, rig.Engine.AheadSignature(ids));
+        shader.ExtraParams = new Dictionary<string, float> { ["u_aHue"] = 0.2f };
+        await rig.SignatureChangesFrom(ids, before);
+    }
+
+    // The writer needs no unit to compute its loop context, so the zone is a bare engine frame.
+    [Fact]
+    public async Task The_hydroshift_loop_context_changes_after_a_pin_is_applied()
+    {
+        var ring = Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId;
+        var pins = new DevicePinTracker();
+        using var engine = new LightingEngine { Pins = pins, FrameIntervalMs = 10, PinLookTag = _ => "t", PinEffectFactory = (_, _) => new TickRedEffect() };
+        engine.UpdateDevices(new[] { new DeviceFrame(0, ring, 24, x: 0, y: 0) });
+        engine.SetEffect(new RampEffect());
+        var writer = new HydroShift2LightingFrameWriter(engine, null!, null!, null!);
+        var settings = new NexusSettings();
+        var blocks = HydroShift2LightingFrameWriter.BlocksFor(_ => false, out var total);
+        var hold = new HashSet<string>();
+        var ids = new[] { ring };
+        var before = writer.LoopContext(settings, blocks, hold, total, ids);
+        Assert.Equal(before, writer.LoopContext(settings, blocks, hold, total, ids));
+        pins.Set(ring, Pin(DevicePinKinds.Animate, "plasma"));
+        var end = Environment.TickCount64 + 5000;
+        while (writer.LoopContext(settings, blocks, hold, total, ids) == before && Environment.TickCount64 < end)
+        {
+            await Task.Delay(5);
+        }
+        Assert.NotEqual(before, writer.LoopContext(settings, blocks, hold, total, ids));
     }
 }
