@@ -185,22 +185,30 @@ public static class DeckConfigNavigation
 
         var outPages = new List<DeckPage>();
         // Every page of a multi-page deck reaches its neighbours by tap: prev on
-        // all but the first page, next on all but the last, unless the authored
-        // page already carries its own key for that direction. Fit-time only;
-        // the stored preset never holds these keys. Nav does not wrap (the
-        // first page has no prev, the last no next), same as overflow chunks.
+        // all but the first page, next on all but the last, unless the page's
+        // own key sits in the chunk that would carry the auto one. Fit-time
+        // only; the stored preset never holds these keys. Nav does not wrap
+        // (the first page has no prev, the last no next), same as overflow
+        // chunks.
         var lastPage = presetDeck.Pages.Count - 1;
+        var pageStarts = new List<int>();
         for (var pageIndex = 0; pageIndex < presetDeck.Pages.Count; pageIndex++)
         {
             var page = presetDeck.Pages[pageIndex];
             var trimmed = TrimTrailingEmpty(page.Slots);
-            var navPrev = pageIndex > 0 && !HasOwnPageKey(page.Slots, "prev");
-            var navNext = pageIndex < lastPage && !HasOwnPageKey(page.Slots, "next");
-            foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, navPrev, navNext))
+            pageStarts.Add(outPages.Count);
+            foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, pageIndex > 0, pageIndex < lastPage))
             {
                 var fitted = chunk.Select(slot => FitSlot(slot, kind, targetKeyCount, depth: 0)).ToList();
                 outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials) });
             }
+        }
+        // A goto target is an authored page index; once earlier pages split
+        // into chunks the displayed index of that page moves, so retarget it
+        // onto the page's first chunk.
+        foreach (var outPage in outPages)
+        {
+            outPage.Slots = RetargetGoto(outPage.Slots, pageStarts);
         }
         if (outPages.Count == 0)
         {
@@ -234,29 +242,29 @@ public static class DeckConfigNavigation
 
     private static DeckSlot NavKey(string op) => new() { Action = new DeckAction { Type = "page", Op = op }, Auto = true };
 
-    /// <summary>True when a page's root slots already carry their own page key for the given op.</summary>
-    private static bool HasOwnPageKey(List<DeckSlot> slots, string op) =>
-        slots.Any(s => s.Action is { Type: "page" } a && a.Op == op);
+    private static bool IsOwnPageKey(DeckSlot slot, string op) =>
+        slot.Auto != true && slot.Action is { Type: "page" } a && a.Op == op;
 
     /// <summary>
-    /// Splits an authored (already trimmed) root slot list into one or more
-    /// fitted pages of exactly targetKeyCount slots each. Every non-final
-    /// chunk reserves its last slot for a "next" key and every non-initial
-    /// chunk its first slot for a "prev" key, per the FitToGrid contract.
-    /// navPrev / navNext ask for the same reserved keys on the first / last
-    /// chunk even when nothing overflows (a page with neighbours in a
-    /// multi-page deck), displacing content onto an extra chunk when needed.
-    /// A list that needs no nav and already fits is its own single chunk.
+    /// Splits an authored (already trimmed) root slot list into fitted pages
+    /// of exactly targetKeyCount slots each. Every non-final chunk reserves
+    /// its last slot for a "next" key and every non-initial chunk its first
+    /// slot for a "prev" key. hasPrevNeighbour / hasNextNeighbour (an authored
+    /// page before / after this one) reserve the same keys on the first / last
+    /// chunk even when nothing overflows, displacing content onto an extra
+    /// chunk. The page's own page key suppresses the matching auto key only
+    /// when it sits in the chunk that would carry it (own prev in the first
+    /// chunk, own next in the last); otherwise the neighbour would be
+    /// unreachable.
     /// </summary>
-    private static List<List<DeckSlot>> ChunkRoot(List<DeckSlot> slots, int targetKeyCount, bool navPrev, bool navNext)
+    private static List<List<DeckSlot>> ChunkRoot(List<DeckSlot> slots, int targetKeyCount, bool hasPrevNeighbour, bool hasNextNeighbour)
     {
-        if (slots.Count <= targetKeyCount && !navPrev && !navNext)
+        if (slots.Count <= targetKeyCount && !hasPrevNeighbour && !hasNextNeighbour)
         {
             return new List<List<DeckSlot>> { slots };
         }
-        // Fewer than 3 keys leaves no room for a middle chunk; degrade to a
-        // flat, un-navigable split (matching nexus-web's truncate-below-3
-        // guard in spirit) rather than looping forever on a zero-progress chunk.
+        // Below the minimum for a middle chunk (prev, one key, next) a nav
+        // split cannot make progress; split flat without nav instead.
         if (targetKeyCount < 3)
         {
             if (slots.Count <= targetKeyCount)
@@ -271,6 +279,27 @@ public static class DeckConfigNavigation
             return flat;
         }
 
+        var hasOwnPrev = slots.Any(s => IsOwnPageKey(s, "prev"));
+        var hasOwnNext = slots.Any(s => IsOwnPageKey(s, "next"));
+        var navPrev = hasPrevNeighbour && !hasOwnPrev;
+        var navNext = hasNextNeighbour && !hasOwnNext;
+        // The flags only ever turn on, so this settles within a few passes.
+        while (true)
+        {
+            var chunks = ChunkWithNav(slots, targetKeyCount, navPrev, navNext);
+            var firstOk = !hasPrevNeighbour || navPrev || chunks[0].Any(s => IsOwnPageKey(s, "prev"));
+            var lastOk = !hasNextNeighbour || navNext || chunks[^1].Any(s => IsOwnPageKey(s, "next"));
+            if (firstOk && lastOk)
+            {
+                return chunks;
+            }
+            navPrev |= !firstOk;
+            navNext |= !lastOk;
+        }
+    }
+
+    private static List<List<DeckSlot>> ChunkWithNav(List<DeckSlot> slots, int targetKeyCount, bool navPrev, bool navNext)
+    {
         var chunks = new List<List<DeckSlot>>();
         var idx = 0;
         while ((chunks.Count == 0 || idx < slots.Count) && chunks.Count < MaxFittedPagesPerAuthoredPage)
@@ -306,6 +335,43 @@ public static class DeckConfigNavigation
             }
         }
         return chunks;
+    }
+
+    /// <summary>Retargets every goto page key (folders included) from an authored page index to that page's first fitted chunk. Slots needing no change pass through; a changed slot is a copy, never a mutation of the stored preset.</summary>
+    private static List<DeckSlot> RetargetGoto(List<DeckSlot> slots, List<int> pageStarts) =>
+        slots.Select(slot => RetargetGoto(slot, pageStarts)).ToList();
+
+    private static DeckSlot RetargetGoto(DeckSlot slot, List<int> pageStarts)
+    {
+        if (!NeedsRetarget(slot, pageStarts))
+        {
+            return slot;
+        }
+        var wrapper = new DeckConfig { Pages = { new DeckPage { Slots = { slot } } } };
+        var copy = DeepCopyConfig(wrapper).Pages[0].Slots[0];
+        ApplyRetarget(copy, pageStarts);
+        return copy;
+    }
+
+    private static bool IsRetargetableGoto(DeckSlot slot, List<int> pageStarts) =>
+        slot.Action is { Type: "page", Op: "goto", Target: { } t } && t >= 0 && t < pageStarts.Count && pageStarts[t] != t;
+
+    private static bool NeedsRetarget(DeckSlot slot, List<int> pageStarts) =>
+        IsRetargetableGoto(slot, pageStarts) || (slot.Folder?.Slots.Any(s => NeedsRetarget(s, pageStarts)) ?? false);
+
+    private static void ApplyRetarget(DeckSlot slot, List<int> pageStarts)
+    {
+        if (IsRetargetableGoto(slot, pageStarts))
+        {
+            slot.Action!.Target = pageStarts[slot.Action.Target!.Value];
+        }
+        if (slot.Folder is not null)
+        {
+            foreach (var child in slot.Folder.Slots)
+            {
+                ApplyRetarget(child, pageStarts);
+            }
+        }
     }
 
     /// <summary>Fits one slot for display at the given depth: a leaf/action slot passes through verbatim, a folder's own slots are trimmed and truncated (not paginated) to the target's folder capacity at depth+1.</summary>

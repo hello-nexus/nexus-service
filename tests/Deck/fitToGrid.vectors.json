@@ -250,6 +250,66 @@
       "targetKind": "widget",
       "preset": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"}]}]},
       "expected": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"}]}]}
+    },
+    {
+      "name": "multi_page_goto_targets_follow_the_authored_page_first_chunk",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"}]},{"slots":[{"action":{"type":"page","op":"goto","target":1}},{"action":{"type":"page","op":"goto","target":2}}]},{"slots":[{"label":"z"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"d"},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"action":{"type":"page","op":"goto","target":2}},{"action":{"type":"page","op":"goto","target":3}},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"z"},{},{}]}]}
+    },
+    {
+      "name": "multi_page_goto_inside_folder_is_retargeted",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"}]},{"slots":[{"folder":{"slots":[{"action":{"type":"page","op":"goto","target":1}}]}}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"d"},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"folder":{"slots":[{"action":{"type":"page","op":"goto","target":2}},{},{},{}]}},{},{}]}]}
+    },
+    {
+      "name": "multi_page_goto_unchanged_when_no_earlier_page_splits",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"}]},{"slots":[{"action":{"type":"page","op":"goto","target":0}},{"action":{"type":"page","op":"goto","target":1}}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"action":{"type":"page","op":"goto","target":0}},{"action":{"type":"page","op":"goto","target":1}},{}]}]}
+    },
+    {
+      "name": "multi_page_own_next_in_last_chunk_suppresses_auto_next",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"},{"action":{"type":"page","op":"next"}}]},{"slots":[{"label":"x"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"d"},{"action":{"type":"page","op":"next"}},{}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"x"},{},{}]}]}
+    },
+    {
+      "name": "multi_page_own_next_in_middle_chunk_still_gets_auto_next_on_last_chunk",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"action":{"type":"page","op":"next"}},{"label":"b"},{"label":"c"},{"label":"d"},{"label":"e"},{"label":"f"}]},{"slots":[{"label":"x"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"action":{"type":"page","op":"next"}},{"label":"b"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"c"},{"label":"d"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"e"},{"label":"f"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"x"},{},{}]}]}
+    },
+    {
+      "name": "multi_page_own_prev_in_later_chunk_still_gets_auto_prev_on_first_chunk",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"}]},{"slots":[{"label":"b"},{"label":"c"},{"label":"d"},{"label":"e"},{"action":{"type":"page","op":"prev"}}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"b"},{"label":"c"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"d"},{"label":"e"},{"action":{"type":"page","op":"prev"}}]}]}
     }
   ]
 }

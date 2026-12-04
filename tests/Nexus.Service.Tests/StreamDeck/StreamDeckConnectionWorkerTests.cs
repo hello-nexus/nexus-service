@@ -2945,10 +2945,11 @@ public class StreamDeckConnectionWorkerTests
         Assert.False(worker.HasMonitoringHashForTests("sim-0001", 0, "0"));
         Assert.True(worker.HasMonitoringHashForTests("sim-0001", 1, "1"));
 
-        // Page 1 also carries its own prev key, which broadcasts a tile of its own; this test is about the monitoring key (slot 1).
-        var tiles = captured.Where(c => c.Topic == PanelTopics.StreamDeckTiles && TileFramePayload(c).GetProperty("slotPath").GetString() == "1").ToList();
-        Assert.Equal(2, tiles.Count); // pass 1's placeholder frame, then pass 2's real content
-        Assert.All(tiles, t => Assert.Equal("1", TileFramePayload(t).GetProperty("slotPath").GetString()));
+        var tiles = captured.Where(c => c.Topic == PanelTopics.StreamDeckTiles).ToList();
+        // Page 1's own prev key (slot 0) broadcasts one frame; the monitoring key (slot 1) broadcasts its placeholder, then the real frame.
+        Assert.Equal(
+            new[] { "0", "1", "1" },
+            tiles.Select(t => TileFramePayload(t).GetProperty("slotPath").GetString()).OrderBy(p => p, StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>The reserved Back key (physical key 0 at folder depth &gt; 0) is never a resolvable DeckSlot and is rendered by PushBackKey, not PushMonitoringPlaceholder/PushMonitoringKey - it must never appear as a streamdeckTiles slotPath.</summary>
