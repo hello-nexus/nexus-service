@@ -455,9 +455,22 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     /// </summary>
     internal static void ApplyCatalogDefaults(StructureSegment segment, string productKey, int ledCount)
     {
+        // BuildStructures runs every frame tick; the result is immutable
+        // per product and consumers clone, so one shared copy is safe.
+        var defaults = CatalogDefaults.GetOrAdd((productKey, ledCount), static k => ComputeCatalogDefaults(k.Key, k.Count));
+        if (defaults is not { } d) return;
+        segment.DefaultU = d.U;
+        segment.DefaultV = d.V;
+        segment.DefaultAspectRatio = d.Aspect;
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Key, int Count), (float[] U, float[] V, float? Aspect)?> CatalogDefaults = new();
+
+    private static (float[] U, float[] V, float? Aspect)? ComputeCatalogDefaults(string productKey, int ledCount)
+    {
         var artifact = BuiltInMappingsCatalog.Find(productKey);
         var zone = artifact is null ? null : LedLayoutResolver.SelectZone(artifact, 0);
-        if (zone is null || (zone.LedCount ?? 0) != ledCount) return;
+        if (zone is null || (zone.LedCount ?? 0) != ledCount) return null;
         var u = new float[ledCount];
         var v = new float[ledCount];
         var seen = 0;
@@ -468,10 +481,8 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
             v[led.I] = led.V;
             seen++;
         }
-        if (seen != ledCount) return;
-        segment.DefaultU = u;
-        segment.DefaultV = v;
-        if (zone.AspectRatio is > 0f and var ar) segment.DefaultAspectRatio = ar;
+        if (seen != ledCount) return null;
+        return (u, v, zone.AspectRatio is > 0f and var ar ? ar : null);
     }
 
     /// <summary>Whole-cable LED count for a Strimer dev_type; 0 when the geometry is unknown.</summary>
@@ -586,7 +597,7 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     // partition (one zone over segment 0) tiles it exactly. The structure is
     // named for the parent only, so the custom zone reads
     // "Lian Li Wireless - <product>" and the web groups it with the fans.
-    private static DeviceStructure BuildStrimerStructure(Slv3FanInfo fan, int ledCount)
+    internal static DeviceStructure BuildStrimerStructure(Slv3FanInfo fan, int ledCount)
     {
         var deviceId = DeviceIdFor(fan.Mac);
         var model = StrimerModelNameFor((byte)fan.DevType);

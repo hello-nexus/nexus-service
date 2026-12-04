@@ -187,9 +187,9 @@ public static partial class DevicesRoutes
     /// <summary>
     /// Factory-defaults view of the settings for the device-map GET: keep the
     /// port chains, partition, wired LED counts, and canvas aspect ratio
-    /// (they describe the hardware as wired and the editor canvas shape,
-    /// matching the per-card led-map defaults preview) but drop the override
-    /// and applied-mapping layers so the resolver yields provider defaults.
+    /// (they describe the hardware as wired) but drop the override,
+    /// applied-mapping and saved-aspect layers, exactly what the reset
+    /// removes, so the resolver yields provider defaults.
     /// </summary>
     internal static NexusSettings DeviceMapDefaultsFacade(NexusSettings settings) => new()
     {
@@ -198,7 +198,6 @@ public static partial class DevicesRoutes
             PortChains = settings.Devices.PortChains,
             ZonePartitions = settings.Devices.ZonePartitions,
             ZoneLedCounts = settings.Devices.ZoneLedCounts,
-            DeviceAspectRatios = settings.Devices.DeviceAspectRatios,
         },
     };
 
@@ -283,6 +282,15 @@ public static partial class DevicesRoutes
         return response;
     }
 
+    // The canvas shape with no saved ratio: a lone zone's resolved aspect
+    // (catalog seed or applied mapping). A multi-zone partition has no single
+    // aspect, so the editor keeps its own fallback there.
+    private static float DefaultZoneAspect(IReadOnlyList<ResolvedZone> zones,
+        Dictionary<string, Nexus.Service.Lighting.Mappings.ResolvedLedLayout> layouts)
+        => zones.Count == 1 && layouts.TryGetValue(zones[0].Id, out var layout) && layout.AspectRatio > 0
+            ? layout.AspectRatio
+            : 0f;
+
     /// <summary>
     /// Device-scoped LED map for one device, resolved against the given
     /// settings snapshot: per-segment LEDs with position, zone membership,
@@ -310,7 +318,9 @@ public static partial class DevicesRoutes
             Id = structure.DeviceId,
             Name = structure.Name,
             IsDefaultPartition = zones.Count == 0 || zones[0].IsDefault,
-            AspectRatio = settings.Devices.DeviceAspectRatios.TryGetValue(structure.DeviceId, out var ratio) ? ratio : 0f,
+            AspectRatio = settings.Devices.DeviceAspectRatios.TryGetValue(structure.DeviceId, out var ratio)
+                ? ratio
+                : DefaultZoneAspect(zones, layouts),
         };
 
         foreach (var seg in structure.Segments)

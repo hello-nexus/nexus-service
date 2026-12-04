@@ -6,8 +6,8 @@ namespace Nexus.Service.Tests.Lighting.Zones;
 
 /// <summary>
 /// Factory-defaults paths for the device-scoped LED map: the defaults facade
-/// keeps the hardware/canvas shape (partition, wired LED counts, aspect
-/// ratio) while dropping the user layers (overrides, applied mappings); the
+/// keeps the hardware shape (partition, wired LED counts) while dropping
+/// the user layers (overrides, applied mappings, saved aspect ratio); the
 /// DELETE mutation removes exactly the device's override and aspect-ratio
 /// entries.
 /// </summary>
@@ -42,10 +42,8 @@ public class DeviceMapResetTests
 
         Assert.Same(settings.Devices.ZonePartitions, facade.Devices.ZonePartitions);
         Assert.Same(settings.Devices.ZoneLedCounts, facade.Devices.ZoneLedCounts);
-        // The aspect ratio shapes the editor canvas rather than the LED
-        // layout, so the defaults preview keeps it (same as the per-card
-        // led-map defaults facade).
-        Assert.Same(settings.Devices.DeviceAspectRatios, facade.Devices.DeviceAspectRatios);
+        // The reset removes the saved ratio, so the preview must not carry it.
+        Assert.Empty(facade.Devices.DeviceAspectRatios);
 
         Assert.Empty(facade.Devices.DeviceLedOverrides);
         Assert.Empty(facade.Devices.AppliedMappings);
