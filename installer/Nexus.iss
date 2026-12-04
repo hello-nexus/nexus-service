@@ -983,9 +983,14 @@ begin
   begin
     if not WaitForFlashToFinish(Interactive, AllowAbort) then
     begin
-      Log('[nexus] a firmware update is still running after net stop gave up; not killing Nexus');
-      Result := False;
-      exit;
+      // Install refuses to kill; the uninstall step has no way to cancel, so it
+      // proceeds once the budget is spent.
+      Log('[nexus] a firmware update is still running after net stop gave up');
+      if AllowAbort then
+      begin
+        Result := False;
+        exit;
+      end;
     end;
   end;
   Pids := KillOwnNexus();
@@ -1231,7 +1236,8 @@ begin
     // "Keep?" wording keeps Yes=keep / No=remove reading correctly there too.
     // "Keep my data" is the first/default button so Enter never wipes data;
     // "Remove all data" (the No button) adds --purge, clearing %ProgramData%\Nexus\.
-    UninstArgs := '--uninstall';
+    // The flash wait already ran above; the exe must not wait a second budget.
+    UninstArgs := '--uninstall --flash-waited';
     // A silent uninstall has nobody to answer the dialog, and an unanswered
     // dialog hangs it: keep the data unless /DELETEDATA asks for the purge.
     if UninstallSilent() then

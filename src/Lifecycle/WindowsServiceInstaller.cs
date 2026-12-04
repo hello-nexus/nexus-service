@@ -291,7 +291,9 @@ internal static class WindowsServiceInstaller
         var ownExes = OwnNexusExe.Known(serviceExe);
 
         Log("stopping NexusService");
-        StopServiceKeepingFlash(TimeSpan.FromSeconds(10));
+        // Inno has already waited for a flash and spent its budget when it passes this.
+        var flashWaited = Array.Exists(args, a => string.Equals(a, "--flash-waited", StringComparison.OrdinalIgnoreCase));
+        StopServiceKeepingFlash(TimeSpan.FromSeconds(10), waitForFlash: !flashWaited);
 
         // Kill sibling Nexus / sidecar processes so sc delete can complete
         // synchronously instead of being deferred until handles release.
@@ -413,7 +415,7 @@ internal static class WindowsServiceInstaller
     {
         if (RunScSilent("query", ServiceName))
         {
-            StopServiceKeepingFlash(TimeSpan.FromSeconds(8));
+            StopServiceKeepingFlash(TimeSpan.FromSeconds(8), waitForFlash: true);
             // Kill any lingering Nexus.exe (other than this --install process)
             // so the service handle releases and sc delete completes instead of
             // being deferred. Mirrors the uninstall path.
@@ -800,12 +802,15 @@ internal static class WindowsServiceInstaller
     // The sibling kill that follows a stop would cut a running firmware flash off
     // at the process level, so the flash gets to finish before the stop and again
     // if the service is still winding down when the normal stop wait runs out.
-    private static void StopServiceKeepingFlash(TimeSpan stopWait)
+    private static void StopServiceKeepingFlash(TimeSpan stopWait, bool waitForFlash)
     {
-        WaitForFlashToEnd();
+        if (waitForFlash)
+        {
+            WaitForFlashToEnd();
+        }
         RunSc("stop", ServiceName);
         WaitForServiceStop(stopWait);
-        if (ServiceIsLive())
+        if (waitForFlash && ServiceIsLive())
         {
             WaitForFlashToEnd();
             WaitForServiceStop(stopWait);
