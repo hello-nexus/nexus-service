@@ -22,7 +22,7 @@ public sealed class PerfOverlayHardware
 /// </summary>
 public sealed class PerfOverlaySensorIndex
 {
-    private const long MinRebuildGapMs = 10_000;
+    private const long MinRebuildGapMs = 30_000;
 
     public sealed record Entry(string SourceKey, string Type, string Name);
 
@@ -49,7 +49,7 @@ public sealed class PerfOverlaySensorIndex
         foreach (var gpu in Safe(_sensors.GetGpus) ?? Array.Empty<GpuReadout>())
             Add("gpu:" + gpu.Id, gpu.Name, "gpu", gpu.Sensors);
         Add("mem", "Memory", "memory", Safe(_sensors.GetMemorySensors));
-        Add("mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", Safe(_sensors.GetMotherboardSensors));
+        Add("mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", Safe(_sensors.GetMotherboardSensorsCached));
         var storage = Safe(() => _sensors.GetStorageComponents(true));
         if (storage is not null)
         {
@@ -100,7 +100,7 @@ public sealed class PerfOverlaySensorIndex
         if (build) Rebuild();
     }
 
-    /// <summary>The entry of a sensor id. An unknown id rebuilds at most once per <see cref="MinRebuildGapMs"/>, since hardware may have appeared.</summary>
+    /// <summary>The entry of a sensor id. An unknown id rebuilds at most once per <see cref="MinRebuildGapMs"/> (a rebuild walks every hardware list), since hardware may have appeared.</summary>
     public Entry? Find(string id, bool allowRebuild = true)
     {
         long now = Environment.TickCount64;
@@ -120,42 +120,73 @@ public sealed class PerfOverlaySensorIndex
         lock (_gate) return _byId is not null && _byId.TryGetValue(id, out var e) ? e.Type : null;
     }
 
-    /// <summary>The current sensor list of one source; <paramref name="extras"/> caches the extras read across sources within one tick.</summary>
-    public IReadOnlyList<HardwareSensor>? ReadSource(string key, ref SensorExtras? extras)
+    private static T? Safe<T>(Func<T> read, T? fallback = default)
+    {
+        try { return read(); }
+        catch { return fallback; }
+    }
+}
+
+/// <summary>
+/// The hardware lists one overlay tick reads. Each list is fetched from the provider at most once per tick however many shown
+/// items use it, so metrics and sensors on the same hardware share one read; a list nothing shown uses is never fetched.
+/// The motherboard comes from the cached reader, which leaves the Super I/O refresh to the monitoring pipeline.
+/// </summary>
+public sealed class PerfOverlayTickSources
+{
+    private readonly ISensorProvider _sensors;
+    private IReadOnlyList<HardwareSensor>? _cpu, _memory, _mobo;
+    private IReadOnlyList<GpuReadout>? _gpus;
+    private IReadOnlyDictionary<string, StorageComponent>? _storage;
+    private SensorExtras? _extras;
+
+    public PerfOverlayTickSources(ISensorProvider sensors)
+    {
+        _sensors = sensors;
+    }
+
+    public IReadOnlyList<HardwareSensor> Cpu => _cpu ??= _sensors.GetCpuSensors();
+    public IReadOnlyList<HardwareSensor> Memory => _memory ??= _sensors.GetMemorySensors();
+    public IReadOnlyList<GpuReadout> Gpus => _gpus ??= _sensors.GetGpus();
+    public IReadOnlyList<HardwareSensor> Motherboard => _mobo ??= _sensors.GetMotherboardSensorsCached();
+    private IReadOnlyDictionary<string, StorageComponent> Storage => _storage ??= _sensors.GetStorageComponents(true);
+    private SensorExtras Extras => _extras ??= _sensors.GetSensorExtras();
+
+    /// <summary>The sensor list behind a source key of <see cref="PerfOverlaySensorIndex"/>; null when it is gone.</summary>
+    public IReadOnlyList<HardwareSensor>? ListFor(string key)
     {
         try
         {
-            if (key == "cpu") return _sensors.GetCpuSensors();
-            if (key == "mem") return _sensors.GetMemorySensors();
-            if (key == "mobo") return _sensors.GetMotherboardSensors();
+            if (key == "cpu") return Cpu;
+            if (key == "mem") return Memory;
+            if (key == "mobo") return Motherboard;
             if (key.StartsWith("gpu:", StringComparison.Ordinal))
             {
                 var id = key[4..];
-                foreach (var g in _sensors.GetGpus())
+                foreach (var g in Gpus)
                 {
                     if (g.Id == id) return g.Sensors;
                 }
                 return null;
             }
             if (key.StartsWith("storage:", StringComparison.Ordinal))
-                return _sensors.GetStorageComponents(true).TryGetValue(key[8..], out var drive) ? drive.Sensors : null;
+                return Storage.TryGetValue(key[8..], out var drive) ? drive.Sensors : null;
             if (key.StartsWith("extra:", StringComparison.Ordinal))
             {
-                extras ??= _sensors.GetSensorExtras();
                 var rest = key[6..];
                 var colon = rest.IndexOf(':');
                 var list = rest[..colon];
                 var id = rest[(colon + 1)..];
                 var components = list switch
                 {
-                    "battery" => extras.Batteries,
-                    "nic" => extras.Nics,
-                    "cooler" => extras.Coolers,
-                    "fan" => extras.FanSensors,
-                    "psu" => extras.Psus,
-                    "nvme" => extras.NvmeStorage,
-                    "ec" => extras.EmbeddedControllers,
-                    "dimm" => extras.MemoryModules,
+                    "battery" => Extras.Batteries,
+                    "nic" => Extras.Nics,
+                    "cooler" => Extras.Coolers,
+                    "fan" => Extras.FanSensors,
+                    "psu" => Extras.Psus,
+                    "nvme" => Extras.NvmeStorage,
+                    "ec" => Extras.EmbeddedControllers,
+                    "dimm" => Extras.MemoryModules,
                     _ => null,
                 };
                 return components?.Find(c => c.Id == id)?.Sensors;
@@ -165,11 +196,5 @@ public sealed class PerfOverlaySensorIndex
         {
         }
         return null;
-    }
-
-    private static T? Safe<T>(Func<T> read, T? fallback = default)
-    {
-        try { return read(); }
-        catch { return fallback; }
     }
 }

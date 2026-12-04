@@ -70,10 +70,11 @@ public sealed class PerfOverlayFeed
         var items = s.Items!;
         var needs = Needs.Of(items);
 
-        // Only what a shown item uses is read; an unread list stays null.
-        var cpu = needs.Cpu ? _sensors.GetCpuSensors() : null;
-        var gpu = needs.Gpu ? SummarySensors.PrimaryGpu(_sensors) : null;
-        var memory = needs.Memory ? _sensors.GetMemorySensors() : null;
+        // One read per hardware list per tick, shared by metrics and sensors; a list no shown item uses is never read.
+        var tick = new PerfOverlayTickSources(_sensors);
+        var cpu = needs.Cpu ? tick.Cpu : null;
+        var gpu = needs.Gpu ? SummarySensors.PrimaryGpu(tick.Gpus) : null;
+        var memory = needs.Memory ? tick.Memory : null;
         var rules = needs.TempLevels ? root.Diagnostics?.SensorAlerts : null;
         var sources = new PerfOverlayReadings.Sources(
             cpu,
@@ -96,8 +97,6 @@ public sealed class PerfOverlayFeed
             response.MedianMs = Round(pacing.MedianMs, 2);
         }
 
-        Dictionary<string, IReadOnlyList<HardwareSensor>?>? sourceLists = null;
-        SensorExtras? extras = null;
         foreach (var item in items)
         {
             PerfOverlayReading reading;
@@ -108,7 +107,7 @@ public sealed class PerfOverlayFeed
             }
             else
             {
-                reading = ReadSensor(item.Sensor!, ref sourceLists, ref extras);
+                reading = ReadSensor(item.Sensor!, tick);
             }
             reading.Id = item.Id;
             if (reading.V is not null || reading.Cores is not null)
@@ -117,17 +116,10 @@ public sealed class PerfOverlayFeed
         return response;
     }
 
-    private PerfOverlayReading ReadSensor(string sensorId, ref Dictionary<string, IReadOnlyList<HardwareSensor>?>? lists, ref SensorExtras? extras)
+    private PerfOverlayReading ReadSensor(string sensorId, PerfOverlayTickSources tick)
     {
         var reading = new PerfOverlayReading();
-        if (SensorIndex.Find(sensorId) is not { } entry) return reading;
-        lists ??= new Dictionary<string, IReadOnlyList<HardwareSensor>?>(StringComparer.Ordinal);
-        if (!lists.TryGetValue(entry.SourceKey, out var list))
-        {
-            list = SensorIndex.ReadSource(entry.SourceKey, ref extras);
-            lists[entry.SourceKey] = list;
-        }
-        if (list is null) return reading;
+        if (SensorIndex.Find(sensorId) is not { } entry || tick.ListFor(entry.SourceKey) is not { } list) return reading;
         foreach (var sensor in list)
         {
             if (sensor.Id != sensorId) continue;

@@ -317,6 +317,101 @@ public class PerfOverlayFeedTests
         Assert.Equal(1, sensors.ExtrasReads);
     }
 
+    private static (PerfOverlayFeed feed, Store store, StubSensorProvider sensors) BuildWithIds()
+    {
+        var sensors = new StubSensorProvider
+        {
+            CpuSensors = new[]
+            {
+                new HardwareSensor { Id = "cpu/load", Name = "CPU Total", Type = "Load", Value = 42 },
+                new HardwareSensor { Id = "cpu/temp", Name = "CPU Package", Type = "Temperature", Value = 61 },
+                new HardwareSensor { Id = "cpu/fan", Name = "CPU Fan", Type = "Fan", Value = 900 },
+            },
+            Gpus =
+            {
+                new GpuReadout
+                {
+                    Id = "dgpu", Integrated = false,
+                    Sensors =
+                    {
+                        new HardwareSensor { Id = "gpu/temp", Name = "GPU Core", Type = "Temperature", Value = 41 },
+                        new HardwareSensor { Id = "gpu/fan", Name = "GPU Fan", Type = "Fan", Value = 1450 },
+                    },
+                },
+            },
+            MotherboardSensors = { new HardwareSensor { Id = "mobo/sys", Name = "System", Type = "Temperature", Value = 33 } },
+        };
+        var store = new Store();
+        return (new PerfOverlayFeed(sensors, new FakeFps(), store), store, sensors);
+    }
+
+    private static (int Cpu, int Mem, int Gpu, int Mobo, int MoboCached, int Storage, int Extras) Counts(StubSensorProvider s) =>
+        (s.CpuSensorReads, s.MemorySensorReads, s.GpuReads, s.MotherboardReads, s.MotherboardCachedReads, s.StorageReads, s.ExtrasReads);
+
+    [Fact]
+    public void Six_items_across_cpu_gpu_and_memory_read_each_hardware_list_once_per_tick_and_nothing_else()
+    {
+        var (feed, store, sensors) = BuildWithIds();
+        ShowItems(store,
+            new PerfOverlayItem { Id = "m1", Label = "CPU", Metric = "cpu.load", Show = "number" },
+            Sensor("s1", "cpu/temp"),
+            new PerfOverlayItem { Id = "m2", Label = "GPU", Metric = "gpu.temp", Show = "number" },
+            Sensor("s2", "gpu/fan"),
+            new PerfOverlayItem { Id = "m3", Label = "RAM", Metric = "ram.used", Show = "number" },
+            Sensor("s3", "mem/usage"));
+        feed.Read(10);
+        var before = Counts(sensors);
+        var r = feed.Read(10);
+        var after = Counts(sensors);
+        Assert.Equal(before.Cpu + 1, after.Cpu);
+        Assert.Equal(before.Gpu + 1, after.Gpu);
+        Assert.Equal(before.Mem + 1, after.Mem);
+        Assert.Equal((before.Mobo, before.MoboCached, before.Storage, before.Extras), (after.Mobo, after.MoboCached, after.Storage, after.Extras));
+        Assert.Contains(r.Items, i => i.Id == "s2" && i.V == 1450);
+        Assert.Contains(r.Items, i => i.Id == "s1" && i.V == 61);
+    }
+
+    [Fact]
+    public void Hardware_no_shown_item_uses_is_never_read()
+    {
+        var (feed, store, sensors) = BuildWithIds();
+        ShowItems(store, Sensor("s1", "cpu/load"), Sensor("s2", "cpu/temp"));
+        feed.Read(10);
+        var before = Counts(sensors);
+        feed.Read(10);
+        var after = Counts(sensors);
+        Assert.Equal(before.Cpu + 1, after.Cpu);
+        Assert.Equal((before.Mem, before.Gpu, before.Mobo, before.MoboCached, before.Storage, before.Extras), (after.Mem, after.Gpu, after.Mobo, after.MoboCached, after.Storage, after.Extras));
+    }
+
+    [Fact]
+    public void A_motherboard_sensor_reads_the_cached_list_once_and_never_forces_the_superio_refresh()
+    {
+        var (feed, store, sensors) = BuildWithIds();
+        ShowItems(store, Sensor("a", "mobo/sys"), Sensor("b", "mobo/sys"));
+        feed.Read(10);
+        var before = Counts(sensors);
+        var r = feed.Read(10);
+        var after = Counts(sensors);
+        Assert.Equal(before.MoboCached + 1, after.MoboCached);
+        Assert.Equal(before.Mobo, after.Mobo);
+        Assert.Equal(new[] { "a", "b" }, r.Items.Select(i => i.Id));
+        Assert.Equal(33, r.Items[0].V);
+    }
+
+    [Fact]
+    public void Metric_items_alone_read_only_the_lists_their_metrics_need()
+    {
+        var (feed, store, sensors) = BuildWithIds();
+        ShowItems(store, new PerfOverlayItem { Id = "a", Label = "RAM", Metric = "ram.used", Show = "number" });
+        feed.Read(10);
+        var before = Counts(sensors);
+        feed.Read(10);
+        var after = Counts(sensors);
+        Assert.Equal(before.Mem + 1, after.Mem);
+        Assert.Equal((before.Cpu, before.Gpu, before.Mobo, before.MoboCached, before.Storage, before.Extras), (after.Cpu, after.Gpu, after.Mobo, after.MoboCached, after.Storage, after.Extras));
+    }
+
     [Fact]
     public void Availability_follows_the_sensors_and_is_cached()
     {
