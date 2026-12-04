@@ -37,9 +37,10 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
 
     private static HardwarePresence Presence(params UsbDeviceEntry[] e) => new(new FakeUsb(e.ToList()));
 
-    private sealed class FakeTarget(string firmwareType, string serial = "S") : IDfuFlashTarget
+    private sealed class FakeTarget(string firmwareType, string serial = "S", int boards = 1) : IDfuFlashTarget
     {
         public string Serial => serial;
+        public int BoardsPresent => boards;
         public int EnterCalls;
         public bool IsConnected => true;
         public string FirmwareType => firmwareType;
@@ -201,7 +202,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         var (monitor, flasher, _) = Build(new() { Dfu() }, Script(1, Key(0x0901)));
         monitor.Adopt(Choice());
 
-        Assert.True(flasher.TryStartRecovery(type, version, out var error), error);
+        Assert.True(flasher.TryStartRecovery(type, version, out var error, out _), error);
         await WaitIdle(flasher);
         Assert.Equal(type, flasher.Status.DeviceType);
         Assert.True(flasher.Status.Success, flasher.Status.Error);
@@ -216,7 +217,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, gate) = Build(new() { Dfu() }, "dfu-util");
         monitor.Adopt(Choice());
-        Assert.False(flasher.TryStartRecovery(type, version, out var error));
+        Assert.False(flasher.TryStartRecovery(type, version, out var error, out _));
         Assert.NotEmpty(error);
         Assert.False(gate.IsFlashing);
     }
@@ -226,7 +227,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, _) = Build(new() { Dfu() }, "dfu-util");
         monitor.Adopt(new StrandedDfuDevice("S", StrandedDfuState.Identifying, null, null, ""));
-        Assert.False(flasher.TryStartRecovery("np50", "2.0.5.1", out _));
+        Assert.False(flasher.TryStartRecovery("np50", "2.0.5.1", out _, out _));
     }
 
     [NonWindowsFact]
@@ -235,7 +236,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         // A visible app-mode NP50 does not veto the user's choice.
         var (monitor, flasher, _) = Build(new() { Dfu(), Hyte(0x0901, "HYTE NP50") }, Script(1, Key(0x0901)));
         monitor.Adopt(Choice());
-        Assert.True(flasher.TryStartRecovery("np50", "2.0.5.1", out var error), error);
+        Assert.True(flasher.TryStartRecovery("np50", "2.0.5.1", out var error, out _), error);
         await WaitIdle(flasher);
         Assert.True(flasher.Status.Success, flasher.Status.Error);
     }
@@ -245,7 +246,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, _) = Build(new() { Dfu() }, Script(2, Key(0x0901)));
         monitor.Adopt(Choice());
-        Assert.True(flasher.TryStartRecovery("smarthub", "1.0.0.1", out var error), error);
+        Assert.True(flasher.TryStartRecovery("smarthub", "1.0.0.1", out var error, out _), error);
         await WaitIdle(flasher);
         Assert.False(flasher.Status.Success);
         Assert.Contains("2 devices are in DFU mode", flasher.Status.Error);
@@ -257,7 +258,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, _) = Build(new() { Dfu() }, Script(1, Key(0x0400)));
         monitor.Adopt(Choice());
-        Assert.True(flasher.TryStartRecovery("np50", "2.0.5.1", out var error), error);
+        Assert.True(flasher.TryStartRecovery("np50", "2.0.5.1", out var error, out _), error);
         await WaitIdle(flasher);
         Assert.False(flasher.Status.Success);
         Assert.Contains("changed", flasher.Status.Error);
@@ -271,7 +272,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     public void Recover_again_refuses_without_a_remembered_pick()
     {
         var (_, flasher, gate) = Build(new() { Dfu() }, "dfu-util", targets: new FakeTarget("np50"));
-        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error));
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error, out _));
         Assert.NotEmpty(error);
         Assert.False(gate.IsFlashing);
     }
@@ -282,8 +283,8 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         var target = new FakeTarget("np50");
         var (monitor, flasher, _) = Build(new(), "dfu-util", targets: target);
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
-        Assert.False(flasher.TryStartRecoverAgain("np50", "2.0.5.1", out _));
-        Assert.False(flasher.TryStartRecoverAgain("q60", "2.0.9.1", out _));
+        Assert.False(flasher.TryStartRecoverAgain("np50", "2.0.5.1", out _, out _));
+        Assert.False(flasher.TryStartRecoverAgain("q60", "2.0.9.1", out _, out _));
         Assert.Equal(0, target.EnterCalls);
     }
 
@@ -292,7 +293,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, gate) = Build(new(), "dfu-util", targets: new FakeTarget("q60"));
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
-        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error));
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error, out _));
         Assert.Contains("np50", error);
         Assert.False(gate.IsFlashing);
     }
@@ -304,7 +305,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         var (monitor, flasher, _) = Build(new(), Script(1, Key(0x0901)), targets: target);
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
 
-        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error), error);
+        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error, out _), error);
         await WaitIdle(flasher);
 
         Assert.Equal(1, target.EnterCalls);
@@ -319,7 +320,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, _) = Build(new(), Script(1, Key(0x0400)), targets: new FakeTarget("np50"));
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
-        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out _));
+        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out _, out _));
         await WaitIdle(flasher);
         Assert.False(flasher.Status.Success);
         Assert.Contains("changed", flasher.Status.Error);
@@ -331,7 +332,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, _) = Build(new() { Dfu() }, "dfu-util", targets: new FakeTarget("np50"));
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
-        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error));
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error, out _));
         Assert.Contains("update mode", error);
     }
 
@@ -343,7 +344,7 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, gate) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "OTHER"));
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
-        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error));
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error, out _));
         Assert.Contains("not the device that was recovered", error);
         Assert.False(gate.IsFlashing);
     }
@@ -353,22 +354,23 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
     {
         var (monitor, flasher, _) = Build(new(), "dfu-util", targets: new FakeTarget("np50", ""));
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
-        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var targetError));
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var targetError, out _));
         Assert.Contains("serial", targetError);
 
         var (blankMonitor, blankFlasher, _) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "S"));
         blankMonitor.RememberPick("np50", Choice().ChoiceList, "");
-        Assert.False(blankFlasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var pickError));
+        Assert.False(blankFlasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var pickError, out _));
         Assert.Contains("serial", pickError);
     }
 
+    // Safety rests on the serial match; the discovery count is a second guard for a lookalike board
+    // that shares the serial or whose serial cannot be compared.
     [Fact]
-    public void Recover_again_refuses_when_two_boards_of_the_type_are_enumerated()
+    public void Recover_again_refuses_when_the_hub_discovery_lists_two_boards_of_the_type()
     {
-        var usb = new List<UsbDeviceEntry> { App(0x0901, "HYTE NP50", "S"), App(0x0901, "HYTE NP50", "HEALTHY") };
-        var (monitor, flasher, gate) = Build(usb, "dfu-util", targets: new FakeTarget("np50", "S"));
+        var (monitor, flasher, gate) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "S", boards: 2));
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
-        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error));
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error, out _));
         Assert.Contains("More than one", error);
         Assert.False(gate.IsFlashing);
         Assert.Empty(flasher.RecoverAgainOptions("np50"));
@@ -393,6 +395,96 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         Assert.Empty(flasher.RecoverAgainOptions("smarthub"));
         monitor.RememberPick("np50", Choice().ChoiceList, "NOT-THIS-BOARD");
         Assert.Empty(flasher.RecoverAgainOptions("np50"));
+    }
+
+    // ---- machine codes (FlashStartResponse.Reason) ----
+
+    private static string RecoverReason(FirmwareFlasher f, string type, string version)
+    {
+        Assert.False(f.TryStartRecovery(type, version, out _, out var reason));
+        return reason;
+    }
+
+    private static string AgainReason(FirmwareFlasher f, string type, string version)
+    {
+        Assert.False(f.TryStartRecoverAgain(type, version, out _, out var reason));
+        return reason;
+    }
+
+    [Fact]
+    public void Recover_refusals_carry_a_machine_code()
+    {
+        var (monitor, flasher, gate) = Build(new() { Dfu() }, "dfu-util");
+        Assert.Equal(RecoveryRefusal.NotConnected, RecoverReason(flasher, "np50", "2.0.5.1"));
+        monitor.Adopt(Choice());
+        Assert.Equal(RecoveryRefusal.NotCandidate, RecoverReason(flasher, "q60", "2.0.9.1"));
+        Assert.Equal(RecoveryRefusal.NotCandidate, RecoverReason(flasher, "", "2.0.5.1"));
+        Assert.Equal(RecoveryRefusal.NoImage, RecoverReason(flasher, "np50", "9.9.9.9"));
+        Assert.Equal(RecoveryRefusal.VersionNotLatest, RecoverReason(flasher, "np50", "2.0.3.1"));
+        Assert.True(gate.TryAcquire(out _));
+        Assert.Equal(RecoveryRefusal.Busy, RecoverReason(flasher, "np50", "2.0.5.1"));
+    }
+
+    [Fact]
+    public void Recover_reports_multiple_devices_in_dfu_and_unsupported_boards()
+    {
+        var (monitor, flasher, _) = Build(new() { Dfu() }, "dfu-util");
+        monitor.Adopt(new StrandedDfuDevice("S", StrandedDfuState.Unsupported, null, null, $"2 {DfuRecoveryMonitor.MultipleDevicesReasonTail}"));
+        Assert.Equal(RecoveryRefusal.MultipleInDfu, RecoverReason(flasher, "np50", "2.0.5.1"));
+        monitor.Adopt(new StrandedDfuDevice("S", StrandedDfuState.Unsupported, 0x002F, null, "unknown or ambiguous product key"));
+        Assert.Equal(RecoveryRefusal.NotCandidate, RecoverReason(flasher, "np50", "2.0.5.1"));
+    }
+
+    [Fact]
+    public void Recover_again_refusals_carry_a_machine_code()
+    {
+        var (monitor, flasher, gate) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "S"));
+        Assert.Equal(RecoveryRefusal.NoPick, AgainReason(flasher, "smarthub", "1.0.0.1"));
+        monitor.RememberPick("np50", Choice().ChoiceList, "S");
+        Assert.Equal(RecoveryRefusal.NotCandidate, AgainReason(flasher, "np50", "2.0.5.1"));
+        Assert.Equal(RecoveryRefusal.NoImage, AgainReason(flasher, "smarthub", "9.9.9.9"));
+        monitor.RememberPick("smarthub", Choice().ChoiceList, "S");
+        Assert.Equal(RecoveryRefusal.VersionNotLatest, AgainReason(flasher, "np50", "2.0.3.1"));
+    }
+
+    [Fact]
+    public void Recover_again_target_refusals_carry_a_machine_code()
+    {
+        var pick = Choice().ChoiceList;
+        var (m1, f1, _) = Build(new(), "dfu-util", targets: new FakeTarget("q60"));
+        m1.RememberPick("np50", pick, "S");
+        Assert.Equal(RecoveryRefusal.NotConnected, AgainReason(f1, "smarthub", "1.0.0.1"));
+
+        var (m2, f2, _) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "OTHER"));
+        m2.RememberPick("np50", pick, "S");
+        Assert.Equal(RecoveryRefusal.SerialMismatch, AgainReason(f2, "smarthub", "1.0.0.1"));
+
+        var (m3, f3, _) = Build(new(), "dfu-util", targets: new FakeTarget("np50", ""));
+        m3.RememberPick("np50", pick, "S");
+        Assert.Equal(RecoveryRefusal.SerialUnknown, AgainReason(f3, "smarthub", "1.0.0.1"));
+
+        var (m4, f4, _) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "S", boards: 2));
+        m4.RememberPick("np50", pick, "S");
+        Assert.Equal(RecoveryRefusal.MultipleBoards, AgainReason(f4, "smarthub", "1.0.0.1"));
+
+        var (m5, f5, _) = Build(new() { Dfu() }, "dfu-util", targets: new FakeTarget("np50", "S"));
+        m5.RememberPick("np50", pick, "S");
+        Assert.Equal(RecoveryRefusal.AlreadyInDfu, AgainReason(f5, "smarthub", "1.0.0.1"));
+
+        var (m6, f6, g6) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "S"));
+        m6.RememberPick("np50", pick, "S");
+        Assert.True(g6.TryAcquire(out _));
+        Assert.Equal(RecoveryRefusal.Busy, AgainReason(f6, "smarthub", "1.0.0.1"));
+    }
+
+    [Fact]
+    public async Task A_started_flash_has_an_empty_reason()
+    {
+        var (monitor, flasher, _) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "S"));
+        monitor.RememberPick("np50", Choice().ChoiceList, "S");
+        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out _, out var reason));
+        Assert.Equal("", reason);
+        await WaitIdle(flasher);
     }
 
     [Fact]

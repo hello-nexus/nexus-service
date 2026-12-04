@@ -38,8 +38,9 @@ public static class DfuProductKey
     private const string SmartHubFirmwareType = SmartHubHub.DeviceType;
 
     /// <summary>
-    /// How many boards of <paramref name="firmwareType"/> (np50 or smarthub) are enumerated in
-    /// app mode. A board listed more than once (composite interfaces) counts once by serial.
+    /// How many boards of <paramref name="firmwareType"/> (np50 or smarthub) the USB list shows in
+    /// app mode. Only the suggestion order uses it: on Windows the list merges same-named boards
+    /// into one entry, so it cannot tell whether a second board exists.
     /// </summary>
     public static int AppModeBoards(HardwarePresence presence, string firmwareType)
     {

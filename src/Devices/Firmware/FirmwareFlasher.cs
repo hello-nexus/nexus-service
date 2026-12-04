@@ -143,22 +143,25 @@ public sealed class FirmwareFlasher
     /// plus a re-read of the product key once the bus is confirmed to hold one device.
     /// Release builds only take the key-identified variant's latest image.
     /// </summary>
-    public bool TryStartRecovery(string deviceType, string version, out string error)
+    public bool TryStartRecovery(string deviceType, string version, out string error, out string reason)
     {
         if (string.IsNullOrWhiteSpace(deviceType) || string.IsNullOrWhiteSpace(version))
         {
             error = "deviceType and version are required.";
+            reason = RecoveryRefusal.NotCandidate;
             return false;
         }
         if (!_catalog.GetAvailableVersions(deviceType).Contains(version))
         {
             error = $"No bundled firmware for {deviceType} {version}.";
+            reason = RecoveryRefusal.NoImage;
             return false;
         }
         var stranded = _recovery.Current;
         if (stranded is null || stranded.State == StrandedDfuState.Identifying)
         {
             error = "No identified device is waiting for recovery.";
+            reason = RecoveryRefusal.NotConnected;
             return false;
         }
 
@@ -174,26 +177,33 @@ public sealed class FirmwareFlasher
             if (choice is null)
             {
                 error = "Choose one of the listed devices.";
+                reason = RecoveryRefusal.NotCandidate;
                 return false;
             }
         }
         else if (stranded.State != StrandedDfuState.Ready || stranded.Identity?.FirmwareType != deviceType)
         {
             error = "This device cannot be recovered automatically.";
+            reason = stranded.State == StrandedDfuState.Unsupported && stranded.Reason.EndsWith(DfuRecoveryMonitor.MultipleDevicesReasonTail, StringComparison.Ordinal)
+                ? RecoveryRefusal.MultipleInDfu
+                : RecoveryRefusal.NotCandidate;
             return false;
         }
         if (version != _catalog.GetLatestVersion(deviceType))
         {
             error = "Only the latest firmware version can be installed.";
+            reason = RecoveryRefusal.VersionNotLatest;
             return false;
         }
 #endif
 
         if (!_flashGate.TryAcquire(out error))
         {
+            reason = RecoveryRefusal.Busy;
             return false;
         }
 
+        reason = "";
         ServiceLog.Info($"[firmware] recovery requested for {stranded.Serial} " +
                         $"(key {(stranded.ProductId is int p ? $"0x{p:X4}" : "none")}) -> {deviceType} {version}");
         Begin(deviceType, version);
@@ -207,48 +217,56 @@ public sealed class FirmwareFlasher
     /// <paramref name="deviceType"/>. Both products share <see cref="DfuProductKey.AmbiguousProductId"/>, so the key re-read
     /// and the single-device check still guard the flash.
     /// </summary>
-    public bool TryStartRecoverAgain(string deviceType, string version, out string error)
+    public bool TryStartRecoverAgain(string deviceType, string version, out string error, out string reason)
     {
         if (string.IsNullOrWhiteSpace(deviceType) || string.IsNullOrWhiteSpace(version))
         {
             error = "deviceType and version are required.";
+            reason = RecoveryRefusal.NotCandidate;
             return false;
         }
         var pick = _recovery.LastPick;
         if (pick is null)
         {
             error = "There is no recovery to repeat.";
+            reason = RecoveryRefusal.NoPick;
             return false;
         }
         if (!pick.Others.Any(c => c.FirmwareType == deviceType))
         {
             error = $"{deviceType} is not an alternative to the device that was recovered.";
+            reason = RecoveryRefusal.NotCandidate;
             return false;
         }
         if (!_catalog.GetAvailableVersions(deviceType).Contains(version))
         {
             error = $"No bundled firmware for {deviceType} {version}.";
+            reason = RecoveryRefusal.NoImage;
             return false;
         }
 #if !DEV_TOOLS
         if (version != _catalog.GetLatestVersion(deviceType))
         {
             error = "Only the latest firmware version can be installed.";
+            reason = RecoveryRefusal.VersionNotLatest;
             return false;
         }
 #endif
-        var target = ResolveRecoverAgainTarget(pick, out error);
+        var target = ResolveRecoverAgainTarget(pick, out error, out reason, logRefusal: true);
         if (target is null) return false;
         if (_recovery.AnyInDfu())
         {
             error = "A device is already in update mode. Recover it first.";
+            reason = RecoveryRefusal.AlreadyInDfu;
             return false;
         }
         if (!_flashGate.TryAcquire(out error))
         {
+            reason = RecoveryRefusal.Busy;
             return false;
         }
 
+        reason = "";
         ServiceLog.Info($"[firmware] recover again requested: {pick.Chosen} -> {deviceType} {version}");
         Begin(deviceType, version);
         _ = Task.Run(() => RunAsync(deviceType, version, target, DfuProductKey.AmbiguousProductId, pick.Candidates, pick.Serial));
@@ -264,37 +282,45 @@ public sealed class FirmwareFlasher
     {
         var pick = _recovery.LastPick;
         if (pick is null || pick.Chosen != firmwareType) return Array.Empty<DfuDeviceIdentity>();
-        return ResolveRecoverAgainTarget(pick, out _) is null ? Array.Empty<DfuDeviceIdentity>() : pick.Others.ToList();
+        return ResolveRecoverAgainTarget(pick, out _, out _) is null ? Array.Empty<DfuDeviceIdentity>() : pick.Others.ToList();
     }
 
     // The target is chosen by the image it now runs, not by CanFlash: that board's OTA entry
-    // reaches the shared bootloader. It must be the very board that was recovered, so the
-    // serial has to match on both sides and no second board of the type may be enumerated;
-    // an unreadable serial refuses rather than guesses.
-    private IDfuFlashTarget? ResolveRecoverAgainTarget(RecoveryPick pick, out string error)
+    // reaches the shared bootloader. Safety rests on the serial match: the target's serial must
+    // equal the recovered board's, and an unreadable serial refuses rather than guesses. The
+    // board count from the hub discovery is a second guard for a second board of the type.
+    // logRefusal is set only on a flash attempt, so status polling does not log.
+    private IDfuFlashTarget? ResolveRecoverAgainTarget(RecoveryPick pick, out string error, out string reason, bool logRefusal = false)
     {
         var target = AllTargets.FirstOrDefault(t => t.IsConnected && t.FirmwareType == pick.Chosen);
         if (target is null)
         {
             error = $"The recovered device is not running {pick.Chosen} firmware right now. Wait for it to connect, then try again.";
+            reason = RecoveryRefusal.NotConnected;
             return null;
         }
         if (pick.Serial.Length == 0 || target.Serial.Length == 0)
         {
             error = "The recovered device's serial could not be read, so it cannot be told apart from other boards.";
+            reason = RecoveryRefusal.SerialUnknown;
+            if (logRefusal) ServiceLog.Warn($"[dfu-recovery] recover-again refused: serial unreadable (recovered='{pick.Serial}', app-mode='{target.Serial}')");
             return null;
         }
         if (!string.Equals(pick.Serial, target.Serial, StringComparison.OrdinalIgnoreCase))
         {
             error = $"The connected {pick.Chosen} is not the device that was recovered.";
+            reason = RecoveryRefusal.SerialMismatch;
+            if (logRefusal) ServiceLog.Warn($"[dfu-recovery] recover-again refused: serial mismatch (recovered='{pick.Serial}', app-mode='{target.Serial}')");
             return null;
         }
-        if (_recovery.AppModeBoards(pick.Chosen) > 1)
+        if (target.BoardsPresent > 1)
         {
             error = $"More than one {pick.Chosen} is connected. Disconnect the others and try again.";
+            reason = RecoveryRefusal.MultipleBoards;
             return null;
         }
         error = "";
+        reason = "";
         return target;
     }
 

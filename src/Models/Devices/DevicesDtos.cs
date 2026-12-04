@@ -143,6 +143,11 @@ public sealed class FlashStatusDto
 public sealed class FlashStartResponse : ApiResponse
 {
     public bool Started { get; set; }
+    /// <summary>
+    /// Machine code for a refused recovery (see <see cref="RecoveryRefusal"/>); empty otherwise.
+    /// <see cref="ApiResponse.Msg"/> stays English for logs.
+    /// </summary>
+    public string Reason { get; set; } = "";
 }
 
 // ----- /devices/usb/all - raw USB device list with full details -----

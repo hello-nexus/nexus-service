@@ -150,11 +150,11 @@ public static partial class DevicesRoutes
         // Re-flash a device stuck in its bootloader. Body: { deviceType: <row FirmwareType>, version }.
         app.MapPost("/devices/firmware/recover", (FlashRequest body, FirmwareFlasher flasher) =>
         {
-            if (flasher.TryStartRecovery(body.DeviceType, body.Version, out var error))
+            if (flasher.TryStartRecovery(body.DeviceType, body.Version, out var error, out var reason))
             {
                 return Results.Json(new FlashStartResponse { Started = true }, AppJsonContext.Default.FlashStartResponse);
             }
-            return Results.Json(new FlashStartResponse { Error = true, Msg = error, Started = false },
+            return Results.Json(new FlashStartResponse { Error = true, Msg = error, Reason = reason, Started = false },
                 AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
         });
 
@@ -162,11 +162,11 @@ public static partial class DevicesRoutes
         // runs the chosen image. Body: { deviceType: <a FirmwareStatusItem.RecoverAgain firmwareType>, version }.
         app.MapPost("/devices/firmware/recover-again", (FlashRequest body, FirmwareFlasher flasher) =>
         {
-            if (flasher.TryStartRecoverAgain(body.DeviceType, body.Version, out var error))
+            if (flasher.TryStartRecoverAgain(body.DeviceType, body.Version, out var error, out var reason))
             {
                 return Results.Json(new FlashStartResponse { Started = true }, AppJsonContext.Default.FlashStartResponse);
             }
-            return Results.Json(new FlashStartResponse { Error = true, Msg = error, Started = false },
+            return Results.Json(new FlashStartResponse { Error = true, Msg = error, Reason = reason, Started = false },
                 AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
         });
 

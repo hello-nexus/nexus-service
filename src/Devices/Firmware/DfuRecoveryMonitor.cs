@@ -47,6 +47,9 @@ public sealed class DfuRecoveryMonitor : BackgroundService
     public const int DfuVendorId = 0x3402;
     public const int DfuProductId = 0x0A00;
 
+    /// <summary>Tail of the reason text when dfu-util lists several devices.</summary>
+    internal const string MultipleDevicesReasonTail = "devices are in update mode";
+
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
     // A completed flash leaves 0A00 enumerated for a moment after the gate releases;
     // only a device that stays in DFU this long is treated as stranded.
@@ -87,9 +90,6 @@ public sealed class DfuRecoveryMonitor : BackgroundService
 
     public void RememberPick(string chosen, IReadOnlyList<DfuDeviceIdentity> candidates, string serial) =>
         _lastPick = new RecoveryPick(chosen, candidates, serial);
-
-    /// <summary>How many boards of the type are enumerated in app mode; see <see cref="DfuProductKey.AppModeBoards"/>.</summary>
-    public int AppModeBoards(string firmwareType) => DfuProductKey.AppModeBoards(_presence, firmwareType);
 
     // Lets tests put the monitor in a state without waiting out the settle timer.
     internal void Adopt(StrandedDfuDevice? device) => _current = device;
@@ -172,7 +172,7 @@ public sealed class DfuRecoveryMonitor : BackgroundService
 
         var count = await CountWhenOpenableAsync(ct).ConfigureAwait(false);
         if (count == 0) return Unsupported(null, "dfu-util cannot open the device");
-        if (count > 1) return Unsupported(null, $"{count} devices are in update mode");
+        if (count > 1) return Unsupported(null, $"{count} {MultipleDevicesReasonTail}");
 
         var slot = await ReadKeySlotAsync(ct).ConfigureAwait(false);
         if (slot is null) return Unsupported(null, "key read failed");
