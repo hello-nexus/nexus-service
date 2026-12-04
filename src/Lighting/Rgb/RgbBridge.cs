@@ -340,6 +340,7 @@ public sealed class RgbBridge : IDisposable
         _controller.DetectionProgress += OnDetectionProgress;
         _controller.WriteRejected += OnWriteRejected;
         LhmWalkWatch.Shared.Stalled += OnLhmWalkStalled;
+        _store.OnChanged += OnStoreChangedRestoreOff;
         // Last: the handler runs on the caller's thread and reads this instance.
         if (controlGate is { } gate)
         {
@@ -860,9 +861,11 @@ public sealed class RgbBridge : IDisposable
     {
         var persisted = 0;
         var targets = 0;
+        var alreadySaved = _store.Load().Devices.OffSavedLightingDevices;
         foreach (var device in Devices)
         {
             if (!device.IsLogitechG560
+                || alreadySaved.Contains(device.StableId)
                 || shutdownSkips.Contains(device.Address)
                 || (fullyUncontrolled.TryGetValue(device.Address, out var skip) && skip)
                 || device.FindOffMode() is not { } off)
@@ -875,6 +878,15 @@ public sealed class RgbBridge : IDisposable
                 if (_controller.IsConnected && await _controller.SaveModeAsync(device.Address, off, ct).ConfigureAwait(false))
                 {
                     persisted++;
+                    var id = device.StableId;
+                    _store.Update(st =>
+                    {
+                        if (!st.Devices.OffSavedLightingDevices.Contains(id))
+                        {
+                            st.Devices.OffSavedLightingDevices = [.. st.Devices.OffSavedLightingDevices, id];
+                        }
+                    });
+                    _store.FlushNow();
                 }
             }
             catch (OperationCanceledException)
@@ -883,6 +895,92 @@ public sealed class RgbBridge : IDisposable
             }
         }
         return (persisted, targets);
+    }
+
+    private readonly SemaphoreSlim _restoreGate = new(1, 1);
+
+    private void OnStoreChangedRestoreOff()
+    {
+        if (!IsActive || _store.Load().Devices.OffSavedLightingDevices.Count == 0)
+        {
+            return;
+        }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(RestoreOffBudget);
+                await RestoreSavedOffAsync(lightingOff: false, cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[rgb-bridge] restoring saved off failed: {ex.Message}");
+            }
+        });
+    }
+
+    private static readonly TimeSpan RestoreOffBudget = TimeSpan.FromSeconds(5);
+
+    /// <summary>Lighting feature turned off: the daemon is about to stop, so undo any saved Off first. Bounded; a failure leaves the flag for the next attempt.</summary>
+    internal void RestoreSavedOffForLightingOff()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(RestoreOffBudget);
+            RestoreSavedOffAsync(lightingOff: true, cts.Token).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[rgb-bridge] restoring saved off on lighting-off failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Undoes a shutdown-saved Off on each flagged G560 that Nexus no longer drives for a blackout: sleep
+    /// blackout off, the device uncontrolled, or <paramref name="lightingOff"/>. The restore mode is the
+    /// first non-Off, non-Direct mode: the daemon never sets active_mode for this controller, so the
+    /// reported one is not the speaker's real mode. The flag clears only on the daemon's ACK.
+    /// </summary>
+    internal async Task<int> RestoreSavedOffAsync(bool lightingOff, CancellationToken ct)
+    {
+        await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var settings = _store.Load();
+            var saved = settings.Devices.OffSavedLightingDevices;
+            if (saved.Count == 0 || !_controller.IsConnected)
+            {
+                return 0;
+            }
+            var blackoutOff = !settings.Lighting.SleepBlackout;
+            var restored = 0;
+            foreach (var device in Devices)
+            {
+                var id = device.StableId;
+                if (!device.IsLogitechG560
+                    || !saved.Contains(id)
+                    || !(lightingOff || blackoutOff || OpenRgbZoneSupport.IsFullyUncontrolled(device, settings))
+                    || device.FindRestoreMode() is not { } mode)
+                {
+                    continue;
+                }
+                if (await _controller.SaveModeAsync(device.Address, mode, ct).ConfigureAwait(false))
+                {
+                    _store.Update(st => st.Devices.OffSavedLightingDevices = st.Devices.OffSavedLightingDevices.FindAll(x => x != id));
+                    // The save switched the daemon's active mode away from the one Nexus drives.
+                    lock (_lock)
+                    {
+                        _directModeApplied.Remove(device.Address);
+                    }
+                    restored++;
+                }
+            }
+            return restored;
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
     }
 
     /// <summary>
@@ -3627,6 +3725,7 @@ public sealed class RgbBridge : IDisposable
         {
             gate.Changed -= OnControlGateChanged;
         }
+        _store.OnChanged -= OnStoreChangedRestoreOff;
         _controller.DetectionStateChanged -= OnDetectionStateChanged;
         _controller.DetectionProgress -= OnDetectionProgress;
         _controller.WriteRejected -= OnWriteRejected;

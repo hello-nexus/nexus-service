@@ -112,6 +112,19 @@ public sealed class RgbDevice
         return null;
     }
 
+    /// <summary>The mode a saved Off is undone with: the first that is neither Off nor Direct. Null when the controller lists none.</summary>
+    public RgbMode? FindRestoreMode()
+    {
+        foreach (var m in Modes)
+        {
+            if (m.Name != "Off" && m.Name != "Direct")
+            {
+                return m;
+            }
+        }
+        return null;
+    }
+
     /// <summary>The EVision keyboard controller family: per-LED writes blank the keys while it reloads from memory.</summary>
     public bool IsEVisionKeyboard =>
         string.Equals(Vendor, "EVision", StringComparison.OrdinalIgnoreCase)

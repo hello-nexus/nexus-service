@@ -12,6 +12,7 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
     {
         public System.Collections.Concurrent.ConcurrentQueue<(int Address, string Mode)> Saves { get; } = new();
         public TaskCompletionSource? SaveGate { get; set; }
+        public bool SaveResult { get; set; } = true;
         public IReadOnlyList<RgbDevice> Devices { get; set; } = Array.Empty<RgbDevice>();
 
         public bool IsConnected => true;
@@ -29,7 +30,7 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
             {
                 await gate.Task.WaitAsync(ct);
             }
-            return true;
+            return SaveResult;
         }
 
         public async Task<IReadOnlyList<int>> GetControllerAddressesAsync(CancellationToken ct = default) =>
@@ -60,6 +61,7 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
     {
         new RgbMode { Index = 0, Name = "Direct", ColorMode = 1 },
         new RgbMode { Index = 1, Name = "Off", ColorMode = 0 },
+        new RgbMode { Index = 2, Name = "Static", ColorMode = 2 },
     };
 
     public RgbBridgeG560ShutdownPersistTests()
@@ -142,6 +144,7 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
         {
             await Task.Delay(20);
         }
+        Assert.Equal(1, _bridge.PhysicalBufferCount);
         _controller.RaiseDetecting(false);
 
         await _bridge.BlackoutSettledAsync(null, CancellationToken.None, persistOff: true);
@@ -188,5 +191,128 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
         coordinator.OnHostShutdown();
 
         Assert.Empty(_controller.Saves);
+    }
+
+    private string G560Id => _bridge.Devices.Single(d => d.IsLogitechG560).StableId;
+
+    private void Flag() => _store.Update(s => s.Devices.OffSavedLightingDevices = [G560Id]);
+
+    private bool IsFlagged() => _store.Load().Devices.OffSavedLightingDevices.Contains(G560Id);
+
+    private async Task WaitForSavesAsync(int count)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline && _controller.Saves.Count < count)
+        {
+            await Task.Delay(20);
+        }
+    }
+
+    [Fact]
+    public async Task Shutdown_save_flags_the_device_and_the_flag_survives_a_restart()
+    {
+        await ActivateAsync();
+        var id = G560Id;
+
+        await _bridge.BlackoutSettledAsync(null, CancellationToken.None, persistOff: true);
+
+        Assert.True(IsFlagged());
+        var reloaded = new TestableConfigStore(_store.SettingsPath);
+        Assert.Equal(new[] { id }, reloaded.Load().Devices.OffSavedLightingDevices);
+    }
+
+    [Fact]
+    public async Task Shutdown_skips_a_device_that_already_has_off_saved()
+    {
+        await ActivateAsync();
+        Flag();
+
+        var report = await _bridge.BlackoutSettledAsync(null, CancellationToken.None, persistOff: true);
+
+        Assert.Empty(_controller.Saves);
+        Assert.Equal(0, report.PersistTargets);
+    }
+
+    [Fact]
+    public async Task Turning_sleep_blackout_off_restores_a_flagged_g560_and_clears_the_flag()
+    {
+        await ActivateAsync();
+        _store.Update(s => s.Lighting.SleepBlackout = true);
+        Flag();
+
+        _store.Update(s => s.Lighting.SleepBlackout = false);
+        await WaitForSavesAsync(1);
+
+        Assert.Equal(new[] { (G560Address, "Static") }, _controller.Saves.ToArray());
+        Assert.False(IsFlagged());
+    }
+
+    [Fact]
+    public async Task Marking_the_g560_uncontrolled_restores_it()
+    {
+        await ActivateAsync();
+        _store.Update(s => s.Lighting.SleepBlackout = true);
+        Flag();
+
+        var id = G560Id;
+        _store.Update(s => s.Devices.UncontrolledLightingDevices = [id]);
+        await WaitForSavesAsync(1);
+
+        Assert.Equal(new[] { (G560Address, "Static") }, _controller.Saves.ToArray());
+        Assert.False(IsFlagged());
+    }
+
+    [Fact]
+    public async Task Turning_lighting_off_restores_a_flagged_g560()
+    {
+        await ActivateAsync();
+        _store.Update(s => s.Lighting.SleepBlackout = true);
+        Flag();
+
+        _bridge.RestoreSavedOffForLightingOff();
+
+        Assert.Equal(new[] { (G560Address, "Static") }, _controller.Saves.ToArray());
+        Assert.False(IsFlagged());
+    }
+
+    [Fact]
+    public async Task Nothing_is_restored_while_the_g560_is_not_flagged()
+    {
+        await ActivateAsync();
+
+        _store.Update(s => s.Lighting.SleepBlackout = false);
+        _store.Update(s => s.Devices.UncontrolledLightingDevices = [G560Id]);
+        _bridge.RestoreSavedOffForLightingOff();
+        await Task.Delay(300);
+
+        Assert.Empty(_controller.Saves);
+    }
+
+    [Fact]
+    public async Task A_flagged_g560_is_left_alone_while_nexus_still_drives_it_for_blackout()
+    {
+        await ActivateAsync();
+        _store.Update(s => s.Lighting.SleepBlackout = true);
+        Flag();
+
+        _store.Update(s => s.Ui.ShowUncontrolledLightingDevices = true);
+        await Task.Delay(300);
+
+        Assert.Empty(_controller.Saves);
+        Assert.True(IsFlagged());
+    }
+
+    [Fact]
+    public async Task Restore_touches_only_the_flagged_device_and_keeps_the_flag_when_the_save_fails()
+    {
+        await ActivateAsync();
+        _controller.SaveResult = false;
+        Flag();
+
+        var restored = await _bridge.RestoreSavedOffAsync(lightingOff: true, CancellationToken.None);
+
+        Assert.Equal(0, restored);
+        Assert.Equal(new[] { (G560Address, "Static") }, _controller.Saves.ToArray());
+        Assert.True(IsFlagged());
     }
 }
