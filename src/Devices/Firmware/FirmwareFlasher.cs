@@ -133,7 +133,7 @@ public sealed class FirmwareFlasher
         }
 
         Begin(deviceType, version);
-        _ = Task.Run(() => RunAsync(deviceType, version, target, expectedProductId: null));
+        _ = Task.Run(() => RunAsync(deviceType, version, target, expectedProductId: null, choice: null));
         return true;
     }
 
@@ -162,8 +162,22 @@ public sealed class FirmwareFlasher
             return false;
         }
 
+        // The user's pick among the offered products replaces the identification; the key
+        // re-read and single-device check at flash time still apply.
+        var choice = stranded.State == StrandedDfuState.NeedsChoice && stranded.ChoiceList.Any(c => c.FirmwareType == deviceType)
+            ? stranded.ChoiceList
+            : null;
+
 #if !DEV_TOOLS
-        if (stranded.State != StrandedDfuState.Ready || stranded.Identity?.FirmwareType != deviceType)
+        if (stranded.State == StrandedDfuState.NeedsChoice)
+        {
+            if (choice is null)
+            {
+                error = "Choose one of the listed devices.";
+                return false;
+            }
+        }
+        else if (stranded.State != StrandedDfuState.Ready || stranded.Identity?.FirmwareType != deviceType)
         {
             error = "This device cannot be recovered automatically.";
             return false;
@@ -183,7 +197,67 @@ public sealed class FirmwareFlasher
         ServiceLog.Info($"[firmware] recovery requested for {stranded.Serial} " +
                         $"(key {(stranded.ProductId is int p ? $"0x{p:X4}" : "none")}) -> {deviceType} {version}");
         Begin(deviceType, version);
-        _ = Task.Run(() => RunAsync(deviceType, version, target: null, expectedProductId: stranded.ProductId));
+        _ = Task.Run(() => RunAsync(deviceType, version, target: null, expectedProductId: stranded.ProductId, choice));
+        return true;
+    }
+
+    /// <summary>
+    /// Flash the other product on offer after a recovery the user resolved by choosing: the
+    /// board that now runs the chosen image enters DFU through its own OTA entry, then takes
+    /// <paramref name="deviceType"/>. Both products share the 0x0901 key, so the key re-read
+    /// and the single-device check still guard the flash.
+    /// </summary>
+    public bool TryStartRecoverAgain(string deviceType, string version, out string error)
+    {
+        if (string.IsNullOrWhiteSpace(deviceType) || string.IsNullOrWhiteSpace(version))
+        {
+            error = "deviceType and version are required.";
+            return false;
+        }
+        var pick = _recovery.LastPick;
+        if (pick is null)
+        {
+            error = "There is no recovery to repeat.";
+            return false;
+        }
+        if (!pick.Others.Any(c => c.FirmwareType == deviceType))
+        {
+            error = $"{deviceType} is not an alternative to the device that was recovered.";
+            return false;
+        }
+        if (!_catalog.GetAvailableVersions(deviceType).Contains(version))
+        {
+            error = $"No bundled firmware for {deviceType} {version}.";
+            return false;
+        }
+#if !DEV_TOOLS
+        if (version != _catalog.GetLatestVersion(deviceType))
+        {
+            error = "Only the latest firmware version can be installed.";
+            return false;
+        }
+#endif
+        // The target is chosen by the image it now runs, not by CanFlash: that is the
+        // device whose OTA entry reaches the shared bootloader.
+        var target = AllTargets.FirstOrDefault(t => t.IsConnected && t.FirmwareType == pick.Chosen);
+        if (target is null)
+        {
+            error = $"The recovered device is not running {pick.Chosen} firmware right now. Wait for it to connect, then try again.";
+            return false;
+        }
+        if (_recovery.AnyInDfu())
+        {
+            error = "A device is already in update mode. Recover it first.";
+            return false;
+        }
+        if (!_flashGate.TryAcquire(out error))
+        {
+            return false;
+        }
+
+        ServiceLog.Info($"[firmware] recover again requested: {pick.Chosen} -> {deviceType} {version}");
+        Begin(deviceType, version);
+        _ = Task.Run(() => RunAsync(deviceType, version, target, DfuProductKey.AmbiguousProductId, pick.Candidates));
         return true;
     }
 
@@ -200,7 +274,9 @@ public sealed class FirmwareFlasher
 
     // target null = recovery: the device is already in DFU. expectedProductId is the
     // key it was identified by; the key is re-read so a swapped board is never flashed.
-    private async Task RunAsync(string deviceType, string version, IDfuFlashTarget? target, int? expectedProductId)
+    // choice, when set, is the product set a user picked from; success remembers it.
+    private async Task RunAsync(string deviceType, string version, IDfuFlashTarget? target, int? expectedProductId,
+        IReadOnlyList<DfuDeviceIdentity>? choice)
     {
         string? binPath = null;
         string? flagPath = null;
@@ -244,7 +320,7 @@ public sealed class FirmwareFlasher
                 return;
             }
 
-            if (target is null && expectedProductId is int expected)
+            if (expectedProductId is int expected)
             {
                 Set("waiting-dfu", 30, "Checking device…");
                 var slot = await _recovery.ReadKeySlotAsync(CancellationToken.None);
@@ -301,6 +377,7 @@ public sealed class FirmwareFlasher
             await _dfu.DownloadAsync(flagPath, DfuUtil.BootFlagAddress, leave: true, CancellationToken.None);
 
             if (target is null) _recovery.Clear();
+            if (choice is not null) _recovery.RememberPick(deviceType, choice);
             Status.Success = true;
             Set("done", 100, $"Updated to {version}.");
         }

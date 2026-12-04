@@ -1,0 +1,352 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
+using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
+using Nexus.Service.Devices.Firmware;
+using Nexus.Service.Plugins;
+using Xunit;
+
+namespace Nexus.Service.Tests;
+
+// The shared 0x0901 key (NP50 PID and Smart Hub OTA key): the user chooses, and can flip afterwards.
+// Release-build rules apply (latest bundled version only), so run without -p:DevTools=true.
+public sealed class DfuRecoveryChoiceTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), $"nexus-dfu-choice-{Guid.NewGuid():N}");
+    private static readonly BundledFirmwareCatalog Catalog = new(typeof(DfuRecoveryChoiceTests).Assembly);
+
+    public DfuRecoveryChoiceTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, true); } catch { /* best effort */ }
+    }
+
+    private static UsbDeviceEntry Dfu() => new() { VendorId = 0x3402, ProductId = 0x0A00, Name = "DFU Bootloader" };
+    private static UsbDeviceEntry Hyte(int pid, string name) => new() { VendorId = 0x3402, ProductId = pid, Name = name };
+
+    private sealed class FakeUsb(List<UsbDeviceEntry> entries) : IUsbEnumerator
+    {
+        public List<UsbDeviceEntry> Enumerate() => entries;
+    }
+
+    private static HardwarePresence Presence(params UsbDeviceEntry[] e) => new(new FakeUsb(e.ToList()));
+
+    private sealed class FakeTarget(string firmwareType) : IDfuFlashTarget
+    {
+        public int EnterCalls;
+        public bool IsConnected => true;
+        public string FirmwareType => firmwareType;
+        public bool CanFlash(string type) => type == firmwareType;
+        public bool EnterDfuMode() { EnterCalls++; return true; }
+    }
+
+    // Catalog holding only the named device ids, to prove candidates need a bundled image.
+    private sealed class FakeAssembly(params string[] devices) : Assembly
+    {
+        public override string[] GetManifestResourceNames() => devices.Select(d => $"firmware/{d}/1.0.0.1.hex").ToArray();
+        public override Stream? GetManifestResourceStream(string name) => new MemoryStream(":00000001FF\n"u8.ToArray());
+    }
+
+    private static byte[] Key(int pid)
+    {
+        var b = new byte[DfuProductKey.SlotLength];
+        Array.Fill(b, (byte)0xFF);
+        new byte[] { 0xDD, 0x00, (byte)(pid & 0xFF), (byte)(pid >> 8) }.CopyTo(b, 0);
+        return b;
+    }
+
+    // Scripted dfu-util (POSIX shells only). Reads return, in order: the key, the
+    // read-back (the 4-byte fixture image), then an erased boot flag.
+    private string Script(int dfuCount, byte[] firstKey)
+    {
+        var script = Path.Combine(_dir, "dfu-util");
+        File.Delete(Path.Combine(_dir, "n"));
+        var found = string.Concat(Enumerable.Repeat("echo 'Found DFU: [3402:0a00] ver=0200, devnum=1'\n", dfuCount));
+        File.WriteAllBytes(Path.Combine(_dir, "key.bin"), firstKey);
+        File.WriteAllBytes(Path.Combine(_dir, "ff.bin"), Enumerable.Repeat((byte)0xFF, DfuProductKey.SlotLength).ToArray());
+        File.WriteAllText(script,
+            "#!/bin/sh\n" +
+            "if [ \"$1\" = \"-l\" ]; then\n" + found + "exit 0\nfi\n" +
+            "out=\"\"\nwhile [ $# -gt 0 ]; do if [ \"$1\" = \"-U\" ]; then out=\"$2\"; fi; shift; done\n" +
+            "[ -z \"$out\" ] && exit 0\n" +
+            $"n=$(cat '{_dir}/n' 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > '{_dir}/n'\n" +
+            $"case $n in 1) cp '{_dir}/key.bin' \"$out\";; 2) printf '\\001\\002\\003\\004' > \"$out\";; *) cp '{_dir}/ff.bin' \"$out\";; esac\n");
+        if (OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return script;
+    }
+
+    private (DfuRecoveryMonitor Monitor, FirmwareFlasher Flasher, FlashGate Gate) Build(
+        List<UsbDeviceEntry> usb, string dfuUtil, BundledFirmwareCatalog? catalog = null, params IDfuFlashTarget[] targets)
+    {
+        catalog ??= Catalog;
+        var gate = new FlashGate();
+        var dfu = new DfuUtil(dfuUtil);
+        var winusb = new WinUsbDriverInstaller();
+        var monitor = new DfuRecoveryMonitor(new HardwarePresence(new FakeUsb(usb)), gate, dfu, winusb, catalog);
+        return (monitor, new FirmwareFlasher(catalog, targets, winusb, dfu, new PluginProviderRegistry(), gate, monitor), gate);
+    }
+
+    private static async Task WaitIdle(FirmwareFlasher flasher)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (flasher.IsFlashing && DateTime.UtcNow < deadline) await Task.Delay(50);
+        Assert.False(flasher.IsFlashing);
+    }
+
+    private static StrandedDfuDevice Choice(int pid = 0x0901) => new("S", StrandedDfuState.NeedsChoice, pid, null, "",
+        DfuProductKey.ChoiceCandidates(Presence(Dfu()), Catalog));
+
+    // ---- candidates and order ----
+
+    [Fact]
+    public void A_lone_bootloader_offers_np50_then_smart_hub_with_latest_versions()
+    {
+        var c = DfuProductKey.ChoiceCandidates(Presence(Dfu()), Catalog);
+        Assert.Equal(new[] { "np50", "smarthub" }, c.Select(x => x.FirmwareType));
+        Assert.Equal(new[] { "HYTE NP50", "HYTE Smart Hub" }, c.Select(x => x.Name));
+        Assert.Equal("2.0.5.1", Catalog.GetLatestVersion(c[0].FirmwareType));
+        Assert.Equal("1.0.0.1", Catalog.GetLatestVersion(c[1].FirmwareType));
+    }
+
+    [Theory]
+    [InlineData(0x0901, "HYTE NP50")]
+    [InlineData(0x0777, "HYTE NP50")]
+    public void A_visible_np50_without_a_smart_hub_puts_smart_hub_first(int pid, string name)
+    {
+        var c = DfuProductKey.ChoiceCandidates(Presence(Dfu(), Hyte(pid, name)), Catalog);
+        Assert.Equal(new[] { "smarthub", "np50" }, c.Select(x => x.FirmwareType));
+    }
+
+    [Theory]
+    [InlineData(0x0904, "HYTE Smart Hub")]
+    [InlineData(0x0777, "HYTE SmartHub")]
+    public void A_visible_smart_hub_keeps_np50_first(int pid, string name)
+    {
+        Assert.Equal("np50", DfuProductKey.ChoiceCandidates(Presence(Dfu(), Hyte(pid, name)), Catalog)[0].FirmwareType);
+    }
+
+    [Fact]
+    public void Both_visible_or_unrelated_devices_keep_np50_first()
+    {
+        var both = Presence(Dfu(), Hyte(0x0901, "HYTE NP50"), Hyte(0x0904, "HYTE Smart Hub"));
+        Assert.Equal("np50", DfuProductKey.ChoiceCandidates(both, Catalog)[0].FirmwareType);
+        var other = Presence(Dfu(), Hyte(0x201C, "HYTE Y70 Touch"));
+        Assert.Equal("np50", DfuProductKey.ChoiceCandidates(other, Catalog)[0].FirmwareType);
+    }
+
+    [Fact]
+    public void Only_candidates_with_a_bundled_image_are_offered()
+    {
+        var onlySmartHub = new BundledFirmwareCatalog(new FakeAssembly("smarthub"));
+        Assert.Equal(new[] { "smarthub" }, DfuProductKey.ChoiceCandidates(Presence(Dfu()), onlySmartHub).Select(x => x.FirmwareType));
+        Assert.Empty(DfuProductKey.ChoiceCandidates(Presence(Dfu()), new BundledFirmwareCatalog(new FakeAssembly("q60"))));
+    }
+
+    // ---- identification ----
+
+    [Fact]
+    public async Task Key_0901_with_one_dfu_device_always_needs_a_choice()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        foreach (var usb in new[] { new List<UsbDeviceEntry> { Dfu() }, new() { Dfu(), Hyte(0x0904, "HYTE Smart Hub") }, new() { Dfu(), Hyte(0x0901, "HYTE NP50") } })
+        {
+            var (monitor, _, _) = Build(usb, Script(1, Key(0x0901)));
+            var d = await monitor.IdentifyAsync("S", CancellationToken.None);
+            Assert.Equal(StrandedDfuState.NeedsChoice, d.State);
+            Assert.Equal(0x0901, d.ProductId);
+            Assert.Null(d.Identity);
+            Assert.Equal(2, d.ChoiceList.Count);
+        }
+    }
+
+    [Fact]
+    public async Task Key_0901_with_two_dfu_devices_is_unsupported()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (monitor, _, _) = Build(new() { Dfu() }, Script(2, Key(0x0901)));
+        var d = await monitor.IdentifyAsync("S", CancellationToken.None);
+        Assert.Equal(StrandedDfuState.Unsupported, d.State);
+        Assert.Contains("2 devices", d.Reason);
+    }
+
+    [Fact]
+    public async Task Other_keys_behave_as_before()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (monitor, _, _) = Build(new() { Dfu() }, Script(1, Key(0x0400)));
+        var q60 = await monitor.IdentifyAsync("S", CancellationToken.None);
+        Assert.Equal(StrandedDfuState.Ready, q60.State);
+        Assert.Equal("q60", q60.Identity!.FirmwareType);
+        Assert.Empty(q60.ChoiceList);
+
+        File.Delete(Path.Combine(_dir, "n"));
+        var (unknownMonitor, _, _) = Build(new() { Dfu() }, Script(1, Key(0x002F)));
+        var unknown = await unknownMonitor.IdentifyAsync("S", CancellationToken.None);
+        Assert.Equal(StrandedDfuState.Unsupported, unknown.State);
+        Assert.Equal("unknown or ambiguous product key", unknown.Reason);
+    }
+
+    // ---- recover ----
+
+    [Theory]
+    [InlineData("np50", "2.0.5.1")]
+    [InlineData("smarthub", "1.0.0.1")]
+    public async Task Recover_accepts_each_candidate_at_its_latest_version(string type, string version)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (monitor, flasher, _) = Build(new() { Dfu() }, Script(1, Key(0x0901)));
+        monitor.Adopt(Choice());
+
+        Assert.True(flasher.TryStartRecovery(type, version, out var error), error);
+        await WaitIdle(flasher);
+        Assert.Equal(type, flasher.Status.DeviceType);
+        Assert.True(flasher.Status.Success, flasher.Status.Error);
+        Assert.Equal(type, monitor.LastPick!.Chosen);
+    }
+
+    [Theory]
+    [InlineData("q60", "2.0.9.1")]
+    [InlineData("np50", "2.0.3.1")]
+    [InlineData("", "2.0.5.1")]
+    public void Recover_refuses_non_candidates_and_older_versions(string type, string version)
+    {
+        var (monitor, flasher, gate) = Build(new() { Dfu() }, "dfu-util");
+        monitor.Adopt(Choice());
+        Assert.False(flasher.TryStartRecovery(type, version, out var error));
+        Assert.NotEmpty(error);
+        Assert.False(gate.IsFlashing);
+    }
+
+    [Fact]
+    public void Recover_refuses_while_the_device_is_still_being_identified()
+    {
+        var (monitor, flasher, _) = Build(new() { Dfu() }, "dfu-util");
+        monitor.Adopt(new StrandedDfuDevice("S", StrandedDfuState.Identifying, null, null, ""));
+        Assert.False(flasher.TryStartRecovery("np50", "2.0.5.1", out _));
+    }
+
+    [Fact]
+    public async Task Recover_ignores_visible_devices_at_flash_time_for_a_chosen_device()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        // An NP50 in app mode used to veto an inferred NP50; the user's choice stands now.
+        var (monitor, flasher, _) = Build(new() { Dfu(), Hyte(0x0901, "HYTE NP50") }, Script(1, Key(0x0901)));
+        monitor.Adopt(Choice());
+        Assert.True(flasher.TryStartRecovery("np50", "2.0.5.1", out var error), error);
+        await WaitIdle(flasher);
+        Assert.True(flasher.Status.Success, flasher.Status.Error);
+    }
+
+    [Fact]
+    public async Task Flash_time_refuses_when_a_second_device_is_in_dfu()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (monitor, flasher, _) = Build(new() { Dfu() }, Script(2, Key(0x0901)));
+        monitor.Adopt(Choice());
+        Assert.True(flasher.TryStartRecovery("smarthub", "1.0.0.1", out var error), error);
+        await WaitIdle(flasher);
+        Assert.False(flasher.Status.Success);
+        Assert.Contains("2 devices are in DFU mode", flasher.Status.Error);
+        Assert.Null(monitor.LastPick);
+    }
+
+    [Fact]
+    public async Task Flash_time_refuses_when_the_key_changed()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (monitor, flasher, _) = Build(new() { Dfu() }, Script(1, Key(0x0400)));
+        monitor.Adopt(Choice());
+        Assert.True(flasher.TryStartRecovery("np50", "2.0.5.1", out var error), error);
+        await WaitIdle(flasher);
+        Assert.False(flasher.Status.Success);
+        Assert.Contains("changed", flasher.Status.Error);
+        Assert.Null(monitor.LastPick);
+        Assert.Null(monitor.Current);
+    }
+
+    // ---- recover again ----
+
+    [Fact]
+    public void Recover_again_refuses_without_a_remembered_pick()
+    {
+        var (_, flasher, gate) = Build(new() { Dfu() }, "dfu-util", targets: new FakeTarget("np50"));
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error));
+        Assert.NotEmpty(error);
+        Assert.False(gate.IsFlashing);
+    }
+
+    [Fact]
+    public void Recover_again_refuses_the_chosen_type_unknown_types_and_older_versions()
+    {
+        var target = new FakeTarget("np50");
+        var (monitor, flasher, _) = Build(new(), "dfu-util", targets: target);
+        monitor.RememberPick("np50", Choice().ChoiceList);
+        Assert.False(flasher.TryStartRecoverAgain("np50", "2.0.5.1", out _));
+        Assert.False(flasher.TryStartRecoverAgain("q60", "2.0.9.1", out _));
+        Assert.Equal(0, target.EnterCalls);
+    }
+
+    [Fact]
+    public void Recover_again_refuses_when_the_chosen_device_is_not_in_app_mode()
+    {
+        var (monitor, flasher, gate) = Build(new(), "dfu-util", targets: new FakeTarget("q60"));
+        monitor.RememberPick("np50", Choice().ChoiceList);
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error));
+        Assert.Contains("np50", error);
+        Assert.False(gate.IsFlashing);
+    }
+
+    [Fact]
+    public async Task Recover_again_enters_dfu_flashes_the_other_image_and_swaps_the_candidates()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var target = new FakeTarget("np50");
+        var (monitor, flasher, _) = Build(new(), Script(1, Key(0x0901)), targets: target);
+        monitor.RememberPick("np50", Choice().ChoiceList);
+
+        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error), error);
+        await WaitIdle(flasher);
+
+        Assert.Equal(1, target.EnterCalls);
+        Assert.Equal("smarthub", flasher.Status.DeviceType);
+        Assert.True(flasher.Status.Success, flasher.Status.Error);
+        Assert.Equal("smarthub", monitor.LastPick!.Chosen);
+        Assert.Equal(new[] { "np50" }, monitor.LastPick.Others.Select(c => c.FirmwareType));
+    }
+
+    [Fact]
+    public async Task Recover_again_stops_when_the_key_after_dfu_entry_is_not_0901()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (monitor, flasher, _) = Build(new(), Script(1, Key(0x0400)), targets: new FakeTarget("np50"));
+        monitor.RememberPick("np50", Choice().ChoiceList);
+        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out _));
+        await WaitIdle(flasher);
+        Assert.False(flasher.Status.Success);
+        Assert.Contains("changed", flasher.Status.Error);
+        Assert.Equal("np50", monitor.LastPick!.Chosen);
+    }
+
+    [Fact]
+    public void Recover_again_refuses_while_a_device_is_in_dfu()
+    {
+        var (monitor, flasher, _) = Build(new() { Dfu() }, "dfu-util", targets: new FakeTarget("np50"));
+        monitor.RememberPick("np50", Choice().ChoiceList);
+        Assert.False(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error));
+        Assert.Contains("update mode", error);
+    }
+
+    [Fact]
+    public void The_pick_lists_only_the_other_candidates()
+    {
+        var pick = new RecoveryPick("smarthub", Choice().ChoiceList);
+        Assert.Equal(new[] { "np50" }, pick.Others.Select(c => c.FirmwareType));
+    }
+}

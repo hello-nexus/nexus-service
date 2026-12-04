@@ -755,6 +755,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(UsbDeviceDetail))]
 [JsonSerializable(typeof(List<UsbDeviceDetail>))]
 [JsonSerializable(typeof(FirmwareStatusItem))]
+[JsonSerializable(typeof(RecoveryCandidate))]
 [JsonSerializable(typeof(List<FirmwareStatusItem>))]
 [JsonSerializable(typeof(FlashableImage))]
 [JsonSerializable(typeof(List<FlashableImage>))]

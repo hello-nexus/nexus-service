@@ -54,6 +54,7 @@ public static partial class DevicesRoutes
                     AvailableVersion = available,
                     UpdateAvailable = BundledFirmwareCatalog.IsNewer(available, d.FirmwareVersion),
                     AvailableVersions = catalog.GetAvailableVersions(d.FirmwareType).ToList(),
+                    RecoverAgain = RecoverAgainFor(recovery, catalog, d.FirmwareType),
 #if DEV_TOOLS
                     // Cross-branch / downgrade images for the dev-only picker.
                     // Absent from release builds so the UI can't offer them.
@@ -157,11 +158,36 @@ public static partial class DevicesRoutes
                 AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
         });
 
+        // After a choose-your-device recovery: put the other candidate on the board that now
+        // runs the chosen image. Body: { deviceType: <a FirmwareStatusItem.RecoverAgain firmwareType>, version }.
+        app.MapPost("/devices/firmware/recover-again", (FlashRequest body, FirmwareFlasher flasher) =>
+        {
+            if (flasher.TryStartRecoverAgain(body.DeviceType, body.Version, out var error))
+            {
+                return Results.Json(new FlashStartResponse { Started = true }, AppJsonContext.Default.FlashStartResponse);
+            }
+            return Results.Json(new FlashStartResponse { Error = true, Msg = error, Started = false },
+                AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
+        });
+
         // Poll flash progress. Global server-side state, so it survives the UI
         // navigating between tabs. Both FirmwareFlasher and ApkFlasher write
         // to the same FlashGate.Status object, so this endpoint covers both.
         app.MapGet("/devices/firmware/flash/status", (FirmwareFlasher flasher) => flasher.Status);
     }
+
+    private static List<RecoveryCandidate> RecoverAgainFor(DfuRecoveryMonitor recovery, BundledFirmwareCatalog catalog, string firmwareType)
+    {
+        var pick = recovery.LastPick;
+        if (pick is null || pick.Chosen != firmwareType) return new();
+        return ToCandidates(pick.Others, catalog);
+    }
+
+    private static List<RecoveryCandidate> ToCandidates(IEnumerable<DfuDeviceIdentity> identities, BundledFirmwareCatalog catalog) =>
+        identities
+            .Select(i => new RecoveryCandidate { FirmwareType = i.FirmwareType, Name = i.Name, Version = catalog.GetLatestVersion(i.FirmwareType) })
+            .Where(c => c.Version.Length > 0)
+            .ToList();
 
     private static FirmwareStatusItem? RecoveryItem(DfuRecoveryMonitor recovery, BundledFirmwareCatalog catalog)
     {
@@ -178,10 +204,12 @@ public static partial class DevicesRoutes
             AvailableVersion = available,
             AvailableVersions = id is null ? new() : catalog.GetAvailableVersions(id.FirmwareType).ToList(),
             NeedsRecovery = true,
+            RecoveryCandidates = stranded.State == StrandedDfuState.NeedsChoice ? ToCandidates(stranded.ChoiceList, catalog) : new(),
             RecoveryState = stranded.State switch
             {
                 StrandedDfuState.Identifying => "identifying",
                 StrandedDfuState.Ready => "ready",
+                StrandedDfuState.NeedsChoice => "choose",
                 _ => "unsupported",
             },
 #if DEV_TOOLS

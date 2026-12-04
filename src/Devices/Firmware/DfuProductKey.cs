@@ -1,7 +1,12 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
+using Nexus.Service.Devices.Detection;
 using Nexus.Service.Peripherals.Hyte.Cnvs;
 using Nexus.Service.Peripherals.Hyte.MiniHub;
+using Nexus.Service.Peripherals.Hyte.Np50;
 using Nexus.Service.Peripherals.Hyte.QSeriesCooler;
+using Nexus.Service.Peripherals.Hyte.SmartHub;
 using Nexus.Service.Peripherals.Hyte.Y70Display;
 
 namespace Nexus.Service.Devices.Firmware;
@@ -26,6 +31,34 @@ public static class DfuProductKey
     public const int SlotLength = 16;
     private const byte DfuFlag = 0xDD;
 
+    /// <summary>The NP50 PID and the Smart Hub's OTA key: the key alone cannot say which board it is.</summary>
+    public const int AmbiguousProductId = Np50Protocol.ProductId;
+
+    private const string Np50FirmwareType = "np50";
+    private const string SmartHubFirmwareType = SmartHubHub.DeviceType;
+
+    /// <summary>
+    /// The products a stranded board holding the shared key can be, each with a bundled
+    /// image, the likelier one first. A board stranded while an NP50 runs in app mode and
+    /// no Smart Hub does cannot be that NP50, so the Smart Hub leads; otherwise the NP50.
+    /// </summary>
+    public static IReadOnlyList<DfuDeviceIdentity> ChoiceCandidates(HardwarePresence presence, BundledFirmwareCatalog catalog)
+    {
+        var entries = presence.UsbEntriesFor(Np50Protocol.VendorId)
+            .Where(e => e.ProductId != DfuRecoveryMonitor.DfuProductId)
+            .ToList();
+        var np50InApp = entries.Any(e => e.ProductId == Np50Protocol.ProductId
+            || e.Name.Contains("NP50", StringComparison.OrdinalIgnoreCase));
+        var smartHubInApp = entries.Any(e => e.ProductId == SmartHubProtocol.ProductId
+            || e.Name.Contains("Smart Hub", StringComparison.OrdinalIgnoreCase)
+            || e.Name.Contains("SmartHub", StringComparison.OrdinalIgnoreCase));
+
+        var np50 = new DfuDeviceIdentity(Np50FirmwareType, Np50FirmwareType, Np50Hub.ProductName, "hub");
+        var smartHub = new DfuDeviceIdentity(SmartHubFirmwareType, SmartHubFirmwareType, "HYTE Smart Hub", "hub");
+        var ordered = np50InApp && !smartHubInApp ? new[] { smartHub, np50 } : new[] { np50, smartHub };
+        return ordered.Where(c => !string.IsNullOrEmpty(catalog.GetLatestVersion(c.FirmwareType))).ToList();
+    }
+
     /// <summary>
     /// The operating USB PID encoded in a boot-flag slot read-back, or null when the
     /// slot holds no key (erased, or not the <c>DD 00 lo hi</c> layout).
@@ -41,7 +74,7 @@ public static class DfuProductKey
     /// The product a key PID belongs to, or null when it is unknown or ambiguous.
     /// 0x0901 is both the NP50's PID and the key the Smart Hub writes
     /// (<see cref="Peripherals.Hyte.SmartHub.SmartHubProtocol.OtaProductId"/>), so it
-    /// never auto-resolves: the wrong image on either would be a guess.
+    /// never auto-resolves: <see cref="ChoiceCandidates"/> offers both to the user.
     /// </summary>
     public static DfuDeviceIdentity? IdentityForProductId(int productId)
     {
