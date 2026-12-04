@@ -66,6 +66,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     // ── IDfuFlashTarget ──
     string IDfuFlashTarget.FirmwareType => IsConnected ? DeviceType : "";
     bool IDfuFlashTarget.CanFlash(string firmwareType) => firmwareType == DeviceType;
+    string IDfuFlashTarget.Serial => State.Serial;
 
     /// <summary>
     /// Drop the SmartHub into DFU: write the OTA key + magic over the serial

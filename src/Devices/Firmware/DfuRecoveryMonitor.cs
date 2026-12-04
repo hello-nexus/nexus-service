@@ -28,9 +28,10 @@ public sealed record StrandedDfuDevice(string Serial, StrandedDfuState State, in
 
 /// <summary>
 /// A recovery the user resolved by choosing a product: what they chose and every product on offer,
-/// so the other one stays reachable if the choice turns out wrong.
+/// so the other one stays reachable if the choice turns out wrong. <paramref name="Serial"/> is the
+/// recovered board's bootloader serial, the only tie between the pick and a physical board.
 /// </summary>
-public sealed record RecoveryPick(string Chosen, IReadOnlyList<DfuDeviceIdentity> Candidates)
+public sealed record RecoveryPick(string Chosen, IReadOnlyList<DfuDeviceIdentity> Candidates, string Serial)
 {
     public IEnumerable<DfuDeviceIdentity> Others => Candidates.Where(c => c.FirmwareType != Chosen);
 }
@@ -84,7 +85,11 @@ public sealed class DfuRecoveryMonitor : BackgroundService
     /// <summary>The last successful choose-your-device recovery, kept until the service restarts.</summary>
     public RecoveryPick? LastPick => _lastPick;
 
-    public void RememberPick(string chosen, IReadOnlyList<DfuDeviceIdentity> candidates) => _lastPick = new RecoveryPick(chosen, candidates);
+    public void RememberPick(string chosen, IReadOnlyList<DfuDeviceIdentity> candidates, string serial) =>
+        _lastPick = new RecoveryPick(chosen, candidates, serial);
+
+    /// <summary>How many boards of the type are enumerated in app mode; see <see cref="DfuProductKey.AppModeBoards"/>.</summary>
+    public int AppModeBoards(string firmwareType) => DfuProductKey.AppModeBoards(_presence, firmwareType);
 
     // Lets tests put the monitor in a state without waiting out the settle timer.
     internal void Adopt(StrandedDfuDevice? device) => _current = device;

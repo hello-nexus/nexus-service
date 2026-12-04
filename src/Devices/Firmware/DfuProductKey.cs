@@ -38,23 +38,37 @@ public static class DfuProductKey
     private const string SmartHubFirmwareType = SmartHubHub.DeviceType;
 
     /// <summary>
+    /// How many boards of <paramref name="firmwareType"/> (np50 or smarthub) are enumerated in
+    /// app mode. A board listed more than once (composite interfaces) counts once by serial.
+    /// </summary>
+    public static int AppModeBoards(HardwarePresence presence, string firmwareType)
+    {
+        var entries = presence.UsbEntriesFor(Np50Protocol.VendorId)
+            .Where(e => e.ProductId != DfuRecoveryMonitor.DfuProductId);
+        var matching = firmwareType switch
+        {
+            Np50FirmwareType => entries.Where(e => e.ProductId == Np50Protocol.ProductId
+                || e.Name.Contains("NP50", StringComparison.OrdinalIgnoreCase)),
+            SmartHubFirmwareType => entries.Where(e => e.ProductId == SmartHubProtocol.ProductId
+                || e.Name.Contains("Smart Hub", StringComparison.OrdinalIgnoreCase)
+                || e.Name.Contains("SmartHub", StringComparison.OrdinalIgnoreCase)),
+            _ => Enumerable.Empty<UsbDeviceEntry>(),
+        };
+        return matching.Select(e => e.Serial.Length > 0 ? e.Serial : $"{e.Location}|{e.Name}").Distinct().Count();
+    }
+
+    /// <summary>
     /// The products a stranded board holding the shared key can be, each with a bundled
     /// image, the likelier one first. A board stranded while an NP50 runs in app mode and
     /// no Smart Hub does cannot be that NP50, so the Smart Hub leads; otherwise the NP50.
     /// </summary>
     public static IReadOnlyList<DfuDeviceIdentity> ChoiceCandidates(HardwarePresence presence, BundledFirmwareCatalog catalog)
     {
-        var entries = presence.UsbEntriesFor(Np50Protocol.VendorId)
-            .Where(e => e.ProductId != DfuRecoveryMonitor.DfuProductId)
-            .ToList();
-        var np50InApp = entries.Any(e => e.ProductId == Np50Protocol.ProductId
-            || e.Name.Contains("NP50", StringComparison.OrdinalIgnoreCase));
-        var smartHubInApp = entries.Any(e => e.ProductId == SmartHubProtocol.ProductId
-            || e.Name.Contains("Smart Hub", StringComparison.OrdinalIgnoreCase)
-            || e.Name.Contains("SmartHub", StringComparison.OrdinalIgnoreCase));
+        var np50InApp = AppModeBoards(presence, Np50FirmwareType) > 0;
+        var smartHubInApp = AppModeBoards(presence, SmartHubFirmwareType) > 0;
 
         var np50 = new DfuDeviceIdentity(Np50FirmwareType, Np50FirmwareType, Np50Hub.ProductName, "hub");
-        var smartHub = new DfuDeviceIdentity(SmartHubFirmwareType, SmartHubFirmwareType, "HYTE Smart Hub", "hub");
+        var smartHub = new DfuDeviceIdentity(SmartHubFirmwareType, SmartHubFirmwareType, SmartHubHub.ProductName, "hub");
         var ordered = np50InApp && !smartHubInApp ? new[] { smartHub, np50 } : new[] { np50, smartHub };
         return ordered.Where(c => !string.IsNullOrEmpty(catalog.GetLatestVersion(c.FirmwareType))).ToList();
     }
@@ -72,7 +86,7 @@ public static class DfuProductKey
 
     /// <summary>
     /// The product a key PID belongs to, or null when it is unknown or ambiguous.
-    /// 0x0901 is both the NP50's PID and the key the Smart Hub writes
+    /// <see cref="AmbiguousProductId"/> is both the NP50's PID and the key the Smart Hub writes
     /// (<see cref="Peripherals.Hyte.SmartHub.SmartHubProtocol.OtaProductId"/>), so it
     /// never auto-resolves: <see cref="ChoiceCandidates"/> offers both to the user.
     /// </summary>

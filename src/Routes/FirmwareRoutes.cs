@@ -54,7 +54,7 @@ public static partial class DevicesRoutes
                     AvailableVersion = available,
                     UpdateAvailable = BundledFirmwareCatalog.IsNewer(available, d.FirmwareVersion),
                     AvailableVersions = catalog.GetAvailableVersions(d.FirmwareType).ToList(),
-                    RecoverAgain = RecoverAgainFor(recovery, catalog, d.FirmwareType),
+                    RecoverAgain = ToCandidates(flasher.RecoverAgainOptions(d.FirmwareType), catalog),
 #if DEV_TOOLS
                     // Cross-branch / downgrade images for the dev-only picker.
                     // Absent from release builds so the UI can't offer them.
@@ -174,13 +174,6 @@ public static partial class DevicesRoutes
         // navigating between tabs. Both FirmwareFlasher and ApkFlasher write
         // to the same FlashGate.Status object, so this endpoint covers both.
         app.MapGet("/devices/firmware/flash/status", (FirmwareFlasher flasher) => flasher.Status);
-    }
-
-    private static List<RecoveryCandidate> RecoverAgainFor(DfuRecoveryMonitor recovery, BundledFirmwareCatalog catalog, string firmwareType)
-    {
-        var pick = recovery.LastPick;
-        if (pick is null || pick.Chosen != firmwareType) return new();
-        return ToCandidates(pick.Others, catalog);
     }
 
     private static List<RecoveryCandidate> ToCandidates(IEnumerable<DfuDeviceIdentity> identities, BundledFirmwareCatalog catalog) =>

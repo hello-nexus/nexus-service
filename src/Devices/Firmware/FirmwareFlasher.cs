@@ -133,7 +133,7 @@ public sealed class FirmwareFlasher
         }
 
         Begin(deviceType, version);
-        _ = Task.Run(() => RunAsync(deviceType, version, target, expectedProductId: null, choice: null));
+        _ = Task.Run(() => RunAsync(deviceType, version, target, expectedProductId: null, choice: null, serial: null));
         return true;
     }
 
@@ -197,14 +197,14 @@ public sealed class FirmwareFlasher
         ServiceLog.Info($"[firmware] recovery requested for {stranded.Serial} " +
                         $"(key {(stranded.ProductId is int p ? $"0x{p:X4}" : "none")}) -> {deviceType} {version}");
         Begin(deviceType, version);
-        _ = Task.Run(() => RunAsync(deviceType, version, target: null, expectedProductId: stranded.ProductId, choice));
+        _ = Task.Run(() => RunAsync(deviceType, version, target: null, expectedProductId: stranded.ProductId, choice, stranded.Serial));
         return true;
     }
 
     /// <summary>
     /// Flash the other product on offer after a recovery the user resolved by choosing: the
     /// board that now runs the chosen image enters DFU through its own OTA entry, then takes
-    /// <paramref name="deviceType"/>. Both products share the 0x0901 key, so the key re-read
+    /// <paramref name="deviceType"/>. Both products share <see cref="DfuProductKey.AmbiguousProductId"/>, so the key re-read
     /// and the single-device check still guard the flash.
     /// </summary>
     public bool TryStartRecoverAgain(string deviceType, string version, out string error)
@@ -237,14 +237,8 @@ public sealed class FirmwareFlasher
             return false;
         }
 #endif
-        // The target is chosen by the image it now runs, not by CanFlash: that is the
-        // device whose OTA entry reaches the shared bootloader.
-        var target = AllTargets.FirstOrDefault(t => t.IsConnected && t.FirmwareType == pick.Chosen);
-        if (target is null)
-        {
-            error = $"The recovered device is not running {pick.Chosen} firmware right now. Wait for it to connect, then try again.";
-            return false;
-        }
+        var target = ResolveRecoverAgainTarget(pick, out error);
+        if (target is null) return false;
         if (_recovery.AnyInDfu())
         {
             error = "A device is already in update mode. Recover it first.";
@@ -257,8 +251,51 @@ public sealed class FirmwareFlasher
 
         ServiceLog.Info($"[firmware] recover again requested: {pick.Chosen} -> {deviceType} {version}");
         Begin(deviceType, version);
-        _ = Task.Run(() => RunAsync(deviceType, version, target, DfuProductKey.AmbiguousProductId, pick.Candidates));
+        _ = Task.Run(() => RunAsync(deviceType, version, target, DfuProductKey.AmbiguousProductId, pick.Candidates, pick.Serial));
         return true;
+    }
+
+    /// <summary>
+    /// The other products the board on the last pick can be flashed to, for the status row whose
+    /// firmware type is <paramref name="firmwareType"/>. Empty unless that row is provably the
+    /// recovered board (see <see cref="ResolveRecoverAgainTarget"/>).
+    /// </summary>
+    public IReadOnlyList<DfuDeviceIdentity> RecoverAgainOptions(string firmwareType)
+    {
+        var pick = _recovery.LastPick;
+        if (pick is null || pick.Chosen != firmwareType) return Array.Empty<DfuDeviceIdentity>();
+        return ResolveRecoverAgainTarget(pick, out _) is null ? Array.Empty<DfuDeviceIdentity>() : pick.Others.ToList();
+    }
+
+    // The target is chosen by the image it now runs, not by CanFlash: that board's OTA entry
+    // reaches the shared bootloader. It must be the very board that was recovered, so the
+    // serial has to match on both sides and no second board of the type may be enumerated;
+    // an unreadable serial refuses rather than guesses.
+    private IDfuFlashTarget? ResolveRecoverAgainTarget(RecoveryPick pick, out string error)
+    {
+        var target = AllTargets.FirstOrDefault(t => t.IsConnected && t.FirmwareType == pick.Chosen);
+        if (target is null)
+        {
+            error = $"The recovered device is not running {pick.Chosen} firmware right now. Wait for it to connect, then try again.";
+            return null;
+        }
+        if (pick.Serial.Length == 0 || target.Serial.Length == 0)
+        {
+            error = "The recovered device's serial could not be read, so it cannot be told apart from other boards.";
+            return null;
+        }
+        if (!string.Equals(pick.Serial, target.Serial, StringComparison.OrdinalIgnoreCase))
+        {
+            error = $"The connected {pick.Chosen} is not the device that was recovered.";
+            return null;
+        }
+        if (_recovery.AppModeBoards(pick.Chosen) > 1)
+        {
+            error = $"More than one {pick.Chosen} is connected. Disconnect the others and try again.";
+            return null;
+        }
+        error = "";
+        return target;
     }
 
     private void Begin(string deviceType, string version)
@@ -276,7 +313,7 @@ public sealed class FirmwareFlasher
     // key it was identified by; the key is re-read so a swapped board is never flashed.
     // choice, when set, is the product set a user picked from; success remembers it.
     private async Task RunAsync(string deviceType, string version, IDfuFlashTarget? target, int? expectedProductId,
-        IReadOnlyList<DfuDeviceIdentity>? choice)
+        IReadOnlyList<DfuDeviceIdentity>? choice, string? serial)
     {
         string? binPath = null;
         string? flagPath = null;
@@ -377,7 +414,7 @@ public sealed class FirmwareFlasher
             await _dfu.DownloadAsync(flagPath, DfuUtil.BootFlagAddress, leave: true, CancellationToken.None);
 
             if (target is null) _recovery.Clear();
-            if (choice is not null) _recovery.RememberPick(deviceType, choice);
+            if (choice is not null) _recovery.RememberPick(deviceType, choice, serial ?? "");
             Status.Success = true;
             Set("done", 100, $"Updated to {version}.");
         }
