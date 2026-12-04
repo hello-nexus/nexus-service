@@ -91,13 +91,17 @@ public sealed class DfuUtil
 
     // ── Execution ──
 
+    // Per-invocation caps. Public because HostShutdown derives the longest a flash can run from them.
+    public static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(3);
+    public static readonly TimeSpan UploadTimeout = TimeSpan.FromMinutes(2);
+
     public Task<DfuUtilResult> ListAsync(CancellationToken ct) => RunAsync(ListArgs(), TimeSpan.FromSeconds(15), ct);
 
     public Task<DfuUtilResult> DownloadAsync(string binPath, uint address, bool leave, CancellationToken ct)
-        => RunAsync(DownloadArgs(binPath, address, leave), TimeSpan.FromMinutes(3), ct);
+        => RunAsync(DownloadArgs(binPath, address, leave), DownloadTimeout, ct);
 
     public Task<DfuUtilResult> UploadAsync(string outPath, uint address, int length, CancellationToken ct)
-        => RunAsync(UploadArgs(outPath, address, length), TimeSpan.FromMinutes(2), ct);
+        => RunAsync(UploadArgs(outPath, address, length), UploadTimeout, ct);
 
     private async Task<DfuUtilResult> RunAsync(string[] args, TimeSpan timeout, CancellationToken ct)
     {

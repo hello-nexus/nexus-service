@@ -302,6 +302,10 @@ internal static class WindowsServiceHost
         }
     }
 
+    /// <summary>Keeps the SCM from timing the service out while shutdown waits on a flash.</summary>
+    internal static void ReportStopPending(uint waitHintMs)
+        => ReportStatus(SERVICE_STOP_PENDING, waitHintMs, controlsAccepted: 0);
+
     private static void ReportStatus(uint state, uint waitHintMs, uint controlsAccepted)
     {
         s_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;

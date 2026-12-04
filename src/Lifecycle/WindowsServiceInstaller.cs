@@ -170,6 +170,7 @@ internal static class WindowsServiceInstaller
             RunSc("failure", ServiceName,
                 "reset=", "86400",
                 "actions=", "restart/5000/restart/5000/restart/5000");
+            ConfigurePreshutdownTimeout();
 
             // 3. Grant SERVICE_START to Authenticated Users (no UAC needed for
             // failsafe path - manual stop + double-click recovers without prompt).
@@ -423,6 +424,59 @@ internal static class WindowsServiceInstaller
             WaitForServiceDeleted(TimeSpan.FromSeconds(15));
         }
     }
+
+    // The SCM's default preshutdown window is far shorter than a firmware flash;
+    // without this a reboot mid-flash kills the service while the device sits in its bootloader.
+    private static void ConfigurePreshutdownTimeout()
+    {
+        var hScm = OpenSCManager(null, null, SC_MANAGER_CONNECT);
+        if (hScm == IntPtr.Zero)
+        {
+            Log($"WARN OpenSCManager failed ({Marshal.GetLastWin32Error()}); preshutdown timeout not set");
+            return;
+        }
+        try
+        {
+            var hSvc = OpenService(hScm, ServiceName, SERVICE_CHANGE_CONFIG);
+            if (hSvc == IntPtr.Zero)
+            {
+                Log($"WARN OpenService failed ({Marshal.GetLastWin32Error()}); preshutdown timeout not set");
+                return;
+            }
+            try
+            {
+                var info = new SERVICE_PRESHUTDOWN_INFO { dwPreshutdownTimeout = (uint)HostShutdown.PreshutdownTimeout.TotalMilliseconds };
+                if (ChangeServiceConfig2(hSvc, SERVICE_CONFIG_PRESHUTDOWN_INFO, ref info))
+                {
+                    Log($"set preshutdown timeout to {info.dwPreshutdownTimeout} ms");
+                }
+                else
+                {
+                    Log($"WARN setting preshutdown timeout failed ({Marshal.GetLastWin32Error()})");
+                }
+            }
+            finally
+            {
+                CloseServiceHandle(hSvc);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(hScm);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SERVICE_PRESHUTDOWN_INFO
+    {
+        public uint dwPreshutdownTimeout;
+    }
+
+    private const uint SERVICE_CHANGE_CONFIG = 0x0002;
+    private const uint SERVICE_CONFIG_PRESHUTDOWN_INFO = 7;
+
+    [DllImport("advapi32.dll", EntryPoint = "ChangeServiceConfig2W", SetLastError = true)]
+    private static extern bool ChangeServiceConfig2(IntPtr hService, uint dwInfoLevel, ref SERVICE_PRESHUTDOWN_INFO lpInfo);
 
     private static void ExtendServiceDaclWithAuthUsersStart()
     {

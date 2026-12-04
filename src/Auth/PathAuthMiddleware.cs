@@ -35,7 +35,7 @@ internal static class PathAuthMiddleware
     private static readonly HashSet<string> AlwaysPublicPaths =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            "/ping", "/pair", "/ready", "/hardware/profile",
+            "/ping", "/pair", "/ready", "/hardware/profile", "/service/flash-active",
             // Sealed LAN tunnel: anonymous at the middleware - auth is the in-band
             // sealed handshake (the rid identifies the paired session, the AEAD key
             // proves possession), so the session token never rides the wire here.

@@ -731,6 +731,64 @@ begin
   end;
 end;
 
+// A firmware flash must never be cut off: stopping the service mid-flash leaves
+// the device stranded in its bootloader. The running service answers on its
+// loopback port; no answer (stopped, older build without the endpoint) means no
+// flash to protect. Budget mirrors HostShutdown.FlashWaitBudget in the service.
+const
+  FlashWaitBudgetMs = 900000;
+  FlashPollMs = 2000;
+
+function QueryFlashActive(var Active: Boolean): Boolean;
+var
+  Req: Variant;
+begin
+  Result := False;
+  Active := False;
+  try
+    Req := CreateOleObject('WinHttp.WinHttpRequest.5.1');
+    Req.SetTimeouts(1000, 1000, 2000, 2000);
+    Req.Open('GET', 'http://127.0.0.1:9400/service/flash-active', False);
+    Req.Send('');
+    if Req.Status = 200 then
+    begin
+      Active := Pos('"active":true', String(Req.ResponseText)) > 0;
+      Result := True;
+    end;
+  except
+    Log('[nexus] flash status not available: ' + GetExceptionMessage);
+  end;
+end;
+
+// True when it is safe to stop the service. Polls until the budget ends, then
+// fails; ShowOnWizard puts the wait on the Preparing page (install only).
+function WaitForFlashToFinish(ShowOnWizard: Boolean): Boolean;
+var
+  Active: Boolean;
+  Waited: Integer;
+begin
+  Result := True;
+  Waited := 0;
+  while QueryFlashActive(Active) and Active do
+  begin
+    if Waited = 0 then
+      Log('[nexus] a firmware update is in progress; waiting for it to finish before stopping Nexus');
+    if Waited >= FlashWaitBudgetMs then
+    begin
+      Log('[nexus] firmware update still running after the wait budget; aborting');
+      Result := False;
+      exit;
+    end;
+    if ShowOnWizard then
+    begin
+      WizardForm.PreparingLabel.Visible := True;
+      WizardForm.PreparingLabel.Caption := 'A device firmware update is in progress. Waiting for it to finish (' + IntToStr(Waited div 1000) + ' s)...';
+    end;
+    Sleep(FlashPollMs);
+    Waited := Waited + FlashPollMs;
+  end;
+end;
+
 procedure StopServiceIfRunning();
 var
   ResultCode: Integer;
@@ -954,6 +1012,11 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   if WebView2Missing then InstallWebView2Runtime();
+  if not WaitForFlashToFinish(not WizardSilent()) then
+  begin
+    Result := 'A device firmware update is still in progress, and stopping Nexus now could leave the device unusable. Wait for the update to finish, then run Setup again.';
+    exit;
+  end;
   StopServiceIfRunning();
   // After the kills, so anything a previous install had to rename aside is now
   // unheld and deletes cleanly.
@@ -1030,6 +1093,29 @@ end;
 // The process-level imports above are laid out for a 32-bit Setup. Inno's
 // compiler emits only 32-bit Setup programs; this stops a future 64-bit Setup
 // from running them with the wrong structure sizes.
+// Runs before any uninstall work. A silent uninstall waits out the budget and
+// then fails with an exit code; an interactive one lets the user retry.
+function InitializeUninstall(): Boolean;
+var
+  Active: Boolean;
+begin
+  Result := True;
+  if UninstallSilent() then
+  begin
+    Result := WaitForFlashToFinish(False);
+    exit;
+  end;
+  while QueryFlashActive(Active) and Active do
+  begin
+    if MsgBox('A device firmware update is in progress. Stopping Nexus now could leave the device unusable.'#13#10#13#10
+      + 'Click Retry once the update has finished, or Cancel to keep Nexus installed.', mbError, MB_RETRYCANCEL) <> IDRETRY then
+    begin
+      Result := False;
+      exit;
+    end;
+  end;
+end;
+
 function InitializeSetup(): Boolean;
 var
   Wow64: Cardinal;
