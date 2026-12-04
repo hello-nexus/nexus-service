@@ -622,6 +622,22 @@ public sealed partial class StreamedPanelCoordinator : BackgroundService
         return ids;
     }
 
+    /// <summary>Panel record ids with an open session right now. Unlike <see cref="LivePanelDeviceIds"/> it leaves out a
+    /// panel the discovery withholds, which has no glass to write to.</summary>
+    public HashSet<string> AttachedPanelDeviceIds()
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        lock (_lock)
+        {
+            foreach (var ds in _bySerial.Values)
+            {
+                if (!ds.Session.Closed)
+                    ids.Add(ds.Session.PanelDeviceId);
+            }
+        }
+        return ids;
+    }
+
     /// <summary>
     /// Puts a live slider level on the display without touching the record, so a drag costs one
     /// device command per step. The level yields to a lock sleep or fade and holds while the

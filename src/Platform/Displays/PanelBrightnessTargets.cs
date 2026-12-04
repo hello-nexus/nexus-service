@@ -8,14 +8,16 @@ namespace Nexus.Service.Platform.Displays;
 /// <summary>The streamed-panel backlight calls the panel routes make: the cheap live step and the committed write.</summary>
 public interface IStreamedPanelBrightnessPort
 {
-    /// <summary>Panel record ids whose glass is attached right now.</summary>
-    IReadOnlyCollection<string> LivePanelIds();
+    /// <summary>Panel record ids whose glass is attached right now (a withheld panel is not).</summary>
+    IReadOnlyCollection<string> AttachedPanelIds();
 
-    /// <summary>Puts the level on the backlight with no record write or broadcast, as POST /panel/devices/{id}/backlight-preview.</summary>
+    /// <summary>Puts the level on the backlight with no record write or broadcast, as POST /panel/devices/{id}/backlight-preview.
+    /// False when the panel could not take it (no session, or it cannot dim).</summary>
     bool Preview(string panelId, int percent);
 
-    /// <summary>Writes the level to the record and the backlight, as POST /panel/devices/{id} with lcdBrightness.</summary>
-    void Commit(string panelId, int percent);
+    /// <summary>Writes the level to the record and the backlight, as POST /panel/devices/{id} with lcdBrightness.
+    /// False when the record is gone.</summary>
+    bool Commit(string panelId, int percent);
 }
 
 /// <summary>The Q-series panel's stored display brightness; the production binding is <see cref="QSeriesDisplayPort"/>.</summary>
@@ -63,7 +65,7 @@ public sealed class PanelBrightnessTargets
         var list = new List<DisplayDto>();
         if (_registry is not null && _streams is not null)
         {
-            foreach (var id in _streams.LivePanelIds())
+            foreach (var id in _streams.AttachedPanelIds())
             {
                 if (_registry.Get(id) is { Capabilities.SupportsBrightness: true } record)
                 {
@@ -83,9 +85,10 @@ public sealed class PanelBrightnessTargets
     }
 
     /// <summary>
-    /// Sets one panel. <paramref name="live"/> marks a drag step: a streamed panel takes the preview path
-    /// (no record write, no broadcast) and the final, non-live call commits. Other families have no cheaper path and
-    /// write each call.
+    /// Sets one panel. <paramref name="live"/> marks a drag step. Only a streamed panel has a cheap preview path
+    /// (no record write, no broadcast); Tryx Panorama and the Q-series panel answer a live step with
+    /// <see cref="DisplayBrightnessWriteStatuses.Ignored"/> and write nothing, so only the committing call
+    /// reaches the hardware or the store.
     /// </summary>
     public DisplayBrightnessDto Set(string id, int percent, bool live)
     {
@@ -99,13 +102,17 @@ public sealed class PanelBrightnessTargets
             var panelId = id[PanelPrefix.Length..];
             if (live)
             {
-                _streams!.Preview(panelId, requested);
+                return _streams!.Preview(panelId, requested)
+                    ? Result(id, requested, DisplayBrightnessWriteStatuses.Applied, "")
+                    : Result(id, requested, DisplayBrightnessWriteStatuses.Failed, "The panel could not take the brightness change.");
             }
-            else
-            {
-                _streams!.Commit(panelId, requested);
-            }
-            return Result(id, requested, DisplayBrightnessWriteStatuses.Applied, "");
+            return _streams!.Commit(panelId, requested)
+                ? Result(id, requested, DisplayBrightnessWriteStatuses.Applied, "")
+                : Result(id, requested, DisplayBrightnessWriteStatuses.Failed, "This panel is no longer known.");
+        }
+        if (live)
+        {
+            return Result(id, requested, DisplayBrightnessWriteStatuses.Ignored, "");
         }
         if (id == TryxId)
         {
@@ -159,14 +166,19 @@ public sealed class StreamedPanelBrightnessPort : IStreamedPanelBrightnessPort
         _hub = hub;
     }
 
-    public IReadOnlyCollection<string> LivePanelIds() => _streams.LivePanelDeviceIds();
+    public IReadOnlyCollection<string> AttachedPanelIds() => _streams.AttachedPanelDeviceIds();
 
     public bool Preview(string panelId, int percent) => _streams.PreviewBrightness(panelId, percent);
 
-    public void Commit(string panelId, int percent)
+    public bool Commit(string panelId, int percent)
     {
-        _streams.CommitBrightness(panelId, () => _registry.Patch(panelId, new PanelDevicePatch { LcdBrightness = percent }));
+        var updated = _streams.CommitBrightness(panelId, () => _registry.Patch(panelId, new PanelDevicePatch { LcdBrightness = percent }));
+        if (updated is null)
+        {
+            return false;
+        }
         Nexus.Service.Sockets.PanelTopics.BroadcastPanelDevice(_hub, panelId);
+        return true;
     }
 }
 
@@ -182,7 +194,7 @@ public sealed class QSeriesDisplayPort : IQSeriesDisplayPort
         _services = services;
     }
 
-    // The watcher is Windows-only; without it the panel is never reported online.
+    // The watcher is registered on Windows and Linux only; without it the panel is never reported online.
     public bool Online => _services.GetService(typeof(Nexus.Service.QSeries.QSeriesPortWatcher)) is Nexus.Service.QSeries.QSeriesPortWatcher w
         && w.GetLinkStatus().AdbOnline;
 

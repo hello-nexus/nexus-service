@@ -52,9 +52,11 @@ public class BrightnessActionsTests
         public HashSet<string> Live { get; } = new();
         public List<int> Previews { get; } = new();
         public List<int> Commits { get; } = new();
-        public IReadOnlyCollection<string> LivePanelIds() => Live;
-        public bool Preview(string panelId, int percent) { Previews.Add(percent); return true; }
-        public void Commit(string panelId, int percent) => Commits.Add(percent);
+        public bool PreviewTaken { get; set; } = true;
+        public bool RecordKnown { get; set; } = true;
+        public IReadOnlyCollection<string> AttachedPanelIds() => Live;
+        public bool Preview(string panelId, int percent) { Previews.Add(percent); return PreviewTaken; }
+        public bool Commit(string panelId, int percent) { Commits.Add(percent); return RecordKnown; }
     }
 
     private sealed class FakeTryx : ITryxSettingsPort
@@ -151,6 +153,7 @@ public class BrightnessActionsTests
 
     [Theory]
     [InlineData("\"abc\"")]
+    [InlineData("\"50\"")]
     [InlineData("-1")]
     [InlineData("100.5")]
     [InlineData("1e400")]
@@ -287,6 +290,43 @@ public class BrightnessActionsTests
     }
 
     [Fact]
+    public async Task A_live_step_writes_only_to_a_streamed_panel()
+    {
+        var rig = new Rig();
+
+        var tryx = await rig.Call("displays.setBrightness", new { id = "tryx", value = 10, live = true });
+        var qseries = await rig.Call("displays.setBrightness", new { id = "qseries", value = 10, live = true });
+        var monitor = await rig.Call("displays.setBrightness", new { id = "ddc-1", value = 10, live = true });
+
+        Assert.All(new[] { tryx, qseries, monitor }, r => Assert.Equal(DisplayBrightnessWriteStatuses.Ignored, r.GetProperty("status").GetString()));
+        Assert.Equal(30, rig.Tryx.Brightness);
+        Assert.Equal(80, rig.QSeries.Brightness);
+        Assert.Empty(rig.Provider.Writes);
+    }
+
+    [Fact]
+    public async Task A_streamed_panel_that_cannot_take_a_preview_reports_failed()
+    {
+        var rig = new Rig();
+        rig.Streams.PreviewTaken = false;
+
+        var result = await rig.Call("displays.setBrightness", new { id = "panel:cooler-1", value = 20, live = true });
+
+        Assert.Equal(DisplayBrightnessWriteStatuses.Failed, result.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task A_commit_for_a_panel_record_that_is_gone_reports_failed()
+    {
+        var rig = new Rig();
+        rig.Streams.RecordKnown = false;
+
+        var result = await rig.Call("displays.setBrightness", new { id = "panel:cooler-1", value = 20 });
+
+        Assert.Equal(DisplayBrightnessWriteStatuses.Failed, result.GetProperty("status").GetString());
+    }
+
+    [Fact]
     public async Task Display_set_reports_a_hub_that_refused_the_write()
     {
         var rig = new Rig();
@@ -329,6 +369,7 @@ public class BrightnessActionsTests
     [InlineData("true")]
     [InlineData("null")]
     [InlineData("\"abc\"")]
+    [InlineData("\"5e1\"")]
     public async Task Display_set_rejects_a_bad_value_with_a_reason_and_no_write(string rawValue)
     {
         var rig = new Rig();

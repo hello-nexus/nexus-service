@@ -24,7 +24,7 @@ public static class DisplayRoutes
 {
     /// <summary>
     /// Stores the Q-series display settings a request carries (null fields stay as they are) and tells the
-    /// watcher, which is Windows-only (see AddNexusPanel), so GetService is null elsewhere; the setting
+    /// watcher, which is registered on Windows and Linux only (see AddNexusPanel), so GetService is null elsewhere; the setting
     /// still persists there. Shared by POST /qseries/display and the widget brightness action.
     /// </summary>
     internal static void ApplyQSeriesDisplay(IConfigStore store, IServiceProvider sp, QSeriesDisplayParams body)
@@ -177,8 +177,8 @@ public static class DisplayRoutes
             if (body.Orientation != DisplayOrientations.Portrait && body.Orientation != DisplayOrientations.PortraitFlipped)
                 return Results.BadRequest(ApiResponse.Fail($"unknown orientation '{body.Orientation}'"));
             store.Update(s => s.QSeries.Orientation = body.Orientation);
-            // The watcher is Windows-only (see AddNexusPanel), so GetService is
-            // null off Windows; the setting still persists there.
+            // The watcher is registered on Windows and Linux only (see AddNexusPanel), so
+            // GetService is null on macOS; the setting still persists there.
             sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>()?.AnnounceDisplayChange();
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
