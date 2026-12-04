@@ -78,13 +78,13 @@ public static partial class WingmanWidgetValidator
     [GeneratedRegex(@"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:globalThis\.__nexusRuntime\.)?UI\b")]
     private static partial Regex UiDestructure();
 
-    [GeneratedRegex(@"\buseSensor\s*\(")]
+    [GeneratedRegex(@"\buseSensors?\s*\(")]
     private static partial Regex UsesSensor();
 
     [GeneratedRegex(@"\b(?:useFetch|request)\s*\(")]
     private static partial Regex UsesFetch();
 
-    [GeneratedRegex(@"\b(?:useDispatch|useHostAction)\s*\(")]
+    [GeneratedRegex(@"\b(?:useDispatch|useHostAction|useTopic)\s*\(")]
     private static partial Regex UsesDispatch();
 
     [GeneratedRegex(@"\buseAppData\s*\(")]
@@ -141,7 +141,7 @@ public static partial class WingmanWidgetValidator
         {
             if (h.Contains("://") || h.Contains('/') || h.Contains(':')) return $"Host '{h}' must be a bare hostname: no scheme, port or path.";
             if (IPAddress.TryParse(h, out _)) return $"Host '{h}' is an IP address; only public hostnames are allowed.";
-            if (NexusCloudHosts.IsCloudHost(h.StartsWith("*.", StringComparison.Ordinal) ? h[2..] : h)) return $"Host '{h}' is a Nexus cloud host. The service blocks those for every widget a user or Wingman adds; use a third-party API.";
+            if (NexusCloudHosts.IsCloudHost(h.StartsWith("*.", StringComparison.Ordinal) ? h[2..] : h)) return $"Host '{h}' is a Nexus cloud host. Wingman widgets and side-loaded apps cannot reach Nexus cloud hosts; use a third-party API.";
             if (!HostPattern().IsMatch(h)) return $"Host '{h}' is not a valid hostname (lowercase, optional leading '*.' wildcard).";
             if (h is "localhost" || h.EndsWith(".localhost", StringComparison.Ordinal) || h.EndsWith(".local", StringComparison.Ordinal) || h.EndsWith(".internal", StringComparison.Ordinal))
             {
@@ -173,8 +173,8 @@ public static partial class WingmanWidgetValidator
             if (!SettingKeyPattern().IsMatch(setting.Key)) v.Errors.Add($"Setting key '{setting.Key}' must match [a-z][a-zA-Z0-9_]* (at most 32 characters).");
             else if (!keys.Add(setting.Key)) v.Errors.Add($"Setting key '{setting.Key}' is repeated.");
             if (!AllowedSettingTypes.Contains(setting.Type)) v.Errors.Add($"Setting '{setting.Key}' has type '{setting.Type}'. Use one of {string.Join(", ", AllowedSettingTypes)}.");
-            if (setting.Type == "select" && (setting.Options is not { Count: > 0 and <= 12 })) v.Errors.Add($"Setting '{setting.Key}' is a select and needs 1 to 12 'options'.");
-            if (setting.Label is { Length: > 40 }) v.Errors.Add($"Setting '{setting.Key}' label is longer than 40 characters.");
+            if (setting.Type == "select" && (setting.Options is not { Count: > 0 } || setting.Options.Count > WingmanWidgetLimits.Current.MaxSelectOptions)) v.Errors.Add($"Setting '{setting.Key}' is a select and needs 1 to {WingmanWidgetLimits.Current.MaxSelectOptions} 'options'.");
+            if (setting.Label is { } label && label.Length > WingmanWidgetLimits.Current.MaxSettingLabelChars) v.Errors.Add($"Setting '{setting.Key}' label is longer than {WingmanWidgetLimits.Current.MaxSettingLabelChars} characters.");
         }
     }
 
@@ -206,11 +206,11 @@ public static partial class WingmanWidgetValidator
         CheckUiNames(code, v);
 
         if (UsesSensor().IsMatch(code) && spec.SensorsRead is not { Count: > 0 })
-            v.Errors.Add("The source calls useSensor but 'capabilities.sensors.read' is empty. Declare e.g. [\"cpu.*\"].");
+            v.Errors.Add("The source calls useSensor or useSensors but 'capabilities.sensors.read' is empty. Declare e.g. [\"cpu.*\"].");
         if (UsesFetch().IsMatch(code) && spec.NetFetch is not { Count: > 0 })
             v.Errors.Add("The source calls useFetch or request but 'capabilities.net.fetch' is empty. Declare the hosts it needs.");
         if (UsesDispatch().IsMatch(code) && spec.Dispatch is not { Count: > 0 })
-            v.Errors.Add("The source calls useDispatch or useHostAction but 'capabilities.dispatch' is empty. Declare the actions it needs.");
+            v.Errors.Add("The source calls useDispatch, useHostAction or useTopic but 'capabilities.dispatch' is empty. Declare the actions it needs.");
         if (UsesAppData().IsMatch(code) && spec.AppData != true)
             v.Warnings.Add("The source calls useAppData but 'capabilities.appData' is not true, so the data is not saved.");
         if (SandboxEscape().IsMatch(code))

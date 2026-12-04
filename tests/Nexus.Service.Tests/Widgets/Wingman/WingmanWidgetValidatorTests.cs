@@ -1,10 +1,13 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Nexus.Service.Mcp.Widgets;
+using Nexus.Service.Models.Widgets;
 using Nexus.Service.Widgets.Wingman;
 using Xunit;
 
 namespace Nexus.Service.Tests.Widgets.Wingman;
 
-public class WingmanWidgetValidatorTests
+public partial class WingmanWidgetValidatorTests
 {
     internal const string GoodCode =
         "const { SDK, UI, React } = globalThis.__nexusRuntime;\n" +
@@ -149,25 +152,60 @@ public class WingmanWidgetValidatorTests
     public void The_authoring_guide_examples_pass_validation()
     {
         var text = WingmanWidgetLimits.Guide;
-        var examples = new[]
+        var heads = new[]
         {
-            (Between(text, "EXAMPLE 1: sensor ring (a sensor setting picks the reading)\n", "with: "), new[] { "cpu.*" }, new string[0], new string[0]),
-            (Between(text, "EXAMPLE 2: fetched data plus a control (needs approval for the host and the action)\n", "with: "), new string[0], new[] { "api.open-meteo.com" }, new[] { "displays.setBrightness" }),
+            "EXAMPLE 1: sensor ring (a sensor setting picks the reading)\n",
+            "EXAMPLE 2: fetched data plus a control (needs approval for the host and the action)\n",
         };
-        foreach (var (code, sensors, hosts, actions) in examples)
+        foreach (var head in heads)
         {
+            var from = text.IndexOf(head, StringComparison.Ordinal);
+            Assert.True(from >= 0, head);
+            var rest = text[(from + head.Length)..];
+            var withAt = rest.IndexOf("\nwith: ", StringComparison.Ordinal);
+            var code = rest[..(withAt + 1)];
+            var line = rest[(withAt + 1)..].Split('\n')[0];
+            var m = WithLine().Match(line);
+            Assert.True(m.Success, line);
+            var caps = JsonDocument.Parse(m.Groups["c"].Value).RootElement;
+            List<string> Caps(string key) => caps.TryGetProperty(key, out var e) ? e.EnumerateArray().Select(x => x.GetString()!).ToList() : new();
             var spec = new WingmanWidgetSpec
             {
                 Name = "Example",
-                Sizes = new List<string> { "2x2" },
-                SensorsRead = sensors.ToList(),
-                NetFetch = hosts.ToList(),
-                Dispatch = actions.ToList(),
+                Sizes = JsonSerializer.Deserialize<List<string>>(m.Groups["s"].Value),
+                SensorsRead = Caps("sensors.read"),
+                NetFetch = Caps("net.fetch"),
+                Dispatch = Caps("dispatch"),
+                Settings = m.Groups["t"].Success ? JsonSerializer.Deserialize<List<AppManifestSettingEntry>>(m.Groups["t"].Value) : null,
                 Code = code,
             };
             var v = WingmanWidgetValidator.Validate(spec);
             Assert.True(v.Ok, string.Join("; ", v.Errors));
         }
+    }
+
+    [GeneratedRegex(@"^with: sizes (?<s>\[.*?\]), capabilities (?<c>\{.*?\})(?:, settings (?<t>\[.*\]))?$")]
+    private static partial Regex WithLine();
+
+    [Theory]
+    [InlineData("useSensors('cpu.*')")]
+    [InlineData("useSensor('cpu.load')")]
+    public void Sensor_hooks_need_a_sensors_read_declaration(string call)
+    {
+        var spec = Good();
+        spec.SensorsRead = null;
+        spec.Code = GoodCode.Replace("useSensor('cpu.load')", call);
+        Assert.Contains(WingmanWidgetValidator.Validate(spec).Errors, e => e.Contains("sensors.read"));
+    }
+
+    [Fact]
+    public void useTopic_needs_a_dispatch_declaration()
+    {
+        var spec = Good();
+        spec.Code = GoodCode.Replace("useSensor('cpu.load')", "useTopic('media.nowPlaying')");
+        Assert.Contains(WingmanWidgetValidator.Validate(spec).Errors, e => e.Contains("capabilities.dispatch"));
+        spec.Dispatch = new List<string> { "media.nowPlaying" };
+        Assert.DoesNotContain(WingmanWidgetValidator.Validate(spec).Errors, e => e.Contains("capabilities.dispatch"));
     }
 
     private static string Between(string text, string start, string end)

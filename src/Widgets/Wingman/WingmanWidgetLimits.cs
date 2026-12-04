@@ -29,6 +29,8 @@ public sealed class WingmanWidgetLimits
     public int MaxDescriptionChars { get; private init; }
     public int MaxListEntries { get; private init; }
     public int MaxSettings { get; private init; }
+    public int MaxSelectOptions { get; private init; }
+    public int MaxSettingLabelChars { get; private init; }
     public string IdPrefix { get; private init; } = "";
     public IReadOnlyList<string> Sizes { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> SensorFamilies { get; private init; } = Array.Empty<string>();
@@ -48,6 +50,8 @@ public sealed class WingmanWidgetLimits
             MaxDescriptionChars = r.GetProperty("maxDescriptionChars").GetInt32(),
             MaxListEntries = r.GetProperty("maxListEntries").GetInt32(),
             MaxSettings = r.GetProperty("maxSettings").GetInt32(),
+            MaxSelectOptions = r.GetProperty("maxSelectOptions").GetInt32(),
+            MaxSettingLabelChars = r.GetProperty("maxSettingLabelChars").GetInt32(),
             IdPrefix = r.GetProperty("idPrefix").GetString()!,
             Sizes = List(r, "sizes"),
             SensorFamilies = List(r, "sensorFamilies"),

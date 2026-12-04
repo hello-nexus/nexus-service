@@ -22,10 +22,7 @@ SDK (SDK.*)
 - useSize(): { width: number; height: number }: Current rendered pixel size of the widget tile (host-pushed on resize).
 - useSurface(): 'cell' | 'page': Which surface this render drives: 'cell' (panel tile) or 'page' (expanded full view). Static for the render. Lets a single component branch its layout; mount({ cell, page }) is the alternative when the two trees diverge a lot.
 - usePreview(): boolean: Catalog preview render: host I/O is stubbed; render co-located sample data.
-- useDevTools(): boolean: True when the host is an internal DEV_TOOLS build. Static for the render. Use it to relax a ship-time availability gate on an internal machine; never to unlock something a shipped build must refuse.
-- useImmersive(): { active: boolean; exit: () => void; enter: (() => void) | undefined }: Whether this render is the panel's fullscreen immersive view (its own worker, so `active` is static for the render), and the host's animated way out of it. `exit` is a no-op anywhere else. `enter` opens this widget's own immersive view from its tile; it is `undefined` when the host cannot open one for this render (not on a panel, already immersive, the app manifest lacks `immersive: true`, or a preview) - feature-detect with `enter !== undefined` before offering an "expand" affordance.
 - useDisplay(): WidgetDisplay: This tile's shape and the operator's input method at this panel surface. Live: a promoted monitor's touch digitizer can be detected after this worker spawns, so the host may push a later change. A widget uses this to skip drag/hover affordances on a touch-only or no-input (display-only) surface, or to lay out inside a round mask. Preview always reports rect/pointer.
-- useOpaque(opaque: boolean): void: Tells the host this tile paints every pixel of its box with no transparency, so a single-widget panel it fills stops drawing the background hidden under it. Pass true only once the whole tile is covered; false, or unmounting, hands the background back.
 - useLocale(): string: Nexus's UI language as a BCP 47 tag ('en', 'de', 'pt-BR', 'zh-CN', ...), updated when the user switches it.
 - useLocalState<T extends object>(defaults: T): [T, (next: Partial<T>) => void]: Per-instance local state bag. Persisted by the host across reloads; the setter merges, doing a shallow `localUpdate`-style merge.
 - useTick(intervalMs: number | null): number: Re-render on an interval (the SDK's ticking primitive). Pass null to stop. Returns the current epoch ms at render time.
@@ -123,11 +120,11 @@ create_widget / update_widget FIELDS
 - page: true adds an expanded page view (mount({ cell, page })).
 - capabilities (object, only these keys):
   "sensors.read": glob patterns, e.g. ["cpu.*"]. Families: cpu, gpu, memory, motherboard, storage. Ids differ per machine, so grant and read by glob and show what arrives.
-  "net.fetch": bare public hostnames or "*.example.com" (max 8). No scheme, port, path or IP address. Nexus cloud hosts (hellonexus.com and its subdomains) are rejected: the service blocks them for every side-loaded app. Use a third-party API.
+  "net.fetch": bare public hostnames or "*.example.com" (max 8). No scheme, port, path or IP address. Nexus cloud hosts (hellonexus.com and its subdomains) are rejected: Wingman widgets and side-loaded apps cannot reach Nexus cloud hosts. Use a third-party API.
   "dispatch": action names from this list only: screentime.today, displays.list, displays.panelVariant, displays.setBrightness, devices.list, cooling.state, lighting.state, lighting.setColor, lighting.setMode, media.nowPlaying, media.transport, media.setVolume, system.specs.
   "appData": true.
   Any other capability (rgb, audio, telemetry, mediaImport, code, driver, cooling writes) is rejected.
-- settings: [{ key, type, label, default, min, max, step, options }] (max 12). Types: number, boolean, string, text, select, color, sensor. A key looks like refreshMs. The user edits them per tile; read them with useSettings(). A select needs 1 to 12 options.
+- settings: [{ key, type, label, default, min, max, step, filter, options }] (max 12). Types: number, boolean, string, text, select, color, sensor. A key looks like refreshMs. The user edits them per tile; read them with useSettings(). A select needs 1 to 12 options. A setting label is at most 40 characters.
 - code: the full widget.mjs source (max 128 KiB).
 
 DISPATCH ACTIONS YOU MAY DECLARE (call with SDK.useDispatch() or SDK.useHostAction)
@@ -181,7 +178,7 @@ function App() {
 
 // The only registration. Forgetting it gives a blank tile and no error.
 mount(App);
-with: sizes ["2x2"], capabilities {"sensors.read":["cpu.*"]}, settings [{"key":"sensor","type":"sensor","label":"Sensor","default":"cpu.*.temperature.*"}]
+with: sizes ["2x2"], capabilities {"sensors.read":["cpu.*"]}, settings [{"key":"sensor","type":"sensor","label":"Sensor","filter":"cpu.*","default":"cpu.*.temperature.*"}]
 
 EXAMPLE 2: fetched data plus a control (needs approval for the host and the action)
 const { SDK, UI, React } = globalThis.__nexusRuntime;

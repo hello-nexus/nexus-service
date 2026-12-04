@@ -13,6 +13,8 @@
   "maxDescriptionChars": 200,
   "maxListEntries": 8,
   "maxSettings": 12,
+  "maxSelectOptions": 12,
+  "maxSettingLabelChars": 40,
   "maxCodeBytes": 131072,
   "sensorFamilies": [
     "cpu",
