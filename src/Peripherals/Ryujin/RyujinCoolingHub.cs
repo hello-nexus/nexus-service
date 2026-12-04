@@ -128,6 +128,12 @@ public sealed class RyujinCoolingHub : IDisposable
     }
 
     private volatile int _productId = RyujinCoolingProtocol.ProductId;
+    private volatile string _firmware = "";
+
+    /// <summary>Firmware string the cooler reported this session; empty when it has not given one.</summary>
+    public string Firmware => _firmware;
+
+    internal void SetFirmware(string firmware) => _firmware = firmware;
 
     /// <summary>USB product id of the attached cooler; the Extreme's while none has attached.</summary>
     public int ProductId => _productId;
@@ -139,6 +145,7 @@ public sealed class RyujinCoolingHub : IDisposable
             _device?.Dispose();
             _device = device;
             _productId = productId;
+            _firmware = "";
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
             ResetSession();
@@ -163,6 +170,7 @@ public sealed class RyujinCoolingHub : IDisposable
         lock (_stateLock)
         {
             _connected = false;
+            _firmware = "";
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
             ResetSession();

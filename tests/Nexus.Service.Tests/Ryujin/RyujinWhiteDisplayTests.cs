@@ -1,0 +1,839 @@
+using System.Linq;
+using Nexus.Service.Cooling;
+using Nexus.Service.Devices;
+using Nexus.Service.Devices.Detection;
+using Nexus.Service.Peripherals.BulkPanels;
+using Nexus.Service.Peripherals.Hid;
+using Nexus.Service.Peripherals.Ryujin;
+using Nexus.Service.Routes;
+using Nexus.Service.Tests.Integration;
+
+namespace Nexus.Service.Tests.Ryujin;
+
+public class RyujinWhiteDisplayTests
+{
+    private const string Healthy = "EC 5C 00 00 64 00 00 64 14 00 00 00 1E 14 00 00";
+
+    private static byte[] Report(string hex)
+    {
+        var report = new byte[65];
+        Convert.FromHexString(hex.Replace(" ", "")).CopyTo(report, 0);
+        return report;
+    }
+
+    // ---- protocol bytes ----
+
+    [Fact]
+    public void A_brightness_write_carries_the_status_read_with_only_the_brightness_bytes_changed()
+    {
+        var write = RyujinWhiteProtocol.EncodeDisplayStatusWrite(Report(Healthy), 85);
+
+        // Byte 2 is the write marker; bytes 4 and 7 are the brightness; orientation (5), the media references and byte 12 are the ones read.
+        Assert.Equal(Report("EC 5C 01 00 55 00 00 55 14 00 00 00 1E 14 00 00"), write);
+    }
+
+    [Fact]
+    public void A_write_keeps_the_bytes_a_status_read_gave_even_when_they_are_not_the_defaults()
+    {
+        var write = RyujinWhiteProtocol.EncodeDisplayStatusWrite(Report("EC 5C 00 00 64 00 00 64 10 01 00 00 64 10 01 00"), 40);
+
+        Assert.Equal(Report("EC 5C 01 00 28 00 00 28 10 01 00 00 64 10 01 00"), write);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(101)]
+    [InlineData(-1)]
+    public void A_brightness_outside_one_to_a_hundred_is_never_written(int percent) =>
+        Assert.Throws<ArgumentOutOfRangeException>(() => RyujinWhiteProtocol.EncodeDisplayStatusWrite(Report(Healthy), percent));
+
+    [Fact]
+    public void A_status_write_without_a_brightness_is_the_status_read_with_the_write_marker()
+    {
+        Assert.Equal(Report("EC 5C 01 00 64 00 00 64 14 00 00 00 1E 14 00 00"), RyujinWhiteProtocol.EncodeDisplayStatusWrite(Report(Healthy), null));
+    }
+
+    [Fact]
+    public void Display_status_and_firmware_replies_decode_from_the_tester_data()
+    {
+        Assert.True(RyujinWhiteProtocol.TryParseDisplayStatus(Report(Healthy), out var status));
+        Assert.Equal(0x64, RyujinWhiteProtocol.Brightness(status));
+        Assert.False(RyujinWhiteProtocol.TryParseDisplayStatus(Report("EC 50 00"), out _));
+
+        var fw = Report("EC 02 00");
+        System.Text.Encoding.ASCII.GetBytes("AURJ2-S750-0108").CopyTo(fw, 3);
+        Assert.Equal("AURJ2-S750-0108", RyujinWhiteProtocol.TryParseFirmware(fw));
+        Assert.Null(RyujinWhiteProtocol.TryParseFirmware(Report("EC 02 00")));
+
+        Assert.True(RyujinWhiteProtocol.TryParseDisplayMode(Report("EC 50 00 01 30 10 01 00 01"), out byte mode, out byte a, out byte b));
+        Assert.Equal((0x10, 0x01, 0x00), (mode, a, b));
+    }
+
+    [Fact]
+    public void Play_and_size_commands_match_the_captured_ones()
+    {
+        var play = RyujinWhiteProtocol.EncodePlayStored(1);
+        Assert.Equal(Report("EC 5D 00 01 10 01 01 05"), play[0]);
+        Assert.Equal(Report("EC 51 10 01 01"), play[1]);
+        var def = RyujinWhiteProtocol.EncodePlayDefault();
+        Assert.Equal(Report("EC 5D 00 01 14 00 00 05"), def[0]);
+        Assert.Equal(Report("EC 51 14 00"), def[1]);
+        Assert.Equal(Report("EC 72 01 02 01"), RyujinWhiteProtocol.EncodeSelectFile(1));
+        Assert.Equal(Report("EC 73 01"), RyujinWhiteProtocol.EncodeFileBegin());
+        Assert.Equal(Report("EC 73 FF"), RyujinWhiteProtocol.EncodeFileEnd());
+        Assert.Equal(Report("EC 7F 02 00 84 03"), RyujinWhiteProtocol.EncodeStoredSize(0x038400));
+    }
+
+    [Fact]
+    public void Chunks_are_4096_bytes_with_a_short_unpadded_last_one()
+    {
+        var file = Enumerable.Range(0, 4096 * 2 + 100).Select(i => (byte)i).ToArray();
+
+        var chunks = RyujinWhiteProtocol.Chunks(file).ToList();
+
+        Assert.Equal(new[] { 4096, 4096, 100 }, chunks.Select(c => c.Length));
+        Assert.Equal(file, chunks.SelectMany(c => c).ToArray());
+    }
+
+    [Theory]
+    [InlineData("EE 14 00 00 10", 0x14, 0x00, 0x00)]
+    [InlineData("EE 13 00 01", 0x13, 0x00, 0x01)]
+    [InlineData("EE 13 10 01", 0x13, 0x10, 0x01)]
+    [InlineData("EC EE 13 00 FF", 0x13, 0x00, 0xFF)]
+    public void Events_decode_with_or_without_a_leading_report_id(string hex, int kind, int status, int arg)
+    {
+        var e = RyujinWhiteProtocol.TryParseEvent(Report(hex));
+        Assert.Equal(((byte)kind, (byte)status, (byte)arg), e);
+    }
+
+    [Fact]
+    public void The_profile_carries_the_white_edition_pipes_and_frame_size_apart_from_the_extremes()
+    {
+        var white = RyujinDisplayProfile.For(0x1ADA);
+        var extreme = RyujinDisplayProfile.For(0x1BCB);
+
+        Assert.Equal((320, 240, "gif", (byte)0x01, (byte)0x81, false), (white.Width, white.Height, white.Container, white.BulkWritePipe, white.BulkReadPipe, white.HasHardwareMonitor));
+        Assert.Equal((640, 480, "avi", (byte)0x02, (byte)0x82, true), (extreme.Width, extreme.Height, extreme.Container, extreme.BulkWritePipe, extreme.BulkReadPipe, extreme.HasHardwareMonitor));
+    }
+
+    // ---- a scripted cooler behind the link ----
+
+    private sealed class WhiteLink : IRyujinUploadLink
+    {
+        private readonly Queue<byte[]> _inbound = new();
+        private int _diskReads;
+
+        public List<string> Events { get; } = new();
+        public List<byte[]> HidWrites { get; } = new();
+        public List<int> ChunkSizes { get; } = new();
+        public int Pauses { get; private set; }
+        public uint FreeBefore { get; init; } = 32320;
+        public uint FreeAfter { get; init; } = 32220;
+        public bool SlotNotReady { get; init; }
+        public bool SilentChunks { get; init; }
+        public bool FailChunk { get; init; }
+        public byte[] Status { get; set; } = Report(Healthy);
+        public bool AnswerStatus { get; init; } = true;
+        public int LastBulkError { get; init; }
+
+        public bool WriteReport(byte[] report)
+        {
+            HidWrites.Add(report);
+            Events.Add($"hid {report[1]:X2}{(report[1] is 0x73 or 0x72 or 0x71 or 0x7F or 0x5C ? report[2].ToString("X2") : "")}");
+            switch (report[1])
+            {
+                case 0x71:
+                    Queue("EC 71 00");
+                    Queue("EE 12 00");
+                    break;
+                case 0xF1:
+                    Disk(_diskReads++ == 0 ? FreeBefore : FreeAfter);
+                    break;
+                case 0x72:
+                    Queue("EC 72 00");
+                    break;
+                case 0x73 when report[2] == 0x01:
+                    Queue("EC 73 00");
+                    Queue(SlotNotReady ? "EE 13 10 01" : "EE 13 00 01");
+                    break;
+                case 0x73 when report[2] == 0xFF:
+                    Queue("EC 73 00");
+                    Queue("EE 13 00 FF");
+                    break;
+                case 0x7F:
+                    Queue("EC 7F 00 00 10");
+                    break;
+                case 0xDC when AnswerStatus:
+                    _inbound.Enqueue((byte[])Status.Clone());
+                    break;
+                case 0x5C when report[2] == 0x01:
+                    Status = (byte[])report.Clone();
+                    Status[2] = 0;
+                    Queue("EC 5C 00");
+                    break;
+                case 0x5D:
+                case 0x51:
+                    Queue($"EC {report[1]:X2} 00");
+                    break;
+            }
+            return true;
+        }
+
+        public bool WriteChunk(ReadOnlySpan<byte> chunk)
+        {
+            Events.Add("chunk");
+            ChunkSizes.Add(chunk.Length);
+            if (!SilentChunks && !FailChunk)
+            {
+                Queue("EE 14 00 00 10");
+            }
+            return !FailChunk;
+        }
+
+        public int ReadReport(Span<byte> buffer, int timeoutMs)
+        {
+            if (_inbound.Count == 0)
+            {
+                return 0;
+            }
+            var report = _inbound.Dequeue();
+            report.CopyTo(buffer);
+            return report.Length;
+        }
+
+        public void Pause(int ms) => Pauses++;
+
+        private void Queue(string hex) => _inbound.Enqueue(Report(hex));
+
+        private void Disk(uint free)
+        {
+            var r = Report("EC 71 00 01");
+            BitConverter.GetBytes(32424u).CopyTo(r, 4);
+            BitConverter.GetBytes(free).CopyTo(r, 8);
+            _inbound.Enqueue(r);
+        }
+    }
+
+    private static RyujinWhiteDisplay Build(IRyujinUploadLink link, List<string> log, Func<RyujinUploadAbort>? abort = null) =>
+        new(link, log.Add, log.Add)
+        {
+            ReplyTimeoutMs = 50,
+            FileEventTimeoutMs = 50,
+            ChunkAckTimeoutMs = 30,
+            CommitEventTimeoutMs = 50,
+            DiskEventTimeoutMs = 20,
+            AbortCheck = abort,
+        };
+
+    private static byte[] Gif(int length)
+    {
+        var gif = new byte[length];
+        System.Text.Encoding.ASCII.GetBytes("GIF89a").CopyTo(gif, 0);
+        return gif;
+    }
+
+    // ---- display status read-modify-write ----
+
+    [Fact]
+    public void A_brightness_change_reads_then_writes_only_the_changed_bytes_then_reads_back()
+    {
+        var link = new WhiteLink();
+        var log = new List<string>();
+
+        var result = Build(link, log).SetBrightness(70);
+
+        Assert.Equal(RyujinWhiteWrite.Ok, result);
+        Assert.Equal(new[] { "hid DC", "hid 5C01", "hid DC" }, link.Events);
+        Assert.Equal(Report("EC 5C 01 00 46 00 00 46 14 00 00 00 1E 14 00 00"), link.HidWrites[1]);
+        Assert.DoesNotContain(log, l => l.Contains("differs"));
+    }
+
+    [Fact]
+    public void A_read_back_that_differs_from_the_write_is_logged_with_both_reports()
+    {
+        var link = new MismatchLink();
+        var log = new List<string>();
+
+        var result = Build(link, log).SetBrightness(70);
+
+        Assert.Equal(RyujinWhiteWrite.Mismatch, result);
+        Assert.Contains(log, l => l.Contains("read-back differs") && l.Contains("EC5C01000046000046") && l.Contains("EC5C0000000000"));
+    }
+
+    /// <summary>A cooler that takes the write and then reads back zeroed brightness.</summary>
+    private sealed class MismatchLink : IRyujinUploadLink
+    {
+        private readonly Queue<byte[]> _inbound = new();
+        private int _statusReads;
+
+        public bool WriteReport(byte[] report)
+        {
+            if (report[1] == 0xDC)
+            {
+                _inbound.Enqueue(_statusReads++ == 0 ? Report(Healthy) : Report("EC 5C 00 00 00 00 00 00 14"));
+            }
+            else if (report[1] == 0x5C)
+            {
+                _inbound.Enqueue(Report("EC 5C 00"));
+            }
+            return true;
+        }
+
+        public bool WriteChunk(ReadOnlySpan<byte> chunk) => false;
+
+        public int ReadReport(Span<byte> buffer, int timeoutMs)
+        {
+            if (_inbound.Count == 0)
+            {
+                return 0;
+            }
+            var r = _inbound.Dequeue();
+            r.CopyTo(buffer);
+            return r.Length;
+        }
+
+        public void Pause(int ms)
+        {
+        }
+    }
+
+    [Fact]
+    public void A_cooler_that_does_not_answer_the_status_read_gets_no_write()
+    {
+        var link = new WhiteLink { AnswerStatus = false };
+        var log = new List<string>();
+
+        var result = Build(link, log).SetBrightness(70);
+
+        Assert.Equal(RyujinWhiteWrite.Failed, result);
+        Assert.DoesNotContain(link.HidWrites, w => w[1] == 0x5C);
+        Assert.Contains(log, l => l.Contains("display status read") && l.Contains("last reports"));
+    }
+
+    [Fact]
+    public void Playing_stored_media_sends_the_list_and_the_mode_and_waits_for_each_reply()
+    {
+        var link = new WhiteLink();
+
+        Assert.True(Build(link, new List<string>()).PlayStored(1));
+
+        Assert.Equal(new[] { "hid 5D", "hid 51" }, link.Events);
+        Assert.Equal(Report("EC 51 10 01 01"), link.HidWrites[1]);
+    }
+
+    // ---- the upload handshake ----
+
+    [Fact]
+    public void The_upload_runs_the_captured_handshake_with_one_event_wait_per_chunk_and_nothing_else_on_hid_in_between()
+    {
+        var link = new WhiteLink();
+        var log = new List<string>();
+        var gif = Gif(4096 * 2 + 100);
+        var progress = new List<int>();
+
+        var result = Build(link, log).Upload(gif, 1, replacesStored: false, (sent, _) => progress.Add(sent), CancellationToken.None);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(
+            new[] { "hid 7101", "hid F1", "hid 7201", "hid 7301", "hid 7F02", "chunk", "chunk", "chunk", "hid 73FF", "hid 7101", "hid F1" },
+            link.Events);
+        Assert.Equal(Report("EC 7F 02 " + BitConverter.ToString(BitConverter.GetBytes(gif.Length)[..3]).Replace("-", " ")), link.HidWrites[4]);
+        Assert.Equal(new[] { 4096, 4096, 100 }, link.ChunkSizes);
+        Assert.Equal(0, link.Pauses);
+        Assert.Equal(new[] { 1, 2, 3 }, progress);
+        Assert.Contains(log, l => l.Contains("free space 32320 KB -> 32220 KB"));
+    }
+
+    [Fact]
+    public void A_slot_that_is_not_ready_ends_the_file_operation_and_sends_no_size_and_no_data()
+    {
+        var link = new WhiteLink { SlotNotReady = true };
+        var log = new List<string>();
+
+        var result = Build(link, log).Upload(Gif(5000), 1, false, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("not ready", result.Message);
+        Assert.Equal(new[] { "hid 7101", "hid F1", "hid 7201", "hid 7301", "hid 73FF" }, link.Events);
+        Assert.Contains(log, l => l.Contains("EE 13 10 01") && l.Contains("last reports"));
+    }
+
+    [Fact]
+    public void A_missing_chunk_event_fails_the_upload_at_that_chunk_without_a_retry_and_closes_the_file_operation()
+    {
+        var link = new WhiteLink { SilentChunks = true };
+        var log = new List<string>();
+
+        var result = Build(link, log).Upload(Gif(4096 * 3), 1, false, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("no EE 14", result.Message);
+        Assert.Single(link.ChunkSizes);
+        Assert.Equal("hid 73FF", link.Events[^1]);
+    }
+
+    [Fact]
+    public void A_failed_bulk_write_names_the_chunk_and_the_os_error_and_closes_the_file_operation()
+    {
+        var link = new WhiteLink { FailChunk = true, LastBulkError = 995 };
+        var log = new List<string>();
+
+        var result = Build(link, log).Upload(Gif(5000), 1, false, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("bulk write failed at chunk 0 (Win32 error 995)", result.Message);
+        Assert.Equal("hid 73FF", link.Events[^1]);
+    }
+
+    [Fact]
+    public void An_upload_whose_free_space_did_not_drop_is_not_reported_as_stored()
+    {
+        var link = new WhiteLink { FreeAfter = 32320 };
+
+        var result = Build(link, new List<string>()).Upload(Gif(5000), 1, false, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Contains("did not drop", result.Message);
+    }
+
+    [Fact]
+    public void Replacing_a_stored_file_cannot_be_checked_by_free_space_and_is_not_failed_for_it()
+    {
+        var link = new WhiteLink { FreeAfter = 32320 };
+
+        var result = Build(link, new List<string>()).Upload(Gif(5000), 1, replacesStored: true, null, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Message);
+    }
+
+    [Fact]
+    public void A_file_larger_than_the_free_space_is_refused_before_anything_is_erased()
+    {
+        var link = new WhiteLink { FreeBefore = 100 };
+
+        var result = Build(link, new List<string>()).Upload(Gif(200 * 1024), 1, false, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.DoesNotContain(link.Events, e => e is "hid 7301" or "chunk");
+    }
+
+    [Fact]
+    public void Turning_control_off_mid_upload_stops_before_the_next_chunk_and_closes_the_file_operation()
+    {
+        var link = new WhiteLink();
+        var off = false;
+        var display = Build(link, new List<string>(), () => off ? RyujinUploadAbort.ControlOff : RyujinUploadAbort.None);
+
+        var result = display.Upload(Gif(4096 * 3), 1, false, (sent, _) => off = sent == 1, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Equal(RyujinUploadAbort.ControlOff, result.Abort);
+        Assert.Single(link.ChunkSizes);
+        Assert.Equal("hid 73FF", link.Events[^1]);
+    }
+
+    [Fact]
+    public void The_real_link_writes_chunks_to_the_profile_pipe_and_reports_the_bulk_error()
+    {
+        var pipe = new RecordingPipe();
+        var link = new RyujinHidBulkLink(new RyujinDeviceFake(), pipe, null, RyujinDisplayProfile.White.BulkWritePipe);
+
+        Assert.True(link.WriteChunk(new byte[10]));
+        pipe.Fail = true;
+        Assert.False(link.WriteChunk(new byte[10]));
+
+        Assert.Equal(new byte[] { 0x01, 0x01 }, pipe.Pipes);
+        Assert.Equal(995, link.LastBulkError);
+        Assert.False(new RyujinHidBulkLink(new RyujinDeviceFake(), null).WriteChunk(new byte[10]));
+    }
+
+    private sealed class RecordingPipe : IBulkUsbPipe
+    {
+        public List<byte> Pipes { get; } = new();
+        public bool Fail { get; set; }
+        public int LastWriteError => Fail ? 995 : 0;
+
+        public bool Write(ReadOnlySpan<byte> data) => false;
+        public bool Write(byte pipeId, ReadOnlySpan<byte> data) => WriteCounted(pipeId, data) == data.Length;
+
+        public int WriteCounted(byte pipeId, ReadOnlySpan<byte> data)
+        {
+            Pipes.Add(pipeId);
+            return Fail ? -1 : data.Length;
+        }
+
+        public int Read(Span<byte> buffer, int timeoutMs) => 0;
+        public void Dispose()
+        {
+        }
+    }
+
+    // ---- the worker, against a scripted White Edition ----
+
+    private static RyujinDeviceFake ScriptedWhite()
+    {
+        var fake = new RyujinDeviceFake();
+        var current = Report(Healthy);
+        fake.OnWrite = w =>
+        {
+            switch (w[1])
+            {
+                case 0xDC:
+                    fake.QueueReply((byte[])current.Clone());
+                    break;
+                case 0x5C when w[2] == 0x01:
+                    current = (byte[])w.Clone();
+                    current[2] = 0;
+                    fake.QueueReply(Report("EC 5C 00"));
+                    break;
+                case 0xD0:
+                    fake.QueueReply(Report("EC 50 00 01 30 10 01 00 01"));
+                    break;
+                case 0x82:
+                    var fw = Report("EC 02 00");
+                    System.Text.Encoding.ASCII.GetBytes("AURJ2-S750-0108").CopyTo(fw, 3);
+                    fake.QueueReply(fw);
+                    break;
+            }
+        };
+        return fake;
+    }
+
+    private static (RyujinCoolingWorker Worker, RyujinCoolingHub Hub, DeviceControlGate Gate, InMemoryConfigStore Store, CountingEnumerator Hid) BuildWorker(RyujinDeviceFake fake)
+    {
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var hid = new CountingEnumerator(fake, 0x1ADA);
+        var worker = new RyujinCoolingWorker(hid, hub, new RyujinCoolingProvider(hub), gate, new HardwarePresence(new UsbOf(0x1ADA)), store, new StubSensorProvider());
+        gate.SetEnabled("asus-ryujin-extreme", true);
+        return (worker, hub, gate, store, hid);
+    }
+
+    [Fact]
+    public async Task Connecting_reads_the_status_mode_and_firmware_and_changes_nothing_on_the_screen()
+    {
+        var fake = ScriptedWhite();
+        var (worker, hub, _, store, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.Firmware.Length > 0, 10000));
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Any(w => w[1] == 0x9A), 10000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+
+        var cmds = fake.Writes.ToArray();
+        Assert.Contains(cmds, w => w[1] == 0xDC);
+        Assert.Contains(cmds, w => w[1] == 0xD0);
+        Assert.Contains(cmds, w => w[1] == 0x82);
+        Assert.Equal("AURJ2-S750-0108", hub.Firmware);
+        // No mode change (51, 5D), no layout or sensor text (5E, 5F, 11), no status write, and no reset.
+        Assert.DoesNotContain(cmds, w => w[1] is 0x51 or 0x5D or 0x5E or 0x5F or 0x11);
+        Assert.DoesNotContain(cmds, w => w[1] == 0x5C);
+        Assert.Single(cmds, w => w[1] == 0xD0);
+        // The screen's own brightness is what the settings show, not the other way round.
+        Assert.Equal(100, store.Load().Devices.RyujinDisplay.Brightness);
+    }
+
+    [Fact]
+    public async Task A_brightness_change_on_a_white_edition_writes_the_read_status_back_with_only_the_brightness_changed()
+    {
+        var fake = ScriptedWhite();
+        var (worker, hub, _, store, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.Firmware.Length > 0, 10000));
+            store.Update(s => s.Devices.RyujinDisplay.Brightness = 55);
+            hub.Wake.Release();
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Any(w => w[1] == 0x5C), 10000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+
+        var write = Assert.Single(fake.Writes.ToArray(), w => w[1] == 0x5C);
+        Assert.Equal(Report("EC 5C 01 00 37 00 00 37 14 00 00 00 1E 14 00 00"), write);
+    }
+
+    [Fact]
+    public async Task A_picked_gif_uploads_through_the_white_handshake_then_plays_its_slot()
+    {
+        var fake = ScriptedWhite();
+        var link = new BulkReplyingFake(fake);
+        var gif = Gif(4096 + 10);
+        var file = Path.Combine(Path.GetTempPath(), "ryujin-white-" + Guid.NewGuid().ToString("N") + ".gif");
+        File.WriteAllBytes(file, gif);
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(gif));
+        var store = new InMemoryConfigStore();
+        store.Update(s =>
+        {
+            s.Devices.RyujinDisplay.ScreenMode = "image";
+            s.Devices.RyujinDisplay.MediaSha = sha;
+        });
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var worker = new RyujinCoolingWorker(
+            new CountingEnumerator(fake, 0x1ADA), hub, new RyujinCoolingProvider(hub), gate, new HardwarePresence(new UsbOf(0x1ADA)), store, new StubSensorProvider(), link)
+        {
+            MediaFile = () => file,
+        };
+        gate.SetEnabled("asus-ryujin-extreme", true);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => store.Load().Devices.RyujinDisplay.UploadedSha == sha, 20000));
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Any(w => w[1] == 0x51), 10000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            File.Delete(file);
+            hub.Detach();
+        }
+
+        Assert.Equal((byte)0x01, link.Opened!.RequestedWritePipe);
+        Assert.Equal((byte)0x81, link.Opened.RequestedReadPipe);
+        Assert.Equal(new[] { 4096, 10 }, link.Opened.Chunks);
+        Assert.Equal(Report("EC 51 10 01 01"), fake.Writes.ToArray().Last(w => w[1] == 0x51));
+        Assert.DoesNotContain(fake.Writes.ToArray(), w => w[1] == 0x5E || w[1] == 0x5F);
+    }
+
+    /// <summary>Gives the upload its bulk pipe and answers the white handshake on the HID fake.</summary>
+    private sealed class BulkReplyingFake : IBulkUsbPipeFactory
+    {
+        public ChunkPipe? Opened { get; private set; }
+
+        public BulkReplyingFake(RyujinDeviceFake hid)
+        {
+            var previous = hid.OnWrite;
+            int diskReads = 0;
+            hid.OnWrite = w =>
+            {
+                previous?.Invoke(w);
+                switch (w[1])
+                {
+                    case 0x71:
+                        hid.QueueReply(Report("EC 71 00"));
+                        break;
+                    case 0xF1:
+                        var r = Report("EC 71 00 01");
+                        BitConverter.GetBytes(32424u).CopyTo(r, 4);
+                        BitConverter.GetBytes(diskReads++ == 0 ? 32320u : 32300u).CopyTo(r, 8);
+                        hid.QueueReply(r);
+                        break;
+                    case 0x72:
+                        hid.QueueReply(Report("EC 72 00"));
+                        break;
+                    case 0x73:
+                        hid.QueueReply(Report("EC 73 00"));
+                        hid.QueueReply(Report(w[2] == 0x01 ? "EE 13 00 01" : "EE 13 00 FF"));
+                        break;
+                    case 0x7F:
+                        hid.QueueReply(Report("EC 7F 00 00 10"));
+                        break;
+                    case 0x5D:
+                    case 0x51:
+                        hid.QueueReply(Report($"EC {w[1]:X2} 00"));
+                        break;
+                }
+            };
+            _hid = hid;
+        }
+
+        private readonly RyujinDeviceFake _hid;
+
+        public IBulkUsbPipe? Open(int vendorId, int productId, byte writePipeId, byte readPipeId)
+        {
+            Opened = new ChunkPipe(_hid) { RequestedWritePipe = writePipeId, RequestedReadPipe = readPipeId };
+            return Opened;
+        }
+    }
+
+    private sealed class ChunkPipe : IBulkUsbPipe
+    {
+        private readonly RyujinDeviceFake _hid;
+
+        public ChunkPipe(RyujinDeviceFake hid)
+        {
+            _hid = hid;
+        }
+
+        public byte RequestedWritePipe { get; init; }
+        public byte RequestedReadPipe { get; init; }
+        public List<int> Chunks { get; } = new();
+
+        public bool Write(ReadOnlySpan<byte> data) => false;
+        public bool Write(byte pipeId, ReadOnlySpan<byte> data) => WriteCounted(pipeId, data) == data.Length;
+
+        public int WriteCounted(byte pipeId, ReadOnlySpan<byte> data)
+        {
+            Chunks.Add(data.Length);
+            _hid.QueueReply(Report("EE 14 00 00 10"));
+            return data.Length;
+        }
+
+        public int Read(Span<byte> buffer, int timeoutMs) => 0;
+        public void Dispose()
+        {
+        }
+    }
+
+    // ---- the connect loop ----
+
+    [Fact]
+    public async Task A_session_that_ends_on_its_first_exchange_waits_before_the_handle_is_opened_again()
+    {
+        // The handle opens, the cooler does not take a write: the case from the Armoury Crate start.
+        var fake = new RyujinDeviceFake { WriteResult = false };
+        var (worker, hub, _, _, hid) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hid.Opens >= 1, 10000));
+            await Task.Delay(1500);
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+
+        Assert.Equal(1, hid.Opens);
+        Assert.False(hub.IsConnected);
+        Assert.Empty(hub.Firmware);
+    }
+
+    [Fact]
+    public async Task An_extreme_whose_startup_write_fails_also_waits_before_the_next_open()
+    {
+        var fake = new RyujinDeviceFake { WriteResult = false };
+        var store = new InMemoryConfigStore();
+        var gate = new DeviceControlGate(store);
+        var hub = new RyujinCoolingHub();
+        var hid = new CountingEnumerator(fake, 0x1BCB);
+        var worker = new RyujinCoolingWorker(hid, hub, new RyujinCoolingProvider(hub), gate, new HardwarePresence(new UsbOf(0x1BCB)), store, new StubSensorProvider());
+        gate.SetEnabled("asus-ryujin-extreme", true);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hid.Opens >= 1, 10000));
+            await Task.Delay(1500);
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+
+        Assert.Equal(1, hid.Opens);
+    }
+
+    // ---- routes and encoder ----
+
+    [Fact]
+    public void The_white_edition_takes_default_and_image_modes_and_no_rotation_or_sensor_settings()
+    {
+        var white = RyujinDisplayProfile.White;
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 50, ScreenMode = "image" }, white));
+        Assert.Null(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenMode = "default" }, white));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenMode = "monitor" }, white));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Rotation = 90 }, white));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { SensorCount = 2 }, white));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { Brightness = 0 }, white));
+        Assert.NotNull(DevicesRoutes.ValidateRyujinDisplay(new RyujinDisplayRequest { ScreenMode = "default" }));
+    }
+
+    [Fact]
+    public void The_display_state_names_the_screen_and_reports_default_for_a_white_edition_not_playing_media()
+    {
+        var settings = new Nexus.Service.Persistence.RyujinDisplaySettings();
+
+        var white = DevicesRoutes.BuildRyujinDisplayState(settings, true, null, RyujinDisplayProfile.White);
+        var extreme = DevicesRoutes.BuildRyujinDisplayState(settings, true);
+
+        Assert.Equal(("white", "default"), (white.Model, white.ScreenMode));
+        Assert.Equal(("extreme", "monitor"), (extreme.Model, extreme.ScreenMode));
+    }
+
+    [Fact]
+    public async Task The_gif_encoder_crops_a_source_to_a_320x240_gif89a()
+    {
+        if (Nexus.Service.Platform.FfmpegResolver.Path is not { } ffmpeg)
+        {
+            return;
+        }
+        var dir = Path.Combine(Path.GetTempPath(), "ryujin-gif-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var src = Path.Combine(dir, "in.gif");
+            var psi = new System.Diagnostics.ProcessStartInfo(ffmpeg) { RedirectStandardError = true, RedirectStandardOutput = true };
+            foreach (var a in new[] { "-y", "-f", "lavfi", "-i", "testsrc=d=1:r=10:s=200x100", src })
+            {
+                psi.ArgumentList.Add(a);
+            }
+            using (var p = System.Diagnostics.Process.Start(psi)!)
+            {
+                await p.WaitForExitAsync();
+            }
+
+            var result = await RyujinGifEncoder.EncodeAsync(File.ReadAllBytes(src), ".gif", CancellationToken.None);
+
+            Assert.True(result.Ok, result.Error);
+            Assert.True(RyujinGifEncoder.HasGif89aHeader(result.Media!));
+            Assert.Equal(320, BitConverter.ToUInt16(result.Media!, 6));
+            Assert.Equal(240, BitConverter.ToUInt16(result.Media!, 8));
+            Assert.True(result.Media!.Length <= RyujinWhiteProtocol.MaxFileBytes);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    private sealed class UsbOf : IUsbEnumerator
+    {
+        private readonly int _pid;
+
+        public UsbOf(int pid)
+        {
+            _pid = pid;
+        }
+
+        public List<UsbDeviceEntry> Enumerate() => new() { new UsbDeviceEntry { VendorId = 0x0B05, ProductId = _pid } };
+    }
+
+    private sealed class CountingEnumerator : IHidEnumerator
+    {
+        private readonly IHidDevice _device;
+        private readonly int _pid;
+
+        public CountingEnumerator(IHidDevice device, int pid)
+        {
+            _device = device;
+            _pid = pid;
+        }
+
+        public int Opens { get; private set; }
+
+        public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId) => productId != _pid
+            ? new List<HidDeviceInfo>()
+            : new[] { new HidDeviceInfo { VendorId = vendorId, ProductId = productId, Path = "fake", InputReportByteLength = 65, OutputReportByteLength = 65 } };
+
+        public IReadOnlyList<HidDeviceInfo> FindAll() => Find(0x0B05, _pid);
+
+        public IHidDevice? Open(string path, bool forInput = false)
+        {
+            Opens++;
+            return _device;
+        }
+    }
+}

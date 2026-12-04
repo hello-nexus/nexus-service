@@ -473,11 +473,11 @@ public class RyujinUploadTests
             }
             Assert.True(result.Ok, result.Error);
             Assert.InRange(result.Frames, 2, RyujinMediaEncoder.MaxFrames);
-            Assert.Equal((uint)result.Frames, BitConverter.ToUInt32(result.Avi!, 24 + 8 + 16));
-            Assert.Equal(640u, BitConverter.ToUInt32(result.Avi!, 24 + 8 + 32));
-            Assert.Equal(480u, BitConverter.ToUInt32(result.Avi!, 24 + 8 + 36));
-            Assert.Equal(new byte[] { 0xFF, 0xD8, 0xFF, 0xFE }, result.Avi!.AsSpan(RyujinMediaAvi.MoviDataOffset + 8, 4).ToArray());
-            Assert.True(result.Avi!.Length <= RyujinMediaEncoder.MaxAviBytes);
+            Assert.Equal((uint)result.Frames, BitConverter.ToUInt32(result.Media!, 24 + 8 + 16));
+            Assert.Equal(640u, BitConverter.ToUInt32(result.Media!, 24 + 8 + 32));
+            Assert.Equal(480u, BitConverter.ToUInt32(result.Media!, 24 + 8 + 36));
+            Assert.Equal(new byte[] { 0xFF, 0xD8, 0xFF, 0xFE }, result.Media!.AsSpan(RyujinMediaAvi.MoviDataOffset + 8, 4).ToArray());
+            Assert.True(result.Media!.Length <= RyujinMediaEncoder.MaxAviBytes);
         }
         finally
         {
