@@ -18,6 +18,16 @@ public sealed class AppDispatchRateLimiter
 
     private readonly ConcurrentDictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// The bucket a dispatch counts against. A drag step (<c>live: true</c>) has its own bucket, so a fast
+    /// drag can exhaust only its own budget and never the committing call that follows it or the widget's
+    /// other calls.
+    /// </summary>
+    public static string BucketFor(string widgetId, System.Collections.Generic.IReadOnlyDictionary<string, System.Text.Json.JsonElement>? args) =>
+        args is not null && args.TryGetValue("live", out var live) && live.ValueKind == System.Text.Json.JsonValueKind.True
+            ? widgetId + "#live"
+            : widgetId;
+
     /// <summary>Returns false if this widget has exceeded its dispatch budget
     /// for the current window (the caller should reject with 429).</summary>
     public bool TryAcquire(string widgetId)

@@ -645,8 +645,15 @@ public sealed partial class StreamedPanelCoordinator : BackgroundService
     /// </summary>
     public bool PreviewBrightness(string panelDeviceId, int percent)
     {
-        _previews[panelDeviceId] = (Math.Clamp(percent, 0, 100), _nowMs());
-        return ApplyBrightness(panelDeviceId);
+        var entry = (Math.Clamp(percent, 0, 100), _nowMs());
+        _previews[panelDeviceId] = entry;
+        if (ApplyBrightness(panelDeviceId))
+        {
+            return true;
+        }
+        // A level the panel did not take must not stay: the sweep would save it to the record as if it had been applied.
+        _previews.TryRemove(new KeyValuePair<string, (int Percent, long AtMs)>(panelDeviceId, entry));
+        return false;
     }
 
     // Expiry is decided by the sweep alone, so a preview never flickers back to the record first.
