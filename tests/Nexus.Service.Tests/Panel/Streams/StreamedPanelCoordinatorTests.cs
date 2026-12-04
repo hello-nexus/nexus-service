@@ -1184,6 +1184,19 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void A_preview_the_panel_did_not_take_is_dropped_and_never_persisted()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: 35);
+        transport.FailWrites = true;
+
+        Assert.False(coordinator.PreviewBrightness(panelId, 55));
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+        coordinator.TickOnce();
+
+        Assert.Equal(35, _registry.Get(panelId)!.LcdBrightness);
+    }
+
+    [Fact]
     public void Lock_after_a_lapsed_preview_restores_the_persisted_level()
     {
         var (coordinator, panelId, transport) = DimmablePanel(stored: null);
