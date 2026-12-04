@@ -59,11 +59,74 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             try { _jobHandle = CreateChildKillJob(); }
             catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] job-object init failed: {ex.Message}"); }
         }
+#if WINDOWS
+        Nexus.Service.Lifecycle.WindowsServiceHost.ConsoleSessionChanged += OnConsoleSessionChanged;
+#endif
+    }
+
+    private const int ConsoleChangeDebounceMs = 1500;
+    private Timer? _consoleChangeTimer;
+
+    /// <summary>
+    /// Fast user switching: the kiosk follows the console user. Raised on the SCM
+    /// control thread for every logon of any session, so the work is debounced and
+    /// moved to the pool; the session decision is re-read when the timer fires.
+    /// </summary>
+    private void OnConsoleSessionChanged()
+    {
+        lock (_lock)
+        {
+            _consoleChangeTimer ??= new Timer(_ => FollowConsoleSession(), null, Timeout.Infinite, Timeout.Infinite);
+            _consoleChangeTimer.Change(ConsoleChangeDebounceMs, Timeout.Infinite);
+        }
+    }
+
+    private void FollowConsoleSession()
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            if (ReapForeignSessionHost()) Console.WriteLine("[overlay-host] console session changed; stopped the host in the previous session");
+            Start();
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] console follow failed: {ex.Message}"); }
+    }
+
+    /// <summary>Session of a live process, or null when it has exited or cannot be read.</summary>
+    private static int? SessionOf(Process? p)
+    {
+        try { return p is { HasExited: false } ? p.SessionId : null; }
+        catch { return null; }
+    }
+
+    private static int ConsoleSessionId() => OperatingSystem.IsWindows() ? (int)WTSGetActiveConsoleSessionId() : -1;
+
+    /// <summary>
+    /// Kills the host this instance tracks when it lives outside the console session, so two
+    /// kiosks never fight over the panel monitor. Does not touch an in-flight spawn: that one
+    /// checks its own session before it is adopted.
+    /// </summary>
+    private bool ReapForeignSessionHost()
+    {
+        Process? proc;
+        lock (_lock)
+        {
+            proc = _process;
+            if (proc is null || OverlaySessionPolicy.Decide(SessionOf(proc), ConsoleSessionId()) != OverlaySessionAction.Restart) return false;
+            _process = null;
+        }
+        try { proc.Exited -= OnExited; } catch { }
+        try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+        catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] kill of previous-session host failed: {ex.Message}"); }
+        try { proc.Dispose(); } catch { }
+        return true;
     }
 
     // Also true for an overlay this instance did not spawn: the tray starts one
     // for the dashboard, and a second copy would only lose the singleton mutex.
-    public bool IsRunning => _process is { HasExited: false } || _starting
+    // A tracked host in a session that is no longer the console does not count: it is
+    // reaped and replaced rather than left in place.
+    public bool IsRunning => OverlaySessionPolicy.IsInConsole(SessionOf(_process), ConsoleSessionId()) || _starting
         || (OperatingSystem.IsWindows() && HostInConsoleSession());
 
     private static long _sessionScanTick;
@@ -98,6 +161,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
     public bool Start()
     {
         if (!OperatingSystem.IsWindows()) return false;
+        ReapForeignSessionHost();
         if (IsRunning) return true;
 
         var hostPath = ResolveHostPath();
@@ -152,7 +216,9 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             if (proc is null) return;
             lock (_lock)
             {
-                if (_stopRequested || generation != _spawnGeneration)
+                // The console moved while the spawn was in flight; the next Start places a host in the new session.
+                var strayed = OverlaySessionPolicy.Decide(SessionOf(proc), ConsoleSessionId()) == OverlaySessionAction.Restart;
+                if (_stopRequested || generation != _spawnGeneration || strayed)
                 {
                     try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
                     try { proc.Dispose(); } catch { }
