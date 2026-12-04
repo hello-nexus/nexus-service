@@ -239,6 +239,32 @@ public class PerfOverlayFeedTests
     }
 
     [Fact]
+    public void A_row_with_a_sensor_reads_the_sensor_not_the_metric_and_back_on_auto_reads_the_metric()
+    {
+        var (feed, _, store, sensors) = Build();
+        ShowItems(store, new PerfOverlayItem { Id = "r", Label = "CPU", Metric = "cpu.load", Sensor = "mem/usage", Show = "number" });
+        var viaSensor = feed.Read(10).Items.Single();
+        Assert.Equal(("r", 30), (viaSensor.Id, viaSensor.V));
+
+        ShowItems(store, new PerfOverlayItem { Id = "r", Label = "CPU", Metric = "cpu.load", Show = "number" });
+        var auto = feed.Read(10).Items.Single();
+        Assert.Equal(("r", 42), (auto.Id, auto.V));
+    }
+
+    [Fact]
+    public void A_metric_row_overridden_by_a_sensor_does_not_ask_for_fps_or_the_metrics_hardware()
+    {
+        var (feed, fps, store, sensors) = Build();
+        ShowItems(store, new PerfOverlayItem { Id = "r", Label = "FPS", Metric = "fps", Sensor = "mem/usage", Show = "number" });
+        feed.Read(10);
+        var before = sensors.CpuSensorReads;
+        feed.Read(10);
+        Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
+        Assert.Equal(-1, fps.LastGraphFrames);
+        Assert.Equal(before, sensors.CpuSensorReads);
+    }
+
+    [Fact]
     public void An_unknown_sensor_has_no_reading_and_does_not_rebuild_the_index_on_every_tick()
     {
         var (feed, _, store, sensors) = Build();

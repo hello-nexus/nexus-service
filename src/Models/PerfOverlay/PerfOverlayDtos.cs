@@ -49,7 +49,9 @@ public sealed class PerfOverlayStateDto
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
+    /// <summary>Percent 0 to 100 of a quarter of the work-area width, inward from the anchored edge; the overlay turns it into pixels.</summary>
     public int OffsetX { get; set; }
+    /// <summary>Percent 0 to 100 of a quarter of the work-area height.</summary>
     public int OffsetY { get; set; }
     public int ScalePercent { get; set; } = 100;
     public string Layout { get; set; } = "stacked";
@@ -95,7 +97,9 @@ public sealed class PerfOverlaySettingsResponse
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
+    /// <summary>Percent 0 to 100 of a quarter of the work-area width, inward from the anchored edge; the overlay turns it into pixels.</summary>
     public int OffsetX { get; set; }
+    /// <summary>Percent 0 to 100 of a quarter of the work-area height.</summary>
     public int OffsetY { get; set; }
     public int ScalePercent { get; set; } = 100;
     public string Preset { get; set; } = "standard";
@@ -140,6 +144,7 @@ public sealed class PerfOverlaySettingsPatch
     public string? DisplayId { get; set; }
     public bool? HideFromCapture { get; set; }
     public string? Corner { get; set; }
+    /// <summary>Percent 0 to 100 (see the GET body).</summary>
     public int? OffsetX { get; set; }
     public int? OffsetY { get; set; }
     public int? ScalePercent { get; set; }

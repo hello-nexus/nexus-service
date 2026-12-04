@@ -10,7 +10,8 @@ public static partial class PerfOverlayRules
 {
     public const int MinScalePercent = 50;
     public const int MaxScalePercent = 200;
-    public const int MaxOffsetPx = 400;
+    /// <summary>Offsets are percent: 100 is a quarter of the display's work-area width (X) or height (Y).</summary>
+    public const int MaxOffsetPercent = 100;
     public const int MaxDisplayIdLength = 256;
     public const int MaxSavedPresets = 20;
     public const int MaxPresetNameLength = 40;
@@ -52,8 +53,8 @@ public static partial class PerfOverlayRules
             DisplayId = (s.DisplayId ?? "").Length <= MaxDisplayIdLength ? s.DisplayId ?? "" : "",
             HideFromCapture = s.HideFromCapture,
             Corner = Array.IndexOf(Corners, s.Corner) >= 0 ? s.Corner : Corners[0],
-            OffsetX = Math.Clamp(s.OffsetX, 0, MaxOffsetPx),
-            OffsetY = Math.Clamp(s.OffsetY, 0, MaxOffsetPx),
+            OffsetX = Math.Clamp(s.OffsetX, 0, MaxOffsetPercent),
+            OffsetY = Math.Clamp(s.OffsetY, 0, MaxOffsetPercent),
             ScalePercent = Math.Clamp(s.ScalePercent, MinScalePercent, MaxScalePercent),
             Preset = preset,
             Layout = look.Layout,
@@ -167,8 +168,9 @@ public static partial class PerfOverlayRules
     public const int MaxSensorIdLength = 256;
 
     /// <summary>
-    /// The shown items in order, at most <see cref="MaxItems"/>. An item needs a row id (made up when missing) and exactly one
-    /// source: a catalog metric or a sensor id. A mode the source does not allow falls back to number or the metric's default.
+    /// The shown items in order, at most <see cref="MaxItems"/>. An item needs a row id (made up when missing) and a source: a catalog
+    /// metric (Auto), a sensor id, or both, in which case the sensor wins and the metric is the Auto fallback. A mode the effective
+    /// source does not allow falls back to number or the metric's default.
     /// <paramref name="sensorType"/> maps a sensor id to its type where known (null when not), so bars stay on percent sensors.
     /// An entry from an earlier dev build (a bare metric id, or on:false) is migrated here.
     /// </summary>
@@ -180,27 +182,28 @@ public static partial class PerfOverlayRules
         {
             if (result.Count >= MaxItems) break;
             if (item is null || item.On == false) continue;
-            var metricId = item.Metric is { Length: > 0 } ? item.Metric : null;
-            var sensorId = item.Sensor is { Length: > 0 } ? item.Sensor : null;
+            // A metric is the Auto source and a sensor id overrides it; an item needs at least one. An invalid sensor id is
+            // dropped when a metric remains to fall back on, and an unknown metric is dropped when a sensor remains.
+            var metricId = item.Metric is { Length: > 0 } && PerfOverlayCatalog.Find(item.Metric) is not null ? item.Metric : null;
+            var sensorId = item.Sensor is { Length: > 0 } && item.Sensor.Length <= MaxSensorIdLength ? item.Sensor : null;
             // A list from the first customization builds named only the metric, in the row id.
             if (metricId is null && sensorId is null && PerfOverlayCatalog.Find(item.Id) is not null) metricId = item.Id;
-            if ((metricId is null) == (sensorId is null)) continue;
+            if (metricId is null && sensorId is null) continue;
 
+            // The modes are those of the effective source: the sensor when set, else the metric.
             string mode;
-            string defaultLabel = "";
-            if (metricId is not null)
+            if (sensorId is not null)
             {
-                if (PerfOverlayCatalog.Find(metricId) is not { } metric) continue;
-                defaultLabel = metric.DefaultLabel;
-                mode = item.Show is { Length: > 0 } && Array.IndexOf(metric.Modes, item.Show) >= 0 ? item.Show : metric.DefaultMode;
-            }
-            else
-            {
-                if (sensorId!.Length > MaxSensorIdLength) continue;
                 mode = item.Show is PerfOverlayModes.Number or PerfOverlayModes.Graph ? item.Show
                     : item.Show == PerfOverlayModes.Bar && (sensorType?.Invoke(sensorId) is not { } type || PerfOverlaySensorKind.Of(type).Percent) ? PerfOverlayModes.Bar
                     : PerfOverlayModes.Number;
             }
+            else
+            {
+                var metric = PerfOverlayCatalog.Find(metricId)!;
+                mode = item.Show is { Length: > 0 } && Array.IndexOf(metric.Modes, item.Show) >= 0 ? item.Show : metric.DefaultMode;
+            }
+            var defaultLabel = metricId is null ? "" : PerfOverlayCatalog.Find(metricId)!.DefaultLabel;
 
             var id = item.Id?.Trim() ?? "";
             if (id.Length > MaxRowIdLength) id = id[..MaxRowIdLength];
@@ -339,7 +342,7 @@ public static partial class PerfOverlayRules
         if (s.Items is null) return false;
         foreach (var item in s.Items)
         {
-            if (item.Metric is not null && PerfOverlayCatalog.IsFpsMetric(item.Metric)) return true;
+            if (item.Sensor is null && item.Metric is not null && PerfOverlayCatalog.IsFpsMetric(item.Metric)) return true;
         }
         return false;
     }

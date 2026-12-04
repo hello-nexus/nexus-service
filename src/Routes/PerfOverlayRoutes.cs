@@ -250,22 +250,23 @@ public static class PerfOverlayRoutes
         var result = new List<PerfOverlayStateItem>();
         foreach (var item in items)
         {
-            var row = new PerfOverlayStateItem { Id = item.Id, Label = item.Label ?? "", Metric = item.Metric, Show = item.Show, Color = item.Color };
-            if (item.Metric is not null && PerfOverlayCatalog.Find(item.Metric) is { } metric)
-            {
-                row.Unit = metric.Unit;
-                row.SubLabel = metric.SubLabel;
-                row.Prefix = metric.Prefix;
-                row.Format = metric.Format;
-                row.Template = metric.Template;
-            }
-            else if (item.Sensor is not null)
+            // The effective source: a sensor when set, else the metric (Auto).
+            var row = new PerfOverlayStateItem { Id = item.Id, Label = item.Label ?? "", Metric = item.Sensor is null ? item.Metric : null, Show = item.Show, Color = item.Color };
+            if (item.Sensor is not null)
             {
                 var kind = PerfOverlaySensorKind.Of(sensorType?.Invoke(item.Sensor));
                 row.Unit = kind.Unit;
                 row.SubLabel = kind.Tag;
                 row.Format = kind.Format;
                 row.Template = kind.Template;
+            }
+            else if (item.Metric is not null && PerfOverlayCatalog.Find(item.Metric) is { } metric)
+            {
+                row.Unit = metric.Unit;
+                row.SubLabel = metric.SubLabel;
+                row.Prefix = metric.Prefix;
+                row.Format = metric.Format;
+                row.Template = metric.Template;
             }
             result.Add(row);
         }

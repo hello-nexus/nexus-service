@@ -100,14 +100,18 @@ public sealed class PerfOverlayFeed
         foreach (var item in items)
         {
             PerfOverlayReading reading;
-            if (item.Metric is { } metric)
+            if (item.Sensor is { } sensor)
+            {
+                reading = ReadSensor(sensor, tick);
+            }
+            else if (item.Metric is { } metric)
             {
                 if (!PerfOverlayCatalog.NeedsServiceRead(metric)) continue;
                 reading = PerfOverlayCatalog.IsFpsMetric(metric) ? FpsReading(metric, pacing) : PerfOverlayReadings.Read(metric, sources);
             }
             else
             {
-                reading = ReadSensor(item.Sensor!, tick);
+                continue;
             }
             reading.Id = item.Id;
             if (reading.V is not null || reading.Cores is not null)
@@ -152,7 +156,7 @@ public sealed class PerfOverlayFeed
             bool cpu = false, gpu = false, memory = false, cpuTemp = false, gpuTemp = false, fps = false, graph = false;
             foreach (var item in items)
             {
-                var id = item.Metric;
+                var id = item.Sensor is null ? item.Metric : null;
                 if (id is null) continue;
                 if (PerfOverlayCatalog.IsFpsMetric(id))
                 {

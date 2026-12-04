@@ -15,6 +15,7 @@ public sealed class PerfOverlaySettings
     public bool HideFromCapture { get; set; }
     /// <summary>"top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-center" | "bottom-right".</summary>
     public string Corner { get; set; } = "top-left";
+    /// <summary>Inward offset from the anchored edges in percent, 0 to 100; 100 is a quarter of the work-area width (X) or height (Y).</summary>
     public int OffsetX { get; set; }
     public int OffsetY { get; set; }
     public int ScalePercent { get; set; } = 100;
@@ -61,9 +62,9 @@ public sealed class PerfOverlayItem
     public string Id { get; set; } = "";
     /// <summary>The line label (up to 6 characters, may be empty for an unlabeled line); consecutive items with the same label share a line.</summary>
     public string? Label { get; set; }
-    /// <summary>A catalog metric id (frame stats, cpu.cores, the auto-resolved hardware metrics); null for a sensor item.</summary>
+    /// <summary>A catalog metric id (frame stats, cpu.cores, the auto-resolved hardware metrics): the Auto source, used when <see cref="Sensor"/> is null. At least one of the two is set.</summary>
     public string? Metric { get; set; }
-    /// <summary>A HardwareSensor id from any hardware; null for a metric item.</summary>
+    /// <summary>A HardwareSensor id from any hardware. When set it wins for the reading and <see cref="Metric"/> is only the Auto fallback; clearing it restores the metric.</summary>
     public string? Sensor { get; set; }
     /// <summary>"number" | "bar" | "graph"; the source decides which are allowed.</summary>
     public string Show { get; set; } = "number";

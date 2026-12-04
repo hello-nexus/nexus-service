@@ -48,7 +48,8 @@ public class PerfOverlayRulesTests
         });
         Assert.Equal("top-left", s.Corner);
         Assert.Equal(PerfOverlayRules.MaxScalePercent, s.ScalePercent);
-        Assert.Equal(PerfOverlayRules.MaxOffsetPx, s.OffsetX);
+        Assert.Equal(PerfOverlayRules.MaxOffsetPercent, s.OffsetX);
+        Assert.Equal(100, PerfOverlayRules.MaxOffsetPercent);
         Assert.Equal(0, s.OffsetY);
         Assert.Equal("stacked", s.Layout);
         Assert.Equal("medium", s.GraphSize);
@@ -119,16 +120,72 @@ public class PerfOverlayRulesTests
     }
 
     [Fact]
-    public void An_item_needs_exactly_one_source()
+    public void An_item_needs_at_least_one_source_and_keeps_both_when_both_are_valid()
     {
         var items = PerfOverlayRules.NormalizedItems(new[]
         {
-            new PerfOverlayItem { Id = "both", Label = "X", Metric = "fps", Sensor = "s/1" },
+            new PerfOverlayItem { Id = "both", Label = "X", Metric = "gpu.fan", Sensor = "s/1" },
             new PerfOverlayItem { Id = "none", Label = "X" },
             new PerfOverlayItem { Id = "unknown", Label = "X", Metric = "nonsense" },
-            new PerfOverlayItem { Id = "ok", Label = "X", Sensor = "s/1" },
+            new PerfOverlayItem { Id = "sensor", Label = "X", Sensor = "s/1" },
+            new PerfOverlayItem { Id = "metric", Label = "X", Metric = "fps" },
+            new PerfOverlayItem { Id = "badmetric", Label = "X", Metric = "nonsense", Sensor = "s/2" },
         });
-        Assert.Equal(new[] { "ok" }, Ids(items));
+        Assert.Equal(new[] { "both", "sensor", "metric", "badmetric" }, Ids(items));
+        Assert.Equal(("gpu.fan", "s/1"), (items[0].Metric, items[0].Sensor));
+        Assert.Equal((null, "s/1"), (items[1].Metric, items[1].Sensor));
+        Assert.Equal(("fps", null), (items[2].Metric, items[2].Sensor));
+        Assert.Equal((null, "s/2"), (items[3].Metric, items[3].Sensor));
+    }
+
+    [Fact]
+    public void Setting_a_sensor_on_a_metric_row_keeps_the_metric_and_clearing_it_returns_to_auto()
+    {
+        var applied = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "detailed" });
+        var fan = applied.Items!.Single(i => i.Metric == "gpu.fan");
+
+        var picked = PerfOverlayRoutes.Apply(applied, new PerfOverlaySettingsPatch
+        {
+            Items = applied.Items!.Select(i => i.Id == fan.Id ? new PerfOverlayItem { Id = i.Id, Label = i.Label, Metric = i.Metric, Sensor = "hub/fan2", Show = i.Show } : i).ToList(),
+        });
+        var row = picked.Items!.Single(i => i.Id == fan.Id);
+        Assert.Equal(("gpu.fan", "hub/fan2"), (row.Metric, row.Sensor));
+        Assert.Equal("GPU", row.Label);
+        Assert.Equal("hub/fan2", picked.PresetOverrides["detailed"].Items.Single(i => i.Id == fan.Id).Sensor);
+
+        var auto = PerfOverlayRoutes.Apply(picked, new PerfOverlaySettingsPatch
+        {
+            Items = picked.Items!.Select(i => i.Id == fan.Id ? new PerfOverlayItem { Id = i.Id, Label = i.Label, Metric = i.Metric, Sensor = null, Show = i.Show } : i).ToList(),
+        });
+        var back = auto.Items!.Single(i => i.Id == fan.Id);
+        Assert.Equal(("gpu.fan", null), (back.Metric, back.Sensor));
+        Assert.Empty(auto.PresetOverrides);
+    }
+
+    [Fact]
+    public void An_invalid_sensor_id_on_a_metric_row_is_dropped_and_the_row_stays_on_auto()
+    {
+        var items = PerfOverlayRules.NormalizedItems(new[]
+        {
+            new PerfOverlayItem { Id = "a", Label = "GPU", Metric = "gpu.fan", Sensor = new string('s', PerfOverlayRules.MaxSensorIdLength + 1), Show = "number" },
+            new PerfOverlayItem { Id = "b", Label = "GPU", Metric = "gpu.fan", Sensor = "", Show = "number" },
+        });
+        Assert.Equal(new[] { "a", "b" }, Ids(items));
+        Assert.All(items, i => Assert.Equal(("gpu.fan", null), (i.Metric, i.Sensor)));
+    }
+
+    [Fact]
+    public void The_modes_follow_the_effective_source_the_sensor_when_set_else_the_metric()
+    {
+        string? Type(string id) => id == "fan" ? "Fan" : id == "duty" ? "Control" : null;
+        var items = PerfOverlayRules.NormalizedItems(new[]
+        {
+            new PerfOverlayItem { Id = "a", Label = "GPU", Metric = "gpu.load", Sensor = "fan", Show = "bar" },
+            new PerfOverlayItem { Id = "b", Label = "GPU", Metric = "gpu.hotspot", Sensor = "duty", Show = "bar" },
+            new PerfOverlayItem { Id = "c", Label = "GPU", Metric = "gpu.hotspot", Show = "graph" },
+            new PerfOverlayItem { Id = "d", Label = "GPU", Metric = "gpu.hotspot", Sensor = "fan", Show = "graph" },
+        }, Type);
+        Assert.Equal(new[] { "number", "bar", "number", "graph" }, items.Select(i => i.Show));
     }
 
     [Fact]
@@ -854,6 +911,17 @@ public class PerfOverlayRulesTests
         var time = state.Items.Single(i => i.Id == "system.time");
         Assert.Equal(("", "time", "00:00"), (time.Label, time.Format, time.Template));
         Assert.False(PerfOverlayRoutes.State(applied).Editing);
+    }
+
+    [Fact]
+    public void A_row_with_both_sources_describes_itself_by_the_sensor_and_back_on_auto_by_the_metric()
+    {
+        string? Type(string id) => id == "fan" ? "Fan" : null;
+        var both = new List<PerfOverlayItem> { new() { Id = "a", Label = "GPU", Metric = "gpu.temp", Sensor = "fan", Show = "number" } };
+        var withSensor = PerfOverlayRoutes.StateItems(both, Type).Single();
+        Assert.Equal((null, "RPM", "FAN", "whole"), (withSensor.Metric, withSensor.Unit, withSensor.SubLabel, withSensor.Format));
+        var auto = PerfOverlayRoutes.StateItems(new[] { new PerfOverlayItem { Id = "a", Label = "GPU", Metric = "gpu.temp", Show = "number" } }, Type).Single();
+        Assert.Equal(("gpu.temp", "°C", "TEMP"), (auto.Metric, auto.Unit, auto.SubLabel));
     }
 
     [Fact]
