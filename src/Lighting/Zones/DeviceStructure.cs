@@ -37,6 +37,8 @@ public sealed class StructureSegment
     public float[]? DefaultU { get; set; }
     /// <summary>Paired with <see cref="DefaultU"/>.</summary>
     public float[]? DefaultV { get; set; }
+    /// <summary>Provider-authored canvas aspect for the stock layout; null or non-positive means none.</summary>
+    public float? DefaultAspectRatio { get; set; }
 }
 
 /// <summary>

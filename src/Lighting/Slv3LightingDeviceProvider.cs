@@ -447,6 +447,33 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
 
     private static string StrimerDeviceKeyFor(byte devType) => $"{StrimerDeviceKeyPrefix}-{devType}";
 
+    /// <summary>
+    /// Stock layout of a Strimer from its catalog product, so a cable whose
+    /// applied mapping was dropped by a zone reset or save still resets to the
+    /// product grid instead of one linear row. Unchanged when the product is
+    /// unknown or its LED count differs from the cable's.
+    /// </summary>
+    internal static void ApplyCatalogDefaults(StructureSegment segment, string productKey, int ledCount)
+    {
+        var artifact = BuiltInMappingsCatalog.Find(productKey);
+        var zone = artifact is null ? null : LedLayoutResolver.SelectZone(artifact, 0);
+        if (zone is null || (zone.LedCount ?? 0) != ledCount) return;
+        var u = new float[ledCount];
+        var v = new float[ledCount];
+        var seen = 0;
+        foreach (var led in zone.Leds)
+        {
+            if (led.I < 0 || led.I >= ledCount) continue;
+            u[led.I] = led.U;
+            v[led.I] = led.V;
+            seen++;
+        }
+        if (seen != ledCount) return;
+        segment.DefaultU = u;
+        segment.DefaultV = v;
+        if (zone.AspectRatio is > 0f and var ar) segment.DefaultAspectRatio = ar;
+    }
+
     /// <summary>Whole-cable LED count for a Strimer dev_type; 0 when the geometry is unknown.</summary>
     internal static int StrimerLedCountFor(byte devType)
     {
@@ -570,7 +597,7 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
             Name = "Lian Li Wireless",
             DeviceKey = deviceKey,
         };
-        structure.Segments.Add(new StructureSegment
+        var segment = new StructureSegment
         {
             Index = 0,
             Name = model,
@@ -579,7 +606,9 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
             Resizable = false,
             MaxLedCount = ledCount,
             ZoneType = "linear",
-        });
+        };
+        ApplyCatalogDefaults(segment, StrimerProductKeyFor((byte)fan.DevType), ledCount);
+        structure.Segments.Add(segment);
         structure.DefaultZones.Add(new DefaultZoneDef
         {
             Id = $"{deviceId}:strimer",

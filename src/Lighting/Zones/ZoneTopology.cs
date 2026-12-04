@@ -168,7 +168,7 @@ public sealed class ZoneTopology
             (defU, defV) = _contributorLayouts.GetDefaults(zone.Id);
         }
         var seeded = LedLayoutResolver.ResolveSeeded(zone.Id, zone.FrameLedCount, defU, defV, settings,
-            ZoneResolution.ContextOf(structure, zone));
+            ZoneResolution.ContextOf(structure, zone), ZoneResolution.DefaultAspect(structure, zone));
         return new CardResolution { Layout = seeded };
     }
 
