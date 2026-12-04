@@ -40,6 +40,9 @@ public sealed class PerfOverlaySettings
     /// <summary>The user's edits to a built-in preset, keyed by its id; absent means the built-in as shipped. Holds on items only.</summary>
     public Dictionary<string, PerfOverlayLook> PresetOverrides { get; set; } = new();
 
+    /// <summary>The user's names for built-in presets, keyed by id; absent means the dashboard's localized default.</summary>
+    public Dictionary<string, string> PresetNames { get; set; } = new();
+
     // First version's row switches. Read once to derive Items, never written again.
     public bool? ShowGpu { get; set; }
     public bool? ShowCpu { get; set; }
@@ -50,15 +53,22 @@ public sealed class PerfOverlaySettings
     public bool? ShowPower { get; set; }
 }
 
-/// <summary>One metric of the overlay: a catalog id and how it is drawn. Also the wire shape.</summary>
+/// <summary>One shown line item: a label and exactly one source (a catalog metric or a hardware sensor id). Also the wire shape.</summary>
 public sealed class PerfOverlayItem
 {
+    /// <summary>A short stable row id, unique within the list.</summary>
     public string Id { get; set; } = "";
-    /// <summary>"number" | "bar" | "graph"; the catalog lists the modes each metric allows.</summary>
+    /// <summary>The line label (up to 6 characters, may be empty for an unlabeled line); consecutive items with the same label share a line.</summary>
+    public string? Label { get; set; }
+    /// <summary>A catalog metric id (frame stats, cpu.cores, the auto-resolved hardware metrics); null for a sensor item.</summary>
+    public string? Metric { get; set; }
+    /// <summary>A HardwareSensor id from any hardware; null for a metric item.</summary>
+    public string? Sensor { get; set; }
+    /// <summary>"number" | "bar" | "graph"; the source decides which are allowed.</summary>
     public string Show { get; set; } = "number";
     /// <summary>"#RRGGBB"; null draws with the look's value color.</summary>
     public string? Color { get; set; }
-    /// <summary>Whether the overlay shows it. Null (a list written before the flag existed) reads as on.</summary>
+    /// <summary>Read only from a list written by an earlier dev build (an entry with on:false is dropped); never written.</summary>
     public bool? On { get; set; }
 }
 

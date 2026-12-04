@@ -4,6 +4,7 @@ using Nexus.Service.Activity;
 using Nexus.Service.Fps;
 using Nexus.Service.Games;
 using Nexus.Service.Models.PerfOverlay;
+using Nexus.Service.Models.Sensors;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sensors;
 
@@ -18,6 +19,9 @@ public sealed class PerfOverlayFeed
     public static readonly TimeSpan StatsWindow = TimeSpan.FromSeconds(10);
 
     private readonly ISensorProvider _sensors;
+
+    /// <summary>Where every hardware sensor id lives; shared by the sources list, state units and the per-tick reads.</summary>
+    public PerfOverlaySensorIndex SensorIndex { get; }
     private readonly IFpsProvider _fps;
     private readonly IConfigStore _store;
     private readonly IFocusDetailsProvider? _focus;
@@ -32,6 +36,7 @@ public sealed class PerfOverlayFeed
         IFocusDetailsProvider? focus = null, GameCatalog? catalog = null)
     {
         _sensors = sensors;
+        SensorIndex = new PerfOverlaySensorIndex(sensors);
         _fps = fps;
         _store = store;
         _focus = focus;
@@ -62,10 +67,10 @@ public sealed class PerfOverlayFeed
             return response;
 
         response.Game = FocusedIsGame();
-        var items = PerfOverlayRules.OnItems(s.Items);
+        var items = s.Items!;
         var needs = Needs.Of(items);
 
-        // Only what a configured item shows is read; an unread list stays null.
+        // Only what a shown item uses is read; an unread list stays null.
         var cpu = needs.Cpu ? _sensors.GetCpuSensors() : null;
         var gpu = needs.Gpu ? SummarySensors.PrimaryGpu(_sensors) : null;
         var memory = needs.Memory ? _sensors.GetMemorySensors() : null;
@@ -91,17 +96,45 @@ public sealed class PerfOverlayFeed
             response.MedianMs = Round(pacing.MedianMs, 2);
         }
 
+        Dictionary<string, IReadOnlyList<HardwareSensor>?>? sourceLists = null;
+        SensorExtras? extras = null;
         foreach (var item in items)
         {
-            if (!PerfOverlayCatalog.NeedsServiceRead(item.Id))
-                continue;
-            var reading = PerfOverlayCatalog.IsFpsMetric(item.Id)
-                ? FpsReading(item.Id, pacing)
-                : PerfOverlayReadings.Read(item.Id, sources);
+            PerfOverlayReading reading;
+            if (item.Metric is { } metric)
+            {
+                if (!PerfOverlayCatalog.NeedsServiceRead(metric)) continue;
+                reading = PerfOverlayCatalog.IsFpsMetric(metric) ? FpsReading(metric, pacing) : PerfOverlayReadings.Read(metric, sources);
+            }
+            else
+            {
+                reading = ReadSensor(item.Sensor!, ref sourceLists, ref extras);
+            }
+            reading.Id = item.Id;
             if (reading.V is not null || reading.Cores is not null)
                 response.Items.Add(reading);
         }
         return response;
+    }
+
+    private PerfOverlayReading ReadSensor(string sensorId, ref Dictionary<string, IReadOnlyList<HardwareSensor>?>? lists, ref SensorExtras? extras)
+    {
+        var reading = new PerfOverlayReading();
+        if (SensorIndex.Find(sensorId) is not { } entry) return reading;
+        lists ??= new Dictionary<string, IReadOnlyList<HardwareSensor>?>(StringComparer.Ordinal);
+        if (!lists.TryGetValue(entry.SourceKey, out var list))
+        {
+            list = SensorIndex.ReadSource(entry.SourceKey, ref extras);
+            lists[entry.SourceKey] = list;
+        }
+        if (list is null) return reading;
+        foreach (var sensor in list)
+        {
+            if (sensor.Id != sensorId) continue;
+            reading.V = PerfOverlayReadings.SensorValue(sensor);
+            break;
+        }
+        return reading;
     }
 
     private static PerfOverlayReading FpsReading(string id, FramePacing? pacing) => new()
@@ -127,28 +160,98 @@ public sealed class PerfOverlayFeed
             bool cpu = false, gpu = false, memory = false, cpuTemp = false, gpuTemp = false, fps = false, graph = false;
             foreach (var item in items)
             {
-                if (PerfOverlayCatalog.IsFpsMetric(item.Id))
+                var id = item.Metric;
+                if (id is null) continue;
+                if (PerfOverlayCatalog.IsFpsMetric(id))
                 {
                     fps = true;
-                    graph |= item.Id == PerfOverlayCatalog.FrametimeId && item.Show == PerfOverlayModes.Graph;
+                    graph |= id == PerfOverlayCatalog.FrametimeId && item.Show == PerfOverlayModes.Graph;
                 }
-                else if (item.Id.StartsWith("cpu.", StringComparison.Ordinal))
+                else if (id.StartsWith("cpu.", StringComparison.Ordinal))
                 {
                     cpu = true;
-                    cpuTemp |= item.Id == "cpu.temp";
+                    cpuTemp |= id == "cpu.temp";
                 }
-                else if (item.Id.StartsWith("gpu.", StringComparison.Ordinal))
+                else if (id.StartsWith("gpu.", StringComparison.Ordinal))
                 {
                     gpu = true;
-                    gpuTemp |= item.Id == "gpu.temp";
+                    gpuTemp |= id == "gpu.temp";
                 }
-                else if (item.Id == "ram.used")
+                else if (id == "ram.used")
                 {
                     memory = true;
                 }
             }
             return new Needs(cpu, gpu, memory, cpuTemp, gpuTemp, fps, graph);
         }
+    }
+
+    /// <summary>The sensor-type lookup for a settings block; builds the id dictionary once first when a sensor item exists.</summary>
+    public Func<string, string?> SensorTypeFor(PerfOverlaySettings stored)
+    {
+        if (stored.Items is not null)
+        {
+            foreach (var item in stored.Items)
+            {
+                if (item?.Sensor is { Length: > 0 })
+                {
+                    SensorIndex.EnsureBuilt();
+                    break;
+                }
+            }
+        }
+        return SensorIndex.TypeOf;
+    }
+
+    /// <summary>Everything the picker offers: frame stats, smart metrics with what they resolve to now, and every hardware sensor. Walks the hardware, so only on demand.</summary>
+    public PerfOverlaySourcesResponse ReadSources()
+    {
+        var hardware = SensorIndex.Rebuild();
+        var response = new PerfOverlaySourcesResponse();
+        var availability = Availability();
+        IReadOnlyList<HardwareSensor>? cpu = null, memory = null, gpuSensors = null;
+        var primary = SummarySensors.PrimaryGpu(_sensors);
+        foreach (var h in hardware)
+        {
+            if (h.Key == "cpu") cpu = h.Sensors;
+            else if (h.Key == "mem") memory = h.Sensors;
+            else if (primary is not null && h.Key == "gpu:" + primary.Id) gpuSensors = h.Sensors;
+        }
+        var sources = new PerfOverlayReadings.Sources(cpu, gpuSensors, memory, default, default);
+        foreach (var metric in PerfOverlayCatalog.All)
+        {
+            var entry = new PerfOverlayMetricSource
+            {
+                Metric = metric.Id,
+                Name = metric.Name,
+                Group = metric.Group,
+                Unit = metric.Unit,
+                Modes = metric.Modes,
+                Available = !availability.TryGetValue(metric.Id, out var ok) || ok,
+                ResolvedName = PerfOverlayReadings.ResolvedName(metric.Id, sources),
+            };
+            if (metric.Group == "fps") response.Frame.Add(entry);
+            else response.Metrics.Add(entry);
+        }
+        foreach (var h in hardware)
+        {
+            var source = new PerfOverlayHardwareSource { Id = h.Key, Name = h.Name, Kind = h.Kind, Group = HardwareGroup(h) };
+            foreach (var sensor in h.Sensors)
+            {
+                var kind = PerfOverlaySensorKind.Of(sensor.Type);
+                source.Sensors.Add(new PerfOverlaySensorSource { Id = sensor.Id, Name = sensor.Name, Type = sensor.Type, Unit = kind.Unit, Modes = kind.Modes });
+            }
+            response.Hardware.Add(source);
+        }
+        return response;
+    }
+
+    private static string HardwareGroup(PerfOverlayHardware h)
+    {
+        var group = h.Kind switch { "cpu" => "CPU", "gpu" => "GPU", "memory" => "RAM", "motherboard" => "MB", "storage" => "DISK", "network" => "NET", _ => "" };
+        if (group.Length > 0) return group;
+        var name = (h.Name ?? "").Trim().ToUpperInvariant();
+        return name.Length > PerfOverlayRules.MaxLabelLength ? name[..PerfOverlayRules.MaxLabelLength].TrimEnd() : name;
     }
 
     private const long AvailabilityTtlMs = 60_000;

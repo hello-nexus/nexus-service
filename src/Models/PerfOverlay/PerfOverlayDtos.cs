@@ -61,10 +61,30 @@ public sealed class PerfOverlayStateDto
     public string PlateColor { get; set; } = "#000000";
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
-    /// <summary>Only the on items, in order.</summary>
-    public List<PerfOverlayItem> Items { get; set; } = new();
+    /// <summary>The shown items in order, each with what the overlay needs to draw it.</summary>
+    public List<PerfOverlayStateItem> Items { get; set; } = new();
     /// <summary>The Customize modal holds the editing lease: the overlay draws placeholders for items without a reading.</summary>
     public bool Editing { get; set; }
+}
+
+/// <summary>One shown item of /overlay/state: the row id readings are keyed by, plus label, unit, tags and text format.</summary>
+public sealed class PerfOverlayStateItem
+{
+    public string Id { get; set; } = "";
+    public string Label { get; set; } = "";
+    /// <summary>The catalog metric id for a metric item (the overlay treats frametime, cpu.cores and system.time specially); null for a sensor item.</summary>
+    public string? Metric { get; set; }
+    public string Show { get; set; } = "number";
+    public string? Color { get; set; }
+    public string Unit { get; set; } = "";
+    /// <summary>The short tag a bar or graph line carries before its track.</summary>
+    public string SubLabel { get; set; } = "";
+    /// <summary>A small muted word before the value (HOT, MEM).</summary>
+    public string Prefix { get; set; } = "";
+    /// <summary>"whole" | "percent" | "tenths" | "hundredths" | "time".</summary>
+    public string Format { get; set; } = "whole";
+    /// <summary>The widest text the value column reserves.</summary>
+    public string Template { get; set; } = "9999";
 }
 
 /// <summary>GET /perf-overlay: the stored settings plus what this machine supports.</summary>
@@ -90,6 +110,8 @@ public sealed class PerfOverlaySettingsResponse
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
     public List<PerfOverlayItem> Items { get; set; } = new();
+    /// <summary>Which tabs differ from the selected built-in's shipped values (position from the global defaults); always false for data and look on a saved preset.</summary>
+    public PerfOverlayResettable Resettable { get; set; } = new();
     public List<PerfOverlayCatalogEntry> Catalog { get; set; } = new();
     public List<PerfOverlayPresetDto> Presets { get; set; } = new();
 }
@@ -107,10 +129,8 @@ public sealed class PerfOverlayPresetDto
 {
     public string Id { get; set; } = "";
     public bool BuiltIn { get; set; }
-    /// <summary>Null for a built-in, whose name the dashboard localizes from the id.</summary>
+    /// <summary>Null for a built-in the user has not renamed (the dashboard localizes its name from the id).</summary>
     public string? Name { get; set; }
-    /// <summary>A built-in whose stored override differs from the shipped look; always false for a saved preset.</summary>
-    public bool Customized { get; set; }
     /// <summary>The effective look: a built-in's override if it has one, else the built-in. Items are the on ones only.</summary>
     public PerfOverlayLook Config { get; set; } = new();
 }
@@ -138,6 +158,59 @@ public sealed class PerfOverlaySettingsPatch
     public string? GraphSize { get; set; }
     /// <summary>Replaces the whole list.</summary>
     public List<PerfOverlayItem>? Items { get; set; }
+}
+
+public sealed class PerfOverlayResettable
+{
+    public bool Data { get; set; }
+    public bool Look { get; set; }
+    public bool Position { get; set; }
+}
+
+/// <summary>POST /perf-overlay/reset.</summary>
+public sealed class PerfOverlayResetBody
+{
+    /// <summary>"data" | "look" | "position".</summary>
+    public string? Part { get; set; }
+}
+
+/// <summary>GET /perf-overlay/sources: everything the picker can offer, read on demand.</summary>
+public sealed class PerfOverlaySourcesResponse
+{
+    public List<PerfOverlayMetricSource> Frame { get; set; } = new();
+    public List<PerfOverlayMetricSource> Metrics { get; set; } = new();
+    public List<PerfOverlayHardwareSource> Hardware { get; set; } = new();
+}
+
+public sealed class PerfOverlayMetricSource
+{
+    public string Metric { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Group { get; set; } = "";
+    public string Unit { get; set; } = "";
+    public string[] Modes { get; set; } = System.Array.Empty<string>();
+    public bool Available { get; set; }
+    /// <summary>For a smart metric, the sensor it resolves to right now.</summary>
+    public string? ResolvedName { get; set; }
+}
+
+public sealed class PerfOverlayHardwareSource
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Kind { get; set; } = "";
+    /// <summary>The short group a new item's label starts with: GPU, CPU, RAM, MB, DISK, NET, else the first 6 characters of the name.</summary>
+    public string Group { get; set; } = "";
+    public List<PerfOverlaySensorSource> Sensors { get; set; } = new();
+}
+
+public sealed class PerfOverlaySensorSource
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Type { get; set; } = "";
+    public string Unit { get; set; } = "";
+    public string[] Modes { get; set; } = System.Array.Empty<string>();
 }
 
 /// <summary>POST /perf-overlay/editing: the Customize modal's lease heartbeat.</summary>

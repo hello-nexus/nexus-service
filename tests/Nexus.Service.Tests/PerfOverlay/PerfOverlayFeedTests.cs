@@ -197,6 +197,126 @@ public class PerfOverlayFeedTests
         Assert.False(feed.Read(10).Game);
     }
 
+    private static void ShowItems(Store store, params PerfOverlayItem[] items) => store.Update(s =>
+    {
+        s.PerfOverlay.Enabled = true;
+        s.PerfOverlay.Items = items.ToList();
+    });
+
+    private static PerfOverlayItem Sensor(string row, string sensor, string show = "number") => new() { Id = row, Label = "X", Sensor = sensor, Show = show };
+
+    [Fact]
+    public void A_sensor_item_reads_its_value_keyed_by_the_row_id_from_only_its_source()
+    {
+        var (feed, _, store, sensors) = Build();
+        ShowItems(store, Sensor("row-a", "cpu/load"));
+        feed.Read(10);
+        var cpu = sensors.CpuSensorReads;
+        var mem = sensors.MemorySensorReads;
+        var gpu = sensors.GpuReads;
+        var r = feed.Read(10);
+        var reading = Assert.Single(r.Items);
+        Assert.Equal("row-a", reading.Id);
+        Assert.Equal(42, reading.V);
+        Assert.Equal(cpu + 1, sensors.CpuSensorReads);
+        Assert.Equal(mem, sensors.MemorySensorReads);
+        Assert.Equal(gpu, sensors.GpuReads);
+    }
+
+    [Fact]
+    public void A_sensor_from_memory_and_one_from_the_cpu_read_one_list_each_once_per_tick()
+    {
+        var (feed, _, store, sensors) = Build();
+        ShowItems(store, Sensor("a", "cpu/load"), Sensor("b", "mem/usage"), Sensor("c", "cpu/load"));
+        feed.Read(10);
+        var cpuBefore = sensors.CpuSensorReads;
+        var memBefore = sensors.MemorySensorReads;
+        var r = feed.Read(10);
+        Assert.Equal(new[] { "a", "b", "c" }, r.Items.Select(i => i.Id));
+        Assert.Equal(cpuBefore + 1, sensors.CpuSensorReads);
+        Assert.Equal(memBefore + 1, sensors.MemorySensorReads);
+        Assert.Equal(30, r.Items[1].V);
+    }
+
+    [Fact]
+    public void An_unknown_sensor_has_no_reading_and_does_not_rebuild_the_index_on_every_tick()
+    {
+        var (feed, _, store, sensors) = Build();
+        ShowItems(store, Sensor("a", "ghost/1"));
+        Assert.Empty(feed.Read(10).Items);
+        var extrasAfterFirst = sensors.ExtrasReads;
+        for (var i = 0; i < 5; i++) Assert.Empty(feed.Read(10).Items);
+        Assert.Equal(extrasAfterFirst, sensors.ExtrasReads);
+    }
+
+    [Fact]
+    public void A_known_sensor_never_walks_the_hardware_again()
+    {
+        var (feed, _, store, sensors) = Build();
+        ShowItems(store, Sensor("a", "cpu/load"));
+        feed.Read(10);
+        var extras = sensors.ExtrasReads;
+        for (var i = 0; i < 5; i++) feed.Read(10);
+        Assert.Equal(extras, sensors.ExtrasReads);
+    }
+
+    [Fact]
+    public void Throughput_is_reported_in_megabytes_per_second()
+    {
+        var sensors = new StubSensorProvider
+        {
+            CpuSensors = new[] { new HardwareSensor { Id = "net/up", Name = "Upload", Type = "Throughput", Value = 2_500_000 } },
+        };
+        var store = new Store();
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
+        ShowItems(store, Sensor("n", "net/up"));
+        Assert.Equal(2.5, feed.Read(10).Items.Single().V);
+    }
+
+    [Fact]
+    public void Sensor_items_and_fps_demand_do_not_interfere()
+    {
+        var (feed, fps, store, _) = Build();
+        ShowItems(store, Sensor("a", "cpu/load"));
+        feed.Read(10);
+        Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
+        Assert.Equal(-1, fps.LastGraphFrames);
+    }
+
+    [Fact]
+    public void The_sources_list_has_frame_stats_smart_metrics_with_what_they_resolve_to_and_every_sensor_by_hardware()
+    {
+        var (feed, _, _, _) = Build();
+        var sources = feed.ReadSources();
+        Assert.Equal(new[] { "fps", "fps.low1", "fps.avg", "frametime" }, sources.Frame.Select(m => m.Metric));
+        Assert.DoesNotContain(sources.Metrics, m => m.Metric.StartsWith("fps"));
+        var temp = sources.Metrics.Single(m => m.Metric == "gpu.temp");
+        Assert.Equal("GPU Core", temp.ResolvedName);
+        Assert.Equal("°C", temp.Unit);
+        Assert.Null(sources.Metrics.Single(m => m.Metric == "gpu.fan").ResolvedName);
+        var cpu = sources.Hardware.Single(h => h.Id == "cpu");
+        Assert.Equal("CPU", cpu.Group);
+        var load = cpu.Sensors.Single(x => x.Id == "cpu/load");
+        Assert.Equal(("Load", "%"), (load.Type, load.Unit));
+        Assert.Contains("bar", load.Modes);
+        Assert.Contains(sources.Hardware, h => h.Id == "gpu:dgpu" && h.Group == "GPU");
+        Assert.Contains(sources.Hardware, h => h.Id == "mem" && h.Group == "RAM");
+    }
+
+    [Fact]
+    public void The_sensor_type_lookup_builds_the_index_once_when_a_sensor_item_exists()
+    {
+        var (feed, _, _, sensors) = Build();
+        var none = feed.SensorTypeFor(new PerfOverlaySettings { Items = new List<PerfOverlayItem> { new() { Id = "a", Metric = "fps" } } });
+        Assert.Equal(0, sensors.ExtrasReads);
+        Assert.Null(none("cpu/load"));
+        var lookup = feed.SensorTypeFor(new PerfOverlaySettings { Items = new List<PerfOverlayItem> { new() { Id = "a", Sensor = "cpu/load" } } });
+        Assert.Equal("Load", lookup("cpu/load"));
+        Assert.Equal(1, sensors.ExtrasReads);
+        feed.SensorTypeFor(new PerfOverlaySettings { Items = new List<PerfOverlayItem> { new() { Id = "a", Sensor = "cpu/load" } } });
+        Assert.Equal(1, sensors.ExtrasReads);
+    }
+
     [Fact]
     public void Availability_follows_the_sensors_and_is_cached()
     {

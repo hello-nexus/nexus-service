@@ -401,6 +401,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayPresetBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayEditingBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayResetBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySourcesResponse))]
 [JsonSerializable(typeof(Nexus.Service.Persistence.PerfOverlayItem))]
 [JsonSerializable(typeof(Nexus.Service.Persistence.PerfOverlayLook))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.IdentifyDisplaysBody))]

@@ -28,12 +28,13 @@ public static partial class PerfOverlayRules
     /// The look always belongs to the selected preset: a look that differs from it is stored into that preset (a built-in's
     /// override, or the saved preset), which also migrates the retired "custom" selection to <c>standard</c>.
     /// </summary>
-    public static PerfOverlaySettings Normalized(PerfOverlaySettings? source)
+    public static PerfOverlaySettings Normalized(PerfOverlaySettings? source, Func<string, string?>? sensorType = null)
     {
         var s = source ?? new PerfOverlaySettings();
         var saved = NormalizedSaved(s.SavedPresets);
         var overrides = NormalizedOverrides(s.PresetOverrides);
-        var look = s.Items is null ? MigratedLook(s) : NormalizedLook(LookOf(s));
+        var names = NormalizedNames(s.PresetNames);
+        var look = s.Items is null ? MigratedLook(s) : NormalizedLook(LookOf(s), sensorType);
         var preset = s.Items is null ? MigratedPresetId(s) : s.Preset ?? "";
         if (preset == PerfOverlayPresets.LegacyCustom)
         {
@@ -67,6 +68,7 @@ public static partial class PerfOverlayRules
             Items = look.Items,
             SavedPresets = saved,
             PresetOverrides = overrides,
+            PresetNames = names,
         };
     }
 
@@ -76,11 +78,24 @@ public static partial class PerfOverlayRules
         if (PerfOverlayPresets.BuiltIn(preset) is { } builtIn)
         {
             if (SameLook(look, builtIn)) overrides.Remove(preset);
-            else if (!overrides.TryGetValue(preset, out var current) || !SameLook(look, current)) overrides[preset] = Compact(look);
+            else if (!overrides.TryGetValue(preset, out var current) || !SameLook(look, current)) overrides[preset] = NormalizedLook(look);
             return;
         }
         var target = saved.Find(p => p.Id == preset);
-        if (target is not null && !SameLook(look, target.Config)) target.Config = Compact(look);
+        if (target is not null && !SameLook(look, target.Config)) target.Config = NormalizedLook(look);
+    }
+
+    /// <summary>A built-in's custom name when it is a valid name that differs from the id; the id itself is the default and is never stored.</summary>
+    private static Dictionary<string, string> NormalizedNames(Dictionary<string, string>? source)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (source is null) return result;
+        foreach (var id in PerfOverlayPresets.BuiltInIds)
+        {
+            if (source.TryGetValue(id, out var raw) && CleanName(raw) is { } name && !string.Equals(name, id, StringComparison.OrdinalIgnoreCase))
+                result[id] = name;
+        }
+        return result;
     }
 
     private static Dictionary<string, PerfOverlayLook> NormalizedOverrides(Dictionary<string, PerfOverlayLook>? source)
@@ -90,7 +105,7 @@ public static partial class PerfOverlayRules
         foreach (var id in PerfOverlayPresets.BuiltInIds)
         {
             if (!source.TryGetValue(id, out var look) || look is null) continue;
-            var compact = Compact(look);
+            var compact = NormalizedLook(look);
             if (!SameLook(compact, PerfOverlayPresets.BuiltIn(id)!)) result[id] = compact;
         }
         return result;
@@ -127,13 +142,13 @@ public static partial class PerfOverlayRules
         s.GraphSize = l.GraphSize;
     }
 
-    public static PerfOverlayLook NormalizedLook(PerfOverlayLook? source)
+    public static PerfOverlayLook NormalizedLook(PerfOverlayLook? source, Func<string, string?>? sensorType = null)
     {
         var l = source ?? new PerfOverlayLook();
         return new PerfOverlayLook
         {
             Layout = Array.IndexOf(Layouts, l.Layout) >= 0 ? l.Layout : Layouts[0],
-            Items = NormalizedItems(l.Items),
+            Items = NormalizedItems(l.Items, sensorType),
             ValueColor = Color(l.ValueColor) ?? PerfOverlayPresets.DefaultValueColor,
             LabelColor = Color(l.LabelColor) ?? PerfOverlayPresets.DefaultLabelColor,
             Outline = l.Outline,
@@ -145,54 +160,80 @@ public static partial class PerfOverlayRules
         };
     }
 
+    public const int MaxItems = 32;
+    public const int MaxLabelLength = 6;
+    public const int MaxRowIdLength = 24;
+    public const int MaxSensorIdLength = 256;
+
     /// <summary>
-    /// The full catalog in the user's order: unknown ids and repeats are dropped, a mode the metric does not allow falls back to its default (position, color and on flag kept), and every
-    /// catalog id missing from the list is appended off with its default mode. An entry without an on flag reads as on.
+    /// The shown items in order, at most <see cref="MaxItems"/>. An item needs a row id (made up when missing) and exactly one
+    /// source: a catalog metric or a sensor id. A mode the source does not allow falls back to number or the metric's default.
+    /// <paramref name="sensorType"/> maps a sensor id to its type where known (null when not), so bars stay on percent sensors.
+    /// An entry from an earlier dev build (a bare metric id, or on:false) is migrated here.
     /// </summary>
-    public static List<PerfOverlayItem> NormalizedItems(IEnumerable<PerfOverlayItem?>? items)
+    public static List<PerfOverlayItem> NormalizedItems(IEnumerable<PerfOverlayItem?>? items, Func<string, string?>? sensorType = null)
     {
         var result = new List<PerfOverlayItem>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in items ?? Array.Empty<PerfOverlayItem?>())
         {
-            if (item is null || PerfOverlayCatalog.Find(item.Id) is not { } metric) continue;
-            if (!seen.Add(metric.Id)) continue;
-            var mode = item.Show is { Length: > 0 } && Array.IndexOf(metric.Modes, item.Show) >= 0 ? item.Show : metric.DefaultMode;
-            result.Add(new PerfOverlayItem { Id = metric.Id, Show = mode, Color = Color(item.Color), On = item.On ?? true });
-        }
-        foreach (var metric in PerfOverlayCatalog.All)
-        {
-            if (seen.Contains(metric.Id)) continue;
-            result.Add(new PerfOverlayItem { Id = metric.Id, Show = metric.DefaultMode, On = false });
+            if (result.Count >= MaxItems) break;
+            if (item is null || item.On == false) continue;
+            var metricId = item.Metric is { Length: > 0 } ? item.Metric : null;
+            var sensorId = item.Sensor is { Length: > 0 } ? item.Sensor : null;
+            // A list from the first customization builds named only the metric, in the row id.
+            if (metricId is null && sensorId is null && PerfOverlayCatalog.Find(item.Id) is not null) metricId = item.Id;
+            if ((metricId is null) == (sensorId is null)) continue;
+
+            string mode;
+            string defaultLabel = "";
+            if (metricId is not null)
+            {
+                if (PerfOverlayCatalog.Find(metricId) is not { } metric) continue;
+                defaultLabel = metric.DefaultLabel;
+                mode = item.Show is { Length: > 0 } && Array.IndexOf(metric.Modes, item.Show) >= 0 ? item.Show : metric.DefaultMode;
+            }
+            else
+            {
+                if (sensorId!.Length > MaxSensorIdLength) continue;
+                mode = item.Show is PerfOverlayModes.Number or PerfOverlayModes.Graph ? item.Show
+                    : item.Show == PerfOverlayModes.Bar && (sensorType?.Invoke(sensorId) is not { } type || PerfOverlaySensorKind.Of(type).Percent) ? PerfOverlayModes.Bar
+                    : PerfOverlayModes.Number;
+            }
+
+            var id = item.Id?.Trim() ?? "";
+            if (id.Length > MaxRowIdLength) id = id[..MaxRowIdLength];
+            if (id.Length == 0) id = (metricId ?? "s") + "-" + (result.Count + 1);
+            if (!seen.Add(id)) continue;
+            result.Add(new PerfOverlayItem
+            {
+                Id = id,
+                Label = item.Label is null ? defaultLabel : CleanLabel(item.Label),
+                Metric = metricId,
+                Sensor = sensorId,
+                Show = mode,
+                Color = Color(item.Color),
+            });
         }
         return result;
     }
 
-    public static bool IsOn(PerfOverlayItem item) => item.On != false;
-
-    /// <summary>The items the overlay shows, in order.</summary>
-    public static List<PerfOverlayItem> OnItems(IEnumerable<PerfOverlayItem>? items)
+    /// <summary>A trimmed label of at most <see cref="MaxLabelLength"/> characters with control characters removed; empty is allowed (an unlabeled line).</summary>
+    public static string CleanLabel(string? label)
     {
-        var result = new List<PerfOverlayItem>();
-        foreach (var item in items ?? Array.Empty<PerfOverlayItem>())
+        var clean = new System.Text.StringBuilder();
+        foreach (var c in (label ?? "").Trim())
         {
-            if (IsOn(item)) result.Add(new PerfOverlayItem { Id = item.Id, Show = item.Show, Color = item.Color, On = true });
+            if (!char.IsControl(c)) clean.Append(c);
         }
-        return result;
-    }
-
-    /// <summary>A look carrying only its on items, the compact form presets are stored and listed in.</summary>
-    public static PerfOverlayLook Compact(PerfOverlayLook look)
-    {
-        var copy = NormalizedLook(look);
-        copy.Items = OnItems(copy.Items);
-        return copy;
+        var text = clean.ToString().Trim();
+        return text.Length > MaxLabelLength ? text[..MaxLabelLength].TrimEnd() : text;
     }
 
     /// <summary>"#RRGGBB" upper-cased, or null when <paramref name="value"/> is not one.</summary>
     public static string? Color(string? value) => value is not null && HexColor().IsMatch(value) ? value.ToUpperInvariant() : null;
 
-    /// <summary>Compares everything a preset covers; of the items only the on ones count, so off items never mark a preset edited.</summary>
+    /// <summary>Compares everything a preset covers. Items compare by content (label, source, mode, color), not by row id.</summary>
     public static bool SameLook(PerfOverlayLook a, PerfOverlayLook b)
     {
         if (a.Layout != b.Layout || a.ValueColor != b.ValueColor || a.LabelColor != b.LabelColor || a.Outline != b.Outline
@@ -201,12 +242,19 @@ public static partial class PerfOverlayRules
         {
             return false;
         }
-        var x = OnItems(a.Items);
-        var y = OnItems(b.Items);
+        return SameItems(a.Items, b.Items);
+    }
+
+    public static bool SameItems(IReadOnlyList<PerfOverlayItem> x, IReadOnlyList<PerfOverlayItem> y)
+    {
         if (x.Count != y.Count) return false;
         for (var i = 0; i < x.Count; i++)
         {
-            if (x[i].Id != y[i].Id || x[i].Show != y[i].Show || x[i].Color != y[i].Color) return false;
+            if (x[i].Label != y[i].Label || x[i].Metric != y[i].Metric || x[i].Sensor != y[i].Sensor
+                || x[i].Show != y[i].Show || x[i].Color != y[i].Color)
+            {
+                return false;
+            }
         }
         return true;
     }
@@ -247,7 +295,7 @@ public static partial class PerfOverlayRules
             {
                 continue;
             }
-            result.Add(new PerfOverlaySavedPreset { Id = p.Id, Name = name, Config = Compact(p.Config) });
+            result.Add(new PerfOverlaySavedPreset { Id = p.Id, Name = name, Config = NormalizedLook(p.Config) });
         }
         return result;
     }
@@ -289,7 +337,7 @@ public static partial class PerfOverlayRules
         if (s.Items is null) return false;
         foreach (var item in s.Items)
         {
-            if (IsOn(item) && PerfOverlayCatalog.IsFpsMetric(item.Id)) return true;
+            if (item.Metric is not null && PerfOverlayCatalog.IsFpsMetric(item.Metric)) return true;
         }
         return false;
     }

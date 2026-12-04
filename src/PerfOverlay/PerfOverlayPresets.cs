@@ -21,14 +21,28 @@ public static class PerfOverlayPresets
 
     private static PerfOverlayItem[] Items(params string[] spec)
     {
-        // "id" shows the metric's default mode; "id:mode" names one.
+        // "id", "id:mode" or either with "@label"; the label defaults to the metric's group name and the mode to its default.
         var items = new PerfOverlayItem[spec.Length];
         for (var i = 0; i < spec.Length; i++)
         {
-            var colon = spec[i].IndexOf(':');
-            var id = colon < 0 ? spec[i] : spec[i][..colon];
-            var mode = colon < 0 ? PerfOverlayCatalog.Find(id)!.DefaultMode : spec[i][(colon + 1)..];
-            items[i] = new PerfOverlayItem { Id = id, Show = mode, On = true };
+            var text = spec[i];
+            string? label = null;
+            var at = text.IndexOf('@');
+            if (at >= 0)
+            {
+                label = text[(at + 1)..];
+                text = text[..at];
+            }
+            var colon = text.IndexOf(':');
+            var id = colon < 0 ? text : text[..colon];
+            var metric = PerfOverlayCatalog.Find(id)!;
+            items[i] = new PerfOverlayItem
+            {
+                Id = id,
+                Label = label ?? metric.DefaultLabel,
+                Metric = id,
+                Show = colon < 0 ? metric.DefaultMode : text[(colon + 1)..],
+            };
         }
         return items;
     }
@@ -52,7 +66,7 @@ public static class PerfOverlayPresets
     {
         "fps" => Look("stacked", Items("fps")),
         "frames" => Look("stacked", Items("fps", "fps.low1", "fps.avg", "frametime:graph")),
-        "strip" => Look("strip", Items("fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram"), plate: true, plateOpacity: 60),
+        "strip" => Look("strip", Items("fps", "fps.low1", "frametime:graph", "gpu.load", "gpu.temp", "cpu.load", "cpu.temp", "ram.used", "gpu.vram@VRAM"), plate: true, plateOpacity: 60),
         "standard" => Look("stacked", Items(
             "gpu.temp", "gpu.load", "gpu.clock", "gpu.power",
             "cpu.temp", "cpu.load", "cpu.clock", "cpu.power",

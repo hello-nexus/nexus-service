@@ -92,6 +92,41 @@ public static class PerfOverlayReadings
         return reading;
     }
 
+    /// <summary>The name of the sensor a smart metric resolves to right now, so the picker can show what "Auto" means; null when none.</summary>
+    public static string? ResolvedName(string id, in Sources src)
+    {
+        var none = Array.Empty<HardwareSensor>();
+        var cpu = src.Cpu ?? none;
+        var gpu = src.Gpu ?? none;
+        var mem = src.Memory ?? none;
+        return id switch
+        {
+            "cpu.load" => SummarySensors.PickFor(cpu, none, none, SummarySensorKind.CpuUsage)?.Name,
+            "cpu.temp" => SummarySensors.PickFor(cpu, none, none, SummarySensorKind.CpuTemp)?.Name,
+            "cpu.clock" => SummarySensors.PickFor(cpu, none, none, SummarySensorKind.CpuClock)?.Name,
+            "cpu.power" => Find(cpu, "Power", "Package")?.Name,
+            PerfOverlayCatalog.CoresId => Find(cpu, "Load", "CPU Core #") is null ? null : "Per-core load",
+            "gpu.load" => SummarySensors.PickFor(none, gpu, none, SummarySensorKind.GpuUsage)?.Name,
+            "gpu.temp" => SummarySensors.PickFor(none, gpu, none, SummarySensorKind.GpuTemp)?.Name,
+            "gpu.hotspot" => (Find(gpu, "Temperature", "Hot Spot") ?? Find(gpu, "Temperature", "Hotspot"))?.Name,
+            "gpu.memtemp" => Find(gpu, "Temperature", "Memory")?.Name,
+            "gpu.clock" => SummarySensors.PickFor(none, gpu, none, SummarySensorKind.GpuClock)?.Name,
+            "gpu.power" => (Find(gpu, "Power", "Package") ?? Find(gpu, "Power", "Board") ?? Find(gpu, "Power", null))?.Name,
+            "gpu.vram" => Find(gpu, "SmallData", "Used")?.Name,
+            "gpu.fan" => Find(gpu, "Fan", null)?.Name,
+            "ram.used" => Find(mem, "Data", "Used")?.Name,
+            _ => null,
+        };
+    }
+
+    /// <summary>A hardware sensor's reading in its display unit (throughput in MB/s); null when it is not finite.</summary>
+    public static double? SensorValue(HardwareSensor sensor)
+    {
+        var v = Finite(sensor.Value);
+        if (v is null) return null;
+        return string.Equals(sensor.Type, "Throughput", StringComparison.OrdinalIgnoreCase) ? v / 1_000_000.0 : v;
+    }
+
     /// <summary>Per-core load in percent, one entry per physical core in sensor order; an SMT core's thread loads ("CPU Core #N Thread #M") collapse to the busiest.</summary>
     private static double[]? CoreLoads(IReadOnlyList<HardwareSensor> cpu)
     {

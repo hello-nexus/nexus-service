@@ -76,20 +76,46 @@ public sealed class PerfOverlayPresetRoutesTests : IDisposable
         Assert.Equal("New", PerfOverlayRules.Normalized(_store.Load().PerfOverlay).SavedPresets[0].Name);
     }
 
+    private void Edit(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch patch) =>
+        Assert.True(_store.TryUpdate(s => { s.PerfOverlay = PerfOverlayRoutes.Apply(s.PerfOverlay, patch); return true; }));
+
     [Fact]
-    public void Resetting_a_built_in_through_the_store_writes_once_and_a_no_op_reset_writes_nothing()
+    public void Resetting_through_the_store_writes_once_and_a_no_op_reset_writes_nothing()
     {
-        Assert.False(PerfOverlayRoutes.ResetBuiltIn(_store, "frames"));
+        Assert.Equal(200, PerfOverlayRoutes.ResetPart(_store, "look"));
         Assert.Equal(0, _changes);
-        Assert.True(_store.TryUpdate(s => { s.PerfOverlay = PerfOverlayRoutes.Apply(s.PerfOverlay, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Preset = "frames", ValueColor = "#00FF00" }); return true; }));
+        Edit(new() { Preset = "frames", ValueColor = "#00FF00" });
         _changes = 0;
-        var results = new bool[8];
-        Parallel.For(0, results.Length, i => results[i] = PerfOverlayRoutes.ResetBuiltIn(_store, "frames"));
-        Assert.Equal(1, results.Count(r => r));
+        var results = new int[8];
+        Parallel.For(0, results.Length, i => results[i] = PerfOverlayRoutes.ResetPart(_store, "look"));
+        Assert.All(results, r => Assert.Equal(200, r));
         Assert.Equal(1, _changes);
         var after = PerfOverlayRules.Normalized(_store.Load().PerfOverlay);
         Assert.Empty(after.PresetOverrides);
         Assert.Equal(PerfOverlayPresets.DefaultValueColor, after.ValueColor);
+    }
+
+    [Fact]
+    public void A_conflicting_reset_writes_nothing()
+    {
+        Assert.True(PerfOverlayRoutes.SaveNamed(_store, "Mine"));
+        _changes = 0;
+        Assert.Equal(409, PerfOverlayRoutes.ResetPart(_store, "data"));
+        Assert.Equal(0, _changes);
+    }
+
+    [Fact]
+    public void Renaming_a_built_in_through_the_store_writes_once_and_an_unchanged_name_writes_nothing()
+    {
+        Assert.False(PerfOverlayRoutes.RenameBuiltIn(_store, "fps", ""));
+        Assert.Equal(0, _changes);
+        var results = new bool[8];
+        Parallel.For(0, results.Length, i => results[i] = PerfOverlayRoutes.RenameBuiltIn(_store, "fps", "Mine"));
+        Assert.Equal(1, results.Count(r => r));
+        Assert.Equal(1, _changes);
+        Assert.Equal("Mine", PerfOverlayRules.Normalized(_store.Load().PerfOverlay).PresetNames["fps"]);
+        Assert.True(PerfOverlayRoutes.RenameBuiltIn(_store, "fps", ""));
+        Assert.Empty(PerfOverlayRules.Normalized(_store.Load().PerfOverlay).PresetNames);
     }
 
     [Fact]

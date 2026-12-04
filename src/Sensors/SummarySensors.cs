@@ -54,6 +54,10 @@ public static class SummarySensors
             ? VramUsagePercent(gpuSensors)
             : Pick(cpuSensors, gpuSensors, memorySensors, kind)?.Value;
 
+    /// <summary>The sensor a summary kind resolves to right now (not a clone), for showing which one "Auto" means; null when absent or the kind is computed (VRAM fill).</summary>
+    internal static HardwareSensor? PickFor(IReadOnlyList<HardwareSensor> cpuSensors, IReadOnlyList<HardwareSensor> gpuSensors, IReadOnlyList<HardwareSensor> memorySensors, SummarySensorKind kind)
+        => kind == SummarySensorKind.VramUsage ? null : Pick(cpuSensors, gpuSensors, memorySensors, kind);
+
     /// <summary>The CPU temperature sensor itself (not a clone), so a caller can read its stale flag.</summary>
     internal static HardwareSensor? PickCpuTemp(IReadOnlyList<HardwareSensor> cpuSensors)
         => Pick(cpuSensors, Array.Empty<HardwareSensor>(), Array.Empty<HardwareSensor>(), SummarySensorKind.CpuTemp);
