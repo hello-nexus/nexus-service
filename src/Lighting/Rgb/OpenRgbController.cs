@@ -236,6 +236,11 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
             await WaitRequestLockAsync(ct).ConfigureAwait(false);
             try
             {
+                // A second stop that waited behind the first must not send another request into an exiting daemon.
+                if (session.ExitRequested)
+                {
+                    return GracefulExitRequest.Exiting;
+                }
                 session.ExitRequested = true;
                 var body = new byte[4];
                 BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)Math.Clamp(drainBudget.TotalMilliseconds, 0, uint.MaxValue));
@@ -683,7 +688,7 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         }
         var bodyLen = body?.Length ?? 0;
         var total = OpenRgbProtocol.HeaderSize + bodyLen;
-        // Frames are not refused here: Frozen below drops them silently, as it does after a quiesce.
+        // Frames are not refused here: Frozen below drops them silently once the exit is requested.
         if (session.ExitRequested && !IsFrame(packetId) && packetId != OpenRgbProtocol.PacketId.NexusGracefulExit)
         {
             _sendLock.Release();

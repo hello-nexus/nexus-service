@@ -756,10 +756,16 @@ public sealed class OpenRgbProcessManager : IDisposable
         /// <summary>The daemon exited by itself inside the deadline.</summary>
         Exited,
 
-        /// <summary>The daemon could not honor the request (an older build, or no connection); it was killed at once.</summary>
+        /// <summary>No request was made (the caller asked for a plain stop); it was killed at once.</summary>
+        KilledWithoutRequest,
+
+        /// <summary>The daemon answered that it has no such request (an older build); it was killed at once.</summary>
         KilledUnsupported,
 
-        /// <summary>The daemon did not exit inside the deadline; it was killed.</summary>
+        /// <summary>The request never reached the daemon (no connection, a failure, or the deadline first); it was killed.</summary>
+        KilledNotSent,
+
+        /// <summary>The request was accepted but the daemon did not exit inside the deadline; it was killed.</summary>
         KilledAtDeadline,
     }
 
@@ -784,14 +790,18 @@ public sealed class OpenRgbProcessManager : IDisposable
         try
         { cts?.Cancel(); }
         catch { }
+        try
+        { cts?.Dispose(); }
+        catch { }
 
         var outcome = GracefulStopOutcome.NotRunning;
+        var exitCode = 0;
         var sw = Stopwatch.StartNew();
         try
         {
             if (proc is not null && !HasExited(proc))
             {
-                outcome = GracefulStopOutcome.KilledUnsupported;
+                outcome = GracefulStopOutcome.KilledWithoutRequest;
                 if (requestExit is not null)
                 {
                     using var deadlineCts = new CancellationTokenSource(deadline);
@@ -799,13 +809,19 @@ public sealed class OpenRgbProcessManager : IDisposable
                     try
                     { request = await requestExit(deadlineCts.Token).ConfigureAwait(false); }
                     catch { }
-                    if (request is GracefulExitRequest.Drained or GracefulExitRequest.Exiting)
+                    outcome = request switch
                     {
-                        outcome = GracefulStopOutcome.KilledAtDeadline;
+                        GracefulExitRequest.Unsupported => GracefulStopOutcome.KilledUnsupported,
+                        GracefulExitRequest.NotSent => GracefulStopOutcome.KilledNotSent,
+                        _ => GracefulStopOutcome.KilledAtDeadline,
+                    };
+                    if (outcome == GracefulStopOutcome.KilledAtDeadline)
+                    {
                         try
                         {
                             await proc.WaitForExitAsync(deadlineCts.Token).ConfigureAwait(false);
                             outcome = GracefulStopOutcome.Exited;
+                            exitCode = proc.ExitCode;
                         }
                         catch { /* deadline hit, or the process object was disposed under us */ }
                     }
@@ -816,9 +832,15 @@ public sealed class OpenRgbProcessManager : IDisposable
 
         if (outcome != GracefulStopOutcome.NotRunning)
         {
-            ServiceLog.Info($"[openrgb-proc] graceful stop {outcome} after {sw.ElapsedMilliseconds}ms");
+            ServiceLog.Info($"[openrgb-proc] graceful stop {outcome}{(outcome == GracefulStopOutcome.Exited ? $" code={exitCode}" : "")} after {sw.ElapsedMilliseconds}ms");
         }
         StopCaptured(proc);
+        // A daemon that gave up its drain exits mid-transaction and can leave the SMBus mutex abandoned; the kill
+        // path reclaims it, a graceful exit with a non-zero code has to as well.
+        if (outcome == GracefulStopOutcome.Exited && exitCode != 0)
+        {
+            SmbusMutexReclaimer.Reclaim($"after OpenRGB exit code {exitCode}");
+        }
         return outcome;
     }
 

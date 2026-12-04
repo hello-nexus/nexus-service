@@ -33,6 +33,10 @@ public class OpenRgbControllerTimeoutTests
         public uint? GracefulExitStatus = 0;
         /// <summary>Body of the last graceful-exit request.</summary>
         public volatile byte[]? GracefulExitBody;
+        /// <summary>While set and not completed, the daemon reads nothing after the handshake, so the client's writes back up.</summary>
+        public volatile TaskCompletionSource? ReadGate;
+        /// <summary>Body size of each frame read, in arrival order.</summary>
+        public readonly System.Collections.Concurrent.ConcurrentQueue<int> FrameBodySizes = new();
         private readonly System.Collections.Concurrent.ConcurrentQueue<OpenRgbProtocol.PacketId> _heldAcks = new();
         private NetworkStream? _stream;
 
@@ -101,8 +105,16 @@ public class OpenRgbControllerTimeoutTests
                         await Task.Delay(Timeout.Infinite, _cts.Token);
                         return;
                     }
+                    if (ReadGate is { } gate)
+                    {
+                        await gate.Task;
+                    }
                     var (id, requestBody) = await ReadPacketAsync(stream);
                     Received.Enqueue(id);
+                    if (id == OpenRgbProtocol.PacketId.RgbControllerUpdateLeds)
+                    {
+                        FrameBodySizes.Enqueue(requestBody.Length);
+                    }
                     if (id == OpenRgbProtocol.PacketId.NexusGracefulExit)
                     {
                         GracefulExitBody = requestBody;
@@ -373,5 +385,46 @@ public class OpenRgbControllerTimeoutTests
 
         Assert.DoesNotContain(OpenRgbProtocol.PacketId.RgbControllerUpdateLeds, daemon.Received);
         Assert.Equal(0, controller.PushFailureBurst);
+    }
+
+    [Fact]
+    public async Task GracefulExit_waits_for_a_frame_mid_write_which_reaches_the_daemon_whole_and_before_the_request()
+    {
+        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true) { ReadGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        // Large enough that the socket buffers cannot take it while the daemon reads nothing: the write parks mid-frame.
+        var frame = new RgbColor[6_000_000];
+        var push = controller.PushFrameAsync(0, frame);
+        await Task.Delay(300);
+        Assert.False(push.IsCompleted, "the frame write should be parked mid-write");
+
+        var exit = controller.RequestGracefulExitAsync(TimeSpan.FromSeconds(1), new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+        await Task.Delay(300);
+        Assert.False(exit.IsCompleted, "the request must not pass a frame that is half written");
+
+        daemon.ReadGate!.SetResult();
+        Assert.Equal(GracefulExitRequest.Drained, await exit);
+        await push;
+
+        Assert.Equal(new[] { OpenRgbProtocol.PacketId.RgbControllerUpdateLeds, OpenRgbProtocol.PacketId.NexusGracefulExit }, daemon.Received.ToArray());
+        Assert.Equal(new[] { 4 + 2 + (frame.Length * 4) }, daemon.FrameBodySizes.ToArray());
+    }
+
+    [Fact]
+    public async Task GracefulExit_refuses_every_other_request_afterwards_and_sends_the_request_once()
+    {
+        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+        var token = new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token;
+
+        Assert.Equal(GracefulExitRequest.Drained, await controller.RequestGracefulExitAsync(TimeSpan.FromSeconds(1), token));
+        Assert.Equal(GracefulExitRequest.Exiting, await controller.RequestGracefulExitAsync(TimeSpan.FromSeconds(1), token));
+        Assert.False(await controller.RescanAsync(token));
+
+        Assert.Equal(1, daemon.Received.Count(id => id == OpenRgbProtocol.PacketId.NexusGracefulExit));
+        Assert.DoesNotContain(OpenRgbProtocol.PacketId.RequestRescanDevices, daemon.Received);
     }
 }

@@ -1054,6 +1054,27 @@ static void FastServiceShutdown(WebApplication app)
     {
         try { sp.GetService<Nexus.Service.Cloud.CloudAccountService>()?.QuiesceForShutdown(); } catch { }
     });
+    // The Commander Core hand-back is a queued duty write: flushed here, before the daemon is asked to exit and refuses it.
+    var fanRelease = Task.Run(async () =>
+    {
+        try
+        {
+            // Cooling off (or undecided) forbids any fan write, shutdown included, except the one release a switch-off queued.
+            if (sp.GetService<Nexus.Service.Lifecycle.FeatureGates>()?.Cooling ?? true)
+            {
+                sp.GetService<IFanControlProvider>()?.ReleaseAllKeepingDrivenPorts();
+                if (sp.GetService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>() is { } commanderCore)
+                {
+                    await commanderCore.FlushPendingAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                sp.GetService<Nexus.Service.Cooling.CurveEngine>()?.DrainPendingRelease();
+            }
+        }
+        catch { }
+    });
     var done = Task.WaitAll(new[]
     {
         // The longest single item in the set: the panel-side `input keyevent`
@@ -1086,34 +1107,24 @@ static void FastServiceShutdown(WebApplication app)
             try { sp.GetService<IConfigStore>()?.FlushNow(); } catch { }
             try { sp.GetService<ProfileManager>()?.SaveActiveProfile(); } catch { }
         }),
-        Task.Run(() =>
-        {
-            try
-            {
-                // Cooling off (or undecided) forbids any fan write, shutdown included, except the one release a switch-off queued.
-                if (sp.GetService<Nexus.Service.Lifecycle.FeatureGates>()?.Cooling ?? true)
-                {
-                    sp.GetService<IFanControlProvider>()?.ReleaseAllKeepingDrivenPorts();
-                }
-                else
-                {
-                    sp.GetService<Nexus.Service.Cooling.CurveEngine>()?.DrainPendingRelease();
-                }
-            }
-            catch { }
-        }),
+        fanRelease,
         lightsOff,
         // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
-        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land.
+        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land, and the fan hand-back, which it would refuse.
         Task.Run(async () =>
         {
             try
             {
                 await lightsOff.ConfigureAwait(false);
+                await fanRelease.ConfigureAwait(false);
                 var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
                 if (rgb is not null)
                 {
-                    await rgb.StopDaemonAsync().ConfigureAwait(false);
+                    // What is left of the teardown cap, less the kill and mutex reclaim that follow a missed deadline.
+                    var cap = osShutdown
+                        ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
+                        : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
+                    await rgb.StopDaemonAsync(deadline: cap - sw.Elapsed - Nexus.Service.Lighting.Rgb.RgbBridge.DaemonKillAllowance).ConfigureAwait(false);
                 }
             }
             catch { }

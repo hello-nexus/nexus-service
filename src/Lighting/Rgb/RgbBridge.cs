@@ -545,6 +545,10 @@ public sealed class RgbBridge : IDisposable
     internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(750);
     // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
     private static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
+    /// <summary>What a stop that missed its deadline still needs: the kill, its wait, and the SMBus mutex reclaim.</summary>
+    internal static readonly TimeSpan DaemonKillAllowance = TimeSpan.FromMilliseconds(750);
+    // The least budget worth sending; the daemon's own floor is the same.
+    private static readonly TimeSpan DaemonDrainFloor = TimeSpan.FromMilliseconds(50);
     // Covers the stop task's other steps: waiting for a deferred spawn, the process kill and the socket close.
     private static readonly TimeSpan StopTaskSlack = TimeSpan.FromSeconds(4);
 
@@ -554,9 +558,18 @@ public sealed class RgbBridge : IDisposable
     /// only if it has not exited by <see cref="DaemonExitDeadline"/>. Waiting for the frames' ACKs first would
     /// spend the budget on a controller whose write blocks the daemon's packet handler. Never throws.
     /// </summary>
-    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonAsync(bool graceful = true) =>
-        _proc.StopGracefulAsync(!graceful ? null : ct =>
-            _controller.RequestGracefulExitAsync(DaemonExitDeadline - DaemonExitMargin, ct), DaemonExitDeadline);
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonAsync(bool graceful = true, TimeSpan? deadline = null)
+    {
+        // A caller with a hard cap of its own passes what is left of it, so the sequence fits whatever the daemon does.
+        var limit = deadline is { } d && d < DaemonExitDeadline ? (d > DaemonDrainFloor ? d : DaemonDrainFloor) : DaemonExitDeadline;
+        var started = Stopwatch.StartNew();
+        return _proc.StopGracefulAsync(!graceful ? null : ct =>
+        {
+            // Time spent before the send (the send lock, a busy client thread) comes out of the daemon's budget.
+            var budget = limit - started.Elapsed - DaemonExitMargin;
+            return _controller.RequestGracefulExitAsync(budget > DaemonDrainFloor ? budget : DaemonDrainFloor, ct);
+        }, limit);
+    }
 
     /// <summary>
     /// Take the bridge offline: disconnect from the SDK server and stop the

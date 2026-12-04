@@ -113,7 +113,7 @@ public class OpenRgbGracefulStopTests : IDisposable
             return GracefulExitRequest.Drained;
         }, deadline);
 
-        Assert.Equal(GracefulStopOutcome.KilledUnsupported, outcome);
+        Assert.Equal(GracefulStopOutcome.KilledNotSent, outcome);
         Assert.True(sw.Elapsed < deadline + Slack, $"stop took {sw.Elapsed}");
         Assert.True(IsGone(pid));
     }
@@ -125,7 +125,7 @@ public class OpenRgbGracefulStopTests : IDisposable
 
         var outcome = await manager.StopGracefulAsync(_ => throw new IOException("socket gone"), Deadline);
 
-        Assert.Equal(GracefulStopOutcome.KilledUnsupported, outcome);
+        Assert.Equal(GracefulStopOutcome.KilledNotSent, outcome);
         Assert.True(IsGone(pid));
     }
 
@@ -142,6 +142,17 @@ public class OpenRgbGracefulStopTests : IDisposable
         }, Deadline);
 
         Assert.False(manager.RespawnArmed);
+    }
+
+    [NonWindowsFact]
+    public async Task A_plain_stop_without_a_request_kills_at_once()
+    {
+        var (manager, pid) = Spawn(honorsFlag: false);
+
+        var outcome = await manager.StopGracefulAsync(null, Deadline);
+
+        Assert.Equal(GracefulStopOutcome.KilledWithoutRequest, outcome);
+        Assert.True(IsGone(pid));
     }
 
     [Fact]
