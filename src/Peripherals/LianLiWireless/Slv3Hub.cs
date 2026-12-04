@@ -59,6 +59,9 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>How long after a USB arrival an unbound report still counts as the reset's doing.</summary>
     internal const long RebindResetWindowMs = 60_000;
     internal const int RebindsPerHour = 3;
+
+    // Last (channel, slot) each unit reported while bound to us: where a bind frame is aimed when the record's own pipe reads as garbage.
+    private readonly Dictionary<string, (byte Channel, byte Rx)> _lastGoodPipe = new(StringComparer.Ordinal);
     private const long RebindCapWindowMs = 3_600_000;
 
     // USB units whose automatic rebind ran out of time; cleared when the unit is bound, the user binds or unbinds it, or the hub resets.
@@ -237,6 +240,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _boundSeen.Add(key);
                 _rebindGaveUp.Remove(key);
+                _lastGoodPipe[key] = (record.Channel, record.RxType);
             }
             if (wired && !IsBoundToUsLocked(record))
             {
@@ -254,8 +258,8 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _lastMasterOurs.Add(key);
             }
-            else if (!Slv3Protocol.MacIsZero(record.MasterMac)
-                || !_wiredArrivedMs.TryGetValue(key, out var arrivedMs) || _nowMs() - arrivedMs > RebindResetWindowMs)
+            else if (!IsGarbledRecordLocked(record) && (!Slv3Protocol.MacIsZero(record.MasterMac)
+                || !_wiredArrivedMs.TryGetValue(key, out var arrivedMs) || _nowMs() - arrivedMs > RebindResetWindowMs))
             {
                 _lastMasterOurs.Remove(key);
             }
@@ -266,17 +270,25 @@ public sealed partial class Slv3Hub : IDisposable
         _wiredArrivedMs.Where(kv => now - kv.Value > RebindResetWindowMs).Select(kv => kv.Key).ToList().ForEach(k => _wiredArrivedMs.Remove(k));
     }
 
+    // A record whose master tail, channel and slot all carry one repeated fill byte (a read garbled after a long RX blind
+    // spell), not another master's real binding.
+    private bool IsGarbledRecordLocked(Slv3DeviceRecord record) =>
+        record.Channel != 0 && record.Channel == record.RxType && !ValidSlot(record.RxType)
+        && record.MasterMac.Length >= Slv3Protocol.MacLength
+        && record.MasterMac[3] == record.Channel && record.MasterMac[4] == record.Channel && record.MasterMac[5] == record.Channel
+        && !Slv3Protocol.MacEquals(record.MasterMac, _masterMac) && !IsLiveMasterLocked(record.MasterMac);
+
     /// <summary>
     /// A USB unit seen bound to us in this session, that is in the saved list or was bound by the user, and now reports no master is
     /// bound again like a manual bind (resent at the wired pace, given up at the pending timeout), but only when a reset explains
-    /// it: the unit arrived on USB (reported by the USB side, or seen going USB-owned) within <see cref="RebindResetWindowMs"/>. At most <see cref="RebindsPerHour"/>
+    /// it: the unit arrived on USB (reported by the USB side, or seen going USB-owned) within <see cref="RebindResetWindowMs"/>, or its record reads as a garbled master and pipe. At most <see cref="RebindsPerHour"/>
     /// rebinds per unit per hour. A unit reporting another master, one the user or this hub unbound, one never seen bound to us this
     /// session, and one unbound from L-Connect with no reset (no arrival, no reopen) are left alone. The saved slot is rewritten only when it changed.
     /// </summary>
     private void RebindWiredLocked(string key, Slv3DeviceRecord record)
     {
         if (!_boundSeen.Contains(key) || !_lastMasterOurs.Contains(key) || !(_owned.ContainsKey(key) || _userBoundWired.Contains(key))
-            || !Slv3Protocol.MacIsZero(record.MasterMac) || _userUnbound.Contains(key) || _unboundHere.Contains(key)
+            || !(Slv3Protocol.MacIsZero(record.MasterMac) || IsGarbledRecordLocked(record)) || _userUnbound.Contains(key) || _unboundHere.Contains(key)
             || _rebindGaveUp.Contains(key) || _deferredUnbinds.ContainsKey(key)
             || (_intents.TryGetValue(key, out var pending) && (pending.Unbinding || pending.Manual)))
         {
@@ -284,7 +296,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
         var nowMs = _nowMs();
         var resetMs = _wiredArrivedMs.GetValueOrDefault(key);
-        if (resetMs == 0 || nowMs - resetMs > RebindResetWindowMs)
+        if (!IsGarbledRecordLocked(record) && (resetMs == 0 || nowMs - resetMs > RebindResetWindowMs))
         {
             return;
         }
@@ -1001,6 +1013,7 @@ public sealed partial class Slv3Hub : IDisposable
         _userBoundWired.Clear();
         _boundSeen.Clear();
         _lastMasterOurs.Clear();
+        _lastGoodPipe.Clear();
         _wiredLast.Clear();
         _wiredArrivedMs.Clear();
         _rebindStarts.Clear();
@@ -3304,8 +3317,8 @@ public sealed partial class Slv3Hub : IDisposable
         return (byte)Math.Max(1, ordinal + 1);
     }
 
-    // Addressed at the chain's CURRENT (channel, rx) exactly as its record reports it, garbled or not,
-    // as L-Connect does; the payload's target fields carry what to reconfigure to. Caller holds _lock.
+    // Addressed at the chain's CURRENT (channel, rx) as its record reports it, as L-Connect does, except a fill-byte
+    // garbled record, which goes to the last pipe the chain held bound to us; the payload's target fields carry what to reconfigure to. Caller holds _lock.
     private bool SendBindFrameLocked(Slv3DeviceRecord record, byte targetSlot, bool unbind)
     {
         if (_tx is null)
@@ -3319,7 +3332,9 @@ public sealed partial class Slv3Hub : IDisposable
         var payload = unbind
             ? Slv3Protocol.BuildUnbind(record.Mac, _channel, pwm)
             : Slv3Protocol.BuildBind(record.Mac, _masterMac, targetRx: targetSlot, targetChannel: _channel, slot: BindOrdinalLocked(record.Mac), pwm);
-        return SendRfPayloadLocked(record.Channel, record.RxType, payload);
+        return IsGarbledRecordLocked(record) && _lastGoodPipe.TryGetValue(Convert.ToHexString(record.Mac), out var good)
+            ? SendRfPayloadLocked(good.Channel, good.Rx, payload)
+            : SendRfPayloadLocked(record.Channel, record.RxType, payload);
     }
 
     private bool SendSequencedCommandLocked(Slv3DeviceRecord record, byte rfCmd, byte cmdSeq, byte arg = 0, byte[]? data = null)
@@ -3595,6 +3610,7 @@ public sealed partial class Slv3Hub : IDisposable
         _userBoundWired.Remove(key);
         _boundSeen.Remove(key);
         _lastMasterOurs.Remove(key);
+        _lastGoodPipe.Remove(key);
         _rebindGaveUp.Remove(key);
         _userOps[key] = (PendingUnbinding, _userOps.TryGetValue(key, out var begun) && begun.Op == PendingUnbinding ? begun.StartedMs : _nowMs());
         ReleaseIdentifyLocked(key, "unbind");
