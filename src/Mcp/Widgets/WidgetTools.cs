@@ -283,7 +283,7 @@ public sealed class CreateWidgetTool : WidgetToolBase
     public override string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\",\"description\":\"Optional slug; default from name.\"}," +
         SpecSchemaProperties +
-        ",\"place\":{\"type\":\"boolean\",\"description\":\"Add to the user's dashboard (default true).\"}" +
+        ",\"place\":{\"type\":\"boolean\",\"description\":\"Also add to the user's dashboard now (default false: the user previews it and picks where it goes).\"}" +
         "},\"required\":[\"name\",\"sizes\",\"code\"],\"additionalProperties\":false}";
 
     protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)

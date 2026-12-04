@@ -58,10 +58,7 @@ public sealed class WidgetSettingsService
             else if (!string.IsNullOrEmpty(appId) && _registry.TryGet(appId, out var known))
             {
                 // A tile mounts before its placement is saved: the app it names still supplies its defaults.
-                foreach (var entry in known.Manifest.Settings)
-                {
-                    doc.Values[entry.Key] = Clone(entry.Default);
-                }
+                ApplyDefaults(doc, known.Manifest);
             }
             doc.Revision = Interlocked.Read(ref _revision);
         });
@@ -242,14 +239,19 @@ public sealed class WidgetSettingsService
         return sb.ToString();
     }
 
+    private static void ApplyDefaults(WidgetSettingsDocument doc, AppManifest manifest)
+    {
+        foreach (var entry in manifest.Settings)
+        {
+            doc.Values[entry.Key] = Clone(entry.Default);
+        }
+    }
+
     private bool TryBuild(NexusSettings s, string instanceId, out WidgetSettingsDocument doc)
     {
         doc = new WidgetSettingsDocument { AppId = instanceId };
         if (!TryResolve(s, instanceId, out var widget, out var manifest)) return false;
-        foreach (var entry in manifest!.Settings)
-        {
-            doc.Values[entry.Key] = Clone(entry.Default);
-        }
+        ApplyDefaults(doc, manifest!);
         if (widget!.Config is { } overrides)
         {
             foreach (var kv in overrides)
