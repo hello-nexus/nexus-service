@@ -48,4 +48,28 @@ public sealed class ConsolePreferenceTests
     {
         Assert.Null(ConsolePreference.PickForConsole(new List<KeyValuePair<int, string>>(), 1));
     }
+
+    [Theory]
+    [InlineData(new[] { 3, 1 }, 1, 1)]
+    [InlineData(new[] { 3, 1 }, 3, 3)]
+    [InlineData(new[] { 4, 5 }, 1, 4)]
+    [InlineData(new[] { 4, 5 }, -1, 4)]
+    public void PickSessionForConsole_matches_the_helper_pick(int[] sessions, int console, int expected)
+        => Assert.Equal(expected, ConsolePreference.PickSessionForConsole(sessions, console));
+
+    [Fact]
+    public void PickSessionForConsole_is_null_when_no_helper_is_connected()
+        => Assert.Null(ConsolePreference.PickSessionForConsole(System.Array.Empty<int>(), 1));
+
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(3, false)]
+    public void AcceptsFrom_takes_state_only_from_the_console_helper(int sender, bool expected)
+        => Assert.Equal(expected, ConsolePreference.AcceptsFrom(new[] { 3, 1 }, 1, sender));
+
+    [Theory]
+    [InlineData(4, true)]
+    [InlineData(5, false)]
+    public void AcceptsFrom_falls_back_to_the_first_helper_when_the_console_has_none(int sender, bool expected)
+        => Assert.Equal(expected, ConsolePreference.AcceptsFrom(new[] { 4, 5 }, 1, sender));
 }

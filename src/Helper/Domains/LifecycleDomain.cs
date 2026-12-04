@@ -18,6 +18,9 @@ namespace Nexus.Service.Helper.Domains;
 /// </summary>
 public sealed class HelperShutdownPayload { }
 
+/// <summary>Payload for <c>helper.resync</c>. Service-to-helper: re-send the change-only state this helper pushes.</summary>
+public sealed class HelperResyncPayload { }
+
 /// <summary>
 /// Payload for <c>overlay.prefsChanged</c>. Service-to-helper, one-way.
 /// The service fires this on every settings.json change so the helper
@@ -64,6 +67,16 @@ public static class LifecycleCommands
             ct: ct));
     }
 
+    /// <summary>Asks one helper to re-send its change-only pushes (media, window set, focus, theme), for when it becomes the routed helper.</summary>
+    public static Task ResyncAsync(HelperConnection conn, CancellationToken ct = default)
+    {
+        return conn.SendAsync(
+            type: "helper.resync",
+            payload: new HelperResyncPayload(),
+            payloadType: AppJsonContext.Default.HelperResyncPayload,
+            ct: ct);
+    }
+
     public static Task NotifyOverlayPrefsChangedAsync(HelperRegistry registry, CancellationToken ct = default)
     {
         // Each helper relays to the overlay in its own session.
@@ -87,11 +100,13 @@ public sealed class LifecycleHandler
 {
     private readonly Action _onShutdown;
     private readonly Action _onOverlayPrefsChanged;
+    private readonly Action _onResync;
 
-    public LifecycleHandler(Action onShutdown, Action onOverlayPrefsChanged)
+    public LifecycleHandler(Action onShutdown, Action onOverlayPrefsChanged, Action onResync)
     {
         _onShutdown = onShutdown;
         _onOverlayPrefsChanged = onOverlayPrefsChanged;
+        _onResync = onResync;
     }
 
     public void Register(HelperHandlerRegistry registry)
@@ -99,6 +114,11 @@ public sealed class LifecycleHandler
         registry.Register("helper.shutdown", (env, _) =>
         {
             try { _onShutdown(); } catch { }
+            return Task.FromResult(env.Ok());
+        });
+        registry.Register("helper.resync", (env, _) =>
+        {
+            try { _onResync(); } catch { }
             return Task.FromResult(env.Ok());
         });
         registry.Register("overlay.prefsChanged", (env, _) =>

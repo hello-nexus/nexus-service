@@ -112,6 +112,9 @@ public sealed class ScreenTimePoller : IDisposable
         }
     }
 
+    /// <summary>Re-sends the current focus, for a service that dropped it while another helper was routed.</summary>
+    public void Resync() => RebroadcastCurrentFocus();
+
     private void RebroadcastCurrentFocus()
     {
         string app;

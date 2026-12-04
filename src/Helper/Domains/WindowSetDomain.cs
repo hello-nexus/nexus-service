@@ -40,7 +40,11 @@ public static class WindowSetCommands
     public static Task SetWantedAsync(HelperRegistry registry, bool wanted, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
+        return conn is null ? Task.CompletedTask : SetWantedAsync(conn, wanted, ct);
+    }
+
+    public static Task SetWantedAsync(HelperConnection conn, bool wanted, CancellationToken ct = default)
+    {
         return conn.SendAsync(
             type: WantedType,
             payload: new WindowSetWantedPayload { Wanted = wanted },

@@ -16,6 +16,71 @@ namespace Nexus.Service.Helper;
 public sealed class HelperRegistry
 {
     private readonly ConcurrentDictionary<int, HelperConnection> _bySession = new();
+    private readonly object _routeGate = new();
+    private HelperConnection? _routed;
+    private System.Threading.Timer? _consoleTimer;
+    private const int ConsoleChangeDebounceMs = 1000;
+
+    public HelperRegistry()
+    {
+        // Fast user switching moves the console without any helper connecting; the routed helper must follow it.
+        Nexus.Service.Lifecycle.WindowsServiceHost.ConsoleSessionChanged += OnConsoleSessionChanged;
+    }
+
+    /// <summary>Raised on the SCM control thread for any logon: debounced and moved to the pool.</summary>
+    private void OnConsoleSessionChanged()
+    {
+        lock (_routeGate)
+        {
+            _consoleTimer ??= new System.Threading.Timer(_ => Reroute(null), null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            _consoleTimer.Change(ConsoleChangeDebounceMs, System.Threading.Timeout.Infinite);
+        }
+    }
+
+    /// <summary>Whether <paramref name="conn"/> is the helper routed calls go to.</summary>
+    public bool IsRouted(HelperConnection conn)
+        => ConsolePreference.AcceptsFrom(_bySession.Keys, ActiveConsoleSessionId(), conn.SessionId);
+
+    /// <summary>
+    /// Recomputes the routed helper and, when it changed, raises <see cref="ConsoleHelperChanged"/> and re-raises
+    /// <see cref="Connected"/> for the new one (unless it is the helper that just connected, whose own
+    /// Connected follows), so every state push that re-asserts on connect reaches the new console helper.
+    /// </summary>
+    private void Reroute(HelperConnection? justConnected)
+    {
+        HelperConnection? previous, current;
+        lock (_routeGate)
+        {
+            var session = ConsolePreference.PickSessionForConsole(_bySession.Keys, ActiveConsoleSessionId());
+            current = session is { } s && _bySession.TryGetValue(s, out var c) ? c : null;
+            if (ReferenceEquals(current, _routed)) return;
+            previous = _routed;
+            _routed = current;
+        }
+        ServiceLog.Info($"[helper-registry] routed helper now session {current?.SessionId.ToString() ?? "none"} (was {previous?.SessionId.ToString() ?? "none"}; console session {ActiveConsoleSessionId()})");
+        RaiseEach(ConsoleHelperChanged, previous, current);
+        if (current is not null && !ReferenceEquals(current, justConnected)) RaiseEach(Connected, current);
+    }
+
+    private static void RaiseEach<T>(Action<T>? ev, T arg)
+    {
+        if (ev is null) return;
+        foreach (var d in ev.GetInvocationList())
+        {
+            try { ((Action<T>)d)(arg); }
+            catch (Exception ex) { ServiceLog.Warn($"[helper-registry] handler failed: {ex.Message}"); }
+        }
+    }
+
+    private static void RaiseEach<T1, T2>(Action<T1, T2>? ev, T1 a, T2 b)
+    {
+        if (ev is null) return;
+        foreach (var d in ev.GetInvocationList())
+        {
+            try { ((Action<T1, T2>)d)(a, b); }
+            catch (Exception ex) { ServiceLog.Warn($"[helper-registry] handler failed: {ex.Message}"); }
+        }
+    }
 
     /// <summary>Raised whenever a helper completes its hello handshake.</summary>
     public event Action<HelperConnection>? Connected;
@@ -28,6 +93,19 @@ public sealed class HelperRegistry
     /// are routed internally by HelperConnection to the originating TCS.
     /// </summary>
     public event Action<HelperConnection, HelperEnvelope>? InboundEnvelope;
+
+    /// <summary>
+    /// Inbound envelopes from the routed (console-preferred) helper only. Per-user state a second signed-in
+    /// user's helper also reports (media, audio, screen time, theme, idle) subscribes here, so two helpers
+    /// cannot overwrite each other. Per-user actions (a tray click) stay on <see cref="InboundEnvelope"/>.
+    /// </summary>
+    public event Action<HelperConnection, HelperEnvelope>? ConsoleInboundEnvelope;
+
+    /// <summary>
+    /// The routed helper changed: a console switch, or the routed helper connecting or dropping. The previous
+    /// helper may already be gone. Raised before <see cref="Connected"/> is re-raised for the new one.
+    /// </summary>
+    public event Action<HelperConnection?, HelperConnection?>? ConsoleHelperChanged;
 
     public System.Collections.Generic.ICollection<HelperConnection> GetAll() => _bySession.Values;
 
@@ -93,6 +171,7 @@ public sealed class HelperRegistry
         }
         _bySession[conn.SessionId] = conn;
         ServiceLog.Info($"[helper-registry] connected session={conn.SessionId} pid={conn.Pid} (console session {ActiveConsoleSessionId()}, {_bySession.Count} helpers connected)");
+        Reroute(justConnected: conn);
         Connected?.Invoke(conn);
     }
 
@@ -104,9 +183,13 @@ public sealed class HelperRegistry
         }
         ServiceLog.Info($"[helper-registry] disconnected session={conn.SessionId} pid={conn.Pid} (console session {ActiveConsoleSessionId()}, {_bySession.Count} helpers remain)");
         Disconnected?.Invoke(conn);
+        Reroute(null);
     }
 
     internal void RaiseInbound(HelperConnection conn, HelperEnvelope env)
-        => InboundEnvelope?.Invoke(conn, env);
+    {
+        InboundEnvelope?.Invoke(conn, env);
+        if (ConsoleInboundEnvelope is not null && IsRouted(conn)) ConsoleInboundEnvelope.Invoke(conn, env);
+    }
 }
 #endif

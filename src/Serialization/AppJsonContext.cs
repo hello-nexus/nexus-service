@@ -1056,6 +1056,7 @@ namespace Nexus.Service.Serialization;
 // because Nexus.Service.Helper.Domains is absent there.
 // Lifecycle
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperShutdownPayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperResyncPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.OverlayPrefsChangedPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ServiceRequestStopPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.LockInputWatchPayload))]

@@ -174,6 +174,9 @@ public sealed class MediaPusher : IDisposable
     /// in a burst arms a short delay, subsequent events within the window
     /// are folded into the same push.
     /// </summary>
+    /// <summary>Pushes the current sessions now, for a service that dropped them while another helper was routed.</summary>
+    public void PushNow() => SchedulePush();
+
     private void SchedulePush()
     {
         if (Interlocked.Exchange(ref _pushScheduled, 1) != 0) return;

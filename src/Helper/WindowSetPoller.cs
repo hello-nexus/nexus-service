@@ -125,6 +125,11 @@ public sealed class WindowSetPoller : IDisposable
         }
     }
 
+    private volatile bool _resendRequested;
+
+    /// <summary>The next pass sends the set even when unchanged, for a service that dropped it while another helper was routed.</summary>
+    public void Resync() => _resendRequested = true;
+
     private void Poll()
     {
         var active = _wanted && !HelperPollerDiagnostics.IsDisabled(HelperPollerDiagnostics.WindowSet);
@@ -140,7 +145,9 @@ public sealed class WindowSetPoller : IDisposable
             var current = SnapshotWindowedPids();
             sw.Stop();
             LogPass(sw);
-            if (!justReconnected && current.SetEquals(_lastSent)) return;
+            var resend = _resendRequested;
+            _resendRequested = false;
+            if (!justReconnected && !resend && current.SetEquals(_lastSent)) return;
 
             _lastSent = current;
             _ = _outbound.SendAsync(

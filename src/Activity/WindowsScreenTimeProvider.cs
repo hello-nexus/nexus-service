@@ -44,8 +44,48 @@ public sealed class WindowsScreenTimeProvider : IScreenTimeProvider, IFocusDetai
         _store = store;
         _config = config;
         _helper = helper;
-        _helper.InboundEnvelope += OnEnvelope;
+        _helper.ConsoleInboundEnvelope += OnEnvelope;
+        _helper.ConsoleHelperChanged += OnRoutedChanged;
     }
+
+    /// <summary>
+    /// Usage counts for whoever is at the console: only the routed helper's focus and sessions are
+    /// taken. When the console moves, the previous user's open session is closed at that moment and
+    /// recorded, and the new helper is asked to re-send its focus.
+    /// </summary>
+    private void OnRoutedChanged(HelperConnection? previous, HelperConnection? current)
+    {
+        string app;
+        int pid;
+        long started;
+        lock (_lock)
+        {
+            app = _currentApp;
+            pid = _currentPid;
+            started = _sessionStartUtcMs;
+            _currentApp = "";
+            _currentPid = 0;
+            _currentExePath = null;
+            _currentWinW = 0;
+            _currentWinH = 0;
+            _currentMonitorDevice = null;
+        }
+        if (string.IsNullOrEmpty(app)) return;
+        var ended = NowUtcMs();
+        try
+        {
+            SessionEnded?.Invoke(new FocusSessionEnded(pid, app, started, ended));
+            if (IsTrackingEnabled()) _store.RecordSession(app, null, started, ended);
+            FocusChanged?.Invoke();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[screen-time] console switch close failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Test-only seam: drives the real routed-change handler.</summary>
+    internal void RoutedChangedForTest() => OnRoutedChanged(null, null);
 
     private void OnEnvelope(HelperConnection _, HelperEnvelope env)
     {
@@ -161,7 +201,8 @@ public sealed class WindowsScreenTimeProvider : IScreenTimeProvider, IFocusDetai
 
     public void Dispose()
     {
-        _helper.InboundEnvelope -= OnEnvelope;
+        _helper.ConsoleInboundEnvelope -= OnEnvelope;
+        _helper.ConsoleHelperChanged -= OnRoutedChanged;
     }
 
     private static long NowUtcMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
