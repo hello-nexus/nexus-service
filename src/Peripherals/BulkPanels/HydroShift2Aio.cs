@@ -68,6 +68,24 @@ public sealed class HydroShift2Aio : BackgroundService
     private byte[]? _ring;
     private int _ringFrames;
     private bool _ringStill;
+
+    /// <summary>Where answered ring uploads are logged; tests own it.</summary>
+    internal Action<string> UploadLog { get; set; } = message => ServiceLog.Info(message);
+
+    /// <summary>Consecutive changed stills that count as a continuous stream (a live effect), not a user pick.</summary>
+    private const int StreamStreak = 2;
+
+    /// <summary>A stream logs at most one upload per this interval, with a count of those it skipped.</summary>
+    private const long StreamLogIntervalMs = 60_000;
+
+    /// <summary>A source that has not changed the ring for this long has settled; the stream is over.</summary>
+    private const long StreamSettleMs = 500;
+    private int _ringChangeStreak;
+    private long _ringChangeAt;
+    private long _tickNow;
+    private string? _pendingUploadLog;
+    private int _suppressedUploads;
+    private long _lastUploadLogAt = -StreamLogIntervalMs;
     private int _ringLeds = HydroShift2Protocol.RingLedCount;
     private byte _ringInterval;
     private bool _ringDirty;
@@ -236,19 +254,14 @@ public sealed class HydroShift2Aio : BackgroundService
         var still = frameCount == 1;
         lock (_lock)
         {
-            if (still)
+            // A still is kept as its one frame and expanded to the vendor format when the upload is built.
+            if (_ring is not null && _ringStill == still && _ringFrames == frameCount && _ringInterval == intervalTicks && _ringLeds == ledCount && frames.SequenceEqual(_ring))
             {
-                // A still is compared by its one frame, so the 30-frame expansion is only built for a change.
-                if (_ringStill && _ring is not null && _ringLeds == ledCount && frames.SequenceEqual(_ring.AsSpan(0, frames.Length))) return false;
-                _ring = ExpandStill(frames);
-                frameCount = HydroShift2Protocol.StillFrames;
-                intervalTicks = HydroShift2Protocol.StillIntervalTicks;
+                return false;
             }
-            else
-            {
-                if (_ring is not null && !_ringStill && _ringFrames == frameCount && _ringInterval == intervalTicks && _ringLeds == ledCount && frames.SequenceEqual(_ring)) return false;
-                _ring = frames.ToArray();
-            }
+            _ringChangeStreak = still ? (_tickNow - _ringChangeAt < StreamSettleMs ? _ringChangeStreak + 1 : 1) : 0;
+            _ringChangeAt = _tickNow;
+            _ring = frames.ToArray();
             _ringStill = still;
             _ringLeds = ledCount;
             _ringFrames = frameCount;
@@ -285,6 +298,7 @@ public sealed class HydroShift2Aio : BackgroundService
 
     internal void Tick(long now)
     {
+        _tickNow = now;
         if (!_hub.IsConnected)
         {
             // Cleared even while the dongle owns the unit, so a reconnect starts without a hold.
@@ -482,11 +496,28 @@ public sealed class HydroShift2Aio : BackgroundService
 
     private void SendRingIfDue(long now)
     {
-        byte[] ring;
+        byte[] source;
         int frames;
         int leds;
         byte interval;
         bool bypassed;
+        bool streaming;
+        bool still;
+        string? settled = null;
+        lock (_lock)
+        {
+            if (_pendingUploadLog is not null && !Streaming(now))
+            {
+                // The stream the last upload belonged to has settled, so that final upload is the one worth keeping.
+                settled = _pendingUploadLog;
+                _pendingUploadLog = null;
+                _suppressedUploads = Math.Max(0, _suppressedUploads - 1);
+            }
+        }
+        if (settled is not null)
+        {
+            LogUpload(settled, now);
+        }
         lock (_lock)
         {
             if (!_ringDirty || _ring is null || now - _lastRingAt < RingMinIntervalMs || now < _ringHoldUntil
@@ -500,10 +531,12 @@ public sealed class HydroShift2Aio : BackgroundService
             {
                 return;
             }
-            ring = _ring;
-            frames = _ringFrames;
+            source = _ring;
+            frames = _ringStill ? HydroShift2Protocol.StillFrames : _ringFrames;
             leds = _ringLeds;
-            interval = _ringInterval;
+            interval = _ringStill ? HydroShift2Protocol.StillIntervalTicks : _ringInterval;
+            still = _ringStill;
+            streaming = Streaming(now);
             _ringDirty = false;
             bypassed = now < _ringBackoffUntil;
             if (bypassed)
@@ -513,6 +546,7 @@ public sealed class HydroShift2Aio : BackgroundService
             _ringFresh = false;
         }
         _lastRingAt = now;
+        var ring = still ? ExpandStill(source) : source;
         var sent = false;
         var started = Environment.TickCount64;
         try
@@ -532,7 +566,19 @@ public sealed class HydroShift2Aio : BackgroundService
         _ringRefusedLogged = false;
         if (sent)
         {
-            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, Environment.TickCount64 - started, _driver.LastRingCompressedBytes));
+            var line = DescribeUpload(ring, frames, leds, interval, Environment.TickCount64 - started, _driver.LastRingCompressedBytes);
+            if (!streaming || now - _lastUploadLogAt >= StreamLogIntervalMs)
+            {
+                LogUpload(line, now);
+            }
+            else
+            {
+                lock (_lock)
+                {
+                    _pendingUploadLog = line;
+                    _suppressedUploads++;
+                }
+            }
             _ringRetryMs = 0;
             _ringBackoffUntil = 0;
             return;
@@ -547,8 +593,23 @@ public sealed class HydroShift2Aio : BackgroundService
             // Only the first changed upload after a failure skips the backoff; a stream of changes still backs off.
             _ringBypassLeft = !bypassed;
             // A ring effect is set once, so an unanswered upload would never be tried again.
-            _ringDirty |= ReferenceEquals(_ring, ring);
+            _ringDirty |= ReferenceEquals(_ring, source);
         }
+    }
+
+    private bool Streaming(long now) => _ringStill && _ringChangeStreak >= StreamStreak && now - _ringChangeAt < StreamSettleMs;
+
+    private void LogUpload(string line, long now)
+    {
+        int skipped;
+        lock (_lock)
+        {
+            skipped = _suppressedUploads;
+            _suppressedUploads = 0;
+            _pendingUploadLog = null;
+            _lastUploadLogAt = now;
+        }
+        UploadLog($"[{HydroShift2LcdDriver.Id}] {line}" + (skipped > 0 ? $", {skipped} earlier stream uploads not logged" : ""));
     }
 
     private void RaiseAvailabilityChanged()

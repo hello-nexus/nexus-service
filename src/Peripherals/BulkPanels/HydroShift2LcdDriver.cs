@@ -160,8 +160,8 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     /// <summary>Uploads a ring animation (packed RGB frames) for the firmware to loop. Call only under the hub's lock.</summary>
     public bool PushRing(IBulkUsbPipe pipe, ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, int ledCount = HydroShift2Protocol.RingLedCount)
     {
-        var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), ledCount);
-        LastRingCompressedBytes = packet.Length - HydroShift2Protocol.CommandLength - 4;
+        var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), out var compressedBytes, ledCount);
+        LastRingCompressedBytes = compressedBytes;
         return Exchange(pipe, HydroShift2Protocol.CommandPushRgb, packet) is not null;
     }
 

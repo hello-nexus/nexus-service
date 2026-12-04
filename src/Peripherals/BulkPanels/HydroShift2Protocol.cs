@@ -45,10 +45,7 @@ public static class HydroShift2Protocol
     /// <summary>Length of one ring clock tick, the unit of a ring animation's frame interval.</summary>
     public const double RingTickMs = 0.625;
 
-    /// <summary>Bytes of the encrypted command header that precedes an upload's payload.</summary>
-    public const int CommandLength = 512;
-
-    /// <summary>Frames of a still colour, as L-Connect sends it; a single-frame interval-1 upload is not latched by the firmware.</summary>
+    /// <summary>Frames of a still colour, as L-Connect sends every still.</summary>
     public const int StillFrames = 30;
 
     /// <summary>Per-frame interval of a still colour, in <see cref="RingTickMs"/> ticks, as L-Connect sends it.</summary>
@@ -106,7 +103,12 @@ public static class HydroShift2Protocol
     /// params[4..8], not params[0..4]. One frame is the ring's LEDs, then each fan slot's in slot
     /// order: the ring and the fans are the same upload, never separate commands.
     /// </summary>
-    public static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, int ledCount = RingLedCount)
+    public static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, int ledCount = RingLedCount) =>
+        EncodeRing(frames, frameCount, intervalTicks, timestampMs, out _, ledCount);
+
+    /// <inheritdoc cref="EncodeRing(ReadOnlySpan{byte}, int, byte, uint, int)"/>
+    /// <param name="compressedBytes">Length of the compressed colour data inside the payload.</param>
+    public static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, out int compressedBytes, int ledCount = RingLedCount)
     {
         if (frameCount < 1 || frameCount > ushort.MaxValue || (ledCount != RingLedCount && ledCount != UploadLedCount(FanSlots - 1))
             || frames.Length != frameCount * ledCount * 3)
@@ -114,6 +116,7 @@ public static class HydroShift2Protocol
             throw new ArgumentException($"expected {ledCount * 3} bytes per frame", nameof(frames));
         }
         var compressed = TinyUz.Compress(frames);
+        compressedBytes = compressed.Length;
         var payload = new byte[compressed.Length + 4];
         compressed.CopyTo(payload, 0);
         payload[compressed.Length] = (byte)(frameCount >> 8);

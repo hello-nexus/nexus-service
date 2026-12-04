@@ -464,12 +464,100 @@ public class HydroShift2Tests : IDisposable
     public void Every_answered_ring_upload_is_logged_with_its_shape_and_first_leds()
     {
         var (writer, aio, pipe, _, _) = WriterWithFans();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
         writer.RunTick();
         aio.Tick(20_000);
 
-        var line = Nexus.Service.Platform.ServiceLog.RecentLines().Split('\n')
-            .Last(l => l.Contains("ring upload answered: 30 frames x 96 LEDs, interval 100"));
-        Assert.Matches(@"\d+ B, \d+ ms, first LED ring #FE0000 fan1 #FE0000 fan2 #FE0000 fan3 #FE0000", line);
+        var line = Assert.Single(lines);
+        Assert.Matches(@"ring upload answered: 30 frames x 96 LEDs, interval 100, \d+ B, \d+ ms, first LED ring #FE0000 fan1 #FE0000 fan2 #FE0000 fan3 #FE0000", line);
+    }
+
+    [Fact]
+    public void A_continuous_stream_of_stills_logs_about_once_a_minute_and_a_pick_after_it_still_logs()
+    {
+        var (aio, _) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        long now = 10_000;
+        aio.Tick(now);
+        var shade = 0;
+        // 15 minutes of a live effect: the source changes on every writer tick, 10 ticks per 100 ms.
+        for (; now < 10_000 + 15 * 60_000; now += 100)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                aio.SetRing(Solid((byte)(++shade % 250), 1, 2));
+            }
+            aio.Tick(now);
+        }
+
+        Assert.InRange(lines.Count, 1, 20);
+        Assert.Contains(lines.Skip(1), l => l.Contains("earlier stream uploads not logged"));
+
+        var before = lines.Count;
+        // The user picks a static colour: one change, then the source is unchanged.
+        aio.SetRing(Solid(0, 200, 0));
+        for (int i = 0; i < 40; i++)
+        {
+            aio.SetRing(Solid(0, 200, 0));
+            now += 100;
+            aio.Tick(now);
+        }
+
+        Assert.True(lines.Count > before);
+        Assert.Contains("first LED ring #00C800", lines[^1]);
+    }
+
+    [Fact]
+    public void Every_user_change_logs_even_back_to_back()
+    {
+        var (aio, _) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(12_200);
+        aio.SetRing(Solid(0, 0, 255));
+        aio.Tick(14_300);
+
+        Assert.Equal(3, lines.Count);
+    }
+
+    [Fact]
+    public void A_still_resent_after_a_resume_is_still_the_vendor_format()
+    {
+        var (aio, pipe) = Attached(_ => false);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(1_000);
+        aio.Tick(30_000);
+        aio.OnSystemResumed();
+        pipe.Writes.Clear();
+        aio.Tick(40_000);
+        aio.Tick(40_000 + HydroShift2Aio.ResumeRewipeMs);
+        aio.Tick(100_000);
+
+        var (frames, count, interval, _, _) = DecodeUpload(Assert.Single(Uploads(pipe)));
+        Assert.Equal((HydroShift2Protocol.StillFrames, HydroShift2Protocol.StillIntervalTicks), (count, interval));
+        Assert.Equal(255, frames[0]);
+    }
+
+    [Fact]
+    public void An_unanswered_still_upload_is_retried_in_the_vendor_format()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(1_000);
+        pipe.Silent = true;
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_000);
+        pipe.Silent = false;
+        pipe.Writes.Clear();
+        aio.Tick(60_000);
+
+        var (_, count, interval, _, _) = DecodeUpload(Assert.Single(Uploads(pipe)));
+        Assert.Equal((HydroShift2Protocol.StillFrames, HydroShift2Protocol.StillIntervalTicks), (count, interval));
     }
 
     [Fact]
