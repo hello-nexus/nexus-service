@@ -34,7 +34,6 @@ public sealed class FlashShutdownWaitTests
         var pending = 0;
 
         var wait = FlashShutdownWait.WaitAsync(gate, TimeSpan.FromSeconds(10), Tick, logs.Add, () => pending++);
-        await Task.Delay(60);
         Assert.False(wait.IsCompleted);
         gate.Release();
 

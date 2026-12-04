@@ -642,6 +642,8 @@ internal static class WindowsServiceInstaller
 
     // SERVICE_STATUS_PROCESS.dwCurrentState values (locale-neutral numeric codes from QueryServiceStatusEx).
     private const uint SERVICE_STOPPED = 1;
+    private const uint SERVICE_STOP_PENDING = 3;
+    private const uint SERVICE_RUNNING = 4;
 
     private const uint SC_MANAGER_CONNECT = 0x0001;
     private const uint SERVICE_QUERY_STATUS = 0x0004;
@@ -800,11 +802,12 @@ internal static class WindowsServiceInstaller
     // if the service is still winding down when the normal stop wait runs out.
     private static void StopServiceKeepingFlash(TimeSpan stopWait)
     {
+        // A stopped service has nothing to probe: a closed loopback port is not
+        // refused at once on Windows, so the probe would cost its full timeout.
         WaitForFlashToEnd();
         RunSc("stop", ServiceName);
         WaitForServiceStop(stopWait);
-        var state = QueryCurrentServiceState(ServiceName);
-        if (state != 0 && state != SERVICE_STOPPED)
+        if (ServiceIsLive())
         {
             WaitForFlashToEnd();
             WaitForServiceStop(stopWait);
@@ -817,17 +820,31 @@ internal static class WindowsServiceInstaller
     private static readonly TimeSpan FlashProbeTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan FlashProbeInterval = TimeSpan.FromSeconds(2);
 
-    // Polls the running service's loopback flash flag until it clears or the
-    // flash budget (wall clock) runs out. No answer means no service or no flash.
+    private static bool ServiceIsLive()
+    {
+        var state = QueryCurrentServiceState(ServiceName);
+        return state == SERVICE_RUNNING || state == SERVICE_STOP_PENDING;
+    }
+
+    // Polls the loopback flash flag while the service is running or stopping, until
+    // it clears or the flash budget (wall clock) runs out. A refused connection
+    // means nothing is listening, so there is no flash to protect; a probe that
+    // times out while the service is live means it is busy, so keep waiting.
     private static void WaitForFlashToEnd()
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         using var http = new System.Net.Http.HttpClient { Timeout = FlashProbeTimeout };
         var logged = false;
-        while (clock.Elapsed < HostShutdown.FlashWaitBudget)
+        while (ServiceIsLive() && clock.Elapsed < HostShutdown.FlashWaitBudget)
         {
             string body;
             try { body = http.GetStringAsync($"http://127.0.0.1:{ServicePort}/service/flash-active").GetAwaiter().GetResult(); }
+            catch (Exception ex) when (ex is System.Threading.Tasks.TaskCanceledException
+                || (ex is AggregateException agg && agg.InnerException is System.Threading.Tasks.TaskCanceledException))
+            {
+                Thread.Sleep(FlashProbeInterval);
+                continue;
+            }
             catch { return; }
             if (!body.Contains("\"active\":true", StringComparison.Ordinal))
             {
@@ -839,6 +856,10 @@ internal static class WindowsServiceInstaller
                 logged = true;
             }
             Thread.Sleep(FlashProbeInterval);
+        }
+        if (clock.Elapsed < HostShutdown.FlashWaitBudget)
+        {
+            return;
         }
         Log("WARN firmware flash still active after the wait budget; continuing");
     }

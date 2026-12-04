@@ -742,8 +742,9 @@ end;
 const
   FlashWaitBudgetMs = 180000;
   FlashPollMs = 2000;
-    // WinHttp: name resolution and connect fail fast on loopback; send and receive
-  // get a little longer so a busy service still answers.
+  // WinHttp: a closed loopback port is not refused at once on Windows (the SYN is
+  // retried), so the connect timeout is what bounds a probe of a stopped service.
+  // Send and receive get a little longer so a busy service still answers.
   FlashHttpConnectMs = 1000;
   FlashHttpIoMs = 2000;
 
@@ -803,6 +804,11 @@ begin
   end;
 end;
 
+procedure FlashWaitShow(Sender: TObject);
+begin
+  ForceWindowToFront(FlashWaitForm.Handle);
+end;
+
 procedure FlashWaitAbortClick(Sender: TObject);
 begin
   FlashWaitCleared := False;
@@ -840,6 +846,7 @@ begin
   try
     FlashWaitForm.Caption := 'Nexus';
     FlashWaitForm.Position := poScreenCenter;
+    FlashWaitForm.OnShow := @FlashWaitShow;
     Msg := TNewStaticText.Create(FlashWaitForm);
     Msg.Parent := FlashWaitForm;
     Msg.AutoSize := False;
@@ -858,7 +865,6 @@ begin
     FlashWaitStart := GetTickCount;
     TimerId := SetTimer(0, 0, FlashPollMs, CreateCallback(@FlashWaitTimerProc));
     try
-      ForceWindowToFront(FlashWaitForm.Handle);
       FlashWaitCleared := False;
       FlashWaitForm.ShowModal;
       Result := FlashWaitCleared;
@@ -887,13 +893,15 @@ begin
     Log('[nexus] firmware update still running, or the wait was aborted; not stopping Nexus');
 end;
 
-procedure StopServiceIfRunning();
+// False when a firmware flash outlived net stop and the budget: nothing may be killed.
+function StopServiceIfRunning(Interactive: Boolean): Boolean;
 var
   ResultCode: Integer;
   AdbExe: String;
   Pids, Waits, Extra: array of Cardinal;
   I, N: Integer;
 begin
+  Result := True;
   // Every process holding a payload file open must be gone before [Files], or
   // Inno reboot-renames the locked file and that pending entry then blocks every
   // later install. Order matters:
@@ -922,7 +930,16 @@ begin
   Exec(ExpandConstant('{sys}\net.exe'), 'stop NexusService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   // net stop may give up on a long STOP_PENDING; a flash that began after the
   // earlier check must still end before any kill by pid.
-  PollFlashQuiet();
+  // Skipped when net stop succeeded or found the service already stopped.
+  if (ResultCode <> 0) and (ResultCode <> 2) then
+  begin
+    if not WaitForFlashToFinish(Interactive) then
+    begin
+      Log('[nexus] a firmware update is still running after net stop gave up; not killing Nexus');
+      Result := False;
+      exit;
+    end;
+  end;
   Pids := KillOwnNexus();
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM OpenRGB-headless.exe /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM nexus-overlay.exe /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -1118,7 +1135,11 @@ begin
     Result := 'A device firmware update is still in progress, and stopping Nexus now could leave the device unusable. Wait for the update to finish, then run Setup again.';
     exit;
   end;
-  StopServiceIfRunning();
+  if not StopServiceIfRunning(not WizardSilent()) then
+  begin
+    Result := 'A device firmware update is still in progress, and stopping Nexus now could leave the device unusable. Wait for the update to finish, then run Setup again.';
+    exit;
+  end;
   // After the kills, so anything a previous install had to rename aside is now
   // unheld and deletes cleanly.
   SweepStaleFiles(ExpandConstant('{app}'));
@@ -1143,7 +1164,9 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    StopServiceIfRunning();
+    // The flash check ran in InitializeUninstall; a False here (a flash that began
+    // since) is logged inside, and the uninstall proceeds as it cannot abort here.
+    StopServiceIfRunning(not UninstallSilent());
     // Aside-renames are not in the uninstall log, so without this they survive
     // and leave {app} behind as a non-empty directory.
     SweepStaleFiles(ExpandConstant('{app}'));
