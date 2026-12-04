@@ -80,9 +80,9 @@ public sealed class LocalAppWatcher : BackgroundService
                 };
                 watcher.Created += (_, _) => _rescan.Notify();
                 watcher.Changed += (_, _) => _rescan.Notify();
-                watcher.Deleted += (_, e) => OnDeleted(root, e.FullPath);
+                watcher.Deleted += (_, e) => OnDeleted(watcher, root, e.FullPath);
                 watcher.Renamed += (_, _) => _rescan.Notify();
-                watcher.Error += (_, _) => DropWatch();
+                watcher.Error += (_, _) => DropWatch(watcher);
                 watcher.EnableRaisingEvents = true;
                 _watcher = watcher;
             }
@@ -93,20 +93,28 @@ public sealed class LocalAppWatcher : BackgroundService
         }
     }
 
-    private void OnDeleted(string root, string path)
+    private void OnDeleted(FileSystemWatcher source, string root, string path)
     {
         if (string.Equals(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.Ordinal))
         {
-            DropWatch();
+            DropWatch(source);
             return;
         }
         _rescan.Notify();
     }
 
     // The watch is bound to the folder instance; once it is gone or errored, the next rescan builds a new one.
-    private void DropWatch()
+    // Events arrive late on a thread-pool thread: a watcher that was already replaced must not take down its successor.
+    private void DropWatch(FileSystemWatcher source)
     {
-        Stop();
+        lock (_gate)
+        {
+            if (ReferenceEquals(_watcher, source))
+            {
+                _watcher = null;
+            }
+        }
+        source.Dispose();
         _rescan.Notify();
     }
 
