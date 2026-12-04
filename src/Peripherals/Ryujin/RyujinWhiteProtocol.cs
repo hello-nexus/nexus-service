@@ -98,7 +98,7 @@ internal static class RyujinWhiteProtocol
         return true;
     }
 
-    /// <summary>The reply to <c>EC D0</c>: <c>EC 50 00 01 30 &lt;mode&gt; &lt;arg&gt; &lt;arg&gt; 01</c>. </summary>
+    /// <summary>The reply to <c>EC D0</c>: <c>EC 50 00 01 30 &lt;mode&gt; &lt;arg&gt; &lt;arg&gt; 01</c>. What the bytes mean is inferred, so it is only logged.</summary>
     public static bool TryParseDisplayMode(ReadOnlySpan<byte> report, out byte mode, out byte arg1, out byte arg2)
     {
         mode = arg1 = arg2 = 0;
@@ -216,9 +216,6 @@ internal static class RyujinWhiteProtocol
         chunkBytes = report[3] | (report[4] << 8);
         return true;
     }
-
-    /// <summary>True when the mode report says the stored GIF in <paramref name="slot"/> is playing.</summary>
-    public static bool IsPlayingStored(byte mode, byte arg1, byte arg2, int slot) => mode == 0x10 && arg1 == 0x01 && arg2 == slot;
 
     /// <summary>The file in chunks of <see cref="ChunkBytes"/>; the last is short, with no padding.</summary>
     public static System.Collections.Generic.IEnumerable<byte[]> Chunks(byte[] file)

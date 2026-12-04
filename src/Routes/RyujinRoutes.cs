@@ -21,7 +21,7 @@ public static partial class DevicesRoutes
     private static void MapRyujinEndpoints(WebApplication app)
     {
         app.MapGet("/devices/asus-ryujin-extreme/display", (IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
-            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness), AppJsonContext.Default.RyujinDisplayStateResponse));
+            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness, hub.ProductId), AppJsonContext.Default.RyujinDisplayStateResponse));
 
         app.MapPut("/devices/asus-ryujin-extreme/display", (RyujinDisplayRequest body, IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
         {
@@ -39,7 +39,7 @@ public static partial class DevicesRoutes
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
-        app.MapPost("/devices/asus-ryujin-extreme/display/media", async (HttpContext ctx, IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
+        app.MapPost("/devices/asus-ryujin-extreme/display/media", async (HttpContext ctx, IConfigStore store, RyujinCoolingHub hub) =>
         {
             if (!ctx.Request.HasFormContentType)
             {
@@ -52,6 +52,10 @@ public static partial class DevicesRoutes
             if (ctx.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             {
                 limit.MaxRequestBodySize = RyujinMediaBodyLimit;
+            }
+            if (!hub.IsConnected)
+            {
+                return Results.Json(ApiResponse.Fail("Connect the cooler and turn on Nexus Control before choosing a picture or GIF"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
             }
             if (hub.Upload.State == "uploading" || !RyujinMediaGate.Wait(0))
             {
@@ -82,7 +86,7 @@ public static partial class DevicesRoutes
                 {
                     await input.ReadExactlyAsync(source, ctx.RequestAborted);
                 }
-                var profile = RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence));
+                var profile = RyujinDisplayProfile.For(hub.ProductId);
                 var encoded = profile.IsWhite
                     ? await RyujinGifEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted)
                     : await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted);
@@ -92,15 +96,6 @@ public static partial class DevicesRoutes
                 }
                 var avi = encoded.Media!;
                 var sha = Convert.ToHexString(SHA256.HashData(avi));
-                // The source stays so the worker can encode it again for whichever model is attached when it uploads.
-                var ext = RyujinMediaEncoder.SafeExtension(Path.GetExtension(file.FileName));
-                var sourcePath = RyujinCoolingWorker.SourcePath(ext);
-                Directory.CreateDirectory(Path.GetDirectoryName(sourcePath)!);
-                foreach (var old in Directory.GetFiles(Path.GetDirectoryName(sourcePath)!, "source.*"))
-                {
-                    File.Delete(old);
-                }
-                await File.WriteAllBytesAsync(sourcePath, source, ctx.RequestAborted);
                 var path = RyujinCoolingWorker.MediaPath(profile);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var tmp = path + ".tmp";
@@ -129,6 +124,7 @@ public static partial class DevicesRoutes
                     var d = s.Devices.RyujinDisplay;
                     d.MediaName = name;
                     d.MediaSha = sha;
+                    d.MediaPid = hub.ProductId;
                     d.UploadedSha = "";
                     d.UploadFailedSha = "";
                     d.ScreenMode = RyujinCoolingWorker.ModeImage;
@@ -144,16 +140,18 @@ public static partial class DevicesRoutes
         }).DisableAntiforgery();
     }
 
+    private const string ReasonWrongCooler = "wrongCooler";
     private const long RyujinMediaBodyLimit = 50L * 1024 * 1024;
     private const int RyujinMediaNameMax = 120;
     private static readonly string RyujinTooLargeMessage = $"File too large (max {RyujinMediaBodyLimit / 1024 / 1024} MB)";
     private static readonly SemaphoreSlim RyujinMediaGate = new(1, 1);
 
-    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null, int? readBackBrightness = null) =>
-        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload), profile ?? RyujinDisplayProfile.Extreme, readBackBrightness);
+    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null, int? readBackBrightness = null, int productId = 0) =>
+        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload, connected, productId), profile ?? RyujinDisplayProfile.Extreme, readBackBrightness);
 
-    private static RyujinUploadState EffectiveUpload(RyujinDisplaySettings settings, RyujinUploadState? upload) =>
+    private static RyujinUploadState EffectiveUpload(RyujinDisplaySettings settings, RyujinUploadState? upload, bool connected, int productId) =>
         upload is { State: not "idle" } ? upload
+        : connected && settings.MediaSha.Length > 0 && RyujinDisplayProfile.MediaPid(settings) != productId ? new RyujinUploadState("failed", 0, 0, "this file was prepared for a different cooler model; pick it again for this cooler", ReasonWrongCooler)
         : settings.MediaSha.Length > 0 && settings.UploadFailedSha == settings.MediaSha ? new RyujinUploadState("failed", 0, 0, "the last upload of this file failed", RyujinCoolingWorker.ReasonFailed)
         : RyujinUploadState.Idle;
 
@@ -162,7 +160,6 @@ public static partial class DevicesRoutes
         IsConnected = connected,
         Model = profile.Key,
         Brightness = readBackBrightness ?? settings.Brightness,
-        BrightnessApplied = readBackBrightness is null,
         Rotation = settings.Rotation,
         SensorCount = RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
         Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots)),
@@ -266,8 +263,6 @@ public sealed class RyujinDisplayStateResponse
     public string Model { get; set; } = "extreme";
     public int Brightness { get; set; }
 
-    /// <summary>False when the screen reported a different brightness after the last write; Brightness is then what it reported.</summary>
-    public bool BrightnessApplied { get; set; } = true;
     public int Rotation { get; set; }
     public int SensorCount { get; set; }
     public List<string> Slots { get; set; } = new();

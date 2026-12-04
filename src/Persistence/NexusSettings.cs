@@ -2606,6 +2606,18 @@ public sealed class RyujinDisplaySettings
 
     /// <summary>Override of the slot the select plays; unset plays the slot Nexus uploads to. The upload slot is not affected.</summary>
     public int? StoredSlot { get; set; }
+
+    /// <summary>USB product id of the cooler the picked file was encoded for; 0 for a pick made before this was recorded, which was always for the Extreme.</summary>
+    public int MediaPid { get; set; }
+
+    /// <summary>Byte size of the file Nexus last stored in the White Edition's slot; 0 when it has stored none.</summary>
+    public long StoredBytes { get; set; }
+
+    /// <summary>Product id of the cooler <see cref="StoredBytes"/> was stored on.</summary>
+    public int StoredPid { get; set; }
+
+    /// <summary>Product id of the White Edition on which Nexus switched the screen to its stored GIF and has not put the built-in animation back; 0 when none.</summary>
+    public int ImageModePid { get; set; }
 }
 
 /// <summary>A picture or GIF uploaded to the Mystique screen from this PC.</summary>

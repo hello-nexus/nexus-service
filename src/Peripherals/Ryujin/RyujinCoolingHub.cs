@@ -117,34 +117,54 @@ public sealed class RyujinCoolingHub : IDisposable
     {
         get
         {
-            var snap = _snapshot;
+            RyujinSnapshot snap;
             long at;
+            bool held;
             lock (_stateLock)
             {
+                snap = _snapshot;
                 at = _statusAtMs;
+                held = _statusHeld;
             }
-            return snap.StatusFresh && (_statusHeld || NowMs() - at < (long)StatusStaleCycles * RyujinCoolingProtocol.KeepaliveMs);
+            return snap.StatusFresh && (held || NowMs() - at < (long)StatusStaleCycles * RyujinCoolingProtocol.KeepaliveMs);
         }
     }
 
-    private volatile bool _statusHeld;
+    private bool _statusHeld;
 
     /// <summary>
-    /// While true the last status reading keeps counting as live: a transfer that keeps the HID channel silent
-    /// is an expected gap, and it must not drop the liquid temperature out of curves. Turning it off restarts the
-    /// staleness clock from now, so the poll that follows has a full window.
+    /// Holds a reading that is live when the hold begins through a stretch of expected HID silence (a transfer),
+    /// so it is not dropped as stale meanwhile. The reading keeps its own timestamp: when the hold ends its age
+    /// is its real age, and the next poll replaces it.
     /// </summary>
     internal void HoldStatus(bool hold)
     {
         lock (_stateLock)
         {
-            _statusAtMs = NowMs();
-            _statusHeld = hold;
+            _statusHeld = hold && _snapshot.StatusFresh && NowMs() - _statusAtMs < (long)StatusStaleCycles * RyujinCoolingProtocol.KeepaliveMs;
         }
     }
 
-    /// <summary>The brightness the screen reported after a write that did not take; null while the last write held.</summary>
-    public int? ReadBackBrightness { get; set; }
+    private int _readBackBrightness = -1;
+
+    /// <summary>The brightness the screen last reported this session; null before it has reported one.</summary>
+    public int? ReadBackBrightness
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _readBackBrightness < 0 ? null : _readBackBrightness;
+            }
+        }
+        set
+        {
+            lock (_stateLock)
+            {
+                _readBackBrightness = value ?? -1;
+            }
+        }
+    }
 
     private volatile int _productId = RyujinCoolingProtocol.ProductId;
     private volatile string _firmware = "";
@@ -165,7 +185,7 @@ public sealed class RyujinCoolingHub : IDisposable
             _device = device;
             _productId = productId;
             _firmware = "";
-            ReadBackBrightness = null;
+            _readBackBrightness = -1;
             _statusHeld = false;
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
