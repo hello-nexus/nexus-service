@@ -1,9 +1,13 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Peripherals.Hyte.Y70Display;
+using Nexus.Service.Models.Displays;
 using Nexus.Service.Platform.Displays;
+using static Nexus.Service.Widgets.AppActions.AppActionHelpers;
 using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Widgets.AppActions;
@@ -18,36 +22,47 @@ public static class DisplayActions
 {
     public static void RegisterAll(AppActionRegistry registry)
     {
-        registry.Register("displays.list", async (services, _, _) =>
+        // Monitors from the display controller, then the panels with a settable backlight
+        // (streamed panels, Tryx Panorama, the Q-series panel) in the same shape.
+        registry.Register("displays.list", (services, _, _) =>
         {
             var controller = services.GetRequiredService<DisplayBrightnessController>();
             var dto = controller.ListDisplays();
+            if (services.GetService<PanelBrightnessTargets>() is { } panels)
+            {
+                var attached = panels.List();
+                dto.Displays.AddRange(attached);
+                if (attached.Count > 0) dto.Hint = "";
+            }
             // Re-serialise into a JsonElement so the dispatch response
             // can pass it through under AOT (source-generated context).
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.DisplayListResponse);
             using var doc = JsonDocument.Parse(json);
-            return await System.Threading.Tasks.Task.FromResult<JsonElement?>(doc.RootElement.Clone());
+            return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
         });
 
+        // Args: id (from displays.list), value (whole number 0..100), live (optional, true on a drag
+        // step). A bad argument returns a failed result with the reason, never null or a thrown error.
         registry.Register("displays.setBrightness", async (services, args, ct) =>
         {
-            if (args is null) return null;
-            if (!args.TryGetValue("id", out var idEl) || idEl.ValueKind != JsonValueKind.String) return null;
-            if (!args.TryGetValue("value", out var valueEl)) return null;
-            var id = idEl.GetString() ?? "";
-            int brightness = valueEl.ValueKind switch
-            {
-                JsonValueKind.Number => valueEl.GetInt32(),
-                JsonValueKind.String when int.TryParse(valueEl.GetString(), out var parsed) => parsed,
-                _ => -1,
-            };
-            if (string.IsNullOrEmpty(id) || brightness < 0 || brightness > 100) return null;
+            var id = Str(args, "id") ?? "";
+            if (id.Length == 0) return Brightness(Rejected(id, "id must be a display id from displays.list"));
+            if (!TryWholePercent(args, out var brightness, out var problem)) return Brightness(Rejected(id, problem));
+            var live = args is not null && args.TryGetValue("live", out var liveEl) && liveEl.ValueKind == JsonValueKind.True;
 
-            var controller = services.GetRequiredService<DisplayBrightnessController>();
-            var result = await controller.SetBrightnessAsync(id, brightness, ct);
-            var json = JsonSerializer.Serialize(result, AppJsonContext.Default.DisplayBrightnessDto);
-            using var doc = JsonDocument.Parse(json);
-            return doc.RootElement.Clone();
+            DisplayBrightnessDto result;
+            if (services.GetService<PanelBrightnessTargets>() is { } panels && panels.Owns(id))
+            {
+                result = panels.Set(id, brightness, live);
+            }
+            else
+            {
+                // The controller already coalesces per display (newest target wins, paced by the
+                // provider's write interval), so a drag cannot flood the monitor bus.
+                var controller = services.GetRequiredService<DisplayBrightnessController>();
+                result = await controller.SetBrightnessAsync(id, brightness, ct);
+            }
+            return Brightness(result);
         });
 
         // Which DDC-only HYTE panel is attached, as a Y70DisplayProtocol
@@ -72,6 +87,47 @@ public static class DisplayActions
             using var doc = JsonDocument.Parse(buffer.WrittenMemory);
             return System.Threading.Tasks.Task.FromResult<JsonElement?>(doc.RootElement.Clone());
         });
+    }
+
+    private static DisplayBrightnessDto Rejected(string id, string reason) => new()
+    {
+        Id = id,
+        Status = DisplayBrightnessWriteStatuses.Failed,
+        Error = reason,
+    };
+
+    private static JsonElement? Brightness(DisplayBrightnessDto dto)
+    {
+        var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.DisplayBrightnessDto);
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.Clone();
+    }
+
+    /// <summary>The value argument as a whole percent 0..100. A number or a numeric string; a fraction, a
+    /// non-finite value or anything else is refused with the reason.</summary>
+    internal static bool TryWholePercent(Dictionary<string, JsonElement>? args, out int percent, out string problem)
+    {
+        percent = 0;
+        problem = "value must be a whole number from 0 to 100";
+        if (args is null || !args.TryGetValue("value", out var el)) return false;
+        double number;
+        if (el.ValueKind == JsonValueKind.Number)
+        {
+            if (!el.TryGetDouble(out number)) return false;
+        }
+        else if (el.ValueKind != JsonValueKind.String
+            || !double.TryParse(el.GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out number))
+        {
+            return false;
+        }
+        if (!double.IsFinite(number) || number != Math.Floor(number)) return false;
+        if (number < 0 || number > 100)
+        {
+            problem = "value must be between 0 and 100";
+            return false;
+        }
+        percent = (int)number;
+        return true;
     }
 
     /// <summary>Convenience list of all action names this module owns -

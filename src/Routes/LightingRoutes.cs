@@ -36,7 +36,7 @@ public static class LightingRoutes
     }
 
     private static Models.Lighting.GlobalBrightnessBody ToGlobalBrightnessBody(Nexus.Service.Persistence.NexusSettings settings) =>
-        new() { Value = settings.Lighting.GlobalBrightness, MasterScalesDevices = settings.MasterScalesDevices };
+        Nexus.Service.Lighting.MasterBrightnessSettings.Read(settings);
 
     private static Models.Lighting.BrightnessScheduleBody BuildBrightnessScheduleBody(
         Nexus.Service.Persistence.BrightnessSchedule schedule, Nexus.Service.Lighting.Sun.SunLocationResolver resolver, bool forceResolve = false)
@@ -371,24 +371,7 @@ public static class LightingRoutes
         app.MapPost("/lighting/global-brightness", (Models.Lighting.GlobalBrightnessBody body,
             Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub) =>
         {
-            // Math.Clamp(NaN, ...) returns NaN, which would propagate through
-            // RgbBridge.OnFrame and zero every LED. Treat a non-finite payload
-            // as "no change requested".
-            float? clamped = body.Value is { } v && float.IsFinite(v) ? Math.Clamp(v, 0f, 1f) : null;
-            var scales = body.MasterScalesDevices;
-            store.Update(s =>
-            {
-                if (scales is { } on)
-                {
-                    s.MasterScalesDevices = on;
-                }
-                if (clamped is { } level)
-                {
-                    s.Lighting.GlobalBrightness = level;
-                    Nexus.Service.Lighting.LightingPresetLooks.CaptureIntoActive(s);
-                }
-            });
-            PanelTopics.BroadcastLighting(hub);
+            Nexus.Service.Lighting.MasterBrightnessSettings.Apply(store, hub, body.Value, body.MasterScalesDevices);
             return ApiResponse.Ok();
         }).AllowPanel();
         // Time-of-day cap on master brightness. Read live by every frame writer
