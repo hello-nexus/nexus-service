@@ -228,7 +228,15 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     }
 
     /// <summary>System resumed from sleep: send autonomous-off again with the next frame.</summary>
-    public void OnSystemResumed()
+    public void OnSystemResumed() => RequestRetake();
+
+    /// <summary>
+    /// Windows Dynamic Lighting was switched off: it hands the LampArray back autonomous without
+    /// failing any of our writes, so the retake has to come from the event.
+    /// </summary>
+    public void OnDynamicLightingReleased() => RequestRetake();
+
+    private void RequestRetake()
     {
         lock (_io)
         {
@@ -257,7 +265,8 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             if (slot.LastSentStamp != 0)
             {
                 var unchanged = slot.HasLast && frame.SequenceEqual(slot.Last);
-                if (sinceSent < minGap || (unchanged && sinceSent < KeepAliveMs)) return true;
+                // A pending retake must not wait out the keep-alive window, the frame is unchanged but the lamps are not ours.
+                if (sinceSent < minGap || (unchanged && !slot.NeedsRetake && sinceSent < KeepAliveMs)) return true;
             }
             try
             {
