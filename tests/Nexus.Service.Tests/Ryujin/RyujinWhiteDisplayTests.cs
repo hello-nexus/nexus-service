@@ -257,7 +257,7 @@ public class RyujinWhiteDisplayTests
         var result = Build(link, log).SetBrightness(70);
 
         Assert.Equal(RyujinWhiteWrite.Mismatch, result);
-        Assert.Contains(log, l => l.Contains("read-back differs") && l.Contains("EC5C01000046000046") && l.Contains("EC5C0000000000"));
+        Assert.Contains(log, l => l.Contains("read-back differs") && l.Contains("EC5C010046000046") && l.Contains("EC5C0000000000"));
     }
 
     /// <summary>A cooler that takes the write and then reads back zeroed brightness.</summary>
@@ -515,10 +515,12 @@ public class RyujinWhiteDisplayTests
     {
         var fake = ScriptedWhite();
         var (worker, hub, _, store, _) = BuildWorker(fake);
+        var firmware = "";
         try
         {
             await worker.StartAsync(CancellationToken.None);
             Assert.True(SpinWait.SpinUntil(() => hub.Firmware.Length > 0, 10000));
+            firmware = hub.Firmware;
             Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Any(w => w[1] == 0x9A), 10000));
             await worker.StopAsync(CancellationToken.None);
         }
@@ -531,7 +533,7 @@ public class RyujinWhiteDisplayTests
         Assert.Contains(cmds, w => w[1] == 0xDC);
         Assert.Contains(cmds, w => w[1] == 0xD0);
         Assert.Contains(cmds, w => w[1] == 0x82);
-        Assert.Equal("AURJ2-S750-0108", hub.Firmware);
+        Assert.Equal("AURJ2-S750-0108", firmware);
         // No mode change (51, 5D), no layout or sensor text (5E, 5F, 11), no status write, and no reset.
         Assert.DoesNotContain(cmds, w => w[1] is 0x51 or 0x5D or 0x5E or 0x5F or 0x11);
         Assert.DoesNotContain(cmds, w => w[1] == 0x5C);
