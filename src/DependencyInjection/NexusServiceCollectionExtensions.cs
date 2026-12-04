@@ -2549,6 +2549,19 @@ public static class NexusServiceCollectionExtensions
             sp.GetService<Nexus.Service.Platform.Displays.IEdgeSwipePolicy>(),
             recovery: sp.GetService<Nexus.Service.Platform.Displays.TouchDigitizerRecovery>()));
         services.AddSingleton<Nexus.Service.Platform.Displays.DisplayBrightnessController>();
+        // Widget brightness actions list and set these panels beside the monitors, through each family's own call.
+        services.AddSingleton(sp => new Nexus.Service.Platform.Displays.PanelBrightnessTargets(
+            sp.GetService<Nexus.Service.Panel.PanelDeviceRegistry>(),
+            sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>() is { } streams
+                ? new Nexus.Service.Platform.Displays.StreamedPanelBrightnessPort(
+                    streams,
+                    sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
+                    sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>())
+                : null,
+            sp.GetService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>() is { } tryx
+                ? new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(tryx, sp.GetRequiredService<IConfigStore>())
+                : null,
+            new Nexus.Service.Platform.Displays.QSeriesDisplayPort(sp.GetRequiredService<IConfigStore>(), sp)));
         services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>();
         services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.IScheduleSurface>(sp => new Nexus.Service.Lighting.ScheduleFollow.DdcScheduleSurface(
             sp.GetRequiredService<Nexus.Service.Platform.Displays.DisplayBrightnessController>(),
@@ -3123,6 +3136,7 @@ public static class NexusServiceCollectionExtensions
                 removePanel: sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRemover>().Remove,
                 isCustomized: sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRemover>().IsCustomized);
             coordinator.ScheduleFollow = sp.GetService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>();
+            coordinator.RenderUnavailableReason = () => sp.GetService<Nexus.Service.Panel.IOverlayHost>()?.UnavailableReason;
             return coordinator;
         });
         services.AddHostedService(sp =>
@@ -3282,6 +3296,10 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ApplyLightingScenarioTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetStaticColorTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetBrightnessTool>();
+        // The render routes and the dispatch route resolve this in every build; only the tool that starts captures is dev-tools.
+        services.AddSingleton(_ => new Nexus.Service.Panel.Streams.WidgetCaptureSignals(
+            Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.LiveActions,
+            Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.StandIns));
 #if DEV_TOOLS
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.GetWidgetAuthoringGuideTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.CreateWidgetTool>();
@@ -3290,6 +3308,11 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.GetWidgetErrorsTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.DeleteWidgetTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.PlaceWidgetTool>();
+        services.AddSingleton(sp => new Nexus.Service.Widgets.Wingman.WidgetRenderService(
+            sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>(),
+            sp.GetRequiredService<Nexus.Service.Panel.Streams.WidgetCaptureSignals>(),
+            Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render));
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.RenderWidgetTool>();
 #endif
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.StopLightingTool>();
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.KeebFirmwareLightingAdapter>();

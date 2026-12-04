@@ -115,6 +115,100 @@ Props are listed as name, then =values for an enum, =kind otherwise; * marks a r
 - PromptDialog(open*=boolean, title*, message, placeholder, initialValue, maxLength=number, confirmLabel, cancelLabel, required=boolean, charset=any|digits|identifier, error; events onValueChange, onConfirm, onCancel): The native one-line text prompt. `open` is controlled by the app; set `error` to reject a confirm.
 - Popover(open*=boolean, trigger*=node, placement=bottom-start|bottom-end|right-start|right-end|top-start|top-end|left-start, ariaLabel, grow=boolean; events onClose) takes children: A card shown beside the `trigger` prop while `open`, kept inside the tile. Its children are the card content.
 
+OBJECT SHAPES (every item, option, row and payload type the components take; one row per field)
+Field names are exact and a field not listed here does not exist: a tab is { key, label }, never { value, label }. A * field is required. An item missing a required field renders nothing or breaks the component.
+- SliderMark
+  value*: number - Position on the scale, in [min, max].
+  label*: string
+  detail: string
+  tone: color
+  side: above|below - 'above' sits over the track with no pointer; default 'below', pointing up at the value.
+  large: boolean - Larger detail text, for a headline figure.
+- ManipulableTransform: The transform of a `Manipulable`: centre as 0..1 of the layer box, scale multiplier, rotation in degrees.
+  x*: number
+  y*: number
+  scale*: number
+  rotation*: number
+- ChartCandle: One candle of a `mode: 'candle'` series. `t` is epoch milliseconds; give it on every candle or on none, since one candle without it makes the index the x of all of them. A swapped `h` and `l` are put right, and both are widened to hold `o` and `c`. A close at or above the open draws in the good tone, a lower close in the bad tone.
+  t: number
+  o*: number
+  h*: number
+  l*: number
+  c*: number
+- ChartSeriesInput
+  values: number[] - The y values. Not used by a candle series, which sends `candles` instead.
+  candles: ChartCandle[] - Axis mode, candle series: the candles (see Limits).
+  tone: color
+  area: boolean
+  x: number[] - Axis mode: the time of each value, in epoch milliseconds. Without it the index is the x.
+  name: string - Axis mode: the legend and tooltip name.
+  mode: line|bar|candle - Axis mode: draw this series as `line`, `bar` or `candle`; overrides the chart `mode`. A candle series reads `candles`, ignores `tone`, and implies `axes`.
+- ChartThreshold
+  value*: number
+  tone: tone
+- ChartBand
+  from*: number
+  to*: number
+  tone: tone
+- ViewHeaderTab
+  key*: string
+  label*: string
+  disabled: boolean
+  icon: icon
+  tooltip: string
+  ariaLabel: string
+- SegmentedOption
+  key*: string
+  label: string
+  icon: icon
+- SelectOption
+  value*: string
+  label*: string
+  icon: icon - Icon name drawn before the label.
+  description: string - A dimmer second line under the label in the menu.
+  disabled: boolean
+  divider: boolean - A thin rule between groups. `value` and `label` are ignored.
+  header: boolean - A non-selectable section heading drawn from `label`.
+- ChipGroupOption
+  key*: string
+  label: string
+  disabled: boolean
+  tooltip: string - Hover explanation. Not for a disabled chip: it cannot take focus.
+  ariaLabel: string - Accessible name for a chip whose label is only a glyph.
+- CurvePoint
+  x*: number
+  y*: number
+- MediaGridItem: The media library grid - the real MediaGrid the panel-background picker uses. `thumbs` maps an item id to a thumbnail URL; `durationSec` (when > 0) marks an animated clip so the tile shows its length.
+  id*: string
+  name*: string
+  durationSec: number
+- InfoRow
+  label*: string
+  value*: string | number
+  tone: tone
+- NoticeAction
+  key*: string
+  label*: string
+- TabsTab
+  key*: string
+  label*: string
+  icon: icon
+  disabled: boolean
+  tooltip: string
+  ariaLabel: string
+- SettingRowState: The state chip a `SettingRow` can carry beside its control.
+  label*: string
+  tone: neutral|accent|good|warn
+- StatusRowChip: The chip on a `StatusRow`.
+  label*: string
+  tone: color
+- CalendarMonth: A month shown by `Calendar`: `month` runs 1 to 12.
+  year*: number
+  month*: number
+- BrushPoint: A point of the silhouette behind a `Brush`.
+  t*: number
+  v*: number
+
 ICON NAMES (lowercase, for every icon prop)
 activity alert-circle app-window arrow-down arrow-down-right arrow-left arrow-right arrow-up arrow-up-right battery battery-charging battery-low bell bitcoin bluetooth bookmark calendar camera cart chart check check-circle chevron-down chevron-left chevron-right chevron-up clock cloud cloud-drizzle cloud-fog cloud-lightning cloud-moon cloud-rain cloud-rain-wind cloud-snow cloud-sun coffee coins copy cpu dollar download droplet dumbbell edit external-link eye eye-off fan file film filter flag flame folder gamepad gauge globe hand-helping hard-drive hash headphones heart help-circle home hourglass image info key laptop leaf life-buoy lightbulb line-chart link list lock mail map-pin memory menu message-circle mic mic-off minus monitor monitor-pc moon more music navigation news package-open palette pause phone pie-chart play plug plus power radio refresh rocket rotate-ccw save search server settings share shield skip-back skip-forward smartphone snowflake sparkles square star sticker sun sunrise sunset tag thermometer timer trash trending-down trending-up trophy tv umbrella unlock upload user users video volume volume-off warning wifi wifi-off wind wrench x x-circle zap zoom-in
 
@@ -125,7 +219,7 @@ create_widget / update_widget FIELDS
 - capabilities (object, only these keys):
   "sensors.read": glob patterns, e.g. ["cpu.*"]. Families: cpu, gpu, memory, motherboard, storage. Ids differ per machine, so grant and read by glob and show what arrives.
   "net.fetch": bare public hostnames or "*.example.com" (max 8). No scheme, port, path or IP address. Nexus cloud hosts (hellonexus.com and its subdomains) are rejected: Wingman widgets and side-loaded apps cannot reach Nexus cloud hosts. Use a third-party API.
-  "dispatch": action names from this list only: screentime.today, displays.list, displays.panelVariant, displays.setBrightness, devices.list, cooling.state, lighting.state, lighting.setColor, lighting.setMode, media.nowPlaying, media.transport, media.setVolume, system.specs.
+  "dispatch": action names from this list only: screentime.today, displays.list, displays.panelVariant, displays.setBrightness, devices.list, cooling.state, lighting.state, lighting.brightness, lighting.setBrightness, lighting.setColor, lighting.setMode, media.nowPlaying, media.transport, media.setVolume, system.specs.
   "appData": true.
   Any other capability (rgb, audio, telemetry, mediaImport, code, driver, cooling writes) is rejected.
 - settings: [{ key, type, label, default, min, max, step, filter, options }] (max 12). Types: number, boolean, string, text, select, color, sensor. A key looks like refreshMs. The user edits them per tile; read them with useSettings(). A select needs 1 to 12 options. A setting label is at most 40 characters.
@@ -133,12 +227,14 @@ create_widget / update_widget FIELDS
 
 DISPATCH ACTIONS YOU MAY DECLARE (call with SDK.useDispatch() or SDK.useHostAction)
 - screentime.today (read) args none result `{ focus: { name, totalMs, formatted } | null, history: [{ name, totalMs, formatted, pctOfMax }], totalMs, totalFormatted, maxMs, hasData }` Note: `formatted` strings look like `3h 12m`.
-- displays.list (read) args none result `{ displays: [{ id, name, manufacturer, model, isInternal, isDdcCapable, ddcEnabled, capabilities, brightnessControl }], hint }`
+- displays.list (read) args none result `{ displays: [{ id, name, manufacturer, model, isInternal, isDdcCapable, ddcEnabled, capabilities, brightnessControl: { supported, min, max, current, controlPath, writeMode } }], hint }` Note: Besides the monitors it lists panels whose backlight Nexus can set: cooler and streamed LCD panels (`id` starts with `panel:`), Tryx Panorama (`tryx`) and the Q-series panel (`qseries`). Only ones attached now are listed. Read `brightnessControl.supported` before offering a slider; `current` can be null when the level is not known yet.
 - displays.panelVariant (read) args none result `{ variant: string }` Note: `variant` is `y70-gw`, `y70-ina`, or an empty string when no DDC-only HYTE panel is attached.
-- displays.setBrightness (write) args `{ id: string, value: integer 0..100 }` result `{ id, brightness, requestedBrightness, appliedBrightness, status, error }` Note: The brightness argument is named `value` and must be a whole number: a fractional value makes the call fail, and a missing id or a value outside 0..100 returns `result: null`.
+- displays.setBrightness (write) args `{ id: string, value: integer 0..100, live?: boolean }` result `{ id, brightness, requestedBrightness, appliedBrightness, status, error }` Note: `id` comes from `displays.list`, monitors and panels alike. `value` must be a whole number (a numeric string is accepted). A missing id or a value that is fractional or outside 0..100 returns a result with `status: "failed"` and the reason in `error`; nothing is written. Set `live: true` on each step of a slider drag and send the final value without it: a streamed panel then previews the level on its backlight without saving it, and the last call commits. Monitors ignore `live` (Nexus already coalesces their writes to the newest value). Commit on release (the slider's `onChange`) rather than on every `onInput`.
 - devices.list (read) args none result `{ devices: [{ id, name, category, connected, firmwareVersion }] }` Note: Serials and warnings stay host-side.
 - cooling.state (read) args none result `{ channels: FanChannel[], sources: TemperatureSource[] }` Note: Read only. Apps get no cooling writes.
 - lighting.state (read) args none result `{ sync: string, paused: boolean, studioLive: boolean }` Note: `sync` is the current sync mode, `none` when idle. `paused` and `studioLive` are always false today.
+- lighting.brightness (read) args none result `{ value: integer 0..100, masterScalesDevices: boolean }` Note: The master brightness slider, on the same 0..100 scale as `displays.setBrightness`. The time-of-day schedule and idle dim can hold the lights lower than this value.
+- lighting.setBrightness (write) args `{ value: number 0..100 }` result `{ ok, message?, error?, applied? }` Note: Sets the master brightness slider, the same change as the dashboard slider. `applied` is the new level as a string. A missing, non-numeric or out-of-range `value` returns `ok: false` with the reason in `message`; nothing is written.
 - lighting.setColor (write) args `{ hex: "#RRGGBB" }` (alias `color`) result `{ ok, message?, error?, applied? }` Note: Only the hue of the color reaches the lights, at full saturation and brightness. It is not an exact RGB write. A bad value returns `message: "hex must be #RRGGBB"`.
 - lighting.setMode (write) args `{ mode: string }` (alias `sync`) result `{ ok, message?, error?, applied? }` Note: `none` and `off` stop all lighting. Without `mode` it returns `{ ok: false, message: "missing mode" }`.
 - media.nowPlaying (read) args none result `null` when nothing plays, else `{ sourceAppName, isFocused, textColor, dominantColor, colorPalette, song: { title, artist, album, artVersion }, playback: { shuffled, repeatMode, playing, stopped, positionMs, durationMs, playbackRate }, controls }` Note: There is no album art URL in the result yet.
@@ -151,8 +247,11 @@ Display widgets (sensors, charts, local state, app data) run immediately. Intern
 
 WORKFLOW
 1. create_widget (it validates; fix every listed error and call again). On success it is installed and shown in the user's live preview; it is NOT added to any dashboard unless you pass place true, because the user chooses where it goes.
-2. If the user reports it blank or broken, call get_widget_errors, then update_widget with a corrected 'code'. list_widgets with an id returns the current source. Every update bumps the version automatically.
-3. Keep the widget small and robust: guard undefined sensor values, never assume fetched data has a shape, cap history arrays.
+2. LOOK AT IT. After every create_widget and every update_widget, call render_widget with the widget id. It renders each declared size with the real Nexus panel renderer, live data and the user's theme, and returns one PNG per size plus the widget's runtime errors and any device action it tried. During a render, actions that change a device (lighting, media, display brightness) do not run and answer with a preview result; harmless reads run live, while reads of personal data (system.specs, screentime.today, media.nowPlaying) answer with sample data so nothing personal is in the image. A widget that waits on a write result must still draw a sensible tile. You have a budget of 12 renders per job: render all sizes once after the first create, then only the sizes a change affects.
+3. Inspect every image before you tell the user it is done. Check for: text or shapes clipped or overflowing the tile, a blank or placeholder-only tile, values that are -- or undefined when data should exist, low contrast or unreadable small text, cramped or misaligned layout, wrong or missing units, content that does not use the space of a larger size. If a render reports runtime errors or says the tile rendered empty, fix that first.
+4. Fix what you find with update_widget, then render again. Stop when every size looks right or the render budget is used. If the renderer is unavailable (render_widget says so), say that you could not check the result visually instead of claiming it looks right.
+5. In your final message say what you checked per size and anything that still looks off. If the user reports it blank or broken later, call get_widget_errors, then update_widget with a corrected 'code'. list_widgets with an id returns the current source. Every update bumps the version automatically.
+6. Keep the widget small and robust: guard undefined sensor values, never assume fetched data has a shape, cap history arrays.
 
 EXAMPLE 1: sensor ring (a sensor setting picks the reading)
 // No build step and no import statements: a worker has no import map, so everything

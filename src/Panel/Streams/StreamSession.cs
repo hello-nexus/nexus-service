@@ -188,6 +188,21 @@ public sealed class StreamSession
         }
     }
 
+    /// <summary>Takes the newest queued frame and releases the older ones; null when none is queued.</summary>
+    public StreamFrame? TakeNewest()
+    {
+        lock (_lock)
+        {
+            StreamFrame? newest = null;
+            while (_queue.Count > 0)
+            {
+                newest?.Release();
+                newest = _queue.Dequeue();
+            }
+            return newest;
+        }
+    }
+
     /// <summary>Transport (re)opened: nothing may hit the wire before an IDR.</summary>
     public void RequireIdrResync()
     {

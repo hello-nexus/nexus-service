@@ -9,12 +9,18 @@ namespace Nexus.Service.Widgets.Wingman;
 public sealed class WingmanWidgetErrors
 {
     public const int PerWidget = 5;
+    /// <summary>Prop-contract issues (a wrong prop or shape the host could not use) keep their own list, so they never push a real crash out of <see cref="PerWidget"/>.</summary>
+    public const int ContractPerWidget = 8;
+    public const string ContractKind = "contract-issue";
     public const int MaxMessageChars = 1000;
 
-    private static readonly HashSet<string> Kinds = new(StringComparer.Ordinal) { "boot-error", "worker-error", "unhandled-rejection", "callback-error", "log-error" };
+    private static readonly HashSet<string> Kinds = new(StringComparer.Ordinal) { "boot-error", "worker-error", "unhandled-rejection", "callback-error", "log-error", ContractKind };
 
     private readonly object _gate = new();
     private readonly Dictionary<string, List<WingmanWidgetErrorEntry>> _byApp = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<WingmanWidgetErrorEntry>> _contractByApp = new(StringComparer.Ordinal);
+
+    public static bool IsKnownKind(string kind) => Kinds.Contains(kind);
 
     /// <summary>Returns false for a report that names no known kind or carries no message.</summary>
     public bool Add(string appId, WingmanWidgetErrorReport report)
@@ -32,15 +38,17 @@ public sealed class WingmanWidgetErrors
         };
         lock (_gate)
         {
-            if (!_byApp.TryGetValue(appId, out var list))
+            var contract = entry.Kind == ContractKind;
+            var byApp = contract ? _contractByApp : _byApp;
+            if (!byApp.TryGetValue(appId, out var list))
             {
                 list = new List<WingmanWidgetErrorEntry>();
-                _byApp[appId] = list;
+                byApp[appId] = list;
             }
             // The same failure repeats on every remount; keep one copy.
             if (list.Count > 0 && list[^1].Kind == entry.Kind && list[^1].Message == entry.Message && list[^1].Line == entry.Line) return true;
             list.Add(entry);
-            if (list.Count > PerWidget) list.RemoveAt(0);
+            if (list.Count > (contract ? ContractPerWidget : PerWidget)) list.RemoveAt(0);
         }
         return true;
     }
@@ -49,7 +57,9 @@ public sealed class WingmanWidgetErrors
     {
         lock (_gate)
         {
-            return _byApp.TryGetValue(appId, out var list) ? list.ToList() : new List<WingmanWidgetErrorEntry>();
+            var all = _byApp.TryGetValue(appId, out var list) ? list.ToList() : new List<WingmanWidgetErrorEntry>();
+            if (_contractByApp.TryGetValue(appId, out var contract)) all.AddRange(contract);
+            return all;
         }
     }
 
@@ -57,7 +67,7 @@ public sealed class WingmanWidgetErrors
     {
         lock (_gate)
         {
-            return _byApp.TryGetValue(appId, out var list) ? list.Count : 0;
+            return (_byApp.TryGetValue(appId, out var list) ? list.Count : 0) + (_contractByApp.TryGetValue(appId, out var contract) ? contract.Count : 0);
         }
     }
 
@@ -67,6 +77,7 @@ public sealed class WingmanWidgetErrors
         lock (_gate)
         {
             _byApp.Remove(appId);
+            _contractByApp.Remove(appId);
         }
     }
 }

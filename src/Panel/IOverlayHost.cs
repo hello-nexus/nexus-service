@@ -31,6 +31,9 @@ public interface IOverlayHost
     /// OverlayIdentifyDto JSON. Hosts that read it from /overlay/state ignore this.
     /// </summary>
     void NotifyIdentify(string payloadJson) { }
+
+    /// <summary>Why the host cannot render right now (not installed, no desktop session to render in), or null.</summary>
+    string? UnavailableReason => null;
 }
 
 /// <summary>Unsupported-platform fallback. No host ever starts.</summary>

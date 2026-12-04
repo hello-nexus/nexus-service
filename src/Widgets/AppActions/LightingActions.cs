@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Lighting;
 using Nexus.Service.Models.Lighting;
+using Nexus.Service.Models.Widgets;
 using Nexus.Service.Serialization;
 using static Nexus.Service.Widgets.AppActions.AppActionHelpers;
 
@@ -25,6 +26,42 @@ public static class LightingActions
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.CurrentSyncResponse);
             using var doc = JsonDocument.Parse(json);
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
+        });
+
+        // Master brightness, 0..100 like displays.setBrightness. The slider only: the time-of-day
+        // schedule and idle dim cap it further at the frame writers, and are not reported here.
+        registry.Register("lighting.brightness", (services, _, _) =>
+        {
+            var store = services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            var body = MasterBrightnessSettings.Read(store.Load());
+            var dto = new AppLightingBrightnessDto
+            {
+                Value = (int)Math.Round(Math.Clamp(body.Value ?? 1f, 0f, 1f) * 100f),
+                MasterScalesDevices = body.MasterScalesDevices ?? false,
+            };
+            var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.AppLightingBrightnessDto);
+            using var doc = JsonDocument.Parse(json);
+            return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
+        });
+
+        registry.Register("lighting.setBrightness", (services, args, _) =>
+        {
+            if (args is null || !args.TryGetValue("value", out var valueEl) || valueEl.ValueKind != JsonValueKind.Number
+                || !valueEl.TryGetDouble(out var percent) || !double.IsFinite(percent))
+            {
+                return Task.FromResult<JsonElement?>(Ack(false, "value must be a number from 0 to 100"));
+            }
+            if (percent < 0 || percent > 100)
+            {
+                return Task.FromResult<JsonElement?>(Ack(false, "value must be between 0 and 100"));
+            }
+            var gates = services.GetService<Nexus.Service.Lifecycle.FeatureGates>();
+            if (gates is not null && !gates.Lighting)
+                return Task.FromResult<JsonElement?>(Ack(false, "lighting disabled"));
+            var store = services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            // The route's own write: same settings change, preset capture and broadcast.
+            MasterBrightnessSettings.Apply(store, services.GetService<Nexus.Service.Sockets.MultiplexHub>(), (float)(percent / 100.0), null);
+            return Task.FromResult<JsonElement?>(Ack(true, applied: Math.Round(percent).ToString(CultureInfo.InvariantCulture)));
         });
 
         registry.Register("lighting.setMode", (services, args, _) =>
@@ -128,5 +165,5 @@ public static class LightingActions
         return h / 360f;
     }
 
-    public static IReadOnlyList<string> AllActions => new[] { "lighting.state", "lighting.setMode", "lighting.setColor" };
+    public static IReadOnlyList<string> AllActions => new[] { "lighting.state", "lighting.brightness", "lighting.setBrightness", "lighting.setMode", "lighting.setColor" };
 }
