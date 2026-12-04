@@ -305,7 +305,8 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         var (monitor, flasher, _) = Build(new(), Script(1, Key(0x0901)), targets: target);
         monitor.RememberPick("np50", Choice().ChoiceList, "S");
 
-        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error, out _), error);
+        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out var error, out var reason), error);
+        Assert.Equal("", reason);
         await WaitIdle(flasher);
 
         Assert.Equal(1, target.EnterCalls);
@@ -363,8 +364,8 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         Assert.Contains("serial", pickError);
     }
 
-    // Safety rests on the serial match; the discovery count is a second guard for a lookalike board
-    // that shares the serial or whose serial cannot be compared.
+    // Safety rests on the serial match; the discovery count only matters when the serials match,
+    // as a second guard against a lookalike board that shares the recovered board's serial.
     [Fact]
     public void Recover_again_refuses_when_the_hub_discovery_lists_two_boards_of_the_type()
     {
@@ -477,14 +478,27 @@ public sealed class DfuRecoveryChoiceTests : IDisposable
         Assert.Equal(RecoveryRefusal.Busy, AgainReason(f6, "smarthub", "1.0.0.1"));
     }
 
-    [Fact]
-    public async Task A_started_flash_has_an_empty_reason()
+    private sealed class FakePorts(params string[] serials) : Nexus.Service.Peripherals.Hyte.Np50.INp50PortDiscovery
     {
-        var (monitor, flasher, _) = Build(new(), "dfu-util", targets: new FakeTarget("np50", "S"));
-        monitor.RememberPick("np50", Choice().ChoiceList, "S");
-        Assert.True(flasher.TryStartRecoverAgain("smarthub", "1.0.0.1", out _, out var reason));
-        Assert.Equal("", reason);
-        await WaitIdle(flasher);
+        public IReadOnlyList<Nexus.Service.Peripherals.Hyte.Np50.Np50PortInfo> Discover() =>
+            serials.Select((s, i) => new Nexus.Service.Peripherals.Hyte.Np50.Np50PortInfo { PortName = $"P{i}", Serial = s }).ToList();
+    }
+
+    [Fact]
+    public void Hubs_count_boards_by_distinct_serial_not_by_port()
+    {
+        static int Count(IDfuFlashTarget t) => t.BoardsPresent;
+        var np50 = (name: "np50", make: new Func<string[], IDfuFlashTarget>(s =>
+            new Nexus.Service.Peripherals.Hyte.Np50.Np50Hub(new FakePorts(s), _ => throw new InvalidOperationException())));
+        var hub = new Func<string[], IDfuFlashTarget>(s =>
+            new Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub(new FakePorts(s), _ => throw new InvalidOperationException()));
+        foreach (var make in new[] { np50.make, hub })
+        {
+            Assert.Equal(1, Count(make(new[] { "A", "A" })));
+            Assert.Equal(2, Count(make(new[] { "A", "B" })));
+            Assert.Equal(0, Count(make(new[] { "" })));
+            Assert.Equal(0, Count(make(Array.Empty<string>())));
+        }
     }
 
     [Fact]
