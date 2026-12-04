@@ -104,4 +104,13 @@ public class UsbTopologyFilterTests
         Assert.Equal(1, removed);
         Assert.True(relevant);
     }
+
+    [Theory]
+    [InlineData("046D:C095:G502 X:SN1", "VID_046D&PID_C095 G502 X")]
+    [InlineData("046D:C33E:G915:", "VID_046D&PID_C33E G915")]
+    [InlineData("046D:C547", "046D:C547")]
+    public void Usb_key_is_described_for_the_log(string key, string expected)
+    {
+        Assert.Equal(expected, UsbTopologyFilter.DescribeUsbKey(key));
+    }
 }

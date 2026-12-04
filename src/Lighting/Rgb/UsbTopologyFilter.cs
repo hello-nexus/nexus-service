@@ -74,6 +74,13 @@ public static class UsbTopologyFilter
         return arrivals;
     }
 
+    /// <summary>"VVVV:PPPP:rest" -> "VID_VVVV&amp;PID_PPPP rest" for logs; the key unchanged when it has fewer than three parts.</summary>
+    public static string DescribeUsbKey(string key)
+    {
+        var parts = key.Split(':', 4);
+        return parts.Length >= 3 ? $"VID_{parts[0]}&PID_{parts[1]} {parts[2]}" : key;
+    }
+
     /// <summary>"VVVV:PPPP:..." -> vid, pid.</summary>
     public static bool TryParseVidPid(string key, out int vid, out int pid)
     {

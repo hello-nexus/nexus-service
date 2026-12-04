@@ -114,6 +114,7 @@ public sealed class RgbBridge : IDisposable
     private Action? _deviceListHandler;
     private IReadOnlyList<RgbDevice> _devices = Array.Empty<RgbDevice>();
     private HashSet<int> _directModeApplied = new();
+    private readonly HashSet<int> _loggedLogitechIds = new();
     private CancellationTokenSource? _refreshCts;
     private Task? _shutdownTask;
 
@@ -573,6 +574,7 @@ public sealed class RgbBridge : IDisposable
             // Views counted the emptied list on the restart broadcast; the first refresh after Activate must re-announce even an unchanged set.
             _frameIdSignature = "";
             _directModeApplied = new();
+            _loggedLogitechIds.Clear();
             _loggedDeviceSignatures.Clear();
             _loggedResizeOutcomes.Clear();
         }
@@ -2110,6 +2112,7 @@ public sealed class RgbBridge : IDisposable
             lock (_lock)
             {
                 _directModeApplied = new();
+                _loggedLogitechIds.Clear();
             }
         }
 
@@ -2217,6 +2220,19 @@ public sealed class RgbBridge : IDisposable
                 if (!isNew)
                 {
                     continue;
+                }
+
+                if (IsLogitechDevice(dev))
+                {
+                    bool firstSight;
+                    lock (_lock)
+                    {
+                        firstSight = _loggedLogitechIds.Add(dev.Address);
+                    }
+                    if (firstSight)
+                    {
+                        ServiceLog.Info($"[rgb-bridge] logitech controller registered id={dev.Address} index={dev.Index} name={dev.Name} loc={(string.IsNullOrEmpty(dev.Location) ? "-" : dev.Location)}");
+                    }
                 }
 
                 if (OpenRgbZoneSupport.IsFullyUncontrolled(dev, settingsSnapshot) || SkipsWriteDuringShutdown(dev))
@@ -3444,6 +3460,21 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
+    private static bool IsLogitechDevice(RgbDevice d)
+        => d.Vendor.Contains("Logitech", StringComparison.OrdinalIgnoreCase) || d.Location.Contains("VID_046D", StringComparison.OrdinalIgnoreCase);
+
+    private static void LogLogitechUsbChanges(IReadOnlyDictionary<string, int> previous, IReadOnlyDictionary<string, int> current)
+    {
+        foreach (var kv in previous)
+        {
+            current.TryGetValue(kv.Key, out var after);
+            if (kv.Value > after && kv.Key.StartsWith("046D:", StringComparison.OrdinalIgnoreCase))
+            {
+                ServiceLog.Info($"[rgb-bridge] logitech usb removal {UsbTopologyFilter.DescribeUsbKey(kv.Key)}");
+            }
+        }
+    }
+
     private void CheckUsbTopology()
     {
         Dictionary<string, int> current;
@@ -3465,6 +3496,7 @@ public sealed class RgbBridge : IDisposable
         }
 
         var (added, removed, _) = UsbTopologyFilter.Classify(previous, current, Nexus.Service.Peripherals.LightingDevicesCatalog.UsbVendorIds);
+        LogLogitechUsbChanges(previous, current);
         if (added == 0 && removed == 0)
         {
             return;
@@ -3510,6 +3542,7 @@ public sealed class RgbBridge : IDisposable
             var lastBounce = Interlocked.Read(ref _lastBounceTicks);
             if (lastBounce != 0 && now - lastBounce < BounceCooldown.Ticks)
             {
+                ServiceLog.Info($"[rgb-bridge] usb arrival {arrivals[0]} not registered, re-detect skipped within the bounce cooldown");
                 return;
             }
             Interlocked.Exchange(ref _lastBounceTicks, now);
