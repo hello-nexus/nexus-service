@@ -4,11 +4,9 @@ using System.Text;
 namespace Nexus.Service.Peripherals.Ryujin;
 
 /// <summary>
-/// The ROG Ryujin III White Edition's screen over HID report 0xEC and its WinUSB bulk pipe. Everything
-/// here was read from Armoury Crate's own HAL log or replayed against a White Edition by a tester
-/// (display status, display mode, the stored-GIF upload and its events, play); the sequences are the ones
-/// that worked on that unit. Pump, fan and sensors are shared with the Extreme and live in
-/// <see cref="RyujinCoolingProtocol"/>.
+/// The ROG Ryujin III White Edition's screen over HID report 0xEC and its WinUSB bulk pipe: display status,
+/// display mode, the stored-GIF upload with its events, and play. Pump, fan and sensors are shared with the
+/// Extreme and live in <see cref="RyujinCoolingProtocol"/>.
 /// </summary>
 internal static class RyujinWhiteProtocol
 {
@@ -21,12 +19,16 @@ internal static class RyujinWhiteProtocol
     public const byte BulkReadPipe = 0x81;
     public const int ChunkBytes = 4096;
 
-    /// <summary>Armoury Crate's stated limits for this model: 10 GIF files, 2000 frames each, 32 MB of storage.</summary>
+    /// <summary>How many GIF files the cooler stores.</summary>
     public const int StoredSlots = 10;
-    public const int MaxFrames = 2000;
-    public const int MaxFileBytes = 32 * 1024 * 1024;
 
-    /// <summary>Slot Nexus uses. Armoury Crate applies slot 0 at every start, so Nexus stays off it.</summary>
+    /// <summary>The most frames the vendor app accepts in one GIF.</summary>
+    public const int MaxFrames = 2000;
+
+    /// <summary>The size command carries 24 bits, so one file cannot be larger than that.</summary>
+    public const int MaxFileBytes = 0xFFFFFF;
+
+    /// <summary>Slot Nexus uses. The vendor app applies slot 0 at every start, so Nexus stays off it.</summary>
     public const int DefaultSlot = 1;
 
     /// <summary>Bytes of the display status a read returns and a write carries, report id included.</summary>
@@ -59,10 +61,10 @@ internal static class RyujinWhiteProtocol
     }
 
     /// <summary>
-    /// The write for a status just read: every byte is carried over, byte 2 becomes 01 (write), and only the
-    /// brightness changes. Armoury Crate writes bytes 4 and 7 with the same value and the tester's data cannot
-    /// tell which one the screen follows, so both are set. Zero is never written: that is the dark screen
-    /// Armoury Crate then refuses to repair.
+    /// The write for a status just read: every byte is carried over, the write marker is set, and only the
+    /// brightness changes. The vendor app writes the backlight and brightness bytes with the same value and
+    /// nothing shows which one the screen follows, so both are set. Zero is never written: that is a dark screen
+    /// the vendor app then refuses to repair.
     /// </summary>
     public static byte[] EncodeDisplayStatusWrite(ReadOnlySpan<byte> status, int? brightnessPercent)
     {
@@ -96,7 +98,7 @@ internal static class RyujinWhiteProtocol
         return true;
     }
 
-    /// <summary>The reply to <c>EC D0</c>: <c>EC 50 00 01 30 &lt;mode&gt; &lt;arg&gt; &lt;arg&gt; 01</c>. What the bytes mean is inferred; only logged.</summary>
+    /// <summary>The reply to <c>EC D0</c>: <c>EC 50 00 01 30 &lt;mode&gt; &lt;arg&gt; &lt;arg&gt; 01</c>. </summary>
     public static bool TryParseDisplayMode(ReadOnlySpan<byte> report, out byte mode, out byte arg1, out byte arg2)
     {
         mode = arg1 = arg2 = 0;
@@ -215,7 +217,10 @@ internal static class RyujinWhiteProtocol
         return true;
     }
 
-    /// <summary>The file in 4096-byte chunks; the last is short, with no padding.</summary>
+    /// <summary>True when the mode report says the stored GIF in <paramref name="slot"/> is playing.</summary>
+    public static bool IsPlayingStored(byte mode, byte arg1, byte arg2, int slot) => mode == 0x10 && arg1 == 0x01 && arg2 == slot;
+
+    /// <summary>The file in chunks of <see cref="ChunkBytes"/>; the last is short, with no padding.</summary>
     public static System.Collections.Generic.IEnumerable<byte[]> Chunks(byte[] file)
     {
         for (int at = 0; at < file.Length; at += ChunkBytes)

@@ -21,7 +21,7 @@ public static partial class DevicesRoutes
     private static void MapRyujinEndpoints(WebApplication app)
     {
         app.MapGet("/devices/asus-ryujin-extreme/display", (IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
-            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence))), AppJsonContext.Default.RyujinDisplayStateResponse));
+            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness), AppJsonContext.Default.RyujinDisplayStateResponse));
 
         app.MapPut("/devices/asus-ryujin-extreme/display", (RyujinDisplayRequest body, IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
         {
@@ -92,6 +92,15 @@ public static partial class DevicesRoutes
                 }
                 var avi = encoded.Media!;
                 var sha = Convert.ToHexString(SHA256.HashData(avi));
+                // The source stays so the worker can encode it again for whichever model is attached when it uploads.
+                var ext = RyujinMediaEncoder.SafeExtension(Path.GetExtension(file.FileName));
+                var sourcePath = RyujinCoolingWorker.SourcePath(ext);
+                Directory.CreateDirectory(Path.GetDirectoryName(sourcePath)!);
+                foreach (var old in Directory.GetFiles(Path.GetDirectoryName(sourcePath)!, "source.*"))
+                {
+                    File.Delete(old);
+                }
+                await File.WriteAllBytesAsync(sourcePath, source, ctx.RequestAborted);
                 var path = RyujinCoolingWorker.MediaPath(profile);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var tmp = path + ".tmp";
@@ -140,19 +149,20 @@ public static partial class DevicesRoutes
     private static readonly string RyujinTooLargeMessage = $"File too large (max {RyujinMediaBodyLimit / 1024 / 1024} MB)";
     private static readonly SemaphoreSlim RyujinMediaGate = new(1, 1);
 
-    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null) =>
-        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload), profile ?? RyujinDisplayProfile.Extreme);
+    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null, int? readBackBrightness = null) =>
+        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload), profile ?? RyujinDisplayProfile.Extreme, readBackBrightness);
 
     private static RyujinUploadState EffectiveUpload(RyujinDisplaySettings settings, RyujinUploadState? upload) =>
         upload is { State: not "idle" } ? upload
         : settings.MediaSha.Length > 0 && settings.UploadFailedSha == settings.MediaSha ? new RyujinUploadState("failed", 0, 0, "the last upload of this file failed", RyujinCoolingWorker.ReasonFailed)
         : RyujinUploadState.Idle;
 
-    private static RyujinDisplayStateResponse BuildRyujinDisplayStateCore(RyujinDisplaySettings settings, bool connected, RyujinUploadState upload, RyujinDisplayProfile profile) => new()
+    private static RyujinDisplayStateResponse BuildRyujinDisplayStateCore(RyujinDisplaySettings settings, bool connected, RyujinUploadState upload, RyujinDisplayProfile profile, int? readBackBrightness) => new()
     {
         IsConnected = connected,
         Model = profile.Key,
-        Brightness = settings.Brightness,
+        Brightness = readBackBrightness ?? settings.Brightness,
+        BrightnessApplied = readBackBrightness is null,
         Rotation = settings.Rotation,
         SensorCount = RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
         Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots)),
@@ -255,6 +265,9 @@ public sealed class RyujinDisplayStateResponse
     /// <summary>Which screen the page is for: extreme (hardware-monitor readings, rotation) or white (stored GIF, brightness).</summary>
     public string Model { get; set; } = "extreme";
     public int Brightness { get; set; }
+
+    /// <summary>False when the screen reported a different brightness after the last write; Brightness is then what it reported.</summary>
+    public bool BrightnessApplied { get; set; } = true;
     public int Rotation { get; set; }
     public int SensorCount { get; set; }
     public List<string> Slots { get; set; } = new();
