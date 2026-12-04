@@ -340,6 +340,7 @@ public sealed class RgbBridge : IDisposable
         _controller.DetectionProgress += OnDetectionProgress;
         _controller.WriteRejected += OnWriteRejected;
         LhmWalkWatch.Shared.Stalled += OnLhmWalkStalled;
+        _store.OnChanged += OnStoreChangedRestoreOff;
         // Last: the handler runs on the caller's thread and reads this instance.
         if (controlGate is { } gate)
         {
@@ -671,8 +672,8 @@ public sealed class RgbBridge : IDisposable
     /// of the partial one a rescan leaves, and reports what it wrote. A wait that
     /// runs out, or a null deadline, still pushes to the devices known by then.
     /// </summary>
-    internal Task<BlackoutReport> BlackoutSettledAsync(DateTime? settleUntilUtc, CancellationToken ct = default)
-        => BlackoutCoreAsync(settleUntilUtc, ct);
+    internal Task<BlackoutReport> BlackoutSettledAsync(DateTime? settleUntilUtc, CancellationToken ct = default, bool persistOff = false)
+        => BlackoutCoreAsync(settleUntilUtc, ct, persistOff);
 
     private volatile bool _shutdownBlankStarted;
     private readonly HashSet<string> _shutdownSkipLogged = new();
@@ -770,7 +771,7 @@ public sealed class RgbBridge : IDisposable
             || _refreshSemaphore.CurrentCount == 0;
     }
 
-    private async Task<BlackoutReport> BlackoutCoreAsync(DateTime? settleUntilUtc, CancellationToken ct)
+    private async Task<BlackoutReport> BlackoutCoreAsync(DateTime? settleUntilUtc, CancellationToken ct, bool persistOff = false)
     {
         if (!IsActive)
         {
@@ -843,7 +844,220 @@ public sealed class RgbBridge : IDisposable
         // baselines so the first frame after resume always reaches hardware.
         _lastPushed.Clear();
         _lastPushTicks.Clear();
-        return new BlackoutReport(pushed, known, unsettled ? BlackoutSkip.Unsettled : BlackoutSkip.None);
+        var (persisted, persistTargets) = persistOff
+            ? await PersistOffOnShutdownAsync(fullyUncontrolled, shutdownSkips, ct).ConfigureAwait(false)
+            : (0, 0);
+        return new BlackoutReport(pushed, known, unsettled ? BlackoutSkip.Unsettled : BlackoutSkip.None, persisted, persistTargets);
+    }
+
+    /// <summary>
+    /// OS shutdown only: commits "Off" to the Logitech G560 itself. Its live black is volatile and does
+    /// not hold once the host stops feeding it, so the speaker's LEDs stay lit through power-off. Each
+    /// save awaits the daemon's ACK, which comes after the controller thread ran it. The next start
+    /// takes the speaker back through the normal direct-mode claim. Bounded by <paramref name="ct"/>.
+    /// </summary>
+    private async Task<(int Persisted, int Targets)> PersistOffOnShutdownAsync(
+        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, CancellationToken ct)
+    {
+        // A restore still running must finish first, or it could land after this Off and undo it.
+        try { await _restoreGate.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return (0, 0); }
+        try
+        {
+            return await PersistOffHoldingGateAsync(fullyUncontrolled, shutdownSkips, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
+    }
+
+    private async Task<(int Persisted, int Targets)> PersistOffHoldingGateAsync(
+        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, CancellationToken ct)
+    {
+        var persisted = 0;
+        var targets = 0;
+        foreach (var device in Devices)
+        {
+            if (!device.IsLogitechG560
+                || shutdownSkips.Contains(device.Address)
+                || (fullyUncontrolled.TryGetValue(device.Address, out var skip) && skip)
+                || device.FindOffMode() is not { } off)
+            {
+                continue;
+            }
+            targets++;
+            try
+            {
+                if (_controller.IsConnected && await _controller.SaveModeAsync(device.Address, off, ct).ConfigureAwait(false))
+                {
+                    persisted++;
+                    var id = device.StableId;
+                    _store.Update(st =>
+                    {
+                        if (!st.Devices.OffSavedLightingDevices.Contains(id))
+                        {
+                            st.Devices.OffSavedLightingDevices = [.. st.Devices.OffSavedLightingDevices, id];
+                        }
+                    });
+                    _store.FlushNow();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+        }
+        return (persisted, targets);
+    }
+
+    private readonly SemaphoreSlim _restoreGate = new(1, 1);
+
+    private string? _restoreSeen;
+    private int _restorePending;
+
+    /// <summary>The latest queued background restore, for tests to await.</summary>
+    internal Task PendingRestore { get; private set; } = Task.CompletedTask;
+
+    private void OnStoreChangedRestoreOff()
+    {
+        if (!IsActive)
+        {
+            return;
+        }
+        var settings = _store.Load();
+        if (settings.Devices.OffSavedLightingDevices.Count == 0)
+        {
+            return;
+        }
+        var key = $"{settings.Lighting.SleepBlackout}|{string.Join('\n', settings.Devices.UncontrolledLightingDevices)}";
+        if (Interlocked.Exchange(ref _restoreSeen, key) == key)
+        {
+            return;
+        }
+        QueueRestore();
+    }
+
+    /// <summary>At most one run waits behind the one in flight; a change that lands mid-run schedules the next.</summary>
+    private void QueueRestore()
+    {
+        if (Interlocked.Exchange(ref _restorePending, 1) == 1)
+        {
+            return;
+        }
+        PendingRestore = Task.Run(async () =>
+        {
+            try
+            {
+                Volatile.Write(ref _restorePending, 0);
+                using var cts = new CancellationTokenSource(RestoreOffBudget);
+                await RestoreSavedOffAsync(lightingOff: false, cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[rgb-bridge] restoring saved off failed: {ex.Message}");
+            }
+        });
+    }
+
+    private static readonly TimeSpan RestoreOffBudget = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LightingOffRestoreBudget = TimeSpan.FromSeconds(2);
+
+    /// <summary>Lighting feature turned off: the daemon is about to stop, so undo any saved Off first. Skips at once when nothing is flagged or the daemon is not connected; a failure keeps the flag.</summary>
+    internal void RestoreSavedOffForLightingOff()
+    {
+        if (_store.Load().Devices.OffSavedLightingDevices.Count == 0)
+        {
+            return;
+        }
+        if (!_controller.IsConnected)
+        {
+            ServiceLog.Warn("[rgb-bridge] saved off on the G560 not undone for lighting-off: OpenRGB is not connected");
+            return;
+        }
+        try
+        {
+            using var cts = new CancellationTokenSource(LightingOffRestoreBudget);
+            RestoreSavedOffAsync(lightingOff: true, cts.Token).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[rgb-bridge] restoring saved off on lighting-off failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Undoes a shutdown-saved Off on each flagged G560 that Nexus no longer drives for a blackout: sleep
+    /// blackout off, the device uncontrolled, or <paramref name="lightingOff"/>. See
+    /// <see cref="RgbDevice.FindRestoreMode"/> for the mode; the reported active_mode is not used because the
+    /// daemon never sets it for this controller. The flag clears only on the daemon's ACK.
+    /// </summary>
+    internal async Task<int> RestoreSavedOffAsync(bool lightingOff, CancellationToken ct)
+    {
+        await _restoreGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var settings = _store.Load();
+            var saved = settings.Devices.OffSavedLightingDevices;
+            if (saved.Count == 0 || !_controller.IsConnected)
+            {
+                return 0;
+            }
+            var blackoutOff = !settings.Lighting.SleepBlackout;
+            var restored = 0;
+            foreach (var device in Devices)
+            {
+                var id = device.StableId;
+                if (!device.IsLogitechG560
+                    || !saved.Contains(id)
+                    || !(lightingOff || blackoutOff || OpenRgbZoneSupport.IsFullyUncontrolled(device, settings)))
+                {
+                    continue;
+                }
+                if (device.FindRestoreMode() is not { } mode)
+                {
+                    ServiceLog.Warn($"[rgb-bridge] saved off on {id} not undone: the controller lists no colors-none mode");
+                    continue;
+                }
+                // The effect saved must read black to fall back to the factory cycle, and the daemon saves what is in its LED buffer.
+                var blackLength = _physBuffers.TryGetValue(device.Address, out var live) ? live.Length : device.LedCount;
+                await _controller.PushFrameAsync(device.Address, new RgbColor[blackLength], ct).ConfigureAwait(false);
+                if (!await _controller.SaveModeAsync(device.Address, mode, ct).ConfigureAwait(false))
+                {
+                    ServiceLog.Warn($"[rgb-bridge] saved off on {id} not undone: the save was not acknowledged");
+                    continue;
+                }
+                _store.Update(st => st.Devices.OffSavedLightingDevices = st.Devices.OffSavedLightingDevices.FindAll(x => x != id));
+                _store.FlushNow();
+                // The save made the restored effect the daemon's active mode; a device Nexus still drives must go back to direct
+                // or every frame replays that effect.
+                lock (_lock)
+                {
+                    _directModeApplied.Remove(device.Address);
+                }
+                if (!lightingOff && !OpenRgbZoneSupport.IsFullyUncontrolled(device, settings))
+                {
+                    try
+                    {
+                        await _controller.SetDirectModeAsync(device, ct).ConfigureAwait(false);
+                        lock (_lock)
+                        {
+                            _directModeApplied.Add(device.Address);
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        ServiceLog.Warn($"[rgb-bridge] direct mode after restoring {id} failed: {ex.Message}");
+                    }
+                }
+                restored++;
+            }
+            return restored;
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
     }
 
     /// <summary>
@@ -2048,6 +2262,10 @@ public sealed class RgbBridge : IDisposable
                 _directModeApplied.IntersectWith(addresses);
             }
             Interlocked.Exchange(ref _listCommitted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+            if (_store.Load().Devices.OffSavedLightingDevices.Count > 0)
+            {
+                QueueRestore();
+            }
             // After the commit, so the refetch this triggers reads the new count.
             if (resizeTook)
             {
@@ -3588,6 +3806,7 @@ public sealed class RgbBridge : IDisposable
         {
             gate.Changed -= OnControlGateChanged;
         }
+        _store.OnChanged -= OnStoreChangedRestoreOff;
         _controller.DetectionStateChanged -= OnDetectionStateChanged;
         _controller.DetectionProgress -= OnDetectionProgress;
         _controller.WriteRejected -= OnWriteRejected;
@@ -3626,9 +3845,11 @@ internal enum BlackoutSkip
 }
 
 /// <summary>What a blackout push did: physicals written, physicals known, and why it stopped short if it did.</summary>
-internal readonly record struct BlackoutReport(int Pushed, int Known, BlackoutSkip Skipped)
+internal readonly record struct BlackoutReport(int Pushed, int Known, BlackoutSkip Skipped, int Persisted = 0, int PersistTargets = 0)
 {
-    public override string ToString() => Skipped switch
+    public override string ToString() => PersistTargets == 0 ? Base() : $"{Base()}, saved off {Persisted}/{PersistTargets}";
+
+    private string Base() => Skipped switch
     {
         BlackoutSkip.None => $"pushed {Pushed}/{Known}",
         BlackoutSkip.Inactive => "skipped:inactive",

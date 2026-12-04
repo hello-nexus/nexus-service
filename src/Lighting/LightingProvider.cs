@@ -283,6 +283,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     public void Suspend()
     {
         _engine.Stop();
+        _rgb?.RestoreSavedOffForLightingOff();
         _rgb?.Deactivate();
         _rgb?.AwaitShutdown();
     }

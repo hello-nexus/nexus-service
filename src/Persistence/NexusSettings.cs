@@ -1736,6 +1736,8 @@ public sealed class DevicesSettings
     public Dictionary<string, int> DisplaySliderBrightness { get; set; } = new();
     /// <summary>Ids Nexus stops pushing frames to entirely, so firmware/vendor lighting can take over. Distinct from <see cref="DisabledLightingDevices"/>, which still streams black.</summary>
     public List<string> UncontrolledLightingDevices { get; set; } = new();
+    /// <summary>Stable ids of Logitech G560 speakers whose stored mode Nexus set to Off at OS shutdown. The Off stays in the speaker's flash, so it is undone (<see cref="Nexus.Service.Lighting.Rgb.RgbBridge"/>) when Nexus stops driving the device, and a listed device is not written again at the next shutdown. Hardware state, so not profile-scoped.</summary>
+    public List<string> OffSavedLightingDevices { get; set; } = new();
     /// <summary>Handler ids the user explicitly opted out of (Nexus Control off). Overrides the brand default; a Hyte/iBUYPOWER handler absent here stays on.</summary>
     public List<string> NexusControlDisabled { get; set; } = new();
     /// <summary>Handler ids the user explicitly opted into (Nexus Control on). Overrides the brand default; a handler that defaults off stays off while absent here.</summary>

@@ -973,6 +973,27 @@ if (serviceMode)
         // The SCM stop path does not fire ApplicationStopping; latch before teardown starts.
         Nexus.Service.Lifecycle.HostFaultTracker.Shared.BeginStopping();
         var exitCode = Nexus.Service.Lifecycle.HostFaultTracker.Shared.ExitCode;
+        // A flash must finish before the process dies. No flash: returns at once.
+        var flashGate = app.Services.GetService<Nexus.Service.Devices.Firmware.FlashGate>();
+        if (flashGate is not null)
+        {
+            await Nexus.Service.Lifecycle.FlashShutdownWait.WaitAsync(
+                flashGate,
+                Nexus.Service.Lifecycle.HostShutdown.FlashWaitBudget,
+                Nexus.Service.Lifecycle.FlashShutdownWait.PendingInterval,
+                msg => Nexus.Service.Platform.ServiceLog.Info($"[shutdown] {msg}"),
+                () => Nexus.Service.Lifecycle.WindowsServiceHost.ReportStopPending(
+                    Nexus.Service.Lifecycle.HostShutdown.StopPendingWaitHint)).ConfigureAwait(false);
+        }
+        // Backstop for a teardown step that wedges ahead of the capped set; armed only
+        // now, so a running flash is never cut by it.
+        using var stopWatchdog = Nexus.Service.Lifecycle.StopWatchdog.Arm(
+            Nexus.Service.Lifecycle.StopWatchdog.Deadline(Nexus.Service.Lifecycle.HostShutdown.IsOsShutdown),
+            () =>
+            {
+                Nexus.Service.Platform.ServiceLog.Warn("[shutdown] teardown outlived its deadline; exiting");
+                Nexus.Service.Lifecycle.WindowsServiceHost.ReportStoppedAndExit(exitCode);
+            });
         FastServiceShutdown(app);
         return exitCode;
     });
