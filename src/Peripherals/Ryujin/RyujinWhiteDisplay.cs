@@ -180,7 +180,7 @@ internal sealed class RyujinWhiteDisplay
             return Fail("disk info", 0, clock, "no disk info, stopping before any write");
         }
         _info($"[ryujin-upload] disk info total_kb={totalKb} free_kb={freeBefore}");
-        if (!replacesStored && gif.Length / 1024.0 > freeBefore - HeadroomKb)
+        if (!replacesStored && gif.Length / 1024.0 > (double)freeBefore - HeadroomKb)
         {
             return Fail("space", 0, clock, $"not enough free space on the cooler ({freeBefore} KB free, file is {(gif.Length + 1023) / 1024} KB)");
         }
