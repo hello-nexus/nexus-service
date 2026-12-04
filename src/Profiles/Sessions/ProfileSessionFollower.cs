@@ -13,24 +13,49 @@ namespace Nexus.Service.Profiles.Sessions;
 /// Switches the active profile to the one assigned to whoever is at the console, and remembers the last
 /// unassigned profile for logins that have none. Dormant while no profile is assigned.
 /// </summary>
+/// <summary>Runs <paramref name="callback"/> once after <paramref name="delay"/>; disposing cancels it.</summary>
+public delegate IDisposable DebounceScheduler(TimeSpan delay, Action callback);
+
 public sealed class ProfileSessionFollower : IHostedService, IDisposable
 {
+    private static readonly DebounceScheduler TimerScheduler = (delay, callback) => new Timer(_ => callback(), null, delay, Timeout.InfiniteTimeSpan);
+
     private readonly IConfigStore _store;
     private readonly ProfileManager _profiles;
     private readonly IActiveSessionUserSource _source;
     private readonly Action _onSwitched;
+    private readonly Action _onViewChanged;
     private readonly TimeSpan _debounce;
+    private readonly DebounceScheduler _scheduler;
     private readonly object _timerLock = new();
-    private Timer? _timer;
+    private IDisposable? _timer;
     private bool _warnedAllAssigned;
 
-    public ProfileSessionFollower(IConfigStore store, ProfileManager profiles, IActiveSessionUserSource source, Action onSwitched, TimeSpan debounce)
+    /// <param name="onSwitched">Runs after the follower switches the active profile (broadcast the new state).</param>
+    /// <param name="onViewChanged">Runs when the console user or an assignment changed, so open dashboards refetch the profile list.</param>
+    public ProfileSessionFollower(
+        IConfigStore store,
+        ProfileManager profiles,
+        IActiveSessionUserSource source,
+        Action onSwitched,
+        Action onViewChanged,
+        TimeSpan debounce,
+        DebounceScheduler? scheduler = null)
     {
         _store = store;
         _profiles = profiles;
         _source = source;
         _onSwitched = onSwitched;
+        _onViewChanged = onViewChanged;
         _debounce = debounce;
+        _scheduler = scheduler ?? TimerScheduler;
+        _profiles.ConsoleUserId = () => _source.Supported ? _source.Current?.UserId : null;
+    }
+
+    public void NotifyViewChanged()
+    {
+        try { _onViewChanged(); }
+        catch (Exception ex) { ServiceLog.Warn($"[profiles] view-change broadcast failed: {ex.GetType().Name}: {ex.Message}"); }
     }
 
     /// <summary>
@@ -82,6 +107,7 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
     {
         _profiles.ActiveProfileChanged -= OnActiveProfileChanged;
         _source.Changed -= OnSessionChanged;
+        _profiles.ConsoleUserId = null;
         lock (_timerLock)
         {
             _timer?.Dispose();
@@ -89,7 +115,11 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
         }
     }
 
-    private void OnSessionChanged(SessionUser? user) => Schedule();
+    private void OnSessionChanged(SessionUser? user)
+    {
+        NotifyViewChanged();
+        Schedule();
+    }
 
     private void OnActiveProfileChanged(string profileId) => TrackLastUnassigned(profileId);
 
@@ -118,7 +148,7 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
         lock (_timerLock)
         {
             _timer?.Dispose();
-            _timer = new Timer(_ => Evaluate(), null, _debounce, Timeout.InfiniteTimeSpan);
+            _timer = _scheduler(_debounce, Evaluate);
         }
     }
 

@@ -393,7 +393,7 @@ public sealed partial class ProfileManager : IDisposable
             _manifest.Profiles.Remove(entry);
             _store.Update(s =>
             {
-                s.ProfileAssignments.RemoveAll(a => a.ProfileId == profileId);
+                s.ProfileAssignments = s.ProfileAssignments.Where(a => a.ProfileId != profileId).ToList();
                 if (s.LastUnassignedProfileId == profileId)
                 {
                     s.LastUnassignedProfileId = null;
@@ -411,7 +411,7 @@ public sealed partial class ProfileManager : IDisposable
             switched = _manifest.ActiveProfileId == profileId;
             if (switched)
             {
-                _manifest.ActiveProfileId = _manifest.Profiles[0].Id;
+                _manifest.ActiveProfileId = FallbackProfileId();
                 LoadProfileIntoSettings(_manifest.ActiveProfileId);
             }
             SaveManifest();
@@ -429,6 +429,69 @@ public sealed partial class ProfileManager : IDisposable
         {
             ActiveProfileChanged?.Invoke(activeAfter);
             OnProfileSwitched?.Invoke();
+        }
+    }
+
+    /// <summary>The console user's login id while one is known; set by the session follower. Null means nobody or unsupported.</summary>
+    internal Func<string?>? ConsoleUserId { get; set; }
+
+    /// <summary>Where the active profile lands when it disappears: the console user's profile, else an unassigned one, never someone else's. Caller holds the lock.</summary>
+    private string FallbackProfileId()
+    {
+        var settings = _store.Load();
+        var assignments = settings.ProfileAssignments;
+        if (assignments.Count == 0)
+        {
+            return _manifest.Profiles[0].Id;
+        }
+        var userId = ConsoleUserId?.Invoke();
+        var user = userId is null ? null : new Nexus.Service.Profiles.Sessions.SessionUser(userId, "", false);
+        return Nexus.Service.Profiles.Sessions.ProfileSessionFollower.ChooseTarget(assignments, _manifest.Profiles, settings.LastUnassignedProfileId, user)
+            ?? _manifest.Profiles.FirstOrDefault(p => Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.ForProfile(assignments, p.Id) is null)?.Id
+            ?? _manifest.Profiles[0].Id;
+    }
+
+    /// <summary>Binds a profile to a login under the manifest lock, so a concurrent delete cannot leave an orphan. Assignments for profiles that no longer exist are dropped on the way.</summary>
+    internal Nexus.Service.Profiles.Sessions.AssignmentOutcome AssignProfile(
+        string profileId, string userId, string displayName, bool move, out string? holderProfileId, out List<string> affectedUserIds)
+    {
+        holderProfileId = null;
+        affectedUserIds = new List<string>();
+        lock (_lock)
+        {
+            if (_manifest.Profiles.All(p => p.Id != profileId))
+            {
+                return Nexus.Service.Profiles.Sessions.AssignmentOutcome.ProfileNotFound;
+            }
+            var list = _store.Load().ProfileAssignments.Where(a => _manifest.Profiles.Any(p => p.Id == a.ProfileId)).ToList();
+            var replaced = Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.ForProfile(list, profileId);
+            var result = Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.Assign(list, profileId, userId, displayName, move, out holderProfileId);
+            if (result != Nexus.Service.Profiles.Sessions.AssignResult.Ok)
+            {
+                return Nexus.Service.Profiles.Sessions.AssignmentOutcome.UserAlreadyAssigned;
+            }
+            affectedUserIds.Add(userId);
+            if (replaced is not null)
+            {
+                affectedUserIds.Add(replaced.UserId);
+            }
+            _store.Update(s => s.ProfileAssignments = list);
+            return Nexus.Service.Profiles.Sessions.AssignmentOutcome.Ok;
+        }
+    }
+
+    /// <summary>Removes the profile's assignment by id, whether or not the profile still exists. False when neither the profile nor an assignment exists.</summary>
+    internal bool ClearAssignment(string profileId, out string? formerUserId)
+    {
+        lock (_lock)
+        {
+            var existing = Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.ForProfile(_store.Load().ProfileAssignments, profileId);
+            formerUserId = existing?.UserId;
+            if (existing is not null)
+            {
+                _store.Update(s => s.ProfileAssignments = s.ProfileAssignments.Where(a => a.ProfileId != profileId).ToList());
+            }
+            return existing is not null || _manifest.Profiles.Any(p => p.Id == profileId);
         }
     }
 
@@ -658,9 +721,10 @@ public sealed partial class ProfileManager : IDisposable
     /// <see cref="ArchiveLibrary"/>. An empty set falls back to a fresh
     /// Default profile so the service never ends up with zero profiles.
     /// PrimaryProfileId is reset since it may reference a profile id that no
-    /// longer exists, and every assignment is cleared for the same reason. A shared category stays shared only when every incoming
-    /// profile already holds an identical value for it (see
-    /// <see cref="SurvivingSharedCategories"/>), so no incoming data is overwritten.
+    /// longer exists, and every assignment is cleared for the same reason.
+    /// A shared category stays shared only when every incoming profile already
+    /// holds an identical value for it (see <see cref="SurvivingSharedCategories"/>),
+    /// so no incoming data is overwritten.
     /// </summary>
     internal void ReplaceLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles)
     {
@@ -773,7 +837,7 @@ public sealed partial class ProfileManager : IDisposable
             return true;
         }
 
-        var kept = wanted.Where(Identical).ToList();
+        var kept = ProfileSharing.InAllOrder(wanted).Where(Identical).ToList();
         if (kept.Count == 0 && Identical(ProfileSharing.Device))
         {
             kept.Add(ProfileSharing.Device);
@@ -1345,7 +1409,7 @@ public sealed partial class ProfileManager : IDisposable
         Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(target, _store.Load().Ui.LightingDashboardMode);
         KeebSharedBrightness.ApplyProfile(target, _store.Load().KeebSharedBrightnessFoldPercent);
 
-        foreach (var cat in categories)
+        foreach (var cat in ProfileSharing.InAllOrder(categories))
         {
             ProfileSharing.WriteCategory(target, source, cat);
         }

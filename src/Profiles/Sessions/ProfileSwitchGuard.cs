@@ -40,7 +40,8 @@ public sealed class ProfileSwitchGuard
             return SwitchDecision.Allow;
         }
         var actor = _source.Current;
-        if (actor is null || actor.IsAdmin || ProfileAssignmentRules.SameUser(owner.UserId, actor.UserId))
+        // Nobody at the console is not an admin: an assigned profile stays locked.
+        if (actor is not null && (actor.IsAdmin || ProfileAssignmentRules.SameUser(owner.UserId, actor.UserId)))
         {
             return SwitchDecision.Allow;
         }

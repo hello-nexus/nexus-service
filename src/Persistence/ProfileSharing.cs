@@ -36,6 +36,13 @@ public static class ProfileSharing
         Lighting, Cooling, Theme, Dashboard, Device, Panels,
     };
 
+    /// <summary>The recognized categories of <paramref name="ids"/> in <see cref="All"/> order. Dashboard writes Cooling fields, so it must follow Cooling whatever order the user shared them in.</summary>
+    public static List<string> InAllOrder(IEnumerable<string> ids)
+    {
+        var wanted = new HashSet<string>(ids.Select(Normalize).Where(c => c is not null)!);
+        return All.Where(wanted.Contains).ToList();
+    }
+
     public static string? Normalize(string? id)
     {
         if (string.IsNullOrEmpty(id))
@@ -100,8 +107,8 @@ public static class ProfileSharing
                 target.Lighting = source.Lighting;
                 break;
             case Cooling:
-                // The four Dashboard-owned fields live inside Cooling but follow Dashboard sharing,
-                // so the target keeps its own. The clone also keeps target and source from aliasing one object.
+                // The four Dashboard-owned fields live inside Cooling but follow Dashboard sharing, so the target keeps its own.
+                // The clone keeps the Cooling object itself unaliased; its collections stay shared with the source.
                 var cooling = source.Cooling.ShallowClone();
                 cooling.FanChannelOrder = target.Cooling.FanChannelOrder;
                 cooling.PreferredCpuTempSensorId = target.Cooling.PreferredCpuTempSensorId;

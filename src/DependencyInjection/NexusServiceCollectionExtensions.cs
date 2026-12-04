@@ -2798,6 +2798,7 @@ public static class NexusServiceCollectionExtensions
                     Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
                     Nexus.Service.Sockets.PanelTopics.BroadcastCooling(hub);
                 },
+                () => Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(hub),
                 TimeSpan.FromMilliseconds(750));
         });
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSessionFollower>());

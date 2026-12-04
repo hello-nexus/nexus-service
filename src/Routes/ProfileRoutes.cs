@@ -57,7 +57,7 @@ public static class ProfileRoutes
             {
                 return Results.Json(ApiResponse.Fail("admin_required"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
             }
-            switch (assignments.Assign(id, body.UserId, out var holder))
+            switch (assignments.Assign(id, body.UserId, body.Move, out var holder))
             {
                 case AssignmentOutcome.ProfileNotFound:
                     return Results.NotFound(ApiResponse.Fail("Profile not found."));

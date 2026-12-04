@@ -139,7 +139,7 @@ public class ProfileSessionFollowerTests
         f.Directory2.Accounts.Add(new AccountInfo("S-1-5-21-1-1001", "PC\\std", "std", false));
         f.Source.SignIn(FakeSessionSource.Std());
 
-        var outcome = f.Service.Assign(mine, "S-1-5-21-1-1001", out _);
+        var outcome = f.Service.Assign(mine, "S-1-5-21-1-1001", false, out _);
 
         Assert.Equal(AssignmentOutcome.Ok, outcome);
         Assert.Equal(mine, f.Active);
@@ -176,30 +176,174 @@ public class ProfileSessionFollowerTests
         Assert.Equal(before, f.Active);
     }
 
+    private sealed class ManualScheduler
+    {
+        public readonly List<Action> Pending = new();
+        public int Cancelled;
+
+        public IDisposable Schedule(TimeSpan delay, Action callback)
+        {
+            Pending.Add(callback);
+            return new Handle(this, callback);
+        }
+
+        private sealed class Handle : IDisposable
+        {
+            private readonly ManualScheduler _owner;
+            private readonly Action _callback;
+            public Handle(ManualScheduler owner, Action callback) { _owner = owner; _callback = callback; }
+            public void Dispose()
+            {
+                if (_owner.Pending.Remove(_callback))
+                {
+                    _owner.Cancelled++;
+                }
+            }
+        }
+    }
+
     [Fact]
-    public async Task A_burst_of_session_events_switches_once_after_the_debounce()
+    public async Task A_burst_of_session_events_leaves_one_pending_evaluation_that_switches_once()
     {
         using var f = new SessionFixture();
         var mine = f.Add("Mine");
         f.Profiles.SwitchProfile(f.Profiles.GetManifest().Profiles[0].Id);
         Assign(f, mine, "S-1-5-21-1-1001");
-        using var debounced = new ProfileSessionFollower(f.Store, f.Profiles, f.Source, () => f.Switched++, TimeSpan.FromMilliseconds(150));
+        var scheduler = new ManualScheduler();
+        using var debounced = new ProfileSessionFollower(f.Store, f.Profiles, f.Source, () => f.Switched++, () => f.ViewChanged++, TimeSpan.FromSeconds(1), scheduler.Schedule);
         await debounced.StartAsync(CancellationToken.None);
         f.Switched = 0;
+        scheduler.Pending.Clear();
 
         f.Source.SignIn(FakeSessionSource.Std());
         f.Source.SignIn(FakeSessionSource.Std());
         f.Source.SignIn(FakeSessionSource.Std());
+
         Assert.Equal(0, f.Switched);
+        Assert.Single(scheduler.Pending);
+        Assert.Equal(2, scheduler.Cancelled);
 
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (f.Switched == 0 && DateTime.UtcNow < deadline)
-        {
-            await Task.Delay(25);
-        }
-        await Task.Delay(300);
+        scheduler.Pending[0]();
 
         Assert.Equal(1, f.Switched);
         Assert.Equal(mine, f.Active);
+    }
+
+    [Fact]
+    public async Task Every_console_user_change_publishes_a_view_change()
+    {
+        using var f = new SessionFixture();
+        await f.Follower.StartAsync(CancellationToken.None);
+        f.Source.SignIn(FakeSessionSource.Std());
+        f.Source.SignIn(null);
+        Assert.Equal(2, f.ViewChanged);
+    }
+
+    [Fact]
+    public void An_edit_for_someone_else_never_moves_the_console_user_but_still_publishes()
+    {
+        using var f = new SessionFixture();
+        var other = f.Add("Other");
+        var adminProfile = f.Profiles.GetManifest().Profiles[0].Id;
+        f.Profiles.SwitchProfile(adminProfile);
+        f.Directory2.Accounts.Add(new AccountInfo("S-1-5-21-1-1001", "PC\\std", "std", false));
+        f.Source.SignIn(FakeSessionSource.Admin());
+        var before = f.ViewChanged;
+
+        Assert.Equal(AssignmentOutcome.Ok, f.Service.Assign(adminProfile, "S-1-5-21-1-1001", false, out _));
+
+        Assert.Equal(adminProfile, f.Active);
+        Assert.Equal(before + 1, f.ViewChanged);
+        Assert.NotEqual(other, f.Active);
+    }
+
+    [Fact]
+    public void Move_sets_the_new_profile_and_clears_the_old_in_one_step()
+    {
+        using var f = new SessionFixture();
+        var a = f.Profiles.GetManifest().Profiles[0].Id;
+        var b = f.Add("B");
+        f.Directory2.Accounts.Add(new AccountInfo("S-1-5-21-1-1001", "PC\\std", "std", false));
+        Assert.Equal(AssignmentOutcome.Ok, f.Service.Assign(a, "S-1-5-21-1-1001", false, out _));
+
+        Assert.Equal(AssignmentOutcome.UserAlreadyAssigned, f.Service.Assign(b, "S-1-5-21-1-1001", false, out var holder));
+        Assert.Equal(a, holder);
+        Assert.Equal(AssignmentOutcome.Ok, f.Service.Assign(b, "S-1-5-21-1-1001", true, out _));
+
+        var only = Assert.Single(f.Store.Load().ProfileAssignments);
+        Assert.Equal(b, only.ProfileId);
+    }
+
+    [Fact]
+    public void Clearing_an_orphaned_assignment_works_after_its_profile_is_gone()
+    {
+        using var f = new SessionFixture();
+        f.Store.Update(s => s.ProfileAssignments = new List<ProfileAssignment> { new() { UserId = "S-9", ProfileId = "ghost", DisplayName = "x" } });
+
+        Assert.Equal(AssignmentOutcome.Ok, f.Service.Clear("ghost"));
+
+        Assert.Empty(f.Store.Load().ProfileAssignments);
+        Assert.Equal(AssignmentOutcome.ProfileNotFound, f.Service.Clear("ghost"));
+    }
+
+    [Fact]
+    public void Assign_drops_orphaned_assignments()
+    {
+        using var f = new SessionFixture();
+        f.Directory2.Accounts.Add(new AccountInfo("S-1-5-21-1-1001", "PC\\std", "std", false));
+        f.Store.Update(s => s.ProfileAssignments = new List<ProfileAssignment> { new() { UserId = "S-9", ProfileId = "ghost", DisplayName = "x" } });
+
+        f.Service.Assign(f.Active, "S-1-5-21-1-1001", false, out _);
+
+        Assert.DoesNotContain(f.Store.Load().ProfileAssignments, a => a.ProfileId == "ghost");
+    }
+
+    [Fact]
+    public void Deleting_the_active_profile_never_lands_on_someone_elses_assigned_profile()
+    {
+        using var f = new SessionFixture();
+        var first = f.Profiles.GetManifest().Profiles[0].Id;
+        var doomed = f.Add("Doomed");
+        var free = f.Add("Free");
+        f.Store.Update(s => s.ProfileAssignments = new List<ProfileAssignment>
+        {
+            new() { UserId = "S-1-5-21-1-1003", ProfileId = first, DisplayName = "z" },
+            new() { UserId = "S-1-5-21-1-1000", ProfileId = doomed, DisplayName = "admin" },
+        });
+        f.Store.Update(s => s.PrimaryProfileId = first);
+        f.Profiles.SwitchProfile(doomed);
+        f.Source.SignIn(FakeSessionSource.Std("S-1-5-21-1-1002"));
+        f.Follower.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+
+        f.Profiles.DeleteProfile(doomed);
+
+        Assert.Equal(free, f.Active);
+    }
+
+    [Fact]
+    public async Task Readers_never_see_a_list_mutated_under_them()
+    {
+        using var f = new SessionFixture();
+        var other = f.Add("Other");
+        f.Directory2.Accounts.Add(new AccountInfo("S-1-5-21-1-1001", "PC\\std", "std", false));
+        f.Source.SignIn(FakeSessionSource.Std("S-1-5-21-1-1002"));
+        using var stop = new CancellationTokenSource();
+        var readers = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                f.Guard.Authorize(other);
+                foreach (var _ in f.Store.Load().ProfileAssignments) { }
+            }
+        });
+
+        for (var i = 0; i < 500; i++)
+        {
+            f.Service.Assign(other, "S-1-5-21-1-1001", false, out _);
+            f.Service.Clear(other);
+        }
+        stop.Cancel();
+
+        await readers;
     }
 }

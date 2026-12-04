@@ -168,6 +168,36 @@ public sealed class ProfileAssignmentRoutesTests : IDisposable
     }
 
     [Fact]
+    public async Task Put_with_move_clears_the_old_assignment_atomically()
+    {
+        _source.SignIn(FakeSessionSource.Admin());
+        var first = FirstProfile();
+        var second = Profiles.CreateProfile("Second").Id;
+        await Client().PutAsJsonAsync($"/profiles/{first}/assignment", new { userId = StdSid });
+
+        var res = await Client().PutAsJsonAsync($"/profiles/{second}/assignment", new { userId = StdSid, move = true });
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var only = _factory.Services.GetRequiredService<IConfigStore>().Load().ProfileAssignments.Single();
+        Assert.Equal(second, only.ProfileId);
+    }
+
+    [Fact]
+    public async Task Switch_to_an_assigned_profile_with_nobody_at_the_console_is_403()
+    {
+        var owned = Profiles.CreateProfile("Owned").Id;
+        Profiles.SwitchProfile(FirstProfile());
+        _factory.Services.GetRequiredService<IConfigStore>().Update(s =>
+            s.ProfileAssignments.Add(new ProfileAssignment { UserId = StdSid, ProfileId = owned, DisplayName = "std" }));
+        _source.SignIn(null);
+
+        var res = await Client().PostAsync($"/profiles/{owned}/switch", null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        Assert.Equal("profile_assigned_to_other", (await Json(res)).GetProperty("msg").GetString());
+    }
+
+    [Fact]
     public async Task Non_admin_cannot_edit_assignments()
     {
         _source.SignIn(FakeSessionSource.Std());

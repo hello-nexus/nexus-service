@@ -44,3 +44,53 @@ public class AccountFilterTests
         Assert.Equal(expected, AccountFilter.IsListable(sid, name, disabled));
     }
 }
+
+public class SharingOrderTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "nexus-order-" + Guid.NewGuid().ToString("N")[..8]);
+
+    public SharingOrderTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_dir, recursive: true); } catch { }
+    }
+
+    [Fact]
+    public void InAllOrder_sorts_dedupes_and_drops_unknown_ids()
+    {
+        Assert.Equal(
+            new[] { "cooling", "dashboard", "device" },
+            Nexus.Service.Persistence.ProfileSharing.InAllOrder(new[] { "device", "Dashboard", "bogus", "cooling", "device" }));
+    }
+
+    [Theory]
+    [InlineData("dashboard", "cooling")]
+    [InlineData("cooling", "dashboard")]
+    public void Flush_keeps_the_shared_dashboard_fields_whatever_order_the_categories_were_shared_in(string first, string second)
+    {
+        var store = new Nexus.Service.Persistence.JsonConfigStore(Path.Combine(_dir, "settings.json"));
+        var pm = new Nexus.Service.Persistence.ProfileManager(store);
+        try
+        {
+            pm.Initialize();
+            var other = pm.CreateProfile("Other").Id;
+            pm.SwitchProfile(pm.GetManifest().Profiles[0].Id);
+            store.Update(s => s.SharedCategories = new List<string> { first, second });
+            store.Update(s =>
+            {
+                s.Cooling.PreferredGpuId = "gpu-live";
+                s.Cooling.GlobalSpeedModifier = 0.5;
+            });
+
+            pm.FlushNow();
+
+            var file = System.Text.Json.JsonSerializer.Deserialize(
+                File.ReadAllText(Path.Combine(_dir, $"profile-{other}.json")),
+                Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings)!;
+            Assert.Equal("gpu-live", file.Cooling.PreferredGpuId);
+            Assert.Equal(0.5, file.Cooling.GlobalSpeedModifier);
+        }
+        finally { pm.Dispose(); store.Dispose(); }
+    }
+}

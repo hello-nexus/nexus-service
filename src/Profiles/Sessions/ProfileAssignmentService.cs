@@ -42,51 +42,44 @@ public sealed class ProfileAssignmentService
     public bool Supported => _source.Supported;
     public SessionUser? Current => _source.Current;
 
-    private bool ProfileExists(string id) => _profiles.GetManifest().Profiles.Any(p => p.Id == id);
-
-    public AssignmentOutcome Assign(string profileId, string userId, out string? holderProfileId)
+    public AssignmentOutcome Assign(string profileId, string userId, bool move, out string? holderProfileId)
     {
         holderProfileId = null;
-        if (!ProfileExists(profileId))
-        {
-            return AssignmentOutcome.ProfileNotFound;
-        }
         var account = _directory.Find(userId);
         if (account is null)
         {
-            return AssignmentOutcome.AccountNotFound;
+            return _profiles.GetManifest().Profiles.Any(p => p.Id == profileId) ? AssignmentOutcome.AccountNotFound : AssignmentOutcome.ProfileNotFound;
         }
 
-        string? holder = null;
-        var result = AssignResult.Ok;
-        _store.Update(s => result = ProfileAssignmentRules.Assign(s.ProfileAssignments, profileId, account.UserId, account.DisplayName, out holder));
-        holderProfileId = holder;
-        if (result != AssignResult.Ok)
+        var outcome = _profiles.AssignProfile(profileId, account.UserId, account.DisplayName, move, out holderProfileId, out var affected);
+        if (outcome == AssignmentOutcome.Ok)
         {
-            return AssignmentOutcome.UserAlreadyAssigned;
+            AfterEdit(affected);
         }
-        AfterEdit();
-        return AssignmentOutcome.Ok;
+        return outcome;
     }
 
     public AssignmentOutcome Clear(string profileId)
     {
-        if (!ProfileExists(profileId))
+        if (!_profiles.ClearAssignment(profileId, out var former))
         {
             return AssignmentOutcome.ProfileNotFound;
         }
-        var removed = false;
-        _store.Update(s => removed = ProfileAssignmentRules.Clear(s.ProfileAssignments, profileId));
-        if (removed)
+        if (former is not null)
         {
-            AfterEdit();
+            AfterEdit(new List<string> { former });
         }
         return AssignmentOutcome.Ok;
     }
 
-    private void AfterEdit()
+    // Only an edit that concerns the console user may move the active profile; assigning an admin's own profile to someone else must not.
+    private void AfterEdit(IReadOnlyCollection<string> affectedUserIds)
     {
-        _follower.Evaluate();
+        if (_source.Current is { } user && affectedUserIds.Any(id => ProfileAssignmentRules.SameUser(id, user.UserId)))
+        {
+            _follower.Evaluate();
+        }
+        _follower.NotifyViewChanged();
         Changed?.Invoke();
     }
 

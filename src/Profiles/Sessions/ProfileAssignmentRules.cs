@@ -24,16 +24,20 @@ public static class ProfileAssignmentRules
 
     /// <summary>
     /// Binds <paramref name="profileId"/> to the login. A login that already holds a different profile is refused
-    /// (the caller clears it first); a profile held by another login is taken over.
+    /// unless <paramref name="move"/> is set, which drops the old assignment; a profile held by another login is taken over.
     /// </summary>
-    public static AssignResult Assign(List<ProfileAssignment> list, string profileId, string userId, string displayName, out string? holderProfileId)
+    public static AssignResult Assign(List<ProfileAssignment> list, string profileId, string userId, string displayName, bool move, out string? holderProfileId)
     {
         holderProfileId = null;
         var held = ForUser(list, userId);
         if (held is not null && !string.Equals(held.ProfileId, profileId, StringComparison.Ordinal))
         {
             holderProfileId = held.ProfileId;
-            return AssignResult.UserAlreadyAssigned;
+            if (!move)
+            {
+                return AssignResult.UserAlreadyAssigned;
+            }
+            list.Remove(held);
         }
 
         list.RemoveAll(a => string.Equals(a.ProfileId, profileId, StringComparison.Ordinal));

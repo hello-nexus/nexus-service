@@ -126,6 +126,7 @@ public sealed class ProfileToolsTests : IDisposable
         public bool Supported => true;
         public SessionUser? Current { get; } = new("S-1-5-21-1-1002", "other", false);
         public event Action<SessionUser?>? Changed { add { } remove { } }
+        public void Refresh() { }
     }
 
     [Fact]

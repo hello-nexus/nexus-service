@@ -15,6 +15,9 @@ public interface IActiveSessionUserSource
     SessionUser? Current { get; }
 
     event Action<SessionUser?> Changed;
+
+    /// <summary>Re-reads who is at the console; a no-op where the platform pushes changes itself.</summary>
+    void Refresh();
 }
 
 public sealed class NullActiveSessionUserSource : IActiveSessionUserSource
@@ -22,6 +25,7 @@ public sealed class NullActiveSessionUserSource : IActiveSessionUserSource
     public bool Supported => false;
     public SessionUser? Current => null;
     public event Action<SessionUser?> Changed { add { } remove { } }
+    public void Refresh() { }
 }
 
 public sealed record AccountInfo(string UserId, string Name, string DisplayName, bool IsAdmin);

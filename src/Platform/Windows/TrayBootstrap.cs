@@ -567,6 +567,9 @@ internal static class TrayBootstrap
 
         helperRegistry.Connected += _ =>
         {
+            // A helper connecting is the other sign a session's token became available.
+            try { app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Refresh(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on connect failed: {ex.Message}"); }
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on connect failed: {ex.Message}"); }
         };

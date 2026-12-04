@@ -5,6 +5,7 @@ using System.Security.Principal;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Profiles.Sessions;
 
@@ -15,9 +16,13 @@ namespace Nexus.Service.Profiles.Sessions;
 [SupportedOSPlatform("windows")]
 public sealed class WindowsActiveSessionUserSource : IActiveSessionUserSource, IDisposable
 {
-    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
+    private const int MaxRetries = 3;
     private readonly object _gate = new();
+    // Lookups run one at a time, each reading the console fresh, so an older lookup can never overwrite a newer one.
+    private readonly object _resolveGate = new();
     private SessionUser? _current;
+    private CancellationTokenSource? _retry;
+    private bool _warnedMissing;
 
     public WindowsActiveSessionUserSource()
     {
@@ -26,9 +31,9 @@ public sealed class WindowsActiveSessionUserSource : IActiveSessionUserSource, I
         {
             return;
         }
-        Resolve();
-        WindowsServiceHost.SessionLogon += OnEvent;
-        WindowsServiceHost.ConsoleSessionChanged += OnEvent;
+        Resolve(applyMissing: true);
+        WindowsServiceHost.SessionLogon += Refresh;
+        WindowsServiceHost.ConsoleSessionChanged += Refresh;
     }
 
     public bool Supported { get; }
@@ -44,8 +49,12 @@ public sealed class WindowsActiveSessionUserSource : IActiveSessionUserSource, I
     {
         if (Supported)
         {
-            WindowsServiceHost.SessionLogon -= OnEvent;
-            WindowsServiceHost.ConsoleSessionChanged -= OnEvent;
+            WindowsServiceHost.SessionLogon -= Refresh;
+            WindowsServiceHost.ConsoleSessionChanged -= Refresh;
+        }
+        lock (_gate)
+        {
+            _retry?.Cancel();
         }
     }
 
@@ -55,35 +64,78 @@ public sealed class WindowsActiveSessionUserSource : IActiveSessionUserSource, I
         return me.User?.Value == "S-1-5-18";
     }
 
-    // Runs on the SCM control thread, which must return promptly.
-    private void OnEvent() => _ = Task.Run(async () =>
+    /// <summary>Re-reads the console user off the calling thread (the SCM control thread must return promptly); a newer call supersedes a pending retry.</summary>
+    public void Refresh()
     {
-        if (!Resolve())
+        if (!Supported)
         {
-            // The new session's token can lag the logon notification.
-            await Task.Delay(RetryDelay).ConfigureAwait(false);
-            Resolve();
+            return;
         }
-    });
-
-    private bool Resolve()
-    {
-        var resolved = ConsoleSessionAccount.TryResolveUser();
-        var next = resolved is { } r ? new SessionUser(r.Sid, r.DisplayName, r.IsAdmin) : null;
-        SessionUser? changedTo;
+        CancellationTokenSource cts;
         lock (_gate)
         {
-            var same = string.Equals(_current?.UserId, next?.UserId, StringComparison.OrdinalIgnoreCase);
-            _current = next;
-            changedTo = same ? null : next;
-            if (same)
+            _retry?.Cancel();
+            _retry = cts = new CancellationTokenSource();
+        }
+        _ = Task.Run(() => ResolveWithRetryAsync(cts.Token));
+    }
+
+    // The new session's token can lag the logon notification, so a miss is retried a bounded number of times.
+    private async Task ResolveWithRetryAsync(CancellationToken ct)
+    {
+        for (var attempt = 0; attempt <= MaxRetries; attempt++)
+        {
+            if (ct.IsCancellationRequested)
             {
-                return next is not null;
+                return;
+            }
+            if (Resolve(applyMissing: attempt == MaxRetries))
+            {
+                return;
+            }
+            if (attempt < MaxRetries)
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(1 << attempt), ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { return; }
             }
         }
-        try { Changed?.Invoke(changedTo); }
-        catch { /* a subscriber must not break the session watch */ }
-        return next is not null;
+        if (!_warnedMissing)
+        {
+            _warnedMissing = true;
+            ServiceLog.Warn("[profiles] no console session token; the next session event or helper connect retries");
+        }
+    }
+
+    /// <summary>True when a console user was found. A miss leaves the last known user unless <paramref name="applyMissing"/>.</summary>
+    private bool Resolve(bool applyMissing)
+    {
+        lock (_resolveGate)
+        {
+            var resolved = ConsoleSessionAccount.TryResolveUser();
+            if (resolved is null && !applyMissing)
+            {
+                return false;
+            }
+            var next = resolved is { } r ? new SessionUser(r.Sid, r.DisplayName, r.IsAdmin) : null;
+            SessionUser? changedTo;
+            bool same;
+            lock (_gate)
+            {
+                same = string.Equals(_current?.UserId, next?.UserId, StringComparison.OrdinalIgnoreCase);
+                _current = next;
+                changedTo = next;
+            }
+            if (next is not null)
+            {
+                _warnedMissing = false;
+            }
+            if (!same)
+            {
+                try { Changed?.Invoke(changedTo); }
+                catch { /* a subscriber must not break the session watch */ }
+            }
+            return next is not null;
+        }
     }
 }
 #endif

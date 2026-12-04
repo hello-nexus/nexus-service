@@ -70,10 +70,13 @@ public class ProfileSwitchGuardTests
     }
 
     [Fact]
-    public void Nobody_at_the_console_allows()
+    public void Nobody_at_the_console_is_denied_an_assigned_profile_but_not_an_unassigned_one()
     {
         using var f = Fixture(out var owned);
+        var free = f.Add("Free");
         f.Source.SignIn(null);
-        Assert.True(f.Guard.Authorize(owned).Allowed);
+
+        Assert.False(f.Guard.Authorize(owned).Allowed);
+        Assert.True(f.Guard.Authorize(free).Allowed);
     }
 }

@@ -47,10 +47,19 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
         var admins = AdministratorSids();
         var bySid = new Dictionary<string, AccountInfo>(StringComparer.OrdinalIgnoreCase);
 
+        var disabledSids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, disabled) in LocalUsers())
         {
             var sid = TrySid(name);
-            if (sid is not null && AccountFilter.IsListable(sid, name, disabled))
+            if (sid is null)
+            {
+                continue;
+            }
+            if (disabled)
+            {
+                disabledSids.Add(sid);
+            }
+            if (AccountFilter.IsListable(sid, name, disabled))
             {
                 bySid[sid] = Make(sid, name, admins);
             }
@@ -61,7 +70,8 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
             using var list = Registry.LocalMachine.OpenSubKey(ProfileListPath);
             foreach (var sid in list?.GetSubKeyNames() ?? Array.Empty<string>())
             {
-                if (bySid.ContainsKey(sid))
+                // A disabled local account keeps its profile folder, so ProfileList must not bring it back.
+                if (bySid.ContainsKey(sid) || disabledSids.Contains(sid))
                 {
                     continue;
                 }

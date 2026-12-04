@@ -8,6 +8,8 @@ internal sealed class FakeSessionSource : IActiveSessionUserSource
     public SessionUser? Current { get; private set; }
     public event Action<SessionUser?>? Changed;
 
+    public void Refresh() { }
+
     public void SignIn(SessionUser? user)
     {
         Current = user;
@@ -33,6 +35,7 @@ internal sealed class SessionFixture : IDisposable
     public FakeSessionSource Source { get; } = new();
     public FakeAccountDirectory Directory2 { get; } = new();
     public int Switched;
+    public int ViewChanged;
     public ProfileSessionFollower Follower { get; }
     public ProfileSwitchGuard Guard { get; }
     public ProfileAssignmentService Service { get; }
@@ -43,7 +46,7 @@ internal sealed class SessionFixture : IDisposable
         Store = new Nexus.Service.Persistence.JsonConfigStore(Path.Combine(Dir, "settings.json"));
         Profiles = new Nexus.Service.Persistence.ProfileManager(Store);
         Profiles.Initialize();
-        Follower = new ProfileSessionFollower(Store, Profiles, Source, () => Switched++, TimeSpan.Zero);
+        Follower = new ProfileSessionFollower(Store, Profiles, Source, () => Switched++, () => ViewChanged++, TimeSpan.Zero);
         Guard = new ProfileSwitchGuard(Store, Source);
         Service = new ProfileAssignmentService(Store, Profiles, Source, Directory2, Follower);
     }

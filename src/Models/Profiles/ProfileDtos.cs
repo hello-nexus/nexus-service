@@ -47,6 +47,8 @@ public sealed class SessionAccountsResponse : ApiResponse
 public sealed class SetAssignmentBody
 {
     public string UserId { get; set; } = "";
+    /// <summary>When the login already holds another profile, drop that assignment and set this one in one step instead of answering 409.</summary>
+    public bool Move { get; set; }
 }
 
 public sealed class AssignedToDto

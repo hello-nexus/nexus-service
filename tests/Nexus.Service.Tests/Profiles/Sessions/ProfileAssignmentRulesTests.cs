@@ -12,7 +12,7 @@ public class ProfileAssignmentRulesTests
     {
         var list = new List<ProfileAssignment>();
 
-        var result = ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", out var holder);
+        var result = ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", false, out var holder);
 
         Assert.Equal(AssignResult.Ok, result);
         Assert.Null(holder);
@@ -23,9 +23,9 @@ public class ProfileAssignmentRulesTests
     public void One_profile_per_login_refuses_a_second_profile_and_names_the_holder()
     {
         var list = new List<ProfileAssignment>();
-        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", out _);
+        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", false, out _);
 
-        var result = ProfileAssignmentRules.Assign(list, "p2", "s-1", "Ann", out var holder);
+        var result = ProfileAssignmentRules.Assign(list, "p2", "s-1", "Ann", false, out var holder);
 
         Assert.Equal(AssignResult.UserAlreadyAssigned, result);
         Assert.Equal("p1", holder);
@@ -33,12 +33,25 @@ public class ProfileAssignmentRulesTests
     }
 
     [Fact]
+    public void Move_drops_the_logins_old_assignment_and_sets_the_new_one()
+    {
+        var list = new List<ProfileAssignment>();
+        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", false, out _);
+
+        var result = ProfileAssignmentRules.Assign(list, "p2", "S-1", "Ann", true, out var holder);
+
+        Assert.Equal(AssignResult.Ok, result);
+        Assert.Equal("p1", holder);
+        Assert.Equal("p2", Assert.Single(list).ProfileId);
+    }
+
+    [Fact]
     public void One_login_per_profile_replaces_the_previous_login()
     {
         var list = new List<ProfileAssignment>();
-        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", out _);
+        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", false, out _);
 
-        var result = ProfileAssignmentRules.Assign(list, "p1", "S-2", "Bob", out _);
+        var result = ProfileAssignmentRules.Assign(list, "p1", "S-2", "Bob", false, out _);
 
         Assert.Equal(AssignResult.Ok, result);
         Assert.Equal("S-2", Assert.Single(list).UserId);
@@ -48,9 +61,9 @@ public class ProfileAssignmentRulesTests
     public void Reassigning_the_same_pair_is_idempotent_and_refreshes_the_label()
     {
         var list = new List<ProfileAssignment>();
-        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", out _);
+        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", false, out _);
 
-        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Anna", out _);
+        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Anna", false, out _);
 
         Assert.Equal("Anna", Assert.Single(list).DisplayName);
     }
@@ -59,7 +72,7 @@ public class ProfileAssignmentRulesTests
     public void Clear_is_idempotent()
     {
         var list = new List<ProfileAssignment>();
-        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", out _);
+        ProfileAssignmentRules.Assign(list, "p1", "S-1", "Ann", false, out _);
 
         Assert.True(ProfileAssignmentRules.Clear(list, "p1"));
         Assert.False(ProfileAssignmentRules.Clear(list, "p1"));
