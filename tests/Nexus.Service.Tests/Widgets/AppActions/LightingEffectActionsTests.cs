@@ -143,6 +143,15 @@ public class LightingEffectActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task Set_effect_clamps_a_value_beyond_the_float_range_to_the_maximum_not_the_default()
+    {
+        var result = await Call(_registry, _services, "lighting.setEffect", "{\"key\":\"rainbow\",\"params\":{\"hue\":1e300}}");
+
+        Assert.True(Ok(result));
+        Assert.Equal(1f, _store.Load().Lighting.Animate.States["rainbow"].Hue);
+    }
+
+    [Fact]
     public async Task Set_effect_without_params_keeps_the_saved_look()
     {
         await Call(_registry, _services, "lighting.setEffect", "{\"key\":\"rainbow\",\"params\":{\"saturation\":2}}");

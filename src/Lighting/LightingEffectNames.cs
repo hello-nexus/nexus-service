@@ -5,7 +5,7 @@ namespace Nexus.Service.Lighting;
 /// <summary>
 /// English display names of the built-in lighting effects, for hosts that have no locale
 /// catalog of their own (apps reading lighting.effects). The SPA localizes the same keys
-/// from its own strings; LightingEffectNamesTests fails when an effect key has no entry here.
+/// from its own strings; Every_built_in_effect_key_has_a_display_name fails when an effect key has no entry here.
 /// </summary>
 internal static class LightingEffectNames
 {
