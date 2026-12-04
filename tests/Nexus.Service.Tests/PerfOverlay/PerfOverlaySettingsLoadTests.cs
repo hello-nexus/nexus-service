@@ -40,7 +40,8 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         Assert.False(s.ShowRam);
         var normalized = Nexus.Service.PerfOverlay.PerfOverlayRules.Normalized(s);
         Assert.DoesNotContain(normalized.Items!, i => i.Id == "ram.used" && i.On == true);
-        Assert.Equal("custom", normalized.Preset);
+        Assert.Equal("standard", normalized.Preset);
+        Assert.DoesNotContain(normalized.PresetOverrides["standard"].Items, i => i.Id == "ram.used");
     }
 
     [Fact]

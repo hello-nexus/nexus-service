@@ -19,7 +19,7 @@ public sealed class PerfOverlaySettings
     public int OffsetY { get; set; }
     public int ScalePercent { get; set; } = 100;
 
-    /// <summary>Id of the last applied preset: a built-in id, a saved preset id, or "custom".</summary>
+    /// <summary>Id of the selected preset: a built-in id or a saved preset id. Look edits are stored into it.</summary>
     public string Preset { get; set; } = "standard";
 
     // The look: the fields a preset covers (see PerfOverlayLook).
@@ -36,6 +36,9 @@ public sealed class PerfOverlaySettings
     public List<PerfOverlayItem>? Items { get; set; }
 
     public List<PerfOverlaySavedPreset> SavedPresets { get; set; } = new();
+
+    /// <summary>The user's edits to a built-in preset, keyed by its id; absent means the built-in as shipped. Holds on items only.</summary>
+    public Dictionary<string, PerfOverlayLook> PresetOverrides { get; set; } = new();
 
     // First version's row switches. Read once to derive Items, never written again.
     public bool? ShowGpu { get; set; }

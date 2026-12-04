@@ -28,7 +28,7 @@ public static class PerfOverlayRoutes
         {
             if (body is null)
                 return Results.BadRequest(Models.ApiResponse.Fail("settings required"));
-            if (body.Preset is not null && PerfOverlayRules.PresetLook(body.Preset, PerfOverlayRules.Normalized(store.Load().PerfOverlay).SavedPresets) is null)
+            if (body.Preset is not null && !IsKnownPreset(PerfOverlayRules.Normalized(store.Load().PerfOverlay), body.Preset))
                 return Results.BadRequest(Models.ApiResponse.Fail("unknown preset"));
             store.Update(s => s.PerfOverlay = Apply(s.PerfOverlay, body));
             return Body(store, feed);
@@ -55,6 +55,14 @@ public static class PerfOverlayRoutes
         app.MapDelete("/perf-overlay/presets/{id}", (string id, IConfigStore store, PerfOverlayFeed feed) =>
             DeleteNamed(store, id) ? Body(store, feed) : Results.NotFound(Models.ApiResponse.Fail("preset not found")))
             .LocalhostOnly();
+
+        app.MapPost("/perf-overlay/presets/{id}/reset", (string id, IConfigStore store, PerfOverlayFeed feed) =>
+        {
+            if (!PerfOverlayPresets.IsBuiltIn(id))
+                return Results.NotFound(Models.ApiResponse.Fail("preset not found"));
+            ResetBuiltIn(store, id);
+            return Body(store, feed);
+        }).LocalhostOnly();
 
         app.MapPost("/perf-overlay/editing", (PerfOverlayEditingBody? body, PerfOverlayEditing editing) =>
         {
@@ -95,6 +103,26 @@ public static class PerfOverlayRoutes
         return found;
     });
 
+    private static bool IsKnownPreset(PerfOverlaySettings normalized, string id) =>
+        PerfOverlayRules.PresetLook(id, normalized.PresetOverrides, normalized.SavedPresets) is not null;
+
+    // Idempotent: nothing to remove writes and notifies nothing.
+    internal static bool ResetBuiltIn(IConfigStore store, string id) => store.TryUpdate(s =>
+    {
+        var next = ResetBuiltIn(s.PerfOverlay, id, out var changed);
+        if (changed) s.PerfOverlay = next;
+        return changed;
+    });
+
+    /// <summary>Drops a built-in's override; when it is the selected preset its shipped look is applied.</summary>
+    internal static PerfOverlaySettings ResetBuiltIn(PerfOverlaySettings? current, string id, out bool changed)
+    {
+        var s = PerfOverlayRules.Normalized(current);
+        changed = s.PresetOverrides.Remove(id);
+        if (changed && s.Preset == id && PerfOverlayPresets.BuiltIn(id) is { } builtIn) PerfOverlayRules.ApplyLook(s, builtIn);
+        return PerfOverlayRules.Normalized(s);
+    }
+
     private static IResult Body(IConfigStore store, PerfOverlayFeed feed) =>
         Results.Json(ToResponse(store.Load().PerfOverlay, feed.Availability()), AppJsonContext.Default.PerfOverlaySettingsResponse);
 
@@ -125,18 +153,14 @@ public static class PerfOverlayRoutes
         };
     }
 
-    /// <summary>The stored settings with <paramref name="patch"/> applied: preset first, then the scalars, then the item list.</summary>
+    /// <summary>The stored settings with <paramref name="patch"/> applied: preset first, then the scalars, then the item list; normalizing stores a changed look into the selected preset.</summary>
     internal static PerfOverlaySettings Apply(PerfOverlaySettings? current, PerfOverlaySettingsPatch patch)
     {
         var s = PerfOverlayRules.Normalized(current);
-        if (patch.Preset is not null && PerfOverlayRules.PresetLook(patch.Preset, s.SavedPresets) is { } look)
+        if (patch.Preset is not null && PerfOverlayRules.PresetLook(patch.Preset, s.PresetOverrides, s.SavedPresets) is { } look)
         {
             PerfOverlayRules.ApplyLook(s, look);
             s.Preset = patch.Preset;
-        }
-        else if (patch.ResetPreset == true && PerfOverlayRules.PresetLook(s.Preset, s.SavedPresets) is { } reset)
-        {
-            PerfOverlayRules.ApplyLook(s, reset);
         }
         if (patch.Enabled is { } enabled) s.Enabled = enabled;
         if (patch.DisplayId is not null) s.DisplayId = patch.DisplayId;
@@ -179,13 +203,17 @@ public static class PerfOverlayRoutes
         return s;
     }
 
-    /// <summary>Deletes a saved preset. When it was selected the look stays and the selection becomes "custom".</summary>
+    /// <summary>Deletes a saved preset. When it was selected, <c>standard</c> is selected and its effective look applied.</summary>
     internal static PerfOverlaySettings DeletePreset(PerfOverlaySettings? current, string id, out bool found)
     {
         var s = PerfOverlayRules.Normalized(current);
         found = s.SavedPresets.RemoveAll(p => p.Id == id) > 0;
-        if (found && s.Preset == id) s.Preset = PerfOverlayPresets.Custom;
-        return s;
+        if (found && s.Preset == id)
+        {
+            s.Preset = PerfOverlayPresets.Default;
+            PerfOverlayRules.ApplyLook(s, PerfOverlayRules.PresetLook(s.Preset, s.PresetOverrides, s.SavedPresets)!);
+        }
+        return PerfOverlayRules.Normalized(s);
     }
 
     internal static PerfOverlaySettingsResponse ToResponse(PerfOverlaySettings stored, IReadOnlyDictionary<string, bool> availability)
@@ -203,7 +231,6 @@ public static class PerfOverlayRoutes
             OffsetY = s.OffsetY,
             ScalePercent = s.ScalePercent,
             Preset = s.Preset,
-            PresetModified = PerfOverlayRules.PresetModified(s),
             Layout = s.Layout,
             ValueColor = s.ValueColor,
             LabelColor = s.LabelColor,
@@ -226,7 +253,15 @@ public static class PerfOverlayRoutes
             });
         }
         foreach (var id in PerfOverlayPresets.BuiltInIds)
-            response.Presets.Add(new PerfOverlayPresetDto { Id = id, BuiltIn = true, Config = PerfOverlayPresets.BuiltIn(id)! });
+        {
+            response.Presets.Add(new PerfOverlayPresetDto
+            {
+                Id = id,
+                BuiltIn = true,
+                Customized = s.PresetOverrides.ContainsKey(id),
+                Config = PerfOverlayRules.Compact(PerfOverlayRules.PresetLook(id, s.PresetOverrides, s.SavedPresets)!),
+            });
+        }
         foreach (var saved in s.SavedPresets)
             response.Presets.Add(new PerfOverlayPresetDto { Id = saved.Id, BuiltIn = false, Name = saved.Name, Config = saved.Config });
         return response;

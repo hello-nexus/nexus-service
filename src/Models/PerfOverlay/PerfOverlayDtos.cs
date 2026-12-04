@@ -80,7 +80,6 @@ public sealed class PerfOverlaySettingsResponse
     public int OffsetY { get; set; }
     public int ScalePercent { get; set; } = 100;
     public string Preset { get; set; } = "standard";
-    public bool PresetModified { get; set; }
     public string Layout { get; set; } = "stacked";
     public string ValueColor { get; set; } = PerfOverlayPresets.DefaultValueColor;
     public string LabelColor { get; set; } = PerfOverlayPresets.DefaultLabelColor;
@@ -110,10 +109,13 @@ public sealed class PerfOverlayPresetDto
     public bool BuiltIn { get; set; }
     /// <summary>Null for a built-in, whose name the dashboard localizes from the id.</summary>
     public string? Name { get; set; }
+    /// <summary>A built-in whose stored override differs from the shipped look; always false for a saved preset.</summary>
+    public bool Customized { get; set; }
+    /// <summary>The effective look: a built-in's override if it has one, else the built-in. Items are the on ones only.</summary>
     public PerfOverlayLook Config { get; set; } = new();
 }
 
-/// <summary>POST /perf-overlay: only the fields present change. Order of effect: preset, resetPreset, scalars, items.</summary>
+/// <summary>POST /perf-overlay: only the fields present change. Order of effect: preset, scalars, items. Look fields are stored into the selected preset.</summary>
 public sealed class PerfOverlaySettingsPatch
 {
     public bool? Enabled { get; set; }
@@ -125,8 +127,6 @@ public sealed class PerfOverlaySettingsPatch
     public int? ScalePercent { get; set; }
     /// <summary>Applies a built-in or saved preset's look and selects it.</summary>
     public string? Preset { get; set; }
-    /// <summary>Re-applies the current preset's look.</summary>
-    public bool? ResetPreset { get; set; }
     public string? Layout { get; set; }
     public string? ValueColor { get; set; }
     public string? LabelColor { get; set; }

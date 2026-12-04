@@ -75,4 +75,32 @@ public sealed class PerfOverlayPresetRoutesTests : IDisposable
         Assert.True(PerfOverlayRoutes.RenameNamed(_store, id, "New"));
         Assert.Equal("New", PerfOverlayRules.Normalized(_store.Load().PerfOverlay).SavedPresets[0].Name);
     }
+
+    [Fact]
+    public void Resetting_a_built_in_through_the_store_writes_once_and_a_no_op_reset_writes_nothing()
+    {
+        Assert.False(PerfOverlayRoutes.ResetBuiltIn(_store, "frames"));
+        Assert.Equal(0, _changes);
+        Assert.True(_store.TryUpdate(s => { s.PerfOverlay = PerfOverlayRoutes.Apply(s.PerfOverlay, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Preset = "frames", ValueColor = "#00FF00" }); return true; }));
+        _changes = 0;
+        var results = new bool[8];
+        Parallel.For(0, results.Length, i => results[i] = PerfOverlayRoutes.ResetBuiltIn(_store, "frames"));
+        Assert.Equal(1, results.Count(r => r));
+        Assert.Equal(1, _changes);
+        var after = PerfOverlayRules.Normalized(_store.Load().PerfOverlay);
+        Assert.Empty(after.PresetOverrides);
+        Assert.Equal(PerfOverlayPresets.DefaultValueColor, after.ValueColor);
+    }
+
+    [Fact]
+    public void An_edit_survives_a_restart_as_the_presets_override()
+    {
+        Assert.True(_store.TryUpdate(s => { s.PerfOverlay = PerfOverlayRoutes.Apply(s.PerfOverlay, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Preset = "detailed", ValueColor = "#00FF00" }); return true; }));
+        _store.FlushNow();
+        using var reread = new JsonConfigStore(_store.SettingsPath);
+        var s = PerfOverlayRules.Normalized(reread.Load().PerfOverlay);
+        Assert.Equal("detailed", s.Preset);
+        Assert.Equal("#00FF00", s.PresetOverrides["detailed"].ValueColor);
+        Assert.Equal("#00FF00", s.ValueColor);
+    }
 }

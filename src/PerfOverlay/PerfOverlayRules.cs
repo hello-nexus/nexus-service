@@ -23,14 +23,28 @@ public static partial class PerfOverlayRules
     [GeneratedRegex("^#[0-9A-Fa-f]{6}$")]
     private static partial Regex HexColor();
 
-    /// <summary>A copy with every choice pulled back into its allowed set; a config from the first version gets its item list here.</summary>
+    /// <summary>
+    /// A copy with every choice pulled back into its allowed set; a config from the first version gets its item list here.
+    /// The look always belongs to the selected preset: a look that differs from it is stored into that preset (a built-in's
+    /// override, or the saved preset), which also migrates the retired "custom" selection to <c>standard</c>.
+    /// </summary>
     public static PerfOverlaySettings Normalized(PerfOverlaySettings? source)
     {
         var s = source ?? new PerfOverlaySettings();
         var saved = NormalizedSaved(s.SavedPresets);
+        var overrides = NormalizedOverrides(s.PresetOverrides);
         var look = s.Items is null ? MigratedLook(s) : NormalizedLook(LookOf(s));
         var preset = s.Items is null ? MigratedPresetId(s) : s.Preset ?? "";
-        if (!IsKnownPreset(preset, saved)) preset = PerfOverlayPresets.Custom;
+        if (preset == PerfOverlayPresets.LegacyCustom)
+        {
+            preset = PerfOverlayPresets.Default;
+        }
+        else if (!IsKnownPreset(preset, saved))
+        {
+            preset = PerfOverlayPresets.Default;
+            look = NormalizedLook(PresetLook(preset, overrides, saved));
+        }
+        StoreIntoPreset(preset, look, overrides, saved);
         return new PerfOverlaySettings
         {
             Enabled = s.Enabled,
@@ -52,7 +66,34 @@ public static partial class PerfOverlayRules
             GraphSize = look.GraphSize,
             Items = look.Items,
             SavedPresets = saved,
+            PresetOverrides = overrides,
         };
+    }
+
+    // A built-in keeps a differing look as its override (dropped again when the look returns to the built-in's); a saved preset is updated in place.
+    private static void StoreIntoPreset(string preset, PerfOverlayLook look, Dictionary<string, PerfOverlayLook> overrides, List<PerfOverlaySavedPreset> saved)
+    {
+        if (PerfOverlayPresets.BuiltIn(preset) is { } builtIn)
+        {
+            if (SameLook(look, builtIn)) overrides.Remove(preset);
+            else if (!overrides.TryGetValue(preset, out var current) || !SameLook(look, current)) overrides[preset] = Compact(look);
+            return;
+        }
+        var target = saved.Find(p => p.Id == preset);
+        if (target is not null && !SameLook(look, target.Config)) target.Config = Compact(look);
+    }
+
+    private static Dictionary<string, PerfOverlayLook> NormalizedOverrides(Dictionary<string, PerfOverlayLook>? source)
+    {
+        var result = new Dictionary<string, PerfOverlayLook>(StringComparer.Ordinal);
+        if (source is null) return result;
+        foreach (var id in PerfOverlayPresets.BuiltInIds)
+        {
+            if (!source.TryGetValue(id, out var look) || look is null) continue;
+            var compact = Compact(look);
+            if (!SameLook(compact, PerfOverlayPresets.BuiltIn(id)!)) result[id] = compact;
+        }
+        return result;
     }
 
     /// <summary>The preset-covered fields of the settings, as a standalone look.</summary>
@@ -170,10 +211,11 @@ public static partial class PerfOverlayRules
         return true;
     }
 
-    /// <summary>The look a preset id stands for: a built-in, a saved one, or null for "custom" and unknown ids.</summary>
-    public static PerfOverlayLook? PresetLook(string? id, IReadOnlyList<PerfOverlaySavedPreset> saved)
+    /// <summary>The effective look of a preset id: a built-in's override when it has one, else the built-in; a saved preset's own; null for any other id.</summary>
+    public static PerfOverlayLook? PresetLook(string? id, IReadOnlyDictionary<string, PerfOverlayLook> overrides, IReadOnlyList<PerfOverlaySavedPreset> saved)
     {
-        if (PerfOverlayPresets.BuiltIn(id) is { } builtIn) return builtIn;
+        if (PerfOverlayPresets.BuiltIn(id) is { } builtIn)
+            return id is not null && overrides.TryGetValue(id, out var edited) ? NormalizedLook(edited) : builtIn;
         foreach (var p in saved)
         {
             if (p.Id == id) return NormalizedLook(p.Config);
@@ -181,16 +223,8 @@ public static partial class PerfOverlayRules
         return null;
     }
 
-    /// <summary>True when the stored look no longer equals the preset it was last applied from.</summary>
-    public static bool PresetModified(PerfOverlaySettings normalized)
-    {
-        var preset = PresetLook(normalized.Preset, normalized.SavedPresets);
-        return preset is not null && !SameLook(LookOf(normalized), preset);
-    }
-
     private static bool IsKnownPreset(string id, IReadOnlyList<PerfOverlaySavedPreset> saved)
     {
-        if (id == PerfOverlayPresets.Custom) return true;
         if (PerfOverlayPresets.IsBuiltIn(id)) return true;
         foreach (var p in saved)
         {
@@ -209,7 +243,7 @@ public static partial class PerfOverlayRules
             if (result.Count >= MaxSavedPresets) break;
             var name = CleanName(p?.Name);
             if (p is null || name is null || string.IsNullOrEmpty(p.Id) || p.Id.Length > MaxPresetIdLength
-                || PerfOverlayPresets.IsBuiltIn(p.Id) || p.Id == PerfOverlayPresets.Custom || !seen.Add(p.Id))
+                || PerfOverlayPresets.IsBuiltIn(p.Id) || p.Id == PerfOverlayPresets.LegacyCustom || !seen.Add(p.Id))
             {
                 continue;
             }
@@ -237,7 +271,7 @@ public static partial class PerfOverlayRules
     private static string MigratedPresetId(PerfOverlaySettings s) =>
         s.ShowGpu is false || s.ShowCpu is false || s.ShowRam is false || s.ShowFps is false
             || s.ShowFrametime is false || s.ShowClock is false || s.ShowPower is false
-            ? PerfOverlayPresets.Custom
+            ? PerfOverlayPresets.LegacyCustom
             : PerfOverlayPresets.Default;
 
     private static bool DroppedByLegacy(PerfOverlaySettings s, string id) =>
