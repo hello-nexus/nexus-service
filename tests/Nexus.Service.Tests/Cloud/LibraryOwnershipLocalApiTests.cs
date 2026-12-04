@@ -111,4 +111,26 @@ public sealed class LibraryOwnershipLocalApiTests : IDisposable
         Assert.True((await _sync.TriggerNowAsync(null)).Success);
         Assert.Contains(marker, await CloudNamesAsync(aId));
     }
+
+    [LocalApiFact]
+    public async Task Switching_the_active_account_without_a_logout_asks_and_uploads_nothing_until_answered()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        var marker = "Richmond-" + Guid.NewGuid().ToString("N")[..6];
+        var bId = await SignInAsync(_accountB);
+        _profiles.CreateProfile(marker);
+        Assert.True((await _sync.TriggerNowAsync(null)).Success);
+
+        var aId = await SignInAsync(_accountA);
+
+        Assert.Equal(aId, _sync.GetStatus().LibraryDecisionAccountId);
+        Assert.Empty(_sync.GetStatus().Profiles);
+        Assert.False((await _sync.TriggerNowAsync(null)).Success);
+        Assert.DoesNotContain(marker, await CloudNamesAsync(aId));
+        Assert.Contains(marker, await CloudNamesAsync(bId));
+
+        Assert.True((await _sync.ResolveLibraryDecisionAsync(keep: false, aId, CancellationToken.None)).Success);
+        Assert.DoesNotContain(marker, _profiles.GetManifest().Profiles.Select(p => p.Name));
+        Assert.DoesNotContain(marker, await CloudNamesAsync(aId));
+    }
 }
