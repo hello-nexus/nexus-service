@@ -43,6 +43,9 @@ public static class LightingActions
             else
             {
                 mode = Nexus.Service.Lighting.SimplePatternMigration.Normalize(Nexus.Service.Lighting.RemovedSyncModes.Normalize(mode));
+                // Built-in modes and keys are lowercase; custom shader keys match exactly as stored.
+                if (!Nexus.Service.Lighting.Engine.Gpu.ShaderLibrary.IsCustomKey(mode))
+                    mode = mode.ToLowerInvariant();
                 var store = services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
                 if (mode == "gif")
                     return Task.FromResult<JsonElement?>(Ack(false, "gif mode cannot be started from an app"));

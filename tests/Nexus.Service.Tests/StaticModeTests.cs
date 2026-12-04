@@ -110,6 +110,17 @@ public class StaticModeTests : IDisposable
     }
 
     [Fact]
+    public async Task The_set_mode_app_action_matches_built_in_keys_case_insensitively()
+    {
+        var result = await SetModeAsync("Rainbow", seedColor: true);
+
+        Assert.True(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal("rainbow", result.Value.GetProperty("applied").GetString());
+        Assert.Equal("rainbow", _engine.CurrentEffectName);
+        Assert.Equal("rainbow", _store.Load().Lighting.Sync);
+    }
+
+    [Fact]
     public async Task The_set_mode_app_action_switches_to_the_static_look_after_set_color()
     {
         await SetModeAsync("rainbow", seedColor: true);
