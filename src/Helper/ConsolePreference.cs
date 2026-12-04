@@ -32,4 +32,11 @@ public static class ConsolePreference
     /// <summary>Whether an inbound message from <paramref name="senderSession"/> is the routed helper's, so per-user state is taken from one helper only.</summary>
     public static bool AcceptsFrom(System.Collections.Generic.IEnumerable<int> sessions, int consoleSessionId, int senderSession)
         => PickSessionForConsole(sessions, consoleSessionId) == senderSession;
+
+    /// <summary>
+    /// True when the routed helper moved from one session to another. A helper lost, first seen, or
+    /// replaced within its own session (a pipe reconnect) is not a handoff: nothing is cleared for those.
+    /// </summary>
+    public static bool IsHandoff(int? previousSession, int? currentSession)
+        => previousSession is { } p && currentSession is { } c && p != c;
 }

@@ -81,15 +81,33 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         }
     }
 
+    /// <summary>Raised after a host in another user's session was killed, so the supervisor decides at once whether to start one for the console user.</summary>
+    internal event Action? HostReaped;
+
     private void FollowConsoleSession()
     {
         try
         {
             if (!OperatingSystem.IsWindows()) return;
-            if (ReapForeignSessionHost()) Console.WriteLine("[overlay-host] console session changed; stopped the host in the previous session");
-            Start();
+            // Only reaps. Whether a host is wanted at all is the supervisor's decision; starting one here
+            // would spawn an overlay on every logon, even when nothing needs it.
+            if (!ReapForeignSessionHost()) return;
+            Console.WriteLine("[overlay-host] console session changed; stopped the host in the previous session");
+            HostReaped?.Invoke();
         }
         catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] console follow failed: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// A tracked host in another session is reaped only when a different user owns the console. A console at the
+    /// logon screen has no user, and a host in the session of the user now at the console is the same user's.
+    /// </summary>
+    private static bool ShouldReap(Process? proc)
+    {
+        var host = SessionOf(proc);
+        var console = ConsoleSessionId();
+        if (OverlaySessionPolicy.Decide(host, console) != OverlaySessionAction.Restart) return false;
+        return OverlaySessionPolicy.ShouldReap(host, console, ResolveSessionUsername((uint)host!.Value), ResolveSessionUsername((uint)console));
     }
 
     /// <summary>Session of a live process, or null when it has exited or cannot be read.</summary>
@@ -112,7 +130,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         lock (_lock)
         {
             proc = _process;
-            if (proc is null || OverlaySessionPolicy.Decide(SessionOf(proc), ConsoleSessionId()) != OverlaySessionAction.Restart) return false;
+            if (proc is null || !ShouldReap(proc)) return false;
             _process = null;
         }
         try { proc.Exited -= OnExited; } catch { }
@@ -124,9 +142,9 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
 
     // Also true for an overlay this instance did not spawn: the tray starts one
     // for the dashboard, and a second copy would only lose the singleton mutex.
-    // A tracked host in a session that is no longer the console does not count: it is
-    // reaped and replaced rather than left in place.
-    public bool IsRunning => OverlaySessionPolicy.IsInConsole(SessionOf(_process), ConsoleSessionId()) || _starting
+    // A tracked host counts unless it is due to be reaped (a different user owns the console now):
+    // that one is replaced rather than left in place.
+    public bool IsRunning => (_process is { HasExited: false } tracked && !ShouldReap(tracked)) || _starting
         || (OperatingSystem.IsWindows() && HostInConsoleSession());
 
     private static long _sessionScanTick;
@@ -217,7 +235,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             lock (_lock)
             {
                 // The console moved while the spawn was in flight; the next Start places a host in the new session.
-                var strayed = OverlaySessionPolicy.Decide(SessionOf(proc), ConsoleSessionId()) == OverlaySessionAction.Restart;
+                var strayed = ShouldReap(proc);
                 if (_stopRequested || generation != _spawnGeneration || strayed)
                 {
                     try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
@@ -518,9 +536,10 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         return names;
     }
 
-    private static string ResolveActiveConsoleUsername()
+    private static string ResolveActiveConsoleUsername() => ResolveSessionUsername(WTSGetActiveConsoleSessionId());
+
+    private static string ResolveSessionUsername(uint sessionId)
     {
-        var sessionId = WTSGetActiveConsoleSessionId();
         if (sessionId == 0xFFFFFFFF) return string.Empty;
         var buf = IntPtr.Zero;
         try

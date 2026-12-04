@@ -44,25 +44,21 @@ public sealed class WindowsScreenTimeProvider : IScreenTimeProvider, IFocusDetai
         _store = store;
         _config = config;
         _helper = helper;
-        _helper.ConsoleInboundEnvelope += OnEnvelope;
+        _helper.InboundEnvelope += OnEnvelope;
         _helper.ConsoleHelperChanged += OnRoutedChanged;
     }
 
     /// <summary>
-    /// Usage counts for whoever is at the console: only the routed helper's focus and sessions are
-    /// taken. When the console moves, the previous user's open session is closed at that moment and
-    /// recorded, and the new helper is asked to re-send its focus.
+    /// The console moved to another user's helper: the ongoing focus is the previous user's, so it is
+    /// cleared. Nothing is recorded here. Each helper closes its own open session on its routing change
+    /// (<c>helper.resync</c>) and sends it as a <c>screenTime.session</c>, so the span is counted once.
+    /// A helper lost, found, or reconnected in its session is not a handoff and keeps the focus.
     /// </summary>
     private void OnRoutedChanged(HelperConnection? previous, HelperConnection? current)
     {
-        string app;
-        int pid;
-        long started;
+        if (!ConsolePreference.IsHandoff(previous?.SessionId, current?.SessionId)) return;
         lock (_lock)
         {
-            app = _currentApp;
-            pid = _currentPid;
-            started = _sessionStartUtcMs;
             _currentApp = "";
             _currentPid = 0;
             _currentExePath = null;
@@ -70,25 +66,15 @@ public sealed class WindowsScreenTimeProvider : IScreenTimeProvider, IFocusDetai
             _currentWinH = 0;
             _currentMonitorDevice = null;
         }
-        if (string.IsNullOrEmpty(app)) return;
-        var ended = NowUtcMs();
-        try
-        {
-            SessionEnded?.Invoke(new FocusSessionEnded(pid, app, started, ended));
-            if (IsTrackingEnabled()) _store.RecordSession(app, null, started, ended);
-            FocusChanged?.Invoke();
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[screen-time] console switch close failed: {ex.Message}");
-        }
+        FocusChanged?.Invoke();
     }
 
-    /// <summary>Test-only seam: drives the real routed-change handler.</summary>
-    internal void RoutedChangedForTest() => OnRoutedChanged(null, null);
-
-    private void OnEnvelope(HelperConnection _, HelperEnvelope env)
+    // Completed sessions are usage on this PC whichever helper reports them, which is how the previous
+    // user's last segment arrives after the console has moved. The live focus and the session-ended
+    // signal (which carries the focused pid) belong to the routed helper alone.
+    private void OnEnvelope(HelperConnection conn, HelperEnvelope env)
     {
+        var routed = conn is null || _helper.IsRouted(conn);
         try
         {
             switch (env.Type)
@@ -103,16 +89,19 @@ public sealed class WindowsScreenTimeProvider : IScreenTimeProvider, IFocusDetai
                         // a pid change (or, for an idle split, with no
                         // accompanying focus envelope at all), so _currentPid
                         // still holds the ending session's pid at this point.
-                        int endedPid;
-                        lock (_lock) { endedPid = _currentPid; }
-                        SessionEnded?.Invoke(new FocusSessionEnded(endedPid, p.App, p.StartedUtcMs, p.EndedUtcMs));
+                        if (routed)
+                        {
+                            int endedPid;
+                            lock (_lock) { endedPid = _currentPid; }
+                            SessionEnded?.Invoke(new FocusSessionEnded(endedPid, p.App, p.StartedUtcMs, p.EndedUtcMs));
+                        }
                         if (!IsTrackingEnabled()) return;
                         _store.RecordSession(p.App, null, p.StartedUtcMs, p.EndedUtcMs);
                         break;
                     }
                 case "screenTime.focus":
                     {
-                        if (env.Payload is null) return;
+                        if (!routed || env.Payload is null) return;
                         var p = JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.ScreenTimeFocusPayload);
                         if (p is null) return;
                         bool changed;
@@ -201,7 +190,7 @@ public sealed class WindowsScreenTimeProvider : IScreenTimeProvider, IFocusDetai
 
     public void Dispose()
     {
-        _helper.ConsoleInboundEnvelope -= OnEnvelope;
+        _helper.InboundEnvelope -= OnEnvelope;
         _helper.ConsoleHelperChanged -= OnRoutedChanged;
     }
 

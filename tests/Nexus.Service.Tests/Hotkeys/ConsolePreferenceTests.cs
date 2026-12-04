@@ -72,4 +72,13 @@ public sealed class ConsolePreferenceTests
     [InlineData(5, false)]
     public void AcceptsFrom_falls_back_to_the_first_helper_when_the_console_has_none(int sender, bool expected)
         => Assert.Equal(expected, ConsolePreference.AcceptsFrom(new[] { 4, 5 }, 1, sender));
+
+    [Theory]
+    [InlineData(1, 2, true)]
+    [InlineData(1, 1, false)]
+    [InlineData(null, 1, false)]
+    [InlineData(1, null, false)]
+    [InlineData(null, null, false)]
+    public void IsHandoff_is_a_switch_between_two_live_sessions(int? previous, int? current, bool expected)
+        => Assert.Equal(expected, ConsolePreference.IsHandoff(previous, current));
 }

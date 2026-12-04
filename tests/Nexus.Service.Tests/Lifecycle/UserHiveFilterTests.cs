@@ -38,4 +38,13 @@ public sealed class UserHiveFilterTests
     {
         Assert.Empty(UserHiveFilter.UnloadedUserSids(new[] { "S-1-5-21-1-2-3-1001" }, new[] { "S-1-5-21-1-2-3-1001" }));
     }
+
+    [Theory]
+    [InlineData(5, true)]
+    [InlineData(32, true)]
+    [InlineData(0, false)]
+    [InlineData(2, false)]
+    [InlineData(1314, false)]
+    public void IsHiveBusy_retries_only_for_an_open_handle(int error, bool expected)
+        => Assert.Equal(expected, UserHiveFilter.IsHiveBusy(error));
 }

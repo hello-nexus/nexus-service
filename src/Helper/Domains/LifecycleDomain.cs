@@ -1,6 +1,7 @@
 #if WINDOWS
 using System;
 using System.Runtime.Versioning;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Serialization;
@@ -18,8 +19,14 @@ namespace Nexus.Service.Helper.Domains;
 /// </summary>
 public sealed class HelperShutdownPayload { }
 
-/// <summary>Payload for <c>helper.resync</c>. Service-to-helper: re-send the change-only state this helper pushes.</summary>
-public sealed class HelperResyncPayload { }
+/// <summary>
+/// Payload for <c>helper.resync</c>. Service-to-helper. <see cref="Routed"/> true: this helper just became the
+/// routed one, re-send the change-only state it pushes. False: it is no longer routed, close what it was accumulating.
+/// </summary>
+public sealed class HelperResyncPayload
+{
+    public bool Routed { get; set; }
+}
 
 /// <summary>
 /// Payload for <c>overlay.prefsChanged</c>. Service-to-helper, one-way.
@@ -67,12 +74,12 @@ public static class LifecycleCommands
             ct: ct));
     }
 
-    /// <summary>Asks one helper to re-send its change-only pushes (media, window set, focus, theme), for when it becomes the routed helper.</summary>
-    public static Task ResyncAsync(HelperConnection conn, CancellationToken ct = default)
+    /// <summary>Tells one helper its routing changed: routed re-sends its change-only pushes (media, window set, focus, theme), unrouted closes its open screen-time segment.</summary>
+    public static Task ResyncAsync(HelperConnection conn, bool routed, CancellationToken ct = default)
     {
         return conn.SendAsync(
             type: "helper.resync",
-            payload: new HelperResyncPayload(),
+            payload: new HelperResyncPayload { Routed = routed },
             payloadType: AppJsonContext.Default.HelperResyncPayload,
             ct: ct);
     }
@@ -100,9 +107,9 @@ public sealed class LifecycleHandler
 {
     private readonly Action _onShutdown;
     private readonly Action _onOverlayPrefsChanged;
-    private readonly Action _onResync;
+    private readonly Action<bool> _onResync;
 
-    public LifecycleHandler(Action onShutdown, Action onOverlayPrefsChanged, Action onResync)
+    public LifecycleHandler(Action onShutdown, Action onOverlayPrefsChanged, Action<bool> onResync)
     {
         _onShutdown = onShutdown;
         _onOverlayPrefsChanged = onOverlayPrefsChanged;
@@ -118,7 +125,13 @@ public sealed class LifecycleHandler
         });
         registry.Register("helper.resync", (env, _) =>
         {
-            try { _onResync(); } catch { }
+            try
+            {
+                var routed = env.Payload is { } payload
+                    && JsonSerializer.Deserialize(payload, AppJsonContext.Default.HelperResyncPayload)?.Routed == true;
+                _onResync(routed);
+            }
+            catch { }
             return Task.FromResult(env.Ok());
         });
         registry.Register("overlay.prefsChanged", (env, _) =>

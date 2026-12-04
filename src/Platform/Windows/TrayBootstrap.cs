@@ -690,8 +690,9 @@ internal static class TrayBootstrap
                 if (helperRegistry.IsAnyConnected && idleWatch.Armed) idleWatch.Push();
             };
             // The previous console user's idle and display state is not the new one's.
-            helperRegistry.ConsoleHelperChanged += (_, _) =>
+            helperRegistry.ConsoleHelperChanged += (previous, current) =>
             {
+                if (!ConsolePreference.IsHandoff(previous?.SessionId, current?.SessionId)) return;
                 idleDim.OnInputIdle(false);
                 idleDim.OnDisplayOff(false);
             };

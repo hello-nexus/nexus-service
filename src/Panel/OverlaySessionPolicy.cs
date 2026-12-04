@@ -25,4 +25,15 @@ public static class OverlaySessionPolicy
         if (hostSessionId is null) return OverlaySessionAction.Start;
         return hostSessionId == consoleSessionId ? OverlaySessionAction.Keep : OverlaySessionAction.Restart;
     }
+
+    /// <summary>
+    /// Whether a tracked host should be killed for the console having moved. Only a different user
+    /// owning the console counts: a console at the logon screen (no user) or a host whose session
+    /// belongs to the user now at the console, as with one user reaching their own session over
+    /// remote desktop, keeps its host.
+    /// </summary>
+    public static bool ShouldReap(int? hostSessionId, int consoleSessionId, string? hostUser, string? consoleUser)
+        => Decide(hostSessionId, consoleSessionId) == OverlaySessionAction.Restart
+            && !string.IsNullOrEmpty(consoleUser)
+            && !string.Equals(hostUser, consoleUser, System.StringComparison.OrdinalIgnoreCase);
 }

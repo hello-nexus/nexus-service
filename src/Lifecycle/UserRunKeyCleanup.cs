@@ -92,17 +92,18 @@ internal static class UserRunKeyCleanup
         }
         finally
         {
-            // Unload fails while any handle on the hive is open; the keys above are disposed, the
-            // finalizers of abandoned wrappers are not guaranteed to have run.
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            var unloaded = false;
-            for (var attempt = 0; attempt < 5 && !unloaded; attempt++)
+            var rcUnload = RegUnLoadKeyW(hku, tempName);
+            // RegUnLoadKey answers access denied or a sharing violation while a handle on the hive is still being
+            // released; any other code will not clear by waiting.
+            for (var attempt = 0; attempt < 2 && UserHiveFilter.IsHiveBusy(rcUnload); attempt++)
             {
-                unloaded = RegUnLoadKeyW(hku, tempName) == 0;
-                if (!unloaded) Thread.Sleep(200);
+                Thread.Sleep(100);
+                rcUnload = RegUnLoadKeyW(hku, tempName);
             }
-            if (!unloaded) log($"WARN hive of {sid} stayed loaded after cleanup");
+            if (rcUnload != 0)
+            {
+                log($"ERROR hive of {sid} stayed loaded after cleanup (error {rcUnload}); a reboot clears it");
+            }
         }
     }
 

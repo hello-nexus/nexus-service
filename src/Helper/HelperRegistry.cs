@@ -1,6 +1,8 @@
 #if WINDOWS
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Platform;
 
@@ -16,9 +18,15 @@ namespace Nexus.Service.Helper;
 public sealed class HelperRegistry
 {
     private readonly ConcurrentDictionary<int, HelperConnection> _bySession = new();
+
+    // Every membership and routing change is decided under _routeGate and queues the events it
+    // implies in that same critical section, so the events come out in decision order. One drainer
+    // at a time raises them, outside the lock.
     private readonly object _routeGate = new();
+    private readonly Queue<Action> _pending = new();
+    private bool _draining;
     private HelperConnection? _routed;
-    private System.Threading.Timer? _consoleTimer;
+    private Timer? _consoleTimer;
     private const int ConsoleChangeDebounceMs = 1000;
 
     public HelperRegistry()
@@ -32,34 +40,72 @@ public sealed class HelperRegistry
     {
         lock (_routeGate)
         {
-            _consoleTimer ??= new System.Threading.Timer(_ => Reroute(null), null, System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
-            _consoleTimer.Change(ConsoleChangeDebounceMs, System.Threading.Timeout.Infinite);
+            _consoleTimer ??= new Timer(_ => RerouteFromTimer(), null, Timeout.Infinite, Timeout.Infinite);
+            _consoleTimer.Change(ConsoleChangeDebounceMs, Timeout.Infinite);
         }
     }
 
-    /// <summary>Whether <paramref name="conn"/> is the helper routed calls go to.</summary>
-    public bool IsRouted(HelperConnection conn)
-        => ConsolePreference.AcceptsFrom(_bySession.Keys, ActiveConsoleSessionId(), conn.SessionId);
+    private void RerouteFromTimer()
+    {
+        lock (_routeGate) { RerouteLocked(null); }
+        Drain();
+    }
+
+    /// <summary>Whether <paramref name="conn"/> is the helper routed calls go to. Reads the cached routing, so it agrees with the debounced decision.</summary>
+    public bool IsRouted(HelperConnection conn) => ReferenceEquals(conn, Volatile.Read(ref _routed));
 
     /// <summary>
-    /// Recomputes the routed helper and, when it changed, raises <see cref="ConsoleHelperChanged"/> and re-raises
-    /// <see cref="Connected"/> for the new one (unless it is the helper that just connected, whose own
-    /// Connected follows), so every state push that re-asserts on connect reaches the new console helper.
+    /// Recomputes the routed helper. Call under <see cref="_routeGate"/>. A change of routed SESSION queues
+    /// <see cref="ConsoleHelperChanged"/>, a Connected for the new routed helper (so every push that re-asserts
+    /// on connect reaches it), and <see cref="ConsoleHelperSettled"/> last. A helper replaced within its own
+    /// session (a pipe reconnect) only updates the cached routing. <paramref name="justConnected"/> always
+    /// gets exactly one Connected, in the same order as everything else.
     /// </summary>
-    private void Reroute(HelperConnection? justConnected)
+    private void RerouteLocked(HelperConnection? justConnected)
     {
-        HelperConnection? previous, current;
+        var console = ActiveConsoleSessionId();
+        var session = ConsolePreference.PickSessionForConsole(_bySession.Keys, console);
+        var current = session is { } s && _bySession.TryGetValue(s, out var c) ? c : null;
+        var previous = _routed;
+        if (!ReferenceEquals(current, previous)) Volatile.Write(ref _routed, current);
+
+        var sessionChanged = previous?.SessionId != current?.SessionId;
+        if (!sessionChanged)
+        {
+            if (justConnected is not null) QueueConnected(justConnected);
+            return;
+        }
+
+        ServiceLog.Info($"[helper-registry] routed helper now session {current?.SessionId.ToString() ?? "none"} (was {previous?.SessionId.ToString() ?? "none"}; console session {console})");
+        _pending.Enqueue(() => RaiseEach(ConsoleHelperChanged, previous, current));
+        if (current is not null) QueueConnected(current);
+        if (justConnected is not null && !ReferenceEquals(current, justConnected)) QueueConnected(justConnected);
+        _pending.Enqueue(() => RaiseEach(ConsoleHelperSettled, previous, current));
+    }
+
+    private void QueueConnected(HelperConnection conn) => _pending.Enqueue(() => RaiseEach(Connected, conn));
+
+    private void Drain()
+    {
         lock (_routeGate)
         {
-            var session = ConsolePreference.PickSessionForConsole(_bySession.Keys, ActiveConsoleSessionId());
-            current = session is { } s && _bySession.TryGetValue(s, out var c) ? c : null;
-            if (ReferenceEquals(current, _routed)) return;
-            previous = _routed;
-            _routed = current;
+            if (_draining) return;
+            _draining = true;
         }
-        ServiceLog.Info($"[helper-registry] routed helper now session {current?.SessionId.ToString() ?? "none"} (was {previous?.SessionId.ToString() ?? "none"}; console session {ActiveConsoleSessionId()})");
-        RaiseEach(ConsoleHelperChanged, previous, current);
-        if (current is not null && !ReferenceEquals(current, justConnected)) RaiseEach(Connected, current);
+        while (true)
+        {
+            Action? next;
+            lock (_routeGate)
+            {
+                if (!_pending.TryDequeue(out next))
+                {
+                    _draining = false;
+                    return;
+                }
+            }
+            try { next(); }
+            catch (Exception ex) { ServiceLog.Warn($"[helper-registry] event failed: {ex.Message}"); }
+        }
     }
 
     private static void RaiseEach<T>(Action<T>? ev, T arg)
@@ -96,18 +142,27 @@ public sealed class HelperRegistry
 
     /// <summary>
     /// Inbound envelopes from the routed (console-preferred) helper only. Per-user state a second signed-in
-    /// user's helper also reports (media, audio, screen time, theme, idle) subscribes here, so two helpers
+    /// user's helper also reports (media, audio, screen time focus, theme, idle) subscribes here, so two helpers
     /// cannot overwrite each other. Per-user actions (a tray click) stay on <see cref="InboundEnvelope"/>.
     /// </summary>
     public event Action<HelperConnection, HelperEnvelope>? ConsoleInboundEnvelope;
 
     /// <summary>
-    /// The routed helper changed: a console switch, or the routed helper connecting or dropping. The previous
-    /// helper may already be gone. Raised before <see cref="Connected"/> is re-raised for the new one.
+    /// The routed helper's session changed: a console switch, or the routed helper connecting or dropping.
+    /// The previous helper may already be gone. Use <see cref="ConsolePreference.IsHandoff"/> to tell a switch
+    /// between two live sessions from a helper being lost or found. Not raised for a helper replaced within
+    /// its own session.
     /// </summary>
     public event Action<HelperConnection?, HelperConnection?>? ConsoleHelperChanged;
 
-    public System.Collections.Generic.ICollection<HelperConnection> GetAll() => _bySession.Values;
+    /// <summary>
+    /// Raised after every <see cref="ConsoleHelperChanged"/> subscriber has run and Connected has been
+    /// re-raised for the new routed helper, so a request sent from here cannot be answered before a late
+    /// clear runs.
+    /// </summary>
+    public event Action<HelperConnection?, HelperConnection?>? ConsoleHelperSettled;
+
+    public ICollection<HelperConnection> GetAll() => _bySession.Values;
 
     public bool IsAnyConnected => !_bySession.IsEmpty;
 
@@ -126,27 +181,8 @@ public sealed class HelperRegistry
     /// <summary>The console session's helper, else whichever helper exists (an RDP user has no console helper).</summary>
     public HelperConnection? GetForConsoleOrAny() => ConsolePreference.Pick(GetForConsole(), GetAny);
 
-    /// <summary>The console session's helper, else whichever helper exists. Per-user surfaces that must reach every signed-in user use <see cref="GetAll"/>.</summary>
-    public HelperConnection? GetAny()
-    {
-        var console = ActiveConsoleSessionId();
-        var picked = ConsolePreference.PickForConsole(_bySession, console);
-        if (_bySession.Count > 1) LogPickChange(picked, console);
-        return picked;
-    }
-
-    private int _lastPickedSession = int.MinValue;
-    private int _lastPickConsole = int.MinValue;
-
-    /// <summary>Two-user diagnostics: one line each time the routed helper or the console session changes, not per call.</summary>
-    private void LogPickChange(HelperConnection? picked, int console)
-    {
-        var session = picked?.SessionId ?? -2;
-        if (session == _lastPickedSession && console == _lastPickConsole) return;
-        _lastPickedSession = session;
-        _lastPickConsole = console;
-        ServiceLog.Info($"[helper-registry] routed calls go to session {session} (console session {console}, {_bySession.Count} helpers connected)");
-    }
+    /// <summary>The routed helper: the console session's, else whichever exists. Lock-free. Per-user surfaces that must reach every signed-in user use <see cref="GetAll"/>.</summary>
+    public HelperConnection? GetAny() => Volatile.Read(ref _routed);
 
     /// <summary>
     /// Sends to every connected helper, for per-user surfaces (tray icon state, profile list, lifecycle) that each
@@ -154,7 +190,7 @@ public sealed class HelperRegistry
     /// </summary>
     public async Task SendToAllAsync(Func<HelperConnection, Task> send)
     {
-        var tasks = new System.Collections.Generic.List<Task>();
+        var tasks = new List<Task>();
         foreach (var conn in _bySession.Values)
         {
             try { tasks.Add(send(conn)); }
@@ -165,25 +201,31 @@ public sealed class HelperRegistry
 
     internal void Register(HelperConnection conn)
     {
-        if (_bySession.TryGetValue(conn.SessionId, out var existing) && !ReferenceEquals(existing, conn))
+        HelperConnection? existing;
+        lock (_routeGate)
         {
-            _ = Task.Run(existing.DisposeAsync);
+            _bySession.TryGetValue(conn.SessionId, out existing);
+            _bySession[conn.SessionId] = conn;
+            ServiceLog.Info($"[helper-registry] connected session={conn.SessionId} pid={conn.Pid} (console session {ActiveConsoleSessionId()}, {_bySession.Count} helpers connected)");
+            RerouteLocked(justConnected: conn);
         }
-        _bySession[conn.SessionId] = conn;
-        ServiceLog.Info($"[helper-registry] connected session={conn.SessionId} pid={conn.Pid} (console session {ActiveConsoleSessionId()}, {_bySession.Count} helpers connected)");
-        Reroute(justConnected: conn);
-        Connected?.Invoke(conn);
+        if (existing is not null && !ReferenceEquals(existing, conn)) _ = Task.Run(existing.DisposeAsync);
+        Drain();
     }
 
     internal void Unregister(HelperConnection conn)
     {
-        if (_bySession.TryGetValue(conn.SessionId, out var existing) && ReferenceEquals(existing, conn))
+        lock (_routeGate)
         {
-            _bySession.TryRemove(conn.SessionId, out _);
+            if (_bySession.TryGetValue(conn.SessionId, out var existing) && ReferenceEquals(existing, conn))
+            {
+                _bySession.TryRemove(conn.SessionId, out _);
+            }
+            ServiceLog.Info($"[helper-registry] disconnected session={conn.SessionId} pid={conn.Pid} (console session {ActiveConsoleSessionId()}, {_bySession.Count} helpers remain)");
+            _pending.Enqueue(() => RaiseEach(Disconnected, conn));
+            RerouteLocked(null);
         }
-        ServiceLog.Info($"[helper-registry] disconnected session={conn.SessionId} pid={conn.Pid} (console session {ActiveConsoleSessionId()}, {_bySession.Count} helpers remain)");
-        Disconnected?.Invoke(conn);
-        Reroute(null);
+        Drain();
     }
 
     internal void RaiseInbound(HelperConnection conn, HelperEnvelope env)

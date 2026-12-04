@@ -284,9 +284,14 @@ internal static class WindowsUserHelper
             },
             // This helper became the routed one (its user took the console): the service dropped
             // what it pushed meanwhile, and these pushes are change-only.
-            onResync: () =>
+            onResync: routed =>
             {
-                screenTime.Resync();
+                if (!routed)
+                {
+                    screenTime.CloseOpenSegment();
+                    return;
+                }
+                screenTime.SplitAtRoutingChange();
                 media.PushNow();
                 windowSet.Resync();
                 PushSystemTheme();

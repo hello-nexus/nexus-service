@@ -27,4 +27,7 @@ internal static class UserHiveFilter
         var loaded = new HashSet<string>(LoadedUserSids(usersSubKeyNames), StringComparer.OrdinalIgnoreCase);
         return profileListSids.Where(IsUserSid).Where(s => !loaded.Contains(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     }
+
+    /// <summary>ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION from RegUnLoadKey: a handle on the hive is still open, so a short retry can succeed.</summary>
+    public static bool IsHiveBusy(int win32Error) => win32Error is 5 or 32;
 }

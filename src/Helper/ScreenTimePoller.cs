@@ -112,8 +112,60 @@ public sealed class ScreenTimePoller : IDisposable
         }
     }
 
-    /// <summary>Re-sends the current focus, for a service that dropped it while another helper was routed.</summary>
-    public void Resync() => RebroadcastCurrentFocus();
+    /// <summary>
+    /// This helper just became the routed one. Closes its open session at the last poll and restarts it at
+    /// now (the split is <see cref="ScreenTimeSplit"/>), then re-sends the focus. The service records nothing
+    /// itself on a routing change, so the span is counted once, by this helper's session envelope.
+    /// </summary>
+    public void SplitAtRoutingChange()
+    {
+        bool hasClosed;
+        string app;
+        long closedStart, closedEnd;
+        lock (_lock)
+        {
+            var now = NowUtcMs();
+            app = _currentApp;
+            (hasClosed, closedStart, closedEnd, var newStart) = ScreenTimeSplit.AtRoutingChange(
+                !string.IsNullOrEmpty(_currentApp), _sessionStartUtcMs, _lastPollUtcMs, now);
+            if (!string.IsNullOrEmpty(_currentApp)) _sessionStartUtcMs = newStart;
+        }
+        if (hasClosed) SendSession(app, closedStart, closedEnd);
+        RebroadcastCurrentFocus();
+    }
+
+    /// <summary>
+    /// This helper is no longer the routed one: its session in the background is not usage. Closes the open
+    /// session at the last poll and forgets it, so nothing is counted until it is routed again and its
+    /// foreground window is next seen.
+    /// </summary>
+    public void CloseOpenSegment()
+    {
+        string app;
+        long start, end;
+        bool has;
+        lock (_lock)
+        {
+            app = _currentApp;
+            (has, start, end, _) = ScreenTimeSplit.AtRoutingChange(
+                !string.IsNullOrEmpty(_currentApp), _sessionStartUtcMs, _lastPollUtcMs, NowUtcMs());
+            _currentApp = "";
+            _currentPid = 0;
+            _currentExePath = null;
+            _currentWinW = 0;
+            _currentWinH = 0;
+            _currentMonitorDevice = null;
+        }
+        if (has) SendSession(app, start, end);
+    }
+
+    private void SendSession(string app, long startMs, long endMs)
+    {
+        _ = _outbound.SendAsync(
+            "screenTime.session",
+            new ScreenTimeSessionPayload { App = app, StartedUtcMs = startMs, EndedUtcMs = endMs },
+            AppJsonContext.Default.ScreenTimeSessionPayload);
+    }
 
     private void RebroadcastCurrentFocus()
     {
