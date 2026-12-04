@@ -132,6 +132,8 @@ public sealed class Slv3AioScreenRequest
 /// </summary>
 public static partial class Slv3Routes
 {
+    internal const int IdentifyFlashMs = 3000;
+
     public static void MapSlv3Endpoints(this WebApplication app)
     {
         // GET /devices/lianli-wireless/state - link + fan list.
@@ -250,10 +252,11 @@ public static partial class Slv3Routes
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
-        // POST /devices/lianli-wireless/identify - one-shot RF_Select flash.
-        app.MapPost("/devices/lianli-wireless/identify", (Slv3MacRequest body, Slv3Hub hub) =>
+        // POST /devices/lianli-wireless/identify - a chain we drive flashes through its streamed frames for a fixed
+        // time, then its effect resumes; RF_Select has no known end, so it only serves a chain with no effect of ours.
+        app.MapPost("/devices/lianli-wireless/identify", (Slv3MacRequest body, Slv3Hub hub, Nexus.Service.Lighting.Slv3LightingDeviceProvider lighting) =>
         {
-            if (!hub.Identify(body.Mac))
+            if (!lighting.IdentifyChain(body.Mac, IdentifyFlashMs) && !hub.Identify(body.Mac))
             {
                 return Results.Json(ApiResponse.Fail("fan not found"), AppJsonContext.Default.ApiResponse);
             }

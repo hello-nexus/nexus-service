@@ -770,6 +770,7 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     internal Slv3LinkDiag Diag { get; } = new();
+    internal Slv3ReceptionHealth Reception { get; } = new();
 
     private readonly Nexus.Service.Lighting.LcdLockState? _diagLockState;
 
@@ -2758,7 +2759,9 @@ public sealed partial class Slv3Hub : IDisposable
         }
         var reply = _rx.RfRead(Slv3Protocol.PageLength * pageCount);
         var replyRecords = Slv3Protocol.RecordCount(reply);
-        Diag.OnReply(_nowMs(), reply, ElapsedMs(startedAt), ClassifyReply(reply, replyRecords), replyRecords);
+        var replyKind = ClassifyReply(reply, replyRecords);
+        Diag.OnReply(_nowMs(), reply, ElapsedMs(startedAt), replyKind, replyRecords);
+        Reception.OnReply(_nowMs(), replyKind);
         // A missing/invalid GetDev echo with a healthy handle is a wedged RX
         // MCU (streak -> 0x15 reset); a valid reply listing zero devices is an
         // RF sampling gap and takes the normal merge path.
@@ -2840,6 +2843,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 _knownChains[key] = new Slv3KnownChain(record, nowMs, _devicePolls, _blindTotalMs);
                 Diag.OnSeen(key, nowMs, reply.AsSpan(offset, Slv3Protocol.RecordLength), record.RxType, record.Channel);
+                Reception.OnChainHeard(key);
                 DeviceWatch.NoteReported(key, Convert.ToHexString(record.EffectIndex), nowMs, ServiceLog.Info);
             }
         }

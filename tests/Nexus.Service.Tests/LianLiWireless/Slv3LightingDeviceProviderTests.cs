@@ -75,6 +75,33 @@ public class Slv3LightingDeviceProviderTests
     }
 
     [Fact]
+    public void IdentifyChain_flashes_every_zone_for_the_duration_then_ends()
+    {
+        var (hub, net, _) = Slv3TestHub.CreateConnected();
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 3 });
+        Assert.True(hub.DriveTick());
+        var identify = new Np50IdentifyTracker();
+        var provider = new Slv3LightingDeviceProvider(hub, new InMemoryConfigStore(), identify);
+        var structure = Assert.Single(provider.GetStructures());
+        var zones = ZoneResolution.Resolve(structure, new Nexus.Service.Persistence.NexusSettings());
+
+        Assert.True(provider.IdentifyChain(Convert.ToHexString(FanMac).ToLowerInvariant(), 200));
+
+        var now = DateTime.UtcNow.Ticks;
+        Assert.All(zones, z => Assert.True(identify.TryGetActive(z.Id, now, out _)));
+        var after = now + TimeSpan.FromMilliseconds(400).Ticks;
+        Assert.All(zones, z => Assert.False(identify.TryGetActive(z.Id, after, out _)));
+    }
+
+    [Fact]
+    public void IdentifyChain_is_false_for_a_chain_the_engine_does_not_drive()
+    {
+        var (hub, _, _) = Slv3TestHub.CreateConnected();
+        var provider = new Slv3LightingDeviceProvider(hub, new InMemoryConfigStore(), new Np50IdentifyTracker());
+        Assert.False(provider.IdentifyChain(Convert.ToHexString(FanMac), 200));
+    }
+
+    [Fact]
     public void Odd_per_fan_led_count_gives_the_outer_ring_the_extra_led()
     {
         var (hub, net, _) = Slv3TestHub.CreateConnected();

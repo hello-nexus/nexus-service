@@ -306,6 +306,28 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
 
     public void Identify(string id, int durationMs) => _identify.Schedule(id, durationMs);
 
+    /// <summary>
+    /// Flashes every zone of a chain this engine drives for <paramref name="durationMs"/>. The flash is composed into the
+    /// streamed frames, so it ends on its own and the chain's effect resumes through the normal upload path. False when
+    /// the chain is not one the engine drives (not bound to us, or on its motherboard input).
+    /// </summary>
+    public bool IdentifyChain(string macHex, int durationMs)
+    {
+        var deviceId = DeviceIdFor(macHex.ToUpperInvariant());
+        var settings = _store.Load();
+        var scheduled = false;
+        foreach (var structure in BuildStructures())
+        {
+            if (!string.Equals(structure.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)) continue;
+            foreach (var zone in ZoneResolution.Resolve(structure, settings))
+            {
+                _identify.Schedule(zone.Id, durationMs);
+                scheduled = true;
+            }
+        }
+        return scheduled;
+    }
+
     // ── IDeviceStructureSource ──
 
     public IReadOnlyList<DeviceStructure> GetStructures()
