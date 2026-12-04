@@ -162,6 +162,41 @@ public class GalleonSdDialsHubTests
     }
 
     [Fact]
+    public void Dynamic_lighting_release_retakes_once_even_when_the_frame_is_unchanged()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+        Assert.Single(Sent(hid.Device, FakeLampArrayDevice.Ctrl));
+
+        hub.OnDynamicLightingReleased();
+        Advance(1);
+        hub.WriteFrame(Solid(10));
+        for (var i = 0; i < 30; i++)
+        {
+            Advance(1);
+            hub.WriteFrame(Solid((byte)(20 + i)));
+        }
+
+        Assert.Equal(2, Sent(hid.Device, FakeLampArrayDevice.Ctrl).Count());
+    }
+
+    [Fact]
+    public void Dynamic_lighting_release_without_taken_dials_sends_nothing()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+
+        hub.OnDynamicLightingReleased();
+        Advance(1);
+        hub.WriteFrame(Solid(10));
+
+        Assert.Single(Sent(hid.Device, FakeLampArrayDevice.Ctrl));
+    }
+
+    [Fact]
     public void Autonomous_is_restored_on_disconnect_after_a_transient_failure()
     {
         var hid = new FakeLampArrayHid();
