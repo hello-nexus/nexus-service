@@ -207,6 +207,20 @@ public sealed class WidgetCaptureSignals
         return WidgetReadyOutcome.Applied;
     }
 
+    /// <summary>Records that the page of the capture named by the last segment of <paramref name="path"/> was answered with an error status.</summary>
+    public void NotePageResponse(string path, int status)
+    {
+        var segment = path[(path.LastIndexOf('/') + 1)..];
+        string decoded;
+        try { decoded = Uri.UnescapeDataString(segment); }
+        catch (UriFormatException) { return; }
+        var parts = decoded.Split('~');
+        if (parts.Length == 4 && TryGet(parts[3], out var signal))
+        {
+            signal.Refuse($"The render page was refused with HTTP {status}, so the widget never loaded.");
+        }
+    }
+
     public bool TryGet(string? captureId, out WidgetCaptureSignal signal)
     {
         signal = null!;
