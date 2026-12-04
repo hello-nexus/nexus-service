@@ -251,6 +251,12 @@ internal static class WindowsServiceHost
                 // lpEventData (WTSSESSION_NOTIFICATION) and is deliberately not
                 // read - a machine with one interactive user is the shape this
                 // ships into, and the lighting is that machine's, not a session's.
+                try
+                {
+                    var sessionId = lpEventData == IntPtr.Zero ? -1 : Marshal.ReadInt32(lpEventData, 4);
+                    Nexus.Service.Platform.ServiceLog.Info($"[session] WTS event {dwEventType} for session {sessionId}");
+                }
+                catch { }
                 if (dwEventType == WTS_SESSION_LOCK || dwEventType == WTS_SESSION_UNLOCK)
                 {
                     try { SessionLockChanged?.Invoke(dwEventType == WTS_SESSION_LOCK); }

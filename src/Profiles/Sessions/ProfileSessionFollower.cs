@@ -181,6 +181,7 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
                 return;
             }
 
+            ServiceLog.Info($"[profiles] session follow: console user {user?.DisplayName ?? "nobody"}, switching {manifest.ActiveProfileId} to {target}");
             _profiles.SwitchProfile(target);
             _onSwitched();
         }
