@@ -16,8 +16,7 @@ public sealed class PerfOverlayFeedResponse
     public bool Presenting { get; set; }
     /// <summary>In the order of the configured items; an item the service cannot read has no entry or a null value.</summary>
     public List<PerfOverlayReading> Items { get; set; } = new();
-    /// <summary>Newest present-to-present intervals in ms, oldest first; empty unless the frame-time graph is shown.</summary>
-    public float[] FrameTimesMs { get; set; } = System.Array.Empty<float>();
+    /// <summary>The median frame time over the stats window, for the graph's scale and stutter rule; only sent while a frame-time graph is shown.</summary>
     public double? MedianMs { get; set; }
 }
 
@@ -31,6 +30,8 @@ public sealed class PerfOverlayReading
     public double? Total { get; set; }
     /// <summary>"ok" | "warn" | "critical"; only set for graded metrics (temperatures, RAM).</summary>
     public string? Level { get; set; }
+    /// <summary>The worst frame time of the last second (frametime only): the graph's one point per tick.</summary>
+    public double? Peak { get; set; }
     /// <summary>Per-core load in percent (cpu.cores only).</summary>
     public double[]? Cores { get; set; }
 }

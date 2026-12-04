@@ -19,8 +19,8 @@ public interface IFpsProvider : IDisposable
     /// present is older than the staleness window; fps is 0 in that case.</summary>
     bool TryReadCurrentFps(out double fps);
 
-    /// <summary>Frame pacing over the last <paramref name="window"/> of presents, with up to <paramref name="graphFrames"/> newest frame times; false under the same conditions as <see cref="TryReadCurrentFps"/>.</summary>
-    bool TryReadFramePacing(TimeSpan window, int graphFrames, out FramePacing? pacing)
+    /// <summary>Frame pacing over the last <paramref name="window"/> of presents, with the worst frame time of the last second; false under the same conditions as <see cref="TryReadCurrentFps"/>.</summary>
+    bool TryReadFramePacing(TimeSpan window, out FramePacing? pacing)
     {
         pacing = null;
         return false;

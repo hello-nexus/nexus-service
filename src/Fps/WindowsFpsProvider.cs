@@ -374,7 +374,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
         return false;
     }
 
-    public bool TryReadFramePacing(TimeSpan window, int graphFrames, out FramePacing? pacing)
+    public bool TryReadFramePacing(TimeSpan window, out FramePacing? pacing)
     {
         pacing = null;
         var stamps = System.Buffers.ArrayPool<long>.Shared.Rent(PresentTimeline.DefaultCapacity);
@@ -397,9 +397,6 @@ public sealed class WindowsFpsProvider : IFpsProvider
             try
             {
                 var run = new ReadOnlySpan<long>(stamps, 0, count);
-                var graph = new float[Math.Clamp(graphFrames, 0, Math.Max(0, count - 1))];
-                if (graph.Length > 0)
-                    FramePacingMath.Intervals(run[(count - graph.Length - 1)..], graph);
                 var (avg, low1, median) = FramePacingMath.Stats(run, scratch);
                 pacing = new FramePacing
                 {
@@ -408,7 +405,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
                     AvgFps = avg,
                     Low1Fps = low1,
                     MedianMs = median,
-                    FrameTimesMs = graph,
+                    PeakMs = FramePacingMath.PeakInterval(run),
                 };
                 return true;
             }

@@ -16,7 +16,6 @@ namespace Nexus.Service.Routes;
 /// </summary>
 public static class PerfOverlayRoutes
 {
-    private const int DefaultGraphFrames = 200;
 
     public static void MapPerfOverlayEndpoints(this WebApplication app)
     {
@@ -90,11 +89,11 @@ public static class PerfOverlayRoutes
         }).LocalhostOnly();
 
         // One request per overlay tick.
-        app.MapGet("/overlay/perf", (int? frames, HttpContext ctx, PerfOverlayFeed feed, TokenService tokens) =>
+        app.MapGet("/overlay/perf", (HttpContext ctx, PerfOverlayFeed feed, TokenService tokens) =>
         {
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
-            return Results.Json(feed.Read(frames ?? DefaultGraphFrames), AppJsonContext.Default.PerfOverlayFeedResponse);
+            return Results.Json(feed.Read(), AppJsonContext.Default.PerfOverlayFeedResponse);
         });
     }
 

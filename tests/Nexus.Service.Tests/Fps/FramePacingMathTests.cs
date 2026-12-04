@@ -61,4 +61,49 @@ public class FramePacingMathTests
         Assert.Equal(3, FramePacingMath.Intervals(ticks, dest));
         Assert.Equal(new[] { 8f, 16.5f, 9f }, dest);
     }
+
+    // ---- the graph's per-tick peak
+
+    private static long[] Run(double fps, double seconds, double stutterAtSeconds = -1, double stutterMs = 0)
+    {
+        var list = new List<long> { 0 };
+        var t = 0.0;
+        var step = 1000.0 / fps;
+        while (t < seconds * 1000)
+        {
+            var next = stutterAtSeconds >= 0 && t < stutterAtSeconds * 1000 && t + step >= stutterAtSeconds * 1000 ? stutterMs : step;
+            t += next;
+            list.Add((long)Math.Round(t * TimeSpan.TicksPerMillisecond));
+        }
+        return list.ToArray();
+    }
+
+    [Theory]
+    [InlineData(30)]
+    [InlineData(60)]
+    [InlineData(144)]
+    [InlineData(240)]
+    public void A_steady_run_peaks_at_about_one_frame_time_at_any_rate(int fps)
+    {
+        var peak = FramePacingMath.PeakInterval(Run(fps, 5));
+        Assert.InRange(peak!.Value, 1000.0 / fps * 0.95, 1000.0 / fps * 1.05);
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(240)]
+    public void A_stutter_in_the_last_second_is_the_peak_and_one_older_than_a_second_is_not(int fps)
+    {
+        var recent = Run(fps, 10, stutterAtSeconds: 9.6, stutterMs: 180);
+        Assert.InRange(FramePacingMath.PeakInterval(recent)!.Value, 179, 181);
+        var old = Run(fps, 10, stutterAtSeconds: 6, stutterMs: 180);
+        Assert.InRange(FramePacingMath.PeakInterval(old)!.Value, 1000.0 / fps * 0.95, 1000.0 / fps * 1.05);
+    }
+
+    [Fact]
+    public void The_peak_is_none_without_two_stamps()
+    {
+        Assert.Null(FramePacingMath.PeakInterval(Array.Empty<long>()));
+        Assert.Null(FramePacingMath.PeakInterval(new long[] { 5 }));
+    }
 }

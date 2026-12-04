@@ -12,13 +12,13 @@ public class PerfOverlayFeedTests
     {
         public readonly Dictionary<string, bool> Demand = new();
         public FramePacing? Pacing;
-        public int LastGraphFrames = -1;
+        public int PacingReads;
         public void SetDemand(string source, bool wanted) => Demand[source] = wanted;
         public HardwareComponent GetComponent() => new();
         public bool TryReadCurrentFps(out double fps) { fps = Pacing?.Fps ?? 0; return Pacing is not null; }
-        public bool TryReadFramePacing(TimeSpan window, int graphFrames, out FramePacing? pacing)
+        public bool TryReadFramePacing(TimeSpan window, out FramePacing? pacing)
         {
-            LastGraphFrames = graphFrames;
+            PacingReads++;
             pacing = Pacing;
             return Pacing is not null;
         }
@@ -65,7 +65,7 @@ public class PerfOverlayFeedTests
     public void Off_reads_nothing_and_wants_no_capture()
     {
         var (feed, fps, _, sensors) = Build();
-        var r = feed.Read(100);
+        var r = feed.Read();
         Assert.Empty(r.Items);
         Assert.False(r.Presenting);
         Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
@@ -76,17 +76,17 @@ public class PerfOverlayFeedTests
     public void On_returns_one_reading_per_configured_item_in_order_from_the_primary_gpu()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 180.04, FrameMs = 5.554, FrameTimesMs = new[] { 5.554f } };
+        fps.Pacing = new FramePacing { Fps = 180.04, FrameMs = 5.554, PeakMs = 21.456 };
         Show(store, "fps", "gpu.temp", "cpu.load", "frametime:graph");
-        var r = feed.Read(100);
+        var r = feed.Read();
         Assert.Equal(new[] { "fps", "gpu.temp", "cpu.load", "frametime" }, r.Items.Select(i => i.Id));
         Assert.Equal(180.0, r.Items[0].V);
         Assert.Equal(41, r.Items[1].V);
         Assert.Equal(42, r.Items[2].V);
         Assert.Equal(5.55, r.Items[3].V);
         Assert.True(r.Presenting);
-        Assert.Equal(new[] { 5.55f }, r.FrameTimesMs);
-        Assert.Equal(100, fps.LastGraphFrames);
+        Assert.Equal(21.46, r.Items[3].Peak);
+        Assert.Null(r.Items[0].Peak);
         Assert.True(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
     }
 
@@ -95,18 +95,18 @@ public class PerfOverlayFeedTests
     {
         var (feed, _, store, sensors) = Build();
         Show(store, "gpu.temp", "gpu.load");
-        feed.Read(100);
+        feed.Read();
         Assert.Equal(1, sensors.GpuReads);
         Assert.Equal(0, sensors.CpuSensorReads);
         Assert.Equal(0, sensors.MemorySensorReads);
 
         Show(store, "cpu.load");
-        feed.Read(100);
+        feed.Read();
         Assert.Equal(1, sensors.GpuReads);
         Assert.Equal(1, sensors.CpuSensorReads);
 
         Show(store, "ram.used");
-        feed.Read(100);
+        feed.Read();
         Assert.Equal(1, sensors.MemorySensorReads);
         Assert.Equal(1, sensors.CpuSensorReads);
         Assert.Equal(1, sensors.GpuReads);
@@ -126,11 +126,11 @@ public class PerfOverlayFeedTests
                 new() { Id = "gpu.load", Show = "number", On = true },
             };
         });
-        var r = feed.Read(10);
+        var r = feed.Read();
         Assert.Equal(new[] { "gpu.load" }, r.Items.Select(i => i.Id));
         Assert.Equal(0, sensors.CpuSensorReads);
         Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
-        Assert.Equal(-1, fps.LastGraphFrames);
+        Assert.Equal(0, fps.PacingReads);
     }
 
     [Fact]
@@ -138,7 +138,7 @@ public class PerfOverlayFeedTests
     {
         var (feed, _, store, sensors) = Build();
         Show(store, "system.time", "gpu.fan");
-        var r = feed.Read(100);
+        var r = feed.Read();
         Assert.Empty(r.Items);
         Assert.Equal(0, sensors.CpuSensorReads + sensors.MemorySensorReads);
     }
@@ -147,27 +147,43 @@ public class PerfOverlayFeedTests
     public void Without_fps_items_the_pacing_is_not_read()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, FrameTimesMs = new[] { 10f } };
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, PeakMs = 10 };
         Show(store, "cpu.load");
-        var r = feed.Read(100);
-        Assert.Equal(-1, fps.LastGraphFrames);
+        var r = feed.Read();
+        Assert.Equal(0, fps.PacingReads);
         Assert.False(r.Presenting);
     }
 
     [Fact]
-    public void Frame_times_are_sent_only_for_the_graph_mode_and_the_request_is_capped()
+    public void The_frame_time_item_carries_the_worst_frame_of_the_second_and_the_median_only_while_a_graph_is_shown()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, FrameTimesMs = new[] { 10f, 11f } };
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, MedianMs = 9.5, PeakMs = 48.25 };
         Show(store, "frametime:number");
-        var number = feed.Read(100);
-        Assert.Equal(0, fps.LastGraphFrames);
-        Assert.Empty(number.FrameTimesMs);
+        var number = feed.Read();
         Assert.Equal(10, number.Items[0].V);
+        Assert.Equal(48.25, number.Items[0].Peak);
+        Assert.Null(number.MedianMs);
 
         Show(store, "frametime:graph");
-        feed.Read(100_000);
-        Assert.Equal(PerfOverlayFeed.MaxGraphFrames, fps.LastGraphFrames);
+        var graph = feed.Read();
+        Assert.Equal(10, graph.Items[0].V);
+        Assert.Equal(48.25, graph.Items[0].Peak);
+        Assert.Equal(9.5, graph.MedianMs);
+    }
+
+    [Fact]
+    public void A_read_never_asks_for_per_frame_samples_one_pacing_read_per_tick()
+    {
+        var (feed, fps, store, _) = Build();
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, PeakMs = 12 };
+        Show(store, "fps", "frametime:graph", "fps.low1");
+        feed.Read();
+        Assert.Equal(1, fps.PacingReads);
+        feed.Read();
+        Assert.Equal(2, fps.PacingReads);
+        var json = System.Text.Json.JsonSerializer.Serialize(feed.Read(), Nexus.Service.Serialization.AppJsonContext.Default.PerfOverlayFeedResponse);
+        Assert.DoesNotContain("frameTimesMs", json);
     }
 
     [Fact]
@@ -175,7 +191,7 @@ public class PerfOverlayFeedTests
     {
         var (feed, fps, store, _) = Build();
         Show(store, "fps");
-        feed.Read(10);
+        feed.Read();
         Assert.True(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
         store.Update(s => s.PerfOverlay.Enabled = false);
         Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
@@ -194,7 +210,7 @@ public class PerfOverlayFeedTests
     {
         var (feed, _, store, _) = Build();
         Show(store, "fps");
-        Assert.False(feed.Read(10).Game);
+        Assert.False(feed.Read().Game);
     }
 
     private static void ShowItems(Store store, params PerfOverlayItem[] items) => store.Update(s =>
@@ -210,11 +226,11 @@ public class PerfOverlayFeedTests
     {
         var (feed, _, store, sensors) = Build();
         ShowItems(store, Sensor("row-a", "cpu/load"));
-        feed.Read(10);
+        feed.Read();
         var cpu = sensors.CpuSensorReads;
         var mem = sensors.MemorySensorReads;
         var gpu = sensors.GpuReads;
-        var r = feed.Read(10);
+        var r = feed.Read();
         var reading = Assert.Single(r.Items);
         Assert.Equal("row-a", reading.Id);
         Assert.Equal(42, reading.V);
@@ -228,10 +244,10 @@ public class PerfOverlayFeedTests
     {
         var (feed, _, store, sensors) = Build();
         ShowItems(store, Sensor("a", "cpu/load"), Sensor("b", "mem/usage"), Sensor("c", "cpu/load"));
-        feed.Read(10);
+        feed.Read();
         var cpuBefore = sensors.CpuSensorReads;
         var memBefore = sensors.MemorySensorReads;
-        var r = feed.Read(10);
+        var r = feed.Read();
         Assert.Equal(new[] { "a", "b", "c" }, r.Items.Select(i => i.Id));
         Assert.Equal(cpuBefore + 1, sensors.CpuSensorReads);
         Assert.Equal(memBefore + 1, sensors.MemorySensorReads);
@@ -243,11 +259,11 @@ public class PerfOverlayFeedTests
     {
         var (feed, _, store, sensors) = Build();
         ShowItems(store, new PerfOverlayItem { Id = "r", Label = "CPU", Metric = "cpu.load", Sensor = "mem/usage", Show = "number" });
-        var viaSensor = feed.Read(10).Items.Single();
+        var viaSensor = feed.Read().Items.Single();
         Assert.Equal(("r", 30), (viaSensor.Id, viaSensor.V));
 
         ShowItems(store, new PerfOverlayItem { Id = "r", Label = "CPU", Metric = "cpu.load", Show = "number" });
-        var auto = feed.Read(10).Items.Single();
+        var auto = feed.Read().Items.Single();
         Assert.Equal(("r", 42), (auto.Id, auto.V));
     }
 
@@ -256,11 +272,11 @@ public class PerfOverlayFeedTests
     {
         var (feed, fps, store, sensors) = Build();
         ShowItems(store, new PerfOverlayItem { Id = "r", Label = "FPS", Metric = "fps", Sensor = "mem/usage", Show = "number" });
-        feed.Read(10);
+        feed.Read();
         var before = sensors.CpuSensorReads;
-        feed.Read(10);
+        feed.Read();
         Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
-        Assert.Equal(-1, fps.LastGraphFrames);
+        Assert.Equal(0, fps.PacingReads);
         Assert.Equal(before, sensors.CpuSensorReads);
     }
 
@@ -269,9 +285,9 @@ public class PerfOverlayFeedTests
     {
         var (feed, _, store, sensors) = Build();
         ShowItems(store, Sensor("a", "ghost/1"));
-        Assert.Empty(feed.Read(10).Items);
+        Assert.Empty(feed.Read().Items);
         var extrasAfterFirst = sensors.ExtrasReads;
-        for (var i = 0; i < 5; i++) Assert.Empty(feed.Read(10).Items);
+        for (var i = 0; i < 5; i++) Assert.Empty(feed.Read().Items);
         Assert.Equal(extrasAfterFirst, sensors.ExtrasReads);
     }
 
@@ -280,9 +296,9 @@ public class PerfOverlayFeedTests
     {
         var (feed, _, store, sensors) = Build();
         ShowItems(store, Sensor("a", "cpu/load"));
-        feed.Read(10);
+        feed.Read();
         var extras = sensors.ExtrasReads;
-        for (var i = 0; i < 5; i++) feed.Read(10);
+        for (var i = 0; i < 5; i++) feed.Read();
         Assert.Equal(extras, sensors.ExtrasReads);
     }
 
@@ -296,7 +312,7 @@ public class PerfOverlayFeedTests
         var store = new Store();
         var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
         ShowItems(store, Sensor("n", "net/up"));
-        Assert.Equal(2.5, feed.Read(10).Items.Single().V);
+        Assert.Equal(2.5, feed.Read().Items.Single().V);
     }
 
     [Fact]
@@ -304,9 +320,9 @@ public class PerfOverlayFeedTests
     {
         var (feed, fps, store, _) = Build();
         ShowItems(store, Sensor("a", "cpu/load"));
-        feed.Read(10);
+        feed.Read();
         Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
-        Assert.Equal(-1, fps.LastGraphFrames);
+        Assert.Equal(0, fps.PacingReads);
     }
 
     [Fact]
@@ -385,9 +401,9 @@ public class PerfOverlayFeedTests
             Sensor("s2", "gpu/fan"),
             new PerfOverlayItem { Id = "m3", Label = "RAM", Metric = "ram.used", Show = "number" },
             Sensor("s3", "mem/usage"));
-        feed.Read(10);
+        feed.Read();
         var before = Counts(sensors);
-        var r = feed.Read(10);
+        var r = feed.Read();
         var after = Counts(sensors);
         Assert.Equal(before.Cpu + 1, after.Cpu);
         Assert.Equal(before.Gpu + 1, after.Gpu);
@@ -402,9 +418,9 @@ public class PerfOverlayFeedTests
     {
         var (feed, store, sensors) = BuildWithIds();
         ShowItems(store, Sensor("s1", "cpu/load"), Sensor("s2", "cpu/temp"));
-        feed.Read(10);
+        feed.Read();
         var before = Counts(sensors);
-        feed.Read(10);
+        feed.Read();
         var after = Counts(sensors);
         Assert.Equal(before.Cpu + 1, after.Cpu);
         Assert.Equal((before.Mem, before.Gpu, before.Mobo, before.MoboCached, before.Storage, before.Extras), (after.Mem, after.Gpu, after.Mobo, after.MoboCached, after.Storage, after.Extras));
@@ -415,9 +431,9 @@ public class PerfOverlayFeedTests
     {
         var (feed, store, sensors) = BuildWithIds();
         ShowItems(store, Sensor("a", "mobo/sys"), Sensor("b", "mobo/sys"));
-        feed.Read(10);
+        feed.Read();
         var before = Counts(sensors);
-        var r = feed.Read(10);
+        var r = feed.Read();
         var after = Counts(sensors);
         Assert.Equal(before.MoboCached + 1, after.MoboCached);
         Assert.Equal(before.Mobo, after.Mobo);
@@ -430,9 +446,9 @@ public class PerfOverlayFeedTests
     {
         var (feed, store, sensors) = BuildWithIds();
         ShowItems(store, new PerfOverlayItem { Id = "a", Label = "RAM", Metric = "ram.used", Show = "number" });
-        feed.Read(10);
+        feed.Read();
         var before = Counts(sensors);
-        feed.Read(10);
+        feed.Read();
         var after = Counts(sensors);
         Assert.Equal(before.Mem + 1, after.Mem);
         Assert.Equal((before.Cpu, before.Gpu, before.Mobo, before.MoboCached, before.Storage, before.Extras), (after.Cpu, after.Gpu, after.Mobo, after.MoboCached, after.Storage, after.Extras));

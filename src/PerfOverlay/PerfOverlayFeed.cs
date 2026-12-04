@@ -14,7 +14,6 @@ namespace Nexus.Service.PerfOverlay;
 public sealed class PerfOverlayFeed
 {
     public const string FpsDemandSource = "perf-overlay";
-    public const int MaxGraphFrames = 512;
     /// <summary>Window of the average and 1% low.</summary>
     public static readonly TimeSpan StatsWindow = TimeSpan.FromSeconds(10);
 
@@ -57,7 +56,7 @@ public sealed class PerfOverlayFeed
     private void ApplyDemand(PerfOverlaySettings normalized) =>
         _fps.SetDemand(FpsDemandSource, normalized.Enabled && PerfOverlayRules.WantsFps(normalized));
 
-    public PerfOverlayFeedResponse Read(int graphFrames)
+    public PerfOverlayFeedResponse Read()
     {
         var root = _store.Load();
         var s = PerfOverlayRules.Normalized(root.PerfOverlay);
@@ -86,14 +85,12 @@ public sealed class PerfOverlayFeed
         FramePacing? pacing = null;
         if (needs.Fps)
         {
-            var frames = needs.FrameGraph ? Math.Clamp(graphFrames, 0, MaxGraphFrames) : 0;
-            if (_fps.TryReadFramePacing(StatsWindow, frames, out var read) && read is not null)
+            if (_fps.TryReadFramePacing(StatsWindow, out var read) && read is not null)
                 pacing = read;
         }
         response.Presenting = pacing is not null;
         if (pacing is not null && needs.FrameGraph)
         {
-            response.FrameTimesMs = RoundAll(pacing.FrameTimesMs);
             response.MedianMs = Round(pacing.MedianMs, 2);
         }
 
@@ -144,6 +141,8 @@ public sealed class PerfOverlayFeed
             PerfOverlayCatalog.FrametimeId => Math.Round(pacing.FrameMs, 2),
             _ => null,
         },
+        // The graph's point for this tick: the worst frame of the last second, so a stutter stays a spike.
+        Peak = pacing is not null && id == PerfOverlayCatalog.FrametimeId ? Round(pacing.PeakMs, 2) : null,
     };
 
     /// <summary>Which sources the configured items need.</summary>
@@ -318,10 +317,4 @@ public sealed class PerfOverlayFeed
 
     private static double? Round(double? value, int digits) => value is { } v ? Math.Round(v, digits) : null;
 
-    private static float[] RoundAll(float[] values)
-    {
-        for (var i = 0; i < values.Length; i++)
-            values[i] = MathF.Round(values[i], 2);
-        return values;
-    }
 }
