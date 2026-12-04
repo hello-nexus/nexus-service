@@ -1929,6 +1929,12 @@ public class Slv3LightingFrameWriterTests
         var withoutFlash = RgbSyncFrames(tx);
         Assert.NotEmpty(withoutFlash);
 
+        // The in-flight push is the plain 20,30,40 frame, not some other send and not a flash.
+        var (_, _, refTx, _, _, refWriter, refFrames) = CreateBoundSetup(() => now);
+        FillAll(refFrames, 20, 30, 40);
+        refWriter.Tick();
+        Assert.True(SameFrames(RgbSyncFrames(refTx), withoutFlash));
+
         // Well past the duration since that push, the flash has still not been shown, so it goes out now.
         now += 1_500 * TimeSpan.TicksPerMillisecond;
         tx.SentFrames.Clear();
