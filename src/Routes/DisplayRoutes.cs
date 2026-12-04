@@ -23,6 +23,23 @@ namespace Nexus.Service.Routes;
 public static class DisplayRoutes
 {
     /// <summary>
+    /// Stores the Q-series display settings a request carries (null fields stay as they are) and tells the
+    /// watcher, which is Windows-only (see AddNexusPanel), so GetService is null elsewhere; the setting
+    /// still persists there. Shared by POST /qseries/display and the widget brightness action.
+    /// </summary>
+    internal static void ApplyQSeriesDisplay(IConfigStore store, IServiceProvider sp, QSeriesDisplayParams body)
+    {
+        store.Update(s =>
+        {
+            if (body.Brightness is int b) s.QSeries.Brightness = b;
+            if (body.ScreenOff is bool off) s.QSeries.ScreenOff = off;
+            if (body.SleepWithHost is bool sleepWithHost) s.QSeries.SleepWithHost = sleepWithHost;
+            if (body.SleepWhenLocked is bool sleepWhenLocked) s.QSeries.SleepWhenLocked = sleepWhenLocked;
+        });
+        sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>()?.AnnounceDisplayChange();
+    }
+
+    /// <summary>
     /// Kiosk bindings for the overlay: the display-bound records, with the virtual monitor a USB
     /// device owns bound to that device's own panel instead (nothing while its Nexus Control is off,
     /// so the glass shows the desktop). A separate panel record on that display stays in settings, unhosted.
@@ -187,14 +204,7 @@ public static class DisplayRoutes
                 return Results.Ok(ApiResponse.Ok());
             }
 
-            store.Update(s =>
-            {
-                if (body.Brightness is int b) s.QSeries.Brightness = b;
-                if (body.ScreenOff is bool off) s.QSeries.ScreenOff = off;
-                if (body.SleepWithHost is bool sleepWithHost) s.QSeries.SleepWithHost = sleepWithHost;
-                if (body.SleepWhenLocked is bool sleepWhenLocked) s.QSeries.SleepWhenLocked = sleepWhenLocked;
-            });
-            sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>()?.AnnounceDisplayChange();
+            ApplyQSeriesDisplay(store, sp, body);
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
 

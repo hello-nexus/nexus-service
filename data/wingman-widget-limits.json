@@ -35,7 +35,8 @@
       "displays.panelVariant",
       "devices.list",
       "cooling.state",
-      "lighting.state"
+      "lighting.state",
+      "lighting.brightness"
     ],
     "standIns": {
       "system.specs": {
@@ -163,6 +164,8 @@
     "devices.list",
     "cooling.state",
     "lighting.state",
+    "lighting.brightness",
+    "lighting.setBrightness",
     "lighting.setColor",
     "lighting.setMode",
     "media.nowPlaying",

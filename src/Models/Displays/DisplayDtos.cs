@@ -99,6 +99,12 @@ public static class DisplayBrightnessControlPaths
     public const string MacosInternal = "macos-internal";
     /// <summary>The Y70 panel: driven by the Y70 provider (serial / RGB gains / VCP by variant), not the generic DDC path.</summary>
     public const string Y70 = "y70";
+    /// <summary>A pushed-frame panel (cooler LCD, bulk or JPEG panel) whose backlight the streamed-panel coordinator drives.</summary>
+    public const string StreamedPanel = "streamed-panel";
+    /// <summary>A device-hub screen set through its own hub call (Tryx Panorama).</summary>
+    public const string DeviceHub = "device-hub";
+    /// <summary>The Q-series panel, set through its stored display setting.</summary>
+    public const string QSeries = "qseries";
 }
 
 public static class DisplayBrightnessWriteModes

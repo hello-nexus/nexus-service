@@ -18,6 +18,14 @@ public sealed class AppActionAckDto
     [JsonPropertyName("applied")] public string? Applied { get; set; }
 }
 
+/// <summary>Master lighting brightness read for a widget, on the same 0..100 scale
+/// as the display brightness actions.</summary>
+public sealed class AppLightingBrightnessDto
+{
+    [JsonPropertyName("value")] public int Value { get; set; }
+    [JsonPropertyName("masterScalesDevices")] public bool MasterScalesDevices { get; set; }
+}
+
 /// <summary>Combined cooling read for a widget: fan channels + temperature sources.</summary>
 public sealed class AppCoolingStateDto
 {

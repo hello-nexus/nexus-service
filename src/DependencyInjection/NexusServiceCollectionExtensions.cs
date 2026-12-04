@@ -2549,6 +2549,19 @@ public static class NexusServiceCollectionExtensions
             sp.GetService<Nexus.Service.Platform.Displays.IEdgeSwipePolicy>(),
             recovery: sp.GetService<Nexus.Service.Platform.Displays.TouchDigitizerRecovery>()));
         services.AddSingleton<Nexus.Service.Platform.Displays.DisplayBrightnessController>();
+        // Widget brightness actions list and set these panels beside the monitors, through each family's own call.
+        services.AddSingleton(sp => new Nexus.Service.Platform.Displays.PanelBrightnessTargets(
+            sp.GetService<Nexus.Service.Panel.PanelDeviceRegistry>(),
+            sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>() is { } streams
+                ? new Nexus.Service.Platform.Displays.StreamedPanelBrightnessPort(
+                    streams,
+                    sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
+                    sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>())
+                : null,
+            sp.GetService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>() is { } tryx
+                ? new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(tryx, sp.GetRequiredService<IConfigStore>())
+                : null,
+            new Nexus.Service.Platform.Displays.QSeriesDisplayPort(sp.GetRequiredService<IConfigStore>(), sp)));
         services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>();
         services.AddSingleton<Nexus.Service.Lighting.ScheduleFollow.IScheduleSurface>(sp => new Nexus.Service.Lighting.ScheduleFollow.DdcScheduleSurface(
             sp.GetRequiredService<Nexus.Service.Platform.Displays.DisplayBrightnessController>(),

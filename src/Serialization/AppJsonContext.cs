@@ -1174,6 +1174,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(AppManifestSettingEntry))]
 [JsonSerializable(typeof(List<AppManifestSettingEntry>))]
 [JsonSerializable(typeof(AppActionAckDto))]
+[JsonSerializable(typeof(AppLightingBrightnessDto))]
 [JsonSerializable(typeof(AppCoolingStateDto))]
 [JsonSerializable(typeof(ScreentimeHistoryEntryDto))]
 [JsonSerializable(typeof(ScreentimeFocusDto))]
