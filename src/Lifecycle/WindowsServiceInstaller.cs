@@ -802,8 +802,6 @@ internal static class WindowsServiceInstaller
     // if the service is still winding down when the normal stop wait runs out.
     private static void StopServiceKeepingFlash(TimeSpan stopWait)
     {
-        // A stopped service has nothing to probe: a closed loopback port is not
-        // refused at once on Windows, so the probe would cost its full timeout.
         WaitForFlashToEnd();
         RunSc("stop", ServiceName);
         WaitForServiceStop(stopWait);
@@ -820,33 +818,43 @@ internal static class WindowsServiceInstaller
     private static readonly TimeSpan FlashProbeTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan FlashProbeInterval = TimeSpan.FromSeconds(2);
 
+    // A stopped service has nothing to probe: a closed loopback port is not
+    // refused at once on Windows, so the probe would cost its full timeout.
     private static bool ServiceIsLive()
     {
         var state = QueryCurrentServiceState(ServiceName);
         return state == SERVICE_RUNNING || state == SERVICE_STOP_PENDING;
     }
 
+    private static FlashProbe ProbeFlash(System.Net.Http.HttpClient http)
+    {
+        try
+        {
+            var body = http.GetStringAsync($"http://127.0.0.1:{ServicePort}/service/flash-active").GetAwaiter().GetResult();
+            return body.Contains("\"active\":true", StringComparison.Ordinal) ? FlashProbe.Active : FlashProbe.Idle;
+        }
+        catch (System.Threading.Tasks.TaskCanceledException)
+        {
+            return FlashProbe.TimedOut;
+        }
+        catch
+        {
+            return FlashProbe.Unreachable;
+        }
+    }
+
     // Polls the loopback flash flag while the service is running or stopping, until
-    // it clears or the flash budget (wall clock) runs out. A refused connection
-    // means nothing is listening, so there is no flash to protect; a probe that
-    // times out while the service is live means it is busy, so keep waiting.
+    // it clears or the flash budget (wall clock) runs out; FlashProbeRule decides
+    // how each answer is read.
     private static void WaitForFlashToEnd()
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         using var http = new System.Net.Http.HttpClient { Timeout = FlashProbeTimeout };
+        var sawActive = false;
         var logged = false;
         while (ServiceIsLive() && clock.Elapsed < HostShutdown.FlashWaitBudget)
         {
-            string body;
-            try { body = http.GetStringAsync($"http://127.0.0.1:{ServicePort}/service/flash-active").GetAwaiter().GetResult(); }
-            catch (Exception ex) when (ex is System.Threading.Tasks.TaskCanceledException
-                || (ex is AggregateException agg && agg.InnerException is System.Threading.Tasks.TaskCanceledException))
-            {
-                Thread.Sleep(FlashProbeInterval);
-                continue;
-            }
-            catch { return; }
-            if (!body.Contains("\"active\":true", StringComparison.Ordinal))
+            if (!FlashProbeRule.KeepWaiting(ProbeFlash(http), ref sawActive))
             {
                 return;
             }
@@ -857,11 +865,10 @@ internal static class WindowsServiceInstaller
             }
             Thread.Sleep(FlashProbeInterval);
         }
-        if (clock.Elapsed < HostShutdown.FlashWaitBudget)
+        if (sawActive && clock.Elapsed >= HostShutdown.FlashWaitBudget)
         {
-            return;
+            Log("WARN firmware flash still active after the wait budget; continuing");
         }
-        Log("WARN firmware flash still active after the wait budget; continuing");
     }
 
     private static void WaitForServiceStop(TimeSpan timeout)
