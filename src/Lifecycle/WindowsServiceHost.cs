@@ -302,6 +302,18 @@ internal static class WindowsServiceHost
         }
     }
 
+    /// <summary>Ends the process from the stop watchdog. STOPPED is reported first on a clean
+    /// exit code, as ServiceMain does: a process dying without it reads as a crash and
+    /// triggers the restart failure action.</summary>
+    internal static void ReportStoppedAndExit(int exitCode)
+    {
+        if (exitCode == 0)
+        {
+            ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
+        }
+        Environment.Exit(exitCode);
+    }
+
     /// <summary>Keeps the SCM from timing the service out while shutdown waits on a flash.</summary>
     internal static void ReportStopPending(uint waitHintMs)
         => ReportStatus(SERVICE_STOP_PENDING, waitHintMs, controlsAccepted: 0);

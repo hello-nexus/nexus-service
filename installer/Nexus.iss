@@ -746,7 +746,7 @@ const
   // tears down, so it exits within this bound. Mirrors HostShutdown.StopWaitBound
   // in the service (flash budget, OS-shutdown teardown budget and slack).
   StopWaitBoundMs = 216000;
-  // A stop with no flash finishes in a second or two; the form only appears past this.
+  // A stop with no flash is quick; the form only appears once it runs past this.
   StopWaitQuietMs = 3000;
   StopPollMs = 500;
   // WinHttp: a closed loopback port is not refused at once on Windows (the SYN is
@@ -1006,9 +1006,10 @@ begin
   // Every process holding a payload file open must be gone before [Files], or
   // Inno reboot-renames the locked file and that pending entry then blocks every
   // later install. Order matters:
-  //   1. net stop (not sc stop) blocks until the service reports STOPPED. The
-  //      service shuts down in ~1s and reports a clean stop, so no failure-action
-  //      restart races us, and its job-owned OpenRGB / overlay are already gone.
+  //   1. net stop (not sc stop) normally blocks until the service reports STOPPED,
+  //      but gives up on a long STOP_PENDING and still exits 0, so the SCM state
+  //      is polled afterwards. A clean stop means no failure-action restart races
+  //      us, and the job-owned OpenRGB / overlay are already gone.
   //   2. Nexus.exe: the user-session helper shares this image and keeps
   //      Nexus.exe locked even after the service stops. Selected by path
   //      (IsOwnNexus), then killed by pid. No /T (it descends into the matched

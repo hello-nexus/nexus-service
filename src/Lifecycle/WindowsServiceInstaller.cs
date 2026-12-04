@@ -797,9 +797,6 @@ internal static class WindowsServiceInstaller
         return false;
     }
 
-    // The sibling kill that follows a stop would cut a running firmware flash off
-    // at the process level, so the flash gets to finish before the stop and again
-    // if the service is still winding down when the normal stop wait runs out.
     // The kill that follows a stop would cut a running firmware flash off, so the
     // flash is waited out before the stop. After the stop the service holds at
     // most the flash budget and then exits by itself, so the SCM state alone

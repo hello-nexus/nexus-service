@@ -985,6 +985,15 @@ if (serviceMode)
                 () => Nexus.Service.Lifecycle.WindowsServiceHost.ReportStopPending(
                     Nexus.Service.Lifecycle.HostShutdown.StopPendingWaitHint)).ConfigureAwait(false);
         }
+        // Backstop for a teardown step that wedges ahead of the capped set; armed only
+        // now, so a running flash is never cut by it.
+        using var stopWatchdog = Nexus.Service.Lifecycle.StopWatchdog.Arm(
+            Nexus.Service.Lifecycle.StopWatchdog.Deadline(Nexus.Service.Lifecycle.HostShutdown.IsOsShutdown),
+            () =>
+            {
+                Nexus.Service.Platform.ServiceLog.Warn("[shutdown] teardown outlived its deadline; exiting");
+                Nexus.Service.Lifecycle.WindowsServiceHost.ReportStoppedAndExit(exitCode);
+            });
         FastServiceShutdown(app);
         return exitCode;
     });
