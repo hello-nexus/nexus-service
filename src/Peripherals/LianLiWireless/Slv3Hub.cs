@@ -83,6 +83,7 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly Dictionary<string, Slv3KnownChain> _knownChains = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Slv3BindingLog> _bindingLogs = new(StringComparer.Ordinal);
     internal const long BindingLogIntervalMs = 60_000;
+    private readonly Dictionary<string, Slv3IdentityLog> _identityLogs = new(StringComparer.Ordinal);
 
     // A validated record can still carry a corrupted MAC, so a new chain is
     // listed only once enough polls within the confirm window repeat it.
@@ -988,6 +989,7 @@ public sealed partial class Slv3Hub : IDisposable
         DeviceWatch.Clear(_nowMs(), ServiceLog.Info);
         _unconfirmedChains.Clear();
         _bindingLogs.Clear();
+        _identityLogs.Clear();
         _intents.Clear();
         _unboundHere.Clear();
         _pollRecords = new List<Slv3DeviceRecord>();
@@ -2839,6 +2841,10 @@ public sealed partial class Slv3Hub : IDisposable
                     }
                 }
                 _knownChains[key] = new Slv3KnownChain(record, nowMs, _devicePolls, _blindTotalMs);
+                if (TraceIdentityLocked(key, record, nowMs) is { } identityLine)
+                {
+                    ServiceLog.Info(identityLine);
+                }
                 Diag.OnSeen(key, nowMs, reply.AsSpan(offset, Slv3Protocol.RecordLength), record.RxType, record.Channel);
                 DeviceWatch.NoteReported(key, Convert.ToHexString(record.EffectIndex), nowMs, ServiceLog.Info);
             }
@@ -2945,6 +2951,7 @@ public sealed partial class Slv3Hub : IDisposable
                 _conflictCounts.Remove(key);
                 _ownedSlotSightings.Remove(key);
                 _bindingLogs.Remove(key);
+                _identityLogs.Remove(key);
                 _unconfirmedPwm.Remove(key);
                 _hydroShiftFansDriven.Remove(key);
                 _hydroShiftFanSends.Remove(key);
@@ -3227,6 +3234,31 @@ public sealed partial class Slv3Hub : IDisposable
         }
         _bindingLogs[key] = new Slv3BindingLog(nowMs, 0);
         return line;
+    }
+
+    // What the chain reports about itself and what the lighting path derives from it,
+    // logged on first sight and whenever it changes (at most once per
+    // BindingLogIntervalMs per chain, so a starving beacon cannot flood the log).
+    // A chain whose fan type classifies Unknown is the one a bundle needs this for.
+    internal string? TraceIdentityLocked(string key, Slv3DeviceRecord record, long nowMs)
+    {
+        var text = DescribeIdentity(record);
+        if (_identityLogs.TryGetValue(key, out var last) && (last.Text == text || nowMs - last.LastMs < BindingLogIntervalMs))
+        {
+            return null;
+        }
+        _identityLogs[key] = new Slv3IdentityLog(nowMs, text);
+        return $"[lianli-wireless] chain {key} identity {text}";
+    }
+
+    internal static string DescribeIdentity(Slv3DeviceRecord record)
+    {
+        var leds = record.IsStrimer
+            ? Slv3LightingDeviceProvider.StrimerLedCountFor(record.DevType).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : record.IsHydroShift
+                ? "n/a"
+                : $"{record.FanCount * Slv3Protocol.LedsPerFanFor(record.Family)} ({Slv3Protocol.LedsPerFanFor(record.Family)} per fan{(record.Family == Slv3FanFamily.Unknown ? ", default for an unrecognized type" : "")})";
+        return $"slot {record.RxType} dev_type {record.DevType} fans_type {Convert.ToHexString(record.FansType)} effective {record.EffectiveFanType} family {record.Family} fans {record.FanCount} leds {leds}";
     }
 
     internal static bool BindingChanged(Slv3DeviceRecord before, Slv3DeviceRecord after) =>
@@ -4615,6 +4647,8 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly record struct Slv3Unconfirmed(long FirstPoll, long LastPoll, int Sightings);
 
     private readonly record struct Slv3BindingLog(long LastMs, int Unlogged);
+
+    private readonly record struct Slv3IdentityLog(long LastMs, string Text);
 
     // SwitchSeq is the cmdSeq of the last RF_AioSwitchWireless sent; 0 = none in flight.
     private sealed class Slv3AioControl

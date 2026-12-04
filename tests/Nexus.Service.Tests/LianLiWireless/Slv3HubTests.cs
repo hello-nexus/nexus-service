@@ -3977,6 +3977,35 @@ public partial class Slv3HubTests
         Assert.NotNull(hub.TraceBindingLocked("K", slot1, slot3, raw, 0, nowMs: 2 * Interval));
     }
 
+    private static Slv3DeviceRecord IdentityRecord(byte rxType, byte[] fansType, int fanCount) =>
+        new(FanMac, new byte[6], 8, rxType, DevType: 0, fanCount, RightAttach: false,
+            new byte[4], fansType, new int[4], new int[4], CmdSeq: 0);
+
+    [Theory]
+    [InlineData(new byte[] { 36, 36, 0, 0 }, 2, "slot 3 dev_type 0 fans_type 24240000 effective 36 family SlInf fans 2 leds 88 (44 per fan)")]
+    [InlineData(new byte[] { 0, 0, 0, 0 }, 2, "slot 3 dev_type 0 fans_type 00000000 effective 0 family Unknown fans 2 leds 80 (40 per fan, default for an unrecognized type)")]
+    [InlineData(new byte[] { 99, 0, 0, 0 }, 1, "slot 3 dev_type 0 fans_type 63000000 effective 99 family Unknown fans 1 leds 40 (40 per fan, default for an unrecognized type)")]
+    public void DescribeIdentity_reports_the_protocol_values_and_the_derived_led_count(byte[] fansType, int fans, string expected)
+    {
+        Assert.Equal(expected, Slv3Hub.DescribeIdentity(IdentityRecord(3, fansType, fans)));
+    }
+
+    [Fact]
+    public void TraceIdentity_logs_once_per_chain_then_only_on_a_change_and_rate_limited()
+    {
+        var (hub, _, _, _) = CreateConnectedHub();
+        var a = IdentityRecord(3, new byte[] { 36, 36, 0, 0 }, 2);
+        var starved = IdentityRecord(3, new byte[4], 2);
+        const long Interval = Slv3Hub.BindingLogIntervalMs;
+
+        Assert.Contains("chain K identity slot 3", hub.TraceIdentityLocked("K", a, nowMs: 0));
+        Assert.Null(hub.TraceIdentityLocked("K", a, nowMs: 5 * Interval));
+        Assert.Contains("family Unknown", hub.TraceIdentityLocked("K", starved, nowMs: 5 * Interval + 1));
+        Assert.Null(hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval));
+        Assert.Contains("family SlInf", hub.TraceIdentityLocked("K", a, nowMs: 6 * Interval + 2));
+        Assert.NotNull(hub.TraceIdentityLocked("OTHER", a, nowMs: 6 * Interval + 2));
+    }
+
     private static Slv3DeviceRecord Record(byte[] masterMac, byte rxType, byte channel, int fanCount = 3) =>
         new(FanMac, masterMac, channel, rxType, DevType: 0, fanCount, RightAttach: false,
             new byte[4], new byte[4], new int[4], new int[4], CmdSeq: 0);
