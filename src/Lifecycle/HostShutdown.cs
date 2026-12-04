@@ -40,8 +40,13 @@ public static class HostShutdown
     /// comfortably longer than the interval between reports.</summary>
     public const uint StopPendingWaitHint = 30_000;
 
-    /// <summary>SCM preshutdown timeout the installer registers: the flash wait plus
-    /// the OS-shutdown teardown, with a little slack.</summary>
-    public static readonly TimeSpan PreshutdownTimeout =
+    /// <summary>Longest a stop request can take to end the process: the flash wait, the
+    /// OS-shutdown teardown, and slack. The installer waits this long for the SCM to
+    /// report the service gone before it falls back to killing it, and the SCM
+    /// preshutdown timeout is set to it.</summary>
+    public static readonly TimeSpan StopWaitBound =
         FlashWaitBudget + OsShutdownTeardownBudget + TimeSpan.FromSeconds(30);
+
+    /// <summary>SCM preshutdown timeout the installer registers.</summary>
+    public static readonly TimeSpan PreshutdownTimeout = StopWaitBound;
 }

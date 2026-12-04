@@ -742,6 +742,13 @@ end;
 const
   FlashWaitBudgetMs = 180000;
   FlashPollMs = 2000;
+  // After a stop is requested the service holds at most the flash budget, then
+  // tears down, so it exits within this bound. Mirrors HostShutdown.StopWaitBound
+  // in the service (flash budget, OS-shutdown teardown budget and slack).
+  StopWaitBoundMs = 216000;
+  // A stop with no flash finishes in a second or two; the form only appears past this.
+  StopWaitQuietMs = 3000;
+  StopPollMs = 500;
   // WinHttp: a closed loopback port is not refused at once on Windows (the SYN is
   // retried), so the connect timeout is what bounds a probe of a stopped service.
   // Send and receive get a little longer so a busy service still answers.
@@ -761,6 +768,9 @@ var
   FlashWaitStart: Cardinal;
   FlashWaitCleared: Boolean;
   FlashSawActive: Boolean;
+  FlashWaitLimitMs: Cardinal;
+  FlashWaitUntilStopped: Boolean;
+  FlashWaitMayClose: Boolean;
 
 type
   TNxServiceStatus = record
@@ -832,7 +842,7 @@ end;
 
 function FlashBudgetSpent(): Boolean;
 begin
-  Result := GetTickCount - FlashWaitStart >= FlashWaitBudgetMs;
+  Result := GetTickCount - FlashWaitStart >= FlashWaitLimitMs;
 end;
 
 // Polls without UI until the flash clears. False when the budget ran out first.
@@ -858,20 +868,36 @@ end;
 procedure FlashWaitAbortClick(Sender: TObject);
 begin
   FlashWaitCleared := False;
+  FlashWaitMayClose := True;
   FlashWaitForm.Close;
+end;
+
+// Without an Abort button the form is not dismissable (title-bar X, Alt+F4): the
+// wait only ends when the condition clears or its bound is spent.
+procedure FlashWaitCloseQuery(Sender: TObject; var CanClose: Boolean);
+begin
+  CanClose := FlashWaitMayClose;
 end;
 
 // Fires from the modal form's message loop, so the form stays responsive.
 procedure FlashWaitTimerProc(Wnd, Msg, TimerID, SysTime: Longword);
+var
+  Keep: Boolean;
 begin
-  if not FlashKeepWaiting(QueryFlashState()) then
+  if FlashWaitUntilStopped then
+    Keep := NexusServiceLive()
+  else
+    Keep := FlashKeepWaiting(QueryFlashState());
+  if not Keep then
   begin
     FlashWaitCleared := True;
+    FlashWaitMayClose := True;
     FlashWaitForm.Close;
   end
   else if FlashBudgetSpent() then
   begin
     FlashWaitCleared := False;
+    FlashWaitMayClose := True;
     FlashWaitForm.Close;
   end;
 end;
@@ -891,12 +917,16 @@ begin
     FlashWaitForm.Caption := 'Nexus';
     FlashWaitForm.Position := poScreenCenter;
     FlashWaitForm.OnShow := @FlashWaitShow;
+    FlashWaitForm.OnCloseQuery := @FlashWaitCloseQuery;
     Msg := TNewStaticText.Create(FlashWaitForm);
     Msg.Parent := FlashWaitForm;
     Msg.AutoSize := False;
     Msg.WordWrap := True;
     Msg.SetBounds(ScaleX(16), ScaleY(14), ScaleX(388), ScaleY(44));
-    Msg.Caption := 'A device firmware update is in progress. Setup continues once it finishes, because stopping Nexus now could leave the device unusable.';
+    if FlashWaitUntilStopped then
+      Msg.Caption := 'Nexus is shutting down. If a device firmware update is still finishing, Setup continues once it is done.'
+    else
+      Msg.Caption := 'A device firmware update is in progress. Setup continues once it finishes, because stopping Nexus now could leave the device unusable.';
     Bar := TNewProgressBar.Create(FlashWaitForm);
     Bar.Parent := FlashWaitForm;
     Bar.Style := npbstMarquee;
@@ -907,10 +937,10 @@ begin
     Btn.Visible := AllowAbort;
     Btn.SetBounds(ScaleX(329), ScaleY(94), ScaleX(75), ScaleY(24));
     Btn.OnClick := @FlashWaitAbortClick;
-    FlashWaitStart := GetTickCount;
     TimerId := SetTimer(0, 0, FlashPollMs, CreateCallback(@FlashWaitTimerProc));
     try
       FlashWaitCleared := False;
+      FlashWaitMayClose := AllowAbort;
       FlashWaitForm.ShowModal;
       Result := FlashWaitCleared;
     finally
@@ -922,32 +952,57 @@ begin
 end;
 
 // True when it is safe to stop the service. Returns at once when no flash is
-// active. Interactive runs show the wait form (with an Abort button when
-// AllowAbort); silent runs poll to the budget.
-function WaitForFlashToFinish(Interactive, AllowAbort: Boolean): Boolean;
+// active. Interactive runs show the wait form with an Abort button; silent runs
+// poll to the budget.
+function WaitForFlashToFinish(Interactive: Boolean): Boolean;
 begin
   Result := True;
   FlashSawActive := False;
+  FlashWaitUntilStopped := False;
+  FlashWaitLimitMs := FlashWaitBudgetMs;
   FlashWaitStart := GetTickCount;
   if not FlashKeepWaiting(QueryFlashState()) then exit;
   Log('[nexus] a firmware update is in progress; waiting for it to finish before stopping Nexus');
   if Interactive then
-    Result := ShowFlashWaitForm(AllowAbort)
+    Result := ShowFlashWaitForm(True)
   else
     Result := PollFlashQuiet();
   if not Result then
     Log('[nexus] firmware update still running, or the wait was aborted');
 end;
 
-// False when a firmware flash outlived net stop and the budget: nothing may be killed.
-function StopServiceIfRunning(Interactive, AllowAbort: Boolean): Boolean;
+// After a stop request the service exits on its own within a bounded time, even
+// with a flash running, so the SCM state alone decides: no HTTP probing. False
+// only when the bound is spent, which is the one case that falls through to a kill.
+function WaitForServiceStopped(Interactive: Boolean): Boolean;
+begin
+  Result := True;
+  FlashWaitUntilStopped := True;
+  FlashWaitLimitMs := StopWaitBoundMs;
+  FlashWaitStart := GetTickCount;
+  while NexusServiceLive() do
+  begin
+    if FlashBudgetSpent() then
+    begin
+      Result := False;
+      exit;
+    end;
+    if Interactive and (GetTickCount - FlashWaitStart >= StopWaitQuietMs) then
+    begin
+      Result := ShowFlashWaitForm(False);
+      exit;
+    end;
+    Sleep(StopPollMs);
+  end;
+end;
+
+procedure StopServiceIfRunning(Interactive: Boolean);
 var
   ResultCode: Integer;
   AdbExe: String;
   Pids, Waits, Extra: array of Cardinal;
   I, N: Integer;
 begin
-  Result := True;
   // Every process holding a payload file open must be gone before [Files], or
   // Inno reboot-renames the locked file and that pending entry then blocks every
   // later install. Order matters:
@@ -974,25 +1029,11 @@ begin
   //      above); a plain TerminateProcess from a normal-admin elevation can be
   //      denied.
   Exec(ExpandConstant('{sys}\net.exe'), 'stop NexusService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  // net stop may give up on a long STOP_PENDING; a flash that began after the
-  // earlier check must still end before any kill by pid.
-  // Decided from the SCM state, never from net stop's exit code: measured on a
-  // service stuck in STOP_PENDING, net stop gives up after about twenty seconds
-  // and still exits 0, and a repeat while pending exits 2.
-  if NexusServiceLive() then
-  begin
-    if not WaitForFlashToFinish(Interactive, AllowAbort) then
-    begin
-      // Install refuses to kill; the uninstall step has no way to cancel, so it
-      // proceeds once the budget is spent.
-      Log('[nexus] a firmware update is still running after net stop gave up');
-      if AllowAbort then
-      begin
-        Result := False;
-        exit;
-      end;
-    end;
-  end;
+  // net stop gives up on a long STOP_PENDING and still exits 0, so its result says
+  // nothing; wait on the SCM state until the service has exited, and only a service
+  // still live after the bound falls through to the kills.
+  if not WaitForServiceStopped(Interactive) then
+    Log('[nexus] NexusService still live after the stop bound; killing');
   Pids := KillOwnNexus();
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM OpenRGB-headless.exe /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM nexus-overlay.exe /F /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
@@ -1183,16 +1224,12 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   if WebView2Missing then InstallWebView2Runtime();
-  if not WaitForFlashToFinish(not WizardSilent(), True) then
+  if not WaitForFlashToFinish(not WizardSilent()) then
   begin
     Result := FlashInProgressMsg;
     exit;
   end;
-  if not StopServiceIfRunning(not WizardSilent(), True) then
-  begin
-    Result := FlashInProgressMsg;
-    exit;
-  end;
+  StopServiceIfRunning(not WizardSilent());
   // After the kills, so anything a previous install had to rename aside is now
   // unheld and deletes cleanly.
   SweepStaleFiles(ExpandConstant('{app}'));
@@ -1217,9 +1254,8 @@ var
 begin
   if CurUninstallStep = usUninstall then
   begin
-    // Abort was offered in InitializeUninstall; a cancel cannot take effect here, so
-    // this wait has no Abort button and the uninstall proceeds after the budget.
-    StopServiceIfRunning(not UninstallSilent(), False);
+    // Abort was offered in InitializeUninstall; a cancel cannot take effect here.
+    StopServiceIfRunning(not UninstallSilent());
     // Aside-renames are not in the uninstall log, so without this they survive
     // and leave {app} behind as a non-empty directory.
     SweepStaleFiles(ExpandConstant('{app}'));
@@ -1236,8 +1272,7 @@ begin
     // "Keep?" wording keeps Yes=keep / No=remove reading correctly there too.
     // "Keep my data" is the first/default button so Enter never wipes data;
     // "Remove all data" (the No button) adds --purge, clearing %ProgramData%\Nexus\.
-    // The flash wait already ran above; the exe must not wait a second budget.
-    UninstArgs := '--uninstall --flash-waited';
+    UninstArgs := '--uninstall';
     // A silent uninstall has nobody to answer the dialog, and an unanswered
     // dialog hangs it: keep the data unless /DELETEDATA asks for the purge.
     if UninstallSilent() then
@@ -1272,7 +1307,7 @@ end;
 // an exit code. Interactive: shows the wait form, whose Abort keeps Nexus installed.
 function InitializeUninstall(): Boolean;
 begin
-  Result := WaitForFlashToFinish(not UninstallSilent(), True);
+  Result := WaitForFlashToFinish(not UninstallSilent());
 end;
 
 // The process-level imports above are laid out for a 32-bit Setup. Inno's

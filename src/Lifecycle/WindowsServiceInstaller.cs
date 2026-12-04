@@ -291,9 +291,7 @@ internal static class WindowsServiceInstaller
         var ownExes = OwnNexusExe.Known(serviceExe);
 
         Log("stopping NexusService");
-        // Inno has already waited for a flash and spent its budget when it passes this.
-        var flashWaited = Array.Exists(args, a => string.Equals(a, "--flash-waited", StringComparison.OrdinalIgnoreCase));
-        StopServiceKeepingFlash(TimeSpan.FromSeconds(10), waitForFlash: !flashWaited);
+        StopServiceKeepingFlash();
 
         // Kill sibling Nexus / sidecar processes so sc delete can complete
         // synchronously instead of being deferred until handles release.
@@ -415,7 +413,7 @@ internal static class WindowsServiceInstaller
     {
         if (RunScSilent("query", ServiceName))
         {
-            StopServiceKeepingFlash(TimeSpan.FromSeconds(8), waitForFlash: true);
+            StopServiceKeepingFlash();
             // Kill any lingering Nexus.exe (other than this --install process)
             // so the service handle releases and sc delete completes instead of
             // being deferred. Mirrors the uninstall path.
@@ -802,18 +800,17 @@ internal static class WindowsServiceInstaller
     // The sibling kill that follows a stop would cut a running firmware flash off
     // at the process level, so the flash gets to finish before the stop and again
     // if the service is still winding down when the normal stop wait runs out.
-    private static void StopServiceKeepingFlash(TimeSpan stopWait, bool waitForFlash)
+    // The kill that follows a stop would cut a running firmware flash off, so the
+    // flash is waited out before the stop. After the stop the service holds at
+    // most the flash budget and then exits by itself, so the SCM state alone
+    // decides when the kill fallback may run.
+    private static void StopServiceKeepingFlash()
     {
-        if (waitForFlash)
-        {
-            WaitForFlashToEnd();
-        }
+        WaitForFlashToEnd();
         RunSc("stop", ServiceName);
-        WaitForServiceStop(stopWait);
-        if (waitForFlash && ServiceIsLive())
+        if (!ServiceStopWait.WaitUntilStopped(ServiceIsLive, HostShutdown.StopWaitBound, StopPollInterval))
         {
-            WaitForFlashToEnd();
-            WaitForServiceStop(stopWait);
+            Log("WARN service still live after the stop bound; killing");
         }
     }
 
@@ -822,6 +819,7 @@ internal static class WindowsServiceInstaller
     private const int ServicePort = 9400;
     private static readonly TimeSpan FlashProbeTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan FlashProbeInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan StopPollInterval = TimeSpan.FromMilliseconds(500);
 
     // A stopped service has nothing to probe: a closed loopback port is not
     // refused at once on Windows, so the probe would cost its full timeout.
@@ -869,21 +867,6 @@ internal static class WindowsServiceInstaller
         if (sawActive && clock.Elapsed >= HostShutdown.FlashWaitBudget)
         {
             Log("WARN firmware flash still active after the wait budget; continuing");
-        }
-    }
-
-    private static void WaitForServiceStop(TimeSpan timeout)
-    {
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
-        {
-            var state = QueryCurrentServiceState(ServiceName);
-            // state == 0: handle can't be opened (service deleted); treat as stopped.
-            if (state == 0 || state == SERVICE_STOPPED)
-            {
-                return;
-            }
-            Thread.Sleep(500);
         }
     }
 
