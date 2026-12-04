@@ -76,11 +76,12 @@ public sealed class HydroShift2Aio : BackgroundService
     private const long StreamLogIntervalMs = 60_000;
 
     /// <summary>
-    /// A changed still sent within this long of the previous still upload belongs to a continuous stream. A change after
-    /// a longer quiet period is a user pick and logs at once; the last upload of a stream logs once this long passes with no further one.
+    /// The last upload of a stream is logged once this long passes with no further one. Whether an upload belongs to a stream is
+    /// decided by the writer: a still that follows a lighting configuration change is a user change and always logs.
     /// </summary>
     private const long StreamWindowMs = 10_000;
     private long _lastStillUploadAt;
+    private bool _ringUserChange;
     private string? _pendingUploadLog;
     private int _suppressedUploads;
     private long _lastUploadLogAt = -StreamLogIntervalMs;
@@ -245,8 +246,9 @@ public sealed class HydroShift2Aio : BackgroundService
     /// Sets the ring, and the fans after it, to an animation the firmware loops (packed RGB frames
     /// of the ring's LEDs, then every fan slot's when any fan is known; interval in firmware
     /// ticks); an unchanged one is not re-sent. Returns true when a new animation was queued.
+    /// <paramref name="userChange"/> is false only for a still that follows a live source without any lighting configuration change.
     /// </summary>
-    public bool SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks)
+    public bool SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, bool userChange = true)
     {
         var ledCount = frameCount > 0 ? frames.Length / frameCount / 3 : HydroShift2Protocol.RingLedCount;
         var still = frameCount == 1;
@@ -256,8 +258,10 @@ public sealed class HydroShift2Aio : BackgroundService
             // A still has no animation, so its interval does not make two identical frames different.
             if (_ring is not null && _ringStill == still && _ringFrames == frameCount && (still || _ringInterval == intervalTicks) && _ringLeds == ledCount && frames.SequenceEqual(_ring))
             {
+                _ringUserChange |= userChange && _ringDirty;
                 return false;
             }
+            _ringUserChange |= userChange || !still;
             _ring = frames.ToArray();
             _ringStill = still;
             _ringLeds = ledCount;
@@ -534,7 +538,8 @@ public sealed class HydroShift2Aio : BackgroundService
             leds = _ringLeds;
             interval = _ringStill ? HydroShift2Protocol.StillIntervalTicks : _ringInterval;
             still = _ringStill;
-            streaming = still && _ringFresh && _lastStillUploadAt != 0 && now - _lastStillUploadAt < StreamWindowMs;
+            streaming = still && _ringFresh && !_ringUserChange;
+            _ringUserChange = false;
             _ringDirty = false;
             bypassed = now < _ringBackoffUntil;
             if (bypassed)

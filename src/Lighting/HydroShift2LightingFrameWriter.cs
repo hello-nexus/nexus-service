@@ -61,6 +61,11 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     internal readonly record struct LoopSource(string Id, int Offset, int Leds, IReadOnlyList<byte[]> Frames);
 
     private string? _effectSignature;
+    private string? _liveConfig;
+    private long _liveConfigChangedMs;
+
+    /// <summary>The engine renders a new look a few frames after the configuration that asks for it, so uploads for this long after a change still belong to it.</summary>
+    private const long LiveChangeSettleMs = 3_000;
     private AheadRequest? _loopRequest;
     private string? _loopRequestContext;
     private string? _loopContext;
@@ -199,7 +204,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
     }
 
-    private bool Send(byte[] upload, int count, byte interval, int total, Block[] blocks, IReadOnlySet<string> hold)
+    /// <param name="userChange">False only for a live canvas frame whose lighting configuration is unchanged, so the ring upload log can fold it into a stream.</param>
+    private bool Send(byte[] upload, int count, byte interval, int total, Block[] blocks, IReadOnlySet<string> hold, bool userChange = true)
     {
         if (NothingRemembered(blocks, hold, _sent))
         {
@@ -213,7 +219,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         _heldWarned = false;
         FillHeld(upload, count, total, blocks, hold, _sent);
         Record(upload, count, total, blocks, hold, _sent);
-        return _aio.SetRingAnimation(upload, count, interval);
+        return _aio.SetRingAnimation(upload, count, interval, userChange);
     }
 
     /// <summary>
@@ -248,6 +254,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     {
         if (!_gates.Lighting || !_aio.IsAvailable)
         {
+            _liveConfig = null;
             _effectSignature = null;
             DropLoop();
             return;
@@ -258,6 +265,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         // Uncontrolled: stop writing so the zones keep whatever they last showed.
         if (hold.Count == blocks.Length)
         {
+            _liveConfig = null;
             _effectSignature = null;
             DropLoop();
             return;
@@ -276,6 +284,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
         if (identifying)
         {
+            _liveConfig = null;
             _effectSignature = null;
             DropLoop();
             Send(identify, 1, 1, total, blocks, hold);
@@ -284,6 +293,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         var ls = settings.Devices.HydroShift2Lighting;
         if (ls.Mode != HydroShift2LightingSettings.CanvasMode)
         {
+            _liveConfig = null;
             DropLoop();
             TickEffect(settings, ls, blocks, total, hold);
             return;
@@ -297,6 +307,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             TickLive(settings, blocks, total, hold);
             return;
         }
+        _liveConfig = null;
         TickLoop(settings, blocks, total, ids, hold);
     }
 
@@ -349,7 +360,16 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 _engine.Live.ReportSolid(id, 0, 0, 0, leds);
             }
         }
-        Send(upload, 1, 1, total, blocks, hold);
+        // A change of effect, pins, params, layout or card settings is the user's; a frame that only moved the rendered colors is the live animation.
+        var config = LoopContext(settings, blocks, hold, total, Array.ConvertAll(blocks, b => b.Id));
+        var changed = config != _liveConfig;
+        _liveConfig = config;
+        if (changed)
+        {
+            _liveConfigChangedMs = Environment.TickCount64;
+        }
+        var userChange = changed || Environment.TickCount64 - _liveConfigChangedMs < LiveChangeSettleMs;
+        Send(upload, 1, 1, total, blocks, hold, userChange);
     }
 
     /// <summary>The zones a render-ahead covers, in upload order: <paramref name="blocks"/> narrowed to <paramref name="ids"/>.</summary>

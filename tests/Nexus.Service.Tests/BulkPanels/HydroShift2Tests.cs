@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading.Tasks;
 using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
 using Nexus.Service.Models.Cooling;
@@ -473,7 +474,7 @@ public class HydroShift2Tests : IDisposable
         Assert.Matches(@"ring upload answered: 30 frames x 96 LEDs, interval 100, \d+ B, \d+ ms, first LED ring #FE0000 fan1 #FE0000 fan2 #FE0000 fan3 #FE0000", line);
     }
 
-    // Drives a source that changes the ring at its own pace for a while, ticking the loop at its own cadence.
+    // Drives a live source: the content changes at its own pace and the lighting configuration never does.
     private static long Stream(HydroShift2Aio aio, long now, long runMs, long changeEveryMs)
     {
         var shade = 0;
@@ -481,8 +482,17 @@ public class HydroShift2Tests : IDisposable
         {
             if ((now - (end - runMs)) % changeEveryMs == 0)
             {
-                aio.SetRing(Solid((byte)(++shade % 250), 1, 2));
+                aio.SetRingAnimation(Solid((byte)(++shade % 250), 1, 2), 1, 1, userChange: false);
             }
+            aio.Tick(now);
+        }
+        return now;
+    }
+
+    private static long Run(HydroShift2Aio aio, long now, long forMs)
+    {
+        for (var end = now + forMs; now < end; now += 100)
+        {
             aio.Tick(now);
         }
         return now;
@@ -494,7 +504,7 @@ public class HydroShift2Tests : IDisposable
     [InlineData(1_000)]
     [InlineData(2_000)]
     [InlineData(5_000)]
-    public void A_continuous_source_of_stills_stays_bounded_whatever_its_pace_and_a_pick_after_it_still_logs(long changeEveryMs)
+    public void A_live_stream_of_stills_stays_bounded_whatever_its_pace(long changeEveryMs)
     {
         var (aio, _) = Attached();
         var lines = new List<string>();
@@ -506,39 +516,81 @@ public class HydroShift2Tests : IDisposable
         Assert.InRange(lines.Count, 1, 20);
         Assert.Contains(lines.Skip(1), l => l.Contains("earlier stream uploads not logged"));
 
+        // The last stream upload is logged once the source goes quiet.
         var before = lines.Count;
-        aio.SetRing(Solid(0, 200, 0));
-        for (int i = 0; i < 150; i++)
-        {
-            now += 100;
-            aio.Tick(now);
-        }
+        Run(aio, now, 15_000);
+        Assert.InRange(lines.Count, before, before + 1);
+    }
 
-        Assert.True(lines.Count > before);
-        Assert.Contains("first LED ring #00C800", lines[^1]);
+    [Theory]
+    [InlineData(1_000)]
+    [InlineData(2_000)]
+    [InlineData(3_000)]
+    public void Picks_a_short_time_apart_all_log_with_their_colour(long apartMs)
+    {
+        var (aio, pipe) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        var now = 10_000L;
+        aio.Tick(now);
+        var colours = new[] { (255, 0, 0, "#FF0000"), (0, 255, 0, "#00FF00"), (0, 0, 255, "#0000FF"), (255, 255, 0, "#FFFF00"), (0, 255, 255, "#00FFFF"), (255, 0, 255, "#FF00FF") };
+
+        foreach (var (r, g, b, _) in colours)
+        {
+            aio.SetRing(Solid((byte)r, (byte)g, (byte)b));
+            now = Run(aio, now, apartMs);
+        }
+        now = Run(aio, now, 3_000);
+
+        // The gate may merge picks closer than it into one upload, but every upload that goes out is logged with its colour.
+        var uploads = Uploads(pipe).Select(u => FirstFrame(u)).ToList();
+        Assert.Equal(uploads.Count, lines.Count);
+        Assert.DoesNotContain(lines, l => l.Contains("not logged"));
+        for (int i = 0; i < uploads.Count; i++)
+        {
+            var f = uploads[i];
+            Assert.Contains($"first LED ring #{f[0]:X2}{f[1]:X2}{f[2]:X2}", lines[i]);
+        }
+        Assert.Contains(colours[^1].Item4, lines[^1]);
     }
 
     [Fact]
-    public void A_pick_after_a_quiet_period_logs_at_once()
+    public void A_pick_in_the_middle_of_a_live_stream_logs_at_once()
     {
         var (aio, _) = Attached();
         var lines = new List<string>();
         aio.UploadLog = lines.Add;
         aio.Tick(10_000);
+        var now = Stream(aio, 10_000, 5 * 60_000, 700);
+        var before = lines.Count;
 
-        aio.SetRing(Solid(255, 0, 0));
-        aio.Tick(10_100);
-        Assert.Single(lines);
-        aio.SetRing(Solid(0, 255, 0));
-        aio.Tick(40_000);
-        Assert.Equal(2, lines.Count);
-        aio.SetRing(Solid(0, 0, 255));
-        aio.Tick(70_000);
-        Assert.Equal(3, lines.Count);
+        aio.SetRing(Solid(0, 200, 0));
+        now = Run(aio, now, 2_200);
+
+        Assert.Equal(before + 1, lines.Count);
+        Assert.Contains("first LED ring #00C800", lines[^1]);
     }
 
     [Fact]
-    public void Two_picks_closer_together_than_the_gate_both_upload_and_both_end_up_logged()
+    public void A_pick_that_goes_out_after_the_gate_still_logs_even_when_the_live_source_keeps_changing()
+    {
+        var (aio, _) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.Tick(10_000);
+        var now = Stream(aio, 10_000, 60_000, 300);
+        var before = lines.Count;
+
+        aio.SetRingAnimation(Solid(0, 200, 0), 1, 1, userChange: true);
+        aio.SetRingAnimation(Solid(1, 200, 0), 1, 1, userChange: false);
+        now = Run(aio, now, 2_200);
+
+        Assert.Equal(before + 1, lines.Count);
+        Assert.Contains("first LED ring #01C800", lines[^1]);
+    }
+
+    [Fact]
+    public void Two_picks_closer_together_than_the_gate_both_upload_and_both_log()
     {
         var (aio, pipe) = Attached();
         var lines = new List<string>();
@@ -550,13 +602,8 @@ public class HydroShift2Tests : IDisposable
         aio.SetRing(Solid(0, 255, 0));
         aio.Tick(10_400);
         aio.Tick(12_200);
+
         Assert.Equal(2, Uploads(pipe).Count);
-
-        for (var t = 12_300L; t < 40_000; t += 100)
-        {
-            aio.Tick(t);
-        }
-
         Assert.Equal(2, lines.Count);
         Assert.Contains("first LED ring #FF0000", lines[0]);
         Assert.Contains("first LED ring #00FF00", lines[1]);
@@ -578,7 +625,7 @@ public class HydroShift2Tests : IDisposable
         aio.Tick(10_000);
         aio.SetRing(Solid(255, 0, 0));
         aio.Tick(10_100);
-        aio.SetRing(Solid(0, 255, 0));
+        aio.SetRingAnimation(Solid(0, 255, 0), 1, 1, userChange: false);
         aio.Tick(12_200);
         Assert.Single(lines);
 
@@ -612,6 +659,70 @@ public class HydroShift2Tests : IDisposable
         // The ring is sent again after the return, a fresh upload logged once, carrying nothing from before.
         Assert.Equal(3, lines.Count);
         Assert.DoesNotContain(lines.Skip(1), l => l.Contains("not logged"));
+    }
+
+    [Fact]
+    public async Task A_static_pin_recoloured_from_the_swatches_is_a_user_change_through_the_writer()
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hs2-pin-" + Guid.NewGuid().ToString("N") + ".json");
+        _tempFiles.Add(path);
+        var (aio, pipe) = Attached();
+        pipe.ParamsHex = ThreeFanParamsHex;
+        aio.Tick(10_000);
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        var store = new TestableConfigStore(path);
+        var settings = store.Load();
+        settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2LightingSettings.CanvasMode };
+        var pins = new Nexus.Service.Lighting.DevicePinTracker();
+        using var engine = new Nexus.Service.Lighting.Engine.LightingEngine { Pins = pins, FrameIntervalMs = 10 };
+        var ids = new[]
+        {
+            Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId,
+            Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(0),
+            Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(1),
+            Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(2),
+        };
+        engine.UpdateDevices(ids.Select((id, i) => new Nexus.Service.Lighting.Engine.DeviceFrame(i, id, 24, i * 100, 100, 90, 90, 0)).ToArray());
+        engine.SetEffect(new Nexus.Service.Lighting.Engine.Effects.FlatColorEffect(0, 255, 0));
+        var writer = new Nexus.Service.Lighting.HydroShift2LightingFrameWriter(engine, aio, store, new Nexus.Service.Lighting.Np50IdentifyTracker());
+        long now = 10_000;
+
+        // A few gate periods of loop time, with real time between them for the engine thread to render.
+        async Task<string?> LineMatching(int from, string pattern)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                writer.RunTick();
+                now += 2_100;
+                aio.Tick(now);
+                var hit = lines.Skip(from).FirstOrDefault(l => System.Text.RegularExpressions.Regex.IsMatch(l, pattern));
+                if (hit is not null)
+                {
+                    return hit;
+                }
+                await Task.Delay(150);
+            }
+            return null;
+        }
+
+        foreach (var id in ids)
+        {
+            pins.Set(id, new DevicePin { Kind = DevicePinKinds.Static, Color = "#102030" });
+        }
+        Assert.NotNull(await LineMatching(0, @"first LED ring #1[0-9A-F]2[0-9A-F]3[0-9A-F]"));
+        // Let the engine settle on the pins so the next change is the swatch alone.
+        await Task.Delay(500);
+        var before = lines.Count;
+        foreach (var id in ids)
+        {
+            pins.Set(id, new DevicePin { Kind = DevicePinKinds.Static, Color = "#FF0000" });
+        }
+
+        var swatch = await LineMatching(before, @"first LED ring #F[0-9A-F]0000");
+
+        Assert.NotNull(swatch);
+        Assert.DoesNotContain("not logged", swatch);
     }
 
     [Fact]
