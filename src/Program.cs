@@ -695,6 +695,7 @@ app.Use(async (ctx, next) =>
     await next(ctx);
 });
 
+app.UseWidgetRenderPageWatch();
 app.UseDefaultFiles();
 app.UseStaticFiles(new StaticFileOptions
 {
@@ -855,18 +856,7 @@ if (emitOpenApiPath is not null)
 }
 Nexus.Service.Lifecycle.BootTimer.Mark("after pairing wire (resolves PanelPhonePairingService)");
 
-// SPA fallback. The default pattern carries a :nonfile constraint, so any path
-// whose last segment holds a dot is treated as a missing static file and 404s -
-// which is every store app page, since an app id is reverse-DNS
-// (/store/com.hellonexus.aquarium). Map those explicitly rather than dropping
-// the constraint, so a genuinely missing asset still 404s instead of being
-// answered with the shell.
-app.MapFallbackToFile("store/{**appId}", "index.html");
-// The default :nonfile fallback drops any /system path whose last segment has a
-// dot (SDK app:<id> pages, device/<key>); real /system/* endpoints are Order-0
-// routes matched before this catch-all at Order int.MaxValue.
-app.MapFallbackToFile("system/{**rest}", "index.html");
-app.MapFallbackToFile("index.html");
+app.MapSpaFallbacks();
 Nexus.Service.Lifecycle.BootTimer.Mark("after MapFallbackToFile");
 
 if (!testHost)
