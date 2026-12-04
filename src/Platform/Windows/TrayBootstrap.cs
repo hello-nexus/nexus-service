@@ -591,6 +591,12 @@ internal static class TrayBootstrap
         }
         app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>().Changed += PushProfilesQuietly;
         app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += _ => PushProfilesQuietly();
+        // The routed console helper changing means the console user may have changed; re-resolve it so the follower and assignments track it.
+        helperRegistry.ConsoleHelperChanged += (_, _) =>
+        {
+            try { app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Refresh(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on console change failed: {ex.Message}"); }
+        };
 
         trayStore.OnChanged += () =>
         {
