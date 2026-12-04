@@ -44,6 +44,15 @@ public static class HydroShift2Protocol
 
     /// <summary>Length of one ring clock tick, the unit of a ring animation's frame interval.</summary>
     public const double RingTickMs = 0.625;
+
+    /// <summary>Bytes of the encrypted command header that precedes an upload's payload.</summary>
+    public const int CommandLength = 512;
+
+    /// <summary>Frames of a still colour, as L-Connect sends it; a single-frame interval-1 upload is not latched by the firmware.</summary>
+    public const int StillFrames = 30;
+
+    /// <summary>Per-frame interval of a still colour, in <see cref="RingTickMs"/> ticks, as L-Connect sends it.</summary>
+    public const byte StillIntervalTicks = 100;
     public const int FanSlots = 3;
     public const int PumpMinRpm = 1600;
     public const int PumpMaxRpm = 3200;

@@ -67,6 +67,7 @@ public sealed class HydroShift2Aio : BackgroundService
     private bool _pumpFanDirty;
     private byte[]? _ring;
     private int _ringFrames;
+    private bool _ringStill;
     private int _ringLeds = HydroShift2Protocol.RingLedCount;
     private byte _ringInterval;
     private bool _ringDirty;
@@ -192,6 +193,38 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>Sets the ring to one still frame of packed RGB; unchanged colours are not re-sent.</summary>
     public void SetRing(ReadOnlySpan<byte> rgb) => SetRingAnimation(rgb, 1, 1);
 
+    /// <summary>A still as the vendor app sends it: the one frame repeated <see cref="HydroShift2Protocol.StillFrames"/> times at <see cref="HydroShift2Protocol.StillIntervalTicks"/>.</summary>
+    internal static byte[] ExpandStill(ReadOnlySpan<byte> frame)
+    {
+        var bytes = new byte[frame.Length * HydroShift2Protocol.StillFrames];
+        for (int f = 0; f < HydroShift2Protocol.StillFrames; f++)
+        {
+            frame.CopyTo(bytes.AsSpan(f * frame.Length));
+        }
+        return bytes;
+    }
+
+    /// <summary>One compact line for an answered ring upload: shape, latency and the first LED of the ring and of each fan.</summary>
+    internal static string DescribeUpload(ReadOnlySpan<byte> frames, int frameCount, int leds, byte interval, long latencyMs, int compressedBytes)
+    {
+        var line = new System.Text.StringBuilder()
+            .Append("ring upload answered: ").Append(frameCount).Append(" frames x ").Append(leds).Append(" LEDs, interval ").Append(interval)
+            .Append(", ").Append(compressedBytes).Append(" B, ").Append(latencyMs).Append(" ms, first LED ring ");
+        AppendColor(line, frames, 0);
+        for (int fan = 0; fan < HydroShift2Protocol.FanSlots && leds > HydroShift2Protocol.RingLedCount; fan++)
+        {
+            line.Append(" fan").Append(fan + 1).Append(' ');
+            AppendColor(line, frames, HydroShift2Protocol.RingLedCount + (fan * HydroShift2Protocol.FanLedCount));
+        }
+        return line.ToString();
+    }
+
+    private static void AppendColor(System.Text.StringBuilder line, ReadOnlySpan<byte> frames, int led)
+    {
+        var at = led * 3;
+        line.Append('#').Append(frames[at].ToString("X2")).Append(frames[at + 1].ToString("X2")).Append(frames[at + 2].ToString("X2"));
+    }
+
     /// <summary>
     /// Sets the ring, and the fans after it, to an animation the firmware loops (packed RGB frames
     /// of the ring's LEDs, then every fan slot's when any fan is known; interval in firmware
@@ -200,10 +233,23 @@ public sealed class HydroShift2Aio : BackgroundService
     public bool SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks)
     {
         var ledCount = frameCount > 0 ? frames.Length / frameCount / 3 : HydroShift2Protocol.RingLedCount;
+        var still = frameCount == 1;
         lock (_lock)
         {
-            if (_ring is not null && _ringFrames == frameCount && _ringInterval == intervalTicks && _ringLeds == ledCount && frames.SequenceEqual(_ring)) return false;
-            _ring = frames.ToArray();
+            if (still)
+            {
+                // A still is compared by its one frame, so the 30-frame expansion is only built for a change.
+                if (_ringStill && _ring is not null && _ringLeds == ledCount && frames.SequenceEqual(_ring.AsSpan(0, frames.Length))) return false;
+                _ring = ExpandStill(frames);
+                frameCount = HydroShift2Protocol.StillFrames;
+                intervalTicks = HydroShift2Protocol.StillIntervalTicks;
+            }
+            else
+            {
+                if (_ring is not null && !_ringStill && _ringFrames == frameCount && _ringInterval == intervalTicks && _ringLeds == ledCount && frames.SequenceEqual(_ring)) return false;
+                _ring = frames.ToArray();
+            }
+            _ringStill = still;
             _ringLeds = ledCount;
             _ringFrames = frameCount;
             _ringInterval = intervalTicks;
@@ -486,10 +532,7 @@ public sealed class HydroShift2Aio : BackgroundService
         _ringRefusedLogged = false;
         if (sent)
         {
-            if (frames > 1)
-            {
-                ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring upload answered: {frames} frames x {leds} LEDs, interval {interval}, {Environment.TickCount64 - started} ms");
-            }
+            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, Environment.TickCount64 - started, _driver.LastRingCompressedBytes));
             _ringRetryMs = 0;
             _ringBackoffUntil = 0;
             return;

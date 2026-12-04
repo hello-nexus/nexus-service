@@ -400,6 +400,137 @@ public class HydroShift2Tests : IDisposable
         return TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data[..(96 * 3)];
     }
 
+    private static (byte[] Frames, int Count, int Interval, int Leds, int Compressed) DecodeUpload(byte[] upload)
+    {
+        var payload = upload.AsSpan(512).ToArray();
+        var frames = TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data;
+        return (frames, (payload[^4] << 8) | payload[^3], payload[^2], payload[^1], payload.Length - 4);
+    }
+
+    [Fact]
+    public void A_static_colour_from_the_writer_is_thirty_identical_frames_at_the_vendor_interval()
+    {
+        var (writer, aio, pipe, _, _) = WriterWithFans();
+        writer.RunTick();
+        aio.Tick(20_000);
+
+        var (frames, count, interval, leds, compressed) = DecodeUpload(Assert.Single(Uploads(pipe)));
+
+        Assert.Equal(HydroShift2Protocol.StillFrames, count);
+        Assert.Equal(HydroShift2Protocol.StillIntervalTicks, interval);
+        Assert.Equal(96, leds);
+        Assert.Equal(count * leds * 3, frames.Length);
+        for (int f = 1; f < count; f++)
+        {
+            Assert.True(frames.AsSpan(0, leds * 3).SequenceEqual(frames.AsSpan(f * leds * 3, leds * 3)));
+        }
+        Assert.True(compressed < 64, $"a still compresses to {compressed} bytes");
+    }
+
+    [Fact]
+    public void A_single_frame_ring_set_is_sent_as_the_vendor_still_and_dedupes_on_content()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        pipe.Writes.Clear();
+
+        Assert.True(aio.SetRingAnimation(Solid(255, 0, 0), 1, 1));
+        Assert.False(aio.SetRingAnimation(Solid(255, 0, 0), 1, 1));
+        Assert.True(aio.SetRingAnimation(Solid(0, 255, 0), 1, 1));
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(20_000);
+
+        var (frames, count, interval, leds, _) = DecodeUpload(Assert.Single(Uploads(pipe)));
+        Assert.Equal((HydroShift2Protocol.StillFrames, HydroShift2Protocol.StillIntervalTicks, 24), (count, interval, leds));
+        Assert.Equal(0, frames[0]);
+        Assert.Equal(255, frames[1]);
+        Assert.Equal(255, frames[(count - 1) * leds * 3 + 1]);
+    }
+
+    [Fact]
+    public void A_real_multi_frame_loop_is_left_as_it_is_and_a_still_after_it_is_a_change()
+    {
+        var (aio, _) = Attached();
+        var two = Solid(255, 0, 0).Concat(Solid(0, 0, 255)).ToArray();
+
+        Assert.True(aio.SetRingAnimation(two, 2, 140));
+        Assert.False(aio.SetRingAnimation(two, 2, 140));
+        Assert.True(aio.SetRingAnimation(Solid(255, 0, 0), 1, 1));
+        Assert.False(aio.SetRingAnimation(Solid(255, 0, 0), 1, 1));
+        Assert.True(aio.SetRingAnimation(two, 2, 140));
+    }
+
+    [Fact]
+    public void Every_answered_ring_upload_is_logged_with_its_shape_and_first_leds()
+    {
+        var (writer, aio, pipe, _, _) = WriterWithFans();
+        writer.RunTick();
+        aio.Tick(20_000);
+
+        var line = Nexus.Service.Platform.ServiceLog.RecentLines().Split('\n')
+            .Last(l => l.Contains("ring upload answered: 30 frames x 96 LEDs, interval 100"));
+        Assert.Matches(@"\d+ B, \d+ ms, first LED ring #FE0000 fan1 #FE0000 fan2 #FE0000 fan3 #FE0000", line);
+    }
+
+    [Fact]
+    public void The_upload_line_names_the_ring_and_each_fan_first_led()
+    {
+        var frame = new byte[96 * 3];
+        frame[0] = 1;
+        frame[24 * 3 + 1] = 2;
+        frame[48 * 3 + 2] = 3;
+        frame[72 * 3] = 0xAB;
+
+        Assert.Equal("ring upload answered: 1 frames x 96 LEDs, interval 100, 12 B, 7 ms, first LED ring #010000 fan1 #000200 fan2 #000003 fan3 #AB0000",
+            HydroShift2Aio.DescribeUpload(frame, 1, 96, 100, 7, 12));
+        Assert.EndsWith("first LED ring #010000", HydroShift2Aio.DescribeUpload(frame, 1, 24, 100, 7, 12));
+    }
+
+    [Fact]
+    public void Fan_leds_are_a_hub_ring_then_two_parallel_bars_in_the_vendor_gradient_order()
+    {
+        (float U, float V)[] at = Enumerable.Range(0, 24).Select(Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanLedPosition).ToArray();
+
+        // The hub ring's rank along the gradient axis is the vendor capture's rank per LED.
+        var rank = Enumerable.Range(0, 8).Select(i => Enumerable.Range(0, 8).Count(j => at[j].U < at[i].U)).ToArray();
+        Assert.Equal(new[] { 5, 7, 6, 4, 2, 0, 1, 3 }, rank);
+        var hubRadius = Enumerable.Range(0, 8).Select(i => Math.Sqrt(Math.Pow(at[i].U - 0.5, 2) + Math.Pow(at[i].V - 0.5, 2))).ToArray();
+        Assert.All(hubRadius, r => Assert.Equal(hubRadius[0], r, 4));
+        Assert.True(hubRadius[0] < 0.25);
+
+        // Both bars are straight, run the same way, and sit at opposite edges.
+        for (int i = 0; i < 8; i++)
+        {
+            Assert.Equal(at[8 + i].U, at[16 + i].U, 4);
+            Assert.Equal(at[8].V, at[8 + i].V, 4);
+            Assert.Equal(at[16].V, at[16 + i].V, 4);
+            if (i > 0)
+            {
+                Assert.True(at[8 + i].U > at[8 + i - 1].U);
+            }
+        }
+        Assert.Equal(1f, at[8].V + at[16].V, 4);
+        Assert.NotEqual(at[8].V, at[16].V);
+    }
+
+    [Fact]
+    public void Fans_sit_in_a_row_with_the_last_slot_first_where_the_vendor_gradient_starts()
+    {
+        var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hs2-layout-" + Guid.NewGuid().ToString("N") + ".json");
+        _tempFiles.Add(path);
+        var (aio, pipe) = Attached();
+        pipe.ParamsHex = ThreeFanParamsHex;
+        aio.Tick(10_000);
+        aio.Tick(11_500);
+        var provider = new Nexus.Service.Lighting.HydroShift2LightingDeviceProvider(aio, new TestableConfigStore(path), new Nexus.Service.Lighting.Np50IdentifyTracker());
+
+        var x = Enumerable.Range(0, 3)
+            .Select(slot => provider.BuildFrames(0).Single(f => f.Id == Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.FanZoneId(slot)).X)
+            .ToArray();
+
+        Assert.True(x[2] < x[1] && x[1] < x[0]);
+    }
+
     [Fact]
     public void An_uncontrolled_fan_with_nothing_remembered_still_uploads_with_its_slot_dark()
     {
@@ -522,7 +653,7 @@ public class HydroShift2Tests : IDisposable
         var upload = Assert.Single(pipe.Writes, w => Decrypt(w)[0] == HydroShift2Protocol.CommandPushRgb);
         var payload = upload.AsSpan(512).ToArray();
         Assert.Equal(HydroShift2Protocol.UploadLedCount(2), payload[^1]);
-        Assert.Equal(frame, TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data);
+        Assert.Equal(HydroShift2Aio.ExpandStill(frame), TinyUz.Decompress(payload.AsSpan(0, payload.Length - 4)).Data);
     }
 
     [Fact]

@@ -290,15 +290,29 @@ public sealed class HydroShift2LightingDeviceProvider :
         return (0.5f + (Radius * (float)Math.Cos(angle)), 0.5f + (Radius * (float)Math.Sin(angle)));
     }
 
-    /// <summary>Where fan LED <paramref name="index"/> sits: evenly round the fan, LED 0 at the top, clockwise. The capture shows the LEDs per fan but not their physical order, so this is a placeholder the LED map editor can refine.</summary>
+    /// <summary>
+    /// Where fan LED <paramref name="index"/> sits, from the vendor rainbow upload: LEDs 0-7 are a small hub
+    /// ring whose index order gives the vendor gradient rank along u, LEDs 8-15 and 16-23 are two
+    /// parallel straight bars at the fan's top and bottom edges, both running the same direction along u.
+    /// </summary>
     internal static (float U, float V) FanLedPosition(int index)
     {
-        const float Radius = 0.42f;
-        var angle = (index / (double)HydroShift2Protocol.FanLedCount * 2.0 * Math.PI) - (Math.PI / 2.0);
-        return (0.5f + (Radius * (float)Math.Cos(angle)), 0.5f + (Radius * (float)Math.Sin(angle)));
+        const int HubLeds = 8;
+        const int BarLeds = 8;
+        const float HubRadius = 0.16f;
+        const float BarMargin = 0.12f;
+        const float BarEdge = 0.1f;
+        if (index < HubLeds)
+        {
+            var angle = ((index * 45.0) - 56.25) * Math.PI / 180.0;
+            return (0.5f + (HubRadius * (float)Math.Cos(angle)), 0.5f + (HubRadius * (float)Math.Sin(angle)));
+        }
+        var bar = (index - HubLeds) / BarLeds;
+        var along = (index - HubLeds) % BarLeds;
+        return (BarMargin + (along * (1f - (2f * BarMargin)) / (BarLeds - 1)), bar == 0 ? BarEdge : 1f - BarEdge);
     }
 
-    /// <summary>A square on the effect canvas so the ring samples a spread of the effect rather than one patch; fans sit in the row the wireless link uses.</summary>
+    /// <summary>A square on the effect canvas so the ring samples a spread of the effect rather than one patch; fans sit in a row with the last fan first, the order the vendor gradient runs.</summary>
     private static (float X, float Y, float W, float H) DefaultLayoutFor(string zoneId) =>
-        FanSlotOf(zoneId) is var slot and >= 0 ? Slv3LightingDeviceProvider.DefaultLayout(slot) : (700f, 340f, 200f, 200f);
+        FanSlotOf(zoneId) is var slot and >= 0 ? Slv3LightingDeviceProvider.DefaultLayout(HydroShift2Protocol.FanSlots - 1 - slot) : (700f, 340f, 200f, 200f);
 }
