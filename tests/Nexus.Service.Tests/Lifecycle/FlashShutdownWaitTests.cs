@@ -52,9 +52,9 @@ public sealed class FlashShutdownWaitTests
     }
 
     [Fact]
-    public void Budgets_CoverEveryDfuStepAndFitPreshutdown()
+    public void Budgets_FitPreshutdownAndKeepTeardownCaps()
     {
-        Assert.True(HostShutdown.FlashWaitBudget > Nexus.Service.Devices.Firmware.DfuUtil.DownloadTimeout * 3 + Nexus.Service.Devices.Firmware.DfuUtil.UploadTimeout * 2);
+        Assert.Equal(TimeSpan.FromMinutes(3), HostShutdown.FlashWaitBudget);
         Assert.True(HostShutdown.PreshutdownTimeout > HostShutdown.FlashWaitBudget + HostShutdown.OsShutdownTeardownBudget);
         Assert.Equal(TimeSpan.FromMilliseconds(1_500), HostShutdown.FastTeardownBudget);
         Assert.Equal(TimeSpan.FromMilliseconds(6_000), HostShutdown.OsShutdownTeardownBudget);

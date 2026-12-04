@@ -736,7 +736,7 @@ end;
 // loopback port; no answer (stopped, older build without the endpoint) means no
 // flash to protect. Budget mirrors HostShutdown.FlashWaitBudget in the service.
 const
-  FlashWaitBudgetMs = 900000;
+  FlashWaitBudgetMs = 180000;
   FlashPollMs = 2000;
 
 function QueryFlashActive(var Active: Boolean): Boolean;

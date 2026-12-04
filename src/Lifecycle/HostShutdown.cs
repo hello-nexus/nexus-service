@@ -32,17 +32,11 @@ public static class HostShutdown
     public static readonly TimeSpan OsShutdownTeardownBudget = TimeSpan.FromMilliseconds(6_000);
 
     /// <summary>Longest a stop, an OS shutdown or an installer waits for a running
-    /// firmware flash before giving up. Derived from the flasher's own caps: a
-    /// flash runs three downloads (image, flag erase, leave) and two uploads
-    /// (verify, flag read-back) through dfu-util, each bounded by its timeout,
-    /// so a stuck dfu-util still ends the flash inside the sum. The extra minutes
-    /// cover bootloader enumeration, the device listing and WinUSB driver staging.
-    /// A real flash finishes far sooner; the wait only runs while a flash is active.</summary>
-    public static readonly TimeSpan FlashWaitBudget =
-        (Devices.Firmware.DfuUtil.DownloadTimeout * 3) + (Devices.Firmware.DfuUtil.UploadTimeout * 2) + TimeSpan.FromMinutes(2);
+    /// firmware flash. A real flash takes about a minute; a stuck one must not hold the machine for long.</summary>
+    public static readonly TimeSpan FlashWaitBudget = TimeSpan.FromMinutes(3);
 
     /// <summary>SCM preshutdown timeout the installer registers: the flash wait plus
-    /// the OS-shutdown teardown, with a minute of slack.</summary>
+    /// the OS-shutdown teardown, with a little slack.</summary>
     public static readonly TimeSpan PreshutdownTimeout =
-        FlashWaitBudget + OsShutdownTeardownBudget + TimeSpan.FromMinutes(1);
+        FlashWaitBudget + OsShutdownTeardownBudget + TimeSpan.FromSeconds(30);
 }
