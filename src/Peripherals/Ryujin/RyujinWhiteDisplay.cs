@@ -192,6 +192,9 @@ internal sealed class RyujinWhiteDisplay
     private bool _inFile;
     private bool _erased;
 
+    /// <summary>True once the begin command of the last upload was sent, so the slot may be erased; stays set when the upload threw.</summary>
+    public bool Erased => _erased;
+
     /// <summary>Best effort: leaves the file operation, whatever state the transfer was in.</summary>
     private void CloseFile()
     {
