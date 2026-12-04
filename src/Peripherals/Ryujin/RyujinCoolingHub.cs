@@ -145,6 +145,18 @@ public sealed class RyujinCoolingHub : IDisposable
         }
     }
 
+    private volatile bool _brightnessRequested;
+
+    /// <summary>A user asked for a brightness; the worker writes it once and the request is spent.</summary>
+    public void NoteBrightnessRequest() => _brightnessRequested = true;
+
+    internal bool TakeBrightnessRequest()
+    {
+        bool had = _brightnessRequested;
+        _brightnessRequested = false;
+        return had;
+    }
+
     private int _readBackBrightness = -1;
 
     /// <summary>The brightness the screen last reported this session; null before it has reported one.</summary>
@@ -183,7 +195,13 @@ public sealed class RyujinCoolingHub : IDisposable
         {
             _device?.Dispose();
             _device = device;
+            if (_productId != productId)
+            {
+                // A result for the other model says nothing about this one.
+                _upload = RyujinUploadState.Idle;
+            }
             _productId = productId;
+            _brightnessRequested = false;
             _firmware = "";
             _readBackBrightness = -1;
             _statusHeld = false;
