@@ -12,7 +12,7 @@ using static Nexus.Service.Widgets.AppActions.AppActionHelpers;
 namespace Nexus.Service.Widgets.AppActions;
 
 /// <summary>Host actions for lighting: read the current sync mode, set it
-/// (none/animate/music/screen/gif). Gated through the manifest's
+/// (none/static/music/screen/media or a shader effect key). Gated through the manifest's
 /// capabilities.dispatch allowlist.</summary>
 public static class LightingActions
 {
@@ -32,6 +32,9 @@ public static class LightingActions
             var mode = Str(args, "mode") ?? Str(args, "sync");
             if (string.IsNullOrEmpty(mode))
                 return Task.FromResult<JsonElement?>(Ack(false, "missing mode"));
+            var gates = services.GetService<Nexus.Service.Lifecycle.FeatureGates>();
+            if (gates is not null && !gates.Lighting)
+                return Task.FromResult<JsonElement?>(Ack(false, "lighting disabled"));
             var l = services.GetRequiredService<ILightingProvider>();
             if (mode is "none" or "off")
             {
@@ -40,7 +43,37 @@ public static class LightingActions
             else
             {
                 mode = Nexus.Service.Lighting.SimplePatternMigration.Normalize(Nexus.Service.Lighting.RemovedSyncModes.Normalize(mode));
+                // Built-in modes and keys are lowercase; custom shader keys match exactly as stored.
+                if (!Nexus.Service.Lighting.Engine.Gpu.ShaderLibrary.IsCustomKey(mode))
+                    mode = mode.ToLowerInvariant();
+                var store = services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+                if (mode == "gif")
+                    return Task.FromResult<JsonElement?>(Ack(false, "gif mode cannot be started from an app"));
+                if (mode == "media" && string.IsNullOrEmpty(store.Load().Lighting.LastMediaId))
+                    return Task.FromResult<JsonElement?>(Ack(false, "no media selected"));
+                var known = mode is "static" or "music" or "screen" or "media"
+                    || Nexus.Service.Lighting.StaticEffectCatalog.Contains(mode)
+                    || Nexus.Service.Lighting.Engine.Gpu.ShaderLibrary.IsKnownKey(mode);
+                if (!known)
+                    return Task.FromResult<JsonElement?>(Ack(false, "unknown mode"));
+                var previous = store.Load().Lighting.Sync;
                 l.SetSync(mode);
+                try
+                {
+                    // SetSync only stores the mode. Start it through the same path a
+                    // profile switch uses so the running engine follows the setting.
+                    Nexus.Service.Lifecycle.LiveEngineSync.ApplyLightingOrThrow(store, l);
+                }
+                catch (Exception ex)
+                {
+                    l.SetSync(previous ?? "none");
+                    return Task.FromResult<JsonElement?>(Ack(false, "could not start mode: " + ex.Message));
+                }
+            }
+            var hub = services.GetService<Nexus.Service.Sockets.MultiplexHub>();
+            if (hub is not null)
+            {
+                Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             }
             return Task.FromResult<JsonElement?>(Ack(true, applied: mode));
         });

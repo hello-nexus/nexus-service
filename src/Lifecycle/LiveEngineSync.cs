@@ -80,6 +80,18 @@ public static class LiveEngineSync
     {
         try
         {
+            ApplyLightingOrThrow(store, lighting);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[live-sync] lighting failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Same engagement as <see cref="ApplyLighting"/> but a start failure propagates, for a caller that must report it.</summary>
+    public static void ApplyLightingOrThrow(IConfigStore store, ILightingProvider lighting)
+    {
+        {
             ApplyPostProcess(store, lighting);
             var s = store.Load().Lighting;
             var sync = (s.Sync ?? "").ToLowerInvariant();
@@ -154,10 +166,6 @@ public static class LiveEngineSync
                     });
                     break;
             }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[live-sync] lighting failed: {ex.Message}");
         }
     }
 
