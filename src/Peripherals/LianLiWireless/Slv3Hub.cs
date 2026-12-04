@@ -1946,6 +1946,7 @@ public sealed partial class Slv3Hub : IDisposable
             intent.NextSendMs = 0;
             intent.Confirmed = true;
             intent.Manual = false;
+            intent.FillRebind = false;
             if (!_lockBound)
             {
                 _intents.Remove(key);
@@ -3634,7 +3635,7 @@ public sealed partial class Slv3Hub : IDisposable
         else
         {
             ServiceLog.Info($"[lianli-wireless] unbind requested for {key}");
-            _intents[key] = new BindIntent(0) { Unbinding = true, Sends = IsWiredOwned(macHex) ? 1 : 0 };
+            _intents[key] = new BindIntent(0) { Unbinding = true, Sends = 1 };
             SendBindFrameLocked(target, 0, unbind: true);
         }
     }

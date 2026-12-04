@@ -937,6 +937,32 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public void After_a_fill_rebind_confirms_a_later_fill_read_is_retaken_through_the_reported_pipe_only()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var wired = true;
+        hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        Garble(fan);
+        Ticks(hub, 4);
+        Assert.NotEmpty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
+        Assert.True(hub.State.Fans[0].BoundToUs);
+
+        wired = false;
+        fan.ListensOnItsPipeOnly = true;
+        Ticks(hub, 3);
+        tx.SentFrames.Clear();
+        Garble(fan);
+        Ticks(hub, 6);
+
+        Assert.NotEmpty(BindFramesAt(tx, 117, 117));
+        Assert.Empty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
+    }
+
+    [Fact]
     public void A_usb_unit_this_hub_unbound_itself_is_not_bound_again_by_a_reset()
     {
         // Two wired units on one slot with the lock off: the hub unbinds the loser for the conflict.
