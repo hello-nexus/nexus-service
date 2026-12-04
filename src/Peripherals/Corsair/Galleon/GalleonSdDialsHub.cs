@@ -67,6 +67,7 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
         public bool HasLast { get; set; }
         public bool Taken { get; set; }
         public bool NeedsRetake { get; set; }
+        public bool ForceRetake { get; set; }
         public long LastSentStamp { get; set; }
         public int Failures { get; set; }
         public int Sends { get; set; }
@@ -228,19 +229,23 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
     }
 
     /// <summary>System resumed from sleep: send autonomous-off again with the next frame.</summary>
-    public void OnSystemResumed() => RequestRetake();
+    public void OnSystemResumed() => RequestRetake("system resumed");
 
     /// <summary>
     /// Windows Dynamic Lighting was switched off: it hands the LampArray back autonomous without
     /// failing any of our writes, so the retake has to come from the event.
     /// </summary>
-    public void OnDynamicLightingReleased() => RequestRetake();
+    public void OnDynamicLightingReleased() => RequestRetake("dynamic lighting released");
 
-    private void RequestRetake()
+    // Outside the shared log budget so a support bundle always shows an event-driven retake.
+    private void RequestRetake(string reason)
     {
         lock (_io)
         {
-            if (_slot is { Taken: true } slot) slot.NeedsRetake = true;
+            if (_slot is not { Taken: true } slot) return;
+            slot.NeedsRetake = true;
+            slot.ForceRetake = true;
+            ServiceLog.Info($"[galleon-sd-dials] {reason}, retaking");
         }
     }
 
@@ -265,18 +270,20 @@ public sealed class GalleonSdDialsHub : IGalleonLightingHub, IDisposable
             if (slot.LastSentStamp != 0)
             {
                 var unchanged = slot.HasLast && frame.SequenceEqual(slot.Last);
-                // A pending retake must not wait out the keep-alive window, the frame is unchanged but the lamps are not ours.
-                if (sinceSent < minGap || (unchanged && !slot.NeedsRetake && sinceSent < KeepAliveMs)) return true;
+                // An event-driven retake must not wait out the keep-alive window: the frame is unchanged but the lamps are not ours. Failure retries keep their pacing.
+                if (sinceSent < minGap || (unchanged && !slot.ForceRetake && sinceSent < KeepAliveMs)) return true;
             }
             try
             {
                 if (!slot.Taken || slot.NeedsRetake)
                 {
                     var ok = slot.Device.SetFeature(LampArrayProtocol.BuildControl(slot.Ids, autonomous: false));
-                    if (slot.Sends < ProbeSends || !ok) Log($"autonomous off ok={ok}");
+                    if (slot.ForceRetake) ServiceLog.Info($"[galleon-sd-dials] autonomous off ok={ok}");
+                    else if (slot.Sends < ProbeSends || !ok) Log($"autonomous off ok={ok}");
                     if (!ok) return RecordFailureLocked(slot, "control");
                     slot.Taken = true;
                     slot.NeedsRetake = false;
+                    slot.ForceRetake = false;
                 }
                 if (!SendColorsLocked(slot, frame)) return RecordFailureLocked(slot, "update");
                 frame.CopyTo(slot.Last);

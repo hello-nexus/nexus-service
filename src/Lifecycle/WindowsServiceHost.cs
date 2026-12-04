@@ -64,6 +64,7 @@ internal static class WindowsServiceHost
     // both signal that the console session may have changed.
     private const uint WTS_CONSOLE_CONNECT = 0x1;
     private const uint WTS_SESSION_LOGON = 0x5;
+    private const uint WTS_SESSION_LOGOFF = 0x6;
     private const uint WTS_SESSION_LOCK = 0x7;
     private const uint WTS_SESSION_UNLOCK = 0x8;
 
@@ -223,6 +224,9 @@ internal static class WindowsServiceHost
     /// <summary>A session took over the physical console (fast user switching); per-session state keyed to the console must follow it.</summary>
     internal static event Action? ConsoleSessionChanged;
 
+    /// <summary>A session is logging off; anything holding a key open in a user hive must close it so the hive can unload.</summary>
+    internal static event Action? SessionLogoff;
+
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvStdcall) })]
     private static uint ControlHandler(uint dwControl, uint dwEventType, IntPtr lpEventData, IntPtr lpContext)
     {
@@ -256,6 +260,11 @@ internal static class WindowsServiceHost
                     try { SessionLogon?.Invoke(); }
                     catch { }
                     try { ConsoleSessionChanged?.Invoke(); }
+                    catch { }
+                }
+                else if (dwEventType == WTS_SESSION_LOGOFF)
+                {
+                    try { SessionLogoff?.Invoke(); }
                     catch { }
                 }
                 else if (dwEventType == WTS_CONSOLE_CONNECT)
