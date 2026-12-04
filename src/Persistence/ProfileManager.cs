@@ -89,8 +89,8 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             // PrimaryProfileId defaults to the active profile so the
-            // day-one default-Shared categories (device and
-            // panels, per the NexusSettings.SharedCategories field initializer) resolve to a
+            // day-one default-Shared category (device, per the
+            // NexusSettings.SharedCategories field initializer) resolves to a
             // valid source. Repaired on every boot in case the Primary was
             // deleted while the service was off.
             _store.Update(s =>
@@ -165,8 +165,7 @@ public sealed partial class ProfileManager : IDisposable
         // it is never overwritten, and the active profile's saved looks go back
         // onto the live panels instead.
         var seededAtBoot = root.PanelsCategorySeeded;
-        var panelsWasShared = root.SharedCategories.Contains(ProfileSharing.Panels);
-        var panelsDefaultApplied = root.PanelsSharedByDefaultApplied;
+        var panelsDefaultApplied = root.PanelsPerProfileDefaultApplied;
         RunSeedStep("panels seed", () =>
         {
             if (!seededAtBoot)
@@ -203,30 +202,24 @@ public sealed partial class ProfileManager : IDisposable
             }
         });
 
-        // Panels defaults to Shared like Device. Installs that predate the
-        // default (or ran an earlier build of the category) get it added
-        // exactly once; the marker keeps a later opt-out from being undone.
-        // Files are written before the marker so a crash in between re-runs
-        // the step. When the seed above just ran it already wrote the files.
-        RunSeedStep("panels share default", () =>
+        // Panels defaults to Per-profile. An install that still has Panels shared (the
+        // previous default) flushes first, while the category is still shared, so every
+        // profile file holds the current live looks, and only then drops the linkage.
+        // Files are written before the marker so a crash in between re-runs the step.
+        // The old marker is set too so a downgrade does not re-add Panels.
+        RunSeedStep("panels per-profile default", () =>
         {
             if (!panelsDefaultApplied)
             {
-                if (seededAtBoot && !panelsWasShared)
+                if (_store.Load().SharedCategories.Contains(ProfileSharing.Panels))
                 {
-                    var live = _store.Load();
-                    foreach (var p in _manifest.Profiles)
-                    {
-                        TryWriteProfile(p.Id, "panels share default", () => UpdateProfileFile(p.Id, new[] { ProfileSharing.Panels }, live));
-                    }
+                    FlushActiveProfile();
                 }
                 _store.Update(s =>
                 {
-                    if (!s.SharedCategories.Contains(ProfileSharing.Panels))
-                    {
-                        s.SharedCategories.Add(ProfileSharing.Panels);
-                    }
+                    s.SharedCategories.Remove(ProfileSharing.Panels);
                     s.PanelsSharedByDefaultApplied = true;
+                    s.PanelsPerProfileDefaultApplied = true;
                 });
             }
         });
