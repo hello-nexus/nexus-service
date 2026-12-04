@@ -123,6 +123,20 @@ public class LightingEngineRenderAheadPinTests
             }
         }
 
+        // The engine publishes pin state on its own thread, so a signature read right after an edit may still be the old one.
+        public async Task<int> SignatureChangesFrom(string[] ids, int before)
+        {
+            var end = Environment.TickCount64 + 5000;
+            while (Environment.TickCount64 < end)
+            {
+                var now = Engine.AheadSignature(ids);
+                if (now != before) return now;
+                await Task.Delay(5);
+            }
+            Assert.Fail("the ahead signature never moved");
+            return before;
+        }
+
         public async Task<bool> BecomesFalse(params string[] ids)
         {
             var end = Environment.TickCount64 + 5000;
@@ -483,5 +497,30 @@ public class LightingEngineRenderAheadPinTests
         rig.Engine.SetEffect(FailingShader(gpu));
         await rig.WaitFrames(60);
         Assert.False(rig.Can("d-1"));
+    }
+
+    [Fact]
+    public async Task The_ahead_signature_moves_when_a_zone_gains_a_pin_or_its_pinned_look_changes()
+    {
+        using var rig = new Rig(new RampEffect());
+        Assert.True(await rig.RollsEventually("d-1"));
+        var ids = new[] { "d-0" };
+        var followsGlobal = rig.Engine.AheadSignature(ids);
+        rig.Pins.Set("d-0", Pin(DevicePinKinds.Animate, "plasma"));
+        var pinned = await rig.SignatureChangesFrom(ids, followsGlobal);
+        rig.Tag = "t2";
+        await rig.SignatureChangesFrom(ids, pinned);
+    }
+
+    [Fact]
+    public async Task The_ahead_signature_of_a_pinned_zone_ignores_the_global_and_other_zones()
+    {
+        using var rig = new Rig(new RampEffect());
+        rig.Pins.Set("d-0", Pin(DevicePinKinds.Animate, "plasma"));
+        Assert.True(await rig.RollsEventually("d-0"));
+        var before = rig.Engine.AheadSignature(new[] { "d-0" });
+        rig.Pins.Set("d-1", Pin(DevicePinKinds.Animate, "plasma"));
+        await rig.WaitFrames(20);
+        Assert.Equal(before, rig.Engine.AheadSignature(new[] { "d-0" }));
     }
 }

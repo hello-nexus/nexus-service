@@ -386,7 +386,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             }
         }
         ReportLoop();
-        var context = LoopContext(settings, blocks, hold, total);
+        var context = LoopContext(settings, blocks, hold, total, ids);
         if (_loopRequest is { } request)
         {
             if (!request.Done.IsSet)
@@ -624,10 +624,12 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     }
 
     /// <summary>What a rendered loop depends on beyond the effect's own parameters, whose changes pause render-ahead and so restart it.</summary>
-    private string LoopContext(NexusSettings settings, Block[] blocks, IReadOnlySet<string> hold, int total)
+    private string LoopContext(NexusSettings settings, Block[] blocks, IReadOnlySet<string> hold, int total, string[] ids)
     {
         var hc = new HashCode();
         hc.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_engine.CurrentEffect));
+        // A pin or the effect's own settings change what a zone shows without replacing the effect object.
+        hc.Add(_engine.AheadSignature(ids));
         hc.Add(LoopMasterBrightness(settings));
         hc.Add(total);
         foreach (var block in blocks)

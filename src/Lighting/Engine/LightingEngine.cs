@@ -1584,6 +1584,18 @@ public sealed partial class LightingEngine : IDisposable
         return acc;
     }
 
+    /// <summary>
+    /// Digest of everything a render-ahead of <paramref name="deviceIds"/> shows that is not the effect object itself:
+    /// each zone's pin and the look it resolves to, and the global effect's settings when a zone follows it. It changes
+    /// when a pin is applied, removed or recolored, or the global effect is edited in place, so a loop uploaded to
+    /// hardware knows it is stale.
+    /// </summary>
+    public int AheadSignature(string[] deviceIds)
+    {
+        var sig = PinAheadSig(deviceIds);
+        return NeedsGlobal(deviceIds) ? HashCode.Combine(sig, Volatile.Read(ref _aheadParamsSig)) : sig;
+    }
+
     private void TrackAheadParams(IEffect effect)
     {
         if (effect is not Gpu.ShaderEffect shader)
