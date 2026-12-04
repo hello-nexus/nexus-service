@@ -2993,6 +2993,7 @@ public static class NexusServiceCollectionExtensions
             },
             () => sp.GetRequiredService<Nexus.Service.Panel.DisplayIdentifyService>().IsActive,
             settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings)));
+        services.AddSingleton<Nexus.Service.PerfOverlay.PerfOverlayEditing>();
         services.AddSingleton(sp => new Nexus.Service.PerfOverlay.PerfOverlayFeed(
             sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),
             sp.GetRequiredService<Nexus.Service.Fps.IFpsProvider>(),

@@ -7,7 +7,10 @@ namespace Nexus.Service.Tests.PerfOverlay;
 
 public class PerfOverlayRulesTests
 {
-    private static string[] Ids(IEnumerable<PerfOverlayItem> items) => items.Select(i => i.Id).ToArray();
+    // The ids of the items that are on, in order; the full list is checked through AllIds.
+    private static string[] Ids(IEnumerable<PerfOverlayItem> items) => items.Where(PerfOverlayRules.IsOn).Select(i => i.Id).ToArray();
+
+    private static string[] AllIds(IEnumerable<PerfOverlayItem> items) => items.Select(i => i.Id).ToArray();
 
     private static PerfOverlayItem Item(string id, string show = "number", string? color = null) => new() { Id = id, Show = show, Color = color };
 
@@ -55,7 +58,8 @@ public class PerfOverlayRulesTests
         Assert.Equal(PerfOverlayPresets.DefaultValueColor, s.ValueColor);
         Assert.Equal("#ABCDEF", s.LabelColor);
         Assert.Equal("", s.DisplayId);
-        Assert.Empty(s.Items!);
+        Assert.Empty(Ids(s.Items!));
+        Assert.Equal(PerfOverlayCatalog.All.Length, s.Items!.Count);
         Assert.Equal(PerfOverlayRules.MinScalePercent, PerfOverlayRules.Normalized(new PerfOverlaySettings { ScalePercent = 1 }).ScalePercent);
     }
 
@@ -97,6 +101,8 @@ public class PerfOverlayRulesTests
             },
         });
         Assert.Equal(new[] { "cpu.temp", "gpu.load", "cpu.cores", "ram.used", "gpu.temp", "gpu.clock" }, Ids(s.Items!));
+        Assert.Equal(PerfOverlayCatalog.All.Length, s.Items!.Count);
+        Assert.Equal(AllIds(s.Items).Distinct().Count(), s.Items.Count);
         Assert.Equal("number", s.Items![0].Show);
         Assert.Equal("bar", s.Items[1].Show);
         Assert.Equal("number", s.Items[3].Show);
@@ -111,6 +117,103 @@ public class PerfOverlayRulesTests
         foreach (var m in PerfOverlayCatalog.All)
             Assert.Contains(m.DefaultMode, m.Modes);
         Assert.Equal(PerfOverlayCatalog.All.Length, PerfOverlayCatalog.All.Select(m => m.Id).Distinct().Count());
+    }
+
+    [Fact]
+    public void Missing_catalog_ids_are_appended_off_in_catalog_order_with_their_default_mode()
+    {
+        var s = PerfOverlayRules.Normalized(new PerfOverlaySettings
+        {
+            Items = new List<PerfOverlayItem> { Item("cpu.temp"), Item("fps") },
+        });
+        Assert.Equal(new[] { "cpu.temp", "fps" }, AllIds(s.Items!).Take(2));
+        var rest = s.Items!.Skip(2).ToList();
+        Assert.All(rest, i => Assert.False(i.On));
+        Assert.Equal(PerfOverlayCatalog.All.Select(m => m.Id).Where(id => id is not ("cpu.temp" or "fps")), AllIds(rest));
+        Assert.Equal("graph", rest.Single(i => i.Id == "frametime").Show);
+    }
+
+    [Fact]
+    public void An_explicit_off_flag_is_kept_and_a_missing_flag_reads_as_on()
+    {
+        var s = PerfOverlayRules.Normalized(new PerfOverlaySettings
+        {
+            Items = new List<PerfOverlayItem> { new() { Id = "fps", Show = "number", On = false }, new() { Id = "fps.avg", Show = "number" } },
+        });
+        Assert.Equal(new[] { "fps.avg" }, Ids(s.Items!));
+        Assert.False(s.Items![0].On);
+        Assert.True(s.Items[1].On);
+    }
+
+    [Fact]
+    public void A_list_stored_before_the_on_flag_existed_migrates_with_its_entries_on_and_the_rest_off()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "perf-ovl-onflag-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(path);
+        try
+        {
+            var file = Path.Combine(path, "settings.json");
+            File.WriteAllText(file, "{\"schemaVersion\": " + NexusSettings.CurrentSchemaVersion
+                + ", \"perfOverlay\": {\"preset\":\"fps\",\"items\":[{\"id\":\"fps\",\"show\":\"number\"},{\"id\":\"gpu.temp\",\"show\":\"graph\"}]}}");
+            using var store = new JsonConfigStore(file);
+            var s = PerfOverlayRules.Normalized(store.Load().PerfOverlay);
+            Assert.Equal(new[] { "fps", "gpu.temp" }, Ids(s.Items!));
+            Assert.Equal(PerfOverlayCatalog.All.Length, s.Items!.Count);
+            Assert.Equal("graph", s.Items[1].Show);
+        }
+        finally
+        {
+            try { Directory.Delete(path, recursive: true); } catch { /* best effort */ }
+        }
+    }
+
+    [Fact]
+    public void A_preset_applies_as_its_items_on_in_preset_order_then_every_other_item_off_in_catalog_order()
+    {
+        var s = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "frames" });
+        Assert.Equal(PerfOverlayCatalog.All.Length, s.Items!.Count);
+        Assert.Equal(new[] { "fps", "fps.low1", "fps.avg", "frametime" }, AllIds(s.Items.Take(4)));
+        Assert.All(s.Items.Take(4), i => Assert.True(i.On));
+        Assert.All(s.Items.Skip(4), i => Assert.False(i.On));
+        Assert.Equal(PerfOverlayCatalog.All.Select(m => m.Id).Where(id => !id.StartsWith("fps") && id != "frametime"), AllIds(s.Items.Skip(4)));
+    }
+
+    [Fact]
+    public void Reordering_or_recoloring_off_items_never_marks_a_preset_edited_but_an_on_item_does()
+    {
+        var applied = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "fps" });
+        var reordered = applied.Items!.AsEnumerable().Reverse().ToList();
+        var offOnly = PerfOverlayRoutes.Apply(applied, new PerfOverlaySettingsPatch { Items = reordered });
+        Assert.Equal("fps", Ids(offOnly.Items!).Single());
+        Assert.False(PerfOverlayRules.PresetModified(offOnly));
+
+        var offMode = applied.Items!.Select(i => new PerfOverlayItem { Id = i.Id, Show = i.Show, On = i.On, Color = i.Id == "gpu.fan" ? "#00FF00" : i.Color }).ToList();
+        Assert.False(PerfOverlayRules.PresetModified(PerfOverlayRoutes.Apply(applied, new PerfOverlaySettingsPatch { Items = offMode })));
+
+        var turnedOn = applied.Items!.Select(i => new PerfOverlayItem { Id = i.Id, Show = i.Show, On = i.Id == "gpu.fan" || i.On == true, Color = i.Color }).ToList();
+        Assert.True(PerfOverlayRules.PresetModified(PerfOverlayRoutes.Apply(applied, new PerfOverlaySettingsPatch { Items = turnedOn })));
+    }
+
+    [Fact]
+    public void The_state_block_carries_only_the_on_items_and_the_editing_flag()
+    {
+        var applied = PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "frames", Enabled = true });
+        var state = PerfOverlayRoutes.State(applied, editing: true);
+        Assert.Equal(new[] { "fps", "fps.low1", "fps.avg", "frametime" }, Ids(state.Items));
+        Assert.Equal(4, state.Items.Count);
+        Assert.True(state.Editing);
+        Assert.False(PerfOverlayRoutes.State(applied).Editing);
+    }
+
+    [Fact]
+    public void Saved_presets_keep_only_their_on_items_and_apply_back_in_full()
+    {
+        var saved = PerfOverlayRoutes.SavePreset(PerfOverlayRoutes.Apply(null, new PerfOverlaySettingsPatch { Preset = "frames" }), "Mine", out _);
+        Assert.Equal(4, saved.SavedPresets[0].Config.Items.Count);
+        var again = PerfOverlayRoutes.Apply(PerfOverlayRoutes.Apply(saved, new PerfOverlaySettingsPatch { Preset = "fps" }), new PerfOverlaySettingsPatch { Preset = saved.Preset });
+        Assert.Equal(PerfOverlayCatalog.All.Length, again.Items!.Count);
+        Assert.Equal(new[] { "fps", "fps.low1", "fps.avg", "frametime" }, Ids(again.Items));
+        Assert.False(PerfOverlayRules.PresetModified(again));
     }
 
     // ---- presets
@@ -262,7 +365,7 @@ public class PerfOverlayRulesTests
     {
         var s = PerfOverlayRules.Normalized(new PerfOverlaySettings { ShowGpu = true, ShowCpu = true, Plate = true, Corner = "bottom-left" });
         Assert.Equal("standard", s.Preset);
-        Assert.Equal(PerfOverlayPresets.BuiltIn("standard")!.Items.Count, s.Items!.Count);
+        Assert.Equal(PerfOverlayPresets.BuiltIn("standard")!.Items.Count, Ids(s.Items!).Length);
         Assert.True(s.Plate);
         Assert.Equal("bottom-left", s.Corner);
     }
@@ -300,6 +403,7 @@ public class PerfOverlayRulesTests
         var migrated = PerfOverlayRules.Normalized(new PerfOverlaySettings { ShowGpu = false });
         // A later read of the written config: the legacy flags are gone from it and the list is what counts.
         var again = PerfOverlayRules.Normalized(migrated);
+        Assert.Equal(AllIds(migrated.Items!), AllIds(again.Items!));
         Assert.Equal(Ids(migrated.Items!), Ids(again.Items!));
         Assert.Null(again.ShowGpu);
         var withFlag = PerfOverlayRules.Normalized(new PerfOverlaySettings { ShowGpu = false, Items = new List<PerfOverlayItem> { Item("gpu.load") } });

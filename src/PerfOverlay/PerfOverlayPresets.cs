@@ -27,7 +27,7 @@ public static class PerfOverlayPresets
             var colon = spec[i].IndexOf(':');
             var id = colon < 0 ? spec[i] : spec[i][..colon];
             var mode = colon < 0 ? PerfOverlayCatalog.Find(id)!.DefaultMode : spec[i][(colon + 1)..];
-            items[i] = new PerfOverlayItem { Id = id, Show = mode };
+            items[i] = new PerfOverlayItem { Id = id, Show = mode, On = true };
         }
         return items;
     }

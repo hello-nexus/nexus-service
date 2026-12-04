@@ -62,7 +62,7 @@ public sealed class PerfOverlayFeed
             return response;
 
         response.Game = FocusedIsGame();
-        var items = s.Items!;
+        var items = PerfOverlayRules.OnItems(s.Items);
         var needs = Needs.Of(items);
 
         // Only what a configured item shows is read; an unread list stays null.

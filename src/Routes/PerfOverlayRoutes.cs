@@ -56,6 +56,14 @@ public static class PerfOverlayRoutes
             DeleteNamed(store, id) ? Body(store, feed) : Results.NotFound(Models.ApiResponse.Fail("preset not found")))
             .LocalhostOnly();
 
+        app.MapPost("/perf-overlay/editing", (PerfOverlayEditingBody? body, PerfOverlayEditing editing) =>
+        {
+            if (body is null)
+                return Results.BadRequest(Models.ApiResponse.Fail("editing required"));
+            editing.Set(body.Editing);
+            return Results.Ok(Models.ApiResponse.Ok());
+        }).LocalhostOnly();
+
         // One request per overlay tick.
         app.MapGet("/overlay/perf", (int? frames, HttpContext ctx, PerfOverlayFeed feed, TokenService tokens) =>
         {
@@ -91,7 +99,7 @@ public static class PerfOverlayRoutes
         Results.Json(ToResponse(store.Load().PerfOverlay, feed.Availability()), AppJsonContext.Default.PerfOverlaySettingsResponse);
 
     /// <summary>The perfOverlay block of /overlay/state.</summary>
-    public static PerfOverlayStateDto State(PerfOverlaySettings stored)
+    public static PerfOverlayStateDto State(PerfOverlaySettings stored, bool editing = false)
     {
         var s = PerfOverlayRules.Normalized(stored);
         return new PerfOverlayStateDto
@@ -112,7 +120,8 @@ public static class PerfOverlayRoutes
             PlateColor = s.PlateColor,
             ThresholdColors = s.ThresholdColors,
             GraphSize = s.GraphSize,
-            Items = s.Items!,
+            Items = PerfOverlayRules.OnItems(s.Items),
+            Editing = editing,
         };
     }
 
@@ -156,7 +165,7 @@ public static class PerfOverlayRoutes
         saved = s.SavedPresets.Count < PerfOverlayRules.MaxSavedPresets;
         if (!saved) return s;
         var id = "u-" + Guid.NewGuid().ToString("N");
-        s.SavedPresets.Add(new PerfOverlaySavedPreset { Id = id, Name = name, Config = PerfOverlayRules.LookOf(s) });
+        s.SavedPresets.Add(new PerfOverlaySavedPreset { Id = id, Name = name, Config = PerfOverlayRules.Compact(PerfOverlayRules.LookOf(s)) });
         s.Preset = id;
         return PerfOverlayRules.Normalized(s);
     }

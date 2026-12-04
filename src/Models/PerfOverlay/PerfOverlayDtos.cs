@@ -61,7 +61,10 @@ public sealed class PerfOverlayStateDto
     public string PlateColor { get; set; } = "#000000";
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
+    /// <summary>Only the on items, in order.</summary>
     public List<PerfOverlayItem> Items { get; set; } = new();
+    /// <summary>The Customize modal holds the editing lease: the overlay draws placeholders for items without a reading.</summary>
+    public bool Editing { get; set; }
 }
 
 /// <summary>GET /perf-overlay: the stored settings plus what this machine supports.</summary>
@@ -135,6 +138,12 @@ public sealed class PerfOverlaySettingsPatch
     public string? GraphSize { get; set; }
     /// <summary>Replaces the whole list.</summary>
     public List<PerfOverlayItem>? Items { get; set; }
+}
+
+/// <summary>POST /perf-overlay/editing: the Customize modal's lease heartbeat.</summary>
+public sealed class PerfOverlayEditingBody
+{
+    public bool Editing { get; set; }
 }
 
 /// <summary>POST and PATCH /perf-overlay/presets: the name of the preset to save or rename.</summary>

@@ -104,40 +104,69 @@ public static partial class PerfOverlayRules
         };
     }
 
-    /// <summary>Unknown ids, modes the metric does not allow, and repeats are dropped; the order is kept.</summary>
+    /// <summary>
+    /// The full catalog in the user's order: unknown ids, modes the metric does not allow and repeats are dropped, and every
+    /// catalog id missing from the list is appended off with its default mode. An entry without an on flag reads as on.
+    /// </summary>
     public static List<PerfOverlayItem> NormalizedItems(IEnumerable<PerfOverlayItem?>? items)
     {
         var result = new List<PerfOverlayItem>();
-        if (items is null) return result;
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var item in items)
+        foreach (var item in items ?? Array.Empty<PerfOverlayItem?>())
         {
             if (item is null || PerfOverlayCatalog.Find(item.Id) is not { } metric) continue;
             var mode = string.IsNullOrEmpty(item.Show) ? metric.DefaultMode : item.Show;
             if (Array.IndexOf(metric.Modes, mode) < 0) continue;
             if (!seen.Add(metric.Id)) continue;
-            result.Add(new PerfOverlayItem { Id = metric.Id, Show = mode, Color = Color(item.Color) });
+            result.Add(new PerfOverlayItem { Id = metric.Id, Show = mode, Color = Color(item.Color), On = item.On ?? true });
+        }
+        foreach (var metric in PerfOverlayCatalog.All)
+        {
+            if (seen.Contains(metric.Id)) continue;
+            result.Add(new PerfOverlayItem { Id = metric.Id, Show = metric.DefaultMode, On = false });
         }
         return result;
+    }
+
+    public static bool IsOn(PerfOverlayItem item) => item.On != false;
+
+    /// <summary>The items the overlay shows, in order.</summary>
+    public static List<PerfOverlayItem> OnItems(IEnumerable<PerfOverlayItem>? items)
+    {
+        var result = new List<PerfOverlayItem>();
+        foreach (var item in items ?? Array.Empty<PerfOverlayItem>())
+        {
+            if (IsOn(item)) result.Add(new PerfOverlayItem { Id = item.Id, Show = item.Show, Color = item.Color, On = true });
+        }
+        return result;
+    }
+
+    /// <summary>A look carrying only its on items, the compact form presets are stored and listed in.</summary>
+    public static PerfOverlayLook Compact(PerfOverlayLook look)
+    {
+        var copy = NormalizedLook(look);
+        copy.Items = OnItems(copy.Items);
+        return copy;
     }
 
     /// <summary>"#RRGGBB" upper-cased, or null when <paramref name="value"/> is not one.</summary>
     public static string? Color(string? value) => value is not null && HexColor().IsMatch(value) ? value.ToUpperInvariant() : null;
 
+    /// <summary>Compares everything a preset covers; of the items only the on ones count, so off items never mark a preset edited.</summary>
     public static bool SameLook(PerfOverlayLook a, PerfOverlayLook b)
     {
         if (a.Layout != b.Layout || a.ValueColor != b.ValueColor || a.LabelColor != b.LabelColor || a.Outline != b.Outline
             || a.Plate != b.Plate || a.PlateOpacity != b.PlateOpacity || a.PlateColor != b.PlateColor
-            || a.ThresholdColors != b.ThresholdColors || a.GraphSize != b.GraphSize || a.Items.Count != b.Items.Count)
+            || a.ThresholdColors != b.ThresholdColors || a.GraphSize != b.GraphSize)
         {
             return false;
         }
-        for (var i = 0; i < a.Items.Count; i++)
+        var x = OnItems(a.Items);
+        var y = OnItems(b.Items);
+        if (x.Count != y.Count) return false;
+        for (var i = 0; i < x.Count; i++)
         {
-            if (a.Items[i].Id != b.Items[i].Id || a.Items[i].Show != b.Items[i].Show || a.Items[i].Color != b.Items[i].Color)
-            {
-                return false;
-            }
+            if (x[i].Id != y[i].Id || x[i].Show != y[i].Show || x[i].Color != y[i].Color) return false;
         }
         return true;
     }
@@ -185,7 +214,7 @@ public static partial class PerfOverlayRules
             {
                 continue;
             }
-            result.Add(new PerfOverlaySavedPreset { Id = p.Id, Name = name, Config = NormalizedLook(p.Config) });
+            result.Add(new PerfOverlaySavedPreset { Id = p.Id, Name = name, Config = Compact(p.Config) });
         }
         return result;
     }
@@ -227,7 +256,7 @@ public static partial class PerfOverlayRules
         if (s.Items is null) return false;
         foreach (var item in s.Items)
         {
-            if (PerfOverlayCatalog.IsFpsMetric(item.Id)) return true;
+            if (IsOn(item) && PerfOverlayCatalog.IsFpsMetric(item.Id)) return true;
         }
         return false;
     }

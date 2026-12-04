@@ -32,7 +32,7 @@ public sealed class PerfOverlaySettings
     public string PlateColor { get; set; } = "#000000";
     public bool ThresholdColors { get; set; } = true;
     public string GraphSize { get; set; } = "medium";
-    /// <summary>Null on a config written before the item list existed; the first read derives it from the legacy flags.</summary>
+    /// <summary>The full catalog in the user's order once normalized; null on a config written before the item list existed, which the first read derives from the legacy flags.</summary>
     public List<PerfOverlayItem>? Items { get; set; }
 
     public List<PerfOverlaySavedPreset> SavedPresets { get; set; } = new();
@@ -55,6 +55,8 @@ public sealed class PerfOverlayItem
     public string Show { get; set; } = "number";
     /// <summary>"#RRGGBB"; null draws with the look's value color.</summary>
     public string? Color { get; set; }
+    /// <summary>Whether the overlay shows it. Null (a list written before the flag existed) reads as on.</summary>
+    public bool? On { get; set; }
 }
 
 /// <summary>The fields a preset covers. Never the enable switch, display, capture exclusion, anchor, offsets or scale.</summary>

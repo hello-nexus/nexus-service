@@ -113,6 +113,27 @@ public class PerfOverlayFeedTests
     }
 
     [Fact]
+    public void Off_items_are_not_read_and_do_not_ask_for_fps_capture()
+    {
+        var (feed, fps, store, sensors) = Build();
+        store.Update(s =>
+        {
+            s.PerfOverlay.Enabled = true;
+            s.PerfOverlay.Items = new List<PerfOverlayItem>
+            {
+                new() { Id = "cpu.load", Show = "number", On = false },
+                new() { Id = "fps", Show = "number", On = false },
+                new() { Id = "gpu.load", Show = "number", On = true },
+            };
+        });
+        var r = feed.Read(10);
+        Assert.Equal(new[] { "gpu.load" }, r.Items.Select(i => i.Id));
+        Assert.Equal(0, sensors.CpuSensorReads);
+        Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
+        Assert.Equal(-1, fps.LastGraphFrames);
+    }
+
+    [Fact]
     public void The_clock_and_items_without_a_reading_add_no_entry()
     {
         var (feed, _, store, sensors) = Build();
