@@ -31,6 +31,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private const double LoopFrameMs = LoopIntervalTicks * HydroShift2Protocol.RingTickMs;
     /// <summary>Longest loop: past this an effect that never repeats gets a crossfaded seam.</summary>
     internal const int LoopMaxFrames = 160;
+    /// <summary>Frames rendered after the pre-roll to look for a repeat longer than <see cref="LoopMaxFrames"/>; the longest period found is just under this.</summary>
+    internal const int LoopSearchFrames = 520;
+    /// <summary>Longest decimation of a full-period loop: its interval stays under the tick byte's cap.</summary>
+    private const int LoopMaxStride = 3;
     /// <summary>Frames compared to find where an effect repeats, also the crossfade length.</summary>
     internal const int LoopMatchFrames = 12;
     private const int LoopMinFrames = 8;
@@ -454,7 +458,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
         // The engine renders against Unix-epoch milliseconds.
         var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + LoopLeadMs;
-        var ticks = new long[LoopMatchFrames + LoopMaxFrames];
+        var ticks = new long[LoopMatchFrames + LoopSearchFrames];
         for (int k = 0; k < ticks.Length; k++)
         {
             ticks[k] = start + (long)(k * LoopFrameMs);
@@ -522,6 +526,22 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             raws.Add(raw);
             frames.Add(bytes);
             plainFrames.Add(plainBytes);
+        }
+        if (FitPeriod(raws, frames, plainFrames) is { } whole)
+        {
+            var wholeDriven = (byte[])whole.Frames.Clone();
+            UnorderBlocks(settings, sources, frameBytes, wholeDriven);
+            var wholePlain = (byte[])whole.Plain.Clone();
+            UnorderBlocks(settings, sources, frameBytes, wholePlain);
+            return (whole.Frames, whole.Count, whole.Interval, wholeDriven, wholePlain);
+        }
+        // No full period fits: the loop is searched, and seamed, within the shorter window.
+        const int window = LoopMatchFrames + LoopMaxFrames;
+        if (raws.Count > window)
+        {
+            raws.RemoveRange(window, raws.Count - window);
+            frames.RemoveRange(window, frames.Count - window);
+            plainFrames.RemoveRange(window, plainFrames.Count - window);
         }
         var (packed, count) = FitLoop(raws, frames);
         // The plain copy is never uploaded; it follows the driven loop's decimation frame for frame.
@@ -718,21 +738,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         {
             return (Pack(output, 0, output.Count), output.Count);
         }
-        var diff = new double[body - LoopMatchFrames + 1];
-        var largest = 0.0;
-        for (int length = LoopMinFrames / 2; length < diff.Length; length++)
+        var length = FindRepeat(source, pre, body);
+        if (length > 0)
         {
-            diff[length] = MeanDifference(source, pre, pre + length, LoopMatchFrames);
-            largest = Math.Max(largest, diff[length]);
-        }
-        var still = largest <= LoopMatchTolerance;
-        for (int length = LoopMinFrames; length < diff.Length; length++)
-        {
-            if (diff[length] <= LoopMatchTolerance
-                && (still || diff[length / 2] >= LoopHalfPeriodContrast * Math.Max(diff[length], 1.0)))
-            {
-                return (Pack(output, pre, length), length);
-            }
+            return (Pack(output, pre, length), length);
         }
         var faded = new List<byte[]>(body);
         for (int i = 0; i < body; i++)
@@ -752,6 +761,80 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             faded[body - LoopMatchFrames + i] = blended;
         }
         return (Pack(faded, 0, body), body);
+    }
+
+    /// <summary>The shortest repeat of the frames after the pre-roll, in frames, or 0 when none: every frame it overlaps matches within tolerance, so a hue that steps only while the picture is dark cannot pass as a shorter period, and the half-period differs clearly unless the effect is still.</summary>
+    private static int FindRepeat(IReadOnlyList<byte[]> source, int pre, int body)
+    {
+        var diff = new double[body - LoopMatchFrames + 1];
+        var largest = 0.0;
+        for (int length = LoopMinFrames / 2; length < diff.Length; length++)
+        {
+            diff[length] = MeanDifference(source, pre, pre + length, body - length);
+            largest = Math.Max(largest, diff[length]);
+        }
+        var still = largest <= LoopMatchTolerance;
+        for (int length = LoopMinFrames; length < diff.Length; length++)
+        {
+            if (diff[length] <= LoopMatchTolerance
+                && (still || diff[length / 2] >= LoopHalfPeriodContrast * Math.Max(diff[length], 1.0)))
+            {
+                // The tolerance admits lengths a few frames either side of the true period; its minimum is the period.
+                while (length + 1 < diff.Length && diff[length + 1] < diff[length])
+                {
+                    length++;
+                }
+                return length;
+            }
+        }
+        return 0;
+    }
+
+    /// <summary>A repeat longer than <see cref="LoopMaxFrames"/>, uploaded whole: every frame of the period, at the finest stride that divides it and fits the decompressor, so count times interval is the period. Null when there is none or it cannot fit.</summary>
+    internal static (byte[] Frames, byte[] Plain, int Count, byte Interval)? FitPeriod(
+        IReadOnlyList<byte[]> source, IReadOnlyList<byte[]> output, IReadOnlyList<byte[]> plain)
+    {
+        const int pre = LoopMatchFrames;
+        var body = output.Count - pre;
+        if (body < LoopMatchFrames + LoopMinFrames)
+        {
+            return null;
+        }
+        var period = FindRepeat(source, pre, body);
+        if (period <= LoopMaxFrames || period > ushort.MaxValue)
+        {
+            return null;
+        }
+        for (int stride = 1; stride <= LoopMaxStride; stride++)
+        {
+            if (period % stride != 0)
+            {
+                continue;
+            }
+            var count = period / stride;
+            var packed = PackStrided(output, pre, count, stride);
+            try
+            {
+                TinyUz.Compress(packed);
+            }
+            catch (InvalidOperationException)
+            {
+                continue;
+            }
+            return (packed, PackStrided(plain, pre, count, stride), count, (byte)(LoopIntervalTicks * stride));
+        }
+        return null;
+    }
+
+    private static byte[] PackStrided(IReadOnlyList<byte[]> frames, int first, int count, int stride)
+    {
+        var size = frames[first].Length;
+        var packed = new byte[count * size];
+        for (int k = 0; k < count; k++)
+        {
+            frames[first + (k * stride)].CopyTo(packed, k * size);
+        }
+        return packed;
     }
 
     internal static (byte[] Frames, int Count) FitLoop(IReadOnlyList<byte[]> frames) => FitLoop(frames, frames);

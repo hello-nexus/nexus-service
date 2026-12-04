@@ -31,6 +31,54 @@ public class HydroShift2LoopTests
         Assert.True(HydroShift2LightingFrameWriter.HasSettled(ref pending, ref since, "b", 1_000 + (2 * settle) - 1));
     }
 
+    private const int BreathFrames = 80;
+    private const int BreathHues = 6;
+
+    private static List<byte[]> Breaths(int frames) =>
+        Enumerable.Range(0, HydroShift2LightingFrameWriter.LoopMatchFrames + frames)
+            .Select(f =>
+            {
+                var hue = (f / BreathFrames) % BreathHues;
+                var level = 0.5 - (0.5 * Math.Cos(2 * Math.PI * (f % BreathFrames) / BreathFrames));
+                var frame = new byte[FrameBytes];
+                for (int i = 0; i < FrameBytes; i += 3)
+                {
+                    frame[i + (hue % 3)] = (byte)((hue < 3 ? 100 : 220) * level);
+                }
+                return frame;
+            })
+            .ToList();
+
+    [Fact]
+    public void A_period_longer_than_the_old_window_uploads_whole()
+    {
+        var frames = Breaths(HydroShift2LightingFrameWriter.LoopSearchFrames);
+
+        var built = HydroShift2LightingFrameWriter.BuildLoop(
+            new NexusSettings(), "ring", frames, MasterBrightness.Resolve(new NexusSettings()));
+
+        Assert.Equal(BreathFrames * BreathHues * HydroShift2LightingFrameWriter.LoopIntervalTicks, built.Count * built.Interval);
+        var peaks = Enumerable.Range(0, built.Count)
+            .Select(f => built.Upload.AsSpan(f * FrameBytes, FrameBytes).ToArray())
+            .Select(fr => (Channel: Array.IndexOf(fr, fr.Max()) % 3, Peak: fr.Max()))
+            .Where(p => p.Peak > 0)
+            .GroupBy(p => (p.Channel, p.Peak > 150))
+            .Count();
+        Assert.Equal(BreathHues, peaks);
+    }
+
+    [Fact]
+    public void A_period_longer_than_the_search_window_keeps_the_seamed_loop()
+    {
+        var frames = Breaths(HydroShift2LightingFrameWriter.LoopSearchFrames);
+        var fast = frames.Take(HydroShift2LightingFrameWriter.LoopMatchFrames + 300).ToList();
+
+        var built = HydroShift2LightingFrameWriter.BuildLoop(
+            new NexusSettings(), "ring", fast, MasterBrightness.Resolve(new NexusSettings()));
+
+        Assert.Equal(HydroShift2LightingFrameWriter.LoopMaxFrames, built.Count * (built.Interval / HydroShift2LightingFrameWriter.LoopIntervalTicks));
+    }
+
     [Fact]
     public void A_repeating_effect_loops_on_its_own_period()
     {
