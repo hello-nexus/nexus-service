@@ -57,24 +57,21 @@ public static class LifecycleCommands
 {
     public static Task SendShutdownAsync(HelperRegistry registry, CancellationToken ct = default)
     {
-        var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
-        return conn.SendAsync(
+        return registry.SendToAllAsync(conn => conn.SendAsync(
             type: "helper.shutdown",
             payload: new HelperShutdownPayload(),
             payloadType: AppJsonContext.Default.HelperShutdownPayload,
-            ct: ct);
+            ct: ct));
     }
 
     public static Task NotifyOverlayPrefsChangedAsync(HelperRegistry registry, CancellationToken ct = default)
     {
-        var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
-        return conn.SendAsync(
+        // Each helper relays to the overlay in its own session.
+        return registry.SendToAllAsync(conn => conn.SendAsync(
             type: "overlay.prefsChanged",
             payload: new OverlayPrefsChangedPayload(),
             payloadType: AppJsonContext.Default.OverlayPrefsChangedPayload,
-            ct: ct);
+            ct: ct));
     }
 }
 

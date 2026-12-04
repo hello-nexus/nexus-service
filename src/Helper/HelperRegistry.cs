@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Threading.Tasks;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Helper;
 
@@ -47,14 +48,41 @@ public sealed class HelperRegistry
     /// <summary>The console session's helper, else whichever helper exists (an RDP user has no console helper).</summary>
     public HelperConnection? GetForConsoleOrAny() => ConsolePreference.Pick(GetForConsole(), GetAny);
 
-    /// <summary>
-    /// Returns whichever connection exists. Single-session only: picks the
-    /// only active helper, does not address multi-user.
-    /// </summary>
+    /// <summary>The console session's helper, else whichever helper exists. Per-user surfaces that must reach every signed-in user use <see cref="GetAll"/>.</summary>
     public HelperConnection? GetAny()
     {
-        foreach (var kv in _bySession) return kv.Value;
-        return null;
+        var console = ActiveConsoleSessionId();
+        var picked = ConsolePreference.PickForConsole(_bySession, console);
+        if (_bySession.Count > 1) LogPickChange(picked, console);
+        return picked;
+    }
+
+    private int _lastPickedSession = int.MinValue;
+    private int _lastPickConsole = int.MinValue;
+
+    /// <summary>Two-user diagnostics: one line each time the routed helper or the console session changes, not per call.</summary>
+    private void LogPickChange(HelperConnection? picked, int console)
+    {
+        var session = picked?.SessionId ?? -2;
+        if (session == _lastPickedSession && console == _lastPickConsole) return;
+        _lastPickedSession = session;
+        _lastPickConsole = console;
+        ServiceLog.Info($"[helper-registry] routed calls go to session {session} (console session {console}, {_bySession.Count} helpers connected)");
+    }
+
+    /// <summary>
+    /// Sends to every connected helper, for per-user surfaces (tray icon state, profile list, lifecycle) that each
+    /// signed-in user owns. One helper failing does not stop the others; the first failure is rethrown after all finish.
+    /// </summary>
+    public async Task SendToAllAsync(Func<HelperConnection, Task> send)
+    {
+        var tasks = new System.Collections.Generic.List<Task>();
+        foreach (var conn in _bySession.Values)
+        {
+            try { tasks.Add(send(conn)); }
+            catch (Exception ex) { tasks.Add(Task.FromException(ex)); }
+        }
+        await Task.WhenAll(tasks).ConfigureAwait(false);
     }
 
     internal void Register(HelperConnection conn)
@@ -64,6 +92,7 @@ public sealed class HelperRegistry
             _ = Task.Run(existing.DisposeAsync);
         }
         _bySession[conn.SessionId] = conn;
+        ServiceLog.Info($"[helper-registry] connected session={conn.SessionId} pid={conn.Pid} (console session {ActiveConsoleSessionId()}, {_bySession.Count} helpers connected)");
         Connected?.Invoke(conn);
     }
 
@@ -73,6 +102,7 @@ public sealed class HelperRegistry
         {
             _bySession.TryRemove(conn.SessionId, out _);
         }
+        ServiceLog.Info($"[helper-registry] disconnected session={conn.SessionId} pid={conn.Pid} (console session {ActiveConsoleSessionId()}, {_bySession.Count} helpers remain)");
         Disconnected?.Invoke(conn);
     }
 
