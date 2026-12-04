@@ -35,7 +35,7 @@ public class RyujinWhiteEditionTests
     [Fact]
     public void The_handler_lists_both_ids_and_sees_either_connected()
     {
-        var handler = new RyujinExtremeHandler(new RyujinCoolingHub());
+        var handler = new RyujinExtremeHandler(new RyujinCoolingHub(), new HardwarePresence(new OnlyPidUsb(0x1BCB)));
         Assert.Contains(handler.Identifiers, i => i.ProductId == 0x1ADA);
         Assert.Contains(handler.Identifiers, i => i.ProductId == 0x1BCB);
         Assert.Equal("asus-ryujin-extreme", handler.Id);
@@ -44,16 +44,41 @@ public class RyujinWhiteEditionTests
     }
 
     [Fact]
-    public void Names_follow_the_attached_model()
+    public void Names_follow_the_model_on_the_bus_before_any_connection_check_has_run()
+    {
+        // The device list reads Name before it calls IsConnected, and the startup dump is the first list built.
+        var hub = new RyujinCoolingHub();
+        Assert.Equal("ASUS ROG Ryujin III Extreme", new RyujinExtremeHandler(hub, new HardwarePresence(new OnlyPidUsb(0x1BCB))).Name);
+        Assert.Equal("ASUS ROG Ryujin III White Edition", new RyujinExtremeHandler(hub, new HardwarePresence(new OnlyPidUsb(0x1ADA))).Name);
+        Assert.Equal("ASUS ROG Ryujin III Extreme", new RyujinExtremeHandler(hub, new HardwarePresence(new OnlyPidUsb(0x1BCB, 0x1ADA))).Name);
+        hub.Attach(new RyujinDeviceFake(), RyujinCoolingProtocol.ProductIdWhite);
+        Assert.Equal("ASUS ROG Ryujin III White Edition", new RyujinExtremeHandler(hub, new HardwarePresence(new OnlyPidUsb(0x1BCB))).Name);
+        hub.Detach();
+    }
+
+    [Fact]
+    public void The_device_list_names_a_white_edition_on_its_first_build()
+    {
+        var presence = new HardwarePresence(new OnlyPidUsb(0x1ADA));
+        var handler = new RyujinExtremeHandler(new RyujinCoolingHub(), presence);
+        var manager = new DeviceManager(new[] { (IDeviceHandler)handler }, new OnlyPidUsb(0x1ADA), new Nexus.Service.Plugins.PluginProviderRegistry(), new DeviceControlGate(new InMemoryConfigStore()));
+
+        var row = Assert.Single(manager.GetAll());
+
+        Assert.Equal("ASUS ROG Ryujin III White Edition", row.Name);
+        Assert.True(row.Connected);
+    }
+
+    [Fact]
+    public void The_handler_reports_the_firmware_the_cooler_gave()
     {
         var hub = new RyujinCoolingHub();
-        var handler = new RyujinExtremeHandler(hub);
-        Assert.Equal("ASUS ROG Ryujin III Extreme", handler.Name);
-        handler.IsConnected(new List<UsbDeviceEntry> { new() { VendorId = 0x0B05, ProductId = 0x1ADA } });
-        Assert.Equal("ASUS ROG Ryujin III White Edition", handler.Name);
-        hub.Attach(new RyujinDeviceFake(), RyujinCoolingProtocol.ProductIdWhite);
-        Assert.Equal(0x1ADA, hub.ProductId);
-        Assert.Equal("ASUS ROG Ryujin III White Edition", handler.Name);
+        var handler = new RyujinExtremeHandler(hub, new HardwarePresence(new OnlyPidUsb(0x1ADA)));
+        Assert.Equal("", handler.GetFirmwareVersion());
+        hub.SetFirmware("AURJ2-S750-0108");
+        Assert.Equal("AURJ2-S750-0108", handler.GetFirmwareVersion());
+        hub.Attach(new RyujinDeviceFake(), 0x1ADA);
+        Assert.Equal("", handler.GetFirmwareVersion());
         hub.Detach();
     }
 
@@ -100,14 +125,14 @@ public class RyujinWhiteEditionTests
 
     private sealed class OnlyPidUsb : IUsbEnumerator
     {
-        private readonly int _pid;
+        private readonly int[] _pids;
 
-        public OnlyPidUsb(int pid)
+        public OnlyPidUsb(params int[] pids)
         {
-            _pid = pid;
+            _pids = pids;
         }
 
-        public List<UsbDeviceEntry> Enumerate() => new() { new UsbDeviceEntry { VendorId = 0x0B05, ProductId = _pid } };
+        public List<UsbDeviceEntry> Enumerate() => _pids.Select(pid => new UsbDeviceEntry { VendorId = 0x0B05, ProductId = pid }).ToList();
     }
 
     private sealed class OnlyPidEnumerator : IHidEnumerator

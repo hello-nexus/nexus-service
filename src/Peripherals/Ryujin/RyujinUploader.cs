@@ -20,6 +20,12 @@ internal interface IRyujinUploadLink
     void ClearInbound()
     {
     }
+
+    /// <summary>OS error code of the last failed HID write; 0 when none is recorded.</summary>
+    int LastWriteError => 0;
+
+    /// <summary>OS error code of the last failed bulk write; 0 when none is recorded.</summary>
+    int LastBulkError => 0;
 }
 
 internal enum RyujinUploadAbort { None, Cancelled, ControlOff, DeviceFailure }
@@ -300,18 +306,20 @@ internal sealed class RyujinUploader
     }
 }
 
-/// <summary>The real link: HID writes go through the shared write gate, chunks go out on the bulk pipe.</summary>
+/// <summary>The real link: HID writes go through the shared write gate, chunks go out on the bulk pipe (none for a link that only talks HID).</summary>
 internal sealed class RyujinHidBulkLink : IRyujinUploadLink
 {
     private readonly Nexus.Service.Peripherals.Hid.IHidDevice _hid;
-    private readonly Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe _pipe;
+    private readonly Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe? _pipe;
+    private readonly byte _writePipe;
     private readonly Func<byte[]?>? _stashed;
 
-    public RyujinHidBulkLink(Nexus.Service.Peripherals.Hid.IHidDevice hid, Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe pipe, Func<byte[]?>? stashed = null)
+    public RyujinHidBulkLink(Nexus.Service.Peripherals.Hid.IHidDevice hid, Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe? pipe, Func<byte[]?>? stashed = null, byte writePipe = RyujinUploadProtocol.BulkWritePipe)
     {
         _hid = hid;
         _pipe = pipe;
         _stashed = stashed;
+        _writePipe = writePipe;
     }
 
     public bool WriteReport(byte[] report)
@@ -323,7 +331,7 @@ internal sealed class RyujinHidBulkLink : IRyujinUploadLink
     }
 
     public bool WriteChunk(ReadOnlySpan<byte> chunk) =>
-        _pipe.WriteCounted(RyujinUploadProtocol.BulkWritePipe, chunk) == chunk.Length;
+        _pipe is not null && _pipe.WriteCounted(_writePipe, chunk) == chunk.Length;
 
     public int ReadReport(Span<byte> buffer, int timeoutMs)
     {
@@ -336,6 +344,10 @@ internal sealed class RyujinHidBulkLink : IRyujinUploadLink
     }
 
     public void Pause(int ms) => Thread.Sleep(ms);
+
+    public int LastWriteError => _hid.LastWriteError;
+
+    public int LastBulkError => _pipe?.LastWriteError ?? 0;
 
     public void ClearInbound()
     {

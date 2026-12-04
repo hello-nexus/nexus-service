@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using Nexus.Service.Devices.Detection;
 using Nexus.Service.Peripherals.Ryujin;
 
 namespace Nexus.Service.Devices.Handlers;
@@ -11,29 +12,26 @@ namespace Nexus.Service.Devices.Handlers;
 public sealed class RyujinExtremeHandler : IDeviceHandler
 {
     private readonly RyujinCoolingHub _hub;
-    private volatile int _seenProductId = RyujinCoolingProtocol.ProductId;
+    private readonly HardwarePresence _presence;
 
-    public RyujinExtremeHandler(RyujinCoolingHub hub)
+    public RyujinExtremeHandler(RyujinCoolingHub hub, HardwarePresence presence)
     {
         _hub = hub;
+        _presence = presence;
         Identifiers = RyujinCoolingProtocol.ProductIds.Select(pid => new UsbId(RyujinCoolingProtocol.VendorId, pid)).ToArray();
     }
 
     public string Id => RyujinCoolingProtocol.HandlerId;
-    public string Name => "ASUS " + RyujinCoolingProtocol.ModelName(_hub.IsConnected ? _hub.ProductId : _seenProductId);
+    // Read from the bus at the moment of the call. A name remembered from an earlier IsConnected call is
+    // the Extreme's until that call has happened, and the device list reads Name before it.
+    public string Name => "ASUS " + RyujinCoolingProtocol.ModelName(RyujinDisplayProfile.ProductIdInUse(_hub, _presence));
     public string Category => "cooler";
 
     public IReadOnlyList<UsbId> Identifiers { get; }
 
-    public bool IsConnected(IReadOnlyList<UsbDeviceEntry> detectedDevices)
-    {
-        var seen = detectedDevices.FirstOrDefault(d => d.VendorId == RyujinCoolingProtocol.VendorId && RyujinCoolingProtocol.IsSupportedProduct(d.ProductId));
-        if (seen is not null)
-        {
-            _seenProductId = seen.ProductId;
-        }
-        return _hub.IsConnected || seen is not null;
-    }
+    public bool IsConnected(IReadOnlyList<UsbDeviceEntry> detectedDevices) =>
+        _hub.IsConnected
+        || detectedDevices.Any(d => d.VendorId == RyujinCoolingProtocol.VendorId && RyujinCoolingProtocol.IsSupportedProduct(d.ProductId));
 
-    public string GetFirmwareVersion() => "";
+    public string GetFirmwareVersion() => _hub.Firmware;
 }

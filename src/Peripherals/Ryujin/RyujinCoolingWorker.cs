@@ -45,15 +45,19 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     public const string ModeMonitor = "monitor";
     public const string ModeImage = "image";
+
+    /// <summary>The White Edition's counterpart of the monitor layout: Nexus has set nothing, or has put the built-in animation back.</summary>
+    public const string ModeDefault = "default";
     public const string ReasonFailed = "failed";
     public const string ReasonControlOff = "controlOff";
     public const string ReasonBulkUnavailable = "bulkUnavailable";
     public const string ReasonBulkInUse = "bulkInUse";
 
-    /// <summary>Where the encoded AVI of the picked file is kept.</summary>
-    internal static string MediaPath() => Path.Combine(MediaLibrary.DeviceStoreDir("asus-ryujin-extreme"), "media.avi");
+    /// <summary>Where the encoded file of the picked media is kept: an AVI for the Extreme, a GIF for the White Edition.</summary>
+    internal static string MediaPath(RyujinDisplayProfile profile) => Path.Combine(MediaLibrary.DeviceStoreDir("asus-ryujin-extreme"), profile.MediaFileName);
 
-    internal Func<string> MediaFile { get; set; } = MediaPath;
+    /// <summary>Overrides <see cref="MediaPath"/>; a test points it at its own file.</summary>
+    internal Func<string>? MediaFile { get; set; }
 
     /// <summary>Gate decisions made so far; a test waits on it instead of sleeping.</summary>
     internal int GateChecks => Volatile.Read(ref _gateChecks);
@@ -106,7 +110,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 }
 
                 _hub.Attach(device, productId);
-                ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(productId)}\" pid=0x{productId:X4}");
                 try
                 {
                     await RunSessionAsync(stoppingToken).ConfigureAwait(false);
@@ -123,6 +126,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
                     _hub.Detach();
                     ServiceLog.Info("[asus-ryujin-cooling] disconnected");
                 }
+                // A session that ends (a failed first exchange, a cooler that stopped answering) waits one poll
+                // interval like every other path back to this loop, instead of reopening the handle at once.
+                await Task.Delay(ConnectPollMs, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -143,13 +149,25 @@ public sealed class RyujinCoolingWorker : BackgroundService
         _appliedRotation = display.Rotation;
         _appliedCount = RyujinMonitorSensors.NormalizeCount(display.SensorCount);
         _appliedSlots = RyujinMonitorSensors.NormalizeSlots(display.Slots);
-        if (!_hub.Send(RyujinMonitorProtocol.EncodeStartup(Now(), display.Rotation, display.Brightness, _appliedCount)))
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        if (profile.IsWhite)
         {
-            ServiceLog.Warn("[asus-ryujin-cooling] startup sequence write failed");
-            return;
+            if (!StartWhiteSession(display))
+            {
+                return;
+            }
         }
-        ServiceLog.Info("[asus-ryujin-cooling] hardware-monitor layout selected");
-        _appliedMode = ModeMonitor;
+        else
+        {
+            if (!_hub.Send(RyujinMonitorProtocol.EncodeStartup(Now(), display.Rotation, display.Brightness, _appliedCount)))
+            {
+                ServiceLog.Warn($"[asus-ryujin-cooling] startup sequence write failed (Win32 error {_hub.Device?.LastWriteError ?? 0})");
+                return;
+            }
+            ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4}");
+            ServiceLog.Info("[asus-ryujin-cooling] hardware-monitor layout selected");
+            _appliedMode = ModeMonitor;
+        }
 
         int failures = 0;
         long nextCycle = 0;
@@ -181,6 +199,96 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
     }
 
+    private RyujinWhiteDisplay? _whiteHid;
+
+    /// <summary>
+    /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
+    /// The session counts as connected only once the cooler has answered, so a handle that opens but does not
+    /// talk (the cooler re-enumerating) ends here instead of looping through the connect log.
+    /// </summary>
+    private bool StartWhiteSession(RyujinDisplaySettings stored)
+    {
+        var device = _hub.Device;
+        if (device is null)
+        {
+            return false;
+        }
+        _appliedMode = ModeDefault;
+        var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn);
+        var status = white.ReadStatus();
+        if (status is null)
+        {
+            ServiceLog.Warn($"[asus-ryujin-cooling] the cooler did not answer its display status read; not treating it as connected (HID write error {device.LastWriteError})");
+            return false;
+        }
+        ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4}, display status {Convert.ToHexString(status)}");
+        white.LogMode();
+        if (white.ReadFirmware() is { } firmware)
+        {
+            _hub.SetFirmware(firmware);
+            ServiceLog.Info($"[asus-ryujin-cooling] firmware {firmware}");
+        }
+        int onScreen = RyujinWhiteProtocol.Brightness(status);
+        if (onScreen is >= RyujinMonitorProtocol.MinBrightness and <= RyujinMonitorProtocol.MaxBrightness)
+        {
+            // The screen's own setting is the truth; nothing is written at connect.
+            _appliedBrightness = onScreen;
+            if (onScreen != stored.Brightness)
+            {
+                _store.Update(s => s.Devices.RyujinDisplay.Brightness = onScreen);
+            }
+        }
+        else
+        {
+            ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports brightness {onScreen}; left as found until the user sets one");
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// White Edition: plays the stored GIF when the user picked one, and puts the built-in animation back only
+    /// when Nexus had changed it. Nothing is sent otherwise, so a screen set up in Armoury Crate is left alone.
+    /// </summary>
+    private void ApplyWhiteScreenMode(RyujinDisplaySettings wanted, CancellationToken ct)
+    {
+        var white = _whiteHid;
+        if (white is null)
+        {
+            return;
+        }
+        if (wanted.ScreenMode == ModeImage && wanted.MediaSha.Length > 0)
+        {
+            bool uploaded = false;
+            if (wanted.UploadedSha != wanted.MediaSha)
+            {
+                if (wanted.MediaSha == wanted.UploadFailedSha || !UploadMedia(wanted.MediaSha, ct))
+                {
+                    return;
+                }
+                uploaded = true;
+            }
+            if ((uploaded || _appliedMode != ModeImage) && white.PlayStored(PlaySlot()))
+            {
+                _appliedMode = ModeImage;
+                ServiceLog.Info($"[asus-ryujin-cooling] stored-media slot {PlaySlot()} playing, held={(uploaded ? "after upload" : "from an earlier upload")}");
+            }
+            return;
+        }
+        if (_appliedMode == ModeImage && white.PlayDefault())
+        {
+            _appliedMode = ModeDefault;
+        }
+    }
+
+    /// <summary>White Edition: a brightness change is a read, one write of the changed bytes, and a read-back.</summary>
+    private void ApplyWhiteBrightness(RyujinDisplaySettings wanted)
+    {
+        if (_whiteHid is { } white && wanted.Brightness != _appliedBrightness && white.SetBrightness(wanted.Brightness) != RyujinWhiteWrite.Failed)
+        {
+            _appliedBrightness = wanted.Brightness;
+        }
+    }
+
     /// <summary>
     /// Switches between the monitor layout and the stored picture. Flash is written only when the picked file
     /// differs from what the last successful upload left there; a failed upload is not retried until a new pick.
@@ -189,6 +297,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private bool ApplyScreenMode(CancellationToken ct)
     {
         var wanted = _store.Load().Devices.RyujinDisplay;
+        if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+        {
+            ApplyWhiteScreenMode(wanted, ct);
+            return false;
+        }
         if (wanted.ScreenMode == ModeImage && wanted.MediaSha.Length > 0)
         {
             bool uploaded = false;
@@ -229,6 +342,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
     }
 
     private int PlaySlot() => Math.Clamp(_store.Load().Devices.RyujinDisplay.StoredSlot ?? RyujinUploadProtocol.DefaultSlot, 0, 9);
+
+    private IRyujinUploadLink WhiteUploadLink(Nexus.Service.Peripherals.Hid.IHidDevice device, Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe pipe, RyujinDisplayProfile profile) =>
+        new RyujinHidBulkLink(device, pipe, null, profile.BulkWritePipe);
 
     private bool SelectMonitor(RyujinDisplaySettings wanted)
     {
@@ -274,7 +390,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     private bool UploadMediaCore(string sha, CancellationToken ct)
     {
-        var path = MediaFile();
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        var path = MediaFile?.Invoke() ?? MediaPath(profile);
         if (!File.Exists(path))
         {
             RecordFailure(sha, "the encoded file is missing");
@@ -287,7 +404,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         bool denied = false;
-        using var pipe = _bulk?.Open(RyujinCoolingProtocol.VendorId, _hub.ProductId, RyujinUploadProtocol.BulkWritePipe, RyujinUploadProtocol.BulkReadPipe, out denied);
+        using var pipe = _bulk?.Open(RyujinCoolingProtocol.VendorId, _hub.ProductId, profile.BulkWritePipe, profile.BulkReadPipe, out denied);
         var device = _hub.Device;
         if (device is null || pipe is null)
         {
@@ -302,23 +419,36 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         int total = RyujinUploadProtocol.ChunkCount(avi.Length);
-        ServiceLog.Info($"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={RyujinMediaAvi.Width}x{RyujinMediaAvi.Height} (assumed, the device does not report it) bytes={avi.Length}");
+        ServiceLog.Info(profile.IsWhite
+            ? $"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={profile.Width}x{profile.Height} bulk out 0x{profile.BulkWritePipe:X2} in 0x{profile.BulkReadPipe:X2} bytes={avi.Length}"
+            : $"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={profile.Width}x{profile.Height} (assumed, the device does not report it) bytes={avi.Length}");
         _hub.Upload = new RyujinUploadState("uploading", 0, total, "");
-        // The stored-media layout is selected after the upload: the screen must not be playing the file being rewritten, and a fresh select opens the new one.
-        var uploader = new RyujinUploader(new RyujinHidBulkLink(device, pipe, _hub.TakeStashedAck), ServiceLog.Info, ServiceLog.Warn)
-        {
-            Keepalive = KeepaliveDuringUpload,
-            AbortCheck = () => _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None : RyujinUploadAbort.ControlOff,
-        };
         RyujinUploadResult result;
-        _hub.BeginAckCapture();
-        try
+        Func<RyujinUploadAbort> abortCheck = () => _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None : RyujinUploadAbort.ControlOff;
+        Action<int, int> progress = (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, "");
+        if (profile.IsWhite)
         {
-            result = uploader.Upload(avi, (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, ""), ct);
+            // Nothing else is written to the cooler for the length of the transfer: no keepalive, no polls.
+            var white = new RyujinWhiteDisplay(WhiteUploadLink(device, pipe, profile), ServiceLog.Info, ServiceLog.Warn) { AbortCheck = abortCheck };
+            result = white.Upload(avi, PlaySlot(), _store.Load().Devices.RyujinDisplay.UploadedSha.Length > 0, progress, ct);
         }
-        finally
+        else
         {
-            _hub.EndAckCapture();
+            // The stored-media layout is selected after the upload: the screen must not be playing the file being rewritten, and a fresh select opens the new one.
+            var uploader = new RyujinUploader(new RyujinHidBulkLink(device, pipe, _hub.TakeStashedAck), ServiceLog.Info, ServiceLog.Warn)
+            {
+                Keepalive = KeepaliveDuringUpload,
+                AbortCheck = abortCheck,
+            };
+            _hub.BeginAckCapture();
+            try
+            {
+                result = uploader.Upload(avi, progress, ct);
+            }
+            finally
+            {
+                _hub.EndAckCapture();
+            }
         }
         if (!result.Ok)
         {
@@ -365,6 +495,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private bool ApplyDisplayChange()
     {
         var wanted = _store.Load().Devices.RyujinDisplay;
+        if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+        {
+            ApplyWhiteBrightness(wanted);
+            return false;
+        }
         int wantedCount = RyujinMonitorSensors.NormalizeCount(wanted.SensorCount);
         var wantedSlots = RyujinMonitorSensors.NormalizeSlots(wanted.Slots);
         bool sensorsChanged = wantedCount != _appliedCount || !wantedSlots.AsSpan().SequenceEqual(_appliedSlots);
@@ -398,7 +533,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     private IReadOnlyList<byte[]> BuildSensorFrames()
     {
-        if (_appliedMode == ModeImage)
+        if (_appliedMode == ModeImage || !RyujinDisplayProfile.For(_hub.ProductId).HasHardwareMonitor)
         {
             return Array.Empty<byte[]>();
         }

@@ -10,9 +10,10 @@ using Nexus.Service.Rendering;
 
 namespace Nexus.Service.Peripherals.Ryujin;
 
-public readonly record struct RyujinEncodeResult(byte[]? Avi, int Frames, string? Error)
+/// <summary>The encoded file: an AVI for the Extreme, a GIF for the White Edition. Frames is 0 when the encoder did not count them.</summary>
+public readonly record struct RyujinEncodeResult(byte[]? Media, int Frames, string? Error)
 {
-    public bool Ok => Avi is not null;
+    public bool Ok => Media is not null;
 }
 
 /// <summary>Turns an image or GIF into the Extreme's MJPEG AVI: ffmpeg crops and scales to raw frames, turbojpeg compresses each.</summary>
