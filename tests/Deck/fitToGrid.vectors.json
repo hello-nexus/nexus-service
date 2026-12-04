@@ -160,6 +160,96 @@
       "targetKind": "physical",
       "preset": { "pages": [ { "slots": [ { "folder": { "slots": [ { "label": "f0" }, { "label": "f1" }, { "label": "f2" }, { "label": "f3" }, { "label": "f4" } ], "dials": [ { "label": "fd0" } ] } } ] } ] },
       "expected": { "pages": [ { "slots": [ { "folder": { "slots": [ { "label": "f0" }, { "label": "f1" }, { "label": "f2" } ], "dials": [ { "label": "fd0" } ] } }, {}, {}, {} ] } ] }
+    },
+    {
+      "name": "multi_page_4x1_widget_every_page_gets_nav",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"label":"b"}]},{"slots":[{"label":"c"},{"label":"d"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"c"},{"label":"d"},{}]}]}
+    },
+    {
+      "name": "multi_page_4x1_full_first_page_displaces_key",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"}]},{"slots":[{"label":"e"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"d"},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"e"},{},{}]}]}
+    },
+    {
+      "name": "multi_page_2x2_physical_three_pages_middle_has_both",
+      "presetCols": 2,
+      "presetRows": 2,
+      "targetCols": 2,
+      "targetRows": 2,
+      "targetKind": "physical",
+      "preset": {"pages":[{"slots":[{"label":"a"}]},{"slots":[{"label":"b"}]},{"slots":[{"label":"c"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"b"},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"c"},{},{}]}]}
+    },
+    {
+      "name": "multi_page_2x2_widget_full_first_page_displaces_key",
+      "presetCols": 2,
+      "presetRows": 2,
+      "targetCols": 2,
+      "targetRows": 2,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"}]},{"slots":[{"label":"e"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"d"},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"e"},{},{}]}]}
+    },
+    {
+      "name": "multi_page_5x3_widget_full_first_page_displaces_key",
+      "presetCols": 5,
+      "presetRows": 3,
+      "targetCols": 5,
+      "targetRows": 3,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"0"},{"label":"1"},{"label":"2"},{"label":"3"},{"label":"4"},{"label":"5"},{"label":"6"},{"label":"7"},{"label":"8"},{"label":"9"},{"label":"10"},{"label":"11"},{"label":"12"},{"label":"13"},{"label":"14"}]},{"slots":[{"label":"x"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"0"},{"label":"1"},{"label":"2"},{"label":"3"},{"label":"4"},{"label":"5"},{"label":"6"},{"label":"7"},{"label":"8"},{"label":"9"},{"label":"10"},{"label":"11"},{"label":"12"},{"label":"13"},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"14"},{},{},{},{},{},{},{},{},{},{},{},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"x"},{},{},{},{},{},{},{},{},{},{},{},{},{}]}]}
+    },
+    {
+      "name": "multi_page_own_next_key_gets_no_duplicate_next",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"action":{"type":"page","op":"next"}},{"label":"b"}]},{"slots":[{"label":"c"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"action":{"type":"page","op":"next"}},{"label":"b"},{}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"c"},{},{}]}]}
+    },
+    {
+      "name": "multi_page_own_prev_key_gets_no_duplicate_prev_but_still_next",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"}]},{"slots":[{"action":{"type":"page","op":"prev"}},{"label":"c"}]},{"slots":[{"label":"d"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"}},{"label":"c"},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"d"},{},{}]}]}
+    },
+    {
+      "name": "multi_page_folder_keeps_folder_slots_physical",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "physical",
+      "preset": {"pages":[{"slots":[{"folder":{"slots":[{"label":"f0"},{"label":"f1"}]}}]},{"slots":[{"label":"b"}]}]},
+      "expected": {"pages":[{"slots":[{"folder":{"slots":[{"label":"f0"},{"label":"f1"},{}]}},{},{},{"action":{"type":"page","op":"next"},"auto":true}]},{"slots":[{"action":{"type":"page","op":"prev"},"auto":true},{"label":"b"},{},{}]}]}
+    },
+    {
+      "name": "single_page_full_4x1_unchanged",
+      "presetCols": 4,
+      "presetRows": 1,
+      "targetCols": 4,
+      "targetRows": 1,
+      "targetKind": "widget",
+      "preset": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"}]}]},
+      "expected": {"pages":[{"slots":[{"label":"a"},{"label":"b"},{"label":"c"},{"label":"d"}]}]}
     }
   ]
 }

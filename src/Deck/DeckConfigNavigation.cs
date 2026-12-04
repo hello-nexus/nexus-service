@@ -176,16 +176,27 @@ public static class DeckConfigNavigation
         {
             return new DeckConfig();
         }
-        if (presetCols * presetRows == targetKeyCount)
+        // A multi-page deck needs auto nav keys even on its own grid, so only a
+        // single-page deck of the same key count is returned as-is.
+        if (presetCols * presetRows == targetKeyCount && presetDeck.Pages.Count <= 1)
         {
             return presetDeck;
         }
 
         var outPages = new List<DeckPage>();
-        foreach (var page in presetDeck.Pages)
+        // Every page of a multi-page deck reaches its neighbours by tap: prev on
+        // all but the first page, next on all but the last, unless the authored
+        // page already carries its own key for that direction. Fit-time only;
+        // the stored preset never holds these keys. Nav does not wrap (the
+        // first page has no prev, the last no next), same as overflow chunks.
+        var lastPage = presetDeck.Pages.Count - 1;
+        for (var pageIndex = 0; pageIndex < presetDeck.Pages.Count; pageIndex++)
         {
+            var page = presetDeck.Pages[pageIndex];
             var trimmed = TrimTrailingEmpty(page.Slots);
-            foreach (var chunk in ChunkRoot(trimmed, targetKeyCount))
+            var navPrev = pageIndex > 0 && !HasOwnPageKey(page.Slots, "prev");
+            var navNext = pageIndex < lastPage && !HasOwnPageKey(page.Slots, "next");
+            foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, navPrev, navNext))
             {
                 var fitted = chunk.Select(slot => FitSlot(slot, kind, targetKeyCount, depth: 0)).ToList();
                 outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials) });
@@ -223,24 +234,35 @@ public static class DeckConfigNavigation
 
     private static DeckSlot NavKey(string op) => new() { Action = new DeckAction { Type = "page", Op = op }, Auto = true };
 
+    /// <summary>True when a page's root slots already carry their own page key for the given op.</summary>
+    private static bool HasOwnPageKey(List<DeckSlot> slots, string op) =>
+        slots.Any(s => s.Action is { Type: "page" } a && a.Op == op);
+
     /// <summary>
     /// Splits an authored (already trimmed) root slot list into one or more
-    /// fitted pages of exactly targetKeyCount slots each. A list that already
-    /// fits is returned as its own single chunk (padding happens in the
-    /// caller). An overflowing list reserves the last slot of every
-    /// non-final chunk for a "next" key and the first slot of every
-    /// non-initial chunk for a "prev" key, per the FitToGrid contract.
+    /// fitted pages of exactly targetKeyCount slots each. Every non-final
+    /// chunk reserves its last slot for a "next" key and every non-initial
+    /// chunk its first slot for a "prev" key, per the FitToGrid contract.
+    /// navPrev / navNext ask for the same reserved keys on the first / last
+    /// chunk even when nothing overflows (a page with neighbours in a
+    /// multi-page deck), displacing content onto an extra chunk when needed.
+    /// A list that needs no nav and already fits is its own single chunk.
     /// </summary>
-    private static List<List<DeckSlot>> ChunkRoot(List<DeckSlot> slots, int targetKeyCount)
+    private static List<List<DeckSlot>> ChunkRoot(List<DeckSlot> slots, int targetKeyCount, bool navPrev, bool navNext)
     {
-        if (slots.Count <= targetKeyCount)
+        if (slots.Count <= targetKeyCount && !navPrev && !navNext)
         {
             return new List<List<DeckSlot>> { slots };
         }
-        // Fewer than 2 keys leaves no room for a nav key; degrade to a flat,
-        // un-navigable split rather than looping forever on a zero-progress chunk.
-        if (targetKeyCount < 2)
+        // Fewer than 3 keys leaves no room for a middle chunk; degrade to a
+        // flat, un-navigable split (matching nexus-web's truncate-below-3
+        // guard in spirit) rather than looping forever on a zero-progress chunk.
+        if (targetKeyCount < 3)
         {
+            if (slots.Count <= targetKeyCount)
+            {
+                return new List<List<DeckSlot>> { slots };
+            }
             var flat = new List<List<DeckSlot>>();
             for (var i = 0; i < slots.Count && flat.Count < MaxFittedPagesPerAuthoredPage; i += targetKeyCount)
             {
@@ -251,36 +273,37 @@ public static class DeckConfigNavigation
 
         var chunks = new List<List<DeckSlot>>();
         var idx = 0;
-        var isFirst = true;
-        while (idx < slots.Count && chunks.Count < MaxFittedPagesPerAuthoredPage)
+        while ((chunks.Count == 0 || idx < slots.Count) && chunks.Count < MaxFittedPagesPerAuthoredPage)
         {
+            var prev = chunks.Count > 0 || navPrev;
             var remaining = slots.Count - idx;
-            var isLast = remaining <= targetKeyCount - 1;
+            var isLast = remaining <= targetKeyCount - (prev ? 1 : 0) - (navNext ? 1 : 0);
+            var take = isLast ? remaining : targetKeyCount - (prev ? 1 : 0) - 1;
+            var chunk = new List<DeckSlot>();
+            if (prev)
+            {
+                chunk.Add(NavKey("prev"));
+            }
+            chunk.AddRange(slots.GetRange(idx, take));
+            idx += take;
+            if (isLast && navNext)
+            {
+                // The next key sits in the last slot, after any blank padding.
+                while (chunk.Count < targetKeyCount - 1)
+                {
+                    chunk.Add(new DeckSlot());
+                }
+                chunk.Add(NavKey("next"));
+            }
+            else if (!isLast)
+            {
+                chunk.Add(NavKey("next"));
+            }
+            chunks.Add(chunk);
             if (isLast)
             {
-                var chunk = new List<DeckSlot>();
-                if (!isFirst)
-                {
-                    chunk.Add(NavKey("prev"));
-                }
-                chunk.AddRange(slots.GetRange(idx, remaining));
-                idx += remaining;
-                chunks.Add(chunk);
+                break;
             }
-            else
-            {
-                var take = isFirst ? targetKeyCount - 1 : targetKeyCount - 2;
-                var chunk = new List<DeckSlot>();
-                if (!isFirst)
-                {
-                    chunk.Add(NavKey("prev"));
-                }
-                chunk.AddRange(slots.GetRange(idx, take));
-                chunk.Add(NavKey("next"));
-                idx += take;
-                chunks.Add(chunk);
-            }
-            isFirst = false;
         }
         return chunks;
     }
