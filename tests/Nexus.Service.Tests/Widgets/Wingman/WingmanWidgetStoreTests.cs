@@ -190,6 +190,18 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     }
 
     [Fact]
+    public void A_widget_that_can_read_the_pc_identity_is_flagged_for_the_page()
+    {
+        _store.Create(null, Spec(s => { s.Dispatch = new List<string> { "displays.list" }; s.Code = WingmanWidgetValidatorTests.GoodCode + "useDispatch();"; }));
+        Assert.False(_store.ToDto(Entry()).ReadsPcIdentity);
+
+        _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Dispatch = new List<string> { "system.specs" }, Code = WingmanWidgetValidatorTests.GoodCode + "useDispatch();" });
+        Assert.True(_store.ToDto(Entry()).ReadsPcIdentity);
+
+        AppEntry Entry() { Assert.True(_registry.TryGet("local.wingman.cpu", out var e)); return e; }
+    }
+
+    [Fact]
     public void Approving_a_name_the_widget_never_requested_does_nothing()
     {
         _store.Create(null, Spec());

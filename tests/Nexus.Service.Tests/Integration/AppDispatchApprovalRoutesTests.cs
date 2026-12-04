@@ -17,12 +17,15 @@ public sealed class AppDispatchApprovalFactory : NexusAppFactory
     public const string WingmanId = "local.wingman.fx";
     public const string LocalId = "com.dev.pending";
     public const string StoreId = "com.store.plain";
+    // A manifest edited by hand, or written under an older and wider ceiling: it declares an action Wingman widgets may no longer run.
+    public const string WideId = "local.wingman.wide";
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "nexus-dispatch-approval-" + Guid.NewGuid().ToString("N"));
 
     public AppDispatchApprovalFactory()
     {
         Write("wingman", WingmanId, "\"dispatch\": [\"system.specs\"]");
+        Write("wingman", WideId, "\"dispatch\": [\"system.specs\", \"system.openUrl\"]");
         // appData is a grant the user has not approved, so the side-loaded app is still waiting.
         Write("local", LocalId, "\"dispatch\": [\"system.specs\"], \"appData\": true");
         Write("user", StoreId, "\"dispatch\": [\"system.specs\"]");
@@ -83,6 +86,17 @@ public sealed class AppDispatchApprovalRoutesTests : IClassFixture<AppDispatchAp
 
         Assert.NotEqual(HttpStatusCode.Forbidden, status);
         Assert.DoesNotContain("approval", error);
+    }
+
+    [Fact]
+    public async Task A_wingman_widget_cannot_run_an_action_outside_the_ceiling_even_when_its_manifest_declares_it()
+    {
+        var outside = await Dispatch(AppDispatchApprovalFactory.WideId, "system.openUrl");
+        var inside = await Dispatch(AppDispatchApprovalFactory.WideId, "system.specs");
+
+        Assert.Equal(HttpStatusCode.Forbidden, outside.Status);
+        Assert.Contains("allowlist", outside.Error);
+        Assert.NotEqual(HttpStatusCode.Forbidden, inside.Status);
     }
 
     [Fact]

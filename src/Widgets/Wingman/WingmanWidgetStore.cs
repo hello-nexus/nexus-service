@@ -192,6 +192,7 @@ public sealed class WingmanWidgetStore
             Requested = new WingmanWidgetCapabilityList { Hosts = state.RequestedHosts.ToList(), Actions = state.RequestedActions.ToList() },
             Approved = new WingmanWidgetCapabilityList { Hosts = state.ApprovedHosts.ToList(), Actions = state.ApprovedActions.ToList() },
             Pending = new WingmanWidgetCapabilityList { Hosts = state.PendingHosts.ToList(), Actions = state.PendingActions.ToList() },
+            ReadsPcIdentity = state.ApprovedActions.Any(a => WingmanWidgetApprovals.IdentityActions.Contains(a)),
             ErrorCount = _errors.Count(entry.Id),
         };
     }

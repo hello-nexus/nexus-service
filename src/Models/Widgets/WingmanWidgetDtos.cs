@@ -26,6 +26,8 @@ public sealed class WingmanWidgetDto
     public WingmanWidgetCapabilityList Approved { get; set; } = new();
     /// <summary>Requested minus approved: inert until the user approves.</summary>
     public WingmanWidgetCapabilityList Pending { get; set; } = new();
+    /// <summary>The widget can read the PC's serial number and Windows product key, so an approved internet host could receive them.</summary>
+    public bool ReadsPcIdentity { get; set; }
     /// <summary>Errors held for the model to read (load and runtime), newest last.</summary>
     public int ErrorCount { get; set; }
 }

@@ -42,12 +42,22 @@ public sealed class WingmanWidgetApprovals
         var requestedActions = Distinct(entry.Manifest.Capabilities.Dispatch, NormalizeAction);
         _store.Load().WingmanWidgetApprovals.TryGetValue(entry.Id, out var record);
         var hosts = record is null ? new List<string>() : requestedHosts.Where(h => record.Hosts.Contains(h, StringComparer.Ordinal)).ToList();
-        return new WingmanWidgetCapabilityState(requestedHosts, requestedActions, hosts, requestedActions);
+        // Whatever the ceiling allows runs without approval; an action outside it (an older, wider ceiling or a hand-edited manifest) never does.
+        var actions = requestedActions.Where(WingmanWidgetValidator.AllowedDispatch.Contains).ToList();
+        return new WingmanWidgetCapabilityState(requestedHosts, requestedActions, hosts, actions);
     }
 
     /// <summary>The net.fetch entries the proxy may honor for this app: the manifest's list for every app except a Wingman widget, which is held to the approved subset.</summary>
     public IReadOnlyList<string> EffectiveHosts(AppEntry entry) =>
         entry.Source == AppInstallPaths.Source.Wingman ? State(entry).ApprovedHosts : entry.Manifest.Capabilities.NetFetch;
+
+    /// <summary>Whether dispatch may run <paramref name="action"/> for this app: it has to be in the manifest, and for a Wingman widget in the action ceiling as well, which is checked again here because the manifest can be older or edited.</summary>
+    public bool IsActionAllowed(AppEntry entry, string action) =>
+        entry.Manifest.Capabilities.Dispatch.Contains(action)
+        && (entry.Source != AppInstallPaths.Source.Wingman || WingmanWidgetValidator.AllowedDispatch.Contains(action));
+
+    /// <summary>Actions that hand the PC's identity to the widget (serial number, Windows product key), which an approved internet host could then receive.</summary>
+    public static readonly IReadOnlyList<string> IdentityActions = new[] { "system.specs" };
 
     /// <summary>Approves the named hosts, or every pending one when <paramref name="all"/>. Names the widget does not request are ignored; actions need no approval.</summary>
     public void Approve(AppEntry entry, IEnumerable<string>? hosts, bool all)
