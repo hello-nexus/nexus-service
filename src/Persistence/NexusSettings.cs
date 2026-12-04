@@ -242,11 +242,10 @@ public sealed class NexusSettings
     public AiIntegrationSettings AiIntegration { get; set; } = new();
 }
 
-/// <summary>Hosts (net.fetch entries) and dispatch actions the user approved for one Wingman-authored widget.</summary>
+/// <summary>Hosts (net.fetch entries) the user approved for one Wingman-authored widget.</summary>
 public sealed class WingmanWidgetApprovalRecord
 {
     public List<string> Hosts { get; set; } = new();
-    public List<string> Actions { get; set; } = new();
 }
 
 /// <summary>

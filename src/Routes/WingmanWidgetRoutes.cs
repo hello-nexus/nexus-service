@@ -36,7 +36,7 @@ public static class WingmanWidgetRoutes
             {
                 return NotFound();
             }
-            approvals.Approve(entry, body?.Hosts, body?.Actions, body?.All ?? false);
+            approvals.Approve(entry, body?.Hosts, body?.All ?? false);
             store.NotifyApprovalChanged(id);
             return Results.Json(store.ToDto(entry), AppJsonContext.Default.WingmanWidgetDto);
         });
@@ -47,7 +47,7 @@ public static class WingmanWidgetRoutes
             {
                 return NotFound();
             }
-            approvals.Revoke(entry, body?.Hosts, body?.Actions, body?.All ?? false);
+            approvals.Revoke(entry, body?.Hosts, body?.All ?? false);
             store.NotifyApprovalChanged(id);
             return Results.Json(store.ToDto(entry), AppJsonContext.Default.WingmanWidgetDto);
         });

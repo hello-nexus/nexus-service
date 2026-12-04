@@ -155,7 +155,7 @@ public partial class WingmanWidgetValidatorTests
         var heads = new[]
         {
             "EXAMPLE 1: sensor ring (a sensor setting picks the reading)\n",
-            "EXAMPLE 2: fetched data plus a control (needs approval for the host and the action)\n",
+            "EXAMPLE 2: fetched data plus a control (the host needs approval, the action does not)\n",
         };
         foreach (var head in heads)
         {

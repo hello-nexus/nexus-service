@@ -13,7 +13,11 @@ public sealed class AppSideLoadConsent
 
     public AppSideLoadConsent(IConfigStore store) => _store = store;
 
-    public static List<string> Requested(AppEntry entry) => AppCapabilityGrants.From(entry.Manifest.Capabilities).ToList();
+    /// <summary>The grants the user is asked to approve for a side-loaded app. Device actions are not among them: a local app runs every action its manifest declares.</summary>
+    public static List<string> Requested(AppEntry entry) =>
+        AppCapabilityGrants.From(entry.Manifest.Capabilities).Where(g => !g.StartsWith(DispatchGrantPrefix, StringComparison.Ordinal)).ToList();
+
+    private const string DispatchGrantPrefix = "dispatch:";
 
     /// <summary>The grants asked for that the user has not approved; empty for an app that is not side-loaded (Wingman widgets have their own per-widget approval).</summary>
     public List<string> Missing(AppEntry entry)
