@@ -19,12 +19,27 @@
   "render": {
     "cellPx": 90,
     "gapPx": 8.1,
+    "viewportMarginPx": 16,
     "dpr": 2,
     "maxRendersPerJob": 12,
-    "timeoutSeconds": 60,
+    "bindTimeoutSeconds": 30,
+    "frameTimeoutSeconds": 20,
+    "mountTimeoutSeconds": 20,
+    "totalTimeoutSeconds": 60,
+    "maxCallSeconds": 150,
     "quietMs": 800,
     "maxSettleMs": 6000,
-    "maxImageBytes": 1048576
+    "maxImageBytes": 1048576,
+    "liveActions": [
+      "screentime.today",
+      "displays.list",
+      "displays.panelVariant",
+      "devices.list",
+      "cooling.state",
+      "lighting.state",
+      "media.nowPlaying",
+      "system.specs"
+    ]
   },
   "sensorFamilies": [
     "cpu",

@@ -432,7 +432,7 @@ public sealed class McpServerHost : IHostedService, IAsyncDisposable
             {
                 writer.WriteStartObject();
                 writer.WriteString("type", "image");
-                writer.WriteString("data", Convert.ToBase64String(image.Data));
+                writer.WriteBase64String("data", image.Data);
                 writer.WriteString("mimeType", image.MimeType);
                 writer.WriteEndObject();
             }

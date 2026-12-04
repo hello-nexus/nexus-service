@@ -43,6 +43,17 @@ public sealed class WingmanAuthoringGate
         }
     }
 
+    /// <summary>Returns renders that were reserved but not spent, such as ones the renderer could not do.</summary>
+    public void RefundRenders(int count)
+    {
+        while (true)
+        {
+            var used = Volatile.Read(ref _rendersUsed);
+            var next = Math.Max(0, used - count);
+            if (Interlocked.CompareExchange(ref _rendersUsed, next, used) == used) return;
+        }
+    }
+
     public int RendersUsed => Volatile.Read(ref _rendersUsed);
 
     public bool Accepts(string? token)

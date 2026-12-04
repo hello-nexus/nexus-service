@@ -887,6 +887,7 @@ public sealed partial class StreamedPanelCoordinator : BackgroundService
         var response = new StreamAssignmentsResponse();
         lock (_lock)
         {
+            AddCaptureAssignments(response);
             if (_renderingPaused) return response;
 
             foreach (var ds in _bySerial.Values)
@@ -909,7 +910,6 @@ public sealed partial class StreamedPanelCoordinator : BackgroundService
                     Touch = ds.Touch is not null,
                 });
             }
-            AddCaptureAssignments(response);
         }
         return response;
     }
@@ -925,7 +925,7 @@ public sealed partial class StreamedPanelCoordinator : BackgroundService
         HttpContext? superseded = null;
         StreamSession? session = null;
         long generation = 0;
-        if (TryBindCapture(sessionId) is { } capture) return capture;
+        if (TryBindCapture(sessionId, ctx) is { } capture) return capture;
         lock (_lock)
         {
             if (_bySessionId.TryGetValue(sessionId, out var ds) && !ds.Session.Closed)
@@ -959,6 +959,7 @@ public sealed partial class StreamedPanelCoordinator : BackgroundService
 
     public void OnIngestClosed(string sessionId, HttpContext ctx)
     {
+        if (OnCaptureIngestClosed(sessionId, ctx)) return;
         lock (_lock)
         {
             if (!_bySessionId.TryGetValue(sessionId, out var ds)) return;

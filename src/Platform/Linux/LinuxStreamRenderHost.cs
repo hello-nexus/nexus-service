@@ -34,6 +34,10 @@ public sealed class LinuxStreamRenderHost : BackgroundService
 
     // Set only when a probe proved a GPU tier; reused by every browser relaunch until it is demoted.
     private static GpuTier? s_tier;
+    private static volatile string? s_unavailableReason;
+
+    /// <summary>Why panels cannot render here (no home for the browser profile, no usable Chromium-family browser), or null.</summary>
+    public static string? UnavailableReason => s_unavailableReason;
     // Software is never cached as an answer; it only pauses probing, so a transient failure heals.
     private static long s_noProbeUntil;
 
@@ -217,6 +221,7 @@ public sealed class LinuxStreamRenderHost : BackgroundService
         if (profileDir is null)
         {
             LogOnce("no-home", $"{Tag} no home directory for the browser profile; panels cannot render");
+            s_unavailableReason = "No home directory exists for the headless browser profile.";
             return false;
         }
         var browser = LinuxBrowsers.FindChromium();
@@ -224,14 +229,17 @@ public sealed class LinuxStreamRenderHost : BackgroundService
         {
             LogOnce("no-browser", $"{Tag} no Chromium-family browser found (Brave, Chrome, Chromium, Edge, Vivaldi); panels cannot render");
             _browserRetryAfter = Environment.TickCount64 + MissingBrowserRetryMs;
+            s_unavailableReason = "No Chromium-family browser (Brave, Chrome, Chromium, Edge, Vivaldi) is installed for the headless renderer.";
             return false;
         }
         if (LinuxBrowsers.FlatpakAppId(browser) is not null)
         {
             LogOnce("flatpak", $"{Tag} {browser} is a Flatpak, which cannot hand the browser its control pipe; install a native package");
             _browserRetryAfter = Environment.TickCount64 + MissingBrowserRetryMs;
+            s_unavailableReason = "The only browser found is a Flatpak, which cannot hand the headless renderer its control pipe; a native package is needed.";
             return false;
         }
+        s_unavailableReason = null;
         try
         {
             _browser = s_tier is { } tier

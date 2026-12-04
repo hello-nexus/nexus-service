@@ -3123,6 +3123,7 @@ public static class NexusServiceCollectionExtensions
                 removePanel: sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRemover>().Remove,
                 isCustomized: sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRemover>().IsCustomized);
             coordinator.ScheduleFollow = sp.GetService<Nexus.Service.Lighting.ScheduleFollow.ScheduleFollowState>();
+            coordinator.RenderUnavailableReason = () => sp.GetService<Nexus.Service.Panel.IOverlayHost>()?.UnavailableReason;
             return coordinator;
         });
         services.AddHostedService(sp =>
@@ -3282,6 +3283,9 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ApplyLightingScenarioTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetStaticColorTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetBrightnessTool>();
+        // The render routes and the dispatch route resolve this in every build; only the tool that starts captures is dev-tools.
+        services.AddSingleton(_ => new Nexus.Service.Panel.Streams.WidgetCaptureSignals(
+            Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.LiveActions));
 #if DEV_TOOLS
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.GetWidgetAuthoringGuideTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.CreateWidgetTool>();
@@ -3292,6 +3296,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.PlaceWidgetTool>();
         services.AddSingleton(sp => new Nexus.Service.Widgets.Wingman.WidgetRenderService(
             sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>(),
+            sp.GetRequiredService<Nexus.Service.Panel.Streams.WidgetCaptureSignals>(),
             Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render));
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.RenderWidgetTool>();
 #endif

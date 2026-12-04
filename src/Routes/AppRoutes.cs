@@ -357,7 +357,7 @@ public static class AppRoutes
             async (AppDispatchRequest body, AppRegistry registry,
                    AppActionRegistry actions, AppDispatchRateLimiter limiter,
                    Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals,
-                   AppSideLoadConsent consent, IServiceProvider services, HttpContext ctx) =>
+                   AppSideLoadConsent consent, Nexus.Service.Panel.Streams.WidgetCaptureSignals captures, IServiceProvider services, HttpContext ctx) =>
         {
             if (!AppIds.IsValid(body.AppId))
             {
@@ -388,6 +388,13 @@ public static class AppRoutes
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' is not registered" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 404);
+            }
+            // A render capture is not the user using the widget: only read actions run, the rest answer with a preview.
+            if (captures.TryGet(body.RenderCapture, out var capture) && capture.SuppressDispatch(body.Action))
+            {
+                using var preview = System.Text.Json.JsonDocument.Parse("{\"preview\":true}");
+                return Results.Json(new AppDispatchResponse { Ok = true, Result = preview.RootElement.Clone() },
+                    AppJsonContext.Default.AppDispatchResponse);
             }
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.

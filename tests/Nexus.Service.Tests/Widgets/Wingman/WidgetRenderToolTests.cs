@@ -18,9 +18,10 @@ public sealed class WidgetRenderToolTests : IDisposable
     private readonly WingmanAuthoringGate _gate = new();
     private readonly WingmanWidgetStore _store;
     private readonly FakeCapturer _capturer = new();
-    private readonly RenderWidgetTool _tool;
     private readonly CreateWidgetTool _create;
-    private readonly WingmanRenderLimits _limits = new() { MaxRendersPerJob = 4, Dpr = 2 };
+    private readonly UpdateWidgetTool _update;
+    private readonly WingmanRenderLimits _limits = WingmanWidgetLimits.Current.Render with { MaxRendersPerJob = 4, Dpr = 2 };
+    private readonly RenderWidgetTool _tool;
 
     public WidgetRenderToolTests()
     {
@@ -30,11 +31,14 @@ public sealed class WidgetRenderToolTests : IDisposable
         var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(wingmanRoot, AppInstallPaths.Source.Wingman) });
         _store = new WingmanWidgetStore(registry, new WingmanWidgetApprovals(config), new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
         _create = new CreateWidgetTool(_gate, _store);
-        _tool = new RenderWidgetTool(_gate, _store, new WidgetRenderService(_capturer, _limits));
-        _capturer.Store = _store;
+        _update = new UpdateWidgetTool(_gate, _store);
+        _tool = NewTool(_limits);
     }
 
     public void Dispose() => _dir.Dispose();
+
+    private RenderWidgetTool NewTool(WingmanRenderLimits limits, IWidgetFrameCapturer? capturer = null) =>
+        new(_gate, _store, new WidgetRenderService(capturer ?? _capturer, new WidgetCaptureSignals(limits.LiveActions), limits));
 
     private async Task CreateWidget(params string[] sizes)
     {
@@ -49,8 +53,8 @@ public sealed class WidgetRenderToolTests : IDisposable
         Assert.False(result.IsError, result.Text);
     }
 
-    private Task<McpToolExecutionResult> Render(object args) =>
-        _tool.ExecuteAsync(JsonSerializer.SerializeToElement(args), CancellationToken.None);
+    private Task<McpToolExecutionResult> Render(object args, RenderWidgetTool? tool = null) =>
+        (tool ?? _tool).ExecuteAsync(JsonSerializer.SerializeToElement(args), CancellationToken.None);
 
     [Fact]
     public async Task Renders_every_declared_size_and_returns_one_png_each()
@@ -67,7 +71,20 @@ public sealed class WidgetRenderToolTests : IDisposable
         var renders = doc.RootElement.GetProperty("renders");
         Assert.Equal("2x2", renders[0].GetProperty("size").GetString());
         Assert.Equal("4x2", renders[1].GetProperty("size").GetString());
-        Assert.Equal(new[] { "widget-render~" + Id + "~2x2", "widget-render~" + Id + "~4x2" }, _capturer.Requests.Select(r => r.PanelDeviceId));
+        Assert.Equal(2, doc.RootElement.GetProperty("renderBudget").GetProperty("used").GetInt32());
+    }
+
+    [Fact]
+    public async Task The_page_is_addressed_by_widget_size_and_the_captures_own_id()
+    {
+        await CreateWidget("2x2");
+
+        await Render(new { id = Id });
+
+        var request = _capturer.Requests.Single();
+        var parts = request.PanelDeviceId.Split('~');
+        Assert.Equal(new[] { "widget-render", Id, "2x2" }, parts[..3]);
+        Assert.Equal(request.Signal.CaptureId, parts[3]);
     }
 
     [Theory]
@@ -75,11 +92,39 @@ public sealed class WidgetRenderToolTests : IDisposable
     [InlineData("2x2", 189, 189)]
     [InlineData("4x2", 385, 189)]
     [InlineData("4x4", 385, 385)]
-    public void A_tile_is_sized_from_the_dashboard_grid_cell_and_gap(string size, int width, int height)
+    public void The_viewport_holds_the_largest_tile_the_grid_draws_plus_a_margin_all_round(string size, int tileWidth, int tileHeight)
     {
-        var css = WidgetRenderService.TileCssSize(size, new WingmanRenderLimits());
+        var margin = 2 * _limits.ViewportMarginPx;
 
-        Assert.Equal((width, height), css);
+        var viewport = WidgetRenderService.ViewportCssSize(size, _limits);
+
+        Assert.Equal((tileWidth + margin, tileHeight + margin), viewport);
+    }
+
+    [Fact]
+    public async Task The_image_is_the_tile_rectangle_the_page_reported_cropped_out_of_the_frame()
+    {
+        await CreateWidget("2x2");
+        _capturer.Tile = new WidgetTileRect(16, 16, 188.1, 188.1);
+
+        var result = await Render(new { id = Id });
+
+        using var doc = JsonDocument.Parse(result.Text);
+        var render = doc.RootElement.GetProperty("renders")[0];
+        Assert.Equal(376, render.GetProperty("width").GetInt32());
+        Assert.Equal(376, render.GetProperty("height").GetInt32());
+        Assert.Equal(376, PngWidth(result.Images![0].Data));
+    }
+
+    [Fact]
+    public async Task Without_a_reported_tile_the_whole_frame_is_returned()
+    {
+        await CreateWidget("2x2");
+
+        var result = await Render(new { id = Id });
+
+        var viewport = WidgetRenderService.ViewportCssSize("2x2", _limits)!.Value;
+        Assert.Equal(StreamedPanelProfile.FramePixels(viewport.Width, 2), PngWidth(result.Images![0].Data));
     }
 
     [Fact]
@@ -169,7 +214,7 @@ public sealed class WidgetRenderToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Only_the_open_jobs_token_is_accepted_over_http()
+    public void Only_the_open_jobs_token_is_accepted_over_http()
     {
         _gate.Close();
         var token = _gate.Open();
@@ -177,11 +222,10 @@ public sealed class WidgetRenderToolTests : IDisposable
         Assert.True(_tool.AcceptsToken(token));
         Assert.False(_tool.AcceptsToken("not-the-token"));
         Assert.False(_tool.AcceptsToken(null));
-        await Task.CompletedTask;
     }
 
     [Fact]
-    public async Task No_renderer_is_an_error_that_says_the_check_could_not_be_done()
+    public async Task No_renderer_is_an_error_that_says_the_check_could_not_be_done_and_costs_no_render()
     {
         await CreateWidget("2x2");
         _capturer.Status = WidgetCaptureStatus.NoRenderer;
@@ -192,40 +236,97 @@ public sealed class WidgetRenderToolTests : IDisposable
         Assert.Null(result.Images);
         Assert.Contains("No renderer available", result.Text);
         Assert.Contains("do not claim", result.Text);
+        Assert.Equal(0, _gate.RendersUsed);
     }
 
     [Fact]
-    public async Task A_renderer_with_no_frame_is_reported_as_timed_out()
+    public async Task A_refusal_carries_the_platforms_own_reason()
     {
         await CreateWidget("2x2");
-        _capturer.Status = WidgetCaptureStatus.TimedOut;
+        _capturer.Status = WidgetCaptureStatus.HostRefused;
+        _capturer.Reason = "No user is signed in at the console.";
 
         var result = await Render(new { id = Id });
 
-        Assert.True(result.IsError);
-        Assert.Contains("no frame", result.Text);
+        Assert.Contains("No user is signed in at the console.", result.Text);
+        Assert.Equal(0, _gate.RendersUsed);
     }
 
     [Fact]
-    public async Task One_size_failing_still_returns_the_others()
+    public async Task After_the_renderer_is_found_unavailable_the_other_sizes_are_skipped_and_refunded()
+    {
+        await CreateWidget("2x2", "4x2", "4x4");
+        _capturer.Status = WidgetCaptureStatus.NoRenderer;
+
+        var result = await Render(new { id = Id });
+
+        Assert.Single(_capturer.Requests);
+        Assert.Equal(0, _gate.RendersUsed);
+        using var doc = JsonDocument.Parse(result.Text);
+        Assert.Contains("Skipped", doc.RootElement.GetProperty("renders")[1].GetProperty("note").GetString());
+    }
+
+    [Fact]
+    public async Task A_timeout_is_refunded_but_the_sizes_that_rendered_are_charged()
     {
         await CreateWidget("2x2", "4x2");
-        _capturer.StatusFor = r => r.CssWidth > 200 ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.Captured;
+        _capturer.StatusFor = r => r.CssWidth > 250 ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.Captured;
 
         var result = await Render(new { id = Id });
 
         Assert.False(result.IsError);
         Assert.Single(result.Images!);
+        Assert.Equal(1, _gate.RendersUsed);
         using var doc = JsonDocument.Parse(result.Text);
         Assert.True(doc.RootElement.GetProperty("renders")[0].GetProperty("rendered").GetBoolean());
         Assert.False(doc.RootElement.GetProperty("renders")[1].GetProperty("rendered").GetBoolean());
     }
 
     [Fact]
-    public async Task A_tile_with_nothing_drawn_is_flagged_empty()
+    public async Task A_widget_that_never_mounts_is_the_authors_problem_and_is_charged()
     {
         await CreateWidget("2x2");
-        _capturer.Painter = (_, _, _) => 0x10;
+        _capturer.Status = WidgetCaptureStatus.NeverMounted;
+
+        var result = await Render(new { id = Id });
+
+        Assert.True(result.IsError);
+        Assert.Contains("never mounted", result.Text);
+        Assert.Equal(1, _gate.RendersUsed);
+    }
+
+    [Fact]
+    public async Task A_call_that_runs_past_its_time_limit_skips_the_sizes_and_refunds_them()
+    {
+        await CreateWidget("2x2", "4x2");
+        var tool = NewTool(_limits with { MaxCallSeconds = 0 });
+
+        var result = await Render(new { id = Id }, tool);
+
+        Assert.True(result.IsError);
+        Assert.Contains("limit", result.Text);
+        Assert.Equal(0, _gate.RendersUsed);
+    }
+
+    [Fact]
+    public async Task A_widget_that_failed_to_mount_still_returns_its_image_with_the_error()
+    {
+        await CreateWidget("2x2");
+        _capturer.Ready = WidgetReadyKind.MountError;
+        _capturer.ReadyDetail = "x is not defined";
+
+        var result = await Render(new { id = Id });
+
+        Assert.False(result.IsError);
+        Assert.Single(result.Images!);
+        Assert.Contains("failed to mount: x is not defined", result.Text);
+    }
+
+    [Fact]
+    public async Task A_tile_with_nothing_drawn_is_flagged_empty_even_with_faint_noise()
+    {
+        await CreateWidget("2x2");
+        _capturer.Painter = (x, y) => (byte)(0x30 + ((x * 7 + y * 13) % 3));
 
         var result = await Render(new { id = Id });
 
@@ -246,11 +347,11 @@ public sealed class WidgetRenderToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Runtime_errors_reported_during_the_render_come_back_and_older_ones_are_cleared()
+    public async Task Errors_of_this_capture_come_back_and_the_users_error_history_is_untouched()
     {
         await CreateWidget("2x2");
-        _store.Errors.Add(Id, new Nexus.Service.Models.Widgets.WingmanWidgetErrorReport { Kind = "worker-error", Message = "stale", Line = 1, Column = 1 });
-        _capturer.OnCapture = () => _store.Errors.Add(Id, new Nexus.Service.Models.Widgets.WingmanWidgetErrorReport { Kind = "worker-error", Message = "x is not defined", Line = 7, Column = 3 });
+        _store.Errors.Add(Id, new Nexus.Service.Models.Widgets.WingmanWidgetErrorReport { Kind = "worker-error", Message = "an older error", Line = 1, Column = 1 });
+        _capturer.OnCapture = r => r.Signal.AddError("worker-error", "x is not defined", 7);
 
         var result = await Render(new { id = Id });
 
@@ -258,15 +359,61 @@ public sealed class WidgetRenderToolTests : IDisposable
         var errors = doc.RootElement.GetProperty("errors");
         Assert.Equal(1, errors.GetArrayLength());
         Assert.Equal("x is not defined", errors[0].GetProperty("message").GetString());
+        Assert.Equal(7, errors[0].GetProperty("line").GetInt32());
+        Assert.Equal("an older error", _store.Errors.Get(Id).Single().Message);
+    }
+
+    [Fact]
+    public async Task Host_actions_the_widget_tried_are_reported_as_not_run()
+    {
+        await CreateWidget("2x2");
+        _capturer.OnCapture = r =>
+        {
+            r.Signal.SuppressDispatch("lighting.setColor");
+            r.Signal.SuppressDispatch("lighting.state");
+        };
+
+        var result = await Render(new { id = Id });
+
+        using var doc = JsonDocument.Parse(result.Text);
+        Assert.Equal(new[] { "lighting.setColor" }, doc.RootElement.GetProperty("attemptedActions").EnumerateArray().Select(e => e.GetString()));
+        Assert.Contains("did not run", doc.RootElement.GetProperty("attemptedActionsNote").GetString());
+    }
+
+    [Fact]
+    public async Task No_attempted_actions_means_no_attempted_actions_field()
+    {
+        await CreateWidget("2x2");
+
+        var result = await Render(new { id = Id });
+
+        using var doc = JsonDocument.Parse(result.Text);
+        Assert.False(doc.RootElement.TryGetProperty("attemptedActions", out _));
+    }
+
+    [Fact]
+    public async Task The_version_reported_is_the_one_after_the_render()
+    {
+        await CreateWidget("2x2");
+        _capturer.OnCapture = _ =>
+        {
+            var update = _update.ExecuteAsync(JsonSerializer.SerializeToElement(new { id = Id, code = WingmanWidgetValidatorTests.GoodCode + "// edit\n" }), CancellationToken.None).GetAwaiter().GetResult();
+            Assert.False(update.IsError, update.Text);
+        };
+
+        var result = await Render(new { id = Id });
+
+        using var doc = JsonDocument.Parse(result.Text);
+        Assert.Equal("1.0.1", doc.RootElement.GetProperty("version").GetString());
     }
 
     [Fact]
     public async Task An_image_over_the_byte_limit_is_not_returned()
     {
         await CreateWidget("2x2");
-        var tool = new RenderWidgetTool(_gate, _store, new WidgetRenderService(_capturer, new WingmanRenderLimits { MaxImageBytes = 100, MaxRendersPerJob = 4 }));
+        var tool = NewTool(_limits with { MaxImageBytes = 100 });
 
-        var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { id = Id }), CancellationToken.None);
+        var result = await Render(new { id = Id }, tool);
 
         Assert.True(result.IsError);
         Assert.Contains("exceeded", result.Text);
@@ -276,9 +423,9 @@ public sealed class WidgetRenderToolTests : IDisposable
     public async Task Without_a_capturer_the_result_is_no_renderer()
     {
         await CreateWidget("2x2");
-        var tool = new RenderWidgetTool(_gate, _store, new WidgetRenderService(null, _limits));
+        var tool = new RenderWidgetTool(_gate, _store, new WidgetRenderService(null, new WidgetCaptureSignals(_limits.LiveActions), _limits));
 
-        var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { id = Id }), CancellationToken.None);
+        var result = await Render(new { id = Id }, tool);
 
         Assert.True(result.IsError);
         Assert.Contains("No renderer available", result.Text);
@@ -291,24 +438,31 @@ public sealed class WidgetRenderToolTests : IDisposable
         Assert.StartsWith("Renders a widget", WingmanToolScope.DescriptionFor(_tool));
     }
 
+    private static int PngWidth(byte[] png) => System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16));
+
     private sealed class FakeCapturer : IWidgetFrameCapturer
     {
-        public WingmanWidgetStore? Store { get; set; }
         public List<WidgetCaptureRequest> Requests { get; } = new();
         public WidgetCaptureStatus Status { get; set; } = WidgetCaptureStatus.Captured;
+        public string? Reason { get; set; }
         public Func<WidgetCaptureRequest, WidgetCaptureStatus>? StatusFor { get; set; }
-        public Action? OnCapture { get; set; }
-        public Func<int, int, int, byte> Painter { get; set; } = (x, y, _) => (byte)((x ^ y) & 0xFF);
+        public Action<WidgetCaptureRequest>? OnCapture { get; set; }
+        public WidgetReadyKind Ready { get; set; } = WidgetReadyKind.Ready;
+        public string? ReadyDetail { get; set; }
+        public WidgetTileRect? Tile { get; set; }
+        public Func<int, int, byte> Painter { get; set; } = (x, y) => (byte)((x ^ y) & 0xFF);
 
         public Task<WidgetCaptureResult> CaptureAsync(WidgetCaptureRequest request, WidgetCaptureTiming timing, CancellationToken ct)
         {
+            ct.ThrowIfCancellationRequested();
             Requests.Add(request);
-            OnCapture?.Invoke();
+            OnCapture?.Invoke(request);
             var status = StatusFor?.Invoke(request) ?? Status;
             if (status != WidgetCaptureStatus.Captured)
             {
-                return Task.FromResult(new WidgetCaptureResult { Status = status });
+                return Task.FromResult(new WidgetCaptureResult { Status = status, Reason = Reason });
             }
+            request.Signal.MarkReady(Ready, ReadyDetail, Tile);
             var w = StreamedPanelProfile.FramePixels(request.CssWidth, request.Dpr);
             var h = StreamedPanelProfile.FramePixels(request.CssHeight, request.Dpr);
             var bgra = new byte[w * h * 4];
@@ -317,7 +471,7 @@ public sealed class WidgetRenderToolTests : IDisposable
                 for (var x = 0; x < w; x++)
                 {
                     var i = (y * w + x) * 4;
-                    bgra[i] = bgra[i + 1] = bgra[i + 2] = Painter(x, y, 0);
+                    bgra[i] = bgra[i + 1] = bgra[i + 2] = Painter(x, y);
                     bgra[i + 3] = 255;
                 }
             }

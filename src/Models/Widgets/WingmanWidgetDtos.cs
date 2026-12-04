@@ -53,6 +53,8 @@ public sealed class WingmanWidgetErrorReport
     public int? Column { get; set; }
     /// <summary>The widget version that failed, so an error from a stale bundle can be told apart.</summary>
     public string? Version { get; set; }
+    /// <summary>Set by a widget render page: the capture this error belongs to.</summary>
+    public string? CaptureId { get; set; }
 }
 
 public sealed class WingmanWidgetErrorEntry
@@ -82,4 +84,22 @@ public sealed class WingmanWidgetsChangedFrame
     public string? RequestId { get; set; }
     /// <summary>Set for <c>place</c>: the size to place it at.</summary>
     public string? Size { get; set; }
+}
+
+/// <summary>What a widget render page reports once the widget mounted (or failed to), with the tile's rectangle in CSS pixels.</summary>
+public sealed class WidgetRenderReadyRequest
+{
+    /// <summary>ready, mount-error or not-found.</summary>
+    public string State { get; set; } = "";
+    public string? Detail { get; set; }
+    public double? TileX { get; set; }
+    public double? TileY { get; set; }
+    public double? TileWidth { get; set; }
+    public double? TileHeight { get; set; }
+}
+
+/// <summary>Why a render host cannot render a capture session.</summary>
+public sealed class WidgetRenderFaultRequest
+{
+    public string Reason { get; set; } = "";
 }
