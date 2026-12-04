@@ -115,6 +115,27 @@ Props are listed as name, then =values for an enum, =kind otherwise; * marks a r
 - PromptDialog(open*=boolean, title*, message, placeholder, initialValue, maxLength=number, confirmLabel, cancelLabel, required=boolean, charset=any|digits|identifier, error; events onValueChange, onConfirm, onCancel): The native one-line text prompt. `open` is controlled by the app; set `error` to reject a confirm.
 - Popover(open*=boolean, trigger*=node, placement=bottom-start|bottom-end|right-start|right-end|top-start|top-end|left-start, ariaLabel, grow=boolean; events onClose) takes children: A card shown beside the `trigger` prop while `open`, kept inside the tile. Its children are the card content.
 
+OBJECT SHAPES (the items of an array prop and the fields of an object prop)
+Field names are exact and a field not listed here does not exist: a tab is { key, label }, never { value, label }. A * field is required. An item missing a required field renders nothing or breaks the component.
+- BrushPoint { t*: number, v*: number } (used by Brush.silhouette)
+- CalendarMonth { year*: number, month*: number } (used by Calendar.month)
+- ChartBand { from*: number, to*: number, tone: tone } (used by Chart.bands)
+- ChartCandle { t: number, o*: number, h*: number, l*: number, c*: number } (used by Chart.series)
+- ChartSeriesInput { values: number[], candles: ChartCandle[], tone: color, area: boolean, x: number[], name: string, mode: line|bar|candle } (used by Chart.series)
+- ChartThreshold { value*: number, tone: tone } (used by Chart.thresholds)
+- ChipGroupOption { key*: string, label: string, disabled: boolean, tooltip: string, ariaLabel: string } (used by ChipGroup.options)
+- CurvePoint { x*: number, y*: number } (used by Curve.points)
+- InfoRow { label*: string, value*: string | number, tone: tone } (used by InfoRows.rows)
+- MediaGridItem { id*: string, name*: string, durationSec: number } (used by MediaGrid.items)
+- NoticeAction { key*: string, label*: string } (used by Notice.actions)
+- SegmentedOption { key*: string, label: string, icon: icon } (used by Segmented.options)
+- SelectOption { value*: string, label*: string, icon: icon, description: string, disabled: boolean, divider: boolean, header: boolean } (used by Select.options)
+- SettingRowState { label*: string, tone: neutral|accent|good|warn } (used by SettingRow.state)
+- SliderMark { value*: number, label*: string, detail: string, tone: color, side: above|below, large: boolean } (used by Slider.marks)
+- StatusRowChip { label*: string, tone: color } (used by StatusRow.chip)
+- TabsTab { key*: string, label*: string, icon: icon, disabled: boolean, tooltip: string, ariaLabel: string } (used by Tabs.tabs)
+- ViewHeaderTab { key*: string, label*: string, disabled: boolean, icon: icon, tooltip: string, ariaLabel: string } (used by ViewHeader.tabs)
+
 ICON NAMES (lowercase, for every icon prop)
 activity alert-circle app-window arrow-down arrow-down-right arrow-left arrow-right arrow-up arrow-up-right battery battery-charging battery-low bell bitcoin bluetooth bookmark calendar camera cart chart check check-circle chevron-down chevron-left chevron-right chevron-up clock cloud cloud-drizzle cloud-fog cloud-lightning cloud-moon cloud-rain cloud-rain-wind cloud-snow cloud-sun coffee coins copy cpu dollar download droplet dumbbell edit external-link eye eye-off fan file film filter flag flame folder gamepad gauge globe hand-helping hard-drive hash headphones heart help-circle home hourglass image info key laptop leaf life-buoy lightbulb line-chart link list lock mail map-pin memory menu message-circle mic mic-off minus monitor monitor-pc moon more music navigation news package-open palette pause phone pie-chart play plug plus power radio refresh rocket rotate-ccw save search server settings share shield skip-back skip-forward smartphone snowflake sparkles square star sticker sun sunrise sunset tag thermometer timer trash trending-down trending-up trophy tv umbrella unlock upload user users video volume volume-off warning wifi wifi-off wind wrench x x-circle zap zoom-in
 
