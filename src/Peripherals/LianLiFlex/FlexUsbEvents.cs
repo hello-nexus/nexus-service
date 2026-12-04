@@ -21,13 +21,16 @@ internal static class FlexUsbEvents
 
     internal static void Dispatch(string symbolicLink)
     {
-        try
+        foreach (var handler in InterfaceChanged?.GetInvocationList() ?? Array.Empty<Delegate>())
         {
-            InterfaceChanged?.Invoke(symbolicLink);
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Warn($"[lianli-flex] USB interface event handler failed: {ex.Message}");
+            try
+            {
+                ((Action<string>)handler)(symbolicLink);
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[lianli-flex] USB interface event handler failed: {ex.Message}");
+            }
         }
     }
 }

@@ -93,4 +93,45 @@ public class FlexReceiverResetTests
             FlexUsbEvents.InterfaceChanged -= Throw;
         }
     }
+
+    private const string CustomerNotifierLink = @"\\?\USB#VID_43A8&PID_0102#a&26b4f73e&0&4#{a5dcbf10-6530-11d2-901f-00c04fb951ed}";
+
+    [Theory]
+    [InlineData(@"\\?\usb#vid_43a8&pid_0102#a&26b4f73e&0&4#{1d4b2365-4749-48ea-b38a-7c6fdddd7e26}", true)]
+    [InlineData(@"\\?\usb#vid_43a8&pid_0102&mi_00#a&26b4f73e&0&4#{1d4b2365-4749-48ea-b38a-7c6fdddd7e26}", false)]
+    [InlineData(@"\\?\usb#vid_43a8&pid_0102#a&26b4f73e&0&5#{1d4b2365-4749-48ea-b38a-7c6fdddd7e26}", false)]
+    public void The_customers_notifier_link_matches_the_setupapi_receiver_path_of_the_same_instance(string receiverPath, bool expected)
+    {
+        var discovery = new FakeFlexDiscovery();
+        discovery.Ports.Add(FakeFlexDiscovery.Tl(receiverPath));
+        var hub = new FlexHub(discovery, _ => new FakeFlexTransport(Mac), new FlexClock().Func, null, _ => { });
+        hub.Refresh();
+        var resets = new List<string>();
+        hub.ReceiverReset += resets.Add;
+
+        hub.NoteUsbInterfaceChange(CustomerNotifierLink);
+
+        Assert.Equal(expected ? new[] { Mac } : System.Array.Empty<string>(), resets);
+    }
+
+    [Fact]
+    public void A_throwing_subscriber_does_not_skip_the_later_ones()
+    {
+        var seen = new List<string>();
+        static void Throw(string _) => throw new System.InvalidOperationException("boom");
+        void Record(string link) => seen.Add(link);
+        FlexUsbEvents.InterfaceChanged += Throw;
+        FlexUsbEvents.InterfaceChanged += Record;
+        try
+        {
+            FlexUsbEvents.Dispatch("x");
+        }
+        finally
+        {
+            FlexUsbEvents.InterfaceChanged -= Throw;
+            FlexUsbEvents.InterfaceChanged -= Record;
+        }
+
+        Assert.Equal(new[] { "x" }, seen);
+    }
 }
