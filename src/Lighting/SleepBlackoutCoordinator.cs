@@ -428,7 +428,7 @@ public sealed class SleepBlackoutCoordinator
     {
         try
         {
-            // Before the blackout, so the restore does not read a black LED buffer.
+            // Ahead of the blackout, while the daemon connection and the live frames are intact.
             _bridge?.RestoreSavedOffForLightingOff();
             var deadline = DateTime.UtcNow + Budget;
             _engine.SetBlackout(true);

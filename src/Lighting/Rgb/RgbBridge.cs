@@ -1019,6 +1019,9 @@ public sealed class RgbBridge : IDisposable
                     ServiceLog.Warn($"[rgb-bridge] saved off on {id} not undone: the controller lists no colors-none mode");
                     continue;
                 }
+                // The effect saved must read black to fall back to the factory cycle, and the daemon saves what is in its LED buffer.
+                var blackLength = _physBuffers.TryGetValue(device.Address, out var live) ? live.Length : device.LedCount;
+                await _controller.PushFrameAsync(device.Address, new RgbColor[blackLength], ct).ConfigureAwait(false);
                 if (!await _controller.SaveModeAsync(device.Address, mode, ct).ConfigureAwait(false))
                 {
                     ServiceLog.Warn($"[rgb-bridge] saved off on {id} not undone: the save was not acknowledged");
@@ -1026,10 +1029,26 @@ public sealed class RgbBridge : IDisposable
                 }
                 _store.Update(st => st.Devices.OffSavedLightingDevices = st.Devices.OffSavedLightingDevices.FindAll(x => x != id));
                 _store.FlushNow();
-                // The save switched the daemon's active mode away from the one Nexus drives.
+                // The save made the restored effect the daemon's active mode; a device Nexus still drives must go back to direct
+                // or every frame replays that effect.
                 lock (_lock)
                 {
                     _directModeApplied.Remove(device.Address);
+                }
+                if (!lightingOff && !OpenRgbZoneSupport.IsFullyUncontrolled(device, settings))
+                {
+                    try
+                    {
+                        await _controller.SetDirectModeAsync(device, ct).ConfigureAwait(false);
+                        lock (_lock)
+                        {
+                            _directModeApplied.Add(device.Address);
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        ServiceLog.Warn($"[rgb-bridge] direct mode after restoring {id} failed: {ex.Message}");
+                    }
                 }
                 restored++;
             }

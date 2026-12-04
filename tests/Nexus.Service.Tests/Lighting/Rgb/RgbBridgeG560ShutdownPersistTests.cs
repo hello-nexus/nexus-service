@@ -14,6 +14,7 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
         public TaskCompletionSource? SaveGate { get; set; }
         public bool SaveResult { get; set; } = true;
         public Action<string>? OnSave { get; set; }
+        public System.Collections.Concurrent.ConcurrentQueue<string> Events { get; } = new();
         public IReadOnlyList<RgbDevice> Devices { get; set; } = Array.Empty<RgbDevice>();
 
         public bool IsConnected => true;
@@ -27,6 +28,7 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
         public async Task<bool> SaveModeAsync(int address, RgbMode mode, CancellationToken ct = default)
         {
             Saves.Enqueue((address, mode.Name));
+            Events.Enqueue("save:" + mode.Name);
             OnSave?.Invoke(mode.Name);
             if (SaveGate is { } gate)
             {
@@ -42,8 +44,20 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
         public Task<bool> TryConnectAsync(CancellationToken ct = default) => Task.FromResult(true);
         public Task DisconnectAsync() => Task.CompletedTask;
         public Task<IReadOnlyList<RgbDevice>> GetDevicesAsync(CancellationToken ct = default) => Task.FromResult(Devices);
-        public Task SetDirectModeAsync(RgbDevice device, CancellationToken ct = default) => Task.CompletedTask;
-        public Task PushFrameAsync(int address, ReadOnlyMemory<RgbColor> colors, CancellationToken ct = default) => Task.CompletedTask;
+        public Task SetDirectModeAsync(RgbDevice device, CancellationToken ct = default)
+        {
+            Events.Enqueue("direct:" + device.Address);
+            return Task.CompletedTask;
+        }
+
+        public Task PushFrameAsync(int address, ReadOnlyMemory<RgbColor> colors, CancellationToken ct = default)
+        {
+            if (colors.Span.IndexOfAnyExcept(default(RgbColor)) < 0)
+            {
+                Events.Enqueue("black:" + address);
+            }
+            return Task.CompletedTask;
+        }
         public Task SetOffAsync(int address, int ledCount, CancellationToken ct = default) => Task.CompletedTask;
         public Task PushZoneFrameAsync(int address, int zoneIndex, ReadOnlyMemory<RgbColor> colors, CancellationToken ct = default) => Task.CompletedTask;
         public Task ResizeZoneAsync(int address, int zoneIndex, int newSize, CancellationToken ct = default) => Task.CompletedTask;
@@ -306,9 +320,9 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
     public async Task An_unrelated_settings_change_does_not_queue_a_restore()
     {
         await ActivateAsync();
+        _controller.SaveResult = false;
         _store.Update(s => s.Lighting.SleepBlackout = false);
         Flag();
-        _controller.SaveResult = false;
         await _bridge.PendingRestore;
         var first = _controller.Saves.Count;
 
@@ -316,6 +330,7 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
         await _bridge.PendingRestore;
 
         Assert.Equal(first, _controller.Saves.Count);
+        Assert.True(IsFlagged());
     }
 
     [Fact]
@@ -440,5 +455,38 @@ public class RgbBridgeG560ShutdownPersistTests : IDisposable
         Assert.Equal(0, restored);
         Assert.Equal(new[] { (G560Address, "Audio Visualizer") }, _controller.Saves.ToArray());
         Assert.True(IsFlagged());
+    }
+
+    [Fact]
+    public async Task A_controlled_restore_pushes_black_before_the_save_and_reclaims_direct_mode_after()
+    {
+        await ActivateAsync();
+        _store.Update(s => s.Lighting.SleepBlackout = false);
+        Flag();
+        await _bridge.PendingRestore;
+        while (_controller.Events.TryDequeue(out _)) { }
+        Flag();
+
+        await _bridge.RestoreSavedOffAsync(lightingOff: false, CancellationToken.None);
+
+        var events = _controller.Events.ToList();
+        var save = events.IndexOf("save:Audio Visualizer");
+        Assert.True(save > events.IndexOf("black:" + G560Address) && events.IndexOf("black:" + G560Address) >= 0);
+        Assert.True(events.IndexOf("direct:" + G560Address) > save);
+    }
+
+    [Fact]
+    public async Task A_lighting_off_restore_pushes_black_but_does_not_reclaim_direct_mode()
+    {
+        await ActivateAsync();
+        _store.Update(s => s.Lighting.SleepBlackout = true);
+        Flag();
+        while (_controller.Events.TryDequeue(out _)) { }
+
+        await _bridge.RestoreSavedOffAsync(lightingOff: true, CancellationToken.None);
+
+        var events = _controller.Events.ToList();
+        Assert.True(events.IndexOf("black:" + G560Address) is >= 0 and var black && black < events.IndexOf("save:Audio Visualizer"));
+        Assert.DoesNotContain("direct:" + G560Address, events);
     }
 }
