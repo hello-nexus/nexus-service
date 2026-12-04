@@ -40,7 +40,7 @@ internal sealed class RyujinWhiteDisplay
     /// <summary>How long the erase event after the begin command may take; the cooler answers a busy slot with a not-ready event.</summary>
     public int FileEventTimeoutMs { get; init; } = 4000;
 
-    /// <summary>How long an <c>EE 14</c> may take after a chunk; a 4096-byte chunk acknowledges in tens of milliseconds.</summary>
+    /// <summary>How long an <c>EE 14</c> may take after a chunk; a chunk acknowledges quickly.</summary>
     public int ChunkAckTimeoutMs { get; init; } = 6000;
 
     /// <summary>How long the commit event may take.</summary>
@@ -75,8 +75,9 @@ internal sealed class RyujinWhiteDisplay
     /// Changes the brightness and nothing else: reads the status, writes it back with only the brightness bytes
     /// changed, then reads it again and compares. A read-back that differs is logged with both reports.
     /// </summary>
-    public RyujinWhiteWrite SetBrightness(int percent)
+    public RyujinWhiteWrite SetBrightness(int percent, out int actual)
     {
+        actual = percent;
         var before = ReadStatus();
         if (before is null)
         {
@@ -100,6 +101,7 @@ internal sealed class RyujinWhiteDisplay
         }
         if (!RyujinWhiteProtocol.StatusMatches(write, after))
         {
+            actual = RyujinWhiteProtocol.Brightness(after);
             _warn($"[asus-ryujin-cooling] display status read-back differs from the write: wrote {Hex(write)}, read {Hex(after)}");
             return RyujinWhiteWrite.Mismatch;
         }
@@ -107,21 +109,22 @@ internal sealed class RyujinWhiteDisplay
         return RyujinWhiteWrite.Ok;
     }
 
-    /// <summary>Logs the display mode the cooler is in (<c>EC D0</c>) without changing it.</summary>
-    public void LogMode()
+    /// <summary>Reads and logs the display mode the cooler is in (<c>EC D0</c>) without changing it; null when it does not answer.</summary>
+    public (byte Mode, byte Arg1, byte Arg2)? ReadMode()
     {
         Drain();
         if (!Send(RyujinWhiteProtocol.EncodeDisplayModeRead()))
         {
-            return;
+            return null;
         }
         var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x50, ReplyTimeoutMs);
         if (reply is not null && RyujinWhiteProtocol.TryParseDisplayMode(reply, out byte mode, out byte a, out byte b))
         {
             _info($"[asus-ryujin-cooling] display mode left as found: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply)}");
-            return;
+            return (mode, a, b);
         }
         Fail("display mode read (EC D0) got no EC 50 reply");
+        return null;
     }
 
     /// <summary>Reads the firmware string (<c>EC 82</c>); null when the cooler gives none.</summary>
@@ -163,54 +166,99 @@ internal sealed class RyujinWhiteDisplay
     // ---- stored GIF upload ----
 
     /// <summary>
-    /// The sequence Armoury Crate runs and a tester replayed: disk info, select the slot, begin and wait for the
-    /// erase event, declare the size and wait for its reply, then 4096-byte chunks with an <c>EE 14</c> after each,
-    /// commit and wait for its event, and a second disk read to see the free space drop. Nothing else goes out
-    /// on HID in between. <paramref name="replacesStored"/> is true when Nexus already put a file in the slot: the
-    /// free-space figure read before the erase then cannot be compared with the one read after.
+    /// The vendor app's sequence: disk info, select the slot, begin and wait for the erase event, read the free
+    /// space again (the erase may have freed a file Nexus put there earlier), declare the size and wait for its
+    /// reply, then chunks with an <c>EE 14</c> after each, commit and wait for its event, and a last disk read to
+    /// see the free space drop. Nothing else goes out on HID during the transfer. Once the begin command is sent,
+    /// every exit, an exception included, sends the end command.
     /// </summary>
-    public RyujinUploadResult Upload(byte[] gif, int slot, bool replacesStored, Action<int, int>? progress, CancellationToken ct)
+    public RyujinUploadResult Upload(byte[] gif, int slot, Action<int, int>? progress, CancellationToken ct)
+    {
+        try
+        {
+            return UploadCore(gif, slot, progress, ct);
+        }
+        finally
+        {
+            if (_inFile)
+            {
+                _inFile = false;
+                CloseFile();
+            }
+        }
+    }
+
+    private bool _inFile;
+
+    /// <summary>Best effort: leaves the file operation, whatever state the transfer was in.</summary>
+    private void CloseFile()
+    {
+        try
+        {
+            if (_link.WriteReport(RyujinWhiteProtocol.EncodeFileEnd()))
+            {
+                WaitReply(0x73);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _warn($"[ryujin-upload] closing the file operation failed: {ex.Message}");
+        }
+    }
+
+    private RyujinUploadResult UploadCore(byte[] gif, int slot, Action<int, int>? progress, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
         int total = (gif.Length + RyujinWhiteProtocol.ChunkBytes - 1) / RyujinWhiteProtocol.ChunkBytes;
         _info($"[ryujin-upload] start model=\"{RyujinCoolingProtocol.ModelWhite}\" slot={slot} bytes={gif.Length} chunks={total} frame={RyujinWhiteProtocol.Width}x{RyujinWhiteProtocol.Height}");
+        if (gif.Length is <= 0 or > RyujinWhiteProtocol.MaxFileBytes)
+        {
+            return Fail("size", 0, clock, "the file is empty or larger than the cooler's size command can declare");
+        }
         Drain();
         if (!ReadDisk(out uint totalKb, out uint freeBefore))
         {
             return Fail("disk info", 0, clock, "no disk info, stopping before any write");
         }
         _info($"[ryujin-upload] disk info total_kb={totalKb} free_kb={freeBefore}");
-        if (!replacesStored && gif.Length / 1024.0 > (double)freeBefore - HeadroomKb)
-        {
-            return Fail("space", 0, clock, $"not enough free space on the cooler ({freeBefore} KB free, file is {(gif.Length + 1023) / 1024} KB)");
-        }
 
         if (!Send(RyujinWhiteProtocol.EncodeSelectFile(slot)) || !WaitReply(0x72))
         {
             return Fail("select", 0, clock, "the cooler did not accept the file slot");
         }
+        _inFile = true;
         if (!Send(RyujinWhiteProtocol.EncodeFileBegin()) || !WaitReply(0x73))
         {
-            return Leave("begin", 0, clock, "the cooler did not answer the begin command");
+            return Fail("begin", 0, clock, "the cooler did not answer the begin command");
         }
         var begun = WaitEvent(RyujinWhiteProtocol.EventFile, FileEventTimeoutMs);
         if (begun is not { Status: 0x00, Arg: 0x01 })
         {
             string why = begun is null ? "no erase event (EE 13)" : $"the slot is not ready (EE 13 {begun.Value.Status:X2} {begun.Value.Arg:X2})";
-            return Leave("erase", 0, clock, why);
+            return Fail("erase", 0, clock, why);
+        }
+        // Read after the erase: a file Nexus stored here earlier is gone, so this is the space the new file gets.
+        if (!ReadDisk(out _, out uint freeBefore2))
+        {
+            return Fail("disk info", 0, clock, "the free space could not be read after the erase");
+        }
+        freeBefore = freeBefore2;
+        if (gif.Length / 1024.0 > (double)freeBefore - HeadroomKb)
+        {
+            return Fail("space", 0, clock, $"not enough free space on the cooler ({freeBefore} KB free, file is {(gif.Length + 1023) / 1024} KB)");
         }
         if (!Send(RyujinWhiteProtocol.EncodeStoredSize(gif.Length)))
         {
-            return Leave("size", 0, clock, "the size command could not be written");
+            return Fail("size", 0, clock, "the size command could not be written");
         }
         var sized = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x7F, ReplyTimeoutMs);
         if (sized is null || !RyujinWhiteProtocol.TryParseStoredSizeReply(sized, out int chunkBytes))
         {
-            return Leave("size", 0, clock, "the cooler did not accept the file size, so no data was sent");
+            return Fail("size", 0, clock, "the cooler did not accept the file size, so no data was sent");
         }
         if (chunkBytes != RyujinWhiteProtocol.ChunkBytes)
         {
-            return Leave("size", 0, clock, $"the cooler asked for {chunkBytes} byte chunks, not {RyujinWhiteProtocol.ChunkBytes}");
+            return Fail("size", 0, clock, $"the cooler asked for {chunkBytes} byte chunks, not {RyujinWhiteProtocol.ChunkBytes}");
         }
 
         double ackSum = 0, ackMax = 0;
@@ -220,17 +268,17 @@ internal sealed class RyujinWhiteDisplay
             var abort = ct.IsCancellationRequested ? RyujinUploadAbort.Cancelled : AbortCheck?.Invoke() ?? RyujinUploadAbort.None;
             if (abort != RyujinUploadAbort.None)
             {
-                return Leave("abort", sent, clock, RyujinUploader.AbortedMessage, abort);
+                return Fail("abort", sent, clock, RyujinUploader.AbortedMessage, abort);
             }
             long wrote = Stopwatch.GetTimestamp();
             if (!_link.WriteChunk(chunk))
             {
-                return Leave("bulk", sent, clock, $"bulk write failed at chunk {sent} (Win32 error {_link.LastBulkError})");
+                return Fail("bulk", sent, clock, $"bulk write failed at chunk {sent} (Win32 error {_link.LastBulkError})");
             }
             sent++;
             if (WaitEvent(RyujinWhiteProtocol.EventChunk, ChunkAckTimeoutMs) is null)
             {
-                return Leave("ack", sent, clock, $"no EE 14 within {ChunkAckTimeoutMs} ms after chunk {sent - 1}");
+                return Fail("ack", sent, clock, $"no EE 14 within {ChunkAckTimeoutMs} ms after chunk {sent - 1}");
             }
             double ms = Stopwatch.GetElapsedTime(wrote).TotalMilliseconds;
             ackSum += ms;
@@ -238,6 +286,7 @@ internal sealed class RyujinWhiteDisplay
             progress?.Invoke(sent, total);
         }
 
+        _inFile = false;
         if (!Send(RyujinWhiteProtocol.EncodeFileEnd()) || !WaitReply(0x73))
         {
             return Fail("commit", sent, clock, "the cooler did not answer the commit command");
@@ -251,7 +300,7 @@ internal sealed class RyujinWhiteDisplay
             return Fail("verify", sent, clock, "the free space could not be read after the upload");
         }
         _info($"[ryujin-upload] free space {freeBefore} KB -> {freeAfter} KB");
-        if (!replacesStored && freeAfter >= freeBefore)
+        if (freeAfter >= freeBefore)
         {
             return Fail("verify", sent, clock, "the free space did not drop, so the file was not stored");
         }
@@ -377,16 +426,5 @@ internal sealed class RyujinWhiteDisplay
         _warn($"[ryujin-upload] failed step={step} chunks_sent={sent} total_ms={clock.Elapsed.TotalMilliseconds:0} reason={message}; last reports: {string.Join(" | ", _trace)}");
         _trace.Clear();
         return new RyujinUploadResult(false, message, sent, clock.Elapsed.TotalMilliseconds, abort);
-    }
-
-    /// <summary>A failure after the begin command: the file operation is closed first so the cooler is not left in it.</summary>
-    private RyujinUploadResult Leave(string step, int sent, Stopwatch clock, string message, RyujinUploadAbort abort = RyujinUploadAbort.DeviceFailure)
-    {
-        var result = Fail(step, sent, clock, message, abort);
-        if (_link.WriteReport(RyujinWhiteProtocol.EncodeFileEnd()))
-        {
-            WaitReply(0x73);
-        }
-        return result;
     }
 }

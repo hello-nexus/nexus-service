@@ -10,8 +10,8 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.Ryujin;
 
 /// <summary>
-/// Turns an image, GIF or video into the GIF89a the White Edition stores: centre-cropped to 320x240 with
-/// ffmpeg (the tester's working recipe, one palette for the whole file). A still image becomes a one-frame GIF.
+/// Turns an image, GIF or video into the GIF89a the White Edition stores: center-cropped to the screen size with
+/// ffmpeg and one palette for the whole file. A still image becomes a one-frame GIF.
 /// </summary>
 public static class RyujinGifEncoder
 {
@@ -32,7 +32,7 @@ public static class RyujinGifEncoder
         Directory.CreateDirectory(dir);
         try
         {
-            var ext = SafeExtension(extension);
+            var ext = RyujinMediaEncoder.SafeExtension(extension);
             var src = Path.Combine(dir, "source" + ext);
             var gif = Path.Combine(dir, "out.gif");
             await File.WriteAllBytesAsync(src, source, ct).ConfigureAwait(false);
@@ -48,7 +48,7 @@ public static class RyujinGifEncoder
             }
             if (bytes.Length > RyujinWhiteProtocol.MaxFileBytes)
             {
-                return new(null, 0, "The file is too large for the screen's 32 MB storage.");
+                return new(null, 0, "The converted file is too large for the screen to store.");
             }
             return new(bytes, 0, null);
         }
@@ -58,7 +58,7 @@ public static class RyujinGifEncoder
         }
         catch (Exception ex)
         {
-            ServiceLog.Warn($"[ryujin-upload] GIF conversion failed for a {source.Length} byte {SafeExtension(extension)} source: {ex.Message}");
+            ServiceLog.Warn($"[ryujin-upload] GIF conversion failed for a {source.Length} byte {RyujinMediaEncoder.SafeExtension(extension)} source: {ex.Message}");
             return new(null, 0, ex.Message);
         }
         finally
@@ -81,17 +81,4 @@ public static class RyujinGifEncoder
 
     internal static bool HasGif89aHeader(byte[] bytes) =>
         bytes.Length >= 6 && Encoding.ASCII.GetString(bytes, 0, 6) == "GIF89a";
-
-    private static string SafeExtension(string extension)
-    {
-        var e = extension.StartsWith('.') ? extension[1..] : extension;
-        foreach (char c in e)
-        {
-            if (!char.IsAsciiLetterOrDigit(c))
-            {
-                return "";
-            }
-        }
-        return e.Length is > 0 and <= 5 ? "." + e : "";
-    }
 }

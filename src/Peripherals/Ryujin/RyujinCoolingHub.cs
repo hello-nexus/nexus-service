@@ -123,9 +123,28 @@ public sealed class RyujinCoolingHub : IDisposable
             {
                 at = _statusAtMs;
             }
-            return snap.StatusFresh && NowMs() - at < (long)StatusStaleCycles * RyujinCoolingProtocol.KeepaliveMs;
+            return snap.StatusFresh && (_statusHeld || NowMs() - at < (long)StatusStaleCycles * RyujinCoolingProtocol.KeepaliveMs);
         }
     }
+
+    private volatile bool _statusHeld;
+
+    /// <summary>
+    /// While true the last status reading keeps counting as live: a transfer that keeps the HID channel silent
+    /// is an expected gap, and it must not drop the liquid temperature out of curves. Turning it off restarts the
+    /// staleness clock from now, so the poll that follows has a full window.
+    /// </summary>
+    internal void HoldStatus(bool hold)
+    {
+        lock (_stateLock)
+        {
+            _statusAtMs = NowMs();
+            _statusHeld = hold;
+        }
+    }
+
+    /// <summary>The brightness the screen reported after a write that did not take; null while the last write held.</summary>
+    public int? ReadBackBrightness { get; set; }
 
     private volatile int _productId = RyujinCoolingProtocol.ProductId;
     private volatile string _firmware = "";
@@ -146,6 +165,8 @@ public sealed class RyujinCoolingHub : IDisposable
             _device = device;
             _productId = productId;
             _firmware = "";
+            ReadBackBrightness = null;
+            _statusHeld = false;
             EndAckCapture();
             _snapshot = RyujinSnapshot.Empty;
             ResetSession();

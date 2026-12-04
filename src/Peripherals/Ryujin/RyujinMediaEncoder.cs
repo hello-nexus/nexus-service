@@ -154,7 +154,7 @@ public static class RyujinMediaEncoder
         return (raw, (int)Math.Min(count, length / FrameBytes));
     }
 
-    private static string SafeExtension(string extension)
+    internal static string SafeExtension(string extension)
     {
         var e = extension.StartsWith('.') ? extension[1..] : extension;
         foreach (char c in e)

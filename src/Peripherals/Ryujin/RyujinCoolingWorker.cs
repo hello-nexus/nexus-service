@@ -201,6 +201,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     private RyujinWhiteDisplay? _whiteHid;
 
+    // Targets that failed this session; each is tried again only for a different request or a new session.
+    private string _failedPlay = "";
+    private int? _failedBrightness;
+
     /// <summary>
     /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
     /// The session counts as connected only once the cooler has answered, so a handle that opens but does not
@@ -214,6 +218,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         _appliedMode = ModeDefault;
+        _failedPlay = "";
+        _failedBrightness = null;
         var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn);
         var status = white.ReadStatus();
         if (status is null)
@@ -222,7 +228,13 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4}, display status {Convert.ToHexString(status)}");
-        white.LogMode();
+        // What the screen is playing decides whether Nexus has anything to send: already showing the wanted slot needs no mode change.
+        if (white.ReadMode() is { } mode
+            && stored.ScreenMode == ModeImage && stored.MediaSha.Length > 0
+            && RyujinWhiteProtocol.IsPlayingStored(mode.Mode, mode.Arg1, mode.Arg2, PlaySlot()))
+        {
+            _appliedMode = ModeImage;
+        }
         if (white.ReadFirmware() is { } firmware)
         {
             _hub.SetFirmware(firmware);
@@ -247,45 +259,149 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     /// <summary>
     /// White Edition: plays the stored GIF when the user picked one, and puts the built-in animation back only
-    /// when Nexus had changed it. Nothing is sent otherwise, so a screen set up in Armoury Crate is left alone.
+    /// when Nexus had changed it. Nothing is sent otherwise, so a screen set up in the vendor app is left alone.
+    /// Returns true when an upload ran, so the next cycle polls and flushes duty at once.
     /// </summary>
-    private void ApplyWhiteScreenMode(RyujinDisplaySettings wanted, CancellationToken ct)
+    private bool ApplyWhiteScreenMode(RyujinDisplaySettings wanted, CancellationToken ct)
     {
         var white = _whiteHid;
         if (white is null)
         {
-            return;
+            return false;
         }
         if (wanted.ScreenMode == ModeImage && wanted.MediaSha.Length > 0)
         {
             bool uploaded = false;
+            bool uploadRan = false;
             if (wanted.UploadedSha != wanted.MediaSha)
             {
+                if (wanted.MediaSha == wanted.UploadFailedSha)
+                {
+                    return false;
+                }
+                wanted = EnsureEncodedForModel(wanted, ct);
+                uploadRan = true;
                 if (wanted.MediaSha == wanted.UploadFailedSha || !UploadMedia(wanted.MediaSha, ct))
                 {
-                    return;
+                    return true;
                 }
                 uploaded = true;
+                _failedPlay = "";
             }
-            if ((uploaded || _appliedMode != ModeImage) && white.PlayStored(PlaySlot()))
+            string target = $"stored:{PlaySlot()}:{wanted.MediaSha}";
+            if ((uploaded || _appliedMode != ModeImage) && _failedPlay != target)
             {
-                _appliedMode = ModeImage;
-                ServiceLog.Info($"[asus-ryujin-cooling] stored-media slot {PlaySlot()} playing, held={(uploaded ? "after upload" : "from an earlier upload")}");
+                if (white.PlayStored(PlaySlot()))
+                {
+                    _appliedMode = ModeImage;
+                    ServiceLog.Info($"[asus-ryujin-cooling] stored-media slot {PlaySlot()} playing, held={(uploaded ? "after upload" : "from an earlier upload")}");
+                }
+                else
+                {
+                    _failedPlay = target;
+                }
             }
-            return;
+            return uploadRan;
         }
-        if (_appliedMode == ModeImage && white.PlayDefault())
+        if (_appliedMode == ModeImage && _failedPlay != ModeDefault)
         {
-            _appliedMode = ModeDefault;
+            if (white.PlayDefault())
+            {
+                _appliedMode = ModeDefault;
+            }
+            else
+            {
+                _failedPlay = ModeDefault;
+            }
         }
+        return false;
     }
 
     /// <summary>White Edition: a brightness change is a read, one write of the changed bytes, and a read-back.</summary>
     private void ApplyWhiteBrightness(RyujinDisplaySettings wanted)
     {
-        if (_whiteHid is { } white && wanted.Brightness != _appliedBrightness && white.SetBrightness(wanted.Brightness) != RyujinWhiteWrite.Failed)
+        if (_whiteHid is not { } white || wanted.Brightness == _appliedBrightness || wanted.Brightness == _failedBrightness)
         {
-            _appliedBrightness = wanted.Brightness;
+            return;
+        }
+        switch (white.SetBrightness(wanted.Brightness, out int actual))
+        {
+            case RyujinWhiteWrite.Failed:
+                _failedBrightness = wanted.Brightness;
+                break;
+            case RyujinWhiteWrite.Mismatch:
+                // Not retried (the cooler took the write), but the state shows what the screen reports.
+                _appliedBrightness = wanted.Brightness;
+                _hub.ReadBackBrightness = actual;
+                break;
+            default:
+                _appliedBrightness = wanted.Brightness;
+                _failedBrightness = null;
+                _hub.ReadBackBrightness = null;
+                break;
+        }
+    }
+
+    /// <summary>Where the picked file's source is kept, so it can be encoded again for whichever model is attached.</summary>
+    internal static string SourcePath(string extension) => Path.Combine(MediaLibrary.DeviceStoreDir("asus-ryujin-extreme"), "source" + extension);
+
+    internal static string? FindSource()
+    {
+        var dir = MediaLibrary.DeviceStoreDir("asus-ryujin-extreme");
+        return Directory.Exists(dir) ? Directory.GetFiles(dir, "source.*").FirstOrDefault() : null;
+    }
+
+    /// <summary>
+    /// The picked file was encoded for the model attached at pick time. When the file for the attached model is
+    /// missing or is not the picked one, it is encoded here from the kept source and becomes the pick.
+    /// </summary>
+    private RyujinDisplaySettings EnsureEncodedForModel(RyujinDisplaySettings wanted, CancellationToken ct)
+    {
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        var path = MediaFile?.Invoke() ?? MediaPath(profile);
+        if (File.Exists(path)
+            && string.Equals(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))), wanted.MediaSha, StringComparison.OrdinalIgnoreCase))
+        {
+            return wanted;
+        }
+        if (FindSource() is not { } source)
+        {
+            return wanted;
+        }
+        try
+        {
+            var bytes = File.ReadAllBytes(source);
+            var ext = Path.GetExtension(source);
+            var encoded = (profile.IsWhite
+                ? RyujinGifEncoder.EncodeAsync(bytes, ext, ct)
+                : RyujinMediaEncoder.EncodeAsync(bytes, ext, ct)).GetAwaiter().GetResult();
+            if (!encoded.Ok)
+            {
+                RecordFailure(wanted.MediaSha, encoded.Error ?? "conversion failed");
+                return _store.Load().Devices.RyujinDisplay;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var tmp = path + ".tmp";
+            File.WriteAllBytes(tmp, encoded.Media!);
+            File.Move(tmp, path, overwrite: true);
+            var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(encoded.Media!));
+            _store.Update(s =>
+            {
+                s.Devices.RyujinDisplay.MediaSha = sha;
+                s.Devices.RyujinDisplay.UploadedSha = "";
+                s.Devices.RyujinDisplay.UploadFailedSha = "";
+            });
+            ServiceLog.Info($"[ryujin-upload] encoded the picked file again for the {profile.Key} screen, {encoded.Media!.Length} bytes");
+            return _store.Load().Devices.RyujinDisplay;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            RecordFailure(wanted.MediaSha, $"{ex.GetType().Name}: {ex.Message}");
+            return _store.Load().Devices.RyujinDisplay;
         }
     }
 
@@ -299,8 +415,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         var wanted = _store.Load().Devices.RyujinDisplay;
         if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
         {
-            ApplyWhiteScreenMode(wanted, ct);
-            return false;
+            return ApplyWhiteScreenMode(wanted, ct);
         }
         if (wanted.ScreenMode == ModeImage && wanted.MediaSha.Length > 0)
         {
@@ -311,6 +426,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 {
                     return _appliedMode == ModeImage && SelectMonitor(wanted);
                 }
+                wanted = EnsureEncodedForModel(wanted, ct);
                 // A new pick starts from the monitor layout so the screen is not playing a file while it is rewritten.
                 if (_appliedMode == ModeImage)
                 {
@@ -341,7 +457,13 @@ public sealed class RyujinCoolingWorker : BackgroundService
         return _hub.Send(RyujinUploadProtocol.EncodeSelectStoredMedia(slot));
     }
 
-    private int PlaySlot() => Math.Clamp(_store.Load().Devices.RyujinDisplay.StoredSlot ?? RyujinUploadProtocol.DefaultSlot, 0, 9);
+    private int PlaySlot()
+    {
+        int? stored = _store.Load().Devices.RyujinDisplay.StoredSlot;
+        return RyujinDisplayProfile.For(_hub.ProductId).IsWhite
+            ? Math.Clamp(stored ?? RyujinWhiteProtocol.DefaultSlot, 0, RyujinWhiteProtocol.StoredSlots - 1)
+            : Math.Clamp(stored ?? RyujinUploadProtocol.DefaultSlot, 0, 9);
+    }
 
     private IRyujinUploadLink WhiteUploadLink(Nexus.Service.Peripherals.Hid.IHidDevice device, Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe pipe, RyujinDisplayProfile profile) =>
         new RyujinHidBulkLink(device, pipe, null, profile.BulkWritePipe);
@@ -429,8 +551,19 @@ public sealed class RyujinCoolingWorker : BackgroundService
         if (profile.IsWhite)
         {
             // Nothing else is written to the cooler for the length of the transfer: no keepalive, no polls.
+            // The silence is expected, so the last status keeps counting as live for its length.
             var white = new RyujinWhiteDisplay(WhiteUploadLink(device, pipe, profile), ServiceLog.Info, ServiceLog.Warn) { AbortCheck = abortCheck };
-            result = white.Upload(avi, PlaySlot(), _store.Load().Devices.RyujinDisplay.UploadedSha.Length > 0, progress, ct);
+            var window = System.Diagnostics.Stopwatch.StartNew();
+            _hub.HoldStatus(true);
+            try
+            {
+                result = white.Upload(avi, PlaySlot(), progress, ct);
+            }
+            finally
+            {
+                _hub.HoldStatus(false);
+                ServiceLog.Info($"[ryujin-upload] HID was silent for {window.Elapsed.TotalSeconds:0.0} s while the file transferred");
+            }
         }
         else
         {

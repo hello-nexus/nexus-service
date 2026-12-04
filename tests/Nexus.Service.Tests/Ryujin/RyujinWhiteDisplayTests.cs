@@ -128,6 +128,8 @@ public class RyujinWhiteDisplayTests
         public List<int> ChunkSizes { get; } = new();
         public int Pauses { get; private set; }
         public uint FreeBefore { get; init; } = 32320;
+        public uint? FreeAfterErase { get; init; }
+        public bool ThrowOnChunk { get; init; }
         public uint FreeAfter { get; init; } = 32220;
         public bool SlotNotReady { get; init; }
         public bool SilentChunks { get; init; }
@@ -147,7 +149,10 @@ public class RyujinWhiteDisplayTests
                     Queue("EE 12 00");
                     break;
                 case 0xF1:
-                    Disk(_diskReads++ == 0 ? FreeBefore : FreeAfter);
+                    {
+                        int n = _diskReads++;
+                        Disk(n == 0 ? FreeBefore : n == 1 ? FreeAfterErase ?? FreeBefore : FreeAfter);
+                    }
                     break;
                 case 0x72:
                     Queue("EC 72 00");
@@ -183,6 +188,10 @@ public class RyujinWhiteDisplayTests
         {
             Events.Add("chunk");
             ChunkSizes.Add(chunk.Length);
+            if (ThrowOnChunk)
+            {
+                throw new InvalidOperationException("pipe gone");
+            }
             if (!SilentChunks && !FailChunk)
             {
                 Queue("EE 14 00 00 10");
@@ -240,7 +249,7 @@ public class RyujinWhiteDisplayTests
         var link = new WhiteLink();
         var log = new List<string>();
 
-        var result = Build(link, log).SetBrightness(70);
+        var result = Build(link, log).SetBrightness(70, out _);
 
         Assert.Equal(RyujinWhiteWrite.Ok, result);
         Assert.Equal(new[] { "hid DC", "hid 5C01", "hid DC" }, link.Events);
@@ -254,7 +263,7 @@ public class RyujinWhiteDisplayTests
         var link = new MismatchLink();
         var log = new List<string>();
 
-        var result = Build(link, log).SetBrightness(70);
+        var result = Build(link, log).SetBrightness(70, out _);
 
         Assert.Equal(RyujinWhiteWrite.Mismatch, result);
         Assert.Contains(log, l => l.Contains("read-back differs") && l.Contains("EC5C010046000046") && l.Contains("EC5C0000000000"));
@@ -303,7 +312,7 @@ public class RyujinWhiteDisplayTests
         var link = new WhiteLink { AnswerStatus = false };
         var log = new List<string>();
 
-        var result = Build(link, log).SetBrightness(70);
+        var result = Build(link, log).SetBrightness(70, out _);
 
         Assert.Equal(RyujinWhiteWrite.Failed, result);
         Assert.DoesNotContain(link.HidWrites, w => w[1] == 0x5C);
@@ -331,13 +340,13 @@ public class RyujinWhiteDisplayTests
         var gif = Gif(4096 * 2 + 100);
         var progress = new List<int>();
 
-        var result = Build(link, log).Upload(gif, 1, replacesStored: false, (sent, _) => progress.Add(sent), CancellationToken.None);
+        var result = Build(link, log).Upload(gif, 1, (sent, _) => progress.Add(sent), CancellationToken.None);
 
         Assert.True(result.Ok, result.Message);
         Assert.Equal(
-            new[] { "hid 7101", "hid F1", "hid 7201", "hid 7301", "hid 7F02", "chunk", "chunk", "chunk", "hid 73FF", "hid 7101", "hid F1" },
+            new[] { "hid 7101", "hid F1", "hid 7201", "hid 7301", "hid 7101", "hid F1", "hid 7F02", "chunk", "chunk", "chunk", "hid 73FF", "hid 7101", "hid F1" },
             link.Events);
-        Assert.Equal(Report("EC 7F 02 " + BitConverter.ToString(BitConverter.GetBytes(gif.Length)[..3]).Replace("-", " ")), link.HidWrites[4]);
+        Assert.Equal(Report("EC 7F 02 " + BitConverter.ToString(BitConverter.GetBytes(gif.Length)[..3]).Replace("-", " ")), link.HidWrites[6]);
         Assert.Equal(new[] { 4096, 4096, 100 }, link.ChunkSizes);
         Assert.Equal(0, link.Pauses);
         Assert.Equal(new[] { 1, 2, 3 }, progress);
@@ -350,7 +359,7 @@ public class RyujinWhiteDisplayTests
         var link = new WhiteLink { SlotNotReady = true };
         var log = new List<string>();
 
-        var result = Build(link, log).Upload(Gif(5000), 1, false, null, CancellationToken.None);
+        var result = Build(link, log).Upload(Gif(5000), 1, null, CancellationToken.None);
 
         Assert.False(result.Ok);
         Assert.Contains("not ready", result.Message);
@@ -364,7 +373,7 @@ public class RyujinWhiteDisplayTests
         var link = new WhiteLink { SilentChunks = true };
         var log = new List<string>();
 
-        var result = Build(link, log).Upload(Gif(4096 * 3), 1, false, null, CancellationToken.None);
+        var result = Build(link, log).Upload(Gif(4096 * 3), 1, null, CancellationToken.None);
 
         Assert.False(result.Ok);
         Assert.Contains("no EE 14", result.Message);
@@ -378,7 +387,7 @@ public class RyujinWhiteDisplayTests
         var link = new WhiteLink { FailChunk = true, LastBulkError = 995 };
         var log = new List<string>();
 
-        var result = Build(link, log).Upload(Gif(5000), 1, false, null, CancellationToken.None);
+        var result = Build(link, log).Upload(Gif(5000), 1, null, CancellationToken.None);
 
         Assert.False(result.Ok);
         Assert.Contains("bulk write failed at chunk 0 (Win32 error 995)", result.Message);
@@ -390,31 +399,54 @@ public class RyujinWhiteDisplayTests
     {
         var link = new WhiteLink { FreeAfter = 32320 };
 
-        var result = Build(link, new List<string>()).Upload(Gif(5000), 1, false, null, CancellationToken.None);
+        var result = Build(link, new List<string>()).Upload(Gif(5000), 1, null, CancellationToken.None);
 
         Assert.False(result.Ok);
         Assert.Contains("did not drop", result.Message);
     }
 
     [Fact]
-    public void Replacing_a_stored_file_cannot_be_checked_by_free_space_and_is_not_failed_for_it()
+    public void The_free_space_baseline_is_read_after_the_erase_so_a_replaced_file_is_not_counted_against_the_new_one()
     {
-        var link = new WhiteLink { FreeAfter = 32320 };
+        // 100 KB free before the erase, plenty after it: the slot held a file Nexus stored earlier.
+        var link = new WhiteLink { FreeBefore = 100, FreeAfterErase = 32320, FreeAfter = 32300 };
 
-        var result = Build(link, new List<string>()).Upload(Gif(5000), 1, replacesStored: true, null, CancellationToken.None);
+        var result = Build(link, new List<string>()).Upload(Gif(200 * 1024), 1, null, CancellationToken.None);
 
         Assert.True(result.Ok, result.Message);
     }
 
     [Fact]
-    public void A_file_larger_than_the_free_space_is_refused_before_anything_is_erased()
+    public void A_file_larger_than_the_free_space_after_the_erase_sends_no_size_and_no_data_and_closes_the_file_operation()
     {
         var link = new WhiteLink { FreeBefore = 100 };
 
-        var result = Build(link, new List<string>()).Upload(Gif(200 * 1024), 1, false, null, CancellationToken.None);
+        var result = Build(link, new List<string>()).Upload(Gif(200 * 1024), 1, null, CancellationToken.None);
 
         Assert.False(result.Ok);
-        Assert.DoesNotContain(link.Events, e => e is "hid 7301" or "chunk");
+        Assert.DoesNotContain(link.Events, e => e is "hid 7F02" or "chunk");
+        Assert.Equal("hid 73FF", link.Events[^1]);
+    }
+
+    [Fact]
+    public void A_file_beyond_the_24_bit_size_command_is_refused_before_any_command_is_sent()
+    {
+        var link = new WhiteLink();
+
+        var result = Build(link, new List<string>()).Upload(new byte[RyujinWhiteProtocol.MaxFileBytes + 1], 1, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Empty(link.Events);
+    }
+
+    [Fact]
+    public void An_exception_after_the_begin_command_still_ends_the_file_operation()
+    {
+        var link = new WhiteLink { ThrowOnChunk = true };
+
+        Assert.Throws<InvalidOperationException>(() => Build(link, new List<string>()).Upload(Gif(5000), 1, null, CancellationToken.None));
+
+        Assert.Equal("hid 73FF", link.Events[^1]);
     }
 
     [Fact]
@@ -424,7 +456,7 @@ public class RyujinWhiteDisplayTests
         var off = false;
         var display = Build(link, new List<string>(), () => off ? RyujinUploadAbort.ControlOff : RyujinUploadAbort.None);
 
-        var result = display.Upload(Gif(4096 * 3), 1, false, (sent, _) => off = sent == 1, CancellationToken.None);
+        var result = display.Upload(Gif(4096 * 3), 1, (sent, _) => off = sent == 1, CancellationToken.None);
 
         Assert.False(result.Ok);
         Assert.Equal(RyujinUploadAbort.ControlOff, result.Abort);
@@ -628,7 +660,7 @@ public class RyujinWhiteDisplayTests
                     case 0xF1:
                         var r = Report("EC 71 00 01");
                         BitConverter.GetBytes(32424u).CopyTo(r, 4);
-                        BitConverter.GetBytes(diskReads++ == 0 ? 32320u : 32300u).CopyTo(r, 8);
+                        BitConverter.GetBytes(diskReads++ < 2 ? 32320u : 32300u).CopyTo(r, 8);
                         hid.QueueReply(r);
                         break;
                     case 0x72:
@@ -686,6 +718,112 @@ public class RyujinWhiteDisplayTests
         public void Dispose()
         {
         }
+    }
+
+    [Fact]
+    public async Task A_failed_brightness_write_is_not_retried_every_cycle()
+    {
+        var fake = ScriptedWhite();
+        var prior = fake.OnWrite;
+        // The cooler never takes the write: the ack and the status that follows are withheld.
+        fake.OnWrite = w =>
+        {
+            if (w[1] == 0x5C && w[2] == 0x01)
+            {
+                return;
+            }
+            prior!(w);
+        };
+        var (worker, hub, _, store, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.Firmware.Length > 0, 10000));
+            store.Update(s => s.Devices.RyujinDisplay.Brightness = 55);
+            for (int i = 0; i < 4; i++)
+            {
+                hub.Wake.Release();
+                await Task.Delay(300);
+            }
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+
+        Assert.Single(fake.Writes.ToArray(), w => w[1] == 0x5C && w[2] == 0x01);
+    }
+
+    [Fact]
+    public async Task A_screen_already_playing_the_wanted_slot_gets_no_mode_change_on_connect()
+    {
+        var fake = ScriptedWhite();
+        var prior = fake.OnWrite;
+        fake.OnWrite = w =>
+        {
+            if (w[1] == 0xD0)
+            {
+                fake.QueueReply(Report("EC 50 00 01 30 10 01 01 01"));
+                return;
+            }
+            prior!(w);
+        };
+        var (worker, hub, _, store, _) = BuildWorker(fake);
+        store.Update(s =>
+        {
+            s.Devices.RyujinDisplay.ScreenMode = "image";
+            s.Devices.RyujinDisplay.MediaSha = "AA";
+            s.Devices.RyujinDisplay.UploadedSha = "AA";
+        });
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.Firmware.Length > 0, 10000));
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Any(w => w[1] == 0x9A), 10000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+
+        Assert.DoesNotContain(fake.Writes.ToArray(), w => w[1] is 0x51 or 0x5D);
+    }
+
+    [Fact]
+    public void A_held_status_stays_live_through_a_silent_transfer_and_gets_a_fresh_window_after_it()
+    {
+        long now = 0;
+        var hub = new RyujinCoolingHub { NowMs = () => Interlocked.Read(ref now) };
+        var fake = new RyujinDeviceFake();
+        fake.QueueReply(Report("EC 19 00 00 00 1F 04 FA 05 22 66 03"));
+        fake.QueueReply(Report("EC 1A 00 00 28 1E"));
+        hub.Attach(fake, 0x1ADA);
+        Assert.True(hub.Poll());
+        Assert.True(hub.StatusFresh);
+
+        hub.HoldStatus(true);
+        Interlocked.Add(ref now, 10 * 60_000);
+        Assert.True(hub.StatusFresh);
+
+        hub.HoldStatus(false);
+        Assert.True(hub.StatusFresh);
+        Interlocked.Add(ref now, 10 * 60_000);
+        Assert.False(hub.StatusFresh);
+        hub.Detach();
+    }
+
+    [Fact]
+    public void A_write_the_screen_did_not_keep_reports_the_read_back_brightness_and_not_applied()
+    {
+        var settings = new Nexus.Service.Persistence.RyujinDisplaySettings { Brightness = 70 };
+
+        var state = DevicesRoutes.BuildRyujinDisplayState(settings, true, null, RyujinDisplayProfile.White, 0);
+        var ok = DevicesRoutes.BuildRyujinDisplayState(settings, true, null, RyujinDisplayProfile.White);
+
+        Assert.Equal((0, false), (state.Brightness, state.BrightnessApplied));
+        Assert.Equal((70, true), (ok.Brightness, ok.BrightnessApplied));
     }
 
     // ---- the connect loop ----
