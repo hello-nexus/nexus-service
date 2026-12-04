@@ -976,9 +976,10 @@ begin
   Exec(ExpandConstant('{sys}\net.exe'), 'stop NexusService', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   // net stop may give up on a long STOP_PENDING; a flash that began after the
   // earlier check must still end before any kill by pid.
-  // Skipped only when net stop succeeded. Its exit code 2 is the generic failure,
-  // which includes a service stuck in STOP_PENDING, so it is never read as stopped.
-  if ResultCode <> 0 then
+  // Decided from the SCM state, never from net stop's exit code: measured on a
+  // service stuck in STOP_PENDING, net stop gives up after about twenty seconds
+  // and still exits 0, and a repeat while pending exits 2.
+  if NexusServiceLive() then
   begin
     if not WaitForFlashToFinish(Interactive, AllowAbort) then
     begin
