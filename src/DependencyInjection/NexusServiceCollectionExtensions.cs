@@ -3290,6 +3290,10 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.GetWidgetErrorsTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.DeleteWidgetTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.PlaceWidgetTool>();
+        services.AddSingleton(sp => new Nexus.Service.Widgets.Wingman.WidgetRenderService(
+            sp.GetRequiredService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>(),
+            Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render));
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.RenderWidgetTool>();
 #endif
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.StopLightingTool>();
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.KeebFirmwareLightingAdapter>();

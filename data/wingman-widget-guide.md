@@ -151,8 +151,11 @@ Display widgets (sensors, charts, local state, app data) run immediately. Intern
 
 WORKFLOW
 1. create_widget (it validates; fix every listed error and call again). On success it is added to the dashboard the user is on, unless place is false.
-2. If the user reports it blank or broken, call get_widget_errors, then update_widget with a corrected 'code'. list_widgets with an id returns the current source. Every update bumps the version automatically.
-3. Keep the widget small and robust: guard undefined sensor values, never assume fetched data has a shape, cap history arrays.
+2. LOOK AT IT. After every create_widget and every update_widget, call render_widget with the widget id. It renders each declared size with the real Nexus panel renderer, live data and the dark theme, and returns one PNG per size plus the widget's runtime errors. You have a budget of 12 renders per job: render all sizes once after the first create, then only the sizes a change affects.
+3. Inspect every image before you tell the user it is done. Check for: text or shapes clipped or overflowing the tile, a blank or placeholder-only tile, values that are -- or undefined when data should exist, low contrast or unreadable small text, cramped or misaligned layout, wrong or missing units, content that does not use the space of a larger size. If a render reports runtime errors or says the tile rendered empty, fix that first.
+4. Fix what you find with update_widget, then render again. Stop when every size looks right or the render budget is used. If the renderer is unavailable (render_widget says so), say that you could not check the result visually instead of claiming it looks right.
+5. In your final message say what you checked per size and anything that still looks off. If the user reports it blank or broken later, call get_widget_errors, then update_widget with a corrected 'code'. list_widgets with an id returns the current source. Every update bumps the version automatically.
+6. Keep the widget small and robust: guard undefined sensor values, never assume fetched data has a shape, cap history arrays.
 
 EXAMPLE 1: sensor ring (a sensor setting picks the reading)
 // No build step and no import statements: a worker has no import map, so everything

@@ -37,6 +37,7 @@ public sealed class WingmanWidgetLimits
     public IReadOnlyList<string> SettingTypes { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> DispatchAllowed { get; private init; } = Array.Empty<string>();
     public IReadOnlyList<string> Components { get; private init; } = Array.Empty<string>();
+    public WingmanRenderLimits Render { get; private init; } = new();
 
     internal static WingmanWidgetLimits Parse(string json)
     {
@@ -58,6 +59,7 @@ public sealed class WingmanWidgetLimits
             SettingTypes = List(r, "settingTypes"),
             DispatchAllowed = List(r, "dispatchAllowed"),
             Components = List(r, "components"),
+            Render = WingmanRenderLimits.Parse(r.GetProperty("render")),
         };
     }
 
@@ -68,4 +70,29 @@ public sealed class WingmanWidgetLimits
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }
+}
+
+/// <summary>What the render_widget tool may spend, read from the generated limits next to the guide.</summary>
+public sealed class WingmanRenderLimits
+{
+    public double CellPx { get; init; } = 90;
+    public double GapPx { get; init; } = 8.1;
+    public double Dpr { get; init; } = 2;
+    public int MaxRendersPerJob { get; init; } = 12;
+    public int TimeoutSeconds { get; init; } = 60;
+    public int QuietMs { get; init; } = 800;
+    public int MaxSettleMs { get; init; } = 6000;
+    public int MaxImageBytes { get; init; } = 1_048_576;
+
+    internal static WingmanRenderLimits Parse(JsonElement e) => new()
+    {
+        CellPx = e.GetProperty("cellPx").GetDouble(),
+        GapPx = e.GetProperty("gapPx").GetDouble(),
+        Dpr = e.GetProperty("dpr").GetDouble(),
+        MaxRendersPerJob = e.GetProperty("maxRendersPerJob").GetInt32(),
+        TimeoutSeconds = e.GetProperty("timeoutSeconds").GetInt32(),
+        QuietMs = e.GetProperty("quietMs").GetInt32(),
+        MaxSettleMs = e.GetProperty("maxSettleMs").GetInt32(),
+        MaxImageBytes = e.GetProperty("maxImageBytes").GetInt32(),
+    };
 }

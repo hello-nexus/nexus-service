@@ -21,7 +21,7 @@ public static class WingmanToolScope
         "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "create_studio_effect",
         "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile",
         // Widget authoring: advertised only while the active provider supports authoring
-        "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget",
+        "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget", "render_widget",
     };
 
     /// <summary>Terse descriptions for the advertised tools. The full ones teach an external MCP client
@@ -70,6 +70,7 @@ public static class WingmanToolScope
         ["update_widget"] = "Changes a Wingman widget by id; send only what changes ('capabilities' replaces the whole set). Bumps the version.",
         ["list_widgets"] = "Wingman widgets with version, sizes and approved or pending hosts and actions. With 'id', also the current source.",
         ["get_widget_errors"] = "Last load and runtime errors a widget reported, newest last. Read after a widget is blank or broken, then fix with update_widget.",
+        ["render_widget"] = "Renders a widget at each of its sizes with the real panel renderer and returns one PNG per size plus runtime errors. Call after every create_widget or update_widget and fix what looks wrong.",
         ["delete_widget"] = "Deletes a Wingman widget and removes it from every dashboard. Only on the user's request.",
         ["place_widget"] = "Adds an existing Wingman widget to the user's dashboard, at one of its sizes.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",

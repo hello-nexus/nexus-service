@@ -16,6 +16,16 @@
   "maxSelectOptions": 12,
   "maxSettingLabelChars": 40,
   "maxCodeBytes": 131072,
+  "render": {
+    "cellPx": 90,
+    "gapPx": 8.1,
+    "dpr": 2,
+    "maxRendersPerJob": 12,
+    "timeoutSeconds": 60,
+    "quietMs": 800,
+    "maxSettleMs": 6000,
+    "maxImageBytes": 1048576
+  },
   "sensorFamilies": [
     "cpu",
     "gpu",
