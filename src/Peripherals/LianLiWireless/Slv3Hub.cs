@@ -59,10 +59,11 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>How long after a USB arrival an unbound report still counts as the reset's doing.</summary>
     internal const long RebindResetWindowMs = 60_000;
     internal const int RebindsPerHour = 3;
-
-    // Last (channel, slot) each unit reported while bound to us: where a bind frame is aimed when the record's own pipe reads as garbage.
-    private readonly Dictionary<string, (byte Channel, byte Rx)> _lastGoodPipe = new(StringComparer.Ordinal);
     private const long RebindCapWindowMs = 3_600_000;
+
+    // Last (channel, slot) each unit reported while bound to us. A fill-byte record's frames alternate between this pipe and
+    // the reported one, since the unit may sit on either. Cleared on a hub channel change, a real foreign master, or the end of an unbind.
+    private readonly Dictionary<string, (byte Channel, byte Rx)> _lastGoodPipe = new(StringComparer.Ordinal);
 
     // USB units whose automatic rebind ran out of time; cleared when the unit is bound, the user binds or unbinds it, or the hub resets.
     private readonly HashSet<string> _rebindGaveUp = new(StringComparer.Ordinal);
@@ -254,6 +255,11 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _wiredNoted.Remove(key);
             }
+            if (!IsBoundToUsLocked(record) && !IsGarbledRecordLocked(record)
+                && (!Slv3Protocol.MacIsZero(record.MasterMac) || _userUnbound.Contains(key)))
+            {
+                _lastGoodPipe.Remove(key);
+            }
             if (IsBoundToUsLocked(record))
             {
                 _lastMasterOurs.Add(key);
@@ -322,10 +328,11 @@ public sealed partial class Slv3Hub : IDisposable
             return;
         }
         starts.Add(nowMs);
-        _intents[key] = new BindIntent(slot) { Manual = true, StartedMs = nowMs };
+        var fill = IsGarbledRecordLocked(record);
+        _intents[key] = new BindIntent(slot) { Manual = true, StartedMs = nowMs, FillRebind = fill };
         _userOps[key] = (PendingBinding, nowMs);
         _userBoundWired.Add(key);
-        ServiceLog.Info($"[lianli-wireless] rebinding {key} to slot {slot}: the USB unit reports no master after a receiver reset ({starts.Count} of {RebindsPerHour} this hour)");
+        ServiceLog.Info($"[lianli-wireless] rebinding {key} to slot {slot}: the USB unit {(fill ? "reads as fill bytes after an RX blind spell" : "reports no master after a receiver reset")} ({starts.Count} of {RebindsPerHour} this hour)");
     }
 
     /// <summary>A wired fan that is being released from the radio: the only thing reconcile does for it.</summary>
@@ -1359,6 +1366,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 ServiceLog.Info($"[lianli-wireless] master found on channel {channel} (scanned from {_channel})");
                 _channel = channel;
+                _lastGoodPipe.Clear();
                 State.Channel = channel;
                 _probesSinceLastMac = 0;
                 return true;
@@ -1921,7 +1929,7 @@ public sealed partial class Slv3Hub : IDisposable
             _intents.Remove(key);
             return;
         }
-        SendBindFrameLocked(record, 0, unbind: true);
+        SendBindFrameLocked(record, 0, unbind: true, preferLastGood: intent.Sends % 2 == 1);
         NoteSendLocked(key, intent, "unbind", record);
     }
 
@@ -2000,7 +2008,7 @@ public sealed partial class Slv3Hub : IDisposable
             return;
         }
         intent.NoSlotLogged = false;
-        SendBindFrameLocked(record, intent.TargetRx, unbind: false);
+        SendBindFrameLocked(record, intent.TargetRx, unbind: false, preferLastGood: intent.FillRebind && intent.Sends % 2 == 0);
         NoteSendLocked(key, intent, "bind", record);
         intent.Confirmed = false;
         if (!intent.Manual && intent.Sends >= BindBurstSends)
@@ -3317,9 +3325,9 @@ public sealed partial class Slv3Hub : IDisposable
         return (byte)Math.Max(1, ordinal + 1);
     }
 
-    // Addressed at the chain's CURRENT (channel, rx) as its record reports it, as L-Connect does, except a fill-byte
-    // garbled record, which goes to the last pipe the chain held bound to us; the payload's target fields carry what to reconfigure to. Caller holds _lock.
-    private bool SendBindFrameLocked(Slv3DeviceRecord record, byte targetSlot, bool unbind)
+    // Addressed at the chain's CURRENT (channel, rx) as its record reports it, as L-Connect does, except the alternate
+    // sends of a fill-byte garbled record (preferLastGood), which go to the last pipe the chain held bound to us; the payload's target fields carry what to reconfigure to. Caller holds _lock.
+    private bool SendBindFrameLocked(Slv3DeviceRecord record, byte targetSlot, bool unbind, bool preferLastGood = false)
     {
         if (_tx is null)
         {
@@ -3332,7 +3340,7 @@ public sealed partial class Slv3Hub : IDisposable
         var payload = unbind
             ? Slv3Protocol.BuildUnbind(record.Mac, _channel, pwm)
             : Slv3Protocol.BuildBind(record.Mac, _masterMac, targetRx: targetSlot, targetChannel: _channel, slot: BindOrdinalLocked(record.Mac), pwm);
-        return IsGarbledRecordLocked(record) && _lastGoodPipe.TryGetValue(Convert.ToHexString(record.Mac), out var good)
+        return preferLastGood && IsGarbledRecordLocked(record) && _lastGoodPipe.TryGetValue(Convert.ToHexString(record.Mac), out var good)
             ? SendRfPayloadLocked(good.Channel, good.Rx, payload)
             : SendRfPayloadLocked(record.Channel, record.RxType, payload);
     }
@@ -3610,7 +3618,6 @@ public sealed partial class Slv3Hub : IDisposable
         _userBoundWired.Remove(key);
         _boundSeen.Remove(key);
         _lastMasterOurs.Remove(key);
-        _lastGoodPipe.Remove(key);
         _rebindGaveUp.Remove(key);
         _userOps[key] = (PendingUnbinding, _userOps.TryGetValue(key, out var begun) && begun.Op == PendingUnbinding ? begun.StartedMs : _nowMs());
         ReleaseIdentifyLocked(key, "unbind");
@@ -4462,6 +4469,7 @@ public sealed partial class Slv3Hub : IDisposable
         lock (_lock)
         {
             _channel = (byte)channel;
+            _lastGoodPipe.Clear();
             State.Channel = channel;
             // A channel move is intended, not a misread, so it skips the mismatch persistence gate.
             foreach (var intent in _intents.Values)
@@ -4610,6 +4618,8 @@ public sealed partial class Slv3Hub : IDisposable
         public bool Unbinding;
         // Started by a manual Bind; with the lock off it is sent until the chain confirms.
         public bool Manual;
+        // A wired rebind of a unit whose record read as fill bytes: its sends alternate between the last good pipe and the reported one.
+        public bool FillRebind;
         public bool NoSlotLogged;
         public int Sends;
         public int MismatchPolls;
