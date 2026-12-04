@@ -19,9 +19,10 @@ public static class TryxKanaliStore
     private const string MediaKey = "waterBlockScreenCustomMedia";
     private static readonly object Gate = new();
 
-    /// <summary>One upload: the clip under <c>kanali\media</c>, its length, and the panel file it became.</summary>
+    /// <summary>One upload: the clip under <c>kanali\media</c>, its length, and the panel file it became.
+    /// <paramref name="Ratio"/> is "2:1" for a full-screen clip and "1:1" for a split-area clip.</summary>
     public sealed record Upload(
-        string MediaPath, string? ThumbPath, long Size, string DeviceFileName, string Serial);
+        string MediaPath, string? ThumbPath, long Size, string DeviceFileName, string Serial, string Ratio = "2:1");
 
     /// <summary>Kanali's upload timestamp (local time), the stem of every file it names.</summary>
     public static string Timestamp(DateTime local)
@@ -57,7 +58,7 @@ public static class TryxKanaliStore
             {
                 ["type"] = "MP4",
                 ["path"] = upload.MediaPath,
-                ["ratio"] = "2:1",
+                ["ratio"] = upload.Ratio,
                 ["name"] = Path.GetFileName(upload.MediaPath),
             };
             if (!string.IsNullOrEmpty(upload.ThumbPath)) entry["thumb"] = upload.ThumbPath;

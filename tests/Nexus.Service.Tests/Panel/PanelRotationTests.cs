@@ -51,6 +51,19 @@ public class PanelRotationTests : IDisposable
     }
 
     [Fact]
+    public void The_trofeo_vision_bar_takes_quarter_turns_rendered_at_the_swapped_size()
+    {
+        var caps = Caps(PanelSurfaces.Monitor, 1920, 462);
+        caps.Family = Nexus.Service.Peripherals.BulkPanels.TrofeoVisionPanelDriver.Id;
+        Assert.Equal(new[] { 0, 90, 180, 270 }, PanelRotation.SupportedFor(caps));
+        Assert.True(PanelRotation.SwapsRenderSize(caps));
+        var record = Record(caps);
+        record.Rotation = 90;
+        Assert.True(PanelLayoutSlots.TurnsRender(record));
+        Assert.Equal((462, 1920), PanelLayoutSlots.RenderSize(record));
+    }
+
+    [Fact]
     public void The_universal_screen_takes_every_rotation_through_its_portrait_mode()
     {
         Assert.Equal(new[] { 0, 90, 180, 270 }, PanelRotation.SupportedFor(Caps(PanelSurfaces.Monitor, 1920, 480, portrait: true)));
@@ -236,13 +249,15 @@ public class PanelRotationTests : IDisposable
     [InlineData("lianli-tl-lcd")]
     [InlineData("lianli-flex-lcd")]
     [InlineData("lianli-wireless-lcd")]
-    public void The_fan_lcds_take_only_the_software_half_turn(string family)
+    public void The_fan_lcds_take_all_four_turns_and_stay_square(string family)
     {
         var caps = Caps(PanelSurfaces.LcdRound, 400, 400);
         caps.Family = family;
 
-        Assert.Equal(new[] { 0, 180 }, PanelRotation.SupportedFor(caps));
-        Assert.False(PanelRotation.TryResolve(Record(caps), new PanelDevicePatch { Rotation = 90 }, out _));
+        Assert.Equal(new[] { 0, 90, 180, 270 }, PanelRotation.SupportedFor(caps));
+        Assert.True(PanelRotation.TryResolve(Record(caps), new PanelDevicePatch { Rotation = 90 }, out var turn));
+        Assert.Equal(90, turn);
+        Assert.False(PanelRotation.SwapsRenderSize(caps));
     }
 
     [Fact]

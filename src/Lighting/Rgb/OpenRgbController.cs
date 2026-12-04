@@ -319,6 +319,36 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         }
     }
 
+    public async Task<bool> SaveModeAsync(int address, RgbMode mode, CancellationToken ct = default)
+    {
+        var session = Volatile.Read(ref _session);
+        if (session is null || session.Closed || !session.Ready)
+        {
+            return false;
+        }
+        await WaitRequestLockAsync(ct).ConfigureAwait(false);
+        try
+        {
+            // The daemon ACKs after the controller thread ran the save, so an OK status means it is applied.
+            var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RgbControllerSaveMode, (uint)address,
+                OpenRgbProtocol.BuildUpdateModeBody(mode.Index, mode.Bytes), reply: null, replyOnly: false, ct).ConfigureAwait(false);
+            if (status != OpenRgbProtocol.StatusOk)
+            {
+                ServiceLog.Warn($"[openrgb] save mode on controller {address} refused (status {status})");
+            }
+            return status == OpenRgbProtocol.StatusOk;
+        }
+        catch (IOException ex)
+        {
+            ServiceLog.Warn($"[openrgb] save mode on controller {address} failed: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            _requestLock.Release();
+        }
+    }
+
     public async Task PushFrameAsync(int address, ReadOnlyMemory<RgbColor> colors, CancellationToken ct = default)
     {
         if (colors.Length == 0)

@@ -134,6 +134,7 @@ public static partial class DevicesRoutes
             // copy cannot rewrite the outgoing preset on the way past.
             preset.DevicePins = DeepCopyPins(s.Lighting.DevicePins);
             preset.DevicePrefs = DeepCopyDevicePrefs(s.Devices.LightingDevicePrefs);
+            RecordKeebBrightness(preset.DevicePrefs, s);
         });
     }
 
@@ -234,6 +235,22 @@ public static partial class DevicesRoutes
         }
         preset.DevicePins = DeepCopyPins(settings.Lighting.DevicePins);
         preset.DevicePrefs = DeepCopyDevicePrefs(settings.Devices.LightingDevicePrefs);
+        RecordKeebBrightness(preset.DevicePrefs, settings);
+    }
+
+    /// <summary>The keeb has one brightness, so a preset records it as every keeb zone's level.</summary>
+    private static void RecordKeebBrightness(
+        Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> prefs,
+        Nexus.Service.Persistence.NexusSettings settings)
+    {
+        var shared = Nexus.Service.Persistence.KeebSharedBrightness.Percent(settings);
+        foreach (var kv in prefs)
+        {
+            if (Nexus.Service.Persistence.KeebSharedBrightness.IsKeebZoneId(kv.Key))
+            {
+                kv.Value.Brightness = shared;
+            }
+        }
     }
 
     private static Dictionary<string, Nexus.Service.Persistence.LightingDevicePreference> DeepCopyDevicePrefs(
@@ -819,6 +836,36 @@ public static partial class DevicesRoutes
             bridge?.RequestTopologyRefresh();
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
+        // Per-device "Save colors to the keyboard" (Galleon 100 SD keyboard only). On keeps the board in
+        // hardware mode with no live frames; off returns to the live software-mode stream on the next
+        // writer tick. Keyed by the owning device id; broadcasts `lighting` so the card refetches.
+        app.MapPost("/devices/lighting-devices/save-to-device", (
+            SetLightingDeviceSaveToDeviceBody body,
+            Nexus.Service.Persistence.IConfigStore store,
+            FeatureGates gates,
+            Nexus.Service.Sockets.MultiplexHub hub) =>
+        {
+            if (!gates.Lighting)
+            {
+                return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
+            }
+            if (!Nexus.Service.Lighting.GalleonSdLightingDeviceProvider.IsKeyboardId(body.Id))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Device does not support saving colors."));
+            }
+            store.Update(s =>
+            {
+                var next = new List<string>(s.Devices.SaveToDeviceLightingDevices);
+                next.RemoveAll(x => x == body.Id);
+                if (body.Enabled)
+                {
+                    next.Add(body.Id);
+                }
+                s.Devices.SaveToDeviceLightingDevices = next;
+            });
+            Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
+            return Results.Ok(ApiResponse.Ok());
+        });
         app.MapPost("/devices/lighting-devices/brightness", (SetLightingDeviceBrightness body, ILightingDeviceProvider ld, FeatureGates gates) =>
         {
             if (!gates.Lighting)

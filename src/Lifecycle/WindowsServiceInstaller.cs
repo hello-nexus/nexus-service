@@ -19,7 +19,7 @@ namespace Nexus.Service.Lifecycle;
 /// <see cref="RunInstall"/> / <see cref="RunUninstall"/>.
 ///
 /// Service identity: <c>NexusService</c>, running as <c>LocalSystem</c>,
-/// start type <c>Automatic</c>, depends on the PawnIO kernel driver.
+/// start type <c>Automatic</c>, no SCM dependencies.
 ///
 /// AOT-friendly: shells out to sc.exe / netsh.exe / pnputil.exe rather than
 /// using <c>System.ServiceProcess</c> (which is reflection-heavy and not
@@ -143,6 +143,9 @@ internal static class WindowsServiceInstaller
             // tokens, with the trailing-space form of the key. binPath value
             // needs internal quotes around the EXE path so the space in
             // "Program Files" doesn't split the launcher arg.
+            //
+            // No depend= on PawnIO: a driver that cannot start must not keep Windows
+            // from starting Nexus; PawnIoGate starts it and the dashboard reports failure.
             Log("creating Windows Service");
             bool created = false;
             for (int attempt = 1; attempt <= 4 && !created; attempt++)
@@ -151,8 +154,7 @@ internal static class WindowsServiceInstaller
                     "binPath=", $"\"{installedExe}\" --service",
                     "start=", "auto",
                     "obj=", "LocalSystem",
-                    "DisplayName=", ServiceDisplayName,
-                    "depend=", "PawnIO");
+                    "DisplayName=", ServiceDisplayName);
                 if (!created)
                 {
                     Log($"sc create failed (attempt {attempt}); waiting for prior service handle to release");
@@ -168,6 +170,7 @@ internal static class WindowsServiceInstaller
             RunSc("failure", ServiceName,
                 "reset=", "86400",
                 "actions=", "restart/5000/restart/5000/restart/5000");
+            ConfigurePreshutdownTimeout();
 
             // 3. Grant SERVICE_START to Authenticated Users (no UAC needed for
             // failsafe path - manual stop + double-click recovers without prompt).
@@ -185,9 +188,16 @@ internal static class WindowsServiceInstaller
             // 4. Install PawnIO kernel driver, upgrading an older installed
             // driver in place (or reporting a reboot-deferred upgrade) when
             // already registered.
-            Log("ensuring PawnIO driver is installed");
-            var pawnTask = PawnIoInstaller.EnsureInstalledAsync();
-            pawnTask.GetAwaiter().GetResult();
+            if (PawnIoPlatform.IsApplicableHere())
+            {
+                Log("ensuring PawnIO driver is installed");
+                var pawnTask = PawnIoInstaller.EnsureInstalledAsync();
+                pawnTask.GetAwaiter().GetResult();
+            }
+            else
+            {
+                Log("PawnIO skipped: driver is x64 only and this OS is ARM64");
+            }
 
             // 5. Firewall rule for LAN access (phone pairing on any network).
             // Opens the plain-HTTP port (browser fallback), the HTTPS port the
@@ -281,8 +291,7 @@ internal static class WindowsServiceInstaller
         var ownExes = OwnNexusExe.Known(serviceExe);
 
         Log("stopping NexusService");
-        RunSc("stop", ServiceName);
-        WaitForServiceStop(TimeSpan.FromSeconds(10));
+        StopServiceKeepingFlash();
 
         // Kill sibling Nexus / sidecar processes so sc delete can complete
         // synchronously instead of being deferred until handles release.
@@ -404,8 +413,7 @@ internal static class WindowsServiceInstaller
     {
         if (RunScSilent("query", ServiceName))
         {
-            RunSc("stop", ServiceName);
-            WaitForServiceStop(TimeSpan.FromSeconds(8));
+            StopServiceKeepingFlash();
             // Kill any lingering Nexus.exe (other than this --install process)
             // so the service handle releases and sc delete completes instead of
             // being deferred. Mirrors the uninstall path.
@@ -414,6 +422,59 @@ internal static class WindowsServiceInstaller
             WaitForServiceDeleted(TimeSpan.FromSeconds(15));
         }
     }
+
+    // The SCM's default preshutdown window is far shorter than a firmware flash;
+    // without this a reboot mid-flash kills the service while the device sits in its bootloader.
+    private static void ConfigurePreshutdownTimeout()
+    {
+        var hScm = OpenSCManager(null, null, SC_MANAGER_CONNECT);
+        if (hScm == IntPtr.Zero)
+        {
+            Log($"WARN OpenSCManager failed ({Marshal.GetLastWin32Error()}); preshutdown timeout not set");
+            return;
+        }
+        try
+        {
+            var hSvc = OpenService(hScm, ServiceName, SERVICE_CHANGE_CONFIG);
+            if (hSvc == IntPtr.Zero)
+            {
+                Log($"WARN OpenService failed ({Marshal.GetLastWin32Error()}); preshutdown timeout not set");
+                return;
+            }
+            try
+            {
+                var info = new SERVICE_PRESHUTDOWN_INFO { dwPreshutdownTimeout = (uint)HostShutdown.PreshutdownTimeout.TotalMilliseconds };
+                if (ChangeServiceConfig2(hSvc, SERVICE_CONFIG_PRESHUTDOWN_INFO, ref info))
+                {
+                    Log($"set preshutdown timeout to {info.dwPreshutdownTimeout} ms");
+                }
+                else
+                {
+                    Log($"WARN setting preshutdown timeout failed ({Marshal.GetLastWin32Error()})");
+                }
+            }
+            finally
+            {
+                CloseServiceHandle(hSvc);
+            }
+        }
+        finally
+        {
+            CloseServiceHandle(hScm);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SERVICE_PRESHUTDOWN_INFO
+    {
+        public uint dwPreshutdownTimeout;
+    }
+
+    private const uint SERVICE_CHANGE_CONFIG = 0x0002;
+    private const uint SERVICE_CONFIG_PRESHUTDOWN_INFO = 7;
+
+    [DllImport("advapi32.dll", EntryPoint = "ChangeServiceConfig2W", SetLastError = true)]
+    private static extern bool ChangeServiceConfig2(IntPtr hService, uint dwInfoLevel, ref SERVICE_PRESHUTDOWN_INFO lpInfo);
 
     private static void ExtendServiceDaclWithAuthUsersStart()
     {
@@ -581,6 +642,8 @@ internal static class WindowsServiceInstaller
 
     // SERVICE_STATUS_PROCESS.dwCurrentState values (locale-neutral numeric codes from QueryServiceStatusEx).
     private const uint SERVICE_STOPPED = 1;
+    private const uint SERVICE_STOP_PENDING = 3;
+    private const uint SERVICE_RUNNING = 4;
 
     private const uint SC_MANAGER_CONNECT = 0x0001;
     private const uint SERVICE_QUERY_STATUS = 0x0004;
@@ -734,18 +797,73 @@ internal static class WindowsServiceInstaller
         return false;
     }
 
-    private static void WaitForServiceStop(TimeSpan timeout)
+    // The kill that follows a stop would cut a running firmware flash off, so the
+    // flash is waited out before the stop. After the stop the service holds at
+    // most the flash budget and then exits by itself, so the SCM state alone
+    // decides when the kill fallback may run.
+    private static void StopServiceKeepingFlash()
     {
-        var deadline = DateTime.UtcNow + timeout;
-        while (DateTime.UtcNow < deadline)
+        WaitForFlashToEnd();
+        RunSc("stop", ServiceName);
+        if (!ServiceStopWait.WaitUntilStopped(ServiceIsLive, HostShutdown.StopWaitBound, StopPollInterval))
         {
-            var state = QueryCurrentServiceState(ServiceName);
-            // state == 0: handle can't be opened (service deleted); treat as stopped.
-            if (state == 0 || state == SERVICE_STOPPED)
+            Log("WARN service still live after the stop bound; killing");
+        }
+    }
+
+    // The service listens on its default port: the installed service is always
+    // registered with a bare --service argument, so no other port is possible.
+    private const int ServicePort = 9400;
+    private static readonly TimeSpan FlashProbeTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan FlashProbeInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan StopPollInterval = TimeSpan.FromMilliseconds(500);
+
+    // A stopped service has nothing to probe: a closed loopback port is not
+    // refused at once on Windows, so the probe would cost its full timeout.
+    private static bool ServiceIsLive()
+    {
+        var state = QueryCurrentServiceState(ServiceName);
+        return state == SERVICE_RUNNING || state == SERVICE_STOP_PENDING;
+    }
+
+    private static FlashProbe ProbeFlash(System.Net.Http.HttpClient http)
+    {
+        try
+        {
+            var body = http.GetStringAsync($"http://127.0.0.1:{ServicePort}/service/flash-active").GetAwaiter().GetResult();
+            return body.Contains("\"active\":true", StringComparison.Ordinal) ? FlashProbe.Active : FlashProbe.Idle;
+        }
+        catch
+        {
+            return FlashProbe.NoAnswer;
+        }
+    }
+
+    // Polls the loopback flash flag while the service is running or stopping, until
+    // it clears or the flash budget (wall clock) runs out; FlashProbeRule decides
+    // how each answer is read.
+    private static void WaitForFlashToEnd()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using var http = new System.Net.Http.HttpClient { Timeout = FlashProbeTimeout };
+        var sawActive = false;
+        var logged = false;
+        while (ServiceIsLive() && clock.Elapsed < HostShutdown.FlashWaitBudget)
+        {
+            if (!FlashProbeRule.KeepWaiting(ProbeFlash(http), ref sawActive))
             {
                 return;
             }
-            Thread.Sleep(500);
+            if (!logged)
+            {
+                Log("firmware flash active; waiting for it to finish before stopping the service");
+                logged = true;
+            }
+            Thread.Sleep(FlashProbeInterval);
+        }
+        if (sawActive && clock.Elapsed >= HostShutdown.FlashWaitBudget)
+        {
+            Log("WARN firmware flash still active after the wait budget; continuing");
         }
     }
 

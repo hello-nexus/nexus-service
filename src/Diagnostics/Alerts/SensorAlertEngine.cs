@@ -11,7 +11,7 @@ using Nexus.Service.Sensors;
 namespace Nexus.Service.Diagnostics.Alerts;
 
 /// <summary>One resolved reading. Valid is false for a missing, stale, non-finite or implausible sensor.</summary>
-internal readonly record struct SensorSample(bool Valid, double Value, string Units, string Source = "");
+internal readonly record struct SensorSample(bool Valid, double Value, string Units, string Source = "", string? HealedName = null);
 
 /// <summary>A finished alert the user has not dismissed yet. Time is wall clock, for display and the expiry.</summary>
 internal sealed record EndedAlert(DateTimeOffset EndedUtc, double Peak, double Threshold, string Direction);
@@ -108,11 +108,11 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
 
     private Dictionary<string, IReadOnlyList<HardwareSensor>> _lastLists = new(StringComparer.Ordinal);
 
-    private static SensorRef WithId(SensorRef sensor, string id) => new()
+    private static SensorRef WithId(SensorRef sensor, string id, string? name = null) => new()
     {
         Category = sensor.Category,
         Id = id,
-        Name = sensor.Name,
+        Name = name ?? sensor.Name,
         Type = sensor.Type,
         ParentName = sensor.ParentName,
     };
@@ -141,6 +141,21 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
             }
         }
         return list.Any(x => x.Id == reference.Id && string.Equals(x.Type, reference.Type, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Swaps a Cooling fan name on <paramref name="reference"/> back to the hardware name, so a stored rule survives the rename being cleared.</summary>
+    public void RestoreRawSensorName(SensorRef reference)
+    {
+        if (string.IsNullOrEmpty(reference.Id) || FanHeaderNames(reuseTickChannels: false) is not { } renames
+            || !renames.TryGetValue(reference.Id, out var custom) || custom != reference.Name)
+        {
+            return;
+        }
+        var lists = ReadCategories(new List<SensorAlertRule> { new() { Sensor = reference } }, Mono());
+        if (lists.TryGetValue(reference.Category, out var list) && list.FirstOrDefault(x => x.Id == reference.Id) is { } raw)
+        {
+            reference.Name = raw.Name;
+        }
     }
 
     private SeriesSnapshot _series = new(DateTimeOffset.MinValue, Array.Empty<SeriesEntry>());
@@ -399,12 +414,11 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
     private static double Extend(string? direction, double? extreme, double v) =>
         extreme is not { } e ? v : direction == "below" ? Math.Min(e, v) : Math.Max(e, v);
 
-    /// <summary>
-    /// The sensor a rule points at, or an invalid sample. <paramref name="healedId"/> is set when the sensor was found by name and its id differs from the stored one.
-    /// </summary>
-    internal static SensorSample Resolve(IReadOnlyList<HardwareSensor> list, SensorRef reference, out string? healedId)
+    /// <summary>The sensor a rule points at, or an invalid sample; <paramref name="healedId"/> is set when only a name match found it under another id, and <paramref name="fanHeaderNames"/> lets the id pass accept a Cooling name, reported as <see cref="SensorSample.HealedName"/>.</summary>
+    internal static SensorSample Resolve(IReadOnlyList<HardwareSensor> list, SensorRef reference, out string? healedId, IReadOnlyDictionary<string, string>? fanHeaderNames = null)
     {
         healedId = null;
+        string? healedName = null;
         HardwareSensor? found = null;
         if (!string.IsNullOrEmpty(reference.Id))
         {
@@ -413,9 +427,11 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                 var s = list[i];
                 if (s.Id == reference.Id
                     && string.Equals(s.Type, reference.Type, StringComparison.OrdinalIgnoreCase)
-                    && (string.IsNullOrEmpty(reference.Name) || s.Name == reference.Name))
+                    && (string.IsNullOrEmpty(reference.Name) || NameMatches(s, reference.Name, fanHeaderNames)))
                 {
                     found = s;
+                    // A rule stored under a Cooling name goes back to the hardware name.
+                    healedName = !string.IsNullOrEmpty(reference.Name) && s.Name != reference.Name ? s.Name : null;
                     break;
                 }
             }
@@ -445,7 +461,37 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         {
             return new SensorSample(false, 0, "");
         }
-        return new SensorSample(IsUsable(found), found.Value, found.Units, found.Parent.Name);
+        return new SensorSample(IsUsable(found), found.Value, found.Units, found.Parent.Name, healedName);
+    }
+
+    // Id pass only: a rule stored under the Cooling name resolves by its id, never by name.
+    private static bool NameMatches(HardwareSensor s, string name, IReadOnlyDictionary<string, string>? fanHeaderNames) =>
+        s.Name == name || (fanHeaderNames is not null && fanHeaderNames.TryGetValue(s.Id, out var custom) && custom == name);
+
+    // The channels DiscoverFans enumerated this tick, so reading renames adds no provider call.
+    private IReadOnlyList<Nexus.Service.Models.Cooling.FanChannel>? _fanChannels;
+
+    private IReadOnlyDictionary<string, string>? FanHeaderNames(bool reuseTickChannels = true)
+    {
+        if (_fans is null)
+        {
+            return null;
+        }
+        try
+        {
+            var names = Nexus.Service.Cooling.CoolingSnapshots.FanNames(_store.Load().Cooling);
+            if (names.Count == 0)
+            {
+                return null;
+            }
+            var channels = (reuseTickChannels ? Volatile.Read(ref _fanChannels) : null) ?? _fans.GetFanChannels();
+            return Nexus.Service.Monitoring.FanNameOverlay.Build(channels, names)?.TachNames();
+        }
+        catch (Exception ex)
+        {
+            Warn("fan-names", $"[sensor-alerts] fan name read failed: {ex.Message}", Mono());
+            return null;
+        }
     }
 
     private static bool IsUsable(HardwareSensor s)
@@ -463,8 +509,14 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
     }
 
     /// <summary>Copies of the rules and the temperature unit, taken under the store's lock so a route mutation never races the walk.</summary>
-    private sealed record Snap(List<SensorAlertRule> Rules, bool Fahrenheit)
+    private sealed record Snap(List<SensorAlertRule> Rules, bool Fahrenheit, Nexus.Service.Monitoring.FanNameOverlay? Overlay = null, IReadOnlySet<string>? Excluded = null)
     {
+        /// <summary>Whether the rule is stepped: switched on and not a fan Cooling keeps out. The stored flag stays untouched so a rule echoed back by the route never writes the ignore list.</summary>
+        public bool On(SensorAlertRule rule) => rule.Enabled && Excluded?.Contains(rule.Id) != true;
+
+        /// <summary>The rule as the user reads it in toasts, health and history: Cooling fan names applied to a copy.</summary>
+        public SensorAlertRule Display(SensorAlertRule rule) => Overlay?.Project(rule) ?? rule;
+
         public void Deconstruct(out List<SensorAlertRule> rules, out bool fahrenheit)
         {
             rules = Rules;
@@ -485,9 +537,15 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         var rules = new List<SensorAlertRule>();
         var builtInRules = new List<SensorAlertRule>();
         var fahrenheit = false;
+        HashSet<string>? excluded = null;
+        var fanChannels = Volatile.Read(ref _fanChannels);
+        Dictionary<string, string> fanNames = new();
         _store.Read(s =>
         {
-            var ignored = s.Diagnostics.IgnoredComponents;
+            fanNames = Nexus.Service.Cooling.CoolingSnapshots.FanNames(s.Cooling);
+            excluded = fanChannels is null ? null : Nexus.Service.Diagnostics.Cooling.CoolingFanExclusion.ExcludedIds(fanChannels, s)
+                .Select(id => BuiltInSensorRules.RuleId(BuiltInSensorRules.FanSeriesPrefix + Nexus.Service.Monitoring.History.MetricsHistory.SanitizeId(id)))
+                .ToHashSet(StringComparer.Ordinal);
             if (s.Diagnostics.SensorAlerts is { } list)
             {
                 foreach (var rule in list)
@@ -502,10 +560,10 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                         var copy = rule.Clone();
                         copy.Sensor.Name = device.Name;
                         copy.Source = device.Source;
-                        // A fan's on/off is the Cooling page's stall-monitoring toggle, so the ignore list decides, not the stored flag.
+                        // A fan's on/off is its Nexus Control flag (stall monitoring follows it) unless the legacy ignore entry suppresses it, not the stored flag.
                         if (device.Kind == BuiltInSensorRules.FanSpeed)
                         {
-                            copy.Enabled = ignored?.Contains(device.ComponentId, StringComparer.Ordinal) != true;
+                            copy.Enabled = BuiltInSensorRules.FanEnabled(device, s.Diagnostics, BuiltInSensorRules.FanControlled(BuiltInSensorRules.FanChannelId(device), s));
                         }
                         builtInRules.Add(copy);
                     }
@@ -520,7 +578,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
             return byKind != 0 ? byKind : string.Compare(a.Id, b.Id, StringComparison.OrdinalIgnoreCase);
         });
         builtInRules.AddRange(rules);
-        return new Snap(builtInRules, fahrenheit);
+        return new Snap(builtInRules, fahrenheit, _fans is null ? null : Nexus.Service.Monitoring.FanNameOverlay.Build(Volatile.Read(ref _fanChannels), fanNames), excluded);
     }
 
     /// <summary>The configured rules, as copies: the built-ins of every device seen since startup (one missing now reads unavailable), then the user's.</summary>
@@ -547,10 +605,12 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         var enabled = rules;
         var notices = new List<(DiagnosticsAlertNotice Notice, bool Notify, string Key, bool Mobile)>();
         var heals = new List<(string RuleId, string SensorName, string SensorType, string NewId)>();
+        var nameHeals = new List<(string RuleId, string OldName, string SensorType, string SensorId, string RawName)>();
         var readings = new List<SeriesEntry>(enabled.Count);
         if (enabled.Count > 0)
         {
             var lists = ReadCategories(enabled, now);
+            var fanHeaderNames = FanHeaderNames();
             Volatile.Write(ref _lastLists, lists);
             var wall = _time.GetUtcNow();
             lock (_lock)
@@ -563,24 +623,37 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                         continue;
                     }
                     var list = lists.TryGetValue(rule.Sensor.Category, out var l) ? l : Array.Empty<HardwareSensor>();
-                    var sample = Resolve(list, rule.Sensor, out var healed);
+                    var sample = Resolve(list, rule.Sensor, out var healed, fanHeaderNames);
                     if (healed is not null)
                     {
                         heals.Add((rule.Id, rule.Sensor.Name, rule.Sensor.Type, healed));
+                    }
+                    if (rule.BuiltIn is null && sample.HealedName is { } rawName)
+                    {
+                        nameHeals.Add((rule.Id, rule.Sensor.Name, rule.Sensor.Type, rule.Sensor.Id, rawName));
                     }
                     // A built-in's series is the monitoring history's own, so it is not recorded twice.
                     if (rule.BuiltIn is null && sample.Valid && double.IsFinite(sample.Value))
                     {
                         // A healed id is the same sensor, so the entry carries it and compares equal to the rule once the heal lands.
-                        readings.Add(new SeriesEntry(rule.Id, sample.Value, healed is null ? rule.Sensor : WithId(rule.Sensor, healed)));
+                        readings.Add(new SeriesEntry(rule.Id, sample.Value, healed is null && sample.HealedName is null ? rule.Sensor : WithId(rule.Sensor, healed ?? rule.Sensor.Id, sample.HealedName)));
                     }
                     if (sample.Valid)
                     {
                         st.Source = sample.Source;
                     }
                     // The switch controls alerting only: a disabled rule is read and recorded but never stepped.
-                    if (!rule.Enabled)
+                    if (!snap.On(rule))
                     {
+                        // An alert already running when its fan is switched off or becomes excluded (switched on but unresponsive with no rpm) would otherwise stay open.
+                        if (st.Phase != SensorAlertStates.Ok)
+                        {
+                            EndEpisode(st, wall);
+                            st.ResetToOk();
+                            st.Episode = null;
+                            st.Reported = SensorAlertStates.Ok;
+                            changed = true;
+                        }
                         changed |= StepDisabled(sample, now, wall, st);
                         continue;
                     }
@@ -595,6 +668,10 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         if (heals.Count > 0)
         {
             HealSensorIds(heals);
+        }
+        if (nameHeals.Count > 0)
+        {
+            HealSensorNames(nameHeals);
         }
         // After the heal, so a healed id already matches the stored rule.
         DropStaleSeries();
@@ -829,7 +906,8 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                     var existing = list.FirstOrDefault(r => r.Id == BuiltInSensorRules.RuleId(device.SeriesId));
                     if (existing is null)
                     {
-                        list.Add(BuiltInSensorRules.Seed(device, s.Diagnostics));
+                        list.Add(BuiltInSensorRules.Seed(device, s.Diagnostics,
+                            device.Kind != BuiltInSensorRules.FanSpeed || BuiltInSensorRules.FanControlled(BuiltInSensorRules.FanChannelId(device), s)));
                     }
                     else if (BuiltInSensorRules.CpuDefaultStale(existing, device))
                     {
@@ -925,16 +1003,17 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         // Read once per refresh, and only when a channel has a tach sensor to look up.
         IReadOnlyList<HardwareSensor>? gpuTachs = null;
         IReadOnlyList<HardwareSensor>? boardTachs = null;
-        foreach (var ch in _fans.GetFanChannels())
+        var channels = _fans.GetFanChannels();
+        Volatile.Write(ref _fanChannels, channels);
+        foreach (var ch in channels)
         {
             var seriesId = BuiltInSensorRules.FanSeriesPrefix + Nexus.Service.Monitoring.History.MetricsHistory.SanitizeId(ch.Id);
             if (devices.Any(d => d.SeriesId == seriesId))
             {
                 continue;
             }
-            BuiltInSource source;
-            var hardware = ch.DeviceName ?? ch.Name;
-            // The tach sensor behind a motherboard or graphics card channel when the picker lists it; a hub channel has none.
+            // The device the entry reads under. The Cooling page groups a board's headers (no device of their own) under
+            // the board name, not the SuperIO chip a tach sensor sits on, so tach or not they read under it; a graphics card keeps its own name.
             HardwareSensor? tach = null;
             if (!string.IsNullOrEmpty(ch.RpmSensorId))
             {
@@ -943,13 +1022,42 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                     : boardTachs ??= _sensors.GetMotherboardSensorsCached();
                 tach = list.FirstOrDefault(x => x.Id == ch.RpmSensorId);
             }
-            source = tach is null
-                ? new BuiltInSource { Kind = "channel", Sensor = null, HardwareName = hardware }
-                : new BuiltInSource { Kind = "sensor", Sensor = Ref(ch.IsGpu ? "gpu" : "motherboard", tach), HardwareName = hardware };
+            var hardware = ch.DeviceName;
+            if (hardware is null && !ch.IsGpu && ch.DeviceId is null && BoardName() is { Length: > 0 } board)
+            {
+                hardware = board;
+            }
+            hardware ??= tach?.Parent.Name ?? ch.Name;
+            // A pump keeps the plain ignore-list switch: only a fan entry is tied to Nexus Control.
+            var controlChannel = string.Equals(ch.Kind, Nexus.Service.Models.Cooling.FanKinds.Pump, StringComparison.Ordinal) ? null : ch.Id;
+            var source = tach is null
+                ? new BuiltInSource { Kind = "channel", Sensor = null, HardwareName = hardware, ControlChannel = controlChannel }
+                : new BuiltInSource { Kind = "sensor", Sensor = Ref(ch.IsGpu ? "gpu" : "motherboard", tach), HardwareName = hardware, ControlChannel = controlChannel };
             var device = new BuiltInDevice(BuiltInSensorRules.FanSpeed, seriesId, ch.Name, false, BuiltInSensorRules.FanComponentPrefix + ch.Id, source);
             // A channel with no readable tach has no value, as in the history.
             Add(devices, sensors, device, ch.RpmUnavailable ? float.NaN : ch.Rpm, ch.RpmUnavailable);
         }
+    }
+
+    // Read once, an empty result included: the model never changes while the service runs, and the provider call sweeps hardware.
+    private string? _boardName;
+
+    private string BoardName()
+    {
+        if (_boardName is not null)
+        {
+            return _boardName;
+        }
+        try
+        {
+            _boardName = _sensors.GetMotherboardModel()?.Trim() ?? "";
+        }
+        catch (Exception ex)
+        {
+            Warn("board-name", $"[sensor-alerts] board name read failed: {ex.Message}", Mono());
+            _boardName = "";
+        }
+        return _boardName;
     }
 
     private static SensorRef Ref(string category, HardwareSensor s) => new()
@@ -1025,7 +1133,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         }
         if ((effect & SensorAlertEffect.Raised) != 0)
         {
-            notices.Add((BuildNotice(rule, st, fahrenheit), rule.NotifyDesktop, "alert:" + rule.Id, rule.NotifyMobile));
+            notices.Add((BuildNotice(snap.Display(rule), st, fahrenheit), rule.NotifyDesktop, "alert:" + rule.Id, rule.NotifyMobile));
         }
         if ((effect & SensorAlertEffect.Cleared) != 0)
         {
@@ -1059,6 +1167,43 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         catch (Exception ex)
         {
             Warn("notify", $"[sensor-alerts] notify failed: {ex.Message}", Mono());
+        }
+    }
+
+    // The id guard keeps a PUT that retargeted the rule meanwhile from receiving another sensor's name.
+    internal void HealSensorNames(List<(string RuleId, string OldName, string SensorType, string SensorId, string RawName)> heals)
+    {
+        var healed = new List<(string RuleId, string RawName)>();
+        try
+        {
+            _store.Update(s =>
+            {
+                foreach (var (ruleId, oldName, type, sensorId, rawName) in heals)
+                {
+                    var rule = s.Diagnostics.SensorAlerts?.FirstOrDefault(r => r.Id == ruleId);
+                    if (rule is not null && rule.BuiltIn is null && rule.Sensor.Id == sensorId && rule.Sensor.Name == oldName && rule.Sensor.Type == type)
+                    {
+                        rule.Sensor.Name = rawName;
+                        healed.Add((ruleId, rawName));
+                    }
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            Warn("heal", $"[sensor-alerts] name self-heal failed: {ex.Message}", Mono());
+            return;
+        }
+        // The heal is not an edit: the running state follows the stored name so the episode and its notice carry on.
+        lock (_lock)
+        {
+            foreach (var (ruleId, rawName) in healed)
+            {
+                if (_states.TryGetValue(ruleId, out var st) && st.Config is { } cfg)
+                {
+                    cfg.Sensor.Name = rawName;
+                }
+            }
         }
     }
 
@@ -1197,23 +1342,40 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
     /// <summary>States of every rule. A disabled rule reports its reading with the off state, or unavailable with no value.</summary>
     public List<SensorAlertState> States()
     {
-        var enabledById = Snapshot().Rules.ToDictionary(r => r.Id, r => r.Enabled, StringComparer.Ordinal);
+        var snap = Snapshot();
+        var enabledById = snap.Rules.ToDictionary(r => r.Id, snap.On, StringComparer.Ordinal);
+        var excludedById = snap.Rules.Where(r => r.Enabled && snap.Excluded?.Contains(r.Id) == true).Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         var now = Mono();
         lock (_lock)
         {
-            return _states.Where(kv => enabledById.ContainsKey(kv.Key)).Select(kv => ToState(kv.Key, kv.Value, now, enabledById[kv.Key])).ToList();
+            return _states.Where(kv => enabledById.ContainsKey(kv.Key)).Select(kv => ToState(kv.Key, kv.Value, now, enabledById[kv.Key], excludedById.Contains(kv.Key))).ToList();
         }
     }
 
     /// <summary>Newest first.</summary>
     public List<SensorAlertHistoryEntry> History()
     {
+        // Entries keep the hardware name; the Cooling name is applied on read, only to rows still carrying the rule's current hardware name, so a re-pointed rule's old rows stay as recorded.
+        var shown = new Dictionary<string, (string Raw, string Display)>(StringComparer.Ordinal);
+        // No renames is the common case, and then the full snapshot is skipped.
+        if (_fans is not null && Nexus.Service.Cooling.CoolingSnapshots.FanNames(_store.Load().Cooling).Count > 0)
+        {
+            var snap = Snapshot();
+            foreach (var rule in snap.Rules)
+            {
+                var display = snap.Display(rule);
+                if (!ReferenceEquals(display, rule))
+                {
+                    shown[rule.Id] = (rule.Sensor.Name, display.Sensor.Name);
+                }
+            }
+        }
         lock (_lock)
         {
             return _history.AsEnumerable().Reverse().Select(h => new SensorAlertHistoryEntry
             {
                 RuleId = h.RuleId,
-                SensorName = h.SensorName,
+                SensorName = shown.TryGetValue(h.RuleId, out var label) && label.Raw == h.SensorName ? label.Display : h.SensorName,
                 Direction = h.Direction,
                 StartedUtc = h.StartedUtc,
                 EndedUtc = h.EndedUtc,
@@ -1223,7 +1385,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         }
     }
 
-    private static SensorAlertState ToState(string id, SensorAlertRuntime st, DateTimeOffset now, bool enabled)
+    private static SensorAlertState ToState(string id, SensorAlertRuntime st, DateTimeOffset now, bool enabled, bool excluded)
     {
         var reported = enabled ? Reported(st, now) : DisabledReported(st, now);
         var since = reported switch
@@ -1247,6 +1409,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
             EndedThreshold = st.Ended?.Threshold,
             EndedDirection = st.Ended?.Direction,
             Acknowledged = st.Acknowledged,
+            Excluded = excluded,
         };
     }
 
@@ -1262,10 +1425,11 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         var result = new List<HealthComponent>();
         lock (_lock)
         {
-            foreach (var rule in rules)
+            foreach (var stored in rules)
             {
-                if (!rule.Enabled || !_states.TryGetValue(rule.Id, out var st)
-                    || st.Config is not { } cfg || !cfg.SameConfig(rule))
+                var rule = snap.Display(stored);
+                if (!snap.On(rule) || !_states.TryGetValue(rule.Id, out var st)
+                    || st.Config is not { } cfg || !cfg.SameConfig(stored))
                 {
                     continue;
                 }
@@ -1417,6 +1581,10 @@ internal static class SensorAlertText
         {
             var shown = fahrenheit ? value * 9 / 5 + 32 : value;
             return shown.ToString("0.#", CultureInfo.InvariantCulture) + (fahrenheit ? " °F" : " °C");
+        }
+        if (string.Equals(type, "Throughput", StringComparison.OrdinalIgnoreCase))
+        {
+            return Nexus.Service.Sensors.SensorValueText.FormatThroughput((float)value);
         }
         var number = value.ToString("0.##", CultureInfo.InvariantCulture);
         if (units.Length == 0)

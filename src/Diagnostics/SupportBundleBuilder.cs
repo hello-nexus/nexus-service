@@ -56,6 +56,8 @@ public static class SupportBundleBuilder
         public List<FanChannel>? Fans { get; init; }
         public SystemDiagnosticsResponse? System { get; init; }
         public UsbTopologyReport? UsbTopology { get; init; }
+        /// <summary>Per attached Q-series panel, the composed logcat excerpt text keyed by adb serial.</summary>
+        public IReadOnlyList<(string Serial, string Text)> QSeriesLogcats { get; init; } = Array.Empty<(string, string)>();
         /// <summary>The saved PC setup record, shaped like GET /system/setup; written with free-text item names blanked.</summary>
         public Models.Lighting.PcSetupResponse? PcSetup { get; init; }
         /// <summary>OS account names whose home paths are rewritten to a placeholder in every text file.</summary>
@@ -78,13 +80,14 @@ public static class SupportBundleBuilder
     }
 
     private static bool IsPinned(LogCandidate c) =>
-        c.EntryName is "logs/nexus-service.log" or "logs/" + DeviceIncidentLog.FileName or "logs/device-incidents.1.log";
+        c.EntryName is "logs/nexus-service.log" or "logs/" + DeviceIncidentLog.FileName or "logs/device-incidents.1.log"
+        || (c.EntryName.StartsWith("logs/", StringComparison.Ordinal) && Peripherals.LianLiWireless.Slv3LinkDiag.IsLogFileName(c.EntryName[5..]));
 
     /// <summary>Newest first, taking each file that still fits in what is left of the budget.</summary>
     internal static List<LogCandidate> SelectWithinBudget(IEnumerable<LogCandidate> candidates, long budget)
     {
         var chosen = new List<LogCandidate>();
-        // The current service log and the device incident logs always ship, then the rest fill what is left, newest first.
+        // The current service log, the device incident logs and the wireless link diagnostics always ship, then the rest fill what is left, newest first.
         var ordered = candidates.OrderByDescending(IsPinned).ThenByDescending(c => c.LastWriteUtc).ThenBy(c => c.EntryName, StringComparer.Ordinal);
         foreach (var c in ordered)
         {
@@ -153,6 +156,17 @@ public static class SupportBundleBuilder
             if (src.System is not null) WriteJson(zip, r, "diagnostics/system.json", src.System, AppJsonContext.Default.SystemDiagnosticsResponse);
             if (src.UsbTopology is not null) WriteJson(zip, r, "diagnostics/usb-topology.json", src.UsbTopology, AppJsonContext.Default.UsbTopologyReport);
             if (src.PcSetup is not null) WriteJson(zip, r, "diagnostics/pc-setup.json", RedactPcSetup(src.PcSetup), AppJsonContext.Default.PcSetupResponse);
+            var logcatNames = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var (serial, text) in src.QSeriesLogcats)
+            {
+                var baseName = QSeriesLogcatExcerpt.EntryName(serial);
+                var name = baseName;
+                for (var n = 2; !logcatNames.Add(name); n++)
+                {
+                    name = baseName.Replace("-logcat.txt", $"-{n}-logcat.txt");
+                }
+                WriteText(zip, r, name, text);
+            }
             var budget = src.LogBudgetBytes;
             if (src.JournalText.Length > 0)
             {

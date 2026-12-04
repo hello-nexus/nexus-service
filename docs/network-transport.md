@@ -47,6 +47,14 @@ These route families landed after this document's prior pass. Their full
 endpoint lists are in `docs/openapi.json`; only transport-relevant behavior
 is called out here:
 
+- `/perf-overlay`, `/overlay/perf` (performance overlay, Windows) -
+  nexus-overlay polls `GET /overlay/perf` once a second while the feature is
+  on, one small JSON per tick (a reading per shown item, plus the worst frame
+  time of the last second for the frame-time graph). The Ctrl+Alt+F10 built-in
+  hotkey flips the same setting as the Settings switch and publishes `prefs`,
+  so an open Settings page refetches `GET /perf-overlay`. While Customize is
+  open the dashboard heartbeats `POST /perf-overlay/editing` and the service
+  pushes the overlay's state on each transition.
 - `/panel/streams/*` (streamed panels) - `GET /panel/streams/assignments` is a
   regular poll target; `POST /panel/streams/{sessionId}/ingest` is not
   request/reply, it is one long-lived chunked POST per stream session that
@@ -114,6 +122,7 @@ is called out here:
 | OBS endpoint, default `ws://127.0.0.1:4455` | WebSocket JSON | service -> OBS | OBS status and controls when OBS widget/actions are used. |
 | Steam Web API | HTTPS | service -> internet | Steam profile, games, friends, achievements when Steam widget/API routes run. |
 | `ipwho.is` and `api.open-meteo.com` | HTTPS | service -> internet | Weather location and forecast, cached by the service. |
+| User-supplied calendar subscription (ICS) hosts | HTTPS (HTTP accepted) | service -> internet | Calendar events. Public hosts only (every resolved address is checked at connect time), 20 s timeout, 10 MB cap, conditional GET. Later phases add Google and Microsoft calendar APIs. |
 | `discord://`, `steam://`, app URLs | OS protocol launch | service -> OS | Opens local apps. These are not app-network polling paths. |
 
 ## Auth and Reconnect Behavior
@@ -257,13 +266,15 @@ Other slow / event-driven topics (e.g. `prefs`, `lighting`, `cooling`,
 | `benchmark/{runId}` | `BenchmarkRunner` | provider progress, documented around `500 ms` | Benchmark view | Benchmark progress and terminal state. |
 | `audio` | `IBeatsProvider.OnBeat`, broadcast from `AppBootstrap` | event-driven while audio capture is running | Lighting view audio preview | Audio level/bass/mid/high/beat/spectrum snapshot for shader preview. |
 | `panel/phone/presence` | subscription-count topic | no payload today | phone panel subscribes | Lets `/panel/status` count connected phone remotes. |
-| `prefs` | event-driven on every `POST /preferences` and `POST /profiles/{id}/switch` | `{revision: long}` | panel `usePanelTheme`, anything that reads global `Ui*` settings | Push-driven refetch. |
+| `prefs` | event-driven on every `POST /preferences` and `POST /profiles/{id}/switch`, and when the performance overlay hotkey flips the overlay | `{revision: long}` | panel `usePanelTheme`, anything that reads global `Ui*` settings | Push-driven refetch. |
 | `lighting` | event-driven on every `/lighting/*` mutation | `{revision: long}` | `LightingQuickWidget` and any future cross-device lighting subscriber | Push-driven refetch; replaces the prior 4s `setInterval(hydrate)` poll. |
 | `lighting/mapping-applied` | event-driven when a community mapping auto-applies to a first-seen device | mapping payload rides the frame directly | `MappingAppliedToasts` | Toast + one-click undo; fires alongside a regular `lighting` broadcast for state refetch. |
 | `cooling` | event-driven on every `/cooling/*` mutation | `{revision: long}` | `CoolingQuickWidget` | Push-driven refetch; replaces the prior 2s `setInterval(refresh)` poll. Distinct from `cooling-realtime` above. |
 | `cooling/warnings` | event-driven on an active-warning-set transition (NP50 heartbeat worker; future warning producers) | `{revision: long, deviceId: string}` | no current REST endpoint or React subscriber found | Broadcast infrastructure only; not yet wired to a route or UI. |
 | `diagnostics/alerts` | event-driven on a sensor alert state transition or rule change (`SensorAlertEngine`), never per evaluation tick | `{states: SensorAlertState[]}` carried inline | Diagnostics Settings sensor alerts | Subscribers may also refetch `GET /diagnostics/alerts` for rules and history. |
 | `panel/device` | event-driven on every panel device CRUD (`POST /panel/devices`, `POST /panel/devices/{id}`, `DELETE /panel/devices/{id}`) | `{revision: long, deviceId: string}` | `usePanelLayout` filters by `deviceId === mine` and refetches the device record | Cross-device layout sync; replaces the BroadcastChannel cross-tab path for cross-device updates. |
+| `calendar` | event-driven on calendar add/edit/remove, interval change and each sync | `{revision: long}` (no event data) | Calendar widget and page hooks | Push-driven refetch of `GET /api/calendar/calendars`, `/settings` and `/events`. |
+| `reminders` | event-driven on every reminder list or item mutation | `{revision: long}` (no reminder data) | Reminders widget and page hooks | Push-driven refetch of `GET /api/reminders`. |
 | `gallery` | event-driven on gallery source add/remove/upload and sort change | `{revision: long}` | `GalleryPage`, `useGallery()` | Push-driven refetch of `GET /gallery/items`. |
 | `cloud/accounts` | event-driven on account activation or logout (login, switch, or a recovery the service's own poll loop approved) | `{revision: long}` | `useCloudAccounts()` | Push-driven refetch of `GET /cloud/accounts`, so a sign-in that no page requested still shows without a reload. |
 | `displays` | event-driven on display topology or monitor-panel assignment change | `{revision: long}` | `useDisplayTopology()` | Push-driven refetch of `GET /displays/topology`. |
@@ -420,7 +431,8 @@ rescan/identify routes, and supported-device modal routes on demand.
 |---|---:|---:|---|
 | `GET /start` | once when Settings General tab mounts | event | Start-on-login state. |
 | `POST /start` | user toggle | event | Persist start-on-login. |
-| `GET /pawnio` | once when Tools PawnIO card mounts | event | PawnIO install/open state. |
+| `GET /pawnio` | once when Tools PawnIO card mounts, and by the driver gate | event | PawnIO install/open state plus gate `state`, `errorCode`, `fixAction`, `fixing`. |
+| `POST /pawnio/fix`, `POST /pawnio/restart-pc` | driver gate buttons | event | Run install or repair; reboot the PC. Localhost only. |
 | Screen-time browse routes under `/api/screentime/...` | user navigation/actions | event | Historical screen-time data and deletes. |
 | Profile import/export routes | user action | event | Profile file transfer. |
 
@@ -533,6 +545,7 @@ features.
 | Steam provider | HTTPS `api.steampowered.com` | when Steam widget/API routes run; widget polls every `15 s` | Steam profile, games, friends, achievements. |
 | Weather provider | HTTPS `ipwho.is` | cached `24 h` | Approximate location. |
 | Weather provider | HTTPS `api.open-meteo.com` | cached `15 min`, stale served up to `2 h` | Forecast/current weather. |
+| Calendar sync | HTTPS GET to each subscribed ICS URL | every `5`, `15` (default), `30` or `60 min` (service-wide setting), backoff to `2 h` on errors, manual refresh throttled to `30 s` | Parsed events cached under `<NexusRoot>/calendar/cache`; checked every `30 s` against wall-clock due times, so a sync follows a resume from sleep within one tick. |
 
 ## Current Hotspots for Audit
 

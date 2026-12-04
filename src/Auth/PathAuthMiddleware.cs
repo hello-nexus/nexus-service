@@ -35,7 +35,7 @@ internal static class PathAuthMiddleware
     private static readonly HashSet<string> AlwaysPublicPaths =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            "/ping", "/pair", "/ready", "/hardware/profile",
+            "/ping", "/pair", "/ready", "/hardware/profile", "/service/flash-active",
             // Sealed LAN tunnel: anonymous at the middleware - auth is the in-band
             // sealed handshake (the rid identifies the paired session, the AEAD key
             // proves possession), so the session token never rides the wire here.
@@ -80,7 +80,7 @@ internal static class PathAuthMiddleware
     private static readonly string[] StaticAssetExtensions =
         { ".js", ".css", ".svg", ".png", ".ico", ".webmanifest", ".html", ".json", ".woff2" };
 
-    private static bool IsPublicEndpoint(HttpContext ctx, string path)
+    internal static bool IsPublicEndpoint(HttpContext ctx, string path)
     {
         if (AlwaysPublicPaths.Contains(path)) return true;
         if (ctx.Request.Method == "GET" && PublicGetPaths.Contains(path)) return true;
@@ -239,7 +239,6 @@ internal static class PathAuthMiddleware
                 && AuthRequestPolicy.IsLocalHostHeader(ctx)
                 && tokens.Validate(requestToken))
             {
-                ctx.RequestServices.GetService<Nexus.Service.Panel.PanelTunnelMonitor>()?.MarkAuthorized(ctx);
                 await next(ctx);
                 return;
             }
@@ -255,7 +254,6 @@ internal static class PathAuthMiddleware
                 await AuthErrorResponse.WriteAsync(ctx, 401, "Unauthorized", "This panel is not paired with the Nexus service.");
                 return;
             }
-            ctx.RequestServices.GetService<Nexus.Service.Panel.PanelTunnelMonitor>()?.MarkAuthorized(ctx);
 
             // Pair Remote killswitch. When OFF, phone-session-authed requests
             // are rejected even though the session is otherwise valid. The

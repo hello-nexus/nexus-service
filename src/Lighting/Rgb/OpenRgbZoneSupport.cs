@@ -166,7 +166,10 @@ public static class OpenRgbZoneSupport
                     Index = z,
                     Name = string.IsNullOrWhiteSpace(zone.Name) ? $"Zone {z + 1}" : zone.Name,
                     LedCount = effective,
-                    FrameLedCount = raw,
+                    // What the zone holds in the device's color buffer: an
+                    // effects-only zone reports its size but holds one LED, and
+                    // counting its size here shifts every later header.
+                    FrameLedCount = zone.BufferLedCount,
                     Resizable = split && IsZoneResizable(zone.ZoneType),
                     MaxLedCount = zone.LedsMax > int.MaxValue ? 0 : (int)zone.LedsMax,
                     ZoneType = ZoneTypeName(zone.ZoneType),
@@ -325,6 +328,7 @@ public static class OpenRgbZoneSupport
                     Saturation = pref?.Saturation ?? 1.0f,
                     RateCapSupported = true,
                     MaxRateHz = MaxRateFor(maxRates, baseId, d),
+                    DefaultMaxRateHz = d.DefaultMaxRateHz,
                     LedCount = d.LedCount,
                     EnabledLedCount = ZoneResolution.CountEnabled(structure, zones[0], baseId, d.LedCount, zones[0].LegacyZoneIndex, settings),
                     CanvasX = layout?.X ?? dx,
@@ -386,6 +390,7 @@ public static class OpenRgbZoneSupport
                         Saturation = pref?.Saturation ?? 1.0f,
                         RateCapSupported = true,
                         MaxRateHz = MaxRateFor(maxRates, baseId, d),
+                        DefaultMaxRateHz = d.DefaultMaxRateHz,
                         LedCount = effectiveLedCount,
                         EnabledLedCount = ZoneResolution.CountEnabled(portStructures[z], portZone, zoneId, effectiveLedCount, zoneHint, settings),
                         CanvasX = layout?.X ?? sx,
@@ -439,6 +444,7 @@ public static class OpenRgbZoneSupport
                     Saturation = pref?.Saturation ?? 1.0f,
                     RateCapSupported = true,
                     MaxRateHz = MaxRateFor(maxRates, baseId, d),
+                    DefaultMaxRateHz = d.DefaultMaxRateHz,
                     LedCount = zone.LedCount,
                     EnabledLedCount = ZoneResolution.CountEnabled(structure, zone, zone.Id, zone.LedCount, zone.Ordinal, settings),
                     CanvasX = layout?.X ?? zx,

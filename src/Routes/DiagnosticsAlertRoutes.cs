@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Auth;
 using Nexus.Service.Diagnostics.Alerts;
+using Nexus.Service.Lifecycle;
 using Nexus.Service.Models;
 using Nexus.Service.Monitoring.History;
 using Nexus.Service.Persistence;
@@ -18,9 +19,9 @@ public static class DiagnosticsAlertRoutes
 {
     public static void MapDiagnosticsAlertEndpoints(this WebApplication app)
     {
-        app.MapGet("/diagnostics/alerts", (IConfigStore store, SensorAlertEngine engine) => new SensorAlertsResponse
+        app.MapGet("/diagnostics/alerts", (IConfigStore store, SensorAlertEngine engine, Nexus.Service.Cooling.IFanControlProvider fans) => new SensorAlertsResponse
         {
-            Rules = engine.Rules(),
+            Rules = FanLabeled(engine.Rules(), store, fans),
             States = engine.States(),
             History = engine.History(),
         }).AllowPanel();
@@ -45,6 +46,7 @@ public static class DiagnosticsAlertRoutes
             body.Id = Guid.NewGuid().ToString("N");
             // Read outside the store lock: it can walk hardware.
             var builtIns = engine.Rules().Where(r => r.BuiltIn is not null).ToList();
+            engine.RestoreRawSensorName(body.Sensor);
             var candidateResolves = engine.IdResolves(body.Sensor);
             SensorAlertRule? tracker = null;
             var full = false;
@@ -77,7 +79,7 @@ public static class DiagnosticsAlertRoutes
             return Results.Created($"/diagnostics/alerts/{body.Id}", body);
         }).Produces<SensorAlertRule>(StatusCodes.Status201Created).Produces<ApiResponse>(StatusCodes.Status400BadRequest).Produces<SensorAlreadyTrackedResponse>(StatusCodes.Status409Conflict);
 
-        app.MapPut("/diagnostics/alerts/{id}", (string id, SensorAlertRule? body, IConfigStore store, SensorAlertEngine engine, IMetricsHistoryStore history, MetricsSampleBuffer buffer) =>
+        app.MapPut("/diagnostics/alerts/{id}", (string id, SensorAlertRule? body, IConfigStore store, SensorAlertEngine engine, IMetricsHistoryStore history, MetricsSampleBuffer buffer, FeatureGates gates) =>
         {
             if (body is null)
             {
@@ -107,6 +109,7 @@ public static class DiagnosticsAlertRoutes
             {
                 return Results.BadRequest(ApiResponse.Fail(error));
             }
+            engine.RestoreRawSensorName(body.Sensor);
             // Read outside the store lock: it can walk hardware.
             var bodyIdResolves = engine.IdResolves(body.Sensor);
             var builtIns = engine.Rules().Where(r => r.BuiltIn is not null).ToList();
@@ -135,7 +138,13 @@ public static class DiagnosticsAlertRoutes
                 found = true;
                 if (body.BuiltIn == BuiltInSensorRules.FanSpeed && engine.BuiltInDevices().FirstOrDefault(d => BuiltInSensorRules.RuleId(d.SeriesId) == id) is { } fan)
                 {
-                    BuiltInSensorRules.SetFanEnabled(s.Diagnostics, fan, body.Enabled);
+                    // A fan entry's on/off is its Nexus Control flag, written only through POST /cooling/fan/{id}/controlled
+                    // (gate, unknown-id guard, stall forget, refresh). This save leaves it alone, so a stale threshold edit cannot
+                    // take control back. A pump, or any fan while the Cooling gate is off, keeps the plain ignore-list switch.
+                    if (fan.Source?.ControlChannel is null || !gates.Cooling)
+                    {
+                        BuiltInSensorRules.SetFanEnabled(s.Diagnostics, fan, body.Enabled);
+                    }
                 }
             });
             if (tracker is not null)
@@ -152,7 +161,13 @@ public static class DiagnosticsAlertRoutes
             }
             engine.Reconcile();
             // The stored copy has no source; the response carries the one feeding the rule now.
-            body.Source = engine.Rules().FirstOrDefault(r => r.Id == id)?.Source;
+            // A fan entry's on/off is computed (control and mute), so the response carries the engine's value, not the client's echo.
+            var live = engine.Rules().FirstOrDefault(r => r.Id == id);
+            body.Source = live?.Source;
+            if (live is not null && body.BuiltIn == BuiltInSensorRules.FanSpeed)
+            {
+                body.Enabled = live.Enabled;
+            }
             return Results.Ok(body);
         }).Produces<SensorAlertRule>().Produces<ApiResponse>(StatusCodes.Status400BadRequest).Produces<ApiResponse>(StatusCodes.Status404NotFound).Produces<SensorAlreadyTrackedResponse>(StatusCodes.Status409Conflict);
 
@@ -173,7 +188,7 @@ public static class DiagnosticsAlertRoutes
         }).Produces(StatusCodes.Status204NoContent).Produces<ApiResponse>(StatusCodes.Status409Conflict);
 
         // Writes the factory state back (the series is kept: it is the same sensor). No id resets every built-in.
-        app.MapPost("/diagnostics/alerts/builtins/reset", (string? id, IConfigStore store, SensorAlertEngine engine) =>
+        app.MapPost("/diagnostics/alerts/builtins/reset", (string? id, IConfigStore store, SensorAlertEngine engine, Nexus.Service.Cooling.IFanControlProvider fans) =>
         {
             var devices = engine.BuiltInDevices().Where(d => string.IsNullOrEmpty(id) || BuiltInSensorRules.RuleId(d.SeriesId) == id).ToList();
             if (!string.IsNullOrEmpty(id) && devices.Count == 0)
@@ -191,18 +206,20 @@ public static class DiagnosticsAlertRoutes
                         list[index] = BuiltInSensorRules.Defaults(device);
                         if (device.Kind == BuiltInSensorRules.FanSpeed)
                         {
+                            // Only the legacy mute is cleared: a reset never changes Nexus Control, so it cannot take back a fan the user released.
                             BuiltInSensorRules.SetFanEnabled(s.Diagnostics, device, true);
                         }
                     }
                 }
             });
             engine.Reconcile();
-            return Results.Ok(new SensorAlertsResponse { Rules = engine.Rules(), States = engine.States(), History = engine.History() });
+            return Results.Ok(new SensorAlertsResponse { Rules = FanLabeled(engine.Rules(), store, fans), States = engine.States(), History = engine.History() });
         }).Produces<SensorAlertsResponse>().Produces<ApiResponse>(StatusCodes.Status404NotFound);
 
         app.MapGet("/diagnostics/alerts/history-series", (
             long? from, long? to, int? maxPoints, string? ruleId,
-            IConfigStore store, SensorAlertEngine engine, IMetricsHistoryStore history, MetricsSampleBuffer buffer, ISensorProvider sensors) =>
+            IConfigStore store, SensorAlertEngine engine, IMetricsHistoryStore history, MetricsSampleBuffer buffer, ISensorProvider sensors,
+            Nexus.Service.Cooling.IFanControlProvider fans) =>
         {
             if (from is null || to is null || to < from)
             {
@@ -220,6 +237,7 @@ public static class DiagnosticsAlertRoutes
                 step = 60;
             }
 
+            var fanOverlay = Monitoring.FanNameOverlay.Build(store, fans);
             var names = new Dictionary<string, string>(StringComparer.Ordinal);
             store.Read(s =>
             {
@@ -227,7 +245,7 @@ public static class DiagnosticsAlertRoutes
                 {
                     if (rule.BuiltIn is null && (string.IsNullOrEmpty(ruleId) || rule.Id == ruleId))
                     {
-                        names[rule.Id] = rule.Sensor.Name;
+                        names[rule.Id] = fanOverlay?.TachName(rule.Sensor) ?? rule.Sensor.Name;
                     }
                 }
             });
@@ -248,7 +266,7 @@ public static class DiagnosticsAlertRoutes
                     {
                         if (monitoring.Series.FirstOrDefault(x => x.Id == BuiltInSensorRules.SeriesId(rule.Id)) is { Points.Count: > 0 } found)
                         {
-                            series.Add(new MetricSeriesWire { Id = rule.Id, Kind = "sensorAlert", Name = rule.Sensor.Name, Points = found.Points });
+                            series.Add(new MetricSeriesWire { Id = rule.Id, Kind = "sensorAlert", Name = fanOverlay?.RuleName(rule.Id) ?? rule.Sensor.Name, Points = found.Points });
                         }
                     }
                 }
@@ -301,6 +319,9 @@ public static class DiagnosticsAlertRoutes
             return Results.NoContent();
         }).Produces(StatusCodes.Status204NoContent);
     }
+
+    private static List<SensorAlertRule> FanLabeled(List<SensorAlertRule> rules, IConfigStore store, Nexus.Service.Cooling.IFanControlProvider fans) =>
+        Monitoring.FanNameOverlay.Build(store, fans)?.Project(rules) ?? rules;
 
     private static void DropHistory(string ruleId, IMetricsHistoryStore history, MetricsSampleBuffer buffer)
     {

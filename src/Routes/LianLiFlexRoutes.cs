@@ -157,7 +157,7 @@ public static partial class LianLiFlexRoutes
         MapRound2Endpoints(app);
 
         app.MapGet("/devices/lianli-flex/state", (FlexHub hub, FlexScreens screens, FlexLcdHub lcd, Slv3Hub radio, IConfigStore store, Nexus.Service.Lighting.FlexLightingFrameWriter writer) =>
-            Results.Json(BuildState(hub, store.Load(), screens, writer.IsIdentifying, lcd, mac => radio.State.Fans.Any(f => f.BoundToUs && string.Equals(f.Mac, mac, StringComparison.OrdinalIgnoreCase))), AppJsonContext.Default.LianLiFlexStateResponse));
+            Results.Json(BuildState(hub, store.Load(), screens, writer.IsIdentifying, lcd, mac => RadioFanOf(radio, mac) is not null, mac => RadioFanOf(radio, mac)?.FanCount ?? 0), AppJsonContext.Default.LianLiFlexStateResponse));
 
         app.MapGet("/devices/lianli-flex/lighting", (FlexHub hub, IConfigStore store) =>
             Results.Json(BuildLighting(hub, store.Load()), AppJsonContext.Default.LianLiFlexLightingResponse));
@@ -281,6 +281,7 @@ public static partial class LianLiFlexRoutes
                     Position = -1,
                     Label = screens.PanelName(screen.Serial),
                     Order = settings.Order,
+                    FpsCap = FanLcdClipTiming.CapOf(settings.FpsCap),
                     Brightness = settings.Brightness,
                     SleepWhenLocked = settings.SleepWhenLocked,
                     Rotation = settings.Rotation,
@@ -300,7 +301,7 @@ public static partial class LianLiFlexRoutes
             return Results.Json(response, AppJsonContext.Default.Slv3LcdScreensResponse);
         });
 
-        app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store) =>
+        app.MapPost("/devices/lianli-flex/screen/settings", (Slv3LcdSettingsRequest body, FlexLcdHub lcd, FlexScreens flexScreens, FlexHub hub, IConfigStore store, Nexus.Service.Panel.Streams.FanLcdPanelRotation screenRotation) =>
         {
             if (string.IsNullOrWhiteSpace(body.Serial))
             {
@@ -317,6 +318,10 @@ public static partial class LianLiFlexRoutes
             if (body.Rotation is > 3)
             {
                 return Results.Json(ApiResponse.Fail("rotation must be 0-3"), AppJsonContext.Default.ApiResponse);
+            }
+            if (body.FpsCap is < 0)
+            {
+                return Results.Json(ApiResponse.Fail("frame rate must be 0 or more"), AppJsonContext.Default.ApiResponse);
             }
             var current = store.Load().Devices.FlexLcdScreens.TryGetValue(body.Serial, out var cur) ? cur : new LianLiWirelessScreenSettings();
             if (body.Brightness.HasValue && !lcd.Hub.IsLockSleeping(body.Serial, () => current.SleepWhenLocked))
@@ -346,7 +351,15 @@ public static partial class LianLiFlexRoutes
                 {
                     Slv3LcdRoutes.ApplyNexusPanel(screen, nexusPanel);
                 }
+                if (body.FpsCap is { } fpsCap)
+                {
+                    screen.FpsCap = FanLcdClipTiming.ToStored(fpsCap);
+                }
             });
+            if (body.Rotation.HasValue)
+            {
+                screenRotation.NotifyScreenRotated(FlexScreens.PanelFamilyId, body.Serial);
+            }
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
@@ -428,7 +441,11 @@ public static partial class LianLiFlexRoutes
         return screen;
     }
 
-    internal static LianLiFlexStateResponse BuildState(FlexHub hub, NexusSettings settings, FlexScreens? screens = null, Func<string, bool>? identifying = null, FlexLcdHub? lcd = null, Func<string, bool>? radioBound = null)
+    private static Slv3FanInfo? RadioFanOf(Slv3Hub radio, string mac) =>
+        radio.State.Fans.FirstOrDefault(f => f.BoundToUs && string.Equals(f.Mac, mac, StringComparison.OrdinalIgnoreCase));
+
+    /// <param name="radioFans">Fan count the radio reports for a unit bound to this PC's radio, or 0. A receiver on USB alone cannot be asked how many fans it has (it reports one), so the radio record is the better count.</param>
+    internal static LianLiFlexStateResponse BuildState(FlexHub hub, NexusSettings settings, FlexScreens? screens = null, Func<string, bool>? identifying = null, FlexLcdHub? lcd = null, Func<string, bool>? radioBound = null, Func<string, int>? radioFans = null)
     {
         var units = hub.Units;
         var screenOnly = lcd is null
@@ -450,7 +467,7 @@ public static partial class LianLiFlexRoutes
                 Slot = u.Info.RxType,
                 DevType = u.Info.DevType,
                 FanType = u.Info.FansType,
-                FanCount = u.Fans,
+                FanCount = Math.Max(u.Fans, radioFans?.Invoke(u.Mac) ?? 0),
                 Rpm = u.Info.Rpm,
                 Pwm = u.Info.Pwm,
                 FirmwareVersion = u.FirmwareVersion,

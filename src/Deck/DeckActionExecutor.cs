@@ -48,6 +48,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     private readonly Lazy<IDeckSurfaceControl> _deckSurface;
     private readonly AudioFilePlayer _audioPlayer;
     private readonly MediaLibrary _mediaLibrary;
+    private readonly Nexus.Service.Panel.PanelDeviceRegistry _panels;
     // The three ActivateLayoutPreset needs beyond what this class already
     // holds. RgbBridge is registered on the desktop platforms only, so it is
     // nullable here exactly as it is at the route and in AppPresetSwitcher.
@@ -82,6 +83,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         Nexus.Service.Lighting.Rgb.RgbBridge? bridge,
         Nexus.Service.Lighting.Smart.SmartLightProvider smart,
         Nexus.Service.Lighting.Engine.LightingEngine engine,
+        Nexus.Service.Panel.PanelDeviceRegistry panels,
         FeatureGates? gates = null)
     {
         _system = system;
@@ -99,6 +101,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         _bridge = bridge;
         _smart = smart;
         _engine = engine;
+        _panels = panels;
         _gates = gates ?? FeatureGates.AllEnabled;
     }
 
@@ -547,6 +550,20 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                     }
                 }
                 return;
+            case "displayPreset":
+                if (!string.IsNullOrEmpty(na.DeviceId) && !string.IsNullOrEmpty(na.PresetId))
+                {
+                    // Same call as POST /panel/devices/{id}/presets/{presetId}/activate.
+                    if (_panels.ActivatePreset(na.DeviceId, na.PresetId) is not null)
+                    {
+                        PanelTopics.BroadcastPanelDevice(_hub, na.DeviceId);
+                    }
+                    else
+                    {
+                        ServiceLog.Warn($"[streamdeck] display preset not found: {na.DeviceId}/{na.PresetId}");
+                    }
+                }
+                return;
             case "toggleWindow":
                 _system.ToggleDashboard();
                 return;
@@ -561,6 +578,11 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 {
                     StepGlobalBrightness(na.Value ?? 0);
                 }
+                return;
+            case "perfOverlayToggle":
+                _store.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
+                // An open Settings page refetches on prefs, so its switch follows a hotkey press.
+                PanelTopics.BroadcastPrefs(_hub);
                 return;
             case "y70Power":
                 _y70.SetToggle(!(na.On ?? true));
@@ -770,8 +792,20 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         {
             return "F" + fn;
         }
+        if (tok.Length == 7 && tok.StartsWith("numpad", StringComparison.Ordinal) && tok[6] is >= '0' and <= '9')
+        {
+            return "Numpad" + tok[6];
+        }
         return tok switch
         {
+            "numlock" => "NumLock",
+            "numpadadd" => "NumpadAdd",
+            "numpadsubtract" => "NumpadSubtract",
+            "numpadmultiply" => "NumpadMultiply",
+            "numpaddivide" => "NumpadDivide",
+            "numpaddecimal" => "NumpadDecimal",
+            "numpadenter" => "NumpadEnter",
+            "numpadequal" => "NumpadEqual",
             "space" => "Space",
             "enter" => "Enter",
             "return" => "Enter",

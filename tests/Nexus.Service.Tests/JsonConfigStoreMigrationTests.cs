@@ -1109,6 +1109,113 @@ public class JsonConfigStoreMigrationTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// v33: a v32 file with a dim firmware level and a full zone card (the case that looked dark on the
+    /// Lighting page) keeps the level the keyboard showed; the stored zone levels no longer matter.
+    /// </summary>
+    [Theory]
+    [InlineData(4, 100, 100, 4)]
+    [InlineData(80, 50, 100, 40)]
+    [InlineData(100, 100, 30, 100)]
+    public void Load_KeebSharedBrightness_FoldsKeysZoneAndFirmwareIntoOneValue(int firmware, int keys, int underglow, int expected)
+    {
+        File.WriteAllText(_settingsPath,
+            $$"""
+            {
+              "schemaVersion": 32,
+              "featuresOnboardingCompleted": true,
+              "keeb": { "firmwareLighting": { "animationMode": "Static", "speed": "Standard", "direction": "LeftToRight", "brightness": {{firmware}} } },
+              "devices": { "lightingDevicePrefs": {
+                "keeb:2204A0001:keys": { "brightness": {{keys}}, "hue": 0, "saturation": 1 },
+                "keeb:2204A0001:underglow": { "brightness": {{underglow}}, "hue": 0, "saturation": 1 },
+                "openrgb-s-1": { "brightness": 70, "hue": 0, "saturation": 1 }
+              } }
+            }
+            """);
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = store.Load();
+            Assert.Equal(expected, s.Keeb.FirmwareLighting.Brightness);
+            Assert.Equal(70, s.Devices.LightingDevicePrefs["openrgb-s-1"].Brightness);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    /// <summary>The fold runs once: a level chosen afterwards survives the next load.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_ALevelChosenAfterTheFoldSurvivesARestart()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:2204A0001:keys": { "brightness": 50 } } } }""");
+
+        var first = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(40, first.Load().Keeb.FirmwareLighting.Brightness);
+            first.Update(s => s.Keeb.FirmwareLighting.Brightness = 90);
+        }
+        finally
+        {
+            first.Dispose();
+        }
+
+        var second = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(90, second.Load().Keeb.FirmwareLighting.Brightness);
+        }
+        finally
+        {
+            second.Dispose();
+        }
+    }
+
+    /// <summary>A keys card that was disabled never scaled the stream, so a firmware-animation user keeps the firmware level.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_ADisabledKeysCardDoesNotDimTheFirmwareLevel()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "disabledLightingDevices": ["keeb:2204A0001:keys"], "lightingDevicePrefs": { "keeb:2204A0001:keys": { "brightness": 0 } } } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            Assert.Equal(80, store.Load().Keeb.FirmwareLighting.Brightness);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
+    /// <summary>A preset captured before v33 holds per-zone keeb levels; the migration rewrites them to the shared value so activating it does not jump the keyboard.</summary>
+    [Fact]
+    public void Load_KeebSharedBrightness_RewritesEachPresetsKeebLevels()
+    {
+        File.WriteAllText(_settingsPath,
+            """{ "schemaVersion": 32, "featuresOnboardingCompleted": true, "keeb": { "firmwareLighting": { "brightness": 80 } }, "devices": { "lightingDevicePrefs": { "keeb:K1:keys": { "brightness": 50 } } }, "lighting": { "layoutPresets": [ { "id": "a", "name": "A", "devicePrefs": { "keeb:K1:keys": { "brightness": 25 }, "keeb:K1:underglow": { "brightness": 90 }, "openrgb-s-1": { "brightness": 70 } } } ] } }""");
+
+        var store = new JsonConfigStore(_settingsPath);
+        try
+        {
+            var s = store.Load();
+            Assert.Equal(40, s.Keeb.FirmwareLighting.Brightness);
+            var prefs = s.Lighting.LayoutPresets[0].DevicePrefs!;
+            Assert.Equal(20, prefs["keeb:K1:keys"].Brightness);
+            Assert.Equal(20, prefs["keeb:K1:underglow"].Brightness);
+            Assert.Equal(70, prefs["openrgb-s-1"].Brightness);
+        }
+        finally
+        {
+            store.Dispose();
+        }
+    }
+
     /// <summary>A v22 file runs both the Game Sync removal (v23) and the render backend move (v24).</summary>
     [Fact]
     public void Load_V22File_RunsBothMigrations()

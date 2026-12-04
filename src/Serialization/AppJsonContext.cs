@@ -132,12 +132,20 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxCloudInstallRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxEnableRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxBrightnessRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxPlayModeRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxRotationRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxPresetRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxMediaSelectRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxMediaDeleteRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayItem))]
 [JsonSerializable(typeof(Nexus.Service.Routes.TryxOverlayItem[]))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSnapshot))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitAreaDto))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitSlideshowRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitModeRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitMediaRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.TryxSplitOverlayRequest))]
 
 // Fan control
 [JsonSerializable(typeof(FanChannel))]
@@ -388,8 +396,39 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.StreamAssignmentsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.OverlayStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.OverlayIdentifyDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFeedResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayPresetBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayEditingBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayResetBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySourcesResponse))]
+[JsonSerializable(typeof(Nexus.Service.Persistence.PerfOverlayItem))]
+[JsonSerializable(typeof(Nexus.Service.Persistence.PerfOverlayLook))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.IdentifyDisplaysBody))]
 
+// Calendar
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarSourceDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarEventDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarListResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarEventsResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarCreateRequest))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarPatchRequest))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarSettingsDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarSettingsRequest))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarRefreshResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarErrorResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarProbeRequest))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarProbeResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Calendar.CalendarChangedFrame))]
+
+// Reminders
+[JsonSerializable(typeof(Nexus.Service.Models.Reminders.ReminderListDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Reminders.ReminderDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Reminders.ReminderStoreResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Reminders.ReminderClearResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Reminders.ReminderErrorResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Reminders.ReminderChangedFrame))]
 // Weather
 [JsonSerializable(typeof(Nexus.Service.Models.Weather.WeatherSnapshot))]
 [JsonSerializable(typeof(Nexus.Service.Models.Weather.WeatherHourlyForecast))]
@@ -722,6 +761,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(UsbDeviceDetail))]
 [JsonSerializable(typeof(List<UsbDeviceDetail>))]
 [JsonSerializable(typeof(FirmwareStatusItem))]
+[JsonSerializable(typeof(RecoveryCandidate))]
 [JsonSerializable(typeof(List<FirmwareStatusItem>))]
 [JsonSerializable(typeof(FlashableImage))]
 [JsonSerializable(typeof(List<FlashableImage>))]
@@ -751,6 +791,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(SetDisabledLedsBody))]
 [JsonSerializable(typeof(SetLightingDevicePowerBody))]
 [JsonSerializable(typeof(SetLightingDeviceControlledBody))]
+[JsonSerializable(typeof(SetLightingDeviceSaveToDeviceBody))]
 [JsonSerializable(typeof(SetLightingDeviceNameBody))]
 [JsonSerializable(typeof(SetDeviceGroupsBody))]
 [JsonSerializable(typeof(SetDeviceStacksBody))]
@@ -1120,6 +1161,9 @@ namespace Nexus.Service.Serialization;
 // Profiles pipe push/switch
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ProfileListPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ProfileSwitchPayload))]
+// Performance overlay tray item pipe push/toggle
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayStatePayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]
 #endif
 
 // Apps - manifest + listings (nexus.app/1 schema, sandboxed widget.mjs runtime)
@@ -1161,6 +1205,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.OpenUrlRequest))]
 // Widgets - settings
 [JsonSerializable(typeof(WidgetSettingsDocument))]
+[JsonSerializable(typeof(AppSettingsFrame))]
 [JsonSerializable(typeof(WidgetSettingsPatch))]
 [JsonSerializable(typeof(Dictionary<string, System.Text.Json.JsonElement>))]
 // Widgets - proxy
@@ -1351,6 +1396,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Routes.HydroShift2CurveMediaUploadResponse))]
 [JsonSerializable(typeof(Nexus.Service.Routes.HydroShift2CurveMediaDeleteRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.Galahad2LightingRequest))]
+[JsonSerializable(typeof(Nexus.Service.Routes.Galahad2LcdRingEffectResponse))]
+[JsonSerializable(typeof(Nexus.Service.Routes.Galahad2LcdRingEffectRequest))]
 [JsonSerializable(typeof(Nexus.Service.Routes.Galahad2ModeInfoDto))]
 [JsonSerializable(typeof(Nexus.Service.Routes.Galahad2ModeInfoDto[]))]
 // Asiahorse Umbra V2.
@@ -1593,6 +1640,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(McpApplyLightingScenarioResult))]
 [JsonSerializable(typeof(McpSetStaticColorResult))]
 [JsonSerializable(typeof(McpSetBrightnessResult))]
+[JsonSerializable(typeof(McpDeviceSettingsListResult))]
+[JsonSerializable(typeof(McpSetDeviceSettingResult))]
 [JsonSerializable(typeof(McpStopLightingResult))]
 [JsonSerializable(typeof(McpProfileListResult))]
 [JsonSerializable(typeof(McpProfileSummary))]

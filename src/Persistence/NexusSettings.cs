@@ -19,9 +19,9 @@ public sealed class NexusSettings
     /// a migration in <c>JsonConfigStore.Load()</c>. Lives as a constant so
     /// tests and tooling can reference "current" without bit-rotting.
     /// </summary>
-    public const int CurrentSchemaVersion = 32;
+    public const int CurrentSchemaVersion = 33;
 
-    /// <summary>Persisted profile schema. v2 nests Theme/Panel/Overlay/Monitoring out of UiSettings into matching top-level POCOs that mirror install-defaults.json. v3 drops the <c>{s/n/b}</c> wrapper on per-widget config values; values are raw JSON (string/number/bool/object/array). v4 retires the type-scoped marketplace <c>Widgets</c> bag - every placement keeps its own config under <see cref="Nexus.Service.Models.Panel.PanelWidgetDto.Config"/>. v5 renames the <c>performance</c> cooling preset to <c>turbo</c>. v6 re-keys per-card LED map overrides/aspect ratios into the device-scoped segment-local <see cref="DevicesSettings.DeviceLedOverrides"/> / <see cref="DevicesSettings.DeviceAspectRatios"/> (zones model). v8 marks any pre-existing settings.json as already-onboarded (see <see cref="OnboardingCompleted"/>) so the first-run welcome screen only shows for installs with no settings.json at all. v9 prunes <see cref="AnimateSettings.Templates"/> to user deltas against the canonical defaults (see <see cref="Nexus.Service.Lighting.AnimateTemplateDefaults"/>). v10 prunes <see cref="AnimateSettings.States"/> entries equal to the effect's resolved selected-slot look. v11 rewrites the legacy <c>marketplace:</c> app-placement prefix to <c>app:</c> across all persisted widget types (see <see cref="Nexus.Service.Widgets.AppPrefixMigration"/>). v12 adds the <see cref="ProfileSharing.Device"/> sharing category (Stream Deck bindings), defaulted to Shared so an upgrading install keeps today's workstation-global behavior. v13 marks any pre-existing settings.json as already lighting-onboarded (see <see cref="LightingOnboardingCompleted"/>) so the lighting device-selection screen only shows for fresh installs. v14 seeded a per-page density mode that was later removed; it is now a plain version bump. v15 seeds <see cref="UiSettings.LightingDashboardMode"/> and <see cref="UiSettings.CoolingDashboardMode"/> to "advanced" for any pre-existing settings.json, so the reintroduced per-page density mode default ("simple") only applies to fresh installs. v16 marks any pre-existing settings.json as already features-onboarded (see <see cref="FeaturesOnboardingCompleted"/>) so the feature-pillars onboarding screen only shows for fresh installs; <see cref="Features"/> itself is additive (every flag already defaults true) and carries no migration arm. v18 hoists per-serial Stream Deck presets/config into the host-wide <see cref="StreamDeckSettings.Presets"/> list plus per-instance <see cref="StreamDeckSettings.Instances"/>, and lifts every deck widget's inline layout config the same way (see <see cref="Nexus.Service.Deck.DeckModesMigration"/>). v19 keeps Stream Deck and Tryx on for an upgrading install that never chose (their default turned off) and seeds the default conflict whitelist (see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration"/>). v20 keeps the NZXT Kraken and ZMatrices LCD on for an upgrading install that never chose, since their defaults turned off (see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.KeepThirdPartyDevicesOn"/>). v21 marks any pre-existing settings.json as features-onboarded again, since Lighting and Cooling now read off until that flag is set. v22 opts an existing install's mice into OpenRGB (see <see cref="Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMiceOn"/>), since new installs hold them off. v23 rewrites the removed Game Sync lighting mode to static. v24 moves the stored lighting render backend "wgl" (the old default) to "angle", the new default. v25 moves a stored keeb firmware brightness equal to the old default to the new default (the old default was always persisted). v26 was stamped by a branch build with another meaning, so v27 also whitelists the DeepCool app for an install whose Mystique is not on (idempotent, see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.WhitelistDeepCool"/>) and clears the retired desktop overlay's settings from a block that holds no widgets (see <see cref="LegacyOverlaySettings"/>). v28 folds simple mode's rainbow, bars and breathing tiles into the advanced rainbow, sharplines and breathing effects and moves the advanced rainbow's stored presets one slot up (see <see cref="Nexus.Service.Lighting.SimplePatternMigration"/>). v29 gives a USB device in secondary-monitor mode the panel look built on its virtual display (see <see cref="Nexus.Service.Panel.UsbMonitorPanelMigration"/>). v30 derives the stored simple-mode flag of the running sweep from the persisted lighting dashboard mode (see <see cref="Nexus.Service.Lighting.AnimateSimpleMigration"/>). v31 folds each panel record's Flip180 and Portrait into one clockwise Rotation (see <see cref="Nexus.Service.Panel.PanelRotationMigration"/>). v32 places the 8.8 inch strip's single layout in the slot of the orientation it is mounted in (see <see cref="Nexus.Service.Panel.PanelLayoutSlotsMigration"/>). The v1-v4 load-time migrations were removed; records now load as-is and a malformed/older file falls back to defaults (see <see cref="JsonConfigStore"/>).</summary>
+    /// <summary>Persisted profile schema. v2 nests Theme/Panel/Overlay/Monitoring out of UiSettings into matching top-level POCOs that mirror install-defaults.json. v3 drops the <c>{s/n/b}</c> wrapper on per-widget config values; values are raw JSON (string/number/bool/object/array). v4 retires the type-scoped marketplace <c>Widgets</c> bag - every placement keeps its own config under <see cref="Nexus.Service.Models.Panel.PanelWidgetDto.Config"/>. v5 renames the <c>performance</c> cooling preset to <c>turbo</c>. v6 re-keys per-card LED map overrides/aspect ratios into the device-scoped segment-local <see cref="DevicesSettings.DeviceLedOverrides"/> / <see cref="DevicesSettings.DeviceAspectRatios"/> (zones model). v8 marks any pre-existing settings.json as already-onboarded (see <see cref="OnboardingCompleted"/>) so the first-run welcome screen only shows for installs with no settings.json at all. v9 prunes <see cref="AnimateSettings.Templates"/> to user deltas against the canonical defaults (see <see cref="Nexus.Service.Lighting.AnimateTemplateDefaults"/>). v10 prunes <see cref="AnimateSettings.States"/> entries equal to the effect's resolved selected-slot look. v11 rewrites the legacy <c>marketplace:</c> app-placement prefix to <c>app:</c> across all persisted widget types (see <see cref="Nexus.Service.Widgets.AppPrefixMigration"/>). v12 adds the <see cref="ProfileSharing.Device"/> sharing category (Stream Deck bindings), defaulted to Shared so an upgrading install keeps today's workstation-global behavior. v13 marks any pre-existing settings.json as already lighting-onboarded (see <see cref="LightingOnboardingCompleted"/>) so the lighting device-selection screen only shows for fresh installs. v14 seeded a per-page density mode that was later removed; it is now a plain version bump. v15 seeds <see cref="UiSettings.LightingDashboardMode"/> and <see cref="UiSettings.CoolingDashboardMode"/> to "advanced" for any pre-existing settings.json, so the reintroduced per-page density mode default ("simple") only applies to fresh installs. v16 marks any pre-existing settings.json as already features-onboarded (see <see cref="FeaturesOnboardingCompleted"/>) so the feature-pillars onboarding screen only shows for fresh installs; <see cref="Features"/> itself is additive (every flag already defaults true) and carries no migration arm. v18 hoists per-serial Stream Deck presets/config into the host-wide <see cref="StreamDeckSettings.Presets"/> list plus per-instance <see cref="StreamDeckSettings.Instances"/>, and lifts every deck widget's inline layout config the same way (see <see cref="Nexus.Service.Deck.DeckModesMigration"/>). v19 keeps Stream Deck and Tryx on for an upgrading install that never chose (their default turned off) and seeds the default conflict whitelist (see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration"/>). v20 keeps the NZXT Kraken and ZMatrices LCD on for an upgrading install that never chose, since their defaults turned off (see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.KeepThirdPartyDevicesOn"/>). v21 marks any pre-existing settings.json as features-onboarded again, since Lighting and Cooling now read off until that flag is set. v22 opts an existing install's mice into OpenRGB (see <see cref="Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMiceOn"/>), since new installs hold them off. v23 rewrites the removed Game Sync lighting mode to static. v24 moves the stored lighting render backend "wgl" (the old default) to "angle", the new default. v25 moves a stored keeb firmware brightness equal to the old default to the new default (the old default was always persisted). v26 was stamped by a branch build with another meaning, so v27 also whitelists the DeepCool app for an install whose Mystique is not on (idempotent, see <see cref="Nexus.Service.Conflicts.ConflictWhitelistMigration.WhitelistDeepCool"/>) and clears the retired desktop overlay's settings from a block that holds no widgets (see <see cref="LegacyOverlaySettings"/>). v28 folds simple mode's rainbow, bars and breathing tiles into the advanced rainbow, sharplines and breathing effects and moves the advanced rainbow's stored presets one slot up (see <see cref="Nexus.Service.Lighting.SimplePatternMigration"/>). v29 gives a USB device in secondary-monitor mode the panel look built on its virtual display (see <see cref="Nexus.Service.Panel.UsbMonitorPanelMigration"/>). v30 derives the stored simple-mode flag of the running sweep from the persisted lighting dashboard mode (see <see cref="Nexus.Service.Lighting.AnimateSimpleMigration"/>). v31 folds each panel record's Flip180 and Portrait into one clockwise Rotation (see <see cref="Nexus.Service.Panel.PanelRotationMigration"/>). v32 places the 8.8 inch strip's single layout in the slot of the orientation it is mounted in (see <see cref="Nexus.Service.Panel.PanelLayoutSlotsMigration"/>). v33 folds the keeb's keys zone level into the one shared <see cref="KeebSettings.FirmwareLighting"/> brightness, in the settings and in each layout preset (see <see cref="KeebSharedBrightness"/>). The v1-v4 load-time migrations were removed; records now load as-is and a malformed/older file falls back to defaults (see <see cref="JsonConfigStore"/>).</summary>
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
     public ThemeSettings Theme { get; set; } = new();
@@ -62,6 +62,8 @@ public sealed class NexusSettings
     public FeaturesSettings Features { get; set; } = new();
     /// <summary>Sentry alert state: armed and the last alert time. NOT profile-scoped: it describes this workstation's lock state, not a persona.</summary>
     public SentrySettings Sentry { get; set; } = new();
+    /// <summary>The in-game performance overlay. NOT profile-scoped: workstation-level.</summary>
+    public PerfOverlaySettings PerfOverlay { get; set; } = new();
     /// <summary>Registered panel devices keyed by opaque deviceId. Each record carries the per-device layout + theme overrides + capabilities. NOT profile-scoped: device identity is hardware-level and survives profile switches.</summary>
     public Dictionary<string, Nexus.Service.Models.Panel.PanelDeviceRecord> PanelDevices { get; set; } = new();
     /// <summary>Written by the v29 migration, read to migrate profile files; null when nothing was paired.</summary>
@@ -111,6 +113,12 @@ public sealed class NexusSettings
 
     /// <summary>One-time flag: profile files written before the keeb brightness default changed have had their stored old-default level moved to the new default. Workstation-level, not profile-scoped.</summary>
     public bool KeebBrightnessProfilesMigrated { get; set; }
+
+    /// <summary>One-time flag: profile files have had their keys zone level and firmware level folded into the one shared keeb brightness (<see cref="KeebSharedBrightness"/>). Workstation-level, not profile-scoped.</summary>
+    public bool KeebSharedBrightnessProfilesMigrated { get; set; }
+
+    /// <summary>The keys zone level the workstation fold applied, kept so the profile files fold the same factor (<see cref="KeebSharedBrightness"/>). Full when nothing was folded.</summary>
+    public int KeebSharedBrightnessFoldPercent { get; set; } = 100;
 
     /// <summary>OTA self-update settings. NOT profile-scoped: workstation-level.</summary>
     public UpdateSettings Update { get; set; } = new();
@@ -245,6 +253,8 @@ public sealed class AiIntegrationSettings
     public bool AllowLighting { get; set; } = true;
     public bool AllowProfiles { get; set; } = true;
     public bool AllowHistory { get; set; } = true;
+    /// <summary>Consent for the device-settings tools that change a device's own settings outside lighting (power, pump mode, sleep, speaker acoustics). Brightness and effect fields stay under <see cref="AllowLighting"/>.</summary>
+    public bool AllowDevices { get; set; } = true;
 
     /// <summary>Active local assistant model id (e.g. "qwen3.5:4b"), or "" when
     /// none is selected. Runtime install state is derived, not persisted; only
@@ -1554,6 +1564,8 @@ public sealed class TryxSettings
     public string CurrentMedia { get; set; } = "";
     public bool CurrentMediaIsCustom { get; set; }
     public int Brightness { get; set; } = 100;
+    /// <summary>Clockwise degrees (0, 90, 180, 270) the overlay layout and new uploads are turned for a screen mounted rotated.</summary>
+    public int ScreenRotation { get; set; }
     /// <summary>Cloud material ids installed on the panel; drives the catalog's installed
     /// badge (the panel's media-list push reports only built-in presets, not downloads).</summary>
     public List<int> InstalledCloudIds { get; set; } = new();
@@ -1565,6 +1577,102 @@ public sealed class TryxSettings
     public bool SlideshowFinishVideos { get; set; } = true;
     /// <summary>Turn the Panorama screen off while the PC is locked and restore its prior state on unlock.</summary>
     public bool SleepWhenLocked { get; set; } = true;
+    /// <summary>Full-screen play mode the panel runs itself (single, loop or shuffle).</summary>
+    public string PlayMode { get; set; } = "single";
+    /// <summary>Screen Splitting (two side-by-side areas); see <see cref="TryxSplitSettings"/>.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TryxSplitSettings Split { get; set; } = new();
+
+    /// <summary>The persisted form of <see cref="Split"/>: absent from the file until split has been used,
+    /// so an install that never touches it keeps a file byte-identical to before. A loaded block is
+    /// cleaned on the way in, so damaged or old-shape files never reach the hub.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("split")]
+    public TryxSplitSettings? SplitStored
+    {
+        get => Split?.IsUntouched == false ? Split : null;
+        set => Split = Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub.NormalizeSplit(value);
+    }
+}
+
+/// <summary>Persisted Screen Splitting state. <see cref="Enabled"/> is the Full Screen / Split switch;
+/// the area clips are 1:1 panel file names and stay stored while the switch is off.</summary>
+public sealed class TryxSplitSettings
+{
+    // A damaged file can carry an explicit null for any of these; the setters keep them usable.
+    private string _leftMedia = "";
+    private string _rightMedia = "";
+    private TryxSplitAreaSettings _left = new();
+    private TryxSplitAreaSettings _right = new();
+    private Dictionary<string, string> _mediaAreas = new();
+
+    public bool Enabled { get; set; }
+    public string LeftMedia { get => _leftMedia; set => _leftMedia = value ?? ""; }
+    public string RightMedia { get => _rightMedia; set => _rightMedia = value ?? ""; }
+    public TryxSplitAreaSettings Left { get => _left; set => _left = value ?? new(); }
+    public TryxSplitAreaSettings Right { get => _right; set => _right = value ?? new(); }
+    /// <summary>1:1 clip name to the area ("left" or "right") whose gallery section holds it; a clip not listed belongs to both.</summary>
+    public Dictionary<string, string> MediaAreas { get => _mediaAreas; set => _mediaAreas = value ?? new(); }
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => !Enabled && LeftMedia.Length == 0 && RightMedia.Length == 0 && MediaAreas.Count == 0
+           && Left.IsUntouched && Right.IsUntouched;
+}
+
+/// <summary>One split area's overlay, stored like the full-screen one (same items, color, font, size,
+/// align and docked flag).</summary>
+public sealed class TryxSplitOverlaySettings
+{
+    private List<TryxOverlaySensorItemSettings> _items = new();
+    private string _color = "#ffffff";
+    private string _align = "left";
+    private string _font = "roboto-regular";
+
+    public List<TryxOverlaySensorItemSettings> Items { get => _items; set => _items = value ?? new(); }
+    public string Color { get => _color; set => _color = value ?? "#ffffff"; }
+    /// <summary>Left, center or right.</summary>
+    public string Align { get => _align; set => _align = value ?? "left"; }
+    public string Font { get => _font; set => _font = value ?? "roboto-regular"; }
+    public int Size { get; set; } = 100;
+    public bool Docked { get; set; }
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => Items.Count == 0 && Color == "#ffffff" && Align == "left" && Font == "roboto-regular" && Size == 100 && !Docked;
+}
+
+/// <summary>One split area: its overlay, the badges and the clip cycle.</summary>
+public sealed class TryxSplitAreaSettings
+{
+    private TryxSplitOverlaySettings _overlay = new();
+    private string _badgeSize = "normal";
+
+    public TryxSplitOverlaySettings Overlay { get => _overlay; set => _overlay = value ?? new(); }
+    // Early test builds stored a fixed sensor menu (catalog ids, white or black text) directly on the area.
+    // Read once from an old file and folded into Overlay on load; never written back.
+    public List<string>? Sensors { get; set; }
+    public string? Color { get; set; }
+    public string? Align { get; set; }
+    public string? Font { get; set; }
+    public bool CpuBadge { get; set; }
+    public bool GpuBadge { get; set; }
+    /// <summary>"normal" or "large".</summary>
+    public string BadgeSize { get => _badgeSize; set => _badgeSize = value ?? "normal"; }
+    /// <summary>Host-side clip cycle for this area while split is on; same knobs as the full-screen slideshow.</summary>
+    public bool SlideshowEnabled { get; set; }
+    public int SlideshowIntervalSec { get; set; } = Nexus.Service.Peripherals.Tryx.Panorama.TryxSlideshowConfig.DefaultIntervalSec;
+    public bool SlideshowShuffle { get; set; }
+    public bool SlideshowFinishVideos { get; set; } = true;
+
+    /// <summary>True while every field still holds its default.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsUntouched
+        => Overlay.IsUntouched && Sensors is null && Color is null && Align is null && Font is null
+           && !CpuBadge && !GpuBadge && BadgeSize == "normal"
+           && !SlideshowEnabled && SlideshowIntervalSec == Nexus.Service.Peripherals.Tryx.Panorama.TryxSlideshowConfig.DefaultIntervalSec
+           && !SlideshowShuffle && SlideshowFinishVideos;
 }
 
 /// <summary>One NZXT Kraken channel's firmware animation. <see cref="Colors"/> holds
@@ -1575,6 +1683,15 @@ public sealed class KrakenFirmwareLighting
     /// <summary>0 slowest to 4 fastest, matching the cooler's five animation speeds.</summary>
     public int Speed { get; set; } = 2;
     public bool Forward { get; set; } = true;
+    public List<string> Colors { get; set; } = new();
+}
+
+/// <summary>The firmware animation last written to the Galahad II LCD pump ring. An empty <see cref="Effect"/> means none was set from the device page.</summary>
+public sealed class Galahad2LcdRingEffectSettings
+{
+    public string Effect { get; set; } = "";
+    public int Speed { get; set; } = Nexus.Service.Lighting.Galahad2LcdRingEffects.DefaultSpeed;
+    public int Brightness { get; set; } = Nexus.Service.Lighting.Galahad2LcdRingEffects.MaxLevel;
     public List<string> Colors { get; set; } = new();
 }
 
@@ -1601,6 +1718,10 @@ public sealed class DevicesSettings
         stored <= 0 ? DefaultGlacialLcdUploadPacePercent : Math.Min(stored, 1000);
 
     public List<string> DisabledLightingDevices { get; set; } = new();
+    /// <summary>Device ids (the owning device, for example the Galleon 100 SD keyboard) whose colors are saved to the hardware rather than streamed live. Absent is off, so the default streams as before and no migration is needed.</summary>
+    public List<string> SaveToDeviceLightingDevices { get; set; } = new();
+    /// <summary>Onboard lighting state Nexus keeps per Galleon 100 SD serial while saved colors are on: the raw backup taken before the first write and the layers Nexus owns. Replaced whole on every change, never mutated in place.</summary>
+    public Dictionary<string, GalleonOnboardRecord> GalleonOnboard { get; set; } = new();
     /// <summary>Per-card sampling mode by card id ("nearest", "rows" or "columns"); only non-default entries are stored, a card absent here reads the plain spot ("led").</summary>
     public Dictionary<string, string> SamplingModes { get; set; } = new();
     /// <summary>Per-card color sampling by card id ("vivid" or "ignore-black"); only non-default entries are stored, a card absent here combines pixels with the plain mean ("standard"). Independent of <see cref="SamplingModes"/>.</summary>
@@ -1615,6 +1736,8 @@ public sealed class DevicesSettings
     public Dictionary<string, int> DisplaySliderBrightness { get; set; } = new();
     /// <summary>Ids Nexus stops pushing frames to entirely, so firmware/vendor lighting can take over. Distinct from <see cref="DisabledLightingDevices"/>, which still streams black.</summary>
     public List<string> UncontrolledLightingDevices { get; set; } = new();
+    /// <summary>Stable ids of Logitech G560 speakers whose stored mode Nexus set to Off at OS shutdown. The Off stays in the speaker's flash, so it is undone (<see cref="Nexus.Service.Lighting.Rgb.RgbBridge"/>) when Nexus stops driving the device, and a listed device is not written again at the next shutdown. Hardware state, so not profile-scoped.</summary>
+    public List<string> OffSavedLightingDevices { get; set; } = new();
     /// <summary>Handler ids the user explicitly opted out of (Nexus Control off). Overrides the brand default; a Hyte/iBUYPOWER handler absent here stays on.</summary>
     public List<string> NexusControlDisabled { get; set; } = new();
     /// <summary>Handler ids the user explicitly opted into (Nexus Control on). Overrides the brand default; a handler that defaults off stays off while absent here.</summary>
@@ -1697,6 +1820,7 @@ public sealed class DevicesSettings
     public bool FlexSyncEnabled { get; set; }
     public StrimerLightingSettings StrimerLighting { get; set; } = new();
     public Galahad2LightingSettings Galahad2Lighting { get; set; } = new();
+    public Galahad2LcdRingEffectSettings Galahad2LcdRingEffect { get; set; } = new();
     /// <summary>What the ROG Crosshair X870E Glacial LCD shows. Service-side so it survives a restart; only what differs from the panel's own state is sent, and a monitor the user chose is resumed on connect.</summary>
     public GlacialLcdSettings GlacialLcd { get; set; } = new();
     /// <summary>What the DeepCool Mystique screen shows. Service-side so it survives a restart and is re-applied on connect.</summary>
@@ -2210,6 +2334,8 @@ public sealed class LianLiWirelessScreenSettings
     public string? TempUnit { get; set; }
     /// <summary>User-chosen list position (0-based) so the numbered tiles match the physical fans; -1 = not set.</summary>
     public int Order { get; set; } = -1;
+    /// <summary>Clip frame-rate cap in fps. Null = the default, 0 = Off (the clip plays at its own rate).</summary>
+    public int? FpsCap { get; set; }
 }
 
 public sealed class LianLiLightingSettings
@@ -2462,6 +2588,24 @@ public sealed class RyujinDisplaySettings
 
     /// <summary>Sensor ids, one per screen slot; only the first <see cref="SensorCount"/> are shown.</summary>
     public List<string> Slots { get; set; } = new(Nexus.Service.Peripherals.Ryujin.RyujinMonitorSensors.DefaultSlots);
+
+    /// <summary>"monitor" for the built-in hardware-monitor layout, "image" for the stored picture or GIF.</summary>
+    public string ScreenMode { get; set; } = "monitor";
+
+    /// <summary>Original file name of the picked picture or GIF, for display.</summary>
+    public string MediaName { get; set; } = "";
+
+    /// <summary>SHA-256 of the encoded AVI kept in the device store; empty when none is picked.</summary>
+    public string MediaSha { get; set; } = "";
+
+    /// <summary>SHA-256 of the AVI the last successful upload left on the cooler; flash is only written when it differs from <see cref="MediaSha"/>.</summary>
+    public string UploadedSha { get; set; } = "";
+
+    /// <summary>SHA-256 of the AVI whose last upload failed; it is not sent again until a new file is picked.</summary>
+    public string UploadFailedSha { get; set; } = "";
+
+    /// <summary>Override of the slot the select plays; unset plays the slot Nexus uploads to. The upload slot is not affected.</summary>
+    public int? StoredSlot { get; set; }
 }
 
 /// <summary>A picture or GIF uploaded to the Mystique screen from this PC.</summary>

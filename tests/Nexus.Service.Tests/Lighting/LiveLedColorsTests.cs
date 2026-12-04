@@ -266,11 +266,24 @@ public class LiveLedColorsTests
         return list.ToArray();
     }
 
-    // Each device section's LED bytes, in frame order.
-    private static List<byte[]> Parse(byte[] frame, int length)
+    // Each device section's LED bytes, in frame order, then the trailer's; the two must end exactly at the frame length and agree in count.
+    private static (List<byte[]> Driven, List<byte[]> Plain) ParseBoth(byte[] frame, int length)
+    {
+        var pos = 5 + (frame[1] | (frame[2] << 8)) * (frame[3] | (frame[4] << 8)) * 3;
+        var driven = ParseSections(frame, ref pos);
+        var plain = ParseSections(frame, ref pos);
+        Assert.Equal(length, pos);
+        Assert.Equal(driven.Count, plain.Count);
+        for (var i = 0; i < driven.Count; i++)
+        {
+            Assert.Equal(driven[i].Length, plain[i].Length);
+        }
+        return (driven, plain);
+    }
+
+    private static List<byte[]> ParseSections(byte[] frame, ref int pos)
     {
         var sections = new List<byte[]>();
-        var pos = 5 + (frame[1] | (frame[2] << 8)) * (frame[3] | (frame[4] << 8)) * 3;
         var count = frame[pos++];
         for (var i = 0; i < count; i++)
         {
@@ -279,9 +292,12 @@ public class LiveLedColorsTests
             sections.Add(frame[pos..(pos + n)]);
             pos += n;
         }
-        Assert.Equal(length, pos);
         return sections;
     }
+
+    private static List<byte[]> Parse(byte[] frame, int length) => ParseBoth(frame, length).Driven;
+
+    private static List<byte[]> ParsePlain(byte[] frame, int length) => ParseBoth(frame, length).Plain;
 
     [Fact]
     public void Composer_ReportedAndUnreportedDevices()
@@ -304,6 +320,153 @@ public class LiveLedColorsTests
         // No writer reports for these, so the dashboard gets a zero-length section.
         Assert.Empty(parsed[1]);
         Assert.Empty(parsed[2]);
+    }
+
+    private static (byte[] Dst, int Length) ComposeOne(DeviceFrame device, LiveLedSink sink)
+    {
+        var devices = new[] { device };
+        var dst = Array.Empty<byte>();
+        var length = LiveLedFrameComposer.Compose(WireFrame(devices, new byte[3]), devices, sink, ref dst);
+        return (dst, length);
+    }
+
+    [Fact]
+    public void Composer_TrailerHasNoBrightness()
+    {
+        var src = Source();
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Report("f", src, Leds, 0.5, DeviceColorAdjust.Identity);
+        var (dst, length) = ComposeOne(FrameWith(src), sink);
+        Assert.Equal(Sink(src, 0.5, DeviceColorAdjust.Identity), Parse(dst, length)[0]);
+        Assert.Equal(src, ParsePlain(dst, length)[0]);
+    }
+
+    [Fact]
+    public void Composer_TrailerIsBlackWhenTheMultiplierIsZero()
+    {
+        var src = Source();
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Report("f", src, Leds, 0.0, DeviceColorAdjust.Identity);
+        var (dst, length) = ComposeOne(FrameWith(src), sink);
+        Assert.Equal(new byte[Leds * 3], Parse(dst, length)[0]);
+        Assert.Equal(new byte[Leds * 3], ParsePlain(dst, length)[0]);
+    }
+
+    [Fact]
+    public void Composer_TrailerKeepsTheColorWhenTheDrivenBytesRoundToZero()
+    {
+        var src = new byte[] { 3, 2, 1 };
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Report("f", src, 1, 0.01, DeviceColorAdjust.Identity);
+        var device = new DeviceFrame(0, "f", 1);
+        var (dst, length) = ComposeOne(device, sink);
+        Assert.Equal(new byte[3], Parse(dst, length)[0]);
+        Assert.Equal(src, ParsePlain(dst, length)[0]);
+    }
+
+    [Fact]
+    public void Composer_TrailerCarriesTheColorAdjust()
+    {
+        var src = Source();
+        var adjust = Adjust(true, "GRB");
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Report("f", src, Leds, 0.5, adjust);
+        var (dst, length) = ComposeOne(FrameWith(src), sink);
+        var plain = ParsePlain(dst, length)[0];
+        Assert.Equal(Sink(src, 1.0, adjust), plain);
+        Assert.NotEqual(src, plain);
+    }
+
+    [Fact]
+    public void Composer_TrailerFollowsAPartialWriteLength()
+    {
+        var src = Source();
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Report("f", src, 3, 0.5, DeviceColorAdjust.Identity);
+        var (dst, length) = ComposeOne(FrameWith(src), sink);
+        Assert.Equal(9, Parse(dst, length)[0].Length);
+        Assert.Equal(src[..9], ParsePlain(dst, length)[0]);
+    }
+
+    [Fact]
+    public void Composer_TrailerShowsTheSolidColorADriverShowsNotTheEngineGradient()
+    {
+        var gradient = Source();
+        var sink = new LiveLedSink { Enabled = true };
+        sink.ReportSolid("f", 10, 20, 30, Leds, 40, 80, 120);
+        var (dst, length) = ComposeOne(FrameWith(gradient), sink);
+        Assert.All(Chunk(Parse(dst, length)[0]), c => Assert.Equal(new byte[] { 10, 20, 30 }, c));
+        var plain = Chunk(ParsePlain(dst, length)[0]);
+        Assert.Equal(Leds, plain.Count);
+        Assert.All(plain, c => Assert.Equal(new byte[] { 40, 80, 120 }, c));
+    }
+
+    private static List<byte[]> Chunk(byte[] rgb)
+    {
+        var list = new List<byte[]>();
+        for (var i = 0; i + 2 < rgb.Length; i += 3)
+        {
+            list.Add(rgb[i..(i + 3)]);
+        }
+        return list;
+    }
+
+    [Fact]
+    public void Composer_TrailerFollowsAPairedReport()
+    {
+        var sink = new LiveLedSink { Enabled = true };
+        sink.ReportPair("f", new byte[] { 1, 2, 3, 4, 5, 6 }, new byte[] { 9, 8, 7, 6, 5, 4 }, 2);
+        var (dst, length) = ComposeOne(new DeviceFrame(0, "f", 2), sink);
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5, 6 }, Parse(dst, length)[0]);
+        Assert.Equal(new byte[] { 9, 8, 7, 6, 5, 4 }, ParsePlain(dst, length)[0]);
+    }
+
+    [Fact]
+    public void Staged_plain_bytes_follow_commit_and_blanking()
+    {
+        var src = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Stage("f", src, 3, 0.5, DeviceColorAdjust.Identity, false, 0, 0, 0);
+        sink.BlankStaged("f", 1, 1);
+        sink.Commit("f");
+        var (dst, length) = ComposeOne(new DeviceFrame(0, "f", 3), sink);
+        Assert.Equal(new byte[] { 1, 2, 3, 0, 0, 0, 7, 8, 9 }, ParsePlain(dst, length)[0]);
+    }
+
+    [Fact]
+    public void Composer_StaleDrivenSectionLeavesAnEmptyTrailerSection()
+    {
+        var src = Source();
+        var clock = 0L;
+        var sink = new LiveLedSink { Enabled = true, Clock = () => clock };
+        sink.Report("f", src, Leds, 1.0, DeviceColorAdjust.Identity);
+        clock = LiveLedSink.FreshMs + 1;
+        var (dst, length) = ComposeOne(FrameWith(src), sink);
+        var (driven, plain) = ParseBoth(dst, length);
+        Assert.Empty(driven[0]);
+        Assert.Empty(plain[0]);
+    }
+
+    [Fact]
+    public void Composer_TruncatedFrameKeepsBothCountsAndTheExactExtent()
+    {
+        var src = Source();
+        var first = FrameWith(src);
+        var second = new DeviceFrame(2, "g", Leds);
+        var devices = new[] { first, second };
+        var sink = new LiveLedSink { Enabled = true };
+        sink.Report("f", src, Leds, 0.5, DeviceColorAdjust.Identity);
+        sink.Report("g", src, Leds, 0.5, DeviceColorAdjust.Identity);
+        var full = WireFrame(devices, new byte[3]);
+        // Cut inside the second section's LED bytes, so only the first is whole.
+        var cut = full[..(full.Length - 4)];
+        var dst = Array.Empty<byte>();
+        var length = LiveLedFrameComposer.Compose(cut, devices, sink, ref dst);
+        var (driven, plain) = ParseBoth(dst, length);
+        Assert.Single(driven);
+        Assert.Single(plain);
+        Assert.Equal(1, dst[5 + 3]);
+        Assert.Equal(src, plain[0]);
     }
 
     [Fact]

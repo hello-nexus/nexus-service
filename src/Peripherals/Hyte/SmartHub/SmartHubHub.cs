@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Peripherals.Hyte.Np50;
@@ -50,6 +51,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
 
     private readonly PollFailureTracker _pollFailures = new("smarthub");
     private int _consecutiveWriteFailures;
+    internal HubTransportCloser Closer { get; set; } = new("smarthub");
     private const int ConsecutiveWriteFailureThreshold = 5;
 
     public SmartHubHub(INp50PortDiscovery discovery, Func<Np50PortInfo, INp50Transport> transportFactory)
@@ -65,6 +67,9 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     // ── IDfuFlashTarget ──
     string IDfuFlashTarget.FirmwareType => IsConnected ? DeviceType : "";
     bool IDfuFlashTarget.CanFlash(string firmwareType) => firmwareType == DeviceType;
+    string IDfuFlashTarget.Serial => State.Serial;
+    // Distinct serials, so one board exposing several ports counts once.
+    int IDfuFlashTarget.BoardsPresent => _discovery.Discover().Select(p => p.Serial).Where(s => s.Length > 0).Distinct().Count();
 
     /// <summary>
     /// Drop the SmartHub into DFU: write the OTA key + magic over the serial
@@ -89,6 +94,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     {
         if (_disposed) return false;
         if (IsConnected) return true;
+        if (Closer.IsPending) return false;
         lock (_lock)
         {
             if (IsConnected) return true;
@@ -116,21 +122,39 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
         }
     }
 
-    public void Disconnect()
+    /// <summary>Drops the pre-sleep transport and forces rediscovery: the tty it holds is stale after resume.</summary>
+    public void OnSystemResumed()
     {
+        ServiceLog.Info("[smarthub] system resumed - dropping transport to rediscover");
+        _lastDiscoveredPortCount = -1;
+        Disconnect();
+    }
+
+    public void Disconnect() => Drop(null, onlyIfCurrent: false, wait: true);
+
+    /// <summary>Drops only if <paramref name="expected"/> is still current, so a late failure from a swapped-out transport cannot tear down its replacement.</summary>
+    internal void Disconnect(INp50Transport expected) => Drop(expected, onlyIfCurrent: true, wait: false);
+
+    private void Drop(INp50Transport? expected, bool onlyIfCurrent, bool wait)
+    {
+        INp50Transport? old;
         lock (_lock)
         {
-            try { _transport?.Dispose(); } catch { /* best effort */ }
+            if (onlyIfCurrent && !ReferenceEquals(_transport, expected)) return;
+            old = _transport;
             _transport = null;
+            if (old is not null) Closer.Reserve();
             foreach (var fan in State.Fans) { fan.SeenFan = false; fan.HostDriven = false; }
         }
+        Closer.Close(old, wait);
     }
 
     /// <summary>Read the firmware version once on connect. Returns false on transport hiccup so the heartbeat can re-discover.</summary>
     public bool PollFirmwareVersion()
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             lock (_exchangeLock)
@@ -138,7 +162,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
                 if (!SendRequest(transport, "fw-version", SmartHubProtocol.BuildGetFirmwareVersion())) return false;
                 var buf = new byte[SmartHubProtocol.FirmwareVersionResponseLength];
                 var n = transport.Read(buf, 300);
-                if (n < SmartHubProtocol.FirmwareVersionResponseLength) return FailPoll("fw-version", $"short read ({n} bytes)");
+                if (n < SmartHubProtocol.FirmwareVersionResponseLength) return FailPoll(transport, "fw-version", $"short read ({n} bytes)");
                 var v = SmartHubProtocol.ParseFirmwareVersion(buf.AsSpan(0, n));
                 if (!string.IsNullOrEmpty(v)) State.FirmwareVersion = v;
                 _pollFailures.Reset();
@@ -151,7 +175,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
         }
         catch (Exception ex)
         {
-            return FailPoll("fw-version", $"{ex.GetType().Name}: {ex.Message}");
+            return FailPoll(transport, "fw-version", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -163,7 +187,8 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     public bool PollChannelInfo()
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             lock (_exchangeLock)
@@ -171,7 +196,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
                 if (!SendRequest(transport, "get-info", SmartHubProtocol.BuildGetInfo())) return false;
                 var buf = new byte[SmartHubProtocol.GetInfoResponseLength];
                 var n = transport.Read(buf, 300);
-                if (n < SmartHubProtocol.GetInfoResponseLength) return FailPoll("get-info", $"short read ({n} bytes)");
+                if (n < SmartHubProtocol.GetInfoResponseLength) return FailPoll(transport, "get-info", $"short read ({n} bytes)");
                 if (!SmartHubProtocol.TryParseChannelInfo(buf.AsSpan(0, n), out var channels) || channels is null)
                     return false;
                 for (var i = 0; i < State.Fans.Length && i < channels.Length; i++)
@@ -190,7 +215,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
         }
         catch (Exception ex)
         {
-            return FailPoll("get-info", $"{ex.GetType().Name}: {ex.Message}");
+            return FailPoll(transport, "get-info", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -204,7 +229,8 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     {
         setting = default;
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             lock (_exchangeLock)
@@ -212,7 +238,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
                 if (!SendRequest(transport, "fw-setting", SmartHubProtocol.BuildGetMcuSetting())) return false;
                 var buf = new byte[SmartHubProtocol.McuSettingResponseLength];
                 var n = transport.Read(buf, 300);
-                if (n < SmartHubProtocol.McuSettingResponseLength) return FailPoll("fw-setting", $"short read ({n} bytes)");
+                if (n < SmartHubProtocol.McuSettingResponseLength) return FailPoll(transport, "fw-setting", $"short read ({n} bytes)");
                 if (!SmartHubProtocol.TryParseMcuSetting(buf.AsSpan(0, n), out var parsed) || parsed is null)
                     return false;
                 setting = parsed.Value;
@@ -226,7 +252,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
         }
         catch (Exception ex)
         {
-            return FailPoll("fw-setting", $"{ex.GetType().Name}: {ex.Message}");
+            return FailPoll(transport, "fw-setting", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -242,7 +268,8 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     {
         on = false;
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             lock (_exchangeLock)
@@ -250,7 +277,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
                 if (!SendRequest(transport, "fw-animation", SmartHubProtocol.BuildGetFirmwareAnimation())) return false;
                 var buf = new byte[SmartHubProtocol.FirmwareAnimationResponseLength];
                 var n = transport.Read(buf, 300);
-                if (n < SmartHubProtocol.FirmwareAnimationResponseLength) return FailPoll("fw-animation", $"short read ({n} bytes)");
+                if (n < SmartHubProtocol.FirmwareAnimationResponseLength) return FailPoll(transport, "fw-animation", $"short read ({n} bytes)");
                 if (!SmartHubProtocol.TryParseFirmwareAnimation(buf.AsSpan(0, n), out on)) return false;
                 _pollFailures.Reset();
                 return true;
@@ -262,7 +289,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
         }
         catch (Exception ex)
         {
-            return FailPoll("fw-animation", $"{ex.GetType().Name}: {ex.Message}");
+            return FailPoll(transport, "fw-animation", $"{ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -319,16 +346,16 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
         catch (Exception ex)
         {
             ServiceLog.Warn($"[smarthub] {operation} request failed: {ex.GetType().Name}: {ex.Message}");
-            Disconnect();
+            Disconnect(transport);
             return false;
         }
     }
 
-    private bool FailPoll(string operation, string detail)
+    private bool FailPoll(INp50Transport transport, string operation, string detail)
     {
         if (_pollFailures.ShouldDisconnect(operation, detail))
         {
-            Disconnect();
+            Disconnect(transport);
         }
         return false;
     }
@@ -336,7 +363,8 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
     private bool SendOnly(byte[] request)
     {
         if (!EnsureConnected()) return false;
-        var transport = _transport!;
+        var transport = _transport;
+        if (transport is null) return false;
         try
         {
             transport.Write(request);
@@ -362,7 +390,7 @@ public sealed class SmartHubHub : IDisposable, IDfuFlashTarget
             {
                 Console.Error.WriteLine($"[smarthub] {n} consecutive write failures - dropping transport so next tick rediscovers");
                 _consecutiveWriteFailures = 0;
-                Disconnect();
+                Disconnect(transport);
             }
             return false;
         }

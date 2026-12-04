@@ -239,4 +239,126 @@ public class TryxSlideshowTests
         Assert.NotEqual("a.mp4", lap[0]);
         Assert.Equal(Library.OrderBy(n => n), lap.OrderBy(n => n));
     }
+
+    [Fact]
+    public void A_clip_longer_than_the_interval_holds_for_one_full_play()
+    {
+        var s = Build(_ => 20);
+        s.Configure(On(intervalSec: 5), "a.mp4", Library, 0);
+
+        Assert.Null(s.Tick(() => Library, 19_999));
+        Assert.Equal("b.mp4", s.Tick(() => Library, 20_000));
+    }
+
+    [Fact]
+    public void An_unknown_duration_holds_the_plain_interval()
+    {
+        var s = Build(_ => 0);
+        s.Configure(On(intervalSec: 5), "a.mp4", Library, 0);
+
+        Assert.Equal("b.mp4", s.Tick(() => Library, 5_000));
+    }
+
+    [Fact]
+    public void A_duration_learned_for_the_current_clip_stretches_its_running_hold()
+    {
+        var duration = 0.0;
+        var s = Build(_ => duration);
+        s.Configure(On(intervalSec: 5), "a.mp4", Library, 0);
+
+        duration = 20;
+        s.DurationLearned("a.mp4", 2_000);
+
+        Assert.Null(s.Tick(() => Library, 5_000));
+        Assert.Null(s.Tick(() => Library, 19_999));
+        Assert.Equal("b.mp4", s.Tick(() => Library, 20_000));
+    }
+
+    [Fact]
+    public void A_duration_learned_for_another_clip_leaves_the_hold_alone()
+    {
+        var s = Build(_ => 20);
+        s.Configure(On(intervalSec: 5), "a.mp4", Library, 0);
+
+        s.DurationLearned("b.mp4", 1_000);
+
+        Assert.Equal("b.mp4", s.Tick(() => Library, 20_000));
+    }
+
+    [Fact]
+    public void A_duration_learned_after_the_hold_is_due_does_not_extend_it()
+    {
+        var duration = 0.0;
+        var s = Build(_ => duration);
+        s.Configure(On(intervalSec: 5), "a.mp4", Library, 0);
+
+        duration = 20;
+        s.DurationLearned("a.mp4", 5_000);
+
+        Assert.Equal("b.mp4", s.Tick(() => Library, 5_000));
+    }
+
+    [Fact]
+    public void A_duration_learned_with_finish_videos_off_changes_nothing()
+    {
+        var duration = 0.0;
+        var s = Build(_ => duration);
+        s.Configure(On(intervalSec: 5, finishVideos: false), "a.mp4", Library, 0);
+
+        duration = 20;
+        s.DurationLearned("a.mp4", 1_000);
+
+        Assert.Equal("b.mp4", s.Tick(() => Library, 5_000));
+    }
+
+    [Fact]
+    public void A_rearm_with_the_duration_known_then_learned_does_not_over_extend()
+    {
+        var duration = 0.0;
+        var s = Build(_ => duration);
+        s.Configure(On(intervalSec: 5), "a.mp4", Library, 0);
+
+        duration = 20;
+        s.Rearm("a.mp4", 3_000);
+        s.DurationLearned("a.mp4", 3_500);
+
+        Assert.Null(s.Tick(() => Library, 22_999));
+        Assert.Equal("b.mp4", s.Tick(() => Library, 23_000));
+    }
+
+    [Fact]
+    public void Avoid_steps_over_that_clip_in_order_and_gives_up_when_nothing_else_is_left()
+    {
+        var s = Build();
+        s.Configure(On(intervalSec: 10), "a.mp4", Library, 0);
+
+        Assert.Equal("c.mp4", s.Tick(() => Library, 10_000, avoid: "b.mp4"));
+
+        var two = new[] { "a.mp4", "b.mp4" };
+        s.Configure(On(intervalSec: 10), "a.mp4", two, 100_000);
+        Assert.Null(s.Tick(() => two, 110_000, avoid: "b.mp4"));
+    }
+
+    [Fact]
+    public void Avoid_never_picks_that_clip_in_a_shuffle_lap_and_the_lap_set_stays_whole()
+    {
+        var clips = new[] { "a.mp4", "b.mp4", "c.mp4", "d.mp4" };
+        var s = Build(random: new Random(7).NextDouble);
+        s.Configure(On(intervalSec: 10, shuffle: true), "a.mp4", clips, 0);
+        var current = "a.mp4";
+        var seen = new HashSet<string>();
+        for (var i = 1; i <= 12; i++)
+        {
+            var next = s.Tick(() => clips, i * 10_000L, avoid: "b.mp4");
+            Assert.NotNull(next);
+            Assert.NotEqual("b.mp4", next);
+            Assert.NotEqual(current, next);
+            seen.Add(next!);
+            s.Rearm(next!, i * 10_000L);
+            current = next!;
+        }
+        Assert.Contains("a.mp4", seen);
+        Assert.Contains("c.mp4", seen);
+        Assert.Contains("d.mp4", seen);
+    }
 }

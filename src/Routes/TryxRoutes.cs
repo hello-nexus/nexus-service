@@ -43,6 +43,8 @@ public sealed class TryxSlideshowSnapshot
     public int IntervalSec { get; set; } = TryxSlideshowConfig.DefaultIntervalSec;
     public bool Shuffle { get; set; }
     public bool FinishVideos { get; set; } = true;
+    /// <summary>Status only: the host slideshow is held while the panel plays Loop/Shuffle or split is on; ignored in a request.</summary>
+    public bool Paused { get; set; }
 }
 
 public sealed class TryxStatusResponse
@@ -60,6 +62,9 @@ public sealed class TryxStatusResponse
     public bool SleepWhenLocked { get; set; }
     // The signed-in user's resolved 12h clock, which the overlay "system" time format follows.
     public bool SystemClock12h { get; set; }
+    public TryxSplitSnapshot? Split { get; set; }
+    /// <summary>"single", "loop" or "shuffle": the full-screen play mode the panel runs itself.</summary>
+    public string PlayMode { get; set; } = "single";
 }
 
 public sealed class TryxMediaImportResponse
@@ -90,6 +95,8 @@ public sealed class TryxMediaItem
     /// <summary>Human display name for media Nexus did not upload (from Kanali's library),
     /// or null; the web shows this instead of the raw device filename.</summary>
     public string? Label { get; set; }
+    /// <summary>Split gallery only: "left" or "right" when the clip belongs to one area's section, null for both.</summary>
+    public string? Area { get; set; }
 }
 
 public sealed class TryxMediaListResponse
@@ -127,9 +134,19 @@ public sealed class TryxEnableRequest
     public bool Enable { get; set; }
 }
 
+public sealed class TryxPlayModeRequest
+{
+    public string Mode { get; set; } = "";
+}
+
 public sealed class TryxBrightnessRequest
 {
     public int Value { get; set; }
+}
+
+public sealed class TryxRotationRequest
+{
+    public int Degrees { get; set; }
 }
 
 public sealed class TryxPresetRequest
@@ -199,9 +216,11 @@ public static class TryxRoutes
                     Align = ov.Align,
                     Docked = ov.Docked,
                 },
-                Slideshow = BuildSlideshowSnapshot(hub.Slideshow),
+                Slideshow = BuildSlideshowSnapshot(hub.Slideshow, hub.PlayMode != "single" || hub.Split.Enabled),
                 SleepWhenLocked = hub.SleepWhenLocked,
                 SystemClock12h = TryxUserClockFormat.SystemUses12Hour(),
+                Split = TryxSplitRoutes.BuildSnapshot(hub.Split),
+                PlayMode = hub.PlayMode,
             };
             return Results.Json(resp, AppJsonContext.Default.TryxStatusResponse);
         });
@@ -216,6 +235,17 @@ public static class TryxRoutes
                 FinishVideos = body.FinishVideos,
             });
             return Results.Json(new TryxAckResponse { Ok = true }, AppJsonContext.Default.TryxAckResponse);
+        });
+
+        app.MapPost("/tryx/play-mode", (TryxPlayModeRequest body, TryxPanoramaHub hub) =>
+        {
+            if (body.Mode is not ("single" or "loop" or "shuffle"))
+            {
+                return Results.Json(
+                    new TryxAckResponse { Ok = false, Msg = "mode must be single, loop or shuffle" },
+                    AppJsonContext.Default.TryxAckResponse);
+            }
+            return Results.Json(new TryxAckResponse { Ok = hub.SetPlayMode(body.Mode) }, AppJsonContext.Default.TryxAckResponse);
         });
 
         app.MapPost("/tryx/enable", (TryxEnableRequest body, TryxPanoramaHub hub) =>
@@ -239,6 +269,18 @@ public static class TryxRoutes
                     AppJsonContext.Default.TryxAckResponse);
             }
             var ok = hub.SetBrightness(body.Value);
+            return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
+        });
+
+        app.MapPost("/tryx/rotation", (TryxRotationRequest body, TryxPanoramaHub hub) =>
+        {
+            if (!IsValidRotation(body.Degrees))
+            {
+                return Results.Json(
+                    new TryxAckResponse { Ok = false, Msg = "degrees must be 0, 90, 180 or 270" },
+                    AppJsonContext.Default.TryxAckResponse);
+            }
+            var ok = hub.SetRotation(body.Degrees);
             return Results.Json(new TryxAckResponse { Ok = ok }, AppJsonContext.Default.TryxAckResponse);
         });
 
@@ -345,11 +387,13 @@ public static class TryxRoutes
                 {
                     label ??= TryxKanaliData.DisplayName(name);
                 }
+                var durationSec = TryxThumbnailCache.ReadDuration(name);
+                if (durationSec <= 0) hub.QueueDuration(name);
                 resp.Media.Add(new TryxMediaItem
                 {
                     Name = name,
                     Thumb = thumb,
-                    DurationSec = TryxThumbnailCache.ReadDuration(name),
+                    DurationSec = durationSec,
                     Label = label,
                 });
             }
@@ -488,6 +532,8 @@ public static class TryxRoutes
                 try { File.Delete(tempInput); } catch { /* best effort */ }
             }
         }).DisableAntiforgery();
+
+        app.MapTryxSplitEndpoints();
     }
 
     private static readonly HashSet<string> ValidOverlayAligns = new(StringComparer.Ordinal) { "left", "center", "right" };
@@ -528,12 +574,13 @@ public static class TryxRoutes
         };
     }
 
-    internal static TryxSlideshowSnapshot BuildSlideshowSnapshot(TryxSlideshowConfig slideshow) => new()
+    internal static TryxSlideshowSnapshot BuildSlideshowSnapshot(TryxSlideshowConfig slideshow, bool paused = false) => new()
     {
         Enabled = slideshow.Enabled,
         IntervalSec = slideshow.IntervalSec,
         Shuffle = slideshow.Shuffle,
         FinishVideos = slideshow.FinishVideos,
+        Paused = paused,
     };
 
     internal static TryxOverlayItem[] BuildOverlayItems(TryxOverlayConfig overlay)
@@ -554,7 +601,10 @@ public static class TryxRoutes
         return items;
     }
 
-    private static TryxVideoCrop? ParseCrop(string raw)
+    /// <summary>Screen rotation is a quarter turn: 0, 90, 180 or 270 degrees.</summary>
+    public static bool IsValidRotation(int degrees) => degrees is 0 or 90 or 180 or 270;
+
+    internal static TryxVideoCrop? ParseCrop(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
         var parts = raw.Split(',');

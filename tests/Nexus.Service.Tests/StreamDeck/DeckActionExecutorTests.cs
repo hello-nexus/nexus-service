@@ -229,6 +229,7 @@ public sealed class DeckActionExecutorTests : IDisposable
     private readonly Nexus.Service.Lighting.Engine.LightingEngine _engine = new();
     private readonly Nexus.Service.Lighting.Smart.SmartLightProvider _smart;
     private readonly Nexus.Service.Media.MediaLibrary _mediaLibrary;
+    private readonly MultiplexHub _hub;
     private readonly DeckActionExecutor _executor;
 
     public DeckActionExecutorTests()
@@ -246,13 +247,13 @@ public sealed class DeckActionExecutorTests : IDisposable
             _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
             new ServiceCollection().BuildServiceProvider());
         var displayBrightness = new DisplayBrightnessController(_displayProvider);
-        var hub = new MultiplexHub();
+        _hub = new MultiplexHub();
 
         _executor = new DeckActionExecutor(
-            system, _lightingDevices, _lighting, _fans, _store, _y70, displayBrightness, _media, hub,
+            system, _lightingDevices, _lighting, _fans, _store, _y70, displayBrightness, _media, _hub,
             new Lazy<Nexus.Service.Deck.IDeckSurfaceControl>(() => _deckSurface),
             new Nexus.Service.Audio.AudioFilePlayer(),
-            _mediaLibrary, bridge: null, _smart, _engine);
+            _mediaLibrary, bridge: null, _smart, _engine, new Nexus.Service.Panel.PanelDeviceRegistry(_store));
     }
 
     public void Dispose()
@@ -568,6 +569,29 @@ public sealed class DeckActionExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task Nexus_PerfOverlayToggle_FlipsTheSettingsSwitch()
+    {
+        var toggle = new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "perfOverlayToggle" } };
+        await Run(toggle);
+        Assert.True(_store.Load().PerfOverlay.Enabled);
+        await Run(toggle);
+        Assert.False(_store.Load().PerfOverlay.Enabled);
+    }
+
+    [Fact]
+    public async Task The_performance_overlay_hotkey_flips_the_persisted_setting()
+    {
+        var hotkeys = new Nexus.Service.Hotkeys.HotkeyService(_store, new Nexus.Service.Tests.Hotkeys.FakeHotkeyRegistrar(), _executor, _hub, macos: false, windows: true);
+        hotkeys.SeedDefaults();
+        await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
+        _store.FlushNow();
+        using (var reread = new JsonConfigStore(_store.SettingsPath))
+            Assert.True(reread.Load().PerfOverlay.Enabled);
+        await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
+        Assert.False(_store.Load().PerfOverlay.Enabled);
+    }
+
+    [Fact]
     public async Task DeckBrightness_WithNoDeckSerial_IsANoOp()
     {
         // A global hotkey has no deck: it must not mint a Decks entry or touch a surface.
@@ -595,6 +619,34 @@ public sealed class DeckActionExecutorTests : IDisposable
         await Run(new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "coolingPreset", PresetId = "c1" } });
 
         Assert.Equal("silent", _store.Load().Cooling.ActivePreset);
+    }
+
+    [Fact]
+    public async Task Nexus_DisplayPreset_ActivatesThatPanelsPreset()
+    {
+        var registry = new Nexus.Service.Panel.PanelDeviceRegistry(_store);
+        var record = registry.Allocate("Wireless LCD", null);
+        var first = registry.CreatePreset(record.Id, "frieren", out _)!.ActiveId!;
+        registry.CreatePreset(record.Id, "other", out _);
+        Assert.NotEqual(first, registry.ListPresets(record.Id)!.ActiveId);
+
+        await Run(new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "displayPreset", DeviceId = record.Id, PresetId = first } });
+
+        Assert.Equal(first, registry.ListPresets(record.Id)!.ActiveId);
+    }
+
+    [Fact]
+    public async Task Nexus_DisplayPreset_MissingPresetOrDevice_LogsAndDoesNotThrow()
+    {
+        var registry = new Nexus.Service.Panel.PanelDeviceRegistry(_store);
+        var record = registry.Allocate("Wireless LCD", null);
+        var only = registry.CreatePreset(record.Id, "frieren", out _)!.ActiveId!;
+
+        await Run(new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "displayPreset", DeviceId = record.Id, PresetId = "gone" } });
+        await Run(new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "displayPreset", DeviceId = "nope", PresetId = only } });
+
+        Assert.Equal(("ok", null), _executor.LastOutcome);
+        Assert.Equal(only, registry.ListPresets(record.Id)!.ActiveId);
     }
 
     [Fact]
@@ -647,6 +699,7 @@ public sealed class DeckActionExecutorTests : IDisposable
             new Lazy<Nexus.Service.Deck.IDeckSurfaceControl>(() => _deckSurface),
             new Nexus.Service.Audio.AudioFilePlayer(),
             _mediaLibrary, bridge: null, _smart, _engine,
+            new Nexus.Service.Panel.PanelDeviceRegistry(_store),
             new Nexus.Service.Lifecycle.FeatureGates(_store));
     }
 
