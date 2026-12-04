@@ -2,7 +2,7 @@ NEXUS WIDGET AUTHORING GUIDE FOR WINGMAN (SDK 0.8.0)
 
 Generated from the same source as the public Nexus app developer guide, so it matches the host that serves it. A name that is not listed here does not exist: do not guess components, props, icons, actions or capabilities.
 
-You write one plain ES module (widget.mjs source) and a few manifest fields. The service validates, installs and serves it, and puts it on the user's dashboard. Call create_widget with the fields below; never write a manifest yourself.
+You write one plain ES module (widget.mjs source) and a few manifest fields. The service validates, installs and serves it. The user previews it live in Nexus and adds it to a screen where they want it. Call create_widget with the fields below; never write a manifest yourself.
 
 RUNTIME CONTRACT
 - The code runs in a sandboxed worker. NO import or export statements, no bare imports, no dynamic import. Read everything from the global:
@@ -150,7 +150,7 @@ APPROVAL
 Display widgets (sensors, charts, local state, app data) run immediately. Internet hosts and device actions are accepted but INERT until the user approves them in Nexus: net.fetch calls and dispatch calls are refused with "waiting for the user's approval". When you declare any, tell the user plainly which hosts and actions need approval, and render a sensible empty state meanwhile (the call result is an error, not data). Approvals carry over across code updates: an update that adds hosts or actions needs approval for the new ones only. A host or action you drop loses its approval.
 
 WORKFLOW
-1. create_widget (it validates; fix every listed error and call again). On success it is added to the dashboard the user is on, unless place is false.
+1. create_widget (it validates; fix every listed error and call again). On success it is installed and shown in the user's live preview; it is NOT added to any dashboard unless you pass place true, because the user chooses where it goes.
 2. If the user reports it blank or broken, call get_widget_errors, then update_widget with a corrected 'code'. list_widgets with an id returns the current source. Every update bumps the version automatically.
 3. Keep the widget small and robust: guard undefined sensor values, never assume fetched data has a shape, cap history arrays.
 
