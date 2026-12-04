@@ -16,4 +16,5 @@ public sealed class OverlayStateResponse
     public List<StreamAssignmentDto> Streams { get; set; } = new();
     /// <summary>A display identify still showing; null otherwise.</summary>
     public OverlayIdentifyDto? Identify { get; set; }
+    public Nexus.Service.Models.PerfOverlay.PerfOverlayStateDto PerfOverlay { get; set; } = new();
 }

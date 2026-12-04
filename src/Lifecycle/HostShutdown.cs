@@ -30,4 +30,23 @@ public static class HostShutdown
     /// seconds on a slow board. The window this spends from is the preshutdown phase - see the
     /// SERVICE_ACCEPT_PRESHUTDOWN constant in WindowsServiceHost.</summary>
     public static readonly TimeSpan OsShutdownTeardownBudget = TimeSpan.FromMilliseconds(6_000);
+
+    /// <summary>Longest a stop, an OS shutdown or an installer waits for a running
+    /// firmware flash. Sized well above a real flash, but short enough that a stuck
+    /// one cannot hold the machine for long.</summary>
+    public static readonly TimeSpan FlashWaitBudget = TimeSpan.FromMinutes(3);
+
+    /// <summary>Wait hint reported to the SCM on each keep-alive while the flash wait runs,
+    /// comfortably longer than the interval between reports.</summary>
+    public const uint StopPendingWaitHint = 30_000;
+
+    /// <summary>Longest a stop request can take to end the process: the flash wait, the
+    /// OS-shutdown teardown, and slack. The installer waits this long for the SCM to
+    /// report the service gone before it falls back to killing it, and the SCM
+    /// preshutdown timeout is set to it.</summary>
+    public static readonly TimeSpan StopWaitBound =
+        FlashWaitBudget + OsShutdownTeardownBudget + TimeSpan.FromSeconds(30);
+
+    /// <summary>SCM preshutdown timeout the installer registers.</summary>
+    public static readonly TimeSpan PreshutdownTimeout = StopWaitBound;
 }

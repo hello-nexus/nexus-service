@@ -79,9 +79,31 @@ public sealed class FirmwareStatusItem
     public bool NeedsRecovery { get; set; }
     /// <summary>
     /// "identifying" (reading the device), "ready" (FirmwareType identified, image bundled;
-    /// recover via POST /devices/firmware/recover) or "unsupported"; empty on normal rows.
+    /// recover via POST /devices/firmware/recover), "choose" (the user picks from
+    /// <see cref="RecoveryCandidates"/>; FirmwareType stays empty) or "unsupported"; empty on normal rows.
     /// </summary>
     public string RecoveryState { get; set; } = "";
+    /// <summary>
+    /// Only when <see cref="RecoveryState"/> is "choose": the products the stranded board may be,
+    /// the first one likeliest. Pass the chosen <see cref="RecoveryCandidate.FirmwareType"/> and
+    /// <see cref="RecoveryCandidate.Version"/> to POST /devices/firmware/recover.
+    /// </summary>
+    public List<RecoveryCandidate> RecoveryCandidates { get; set; } = new();
+    /// <summary>
+    /// On the row of the device now running an image the user chose during a recovery: the other
+    /// products it can be flashed back to via POST /devices/firmware/recover-again. Empty otherwise,
+    /// and after a service restart.
+    /// </summary>
+    public List<RecoveryCandidate> RecoverAgain { get; set; } = new();
+}
+
+public sealed class RecoveryCandidate
+{
+    /// <summary>Firmware-catalog key.</summary>
+    public string FirmwareType { get; set; } = "";
+    public string Name { get; set; } = "";
+    /// <summary>Latest bundled version.</summary>
+    public string Version { get; set; } = "";
 }
 
 public sealed class FlashableImage
@@ -121,6 +143,11 @@ public sealed class FlashStatusDto
 public sealed class FlashStartResponse : ApiResponse
 {
     public bool Started { get; set; }
+    /// <summary>
+    /// Machine code for a refused recovery (see <see cref="RecoveryRefusal"/>); empty otherwise.
+    /// <see cref="ApiResponse.Msg"/> stays English for logs.
+    /// </summary>
+    public string Reason { get; set; } = "";
 }
 
 // ----- /devices/usb/all - raw USB device list with full details -----

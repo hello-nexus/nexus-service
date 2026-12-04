@@ -579,6 +579,11 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                     StepGlobalBrightness(na.Value ?? 0);
                 }
                 return;
+            case "perfOverlayToggle":
+                _store.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
+                // An open Settings page refetches on prefs, so its switch follows a hotkey press.
+                PanelTopics.BroadcastPrefs(_hub);
+                return;
             case "y70Power":
                 _y70.SetToggle(!(na.On ?? true));
                 return;
