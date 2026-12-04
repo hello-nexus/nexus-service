@@ -158,18 +158,16 @@ public static class DeckConfigNavigation
 
     /// <summary>
     /// Projects a host-wide preset (authored at presetCols x presetRows) onto a
-    /// concrete instance grid. Each authored page is trimmed of trailing empty
-    /// slots, padded when it fits, or chunked across synthetic next/prev pages
-    /// (DeckSlot.Auto) when it does not. With pageNav, every page of a
-    /// multi-page deck also reserves auto prev/next keys for its neighbours,
-    /// and goto targets are retargeted onto the displayed pages. A single-page
-    /// deck, or any deck on a surface without pageNav (input-only models), of
-    /// the same key count and folder-reservation rules as the preset's own
-    /// grid returns the preset's config unchanged (same reference - callers
-    /// must treat it as read-only). Folders are trimmed and truncated to the
-    /// target's own folder capacity (slotCountAtDepth semantics) rather than
-    /// paginated - DeckFolder has no page axis to chunk onto. Never persisted:
-    /// callers resolve this fresh from the stored preset on every read.
+    /// concrete instance grid: pages are trimmed, padded, or chunked across
+    /// synthetic next/prev pages (DeckSlot.Auto) when they overflow. With
+    /// pageNav, every page of a multi-page deck also gets auto prev/next keys
+    /// and goto targets follow the displayed pages. When the key count matches
+    /// the preset's own grid and there is no nav to add (single page, or a
+    /// surface without pageNav) the preset's config is returned unchanged,
+    /// same reference, so callers must treat it as read-only. Folders are
+    /// trimmed and truncated to the target's folder capacity (slotCountAtDepth
+    /// semantics), not paginated. Never persisted: callers resolve this fresh
+    /// from the stored preset on every read.
     /// </summary>
     public static DeckConfig FitToGrid(int presetCols, int presetRows, DeckConfig presetDeck, int targetCols, int targetRows, DeckTargetKind kind, bool pageNav = true)
     {

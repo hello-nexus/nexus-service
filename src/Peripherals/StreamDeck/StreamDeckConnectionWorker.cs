@@ -2948,8 +2948,9 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     private DeckConfig LoadConfig(string serial)
     {
         var settings = _store.Load().StreamDeck;
-        var (cols, rows) = ResolveGridLocked(serial);
-        return DeckInstanceResolver.ResolveFittedConfig(settings, DeckInstanceResolver.PhysicalInstanceId(serial), cols, rows, DeckTargetKind.Physical, ResolveModelLocked(serial)?.HasKeyDisplays ?? true);
+        var model = ResolveModelLocked(serial);
+        var (cols, rows) = model is null ? (5, 3) : (model.Columns, model.Rows);
+        return DeckInstanceResolver.ResolveFittedConfig(settings, DeckInstanceResolver.PhysicalInstanceId(serial), cols, rows, DeckTargetKind.Physical, model?.HasKeyDisplays ?? true);
     }
 
     /// <summary>Caller must hold _lock.</summary>
