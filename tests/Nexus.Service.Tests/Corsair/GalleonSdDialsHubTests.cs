@@ -183,6 +183,24 @@ public class GalleonSdDialsHubTests
     }
 
     [Fact]
+    public void A_failure_retake_still_waits_out_the_keep_alive_for_an_unchanged_frame()
+    {
+        var hid = new FakeLampArrayHid();
+        using var hub = NewHub(hid);
+        hub.Reconcile(true);
+        hub.WriteFrame(Solid(10));
+
+        hid.Device.FailSets = true;
+        Advance(1);
+        Assert.False(hub.WriteFrame(Solid(20)));
+        hid.Device.FailSets = false;
+        Advance(1);
+        hub.WriteFrame(Solid(10));
+
+        Assert.Single(Sent(hid.Device, FakeLampArrayDevice.Ctrl));
+    }
+
+    [Fact]
     public void Dynamic_lighting_release_without_taken_dials_sends_nothing()
     {
         var hid = new FakeLampArrayHid();
