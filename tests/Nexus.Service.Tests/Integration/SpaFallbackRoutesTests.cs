@@ -77,7 +77,7 @@ public sealed class SpaFallbackRoutesTests : IAsyncLifetime
     [Fact]
     public async Task A_refused_render_page_ends_its_capture_with_the_status()
     {
-        // The shape of the failure seen on a build whose fallback did not map the page: no route answers it.
+        // A host where no route answers the render page.
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { WebRootPath = _root, ContentRootPath = _root });
         builder.WebHost.UseTestServer();
         builder.Services.AddSingleton(_signals);

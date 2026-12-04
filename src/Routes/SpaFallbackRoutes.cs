@@ -4,13 +4,12 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Panel.Streams;
+using Nexus.Service.Widgets.Wingman;
 
 namespace Nexus.Service.Routes;
 
 public static class SpaFallbackRoutes
 {
-    public const string WidgetRenderPagePrefix = "/panel/widget-render~";
-
     /// <summary>
     /// SPA fallback. The default pattern carries a :nonfile constraint, so a path whose last segment holds a dot is
     /// treated as a missing static file and 404s. These pages carry a dotted reverse-DNS id, so each is mapped
@@ -25,7 +24,7 @@ public static class SpaFallbackRoutes
         app.MapFallbackToFile("system/{**rest}", "index.html");
         // A Wingman widget render page: /panel/widget-render~<widget id>~<size>~<capture id>. Only this page is mapped,
         // so no other dotted path under /panel changes.
-        app.MapFallbackToFile("panel/widget-render~{page}", "index.html");
+        app.MapFallbackToFile($"panel/{WidgetRenderService.PagePrefix}{{page}}", "index.html");
         app.MapFallbackToFile("index.html");
     }
 
@@ -38,7 +37,7 @@ public static class SpaFallbackRoutes
             if (ctx.Response.StatusCode >= 400
                 && HttpMethods.IsGet(ctx.Request.Method)
                 && ctx.Request.Path.StartsWithSegments("/panel", out var rest)
-                && rest.Value is { } tail && tail.StartsWith("/widget-render~", System.StringComparison.Ordinal))
+                && rest.Value is { } tail && tail.AsSpan(1).StartsWith(WidgetRenderService.PagePrefix, System.StringComparison.Ordinal))
             {
                 ctx.RequestServices.GetService<WidgetCaptureSignals>()?.NotePageResponse(ctx.Request.Path.Value!, ctx.Response.StatusCode);
             }
