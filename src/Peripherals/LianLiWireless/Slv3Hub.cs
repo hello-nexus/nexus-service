@@ -58,6 +58,8 @@ public sealed partial class Slv3Hub : IDisposable
 
     /// <summary>How long after a USB arrival an unbound report still counts as the reset's doing.</summary>
     internal const long RebindResetWindowMs = 60_000;
+    internal const long RebindSkipLogIntervalMs = 300_000;
+    private readonly Dictionary<string, (string Gate, long AtMs)> _rebindSkipLogs = new(StringComparer.Ordinal);
     internal const int RebindsPerHour = 3;
     private const long RebindCapWindowMs = 3_600_000;
 
@@ -293,19 +295,26 @@ public sealed partial class Slv3Hub : IDisposable
     /// </summary>
     private void RebindWiredLocked(string key, Slv3DeviceRecord record)
     {
-        if (!_boundSeen.Contains(key) || !_lastMasterOurs.Contains(key) || !(_owned.ContainsKey(key) || _userBoundWired.Contains(key))
-            || !(Slv3Protocol.MacIsZero(record.MasterMac) || IsGarbledRecordLocked(record)) || _userUnbound.Contains(key) || _unboundHere.Contains(key)
-            || _rebindGaveUp.Contains(key) || _deferredUnbinds.ContainsKey(key)
-            || (_intents.TryGetValue(key, out var pending) && (pending.Unbinding || pending.Manual)))
-        {
-            return;
-        }
         var nowMs = _nowMs();
         var resetMs = _wiredArrivedMs.GetValueOrDefault(key);
-        if (!IsGarbledRecordLocked(record) && (resetMs == 0 || nowMs - resetMs > RebindResetWindowMs))
+        var garbled = IsGarbledRecordLocked(record);
+        var gate = !_boundSeen.Contains(key) ? "never seen bound to this hub"
+            : !_lastMasterOurs.Contains(key) ? "its last report was not our master"
+            : !(_owned.ContainsKey(key) || _userBoundWired.Contains(key)) ? "not in the saved list"
+            : !(Slv3Protocol.MacIsZero(record.MasterMac) || garbled) ? "it reports another master"
+            : _userUnbound.Contains(key) ? "unbound by the user"
+            : _unboundHere.Contains(key) ? "unbound by this hub"
+            : _rebindGaveUp.Contains(key) ? "gave up after the cap"
+            : _deferredUnbinds.ContainsKey(key) ? "an unbind is pending"
+            : _intents.TryGetValue(key, out var pending) && (pending.Unbinding || pending.Manual) ? "a bind or unbind is already in progress"
+            : !garbled && (resetMs == 0 || nowMs - resetMs > RebindResetWindowMs) ? "no USB reset seen within the window"
+            : null;
+        if (gate is not null)
         {
+            NoteRebindSkippedLocked(key, record, gate, nowMs);
             return;
         }
+        _rebindSkipLogs.Remove(key);
         var starts = _rebindStarts.TryGetValue(key, out var list) ? list : _rebindStarts[key] = new List<long>();
         starts.RemoveAll(t => nowMs - t > RebindCapWindowMs);
         if (starts.Count >= RebindsPerHour)
@@ -333,6 +342,21 @@ public sealed partial class Slv3Hub : IDisposable
         _userOps[key] = (PendingBinding, nowMs);
         _userBoundWired.Add(key);
         ServiceLog.Info($"[lianli-wireless] rebinding {key} to slot {slot}: the USB unit {(fill ? "reads as fill bytes after an RX blind spell" : "reports no master after a receiver reset")} ({starts.Count} of {RebindsPerHour} this hour)");
+    }
+
+    // A unit that was ours and reads unbound is skipped silently otherwise: one line per gate change, repeated at most every few minutes.
+    private void NoteRebindSkippedLocked(string key, Slv3DeviceRecord record, string gate, long nowMs)
+    {
+        if (!_boundSeen.Contains(key) || !(_owned.ContainsKey(key) || _userBoundWired.Contains(key)) || IsBoundToUsLocked(record))
+        {
+            return;
+        }
+        if (_rebindSkipLogs.TryGetValue(key, out var last) && last.Gate == gate && nowMs - last.AtMs < RebindSkipLogIntervalMs)
+        {
+            return;
+        }
+        _rebindSkipLogs[key] = (gate, nowMs);
+        ServiceLog.Info($"[lianli-wireless] not rebinding wired {key}: {gate} (master {Convert.ToHexString(record.MasterMac)}, slot {record.RxType})");
     }
 
     /// <summary>A wired fan that is being released from the radio: the only thing reconcile does for it.</summary>
@@ -1025,6 +1049,7 @@ public sealed partial class Slv3Hub : IDisposable
         _wiredArrivedMs.Clear();
         _rebindStarts.Clear();
         _rebindGaveUp.Clear();
+        _rebindSkipLogs.Clear();
         _wiredNoted.Clear();
         _lastIssuedSeq.Clear();
         _rxAbsentSinceMs = 0;

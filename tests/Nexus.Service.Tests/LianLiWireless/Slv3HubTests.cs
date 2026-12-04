@@ -727,6 +727,24 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public void A_receiver_reset_does_not_rebind_a_unit_that_reports_another_master()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        tx.SentFrames.Clear();
+
+        hub.NoteWiredArrival(mac);
+        fan.MasterMac = OtherMasterMac;
+        fan.RxType = 2;
+        Ticks(hub, 3);
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
     public void A_unit_whose_record_left_the_list_during_a_replug_and_returns_unbound_is_an_arrival()
     {
         var mac = Convert.ToHexString(FanMac);

@@ -106,7 +106,26 @@ public sealed class FlexHub : IDisposable
 
     public event Action? UnitsChanged;
 
+    /// <summary>A receiver's link closed or opened, by unit mac: a USB reset seen by this hub even when it drops and reopens inside one refresh, leaving the unit list unchanged.</summary>
+    public event Action<string>? ReceiverReset;
+
     public bool IsConnected => Units.Length > 0;
+
+    /// <summary>
+    /// A USB interface arrived or left on the bus. A receiver reset shorter than a refresh leaves this hub's link looking healthy
+    /// for a while, so the bus event is the only prompt signal: every unit it serves is reported as reset.
+    /// </summary>
+    public void NoteUsbInterfaceChange(string symbolicLink)
+    {
+        if (symbolicLink.IndexOf($"VID_{FlexProtocol.ReceiverVendorId:X4}", StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return;
+        }
+        foreach (var unit in Units)
+        {
+            ReceiverReset?.Invoke(unit.Mac);
+        }
+    }
 
     /// <summary>ok with units; busy when a receiver was found but would not open (another app holds it); none otherwise.</summary>
     public string LinkStatus
@@ -141,12 +160,14 @@ public sealed class FlexHub : IDisposable
         var present = new HashSet<string>(ports.Select(p => p.ReceiverPath), StringComparer.OrdinalIgnoreCase);
         var changed = false;
         var toOpen = new List<FlexUnitPort>();
+        var resets = new List<string>();
         lock (_linksLock)
         {
             foreach (var mac in _links.Where(kv => !present.Contains(kv.Value.Port.ReceiverPath)).Select(kv => kv.Key).ToList())
             {
                 _links[mac].Dispose();
                 _links.Remove(mac);
+                resets.Add(mac);
                 changed = true;
             }
             foreach (var stale in _failedPaths.Keys.Where(p => !present.Contains(p)).ToList())
@@ -179,6 +200,7 @@ public sealed class FlexHub : IDisposable
                         link.DesiredDuty = wanted;
                     }
                     _links[info.Mac] = link;
+                    resets.Add(info.Mac);
                     changed = true;
                 }
                 else
@@ -191,6 +213,10 @@ public sealed class FlexHub : IDisposable
         if (changed)
         {
             Publish();
+            foreach (var mac in resets)
+            {
+                ReceiverReset?.Invoke(mac);
+            }
             UnitsChanged?.Invoke();
         }
     }
@@ -328,14 +354,20 @@ public sealed class FlexHub : IDisposable
             }
             if (link.Missed >= MissedBeforeDrop)
             {
+                string? goneMac = null;
                 lock (_linksLock)
                 {
                     if (link.Info is { } gone)
                     {
                         _links.Remove(gone.Mac);
+                        goneMac = gone.Mac;
                     }
                 }
                 link.Dispose();
+                if (goneMac is not null)
+                {
+                    ReceiverReset?.Invoke(goneMac);
+                }
                 dropped = true;
                 continue;
             }
