@@ -978,11 +978,12 @@ if (serviceMode)
         if (flashGate is not null)
         {
             await Nexus.Service.Lifecycle.FlashShutdownWait.WaitAsync(
-                () => flashGate.IsFlashing,
+                flashGate,
                 Nexus.Service.Lifecycle.HostShutdown.FlashWaitBudget,
-                Nexus.Service.Lifecycle.FlashShutdownWait.PollInterval,
+                Nexus.Service.Lifecycle.FlashShutdownWait.PendingInterval,
                 msg => Nexus.Service.Platform.ServiceLog.Info($"[shutdown] {msg}"),
-                () => Nexus.Service.Lifecycle.WindowsServiceHost.ReportStopPending(30_000)).ConfigureAwait(false);
+                () => Nexus.Service.Lifecycle.WindowsServiceHost.ReportStopPending(
+                    Nexus.Service.Lifecycle.HostShutdown.StopPendingWaitHint)).ConfigureAwait(false);
         }
         FastServiceShutdown(app);
         return exitCode;

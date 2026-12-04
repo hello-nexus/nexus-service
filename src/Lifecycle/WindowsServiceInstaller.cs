@@ -291,8 +291,7 @@ internal static class WindowsServiceInstaller
         var ownExes = OwnNexusExe.Known(serviceExe);
 
         Log("stopping NexusService");
-        RunSc("stop", ServiceName);
-        WaitForServiceStop(TimeSpan.FromSeconds(10));
+        StopServiceKeepingFlash(TimeSpan.FromSeconds(10));
 
         // Kill sibling Nexus / sidecar processes so sc delete can complete
         // synchronously instead of being deferred until handles release.
@@ -414,8 +413,7 @@ internal static class WindowsServiceInstaller
     {
         if (RunScSilent("query", ServiceName))
         {
-            RunSc("stop", ServiceName);
-            WaitForServiceStop(TimeSpan.FromSeconds(8));
+            StopServiceKeepingFlash(TimeSpan.FromSeconds(8));
             // Kill any lingering Nexus.exe (other than this --install process)
             // so the service handle releases and sc delete completes instead of
             // being deferred. Mirrors the uninstall path.
@@ -795,6 +793,54 @@ internal static class WindowsServiceInstaller
             Thread.Sleep(500);
         }
         return false;
+    }
+
+    // The sibling kill that follows a stop would cut a running firmware flash off
+    // at the process level, so the flash gets to finish before the stop and again
+    // if the service is still winding down when the normal stop wait runs out.
+    private static void StopServiceKeepingFlash(TimeSpan stopWait)
+    {
+        WaitForFlashToEnd();
+        RunSc("stop", ServiceName);
+        WaitForServiceStop(stopWait);
+        var state = QueryCurrentServiceState(ServiceName);
+        if (state != 0 && state != SERVICE_STOPPED)
+        {
+            WaitForFlashToEnd();
+            WaitForServiceStop(stopWait);
+        }
+    }
+
+    // The service listens on its default port: the installed service is always
+    // registered with a bare --service argument, so no other port is possible.
+    private const int ServicePort = 9400;
+    private static readonly TimeSpan FlashProbeTimeout = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan FlashProbeInterval = TimeSpan.FromSeconds(2);
+
+    // Polls the running service's loopback flash flag until it clears or the
+    // flash budget (wall clock) runs out. No answer means no service or no flash.
+    private static void WaitForFlashToEnd()
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using var http = new System.Net.Http.HttpClient { Timeout = FlashProbeTimeout };
+        var logged = false;
+        while (clock.Elapsed < HostShutdown.FlashWaitBudget)
+        {
+            string body;
+            try { body = http.GetStringAsync($"http://127.0.0.1:{ServicePort}/service/flash-active").GetAwaiter().GetResult(); }
+            catch { return; }
+            if (!body.Contains("\"active\":true", StringComparison.Ordinal))
+            {
+                return;
+            }
+            if (!logged)
+            {
+                Log("firmware flash active; waiting for it to finish before stopping the service");
+                logged = true;
+            }
+            Thread.Sleep(FlashProbeInterval);
+        }
+        Log("WARN firmware flash still active after the wait budget; continuing");
     }
 
     private static void WaitForServiceStop(TimeSpan timeout)

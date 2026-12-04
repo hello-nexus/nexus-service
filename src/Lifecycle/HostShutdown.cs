@@ -32,8 +32,13 @@ public static class HostShutdown
     public static readonly TimeSpan OsShutdownTeardownBudget = TimeSpan.FromMilliseconds(6_000);
 
     /// <summary>Longest a stop, an OS shutdown or an installer waits for a running
-    /// firmware flash. A real flash takes about a minute; a stuck one must not hold the machine for long.</summary>
+    /// firmware flash. Sized well above a real flash, but short enough that a stuck
+    /// one cannot hold the machine for long.</summary>
     public static readonly TimeSpan FlashWaitBudget = TimeSpan.FromMinutes(3);
+
+    /// <summary>Wait hint reported to the SCM on each keep-alive while the flash wait runs,
+    /// comfortably longer than the interval between reports.</summary>
+    public const uint StopPendingWaitHint = 30_000;
 
     /// <summary>SCM preshutdown timeout the installer registers: the flash wait plus
     /// the OS-shutdown teardown, with a little slack.</summary>

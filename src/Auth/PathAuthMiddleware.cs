@@ -80,7 +80,7 @@ internal static class PathAuthMiddleware
     private static readonly string[] StaticAssetExtensions =
         { ".js", ".css", ".svg", ".png", ".ico", ".webmanifest", ".html", ".json", ".woff2" };
 
-    private static bool IsPublicEndpoint(HttpContext ctx, string path)
+    internal static bool IsPublicEndpoint(HttpContext ctx, string path)
     {
         if (AlwaysPublicPaths.Contains(path)) return true;
         if (ctx.Request.Method == "GET" && PublicGetPaths.Contains(path)) return true;
