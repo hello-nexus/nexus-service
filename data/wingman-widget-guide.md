@@ -1,0 +1,201 @@
+NEXUS WIDGET AUTHORING GUIDE FOR WINGMAN (SDK 0.8.0)
+
+Generated from the same source as the public Nexus app developer guide, so it matches the host that serves it. A name that is not listed here does not exist: do not guess components, props, icons, actions or capabilities.
+
+You write one plain ES module (widget.mjs source) and a few manifest fields. The service validates, installs and serves it, and puts it on the user's dashboard. Call create_widget with the fields below; never write a manifest yourself.
+
+RUNTIME CONTRACT
+- The code runs in a sandboxed worker. NO import or export statements, no bare imports, no dynamic import. Read everything from the global:
+  const { SDK, UI, React } = globalThis.__nexusRuntime;
+- Register once with SDK.mount(App), or SDK.mount({ cell: Tile, page: Page }). There is no default export. Without a mount() call the tile renders blank and create_widget rejects the source.
+- No JSX. Use React.createElement (alias it: const h = React.createElement). React hooks (useState, useEffect, useRef, useMemo, useCallback) come from React; Nexus hooks come from SDK.
+- No DOM, window, document, fetch, localStorage or XMLHttpRequest. Use the SDK hooks and UI components.
+- Style only through semantic props (tone, size, weight, gap, padding). There is no style or className, and no raw HTML elements.
+- A handler prop is onPress (not onClick); Input uses onValueChange. A function cannot be passed for a prop that is data.
+- Colors follow the user's theme. Use a tone token, never a hardcoded color. A prop of kind color takes a tone token or a hex string; a prop of kind tone takes tokens only.
+- tone tokens: text | text-dim | text-faded | accent | accent-deep | accent-glow | good | warn | bad | border | bg-card | currentColor
+- Hooks return what their description says: useSensor returns a reading object ({ value, formatted, name, units, ... }) or undefined, never a number. useSettings() is read only. Guard every value that can be undefined.
+- Use h(UI.Stack, props, ...children). Give the root Stack grow: true so it fills the tile.
+
+SDK (SDK.*)
+- useSettings<T = Record<string, unknown>>(): T: Widget settings (host-pushed, live).
+- useSize(): { width: number; height: number }: Current rendered pixel size of the widget tile (host-pushed on resize).
+- useSurface(): 'cell' | 'page': Which surface this render drives: 'cell' (panel tile) or 'page' (expanded full view). Static for the render. Lets a single component branch its layout; mount({ cell, page }) is the alternative when the two trees diverge a lot.
+- usePreview(): boolean: Catalog preview render: host I/O is stubbed; render co-located sample data.
+- useDevTools(): boolean: True when the host is an internal DEV_TOOLS build. Static for the render. Use it to relax a ship-time availability gate on an internal machine; never to unlock something a shipped build must refuse.
+- useImmersive(): { active: boolean; exit: () => void; enter: (() => void) | undefined }: Whether this render is the panel's fullscreen immersive view (its own worker, so `active` is static for the render), and the host's animated way out of it. `exit` is a no-op anywhere else. `enter` opens this widget's own immersive view from its tile; it is `undefined` when the host cannot open one for this render (not on a panel, already immersive, the app manifest lacks `immersive: true`, or a preview) - feature-detect with `enter !== undefined` before offering an "expand" affordance.
+- useDisplay(): WidgetDisplay: This tile's shape and the operator's input method at this panel surface. Live: a promoted monitor's touch digitizer can be detected after this worker spawns, so the host may push a later change. A widget uses this to skip drag/hover affordances on a touch-only or no-input (display-only) surface, or to lay out inside a round mask. Preview always reports rect/pointer.
+- useOpaque(opaque: boolean): void: Tells the host this tile paints every pixel of its box with no transparency, so a single-widget panel it fills stops drawing the background hidden under it. Pass true only once the whole tile is covered; false, or unmounting, hands the background back.
+- useLocale(): string: Nexus's UI language as a BCP 47 tag ('en', 'de', 'pt-BR', 'zh-CN', ...), updated when the user switches it.
+- useLocalState<T extends object>(defaults: T): [T, (next: Partial<T>) => void]: Per-instance local state bag. Persisted by the host across reloads; the setter merges, doing a shallow `localUpdate`-style merge.
+- useTick(intervalMs: number | null): number: Re-render on an interval (the SDK's ticking primitive). Pass null to stop. Returns the current epoch ms at render time.
+- useSensor(id: string): unknown [needs capability sensors.read]: Subscribes to sensor readings matching `id` (a glob; needs a matching `sensors.read` grant). Returns the latest reading object `{ id, name, type, units, value, formatted, parentId, parentName, timestamp }`, not a number, and `undefined` until the first reading arrives or when nothing matches. Typed `unknown`: narrow it before use.
+- useSensors(pattern: string): SensorReading[] [needs capability sensors.read]: Subscribes to every sensor matching the glob `pattern` (needs a matching `sensors.read` grant) and returns all current matches as a list sorted by `id`: `{ id, name, type, units, value, formatted, parentId, parentName, timestamp }`. A sensor that stops reporting drops out of the list. Empty until the first frame arrives or when nothing matches.
+- useFetch<T = unknown>(url: string | null, opts?: { refreshMs?: number }): { data: T | undefined; error: unknown; loading: boolean } [needs capability net.fetch]: Brokered HTTPS fetch through the host proxy (needs the net.fetch grant).
+- useDispatch(): (action: string, args?: Record<string, unknown>) => Promise<unknown> [needs capability dispatch]: Emit a gated host action (see the dispatch action list; apps get no cooling writes). Returns the dispatch result so callers can await it; fire-and-forget is fine too.
+- useHostAction<T = unknown>(action: string, opts?: { args?: Record<string, unknown>; refreshMs?: number }): { data: T | undefined; loading: boolean } [needs capability dispatch]: Host-action data source: poll a dispatch action on a refresh schedule and surface its `result`. Mirrors a `host` action poll - the way first-party widgets read host-internal state (e.g. screentime.today, the displays list) that isn't a sensor or a public HTTPS endpoint. The action must be in the manifest's capabilities.dispatch allowlist.
+- useTopic<T = unknown>(name: string): { data: T | undefined; error: string | undefined; loading: boolean } [needs capability dispatch]: Push data source for the non-sensor state a dispatch read action returns. `name` is the read action it mirrors (`media.nowPlaying`, `displays.list`) and needs that same action in `capabilities.dispatch`; `data` has the action's `result` shape, delivered when Nexus announces a change. An unknown or ungranted topic leaves `error` set.
+- useLatest<T>(value: T): { current: T }: A stable ref to the latest value (helper for event handlers).
+- useAppData<T>(key: string, initial: T): { value: T; ready: boolean; revision: number; update: (fn: (current: T) => T) => Promise<boolean>; put: (baseRevision: number, data: T) => Promise<AppDataCasResult<T>>; } [needs capability appData]: Generic per-app JSON document of the ACTIVE profile, shared by every running instance of this app (see the nexus.app/1 `appData` capability); switching profile remounts the app against that profile's document. `value` is `initial` until the first read arrives (`ready` false); a push from another instance replaces `value`/`revision` live. A failed initial read retries with backoff on its own, except a permanent error (400/403/404), which leaves the widget at `ready: false` rather than spin forever on a request that can't succeed.
+- request(url: string, init?: RequestInit): Promise<Response> [needs capability net.fetch]: Imperative brokered HTTPS request - for multi-step flows (e.g. geolocate then fetch forecast). Routes through the host's SSRF-guarded proxy; needs the grant.
+- clamp(value: number, lo: number, hi: number): number: Limits `value` to the range `lo` to `hi`.
+- pct(value: number, lo: number, hi: number): number: Where `value` sits between `lo` and `hi`, as a fraction from 0 to 1 (0 when `lo` equals `hi`).
+- formatDuration(ms: number, mode: 'auto' | 'hms' | 'ms' | 'hmsAuto' | 'hundredths' | 'msHundredths' = 'auto'): string: ms -> "H:MM:SS" / "MM:SS" / ".HH" depending on mode.
+Also available from SDK: clamp, pct, formatDuration(ms, 'hmsAuto'). Not available to Wingman widgets: useAudio, track.
+
+UI COMPONENTS (UI.*)
+Props are listed as name, then =values for an enum, =kind otherwise; * marks a required prop. The icon prop takes a name from the icon list below.
+### Layout
+- Stack(direction=row|column, gap=number, padding=number, align=start|center|end|baseline|stretch, justify=start|center|end|between|around, wrap=boolean, grow=boolean, flex=number, basis) takes children: Flexbox row or column. The basic layout container.
+- Grid(columns=number, rows=number, gap=number, padding=number, align=start|center|end|baseline|stretch, justify=start|center|end|between|around, grow=boolean) takes children: CSS grid container.
+- Frame(padding=number, gap=number, direction=row|column, align=start|center|end|baseline|stretch, justify=start|center|end|between|around, tone=color, radius=number, border=boolean, grow=boolean, image) takes children: A box with a tone background, border, radius and optional cover image.
+- Spacer(size=number): Empty space. With `size` a fixed gap in pixels, without it flexible space that fills the remainder.
+- Divider(tone=color): A horizontal rule.
+- Layer(grow=boolean, padding=number, aspect=string | number, tone=color, radius=number, interactive=boolean, gestures=boolean; events onPress) takes children: A clipped, positioned stage. `Sprite` and `Manipulable` children place themselves freely and may overlap. `onPress` reports a layer-local `{ x, y }`. With `gestures`, drag, pinch and twist edit `Manipulable` children.
+- Scroll(direction=vertical|horizontal|both, gap=number, padding=number, grow=boolean) takes children: A scrollable container. Use it for any list longer than the tile.
+- Animate(kind=fade|slide-up|slide-down|scale, duration=fast|normal|slow, delay=number, show=boolean, trigger=string | number, grow=boolean) takes children: Plays an enter animation on its children, and an exit animation when `show` turns false.
+
+### Content
+- Text(value=string | number, tone=color, size=number | string, weight=light|regular|medium|semibold|bold|black, align=start|center|end|baseline|stretch, transform=none|uppercase|lowercase|capitalize, mono=boolean, opacity=number, letterSpacing=number, lineHeight=number, tabular=boolean, truncate=boolean, copyable=boolean, fit=boolean, maxLines=number, href) takes children: One run of text. Pass `value` or children. Nest `Text` runs (and `Icon`s) inside one `Text` to mix weight, color and glyphs in a single wrapping line; each nested run is inline. `href` makes a link run. `tabular` keeps ticking digits from reflowing, `fit` scales one line to its box and `maxLines` clamps a wrapped run.
+- Icon(name=icon, size=number, tone=color, weatherCode=number, night=boolean): A glyph by lowercase name from the list under Icon names, or a weather glyph from a WMO code with `weatherCode`.
+- Image(src*, alt, fit=cover|contain|fill|none, radius=number, width=number, height=number, aspect=string | number, tone=color, pixelated=boolean): An image from an `https:`, `data:` or `blob:` URL, or an app asset.
+- Video(src*, fit=cover|contain|fill|none, radius=number, width=number, height=number, aspect=string | number, tone=color, loop=boolean): A looping, muted, inline video from an `https:`, `data:` or `blob:` URL.
+- YouTube(videoId*, autoplay=boolean, title, radius=number): A YouTube embed player by video id, 16:9 and as wide as its parent.
+- Sprite(src*, frame=number, cols=number, cw=number, ch=number, x=number, y=number, z=number, scale=number, flip=boolean, opacity=number, pixelated=boolean, alt, glide=fast|normal|slow): One cell of a sprite atlas, placed inside a `Layer`. Ship the atlas once as a `data:` URL and animate by changing `frame`.
+- Card(title, subtitle, interactive=boolean, icon=icon, compact=boolean, selected=boolean, pressed=boolean, truncateSubtitle=boolean, fillHeight=boolean; events onPress, onLongPress) takes children: A surface with an optional title and subtitle. With `interactive` it is pressable.
+- Badge(label*, tone=color, icon=icon, filled=boolean, uppercase=boolean, compact=boolean, size=caption|small, iconPosition=start|end, tooltip={ title?: string; body: string }; events onPress): A small status pill. With `onPress` it is a button.
+- Empty(title*, hint, icon=icon, compact=boolean, hero=boolean, actionLabel; events onPress): An empty-state block with a title, a hint and an icon, and an optional action button.
+- Section(title*, grow=boolean) takes children: A titled group of children.
+- Avatar(name*, src, size=number): A circular picture, or the name's initial when there is none.
+- Stat(label*, value*=string | number, tone=color): A boxed value over a label. Put several in a `Grid`.
+- InfoRows(rows*=InfoRow[], variant=list|zebra): Label and value rows from a data array. `list` is a bordered list, `zebra` wraps long values.
+- InfoTip(message*, side=top|bottom|left|right, tone=warning|critical): A small info glyph; its message shows on hover, focus or tap. Keep it to one sentence.
+- Notice(tone*=info|warning|critical, role=alert|status, actions=NoticeAction[], dismissible=boolean; events onAction, onDismiss) takes children: An inline notice block with a level, a message, optional action buttons and an optional close button.
+- SettingRow(label, description, icon=icon, state=SettingRowState, disabled=boolean) takes children: A settings row: label, description and state chip on the left, a child control on the right.
+- StatusRow(name*, subtitle, icon=icon, value, note, chip=StatusRowChip, toggle=boolean, selected=boolean, dimmed=boolean, danger=boolean; events onPress, onToggle): One list row for a monitored thing: name, status chip, reading and an optional switch.
+- Markdown(value*, tone=color, size=number | string): Markdown text drawn by the host: paragraphs, headings, lists, bold, italic, code and https links. No HTML, no images.
+
+### Data visualization
+- Ring(value*=number, min=number, max=number, label, sublabel, tone=color, thickness=number, smooth=boolean) takes children: A circular progress ring with a centered label. Children draw in the center as well.
+- Bar(value*=number, min=number, max=number, tone=color, label, smooth=boolean): A horizontal progress bar.
+- Range(lo*=number, hi*=number, min=number, max=number, gradient=temp|accent, glow=boolean, height=number, radius=number, smooth=boolean): A bar that shows a low-to-high span on a scale, for example a temperature range.
+- Gauge(value*=number, min=number, max=number, tone=color, label, sublabel, smooth=boolean): A 270 degree arc meter.
+- Sparkline(values*=number[], min=number, max=number, tone=color, height=number, fill=boolean, strokeWidth=number, sampleCount=number): A bare single-series polyline.
+- Chart(series*=ChartSeriesInput[], min=number, max=number, height=number, gridlines=boolean, tone=color, axes=boolean, mode=line|bar, legend=boolean, xFormat=time|date|datetime|number, unit, decimals=number, xTicks=number, yTicks=number, yDomain=[number | null, number | null], thresholds=ChartThreshold[], bands=ChartBand[], yAxisSide=left|right, fillGradient=boolean, selectedT=number, baseline=number; events onPointClick, onRangeSelect): A multi-series line and area chart. Set `axes` (or a bar `mode`) for axes, a hover tooltip, a legend, thresholds, bands and bars.
+
+### Input
+- Spinner(size=number, tone=color): A loading arc.
+- Slider(value*=number, min=number, max=number, step=number, tone=color, label, disabled=boolean, trackFill=boolean | number, orientation=inline|stacked|bare, thumbIcon=icon, marks=SliderMark[], info, editable=boolean, showRange=boolean, zeroMarker=boolean, marker=number, band=[number, number], fillCap=number, format=percent|int|decimal1|decimal2, unit; events onInput, onChange): A value slider. `onInput` fires continuously while dragging, `onChange` on release.
+- Button(label, tone=tone, variant=solid|soft|ghost, disabled=boolean, icon=icon, size=sm|md|lg, href, loading=boolean, pill=boolean, status=online|offline; events onPress, onLongPress) takes children: A button. With `href` it also opens an `https:` link in the system browser on press.
+- Stepper(value*=number, min=number, max=number, step=number, label, disabled=boolean, orientation=vertical|horizontal, pad=boolean; events onChange): A numeric up and down control.
+- Manipulable(id*, size=number, z=number, minScale=number, maxScale=number, editable=boolean, selected=boolean, alt, glide=fast|normal|slow, x*=number, y*=number, scale*=number, rotation*=number; events onPress, onChange, onRemove) takes children: A child of a `Layer` with `gestures` that the user can drag, pinch and twist. Reports its normalized transform.
+- Input(value, placeholder, type=text|number|search|password, disabled=boolean, maxLength=number, tone=color, align=start|center|end|baseline|stretch, size=sm|md, mono=boolean, invalid=boolean, sanitize=digits|integer|decimal; events onValueChange, onEnter, onLeave, onFocused): A text input. Typing is local; read it through `onValueChange`. `value` only sets it programmatically.
+- Toggle(value=boolean, disabled=boolean, label, showLabel=boolean, size=md|sm, mixed=boolean; events onChange): A boolean switch; `showLabel` draws its label beside it. Use it for every on and off setting.
+- Segmented(options*=SegmentedOption[], value, disabled=boolean; events onChange): A row of icon and label pills, one active at a time.
+- Select(value, options*=SelectOption[], placeholder, disabled=boolean, accentValue=boolean, triggerIconOnly=boolean, ariaLabel; events onChange): A dropdown of `{ value, label }` options.
+- ChipGroup(value=string | string[], options*=ChipGroupOption[], disabled=boolean, multiple=boolean, wrap=boolean, fullWidth=boolean, ariaLabel; events onChange, onChangeMultiple): A row of selectable chips: one active at a time, or several with `multiple`.
+- Color(value*; events onPreview, onChange): The native HSV color picker with a hex field.
+- Curve(points*=CurvePoint[], xmin=number, xmax=number, ymin=number, ymax=number, tone=color; events onPreview, onChange): A draggable X and Y curve editor. Drag a point, double-click to add, right-click to remove.
+- CopyButton(value*, size=sm|md): A ghost icon button that copies `value` to the clipboard on press.
+- Checkbox(value=boolean, disabled=boolean, label*; events onChange): A labelled tick box, for a choice inside a form or dialog. Use `Toggle` for a setting that applies at once.
+- Pager(page*=number, pageCount*=number; events onChange): Previous, "Page N of M" and Next. Renders nothing for a single page.
+- Swatches(colors*=string[], activeIndex=number, ariaLabel; events onChange): A row of color swatches that picks a slot, for example one of a palette.
+- Tabs(tabs*=TabsTab[], value*, fullWidth=boolean, ariaLabel; events onChange): A tab strip for switching between views inside a tile. It scrolls with arrows when narrow. For a page header use `ViewHeader`.
+- Calendar(month=CalendarMonth, selected, weekStart=number, min, max; events onPick, onMonthChange): A month grid with header arrows and a year view. Days are `YYYY-MM-DD` strings.
+- Brush(domain*=[number, number], range=[number, number], silhouette=BrushPoint[], minWindowMs=number, ariaLabel, edgeLabels=boolean, height=number; events onInput, onChange): A strip to pan, resize and zoom a window of a time domain. Pairs with a `Chart` in axis mode.
+
+### Composites hosted natively
+- WorldClock(highlightTz): The native day and night world map with a city list.
+- ClockFace(nowMs*=number, design, tz, showSeconds=boolean, showDate=boolean, showTimezone=boolean, hour12=boolean, useAccentColor=boolean, size, layout=horizontal|stacked): The native clock designs.
+- ViewHeader(title*, tabs=ViewHeaderTab[], activeTab; events onChange): The native page header: a title and a tab strip. Use it on a page surface.
+- MediaGrid(items*=MediaGridItem[], thumbs*=Record<string, string>, activeId, thumbAspect=number, deleteAriaLabel; events onPlay, onDelete): The media library grid the panel background picker uses.
+- ConfirmDialog(open*=boolean, title*, message*, note, confirmLabel, cancelLabel, destructive=boolean, bullets=string[], noteTone=info|warning|critical, size=default|wide|wider, icon=icon, hideConfirm=boolean, primaryLabel; events onConfirm, onCancel, onPrimary): The native confirm dialog. `open` is controlled by the app.
+- Collapsible(title*, open*=boolean, right, compact=boolean; events onToggle) takes children: A collapsible section header. Controlled: hold `open` and flip it from `onToggle`.
+- Tooltip(body*, title, side=top|bottom|left|right) takes children: A hover and focus tooltip around one child.
+- PromptDialog(open*=boolean, title*, message, placeholder, initialValue, maxLength=number, confirmLabel, cancelLabel, required=boolean, charset=any|digits|identifier, error; events onValueChange, onConfirm, onCancel): The native one-line text prompt. `open` is controlled by the app; set `error` to reject a confirm.
+
+ICON NAMES (lowercase, for every icon prop)
+activity alert-circle app-window arrow-down arrow-down-right arrow-left arrow-right arrow-up arrow-up-right battery battery-charging battery-low bell bitcoin bluetooth bookmark calendar camera cart chart check check-circle chevron-down chevron-left chevron-right chevron-up clock cloud cloud-drizzle cloud-fog cloud-lightning cloud-moon cloud-rain cloud-rain-wind cloud-snow cloud-sun coffee coins copy cpu dollar download droplet dumbbell edit external-link eye eye-off fan file film filter flag flame folder gamepad gauge globe hand-helping hard-drive hash headphones heart help-circle home hourglass image info key laptop leaf life-buoy lightbulb line-chart link list lock mail map-pin memory menu message-circle mic mic-off minus monitor monitor-pc moon more music navigation news package-open palette pause phone pie-chart play plug plus power radio refresh rocket rotate-ccw save search server settings share shield skip-back skip-forward smartphone snowflake sparkles square star sticker sun sunrise sunset tag thermometer timer trash trending-down trending-up trophy tv umbrella unlock upload user users video volume volume-off warning wifi wifi-off wind wrench x x-circle zap zoom-in
+
+create_widget / update_widget FIELDS
+- name (max 40 characters), description (max 200), id (optional slug; default from name; the final id is local.wingman.<slug>).
+- sizes: any of 1x1, 2x2, 4x2, 4x4 (columns x rows of the dashboard grid). default_size must be one of them. Design for every size you list; read useSize().
+- page: true adds an expanded page view (mount({ cell, page })).
+- capabilities (object, only these keys):
+  "sensors.read": glob patterns, e.g. ["cpu.*"]. Families: cpu, gpu, memory, motherboard, storage. Ids differ per machine, so grant and read by glob and show what arrives.
+  "net.fetch": bare public hostnames or "*.example.com" (max 8). No scheme, port, path or IP address. Nexus cloud hosts (hellonexus.com and its subdomains) are rejected: the service blocks them for every side-loaded app. Use a third-party API.
+  "dispatch": action names from this list only: screentime.today, displays.list, displays.panelVariant, displays.setBrightness, devices.list, cooling.state, lighting.state, lighting.setColor, lighting.setMode, media.nowPlaying, media.transport, media.setVolume, system.specs.
+  "appData": true.
+  Any other capability (rgb, audio, telemetry, mediaImport, code, driver, cooling writes) is rejected.
+- settings: [{ key, type, label, default, min, max, step, options }] (max 12). Types: number, boolean, string, text, select, color, sensor. A key looks like refreshMs. The user edits them per tile; read them with useSettings(). A select needs 1 to 12 options.
+- code: the full widget.mjs source (max 128 KiB).
+
+DISPATCH ACTIONS YOU MAY DECLARE (call with SDK.useDispatch() or SDK.useHostAction)
+- screentime.today (read) args none result `{ focus: { name, totalMs, formatted } | null, history: [{ name, totalMs, formatted, pctOfMax }], totalMs, totalFormatted, maxMs, hasData }` Note: `formatted` strings look like `3h 12m`.
+- displays.list (read) args none result `{ displays: [{ id, name, manufacturer, model, isInternal, isDdcCapable, ddcEnabled, capabilities, brightnessControl }], hint }`
+- displays.panelVariant (read) args none result `{ variant: string }` Note: `variant` is `y70-gw`, `y70-ina`, or an empty string when no DDC-only HYTE panel is attached.
+- displays.setBrightness (write) args `{ id: string, value: integer 0..100 }` result `{ id, brightness, requestedBrightness, appliedBrightness, status, error }` Note: The brightness argument is named `value` and must be a whole number: a fractional value makes the call fail, and a missing id or a value outside 0..100 returns `result: null`.
+- devices.list (read) args none result `{ devices: [{ id, name, category, connected, firmwareVersion }] }` Note: Serials and warnings stay host-side.
+- cooling.state (read) args none result `{ channels: FanChannel[], sources: TemperatureSource[] }` Note: Read only. Apps get no cooling writes.
+- lighting.state (read) args none result `{ sync: string, paused: boolean, studioLive: boolean }` Note: `sync` is the current sync mode, `none` when idle. `paused` and `studioLive` are always false today.
+- lighting.setColor (write) args `{ hex: "#RRGGBB" }` (alias `color`) result `{ ok, message?, error?, applied? }` Note: Only the hue of the color reaches the lights, at full saturation and brightness. It is not an exact RGB write. A bad value returns `message: "hex must be #RRGGBB"`.
+- lighting.setMode (write) args `{ mode: string }` (alias `sync`) result `{ ok, message?, error?, applied? }` Note: `none` and `off` stop all lighting. Without `mode` it returns `{ ok: false, message: "missing mode" }`.
+- media.nowPlaying (read) args none result `null` when nothing plays, else `{ sourceAppName, isFocused, textColor, dominantColor, colorPalette, song: { title, artist, album, artVersion }, playback: { shuffled, repeatMode, playing, stopped, positionMs, durationMs, playbackRate }, controls }` Note: There is no album art URL in the result yet.
+- media.transport (write) args `{ action: "play" | "pause" | "playpause" | "next" | "prev", source?: string }` result `{ ok, message?, error?, applied? }` Note: `source` defaults to the focused session. With no active media: `message: "no active media"`. Action names beyond these five depend on the OS provider.
+- media.setVolume (write) args `{ value: 0..1 }` result `{ supported, volume, muted }` Note: A value outside 0..1 returns `{ ok: false, message: "value must be 0..1" }`.
+- system.specs (read) args none result `{ manufacturer, model, family, serial, windowsProductKey, windowsActivated, pcName, osBuild, processor, motherboard, memory, storage, graphicsCard, monitor, soundCard, networkCard, nexusVersion }` Note: Contains the PC serial number and Windows product key. Show it only when the user asks for it.
+
+APPROVAL
+Display widgets (sensors, charts, local state, app data) run immediately. Internet hosts and device actions are accepted but INERT until the user approves them in Nexus: net.fetch calls and dispatch calls are refused with "waiting for the user's approval". When you declare any, tell the user plainly which hosts and actions need approval, and render a sensible empty state meanwhile (the call result is an error, not data). Approvals carry over across code updates: an update that adds hosts or actions needs approval for the new ones only. A host or action you drop loses its approval.
+
+WORKFLOW
+1. create_widget (it validates; fix every listed error and call again). On success it is added to the dashboard the user is on, unless place is false.
+2. If the user reports it blank or broken, call get_widget_errors, then update_widget with a corrected 'code'. list_widgets with an id returns the current source. Every update bumps the version automatically.
+3. Keep the widget small and robust: guard undefined sensor values, never assume fetched data has a shape, cap history arrays.
+
+EXAMPLE 1: sensor ring (a sensor setting picks the reading)
+// No build step and no import statements: a worker has no import map, so everything
+// comes from the host runtime. Elements are React.createElement calls, not JSX.
+const { React, UI, SDK } = globalThis.__nexusRuntime;
+const { createElement: h, useEffect } = React;
+const { Stack, Text, Ring } = UI;
+const { mount, useLocalState, useSensor, useSettings } = SDK;
+
+function App() {
+  const { sensor } = useSettings();
+  // A glob returns whichever matching reading arrived last, so pin the first id that matched.
+  const [pin, setPin] = useLocalState({ pattern: '', id: '' });
+  const id = pin.pattern === sensor && pin.id ? pin.id : sensor;
+  // The reading is an object, not a number, and undefined until the first one arrives.
+  const reading = useSensor(id);
+  useEffect(() => {
+    if (reading && reading.id !== pin.id) setPin({ pattern: sensor, id: reading.id });
+  }, [reading, pin.id, sensor]);
+  return h(
+    Stack,
+    { direction: 'column', align: 'center', justify: 'center', gap: 6, padding: 12, grow: true },
+    h(Ring, { value: reading ? reading.value : 0, min: 0, max: 100, label: reading ? reading.formatted : '...' }),
+    h(Text, { value: reading ? reading.name : sensor, tone: 'text-dim', size: 12, truncate: true }),
+  );
+}
+
+// The only registration. Forgetting it gives a blank tile and no error.
+mount(App);
+with: sizes ["2x2"], capabilities {"sensors.read":["cpu.*"]}, settings [{"key":"sensor","type":"sensor","label":"Sensor","default":"cpu.*.temperature.*"}]
+
+EXAMPLE 2: fetched data plus a control (needs approval for the host and the action)
+const { SDK, UI, React } = globalThis.__nexusRuntime;
+const { mount, useFetch, useDispatch } = SDK;
+const { Stack, Text, Button, Badge } = UI;
+const h = React.createElement;
+function App() {
+  const dispatch = useDispatch();
+  const { data, error, loading } = useFetch('https://api.open-meteo.com/v1/forecast?latitude=52.5&longitude=13.4&current=temperature_2m', { refreshMs: 600000 });
+  const temp = data && data.current ? data.current.temperature_2m : null;
+  return h(Stack, { direction: 'column', padding: 12, gap: 8, grow: true, justify: 'center', align: 'center' },
+    h(Text, { value: temp === null ? (error ? 'Waiting for approval' : loading ? '...' : '--') : temp.toFixed(1) + ' C', size: '2em', weight: 'bold' }),
+    h(Button, { label: 'Dim displays', variant: 'soft', onPress: () => { dispatch('displays.setBrightness', { id: '1', value: 20 }); } }),
+    error ? h(Badge, { label: 'Needs approval', tone: 'warn' }) : null);
+}
+mount(App);
+with: sizes ["2x2"], capabilities {"net.fetch":["api.open-meteo.com"],"dispatch":["displays.setBrightness"]}

@@ -5,6 +5,7 @@ using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using Nexus.Service.Models.Widgets;
+using Nexus.Service.Widgets;
 
 namespace Nexus.Service.Widgets.Wingman;
 
@@ -38,34 +39,23 @@ public sealed class WingmanWidgetValidation
 /// </summary>
 public static partial class WingmanWidgetValidator
 {
-    public const int MaxCodeBytes = 128 * 1024;
-    public const int MaxNameChars = 40;
-    public const int MaxDescriptionChars = 200;
-    public const int MaxListEntries = 8;
-    public const int MaxSettings = 12;
+    public static int MaxCodeBytes => WingmanWidgetLimits.Current.MaxCodeBytes;
+    public static int MaxNameChars => WingmanWidgetLimits.Current.MaxNameChars;
+    public static int MaxDescriptionChars => WingmanWidgetLimits.Current.MaxDescriptionChars;
+    public static int MaxListEntries => WingmanWidgetLimits.Current.MaxListEntries;
+    public static int MaxSettings => WingmanWidgetLimits.Current.MaxSettings;
 
-    public static readonly IReadOnlyList<string> AllowedSizes = new[] { "1x1", "2x2", "4x2", "4x4" };
+    public static IReadOnlyList<string> AllowedSizes => WingmanWidgetLimits.Current.Sizes;
 
-    public static readonly IReadOnlyList<string> SensorFamilies = new[] { "cpu", "gpu", "memory", "motherboard", "storage" };
+    public static IReadOnlyList<string> SensorFamilies => WingmanWidgetLimits.Current.SensorFamilies;
 
-    /// <summary>The device actions a widget may ask for (each still needs per-widget approval). App install and open-URL actions are excluded.</summary>
-    public static readonly IReadOnlyList<string> AllowedDispatch = new[]
-    {
-        "screentime.today", "displays.list", "displays.panelVariant", "displays.setBrightness",
-        "devices.list", "cooling.state", "lighting.state", "lighting.setColor", "lighting.setMode",
-        "media.nowPlaying", "media.transport", "media.setVolume", "system.specs",
-    };
+    /// <summary>The device actions a widget may ask for (each still needs per-widget approval).</summary>
+    public static IReadOnlyList<string> AllowedDispatch => WingmanWidgetLimits.Current.DispatchAllowed;
 
-    public static readonly IReadOnlyList<string> AllowedSettingTypes = new[] { "number", "boolean", "string", "text", "select", "color", "sensor" };
+    public static IReadOnlyList<string> AllowedSettingTypes => WingmanWidgetLimits.Current.SettingTypes;
 
-    /// <summary>Elements the host renders. Anything else throws inside the worker.</summary>
-    public static readonly IReadOnlyList<string> UiComponents = new[]
-    {
-        "Stack", "Grid", "Frame", "Spacer", "Divider", "Text", "Icon", "Ring", "Bar", "Range", "Gauge", "Sparkline", "Spinner",
-        "Slider", "Button", "Stepper", "Image", "Video", "Layer", "Manipulable", "YouTube", "Sprite", "Scroll", "Input", "Chart",
-        "WorldClock", "ClockFace", "Canvas", "ViewHeader", "Toggle", "Segmented", "Select", "ChipGroup", "Color", "Card", "Curve",
-        "Badge", "Empty", "Section", "MediaImport", "MediaGrid", "ConfirmDialog", "Collapsible", "Tooltip", "CopyButton",
-    };
+    /// <summary>Elements the host renders and a Wingman widget may use. Anything else throws inside the worker.</summary>
+    public static IReadOnlyList<string> UiComponents => WingmanWidgetLimits.Current.Components;
 
     [GeneratedRegex(@"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")]
     private static partial Regex HostPattern();
@@ -73,7 +63,7 @@ public static partial class WingmanWidgetValidator
     [GeneratedRegex(@"^[a-z][a-zA-Z0-9_]{0,31}$")]
     private static partial Regex SettingKeyPattern();
 
-    [GeneratedRegex(@"^(?:cpu|gpu|memory|motherboard|storage)\.[a-z0-9_.*-]{1,60}$")]
+    [GeneratedRegex(@"^[a-z]+\.[a-z0-9_.*-]{1,60}$")]
     private static partial Regex SensorPattern();
 
     [GeneratedRegex(@"(?m)^\s*import\s*[\w{*""']|\bimport\s*\(|(?m)^\s*export\s")]
@@ -146,11 +136,12 @@ public static partial class WingmanWidgetValidator
     private static void ValidateCapabilities(WingmanWidgetSpec spec, WingmanWidgetValidation v)
     {
         CheckList(spec.SensorsRead, "capabilities.sensors.read", v, s =>
-            SensorPattern().IsMatch(s) ? null : $"Sensor pattern '{s}' is not allowed. Use '<family>.<path or *>' with family one of {string.Join(", ", SensorFamilies)}, e.g. 'cpu.*'.");
+            SensorPattern().IsMatch(s) && SensorFamilies.Contains(s[..s.IndexOf('.')]) ? null : $"Sensor pattern '{s}' is not allowed. Use '<family>.<path or *>' with family one of {string.Join(", ", SensorFamilies)}, e.g. 'cpu.*'.");
         CheckList(spec.NetFetch, "capabilities.net.fetch", v, h =>
         {
             if (h.Contains("://") || h.Contains('/') || h.Contains(':')) return $"Host '{h}' must be a bare hostname: no scheme, port or path.";
             if (IPAddress.TryParse(h, out _)) return $"Host '{h}' is an IP address; only public hostnames are allowed.";
+            if (NexusCloudHosts.IsCloudHost(h.StartsWith("*.", StringComparison.Ordinal) ? h[2..] : h)) return $"Host '{h}' is a Nexus cloud host. The service blocks those for every widget a user or Wingman adds; use a third-party API.";
             if (!HostPattern().IsMatch(h)) return $"Host '{h}' is not a valid hostname (lowercase, optional leading '*.' wildcard).";
             if (h is "localhost" || h.EndsWith(".localhost", StringComparison.Ordinal) || h.EndsWith(".local", StringComparison.Ordinal) || h.EndsWith(".internal", StringComparison.Ordinal))
             {

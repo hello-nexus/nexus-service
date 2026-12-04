@@ -148,10 +148,10 @@ public class WingmanWidgetValidatorTests
     [Fact]
     public void The_authoring_guide_examples_pass_validation()
     {
-        var text = WidgetAuthoringGuide.Text;
+        var text = WingmanWidgetLimits.Guide;
         var examples = new[]
         {
-            (Between(text, "EXAMPLE 1: sensor chart\n", "with: "), new[] { "cpu.*" }, new string[0], new string[0]),
+            (Between(text, "EXAMPLE 1: sensor ring (a sensor setting picks the reading)\n", "with: "), new[] { "cpu.*" }, new string[0], new string[0]),
             (Between(text, "EXAMPLE 2: fetched data plus a control (needs approval for the host and the action)\n", "with: "), new string[0], new[] { "api.open-meteo.com" }, new[] { "displays.setBrightness" }),
         };
         foreach (var (code, sensors, hosts, actions) in examples)

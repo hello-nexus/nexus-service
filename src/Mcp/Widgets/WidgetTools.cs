@@ -263,7 +263,7 @@ public sealed class GetWidgetAuthoringGuideTool : WidgetToolBase
     public override string InputSchemaJson => "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}";
 
     protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct) =>
-        Task.FromResult(McpToolExecutionResult.Ok(WidgetAuthoringGuide.Text));
+        Task.FromResult(McpToolExecutionResult.Ok(WingmanWidgetLimits.Guide));
 }
 
 public sealed class CreateWidgetTool : WidgetToolBase
