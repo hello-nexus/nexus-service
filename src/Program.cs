@@ -1054,21 +1054,6 @@ static void FastServiceShutdown(WebApplication app)
     {
         try { sp.GetService<Nexus.Service.Cloud.CloudAccountService>()?.QuiesceForShutdown(); } catch { }
     });
-    // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
-    // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land.
-    var daemonStop = Task.Run(async () =>
-    {
-        try
-        {
-            await lightsOff.ConfigureAwait(false);
-            var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
-            if (rgb is not null)
-            {
-                await rgb.StopDaemonAsync().ConfigureAwait(false);
-            }
-        }
-        catch { }
-    });
     var done = Task.WaitAll(new[]
     {
         // The longest single item in the set: the panel-side `input keyevent`
@@ -1118,11 +1103,25 @@ static void FastServiceShutdown(WebApplication app)
             catch { }
         }),
         lightsOff,
-        daemonStop,
+        // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
+        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land.
+        Task.Run(async () =>
+        {
+            try
+            {
+                await lightsOff.ConfigureAwait(false);
+                var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
+                if (rgb is not null)
+                {
+                    await rgb.StopDaemonAsync().ConfigureAwait(false);
+                }
+            }
+            catch { }
+        }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()?.ResetConnectedSurfacesForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.Nollie.NollieConnectionWorker>()?.ReleaseAllForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurvePlayer>()?.ReleaseForShutdown(); } catch { } }),
-        Task.Run(() => { try { daemonStop.Wait(); sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200)); } catch { } }),
+        Task.Run(() => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200)); } catch { } }),
         Task.Run(() => { try { ReleaseUniversalScreen88(sp); } catch { } }),
         Task.Run(() => { try { ReleaseCorsairLinkLcd(sp); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.CorsairLink.CorsairLinkConnectionWorker>()?.ReleaseForShutdown(); } catch { } }),
