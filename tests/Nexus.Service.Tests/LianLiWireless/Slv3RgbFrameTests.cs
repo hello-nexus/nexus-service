@@ -50,7 +50,7 @@ public class Slv3RgbFrameTests
         var raw = Slv3RgbFrame.BuildFrameBuffer(new[] { new RgbColor(10, 20, 30) }, 100);
         var compressed = TinyUz.Compress(raw);
 
-        var packets = Slv3RgbFrame.BuildPackets(FanMac, MasterMac, EffectIndex, compressed, ledCount: 40, totalFrames: 30, intervalMs: 100);
+        var packets = Slv3RgbFrame.BuildPackets(FanMac, MasterMac, EffectIndex, compressed, ledCount: 40, totalFrames: 30, intervalTicks: 100);
 
         var header = packets[0];
         Assert.Equal(Slv3Protocol.RfPayloadSize, header.Length);
@@ -76,15 +76,19 @@ public class Slv3RgbFrameTests
         Assert.All(header.AsSpan(40).ToArray(), b => Assert.Equal(0, b));
     }
 
-    [Fact]
-    public void BuildPackets_carries_a_fractional_interval_as_whole_ms_plus_hundredths()
+    [Theory]
+    [InlineData(53)]
+    [InlineData(79)]
+    [InlineData(300)]
+    public void BuildPackets_carries_the_whole_tick_interval_with_a_zero_fraction_byte(int ticks)
     {
         var compressed = TinyUz.Compress(new byte[] { 1, 2, 3 });
 
-        var header = Slv3RgbFrame.BuildPackets(FanMac, MasterMac, EffectIndex, compressed, ledCount: 1, totalFrames: 30, intervalMs: 56.5)[0];
+        var header = Slv3RgbFrame.BuildPackets(FanMac, MasterMac, EffectIndex, compressed, ledCount: 1, totalFrames: 30, intervalTicks: ticks)[0];
 
-        Assert.Equal(56, (header[32] << 8) | header[33]);
-        Assert.Equal(50, header[34]);
+        Assert.Equal(ticks, (header[32] << 8) | header[33]);
+        Assert.Equal(0, header[34]);
+        Assert.Equal(ticks, (header[35] << 8) | header[36]);
     }
 
     [Fact]
@@ -112,7 +116,7 @@ public class Slv3RgbFrameTests
         var compressed = TinyUz.Compress(raw);
         Assert.True(compressed.Length > Slv3RgbFrame.DataPacketChunk, "test needs a multi-packet payload");
 
-        var packets = Slv3RgbFrame.BuildPackets(FanMac, MasterMac, EffectIndex, compressed, ledCount: 160, totalFrames: 1, intervalMs: 50);
+        var packets = Slv3RgbFrame.BuildPackets(FanMac, MasterMac, EffectIndex, compressed, ledCount: 160, totalFrames: 1, intervalTicks: 50);
 
         var dataParts = (compressed.Length + Slv3RgbFrame.DataPacketChunk - 1) / Slv3RgbFrame.DataPacketChunk;
         Assert.Equal(dataParts + 1, packets.Length);
@@ -132,7 +136,7 @@ public class Slv3RgbFrameTests
         // The Y70 captures: an 11-byte stream ships as part 0 (header) + part 1
         // (data), [19] = 2 on both - never a trailing empty part.
         var compressed = TinyUz.Compress(new byte[30 * 120 * 3]);
-        var packets = Slv3RgbFrame.BuildPackets(FanMac, MasterMac, EffectIndex, compressed, ledCount: 120, totalFrames: 30, intervalMs: 100);
+        var packets = Slv3RgbFrame.BuildPackets(FanMac, MasterMac, EffectIndex, compressed, ledCount: 120, totalFrames: 30, intervalTicks: 100);
 
         Assert.Equal(2, packets.Length);
         for (var i = 0; i < packets.Length; i++)

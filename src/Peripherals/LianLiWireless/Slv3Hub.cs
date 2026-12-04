@@ -770,6 +770,10 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     internal Slv3LinkDiag Diag { get; } = new();
+    private Slv3ReceptionHealth Reception { get; } = new();
+
+    /// <summary>Reception counters since the previous call, on the hub clock the polls were stamped with.</summary>
+    internal Slv3ReceptionHealth.Summary TakeReception() => Reception.Take(_nowMs());
 
     private readonly Nexus.Service.Lighting.LcdLockState? _diagLockState;
 
@@ -2758,7 +2762,9 @@ public sealed partial class Slv3Hub : IDisposable
         }
         var reply = _rx.RfRead(Slv3Protocol.PageLength * pageCount);
         var replyRecords = Slv3Protocol.RecordCount(reply);
-        Diag.OnReply(_nowMs(), reply, ElapsedMs(startedAt), ClassifyReply(reply, replyRecords), replyRecords);
+        var replyKind = ClassifyReply(reply, replyRecords);
+        Diag.OnReply(_nowMs(), reply, ElapsedMs(startedAt), replyKind, replyRecords);
+        Reception.OnReply(_nowMs(), replyKind);
         // A missing/invalid GetDev echo with a healthy handle is a wedged RX
         // MCU (streak -> 0x15 reset); a valid reply listing zero devices is an
         // RF sampling gap and takes the normal merge path.
@@ -2840,6 +2846,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 _knownChains[key] = new Slv3KnownChain(record, nowMs, _devicePolls, _blindTotalMs);
                 Diag.OnSeen(key, nowMs, reply.AsSpan(offset, Slv3Protocol.RecordLength), record.RxType, record.Channel);
+                Reception.OnChainHeard(key);
                 DeviceWatch.NoteReported(key, Convert.ToHexString(record.EffectIndex), nowMs, ServiceLog.Info);
             }
         }
@@ -3829,19 +3836,19 @@ public sealed partial class Slv3Hub : IDisposable
     /// device-list echo to detect a dropped push.
     /// </summary>
     public bool SendRgbFrame(
-        string macHex, ReadOnlySpan<RgbColor> leds, int brightnessPercent, int intervalMs, out string effectIndexHex) =>
-        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(leds, brightnessPercent), leds.Length, 1, intervalMs, dataPasses: 1, out effectIndexHex, Slv3UploadKind.Frame);
+        string macHex, ReadOnlySpan<RgbColor> leds, int brightnessPercent, int intervalTicks, out string effectIndexHex) =>
+        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(leds, brightnessPercent), leds.Length, 1, intervalTicks, dataPasses: 1, out effectIndexHex, Slv3UploadKind.Frame);
 
     /// <summary>
     /// <see cref="SendRgbFrame"/> for a looping animation of
     /// <paramref name="frameCount"/> frames (R,G,B per LED, frame-major) that
-    /// the chain plays on its own at <paramref name="intervalMs"/> per frame;
+    /// the chain plays on its own at <paramref name="intervalTicks"/> firmware ticks per frame;
     /// each data packet goes out twice.
     /// </summary>
     public bool SendRgbAnimation(
-        string macHex, ReadOnlySpan<byte> frames, int ledCount, int frameCount, double intervalMs,
+        string macHex, ReadOnlySpan<byte> frames, int ledCount, int frameCount, int intervalTicks,
         int brightnessPercent, out string effectIndexHex) =>
-        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent), ledCount, frameCount, intervalMs, dataPasses: WindowDataPasses, out effectIndexHex, Slv3UploadKind.Animation);
+        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent), ledCount, frameCount, intervalTicks, dataPasses: WindowDataPasses, out effectIndexHex, Slv3UploadKind.Animation);
 
     /// <summary>
     /// <see cref="SendRgbAnimation"/> for one rolling playback window, re-sent
@@ -3849,7 +3856,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// the window profile and a chain-safe effect index.
     /// </summary>
     public async Task<bool> SendRgbWindowAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, long windowId = -1) =>
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1) =>
         await SendRgbWindowResultAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, windowId).ConfigureAwait(false) == WindowUploadResult.Sent;
 
     /// <summary>Why a window upload did or did not go out; <see cref="TooLarge"/> is refused before any radio traffic.</summary>
@@ -3861,7 +3868,7 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     public async Task<WindowUploadResult> SendRgbWindowResultAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
@@ -3892,7 +3899,7 @@ public sealed partial class Slv3Hub : IDisposable
         _tx is { LastWriteTimedOut: true } ? Slv3UploadReason.TxTimeout : Slv3UploadReason.TxFail;
 
     private async Task<WindowUploadResult> SendRgbWindowCoreAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses)
     {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
@@ -4083,7 +4090,7 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     private bool TryPrepareUpload(
-        string macHex, byte[] raw, int ledCount, int frameCount, double intervalMs, bool window,
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, bool window,
         out byte channel, out byte rxType, out byte[][] packets, out byte[] effectIndex, out bool tooLarge)
     {
         tooLarge = false;
@@ -4138,7 +4145,7 @@ public sealed partial class Slv3Hub : IDisposable
                 ? NextSafeEffectIndexLocked(record)
                 : Slv3RgbFrame.BuildEffectIndex(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             packets = Slv3RgbFrame.BuildPackets(
-                record.Mac, _masterMac, effectIndex, compressed, ledCount, frameCount, intervalMs);
+                record.Mac, _masterMac, effectIndex, compressed, ledCount, frameCount, intervalTicks);
             channel = record.Channel;
             rxType = record.RxType;
         }
@@ -4148,20 +4155,20 @@ public sealed partial class Slv3Hub : IDisposable
 
     // A lost data packet fails the whole upload and multi-frame loops run to dozens of packets, so animations send each part twice.
     private bool SendRgbData(
-        string macHex, byte[] raw, int ledCount, int frameCount, double intervalMs, int dataPasses, out string effectIndexHex, Slv3UploadKind kind)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
-        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalMs, dataPasses, out effectIndexHex, outcome);
+        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome);
         Diag.OnUpload(macHex, _nowMs(), kind, ok, ElapsedMs(startedAt), -1, ok ? Slv3UploadReason.Ok : outcome.Reason);
         return ok;
     }
 
     private bool SendRgbDataCore(
-        string macHex, byte[] raw, int ledCount, int frameCount, double intervalMs, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
     {
         effectIndexHex = "";
-        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalMs, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _))
+        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _))
         {
             return false;
         }

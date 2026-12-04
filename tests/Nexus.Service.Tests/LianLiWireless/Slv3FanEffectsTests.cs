@@ -95,7 +95,7 @@ public class Slv3FanEffectsTests
         }
         var slow = Slv3FanEffects.Render(Slv3FanFamily.Slv3Led, key, 3, 0, 0, Array.Empty<RgbColor>());
         var fast = Slv3FanEffects.Render(Slv3FanFamily.Slv3Led, key, 3, 4, 0, Array.Empty<RgbColor>());
-        Assert.True(fast.IntervalMs < slow.IntervalMs);
+        Assert.True(fast.IntervalTicks < slow.IntervalTicks);
     }
 
     [Theory]
@@ -140,7 +140,7 @@ public class Slv3FanEffectsTests
         var a = Slv3FanEffects.Render(Slv3FanFamily.Slv3Led, "twinkle", 4, 3, 1, Slv3StrimerEffects.DefaultColors);
         var b = Slv3FanEffects.Render(Slv3FanFamily.Slv3Led, "twinkle", 4, 3, 1, Slv3StrimerEffects.DefaultColors);
         Assert.Equal(a.FrameCount, b.FrameCount);
-        Assert.Equal(a.IntervalMs, b.IntervalMs);
+        Assert.Equal(a.IntervalTicks, b.IntervalTicks);
         Assert.Equal(a.Frames, b.Frames);
     }
 
@@ -250,7 +250,7 @@ public class Slv3FanEffectsTests
         }
         var slow = Slv3FanEffects.Render(Slv3FanFamily.Tlv2Led, key, 3, 0, 0, Array.Empty<RgbColor>());
         var fast = Slv3FanEffects.Render(Slv3FanFamily.Tlv2Led, key, 3, 4, 0, Array.Empty<RgbColor>());
-        Assert.True(fast.IntervalMs < slow.IntervalMs);
+        Assert.True(fast.IntervalTicks < slow.IntervalTicks);
     }
 
     [Theory]
@@ -295,7 +295,7 @@ public class Slv3FanEffectsTests
         var a = Slv3FanEffects.Render(Slv3FanFamily.Tlv2Led, "twinkle", 4, 3, 1, Slv3StrimerEffects.DefaultColors);
         var b = Slv3FanEffects.Render(Slv3FanFamily.Tlv2Led, "twinkle", 4, 3, 1, Slv3StrimerEffects.DefaultColors);
         Assert.Equal(a.FrameCount, b.FrameCount);
-        Assert.Equal(a.IntervalMs, b.IntervalMs);
+        Assert.Equal(a.IntervalTicks, b.IntervalTicks);
         Assert.Equal(a.Frames, b.Frames);
     }
 
@@ -372,7 +372,7 @@ public class Slv3FanEffectsTests
         }
         var slow = Slv3FanEffects.Render(Slv3FanFamily.SlInf, key, 3, 0, 0, Array.Empty<RgbColor>());
         var fast = Slv3FanEffects.Render(Slv3FanFamily.SlInf, key, 3, 4, 0, Array.Empty<RgbColor>());
-        Assert.True(fast.IntervalMs < slow.IntervalMs);
+        Assert.True(fast.IntervalTicks < slow.IntervalTicks);
     }
 
     [Theory]
@@ -417,7 +417,7 @@ public class Slv3FanEffectsTests
         var a = Slv3FanEffects.Render(Slv3FanFamily.SlInf, "candyBox", 4, 3, 1, Slv3StrimerEffects.DefaultColors);
         var b = Slv3FanEffects.Render(Slv3FanFamily.SlInf, "candyBox", 4, 3, 1, Slv3StrimerEffects.DefaultColors);
         Assert.Equal(a.FrameCount, b.FrameCount);
-        Assert.Equal(a.IntervalMs, b.IntervalMs);
+        Assert.Equal(a.IntervalTicks, b.IntervalTicks);
         Assert.Equal(a.Frames, b.Frames);
     }
 
@@ -478,7 +478,7 @@ public class Slv3FanEffectsTests
         var a = Slv3FanEffects.Render(Slv3FanFamily.Cl, "candyBox", 4, 3, 1, Slv3StrimerEffects.DefaultColors);
         var b = Slv3FanEffects.Render(Slv3FanFamily.Cl, "candyBox", 4, 3, 1, Slv3StrimerEffects.DefaultColors);
         Assert.Equal(a.FrameCount, b.FrameCount);
-        Assert.Equal(a.IntervalMs, b.IntervalMs);
+        Assert.Equal(a.IntervalTicks, b.IntervalTicks);
         Assert.Equal(a.Frames, b.Frames);
     }
 
