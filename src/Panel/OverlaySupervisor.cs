@@ -49,8 +49,9 @@ public sealed class OverlaySupervisor : BackgroundService
         => s.Overlay.Enabled == true && s.Overlay.HasWidgets && !s.Overlay.MigratedToPanels;
 
     // Pending legacy widgets need a host: the Windows migration waits for the monitor map it publishes.
-    public static bool Desired(NexusSettings s, bool y70Present, bool streamsWanted, bool migrationWantsHost = true)
-        => (LegacyPending(s) && migrationWantsHost)
+    public static bool Desired(NexusSettings s, bool y70Present, bool streamsWanted, bool migrationWantsHost = true, bool perfOverlayWanted = false)
+        => perfOverlayWanted
+           || (LegacyPending(s) && migrationWantsHost)
            || (s.Panel.AutoLaunch && y70Present)
            || streamsWanted
            || s.PanelDevices.Values.Any(r => !string.IsNullOrEmpty(r.DisplayId) && PanelHosting.IsOn(r));
@@ -81,7 +82,7 @@ public sealed class OverlaySupervisor : BackgroundService
     internal void Reconcile(DateTime now)
     {
         var settings = _store.Load();
-        var desired = Desired(settings, _y70Present(), _streamsWanted(), MigrationWantsHost(settings));
+        var desired = Desired(settings, _y70Present(), _streamsWanted(), MigrationWantsHost(settings), PerfOverlayWanted(settings));
         if (desired && !_wasDesired) ResetBackoff();
         _wasDesired = desired;
 
@@ -101,6 +102,10 @@ public sealed class OverlaySupervisor : BackgroundService
         if (_host.Start()) _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, MaxBackoff.Ticks));
         else _backoff = MinBackoff;
     }
+
+    // The performance overlay is drawn only by the Windows host; it needs the process while on.
+    private static bool PerfOverlayWanted(NexusSettings settings)
+        => OperatingSystem.IsWindows() && settings.PerfOverlay.Enabled;
 
     // The term lapses after the migration's own grace, so an unresolvable target stops restarting the host.
     private bool MigrationWantsHost(NexusSettings settings)

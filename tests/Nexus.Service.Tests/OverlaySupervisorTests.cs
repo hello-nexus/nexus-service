@@ -34,6 +34,22 @@ public class OverlaySupervisorTests
     }
 
     [Fact]
+    public void A_wanted_performance_overlay_alone_wants_the_host()
+    {
+        Assert.True(OverlaySupervisor.Desired(new NexusSettings(), false, false, false, perfOverlayWanted: true));
+        Assert.False(OverlaySupervisor.Desired(new NexusSettings(), false, false, false, perfOverlayWanted: false));
+    }
+
+    [Fact]
+    public void An_enabled_performance_overlay_starts_the_host_on_windows()
+    {
+        var (sup, host, store) = Build();
+        store.Update(s => s.PerfOverlay.Enabled = true);
+        sup.Reconcile(T0);
+        Assert.Equal(OperatingSystem.IsWindows() ? 1 : 0, host.StartCalls);
+    }
+
+    [Fact]
     public void Shown_legacy_widgets_still_to_migrate_start_the_host()
     {
         var (sup, host, store) = Build();

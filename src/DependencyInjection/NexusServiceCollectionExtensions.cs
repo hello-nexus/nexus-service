@@ -1144,6 +1144,7 @@ public static class NexusServiceCollectionExtensions
             sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
+            sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
             sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>()));
         services.AddSingleton<Nexus.Service.Deck.IDeckActionExecutor>(sp =>
             sp.GetRequiredService<Nexus.Service.Deck.DeckActionExecutor>());
@@ -2992,6 +2993,13 @@ public static class NexusServiceCollectionExtensions
             },
             () => sp.GetRequiredService<Nexus.Service.Panel.DisplayIdentifyService>().IsActive,
             settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings)));
+        services.AddSingleton<Nexus.Service.PerfOverlay.PerfOverlayEditing>();
+        services.AddSingleton(sp => new Nexus.Service.PerfOverlay.PerfOverlayFeed(
+            sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),
+            sp.GetRequiredService<Nexus.Service.Fps.IFpsProvider>(),
+            sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+            sp.GetService<Nexus.Service.Activity.IFocusDetailsProvider>(),
+            sp.GetService<Nexus.Service.Games.GameCatalog>()));
         services.AddSingleton<Nexus.Service.Panel.PanelPhonePairingService>();
 
         // Registered on every OS so GET /sentry can answer supported:false where

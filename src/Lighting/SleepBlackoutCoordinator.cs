@@ -405,7 +405,7 @@ public sealed class SleepBlackoutCoordinator
             // what hands them the blank frame to push.
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));
 
-            var pushed = PushBridgeBlackout(deadline, settleFirst);
+            var pushed = PushBridgeBlackout(deadline, settleFirst, persistOff: reason == "shutdown");
             ServiceLog.Info(
                 $"[lighting-sleep] blanked for {reason} (fade={fade}, engine={(published ? "published" : "timeout")}, openrgb={pushed})");
         }
@@ -428,6 +428,8 @@ public sealed class SleepBlackoutCoordinator
     {
         try
         {
+            // Ahead of the blackout, while the daemon connection and the live frames are intact.
+            _bridge?.RestoreSavedOffForLightingOff();
             var deadline = DateTime.UtcNow + Budget;
             _engine.SetBlackout(true);
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));
@@ -524,7 +526,7 @@ public sealed class SleepBlackoutCoordinator
     /// Returns what was written out of what is known, for the log line - the
     /// caller has no recovery to perform either way.
     /// </summary>
-    private string PushBridgeBlackout(DateTime deadline, bool settleFirst = false)
+    private string PushBridgeBlackout(DateTime deadline, bool settleFirst = false, bool persistOff = false)
     {
         if (_bridge is null)
         {
@@ -541,7 +543,7 @@ public sealed class SleepBlackoutCoordinator
             // Blocking on purpose: the machine stops when this returns, so
             // there is no later to continue on.
             DateTime? settleUntil = settleFirst ? deadline - PushReserve : null;
-            return _bridge.BlackoutSettledAsync(settleUntil, cts.Token).GetAwaiter().GetResult().ToString();
+            return _bridge.BlackoutSettledAsync(settleUntil, cts.Token, persistOff).GetAwaiter().GetResult().ToString();
         }
         catch (OperationCanceledException)
         {

@@ -35,6 +35,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private readonly object _gate = new();
     private readonly object _transitionGate = new();
     private readonly FpsCalculator _calculator = new();
+    private readonly PresentTimeline _timeline = new();
     private readonly HashSet<string> _demands = new(StringComparer.Ordinal);
 
     private CancellationTokenSource? _cts;
@@ -45,6 +46,8 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private string _targetName = "";
     private double _fps;
     private bool _hasValue;
+    // The newest present the graph peak has covered; guarded by _gate.
+    private long _peakConsumedTicks;
     private DateTime _lastPresentUtc = DateTime.MinValue;
     private DateTime _nextStartAllowedUtc = DateTime.MinValue;
     private DateTime _lastErrorLoggedUtc = DateTime.MinValue;
@@ -282,6 +285,8 @@ public sealed class WindowsFpsProvider : IFpsProvider
                         _targetPid = target.Pid;
                         _targetName = target.Name;
                         _calculator.Reset();
+                        _timeline.Reset();
+                        _peakConsumedTicks = 0;
                         _fps = 0;
                         _hasValue = false;
                         _lastPresentUtc = DateTime.MinValue;
@@ -348,6 +353,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
 
             _cleanExitStreak = 0;
             _fps = _calculator.AddFrameTicks(ticks);
+            _timeline.Add(ticks);
             _hasValue = _calculator.Count >= 2;
             _lastPresentUtc = Now();
         }
@@ -369,6 +375,56 @@ public sealed class WindowsFpsProvider : IFpsProvider
         }
         fps = 0;
         return false;
+    }
+
+    public bool TryReadFramePacing(TimeSpan window, out FramePacing? pacing)
+    {
+        pacing = null;
+        var stamps = System.Buffers.ArrayPool<long>.Shared.Rent(PresentTimeline.DefaultCapacity);
+        try
+        {
+            double fps;
+            int count;
+            long peakSince;
+            lock (_gate)
+            {
+                var isFresh = _cts is not null && _hasValue
+                    && (Now() - _lastPresentUtc).TotalMilliseconds <= StaleFrameMs;
+                if (!isFresh)
+                    return false;
+                fps = _fps;
+                count = _timeline.CopyWindow(window.Ticks, stamps);
+                // The peak covers everything since the previous read, so a late tick loses no spike.
+                peakSince = _peakConsumedTicks;
+                if (count > 0) _peakConsumedTicks = stamps[count - 1];
+            }
+
+            // Sorting for the stats runs outside the lock the ETW callback takes per present.
+            var scratch = System.Buffers.ArrayPool<float>.Shared.Rent(Math.Max(1, count));
+            try
+            {
+                var run = new ReadOnlySpan<long>(stamps, 0, count);
+                var (avg, low1, median) = FramePacingMath.Stats(run, scratch);
+                pacing = new FramePacing
+                {
+                    Fps = fps,
+                    FrameMs = fps > 0 ? 1000.0 / fps : 0,
+                    AvgFps = avg,
+                    Low1Fps = low1,
+                    MedianMs = median,
+                    PeakMs = FramePacingMath.PeakInterval(run, peakSince),
+                };
+                return true;
+            }
+            finally
+            {
+                System.Buffers.ArrayPool<float>.Shared.Return(scratch);
+            }
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<long>.Shared.Return(stamps);
+        }
     }
 
     // Only the capture that is still current may fail it: a stale task's late
@@ -440,6 +496,8 @@ public sealed class WindowsFpsProvider : IFpsProvider
         _hasValue = false;
         _lastPresentUtc = DateTime.MinValue;
         _calculator.Reset();
+        _timeline.Reset();
+        _peakConsumedTicks = 0;
     }
 
     private static async Task IgnoreFaults(Task? task)
