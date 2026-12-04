@@ -283,6 +283,20 @@ internal static class WindowsUserHelper
                     }
                 }
                 catch { /* best-effort wake; 5 s poll is the safety net */ }
+            },
+            // This helper became the routed one (its user took the console): the service dropped
+            // what it pushed meanwhile, and these pushes are change-only.
+            onResync: routed =>
+            {
+                if (!routed)
+                {
+                    screenTime.CloseOpenSegment();
+                    return;
+                }
+                screenTime.SplitAtRoutingChange();
+                media.PushNow();
+                windowSet.Resync();
+                PushSystemTheme();
             }).Register(handlerRegistry);
         new MediaHandler(media.Control, media.Seek, media.GetAlbumArt).Register(handlerRegistry);
         new BrightnessHandler(brightness).Register(handlerRegistry);

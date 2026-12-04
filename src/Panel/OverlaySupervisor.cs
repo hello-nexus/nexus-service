@@ -43,6 +43,20 @@ public sealed class OverlaySupervisor : BackgroundService
         _y70Present = y70Present;
         _streamsWanted = streamsWanted;
         _identifyActive = identifyActive;
+        // A host killed for the console moving to another user: decide now, not at the next tick.
+        if (host is PanelOverlayHostLauncher launcher) launcher.HostReaped += OnHostReaped;
+    }
+
+    private void OnHostReaped()
+    {
+        ResetBackoff();
+        Wake();
+    }
+
+    private void Wake()
+    {
+        try { _wake.Release(); }
+        catch (SemaphoreFullException) { }
     }
 
     public static bool LegacyPending(NexusSettings s)
@@ -61,7 +75,6 @@ public sealed class OverlaySupervisor : BackgroundService
         // Off the host's startup thread, so nothing here delays the bind.
         await Task.Yield();
 
-        void Wake() { try { _wake.Release(); } catch (SemaphoreFullException) { } }
         _store.OnChanged += Wake;
         try
         {

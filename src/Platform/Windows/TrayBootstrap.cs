@@ -226,6 +226,9 @@ internal static class TrayBootstrap
         var profileSwitchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         var lastVisible = trayStore.Load().Monitoring.ShowWindowsTrayIcon;
 
+        // Watches and change-only pushes follow the console user's helper.
+        ConsoleHelperHandoff.Wire(helperRegistry);
+
         void PushProfiles()
         {
             var m = pm.GetManifest();
@@ -439,8 +442,9 @@ internal static class TrayBootstrap
         helperRegistry.InboundEnvelope += (_, env) => EndConflictFromNotice(env, noticeWatcher, noticeEnder);
 
         // Theme.ResolvedThemeMode is the Windows light/dark theme and this is its
-        // only writer. The helper reports it on every connect and on change.
-        helperRegistry.InboundEnvelope += (_, env) =>
+        // only writer. The helper reports it on every connect and on change; each user's theme can
+        // differ, so only the console user's helper counts.
+        helperRegistry.ConsoleInboundEnvelope += (_, env) =>
         {
             if (env.Type != SystemCommands.ThemeChangedType || env.Payload is null) return;
             try
@@ -655,7 +659,7 @@ internal static class TrayBootstrap
             {
                 Nexus.Service.Helper.Domains.LockLightingCommands.SetLockInputWatchAsync(helperRegistry, demand.Armed).ObserveFaults();
             };
-            helperRegistry.InboundEnvelope += (conn, env) =>
+            helperRegistry.ConsoleInboundEnvelope += (conn, env) =>
             {
                 if (env.Type != Nexus.Service.Helper.Domains.LockLightingCommands.InputSeenType) return;
                 lockBlackout?.OnLockScreenInput();
@@ -704,7 +708,14 @@ internal static class TrayBootstrap
                 idleDim.OnDisplayOff(false);
                 if (helperRegistry.IsAnyConnected && idleWatch.Armed) idleWatch.Push();
             };
-            helperRegistry.InboundEnvelope += (_, env) =>
+            // The previous console user's idle and display state is not the new one's.
+            helperRegistry.ConsoleHelperChanged += (previous, current) =>
+            {
+                if (!ConsolePreference.IsHandoff(previous?.SessionId, current?.SessionId)) return;
+                idleDim.OnInputIdle(false);
+                idleDim.OnDisplayOff(false);
+            };
+            helperRegistry.ConsoleInboundEnvelope += (_, env) =>
             {
                 try
                 {
@@ -743,7 +754,7 @@ internal static class TrayBootstrap
             {
                 Nexus.Service.Helper.Domains.KeyReactiveCommands.SetKeyWatchAsync(helperRegistry, keyReactive.Armed).ObserveFaults();
             };
-            helperRegistry.InboundEnvelope += (_, env) =>
+            helperRegistry.ConsoleInboundEnvelope += (_, env) =>
             {
                 if (env.Type != Nexus.Service.Helper.Domains.KeyReactiveCommands.KeyPressedType) return;
                 foreach (var key in Nexus.Service.Helper.Domains.KeyReactiveCommands.ParsePressed(env))

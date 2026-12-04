@@ -34,16 +34,12 @@ public static class ProfileCommands
 {
     public static Task PushListAsync(HelperRegistry registry, List<ProfileEntry> profiles, string activeId, CancellationToken ct = default, Dictionary<string, string>? lockedTo = null)
     {
-        var conn = registry.GetAny();
-        if (conn is null)
-        {
-            return Task.CompletedTask;
-        }
-        return conn.SendAsync(
+        // Every signed-in user's tray submenu shows the list.
+        return registry.SendToAllAsync(conn => conn.SendAsync(
             type: "profiles.list",
             payload: new ProfileListPayload { Profiles = profiles, ActiveId = activeId, LockedTo = lockedTo ?? new() },
             payloadType: AppJsonContext.Default.ProfileListPayload,
-            ct: ct);
+            ct: ct));
     }
 }
 

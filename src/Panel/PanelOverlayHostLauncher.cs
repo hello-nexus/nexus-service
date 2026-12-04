@@ -59,11 +59,92 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             try { _jobHandle = CreateChildKillJob(); }
             catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] job-object init failed: {ex.Message}"); }
         }
+#if WINDOWS
+        Nexus.Service.Lifecycle.WindowsServiceHost.ConsoleSessionChanged += OnConsoleSessionChanged;
+#endif
+    }
+
+    private const int ConsoleChangeDebounceMs = 1500;
+    private Timer? _consoleChangeTimer;
+
+    /// <summary>
+    /// Fast user switching: the kiosk follows the console user. Raised on the SCM
+    /// control thread for every logon of any session, so the work is debounced and
+    /// moved to the pool; the session decision is re-read when the timer fires.
+    /// </summary>
+    private void OnConsoleSessionChanged()
+    {
+        lock (_lock)
+        {
+            _consoleChangeTimer ??= new Timer(_ => FollowConsoleSession(), null, Timeout.Infinite, Timeout.Infinite);
+            _consoleChangeTimer.Change(ConsoleChangeDebounceMs, Timeout.Infinite);
+        }
+    }
+
+    /// <summary>Raised after a host in another user's session was killed, so the supervisor decides at once whether to start one for the console user.</summary>
+    internal event Action? HostReaped;
+
+    private void FollowConsoleSession()
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            // Only reaps. Whether a host is wanted at all is the supervisor's decision; starting one here
+            // would spawn an overlay on every logon, even when nothing needs it.
+            if (!ReapForeignSessionHost()) return;
+            Console.WriteLine("[overlay-host] console session changed; stopped the host in the previous session");
+            HostReaped?.Invoke();
+        }
+        catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] console follow failed: {ex.Message}"); }
+    }
+
+    /// <summary>
+    /// A tracked host in another session is reaped only when a different user owns the console. A console at the
+    /// logon screen has no user, and a host in the session of the user now at the console is the same user's.
+    /// </summary>
+    private static bool ShouldReap(Process? proc)
+    {
+        var host = SessionOf(proc);
+        var console = ConsoleSessionId();
+        if (OverlaySessionPolicy.Decide(host, console) != OverlaySessionAction.Restart) return false;
+        return OverlaySessionPolicy.ShouldReap(host, console, ResolveSessionUsername((uint)host!.Value), ResolveSessionUsername((uint)console));
+    }
+
+    /// <summary>Session of a live process, or null when it has exited or cannot be read.</summary>
+    private static int? SessionOf(Process? p)
+    {
+        try { return p is { HasExited: false } ? p.SessionId : null; }
+        catch { return null; }
+    }
+
+    private static int ConsoleSessionId() => OperatingSystem.IsWindows() ? (int)WTSGetActiveConsoleSessionId() : -1;
+
+    /// <summary>
+    /// Kills the host this instance tracks when it lives outside the console session, so two
+    /// kiosks never fight over the panel monitor. Does not touch an in-flight spawn: that one
+    /// checks its own session before it is adopted.
+    /// </summary>
+    private bool ReapForeignSessionHost()
+    {
+        Process? proc;
+        lock (_lock)
+        {
+            proc = _process;
+            if (proc is null || !ShouldReap(proc)) return false;
+            _process = null;
+        }
+        try { proc.Exited -= OnExited; } catch { }
+        try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+        catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] kill of previous-session host failed: {ex.Message}"); }
+        try { proc.Dispose(); } catch { }
+        return true;
     }
 
     // Also true for an overlay this instance did not spawn: the tray starts one
     // for the dashboard, and a second copy would only lose the singleton mutex.
-    public bool IsRunning => _process is { HasExited: false } || _starting
+    // A tracked host counts unless it is due to be reaped (a different user owns the console now):
+    // that one is replaced rather than left in place.
+    public bool IsRunning => (_process is { HasExited: false } tracked && !ShouldReap(tracked)) || _starting
         || (OperatingSystem.IsWindows() && HostInConsoleSession());
 
     private static long _sessionScanTick;
@@ -98,6 +179,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
     public bool Start()
     {
         if (!OperatingSystem.IsWindows()) return false;
+        ReapForeignSessionHost();
         if (IsRunning) return true;
 
         var hostPath = ResolveHostPath();
@@ -152,7 +234,9 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             if (proc is null) return;
             lock (_lock)
             {
-                if (_stopRequested || generation != _spawnGeneration)
+                // The console moved while the spawn was in flight; the next Start places a host in the new session.
+                var strayed = ShouldReap(proc);
+                if (_stopRequested || generation != _spawnGeneration || strayed)
                 {
                     try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
                     try { proc.Dispose(); } catch { }
@@ -452,9 +536,10 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         return names;
     }
 
-    private static string ResolveActiveConsoleUsername()
+    private static string ResolveActiveConsoleUsername() => ResolveSessionUsername(WTSGetActiveConsoleSessionId());
+
+    private static string ResolveSessionUsername(uint sessionId)
     {
-        var sessionId = WTSGetActiveConsoleSessionId();
         if (sessionId == 0xFFFFFFFF) return string.Empty;
         var buf = IntPtr.Zero;
         try
