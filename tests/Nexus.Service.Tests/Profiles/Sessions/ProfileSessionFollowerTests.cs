@@ -299,7 +299,7 @@ public class ProfileSessionFollowerTests
     }
 
     [Fact]
-    public void Deleting_the_active_profile_never_lands_on_someone_elses_assigned_profile()
+    public async Task Deleting_the_active_profile_never_lands_on_someone_elses_assigned_profile()
     {
         using var f = new SessionFixture();
         var first = f.Profiles.GetManifest().Profiles[0].Id;
@@ -313,7 +313,7 @@ public class ProfileSessionFollowerTests
         f.Store.Update(s => s.PrimaryProfileId = first);
         f.Profiles.SwitchProfile(doomed);
         f.Source.SignIn(FakeSessionSource.Std("S-1-5-21-1-1002"));
-        f.Follower.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        await f.Follower.StartAsync(CancellationToken.None);
 
         f.Profiles.DeleteProfile(doomed);
 
