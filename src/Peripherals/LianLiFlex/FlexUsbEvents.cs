@@ -1,4 +1,6 @@
 using System;
+using System.Threading;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.LianLiFlex;
 
@@ -7,5 +9,25 @@ internal static class FlexUsbEvents
 {
     public static event Action<string>? InterfaceChanged;
 
-    public static void Raise(string symbolicLink) => InterfaceChanged?.Invoke(symbolicLink);
+    // Subscribers can wait on locks held across radio I/O, and the notifier calls from a native PnP callback that must return quickly and never throw.
+    public static void Raise(string symbolicLink)
+    {
+        if (InterfaceChanged is null)
+        {
+            return;
+        }
+        ThreadPool.QueueUserWorkItem(_ => Dispatch(symbolicLink));
+    }
+
+    internal static void Dispatch(string symbolicLink)
+    {
+        try
+        {
+            InterfaceChanged?.Invoke(symbolicLink);
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[lianli-flex] USB interface event handler failed: {ex.Message}");
+        }
+    }
 }

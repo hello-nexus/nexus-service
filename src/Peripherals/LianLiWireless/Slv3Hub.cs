@@ -58,8 +58,8 @@ public sealed partial class Slv3Hub : IDisposable
 
     /// <summary>How long after a USB arrival an unbound report still counts as the reset's doing.</summary>
     internal const long RebindResetWindowMs = 60_000;
-    internal const long RebindSkipLogIntervalMs = 300_000;
-    private readonly Dictionary<string, (string Gate, long AtMs)> _rebindSkipLogs = new(StringComparer.Ordinal);
+    // Gates already logged per unit, so a gate that holds or two that alternate log once each until the unit binds or leaves.
+    private readonly Dictionary<string, HashSet<string>> _rebindSkipLogs = new(StringComparer.Ordinal);
     internal const int RebindsPerHour = 3;
     private const long RebindCapWindowMs = 3_600_000;
 
@@ -244,6 +244,7 @@ public sealed partial class Slv3Hub : IDisposable
                 _boundSeen.Add(key);
                 _rebindGaveUp.Remove(key);
                 _lastGoodPipe[key] = (record.Channel, record.RxType);
+                _rebindSkipLogs.Remove(key);
             }
             if (wired && !IsBoundToUsLocked(record))
             {
@@ -274,6 +275,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
         // Departed units forget their last state, so a return counts afresh; old arrivals age out.
         _wiredLast.Keys.Where(k => !present.Contains(k)).ToList().ForEach(k => _wiredLast.Remove(k));
+        _rebindSkipLogs.Keys.Where(k => !present.Contains(k)).ToList().ForEach(k => _rebindSkipLogs.Remove(k));
         var now = _nowMs();
         _wiredArrivedMs.Where(kv => now - kv.Value > RebindResetWindowMs).Select(kv => kv.Key).ToList().ForEach(k => _wiredArrivedMs.Remove(k));
     }
@@ -311,7 +313,7 @@ public sealed partial class Slv3Hub : IDisposable
             : null;
         if (gate is not null)
         {
-            NoteRebindSkippedLocked(key, record, gate, nowMs);
+            NoteRebindSkippedLocked(key, record, gate);
             return;
         }
         _rebindSkipLogs.Remove(key);
@@ -344,18 +346,17 @@ public sealed partial class Slv3Hub : IDisposable
         ServiceLog.Info($"[lianli-wireless] rebinding {key} to slot {slot}: the USB unit {(fill ? "reads as fill bytes after an RX blind spell" : "reports no master after a receiver reset")} ({starts.Count} of {RebindsPerHour} this hour)");
     }
 
-    // A unit that was ours and reads unbound is skipped silently otherwise: one line per gate change, repeated at most every few minutes.
-    private void NoteRebindSkippedLocked(string key, Slv3DeviceRecord record, string gate, long nowMs)
+    // A unit that was ours and reads unbound is skipped silently otherwise: one line per gate.
+    private void NoteRebindSkippedLocked(string key, Slv3DeviceRecord record, string gate)
     {
         if (!_boundSeen.Contains(key) || !(_owned.ContainsKey(key) || _userBoundWired.Contains(key)) || IsBoundToUsLocked(record))
         {
             return;
         }
-        if (_rebindSkipLogs.TryGetValue(key, out var last) && last.Gate == gate && nowMs - last.AtMs < RebindSkipLogIntervalMs)
+        if (!(_rebindSkipLogs.TryGetValue(key, out var logged) ? logged : _rebindSkipLogs[key] = new HashSet<string>(StringComparer.Ordinal)).Add(gate))
         {
             return;
         }
-        _rebindSkipLogs[key] = (gate, nowMs);
         ServiceLog.Info($"[lianli-wireless] not rebinding wired {key}: {gate} (master {Convert.ToHexString(record.MasterMac)}, slot {record.RxType})");
     }
 

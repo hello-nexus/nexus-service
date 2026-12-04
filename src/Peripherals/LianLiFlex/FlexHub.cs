@@ -113,18 +113,33 @@ public sealed class FlexHub : IDisposable
 
     /// <summary>
     /// A USB interface arrived or left on the bus. A receiver reset shorter than a refresh leaves this hub's link looking healthy
-    /// for a while, so the bus event is the only prompt signal: every unit it serves is reported as reset.
+    /// for a while, so the bus event is the only prompt signal. Only the unit whose own receiver the event names is reported, so one
+    /// receiver re-enumerating does not read as a reset for another.
     /// </summary>
     public void NoteUsbInterfaceChange(string symbolicLink)
     {
-        if (symbolicLink.IndexOf($"VID_{FlexProtocol.ReceiverVendorId:X4}", StringComparison.OrdinalIgnoreCase) < 0)
+        var device = DeviceKey(symbolicLink);
+        if (device.Length == 0)
         {
             return;
         }
-        foreach (var unit in Units)
+        string[] macs;
+        lock (_linksLock)
         {
-            ReceiverReset?.Invoke(unit.Mac);
+            macs = _links.Where(kv => string.Equals(DeviceKey(kv.Value.Port.ReceiverPath), device, StringComparison.OrdinalIgnoreCase))
+                .Select(kv => kv.Key).ToArray();
         }
+        foreach (var mac in macs)
+        {
+            ReceiverReset?.Invoke(mac);
+        }
+    }
+
+    // The VID_xxxx&PID_yyyy#instance part of a symbolic link, which is the same for a device's interface paths whatever the interface guid.
+    private static string DeviceKey(string symbolicLink)
+    {
+        var parts = symbolicLink.Split('#');
+        return parts.Length >= 3 && parts[1].StartsWith("VID_", StringComparison.OrdinalIgnoreCase) ? parts[1] + "#" + parts[2] : "";
     }
 
     /// <summary>ok with units; busy when a receiver was found but would not open (another app holds it); none otherwise.</summary>
@@ -683,6 +698,7 @@ public sealed class FlexHub : IDisposable
 
     public void Dispose()
     {
+        FlexUsbEvents.InterfaceChanged -= NoteUsbInterfaceChange;
         lock (_linksLock)
         {
             foreach (var l in _links.Values)

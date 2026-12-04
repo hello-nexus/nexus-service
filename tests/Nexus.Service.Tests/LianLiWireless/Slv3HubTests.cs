@@ -745,6 +745,34 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public void A_usb_reset_that_leaves_the_flex_unit_list_unchanged_still_rebinds_an_unbound_read()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var link = "\\\\?\\USB#VID_43A8&PID_0102#inst1#{AAAA}";
+        var discovery = new Nexus.Service.Tests.LianLiFlex.FakeFlexDiscovery();
+        discovery.Ports.Add(Nexus.Service.Tests.LianLiFlex.FakeFlexDiscovery.Tl(link));
+        var flex = new Nexus.Service.Peripherals.LianLiFlex.FlexHub(discovery, _ => new Nexus.Service.Tests.LianLiFlex.FakeFlexTransport(mac), () => 1_000, null, _ => { });
+        flex.Refresh();
+        hub.WiredOwned = m => flex.Find(m) is not null;
+        flex.ReceiverReset += hub.NoteWiredArrival;
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        tx.SentFrames.Clear();
+        var before = flex.Units;
+
+        // The receiver resets between refreshes: the unit set is the same, only the bus event says so.
+        flex.NoteUsbInterfaceChange(link);
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        Ticks(hub, 3);
+
+        Assert.Same(before, flex.Units);
+        Assert.True(CountBindFrames(tx) >= 1);
+    }
+
+    [Fact]
     public void A_unit_whose_record_left_the_list_during_a_replug_and_returns_unbound_is_an_arrival()
     {
         var mac = Convert.ToHexString(FanMac);
