@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
+using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Engine.Effects;
+using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
 using Xunit;
@@ -1688,5 +1691,121 @@ public class Slv3LightingFrameWriterTests
         Assert.True(writer.IsNextToUpload(held, 1000));
         held.IntentPending = true;
         Assert.False(writer.IsNextToUpload(intent, 1000));
+    }
+
+    private static List<byte[]> SelectFrames(Slv3TestHub.FakeTxTransport tx) =>
+        tx.SentFrames.FindAll(f => f.Length >= 6 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfSelect);
+
+    private static bool SameFrames(List<byte[]> a, List<byte[]> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i].Length != b[i].Length) return false;
+            for (var j = 0; j < a[i].Length; j++)
+            {
+                // Bytes 20 to 23 are the effect index, new on every push; the rest is the colors.
+                if (j is < 20 or > 23 && a[i][j] != b[i][j]) return false;
+            }
+        }
+        return true;
+    }
+
+    [Fact]
+    public void IdentifyChain_flashes_the_streamed_frames_then_the_effect_resumes()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var (_, _, tx, _, _, writer, frames) = CreateBoundSetup(() => now);
+        FillAll(frames, 10, 20, 30);
+        writer.Tick();
+        var baseline = RgbSyncFrames(tx);
+        Assert.NotEmpty(baseline);
+
+        now += 500 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        writer.Tick();
+        Assert.Empty(RgbSyncFrames(tx));
+
+        Assert.True(writer.IdentifyChain(Convert.ToHexString(FanMac), 1_000));
+        now += 500 * TimeSpan.TicksPerMillisecond;
+        writer.Tick();
+        var flash = RgbSyncFrames(tx);
+        Assert.NotEmpty(flash);
+        Assert.False(SameFrames(baseline, flash));
+
+        // The flash counted from the tick that first rendered it, so it is still showing inside its duration.
+        now += 600 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        writer.Tick();
+        Assert.True(RgbSyncFrames(tx).Count == 0 || !SameFrames(baseline, RgbSyncFrames(tx)));
+
+        now += 1_500 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        writer.Tick();
+        Assert.True(SameFrames(baseline, RgbSyncFrames(tx)));
+    }
+
+    [Fact]
+    public void Identify_duration_counts_from_the_first_read_not_from_the_request()
+    {
+        var tracker = new Np50IdentifyTracker();
+        tracker.Schedule("z", 1_000, startOnFirstRead: true);
+        var first = DateTime.UtcNow.Ticks + TimeSpan.FromSeconds(10).Ticks;
+
+        Assert.True(tracker.TryGetActive("z", first, out var start));
+        Assert.Equal(first, start);
+        Assert.True(tracker.TryGetActive("z", first + 900 * TimeSpan.TicksPerMillisecond, out _));
+        Assert.False(tracker.TryGetActive("z", first + 1_100 * TimeSpan.TicksPerMillisecond, out _));
+    }
+
+    [Fact]
+    public void IdentifyChain_is_false_where_the_writer_would_not_render_the_flash()
+    {
+        var (hub, _, _, provider, engine, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(writer.IdentifyChain(mac, 1_000));
+        Assert.False(writer.IdentifyChain("AABBCCDDEEFF", 1_000));
+
+        engine.UpdateDevices(Array.Empty<DeviceFrame>());
+        Assert.False(writer.IdentifyChain(mac, 1_000));
+    }
+
+    [Fact]
+    public void IdentifyChain_is_false_when_lighting_is_off_or_every_zone_is_uncontrolled()
+    {
+        var (hub, _, _, provider, engine, _, frames) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Features.Lighting = false);
+        var off = new Slv3LightingFrameWriter(engine, hub, store, new Np50IdentifyTracker(), provider, null, new FeatureGates(store));
+        Assert.False(off.IdentifyChain(mac, 1_000));
+
+        var on = new Slv3LightingFrameWriter(engine, hub, store, new Np50IdentifyTracker(), provider);
+        var zones = ZoneResolution.Resolve(Assert.Single(provider.BuildStructures()), store.Load());
+        store.Update(s => s.Devices.UncontrolledLightingDevices = zones.Select(z => z.Id).ToList());
+        Assert.False(on.IdentifyChain(mac, 1_000));
+    }
+
+    [Fact]
+    public void Identify_route_flashes_a_driven_chain_without_RF_Select()
+    {
+        var (hub, _, tx, _, _, writer, _) = CreateBoundSetup();
+        tx.SentFrames.Clear();
+
+        Assert.True(Nexus.Service.Routes.Slv3Routes.Identify(Convert.ToHexString(FanMac), hub, writer));
+        Assert.Empty(SelectFrames(tx));
+    }
+
+    [Fact]
+    public void Identify_route_keeps_RF_Select_for_a_heard_chain_the_writer_does_not_drive()
+    {
+        var (hub, net, tx, _, _, writer, _) = CreateBoundSetup();
+        var other = Convert.FromHexString("A1A2A3A4A5A6");
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = other, RxType = 2, FanCount = 1 });
+        Assert.True(hub.DriveTick());
+        tx.SentFrames.Clear();
+
+        Assert.True(Nexus.Service.Routes.Slv3Routes.Identify(Convert.ToHexString(other), hub, writer));
+        Assert.NotEmpty(SelectFrames(tx));
     }
 }

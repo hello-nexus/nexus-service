@@ -142,6 +142,27 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
+    /// <summary>
+    /// Flashes every zone of a chain through the frames this writer streams, for <paramref name="durationMs"/> counted
+    /// from the first tick that renders it; the chain's effect resumes through the normal path when it lapses. False
+    /// when this writer will not render the chain (the same conditions <see cref="Tick"/> applies), so the caller never
+    /// gets a flash that is scheduled but never shown.
+    /// </summary>
+    internal bool IdentifyChain(string macHex, int durationMs)
+    {
+        if (!_gates.Lighting || !_hub.IsConnected || _engine.Devices.Length == 0) return false;
+        var settings = _store.Load();
+        foreach (var structure in _provider.BuildStructures())
+        {
+            if (!string.Equals(Slv3LightingDeviceProvider.MacFromDeviceId(structure.DeviceId), macHex, StringComparison.OrdinalIgnoreCase)) continue;
+            var zones = ZoneResolution.Resolve(structure, settings);
+            if (zones.Count == 0 || ZoneResolution.IsFullyUncontrolled(zones, settings.Devices.UncontrolledLightingDevices)) return false;
+            foreach (var zone in zones) _identify.Schedule(zone.Id, durationMs, startOnFirstRead: true);
+            return true;
+        }
+        return false;
+    }
+
     internal void Tick()
     {
         if (!_gates.Lighting)
@@ -789,10 +810,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _healthAirMax = Math.Max(_healthAirMax, _hub.RecentAirSends());
         }
         if (nowMs < _healthNextLogMs) return;
+        var rx = _hub.TakeReception();
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {
-            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={_healthAirMax} tickMax={_healthTickMaxMs}");
+            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={_healthAirMax} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
         }
         _healthNextLogMs = nowMs + HealthLogPeriodMs;
         _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = _healthAirMax = 0;

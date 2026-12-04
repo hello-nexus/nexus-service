@@ -474,12 +474,34 @@ public sealed class Np50IdentifyTracker
     private readonly object _lock = new();
     private readonly Dictionary<string, (long startTicks, long expirationTicks)> _entries = new();
 
-    public void Schedule(string id, int durationMs)
+    // A flash scheduled to start on its first read: the duration it still owes, until a writer reads it.
+    private readonly Dictionary<string, long> _unstartedDurations = new();
+
+    /// <summary>Longest an unread <c>startOnFirstRead</c> flash waits for a writer before it lapses unseen.</summary>
+    private static readonly long UnstartedLapseTicks = TimeSpan.FromSeconds(30).Ticks;
+
+    /// <summary>
+    /// Schedules a flash. With <paramref name="startOnFirstRead"/> the duration counts from the first
+    /// <see cref="TryGetActive"/> (when a writer first renders it), so a writer busy elsewhere cannot consume it unseen.
+    /// </summary>
+    public void Schedule(string id, int durationMs, bool startOnFirstRead = false)
     {
         if (string.IsNullOrEmpty(id)) return;
         var now = DateTime.UtcNow.Ticks;
-        var dur = Math.Max(1, durationMs);
-        lock (_lock) _entries[id] = (now, now + TimeSpan.FromMilliseconds(dur).Ticks);
+        var dur = TimeSpan.FromMilliseconds(Math.Max(1, durationMs)).Ticks;
+        lock (_lock)
+        {
+            if (startOnFirstRead)
+            {
+                _entries[id] = (now, now + dur + UnstartedLapseTicks);
+                _unstartedDurations[id] = dur;
+            }
+            else
+            {
+                _entries[id] = (now, now + dur);
+                _unstartedDurations.Remove(id);
+            }
+        }
     }
 
     /// <summary>Ends the identify flash of every id that starts with <paramref name="idPrefix"/>.</summary>
@@ -491,6 +513,7 @@ public sealed class Np50IdentifyTracker
             foreach (var id in _entries.Keys.Where(k => k.StartsWith(idPrefix, StringComparison.Ordinal)).ToList())
             {
                 _entries.Remove(id);
+                _unstartedDurations.Remove(id);
             }
         }
     }
@@ -501,10 +524,19 @@ public sealed class Np50IdentifyTracker
         {
             if (_entries.TryGetValue(id, out var entry) && nowTicks < entry.expirationTicks)
             {
+                if (_unstartedDurations.Remove(id, out var owed))
+                {
+                    entry = (nowTicks, nowTicks + owed);
+                    _entries[id] = entry;
+                }
                 startTicks = entry.startTicks;
                 return true;
             }
-            if (entry.expirationTicks != 0) _entries.Remove(id);
+            if (entry.expirationTicks != 0)
+            {
+                _entries.Remove(id);
+                _unstartedDurations.Remove(id);
+            }
         }
         startTicks = 0;
         return false;
