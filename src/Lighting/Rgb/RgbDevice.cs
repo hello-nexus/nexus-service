@@ -112,12 +112,23 @@ public sealed class RgbDevice
         return null;
     }
 
-    /// <summary>The mode a saved Off is undone with: the first that is neither Off nor Direct. Null when the controller lists none.</summary>
+    /// <summary>
+    /// The mode a saved Off is undone with: "Audio Visualizer", the G560 factory default (with no color it self-cycles), else the first
+    /// colors-none effect that is not Off or Direct. A mode that takes its colors from the daemon's LED buffer is never chosen, since
+    /// that buffer is black at the moment of the restore and would save a dark static color. Null when none qualifies.
+    /// </summary>
     public RgbMode? FindRestoreMode()
     {
         foreach (var m in Modes)
         {
-            if (m.Name != "Off" && m.Name != "Direct")
+            if (m.Name == "Audio Visualizer")
+            {
+                return m;
+            }
+        }
+        foreach (var m in Modes)
+        {
+            if (m.ColorMode == 0u && m.Name != "Off" && m.Name != "Direct")
             {
                 return m;
             }

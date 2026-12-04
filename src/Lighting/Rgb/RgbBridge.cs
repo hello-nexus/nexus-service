@@ -859,13 +859,27 @@ public sealed class RgbBridge : IDisposable
     private async Task<(int Persisted, int Targets)> PersistOffOnShutdownAsync(
         Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, CancellationToken ct)
     {
+        // A restore still running must finish first, or it could land after this Off and undo it.
+        try { await _restoreGate.WaitAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return (0, 0); }
+        try
+        {
+            return await PersistOffHoldingGateAsync(fullyUncontrolled, shutdownSkips, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _restoreGate.Release();
+        }
+    }
+
+    private async Task<(int Persisted, int Targets)> PersistOffHoldingGateAsync(
+        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, CancellationToken ct)
+    {
         var persisted = 0;
         var targets = 0;
-        var alreadySaved = _store.Load().Devices.OffSavedLightingDevices;
         foreach (var device in Devices)
         {
             if (!device.IsLogitechG560
-                || alreadySaved.Contains(device.StableId)
                 || shutdownSkips.Contains(device.Address)
                 || (fullyUncontrolled.TryGetValue(device.Address, out var skip) && skip)
                 || device.FindOffMode() is not { } off)
@@ -899,16 +913,43 @@ public sealed class RgbBridge : IDisposable
 
     private readonly SemaphoreSlim _restoreGate = new(1, 1);
 
+    private string? _restoreSeen;
+    private int _restorePending;
+
+    /// <summary>The latest queued background restore, for tests to await.</summary>
+    internal Task PendingRestore { get; private set; } = Task.CompletedTask;
+
     private void OnStoreChangedRestoreOff()
     {
-        if (!IsActive || _store.Load().Devices.OffSavedLightingDevices.Count == 0)
+        if (!IsActive)
         {
             return;
         }
-        _ = Task.Run(async () =>
+        var settings = _store.Load();
+        if (settings.Devices.OffSavedLightingDevices.Count == 0)
+        {
+            return;
+        }
+        var key = $"{settings.Lighting.SleepBlackout}|{string.Join('\n', settings.Devices.UncontrolledLightingDevices)}";
+        if (Interlocked.Exchange(ref _restoreSeen, key) == key)
+        {
+            return;
+        }
+        QueueRestore();
+    }
+
+    /// <summary>At most one run waits behind the one in flight; a change that lands mid-run schedules the next.</summary>
+    private void QueueRestore()
+    {
+        if (Interlocked.Exchange(ref _restorePending, 1) == 1)
+        {
+            return;
+        }
+        PendingRestore = Task.Run(async () =>
         {
             try
             {
+                Volatile.Write(ref _restorePending, 0);
                 using var cts = new CancellationTokenSource(RestoreOffBudget);
                 await RestoreSavedOffAsync(lightingOff: false, cts.Token).ConfigureAwait(false);
             }
@@ -920,13 +961,23 @@ public sealed class RgbBridge : IDisposable
     }
 
     private static readonly TimeSpan RestoreOffBudget = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan LightingOffRestoreBudget = TimeSpan.FromSeconds(2);
 
-    /// <summary>Lighting feature turned off: the daemon is about to stop, so undo any saved Off first. Bounded; a failure leaves the flag for the next attempt.</summary>
+    /// <summary>Lighting feature turned off: the daemon is about to stop, so undo any saved Off first. Skips at once when nothing is flagged or the daemon is not connected; a failure keeps the flag.</summary>
     internal void RestoreSavedOffForLightingOff()
     {
+        if (_store.Load().Devices.OffSavedLightingDevices.Count == 0)
+        {
+            return;
+        }
+        if (!_controller.IsConnected)
+        {
+            ServiceLog.Warn("[rgb-bridge] saved off on the G560 not undone for lighting-off: OpenRGB is not connected");
+            return;
+        }
         try
         {
-            using var cts = new CancellationTokenSource(RestoreOffBudget);
+            using var cts = new CancellationTokenSource(LightingOffRestoreBudget);
             RestoreSavedOffAsync(lightingOff: true, cts.Token).GetAwaiter().GetResult();
         }
         catch (Exception ex)
@@ -937,9 +988,9 @@ public sealed class RgbBridge : IDisposable
 
     /// <summary>
     /// Undoes a shutdown-saved Off on each flagged G560 that Nexus no longer drives for a blackout: sleep
-    /// blackout off, the device uncontrolled, or <paramref name="lightingOff"/>. The restore mode is the
-    /// first non-Off, non-Direct mode: the daemon never sets active_mode for this controller, so the
-    /// reported one is not the speaker's real mode. The flag clears only on the daemon's ACK.
+    /// blackout off, the device uncontrolled, or <paramref name="lightingOff"/>. See
+    /// <see cref="RgbDevice.FindRestoreMode"/> for the mode; the reported active_mode is not used because the
+    /// daemon never sets it for this controller. The flag clears only on the daemon's ACK.
     /// </summary>
     internal async Task<int> RestoreSavedOffAsync(bool lightingOff, CancellationToken ct)
     {
@@ -959,21 +1010,28 @@ public sealed class RgbBridge : IDisposable
                 var id = device.StableId;
                 if (!device.IsLogitechG560
                     || !saved.Contains(id)
-                    || !(lightingOff || blackoutOff || OpenRgbZoneSupport.IsFullyUncontrolled(device, settings))
-                    || device.FindRestoreMode() is not { } mode)
+                    || !(lightingOff || blackoutOff || OpenRgbZoneSupport.IsFullyUncontrolled(device, settings)))
                 {
                     continue;
                 }
-                if (await _controller.SaveModeAsync(device.Address, mode, ct).ConfigureAwait(false))
+                if (device.FindRestoreMode() is not { } mode)
                 {
-                    _store.Update(st => st.Devices.OffSavedLightingDevices = st.Devices.OffSavedLightingDevices.FindAll(x => x != id));
-                    // The save switched the daemon's active mode away from the one Nexus drives.
-                    lock (_lock)
-                    {
-                        _directModeApplied.Remove(device.Address);
-                    }
-                    restored++;
+                    ServiceLog.Warn($"[rgb-bridge] saved off on {id} not undone: the controller lists no colors-none mode");
+                    continue;
                 }
+                if (!await _controller.SaveModeAsync(device.Address, mode, ct).ConfigureAwait(false))
+                {
+                    ServiceLog.Warn($"[rgb-bridge] saved off on {id} not undone: the save was not acknowledged");
+                    continue;
+                }
+                _store.Update(st => st.Devices.OffSavedLightingDevices = st.Devices.OffSavedLightingDevices.FindAll(x => x != id));
+                _store.FlushNow();
+                // The save switched the daemon's active mode away from the one Nexus drives.
+                lock (_lock)
+                {
+                    _directModeApplied.Remove(device.Address);
+                }
+                restored++;
             }
             return restored;
         }
@@ -2185,6 +2243,10 @@ public sealed class RgbBridge : IDisposable
                 _directModeApplied.IntersectWith(addresses);
             }
             Interlocked.Exchange(ref _listCommitted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+            if (_store.Load().Devices.OffSavedLightingDevices.Count > 0)
+            {
+                QueueRestore();
+            }
             // After the commit, so the refetch this triggers reads the new count.
             if (resizeTook)
             {

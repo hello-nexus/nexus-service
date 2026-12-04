@@ -428,6 +428,8 @@ public sealed class SleepBlackoutCoordinator
     {
         try
         {
+            // Before the blackout, so the restore does not read a black LED buffer.
+            _bridge?.RestoreSavedOffForLightingOff();
             var deadline = DateTime.UtcNow + Budget;
             _engine.SetBlackout(true);
             var published = _engine.WaitForBlackout(Clamp(EnginePublishBudget, deadline));
