@@ -42,7 +42,7 @@ public sealed class ProfileToolsTests : IDisposable
     [Fact]
     public async Task ListProfiles_marks_the_active_profile()
     {
-        var tool = new ListProfilesTool(_profiles);
+        var tool = new ListProfilesTool(_profiles, _store);
 
         var result = await tool.ExecuteAsync(null, CancellationToken.None);
 
@@ -58,7 +58,7 @@ public sealed class ProfileToolsTests : IDisposable
     {
         // Read-only: list_profiles must stay usable with profile switching
         // turned off, unlike apply_profile which actually changes state.
-        var tool = new ListProfilesTool(_profiles);
+        var tool = new ListProfilesTool(_profiles, _store);
 
         Assert.Equal(McpCapability.Telemetry, tool.Capability);
     }
@@ -66,7 +66,7 @@ public sealed class ProfileToolsTests : IDisposable
     [Fact]
     public void ApplyProfile_is_still_gated_by_profiles_consent()
     {
-        var tool = new ApplyProfileTool(_profiles, new MultiplexHub());
+        var tool = new ApplyProfileTool(_profiles, new MultiplexHub(), _store);
 
         Assert.Equal(McpCapability.Profiles, tool.Capability);
     }
@@ -78,7 +78,7 @@ public sealed class ProfileToolsTests : IDisposable
         _profiles.CreateProfile("Second");
         Assert.NotEqual(defaultId, _profiles.GetManifest().ActiveProfileId);
 
-        var tool = new ApplyProfileTool(_profiles, new MultiplexHub());
+        var tool = new ApplyProfileTool(_profiles, new MultiplexHub(), _store);
         var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { profile = "Default" }), CancellationToken.None);
 
         Assert.False(result.IsError);
@@ -92,7 +92,7 @@ public sealed class ProfileToolsTests : IDisposable
         var second = _profiles.CreateProfile("Second");
         _profiles.SwitchProfile(defaultId);
 
-        var tool = new ApplyProfileTool(_profiles, new MultiplexHub());
+        var tool = new ApplyProfileTool(_profiles, new MultiplexHub(), _store);
         var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { profile = second.Id }), CancellationToken.None);
 
         Assert.False(result.IsError);
@@ -102,7 +102,7 @@ public sealed class ProfileToolsTests : IDisposable
     [Fact]
     public async Task ApplyProfile_unknown_profile_is_error_listing_known_profiles()
     {
-        var tool = new ApplyProfileTool(_profiles, new MultiplexHub());
+        var tool = new ApplyProfileTool(_profiles, new MultiplexHub(), _store);
 
         var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { profile = "does-not-exist" }), CancellationToken.None);
 
@@ -113,10 +113,43 @@ public sealed class ProfileToolsTests : IDisposable
     [Fact]
     public async Task ApplyProfile_missing_profile_arg_is_error()
     {
-        var tool = new ApplyProfileTool(_profiles, new MultiplexHub());
+        var tool = new ApplyProfileTool(_profiles, new MultiplexHub(), _store);
 
         var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { }), CancellationToken.None);
 
         Assert.True(result.IsError);
+    }
+
+    private void MakeLibraryPendingForAnotherAccount() =>
+        _store.Update(s =>
+        {
+            s.Auth ??= new AuthSettings();
+            s.Auth.LibraryOwnerAccountId = "acct-b";
+            s.Auth.ActiveCloudAccountId = "acct-a";
+        });
+
+    [Fact]
+    public async Task ListProfiles_names_no_profile_while_the_library_belongs_to_another_account()
+    {
+        MakeLibraryPendingForAnotherAccount();
+
+        var result = await new ListProfilesTool(_profiles, _store).ExecuteAsync(null, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.DoesNotContain(_profiles.GetManifest().Profiles[0].Name, result.Text ?? "");
+    }
+
+    [Fact]
+    public async Task ApplyProfile_refuses_while_the_library_belongs_to_another_account()
+    {
+        var other = _profiles.CreateProfile("Other");
+        MakeLibraryPendingForAnotherAccount();
+        var before = _profiles.GetManifest().ActiveProfileId;
+
+        var result = await new ApplyProfileTool(_profiles, new MultiplexHub(), _store).ExecuteAsync(
+            JsonDocument.Parse("{\"profile\":\"" + other.Id + "\"}").RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Equal(before, _profiles.GetManifest().ActiveProfileId);
     }
 }

@@ -8,11 +8,11 @@ using Xunit;
 namespace Nexus.Service.Tests.Cloud;
 
 /// <summary>
-/// NEX-740: the local profile library belongs to one account. Logging out of it and into
-/// another on the same machine must never show its profiles under the newcomer, nor let a
-/// Back up send them to the newcomer's cloud, until the newcomer answers keep-or-replace.
-/// Drives the real account and sync services through their events (login, logout), not the
-/// sync internals.
+/// NEX-740: the local profile library belongs to one account. Whenever a different account is
+/// active (sign-in after a logout, a switch between signed-in accounts, a restart) its profiles
+/// must not be shown, and a Back up must not send them to that account's cloud, until that
+/// account answers keep-or-replace. Drives the real account and sync services through their
+/// events (login, logout, activate), not the sync internals.
 /// </summary>
 public sealed class LibraryOwnershipTests : IDisposable
 {
@@ -70,15 +70,6 @@ public sealed class LibraryOwnershipTests : IDisposable
     {
         var (result, _) = await _accounts.LoginAsync(accountId, "pw", CancellationToken.None);
         Assert.True(result.Success);
-        await WaitForSwitchAsync();
-    }
-
-    private async Task WaitForSwitchAsync()
-    {
-        for (var i = 0; i < 200 && _sync.PendingSwitch.To is not null; i++)
-        {
-            await Task.Delay(25);
-        }
     }
 
     private List<string> LocalNames() => _profiles.GetManifest().Profiles.Select(p => p.Name).ToList();
@@ -117,17 +108,48 @@ public sealed class LibraryOwnershipTests : IDisposable
     }
 
     [Fact]
-    public async Task The_pending_question_survives_a_service_restart()
+    public async Task The_pending_question_survives_a_real_restart_of_the_store_and_the_service()
     {
         await SignInAsOwnerOfRichmondThenLogOutAsync();
         await LoginAsync("acct-a");
         _store.FlushNow();
 
-        using var restarted = new CloudProfileSyncService(_api, _accounts, _profiles, _store, new StubCoolingProvider(_store),
-            new Nexus.Service.Widgets.AppDataStore(() => Path.Combine(_tempDir, "app-data"), () => _profiles.ActiveProfileId));
+        // A new process: fresh store reading the file the first one wrote, fresh managers.
+        using var store2 = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
+        using var profiles2 = new ProfileManager(store2);
+        profiles2.Initialize();
+        var accounts2 = new CloudAccountService(_api, store2);
+        using var restarted = new CloudProfileSyncService(_api, accounts2, profiles2, store2, new StubCoolingProvider(store2),
+            new Nexus.Service.Widgets.AppDataStore(() => Path.Combine(_tempDir, "app-data"), () => profiles2.ActiveProfileId));
+        await restarted.StartAsync(CancellationToken.None);
 
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(store2));
         Assert.Equal("acct-a", restarted.GetStatus().LibraryDecisionAccountId);
         Assert.Empty(restarted.GetStatus().Profiles);
+        Assert.True(CloudLibraryOwnership.IsHidden(store2));
+        await restarted.StopAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task An_install_with_an_active_account_and_no_owner_is_adopted_at_boot_and_then_asks_the_next_account()
+    {
+        _store.Update(s =>
+        {
+            s.Auth ??= new AuthSettings();
+            s.Auth.CloudAccounts.Add(new CloudAccountRecord { AccountId = "acct-b", RefreshToken = "refresh-acct-b" });
+            s.Auth.ActiveCloudAccountId = "acct-b";
+        });
+        Assert.Null(CloudLibraryOwnership.Owner(_store));
+
+        // The service boots: a new instance over the existing settings.
+        using var booted = new CloudProfileSyncService(_api, _accounts, _profiles, _store, new StubCoolingProvider(_store),
+            new Nexus.Service.Widgets.AppDataStore(() => Path.Combine(_tempDir, "app-data"), () => _profiles.ActiveProfileId));
+        await booted.StartAsync(CancellationToken.None);
+
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+        await _accounts.LogoutAsync("acct-b", CancellationToken.None);
+        await LoginAsync("acct-a");
+        Assert.Equal("acct-a", booted.GetStatus().LibraryDecisionAccountId);
     }
 
     [Fact]
@@ -136,7 +158,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         await SignInAsOwnerOfRichmondThenLogOutAsync();
         await LoginAsync("acct-a");
 
-        var result = await _sync.ResolveLibraryDecisionAsync(keep: true, CancellationToken.None);
+        var result = await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.Null(_sync.GetStatus().LibraryDecisionAccountId);
@@ -152,7 +174,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         await SignInAsOwnerOfRichmondThenLogOutAsync();
         await LoginAsync("acct-a");
 
-        var result = await _sync.ResolveLibraryDecisionAsync(keep: false, CancellationToken.None);
+        var result = await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
 
         Assert.True(result.Success);
         Assert.Null(_sync.GetStatus().LibraryDecisionAccountId);
@@ -164,18 +186,60 @@ public sealed class LibraryOwnershipTests : IDisposable
     }
 
     [Fact]
-    public async Task Declining_while_the_cloud_is_unreachable_keeps_the_question_open_and_the_library_untouched()
+    public async Task A_failed_decline_leaves_the_question_open_the_library_untouched_and_a_retry_works()
     {
         await SignInAsOwnerOfRichmondThenLogOutAsync();
         await LoginAsync("acct-a");
         _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.NetworkError("down");
 
-        var result = await _sync.ResolveLibraryDecisionAsync(keep: false, CancellationToken.None);
+        var failed = await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
 
-        Assert.False(result.Success);
+        Assert.False(failed.Success);
         Assert.Contains("Richmond", LocalNames());
         Assert.Equal("acct-a", _sync.GetStatus().LibraryDecisionAccountId);
         Assert.Empty(_puts);
+
+        _api.OnListProfiles = token => CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>());
+        var retried = await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
+
+        Assert.True(retried.Success);
+        Assert.DoesNotContain("Richmond", LocalNames());
+        Assert.Null(_sync.GetStatus().LibraryDecisionAccountId);
+    }
+
+    [Fact]
+    public async Task An_answer_meant_for_another_account_is_refused()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        await LoginAsync("acct-a");
+
+        var result = await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-someone-else", CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+        Assert.Equal("acct-a", _sync.GetStatus().LibraryDecisionAccountId);
+    }
+
+    [Fact]
+    public async Task Switching_back_to_the_owner_during_a_decline_does_not_replace_the_library()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.CreateProfile("Richmond");
+        await LoginAsync("acct-a");
+        Assert.Equal("acct-a", _sync.GetStatus().LibraryDecisionAccountId);
+        _api.OnListProfiles = _ =>
+        {
+            Assert.True(_accounts.Activate("acct-b").Success);
+            return CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>());
+        };
+
+        await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
+
+        Assert.Contains("Richmond", LocalNames());
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+        Assert.Null(_sync.GetStatus().LibraryDecisionAccountId);
+        Assert.False(Directory.Exists(Path.Combine(_tempDir, "profiles-archive")));
     }
 
     [Fact]
@@ -205,7 +269,7 @@ public sealed class LibraryOwnershipTests : IDisposable
     }
 
     [Fact]
-    public async Task Switching_between_two_signed_in_accounts_still_archives_and_replaces_with_no_question()
+    public async Task Switching_between_two_signed_in_accounts_asks_instead_of_archiving_silently()
     {
         await _sync.StartAsync(CancellationToken.None);
         await LoginAsync("acct-b");
@@ -213,9 +277,37 @@ public sealed class LibraryOwnershipTests : IDisposable
 
         await LoginAsync("acct-a");
 
-        Assert.Null(_sync.GetStatus().LibraryDecisionAccountId);
-        Assert.DoesNotContain("Richmond", LocalNames());
+        Assert.Equal("acct-a", _sync.GetStatus().LibraryDecisionAccountId);
+        Assert.Empty(_sync.GetStatus().Profiles);
+        Assert.Contains("Richmond", LocalNames());
+        Assert.False(Directory.Exists(Path.Combine(_tempDir, "profiles-archive")));
         Assert.Empty(_puts);
+
+        Assert.True((await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None)).Success);
+        Assert.DoesNotContain("Richmond", LocalNames());
+        Assert.Single(Directory.GetDirectories(Path.Combine(_tempDir, "profiles-archive")));
+    }
+
+    [Fact]
+    public async Task A_conflict_naming_the_owners_profile_is_not_reported_to_a_different_account()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        var id = _profiles.GetActiveEntry()!.Id;
+        var baseHash = CloudProfileSyncService.HashPayload(_profiles.ExportProfileForSync(id)!);
+        _store.Update(s => s.Auth!.CloudAccounts.First(a => a.AccountId == "acct-b").ProfileSync[id] = new CloudProfileSyncRecord { Revision = 1, LastSyncedHash = baseHash });
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.2f);
+        _cloudByAccount["access-acct-b"] = new List<CloudProfileSummaryDto>
+        {
+            new() { InstallId = _accounts.ResolveStableInstallId(), ProfileId = id, Name = "Default", Revision = 2, UpdatedAt = "t", UpdatedByInstallId = "other" },
+        };
+        await _sync.RunSyncPassAsync("acct-b", CancellationToken.None);
+        Assert.Single(_sync.GetStatus().Conflicts);
+
+        await LoginAsync("acct-a");
+
+        Assert.Empty(_sync.GetStatus().Conflicts);
+        Assert.Equal("acct-a", _sync.GetStatus().LibraryDecisionAccountId);
     }
 
     [Fact]
@@ -226,7 +318,7 @@ public sealed class LibraryOwnershipTests : IDisposable
 
         await _accounts.LogoutAsync("acct-a", CancellationToken.None);
 
-        Assert.Null(CloudLibraryOwnership.PendingAccount(_store));
+        Assert.Null(_sync.GetStatus().LibraryDecisionAccountId);
         Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
         Assert.Contains("Richmond", LocalNames());
     }

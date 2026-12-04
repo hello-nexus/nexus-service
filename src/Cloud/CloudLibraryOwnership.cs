@@ -4,46 +4,55 @@ namespace Nexus.Service.Cloud;
 
 /// <summary>
 /// Whose profiles the local library holds. The library is one per machine, so when a different
-/// account signs in the previous account's profiles are still on disk; this is the single check
-/// every listing and upload goes through so they never reach the new account unasked.
+/// account becomes active the previous account's profiles are still on disk. One invariant
+/// covers every case (sign-in after a logout, a switch between signed-in accounts, a restart, a
+/// failed switch): whenever the library has an owner and the active account is someone else, the
+/// library is pending for the active account. Pending is derived from those two values, never
+/// stored, so no code path can leave it unset. While pending, every surface that lists or
+/// changes local profiles refuses, and nothing uploads.
 /// </summary>
-internal static class CloudLibraryOwnership
+public static class CloudLibraryOwnership
 {
     public static string? Owner(IConfigStore store) => store.Load().Auth?.LibraryOwnerAccountId;
 
-    public static string? PendingAccount(IConfigStore store) => store.Load().Auth?.PendingLibraryAccountId;
+    /// <summary>The active account when the library belongs to a different one and that account has not answered yet; null otherwise.</summary>
+    public static string? PendingAccount(IConfigStore store)
+    {
+        var auth = store.Load().Auth;
+        if (auth?.ActiveCloudAccountId is { Length: > 0 } active
+            && auth.LibraryOwnerAccountId is { Length: > 0 } owner
+            && !string.Equals(owner, active, System.StringComparison.Ordinal))
+        {
+            return active;
+        }
+        return null;
+    }
+
+    /// <summary>True while local profiles must not be listed, switched, edited, exported or uploaded.</summary>
+    public static bool IsHidden(IConfigStore store) => PendingAccount(store) is not null;
 
     /// <summary>True when the library belongs to a different account than <paramref name="accountId"/>.</summary>
-    public static bool IsForeign(IConfigStore store, string accountId) =>
-        Owner(store) is { } owner && !string.Equals(owner, accountId, System.StringComparison.Ordinal);
+    internal static bool IsForeign(IConfigStore store, string accountId) =>
+        Owner(store) is { Length: > 0 } owner && !string.Equals(owner, accountId, System.StringComparison.Ordinal);
 
     /// <summary>Gives an ownerless library to <paramref name="accountId"/>. Returns false, changing nothing, when another account owns it.</summary>
-    public static bool AdoptIfUnowned(IConfigStore store, string accountId)
+    internal static bool AdoptIfUnowned(IConfigStore store, string accountId)
     {
         if (IsForeign(store, accountId))
         {
             return false;
         }
-        if (Owner(store) is null)
+        if (string.IsNullOrEmpty(Owner(store)))
         {
             Set(store, accountId);
         }
         return true;
     }
 
-    /// <summary>Makes <paramref name="accountId"/> the owner and clears any pending question.</summary>
-    public static void Set(IConfigStore store, string accountId) =>
+    internal static void Set(IConfigStore store, string accountId) =>
         store.Update(s =>
         {
             s.Auth ??= new AuthSettings();
             s.Auth.LibraryOwnerAccountId = accountId;
-            s.Auth.PendingLibraryAccountId = null;
-        });
-
-    public static void SetPending(IConfigStore store, string? accountId) =>
-        store.Update(s =>
-        {
-            s.Auth ??= new AuthSettings();
-            s.Auth.PendingLibraryAccountId = accountId;
         });
 }

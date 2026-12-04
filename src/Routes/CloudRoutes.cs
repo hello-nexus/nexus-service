@@ -216,7 +216,7 @@ public static class CloudRoutes
 
         app.MapPost("/cloud/sync/library-decision", async (CloudLibraryDecisionBody body, CloudProfileSyncService sync, MultiplexHub hub, CancellationToken ct) =>
         {
-            var result = await sync.ResolveLibraryDecisionAsync(body.Keep, ct).ConfigureAwait(false);
+            var result = await sync.ResolveLibraryDecisionAsync(body.Keep, body.AccountId, ct).ConfigureAwait(false);
             if (result.Success)
             {
                 // A replaced library changes the profile in use under connected UIs.

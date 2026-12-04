@@ -3,6 +3,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Cloud;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
@@ -15,9 +16,11 @@ public sealed class ApplyProfileTool : IMcpTool
 {
     private readonly ProfileManager _profiles;
     private readonly MultiplexHub _hub;
+    private readonly IConfigStore _store;
 
-    public ApplyProfileTool(ProfileManager profiles, MultiplexHub hub)
+    public ApplyProfileTool(ProfileManager profiles, MultiplexHub hub, IConfigStore store)
     {
+        _store = store;
         _profiles = profiles;
         _hub = hub;
     }
@@ -47,6 +50,10 @@ public sealed class ApplyProfileTool : IMcpTool
                 "'profile' is required: a profile name or id from list_profiles."));
         }
 
+        if (CloudLibraryOwnership.IsHidden(_store))
+        {
+            return Task.FromResult(McpToolExecutionResult.Error("The profiles on this PC belong to another account; the signed-in account has to decide what to do with them in the app first."));
+        }
         var manifest = _profiles.GetManifest();
         var entry = manifest.Profiles.FirstOrDefault(p => string.Equals(p.Id, requested, StringComparison.Ordinal))
             ?? manifest.Profiles.FirstOrDefault(p => string.Equals(p.Name, requested, StringComparison.OrdinalIgnoreCase));

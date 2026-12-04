@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Cloud;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
@@ -128,9 +129,14 @@ internal static class TrayBootstrap
         var hub = app.Services.GetRequiredService<MultiplexHub>();
 
         var pm = app.Services.GetRequiredService<ProfileManager>();
+        var libraryStore = app.Services.GetRequiredService<IConfigStore>();
         TrayIcon.ConfigureProfiles(
             getProfiles: () =>
             {
+                if (CloudLibraryOwnership.IsHidden(libraryStore))
+                {
+                    return (new List<(string Id, string Name)>(), "");
+                }
                 var manifest = pm.GetManifest();
                 var items = manifest.Profiles
                     .Select(p => (p.Id, p.Name))
@@ -139,6 +145,10 @@ internal static class TrayBootstrap
             },
             onSwitchProfile: id =>
             {
+                if (CloudLibraryOwnership.IsHidden(libraryStore))
+                {
+                    return;
+                }
                 try
                 {
                     pm.SwitchProfile(id);
@@ -220,6 +230,11 @@ internal static class TrayBootstrap
 
         void PushProfiles()
         {
+            if (CloudLibraryOwnership.IsHidden(trayStore))
+            {
+                ProfileCommands.PushListAsync(helperRegistry, new List<Nexus.Service.Models.Profiles.ProfileEntry>(), "").ObserveFaults();
+                return;
+            }
             var m = pm.GetManifest();
             ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId).ObserveFaults();
         }

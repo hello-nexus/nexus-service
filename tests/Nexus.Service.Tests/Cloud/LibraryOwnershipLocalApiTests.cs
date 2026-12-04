@@ -58,10 +58,6 @@ public sealed class LibraryOwnershipLocalApiTests : IDisposable
     {
         var (result, id) = await _accounts.LoginAsync(identifier, _password, CancellationToken.None);
         Assert.True(result.Success, result.ErrorMessage);
-        for (var i = 0; i < 200 && _sync.PendingSwitch.To is not null; i++)
-        {
-            await Task.Delay(50);
-        }
         return id!;
     }
 
@@ -96,7 +92,7 @@ public sealed class LibraryOwnershipLocalApiTests : IDisposable
         Assert.False((await _sync.TriggerNowAsync(null)).Success);
         Assert.DoesNotContain(marker, await CloudNamesAsync(aId));
 
-        Assert.True((await _sync.ResolveLibraryDecisionAsync(keep: false, CancellationToken.None)).Success);
+        Assert.True((await _sync.ResolveLibraryDecisionAsync(keep: false, aId, CancellationToken.None)).Success);
         Assert.DoesNotContain(marker, _profiles.GetManifest().Profiles.Select(p => p.Name));
         Assert.True((await _sync.TriggerNowAsync(null)).Success);
         Assert.DoesNotContain(marker, await CloudNamesAsync(aId));
@@ -110,7 +106,7 @@ public sealed class LibraryOwnershipLocalApiTests : IDisposable
         Assert.Equal(aId, _sync.GetStatus().LibraryDecisionAccountId);
         Assert.DoesNotContain(marker, await CloudNamesAsync(aId));
 
-        Assert.True((await _sync.ResolveLibraryDecisionAsync(keep: true, CancellationToken.None)).Success);
+        Assert.True((await _sync.ResolveLibraryDecisionAsync(keep: true, aId, CancellationToken.None)).Success);
         Assert.DoesNotContain(marker, await CloudNamesAsync(aId));
         Assert.True((await _sync.TriggerNowAsync(null)).Success);
         Assert.Contains(marker, await CloudNamesAsync(aId));

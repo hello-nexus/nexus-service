@@ -24,7 +24,7 @@ namespace Nexus.Service.Cloud;
 /// <summary>
 /// Backs up profiles (settings plus app data) only on an explicit
 /// <see cref="TriggerNowAsync"/>, and archives then replaces the local library
-/// on a cloud account switch. <see cref="_syncGate"/> serializes a manual pass
+/// only when a different account that inherited it answers "replace". <see cref="_syncGate"/> serializes a manual pass
 /// against a switch so neither runs mid-swap.
 /// </summary>
 public sealed class CloudProfileSyncService : BackgroundService
@@ -66,22 +66,26 @@ public sealed class CloudProfileSyncService : BackgroundService
         _fans = fans;
         _appData = appData;
         _clock = clock;
+        // A library that predates ownership belongs to the account already signed in on it. Done
+        // at construction so it holds before any route can be served or any account can change.
+        if (_accounts.ActiveAccountId is { } active)
+        {
+            CloudLibraryOwnership.AdoptIfUnowned(_store, active);
+        }
     }
 
     public CloudSyncStatusResponse GetStatus() => new()
     {
         State = _state,
         LastSyncAt = _lastSyncAt,
-        Conflicts = _conflicts.Values.ToList(),
+        // A conflict names a profile of the library; while it belongs to another account none of it is shown.
+        Conflicts = PendingDecisionAccountId is null ? _conflicts.Values.ToList() : new List<CloudSyncConflictDto>(),
         Profiles = BuildProfileStatuses(),
         LibraryDecisionAccountId = PendingDecisionAccountId,
     };
 
-    /// <summary>The signed-in account that still has to decide about a library belonging to another account; null when none does.</summary>
-    internal string? PendingDecisionAccountId =>
-        _accounts.ActiveAccountId is { } active && string.Equals(CloudLibraryOwnership.PendingAccount(_store), active, StringComparison.Ordinal)
-            ? active
-            : null;
+    /// <summary>The signed-in account that still has to decide about a library belonging to another account; null when none does. Derived from the owner and the active account, so no path can leave it unset.</summary>
+    internal string? PendingDecisionAccountId => CloudLibraryOwnership.PendingAccount(_store);
 
     /// <summary>Raised when the pending keep-or-replace question appears or is answered, so a connected dashboard refetches.</summary>
     public event Action? OnLibraryDecisionChanged;
@@ -121,7 +125,7 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             return CloudActionResult.Ok();
         }
-        if (CloudLibraryOwnership.IsForeign(_store, accountId) && _pendingSwitch?.To != accountId)
+        if (CloudLibraryOwnership.IsForeign(_store, accountId))
         {
             return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
         }
@@ -233,30 +237,11 @@ public sealed class CloudProfileSyncService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Signing in uploads nothing; a switch only archives and replaces the
-        // local library. Task.Run keeps the switch off the firing HTTP route's thread.
-        _accounts.OnAccountSwitching += (from, to) =>
-        {
-            // A library that belongs to neither side of this switch (a third account's, still
-            // awaiting an answer) is not this switch's to replace; the activation handler asks.
-            if (CloudLibraryOwnership.Owner(_store) is { } owner && !string.Equals(owner, from, StringComparison.Ordinal))
-            {
-                return;
-            }
-            // Announced synchronously, before the Task.Run dispatch: a manual
-            // RunSyncPassAsync reaching the gate first must already see the
-            // pending switch, or it would push the outgoing library under the
-            // incoming account's identity.
-            AnnounceSwitch(from, to);
-            _ = Task.Run(() => RunGuardedAsync(() => HandleSwitchAsync(from, to, CancellationToken.None), CancellationToken.None));
-        };
+        // Signing in uploads nothing. A library that belongs to another account is never replaced
+        // behind the user's back, whether the account arrived by sign-in or by switching: the
+        // library stays hidden and untouched until the new account answers keep or replace.
         _accounts.OnAccountLoggedOut += ClearLocalState;
         _accounts.OnAccountActivated += HandleActivation;
-        // A library that predates ownership belongs to the account already signed in on it.
-        if (_accounts.ActiveAccountId is { } active)
-        {
-            CloudLibraryOwnership.AdoptIfUnowned(_store, active);
-        }
 
         // No periodic pass and no pass at boot: profiles reach the cloud only
         // when the user asks (TriggerNowAsync), so nothing is uploaded behind their
@@ -307,49 +292,38 @@ public sealed class CloudProfileSyncService : BackgroundService
     }
 
     /// <summary>
-    /// Decides who the local library belongs to when an account becomes active. An ownerless
-    /// library is adopted by the first account. A library owned by a different account is left
-    /// untouched and the question is recorded; nothing lists or uploads it for the newcomer
-    /// until <see cref="ResolveLibraryDecisionAsync"/> answers it. A switch from an active
-    /// account keeps its archive-and-replace path (see the switching handler).
+    /// An ownerless library is adopted by the account that becomes active. A library owned by a
+    /// different account needs no bookkeeping here: it is pending for the new account by
+    /// derivation (<see cref="CloudLibraryOwnership.PendingAccount"/>). Subscribers are told
+    /// either way so a connected dashboard refetches.
     /// </summary>
     internal void HandleActivation(string accountId)
     {
-        if (_pendingSwitch?.To == accountId)
-        {
-            return;
-        }
-        if (CloudLibraryOwnership.AdoptIfUnowned(_store, accountId))
-        {
-            if (CloudLibraryOwnership.PendingAccount(_store) is not null)
-            {
-                CloudLibraryOwnership.SetPending(_store, null);
-                OnLibraryDecisionChanged?.Invoke();
-            }
-            return;
-        }
-        CloudLibraryOwnership.SetPending(_store, accountId);
-        _store.FlushNow();
+        CloudLibraryOwnership.AdoptIfUnowned(_store, accountId);
         OnLibraryDecisionChanged?.Invoke();
     }
 
     /// <summary>
-    /// Answers the pending question for the signed-in account. Keep: the library on this PC
-    /// becomes that account's, and reaches its cloud on a normal Back up. Replace: the existing
-    /// archive-and-replace switch runs, so the previous owner's library is archived locally,
-    /// never uploaded, and the PC starts from the account's own cloud profiles.
+    /// Answers the pending question the signed-in account was shown. Runs entirely inside the
+    /// sync gate and re-reads the active account and owner there, so a sign-out, a switch or a
+    /// second answer that raced it cannot apply an answer meant for another account. Keep: the
+    /// library becomes the account's and reaches its cloud on a normal Back up. Replace: the
+    /// archive-and-replace switch runs; the previous owner's library is archived locally, never
+    /// uploaded, and the PC starts from the account's own cloud profiles.
     /// </summary>
-    public async Task<CloudActionResult> ResolveLibraryDecisionAsync(bool keep, CancellationToken ct)
+    public async Task<CloudActionResult> ResolveLibraryDecisionAsync(bool keep, string? forAccountId, CancellationToken ct)
     {
-        if (_accounts.ActiveAccountId is not { } accountId || !string.Equals(CloudLibraryOwnership.PendingAccount(_store), accountId, StringComparison.Ordinal))
-        {
-            return CloudActionResult.Fail("not_found", "There is nothing to decide.", 404);
-        }
-        var owner = CloudLibraryOwnership.Owner(_store);
-        CloudActionResult? failure = null;
+        CloudActionResult? outcome = null;
         await RunGuardedAsync(async () =>
         {
-            if (keep || owner is null)
+            if (CloudLibraryOwnership.PendingAccount(_store) is not { } accountId
+                || (forAccountId is not null && !string.Equals(forAccountId, accountId, StringComparison.Ordinal)))
+            {
+                outcome = CloudActionResult.Fail("not_found", "There is nothing to decide.", 404);
+                return;
+            }
+            var owner = CloudLibraryOwnership.Owner(_store)!;
+            if (keep)
             {
                 _pendingSwitch = null;
                 CloudLibraryOwnership.Set(_store, accountId);
@@ -358,22 +332,18 @@ public sealed class CloudProfileSyncService : BackgroundService
             }
             AnnounceSwitch(owner, accountId);
             await HandleSwitchAsync(owner, accountId, ct).ConfigureAwait(false);
-            if (CloudLibraryOwnership.IsForeign(_store, accountId))
+            if (CloudLibraryOwnership.PendingAccount(_store) is not null)
             {
-                failure = CloudActionResult.Fail(_state == "offline" ? "offline" : "switch_failed", "Could not load this account's cloud profiles.", 502);
+                outcome = CloudActionResult.Fail(_state == "offline" ? "offline" : "switch_failed", "Could not load this account's cloud profiles.", 502);
             }
         }, ct).ConfigureAwait(false);
         OnLibraryDecisionChanged?.Invoke();
-        return failure ?? CloudActionResult.Ok();
+        return outcome ?? CloudActionResult.Ok();
     }
 
     private void ClearLocalState(string accountId)
     {
-        if (CloudLibraryOwnership.PendingAccount(_store) == accountId)
-        {
-            CloudLibraryOwnership.SetPending(_store, null);
-            OnLibraryDecisionChanged?.Invoke();
-        }
+        OnLibraryDecisionChanged?.Invoke();
         if (accountId == _pendingSwitch?.To)
         {
             // The account a stalled switch was retrying into was just logged
@@ -821,7 +791,7 @@ public sealed class CloudProfileSyncService : BackgroundService
 
     internal (string? From, string? To) PendingSwitch => (_pendingSwitch?.From, _pendingSwitch?.To);
 
-    /// <summary>Records that fromAccountId -> toAccountId is in flight. Called synchronously from the OnAccountSwitching handler before any async dispatch. One volatile write of an immutable pair, so concurrent switch requests cannot interleave a mismatched From/To.</summary>
+    /// <summary>Records that fromAccountId -> toAccountId is in flight. Set by the keep-or-replace answer before the replace runs. One volatile write of an immutable pair, so concurrent switch requests cannot interleave a mismatched From/To.</summary>
     internal void AnnounceSwitch(string fromAccountId, string toAccountId)
     {
         _syncedAccountId = toAccountId;
@@ -834,6 +804,12 @@ public sealed class CloudProfileSyncService : BackgroundService
         // superseded by a logout or a newer switch, must not replace the library again.
         if (_pendingSwitch is not { } current || current.From != fromAccountId || current.To != toAccountId)
         {
+            return;
+        }
+        if (_accounts.ActiveAccountId != toAccountId)
+        {
+            // The target is no longer the signed-in account (signed out, or switched back).
+            _pendingSwitch = null;
             return;
         }
         _state = "syncing";
@@ -857,6 +833,13 @@ public sealed class CloudProfileSyncService : BackgroundService
 
             var pulled = await PullCloudProfilesAsync(toAccountId, cloudRows, ct).ConfigureAwait(false);
             if (pulled is null)
+            {
+                return;
+            }
+
+            // Everything above awaited the network: a sign-out or a switch back can have landed
+            // meanwhile, and replacing the library then would hand it to the wrong account.
+            if (_pendingSwitch is not { } still || still.From != fromAccountId || still.To != toAccountId || _accounts.ActiveAccountId != toAccountId)
             {
                 return;
             }

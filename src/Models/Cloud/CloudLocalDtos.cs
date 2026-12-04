@@ -150,6 +150,9 @@ public sealed class CloudLibraryDecisionBody
 {
     /// <summary>True adopts the profiles on this PC for the signed-in account; false replaces them with that account's cloud profiles.</summary>
     public bool Keep { get; set; }
+
+    /// <summary>The account the question was shown for; an answer for any other account is refused so a stale dialog cannot decide for someone else.</summary>
+    public string? AccountId { get; set; }
 }
 
 public sealed class CloudSyncNowBody

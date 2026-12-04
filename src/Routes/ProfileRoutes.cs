@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Text;
 using Nexus.Service.Auth;
+using Nexus.Service.Cloud;
 using Nexus.Service.Cooling;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
@@ -19,13 +20,37 @@ public static class ProfileRoutes
 {
     public static void MapProfileEndpoints(this WebApplication app)
     {
-        app.MapGet("/profiles", (ProfileManager pm) =>
+        // The library belongs to the account that last owned it. While a different account is
+        // signed in and has not decided what to do with it, nothing here may list, switch, edit,
+        // export or import local profiles, whichever client asks.
+        app.Use(async (context, next) =>
         {
+            var path = context.Request.Path;
+            if (path.StartsWithSegments("/profiles")
+                && !(HttpMethods.IsGet(context.Request.Method) && path.Value is "/profiles" or "/profiles/")
+                && CloudLibraryOwnership.IsHidden(context.RequestServices.GetRequiredService<IConfigStore>()))
+            {
+                context.Response.StatusCode = StatusCodes.Status409Conflict;
+                await context.Response.WriteAsJsonAsync(ApiResponse.Fail("library_decision_pending"), AppJsonContext.Default.ApiResponse).ConfigureAwait(false);
+                return;
+            }
+            await next(context).ConfigureAwait(false);
+        });
+
+        app.MapGet("/profiles", (ProfileManager pm, IConfigStore store) =>
+        {
+            var pending = CloudLibraryOwnership.PendingAccount(store);
+            var forAccount = store.Load().Auth?.ActiveCloudAccountId;
+            if (pending is not null)
+            {
+                return new ListProfilesResponse { LibraryDecisionAccountId = pending, ForAccountId = forAccount };
+            }
             var manifest = pm.GetManifest();
             return new ListProfilesResponse
             {
                 Profiles = manifest.Profiles,
                 ActiveId = manifest.ActiveProfileId,
+                ForAccountId = forAccount,
             };
         });
 
