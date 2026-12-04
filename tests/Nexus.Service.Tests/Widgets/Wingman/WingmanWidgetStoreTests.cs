@@ -246,6 +246,21 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     }
 
     [Fact]
+    public void Contract_issues_keep_their_own_budget_and_never_push_out_real_errors()
+    {
+        Assert.True(_store.Errors.Add("local.wingman.cpu", new WingmanWidgetErrorReport { Kind = "worker-error", Message = "crash" }));
+        for (var i = 0; i < WingmanWidgetErrors.ContractPerWidget + 4; i++)
+        {
+            Assert.True(_store.Errors.Add("local.wingman.cpu", new WingmanWidgetErrorReport { Kind = WingmanWidgetErrors.ContractKind, Message = "issue " + i }));
+        }
+        var all = _store.Errors.Get("local.wingman.cpu");
+        Assert.Equal("crash", all[0].Message);
+        Assert.Equal(WingmanWidgetErrors.ContractPerWidget, all.Count(e => e.Kind == WingmanWidgetErrors.ContractKind));
+        _store.Errors.Clear("local.wingman.cpu");
+        Assert.Empty(_store.Errors.Get("local.wingman.cpu"));
+    }
+
+    [Fact]
     public void Errors_keep_the_last_few_per_widget_and_clear_on_update()
     {
         _store.Create(null, Spec());

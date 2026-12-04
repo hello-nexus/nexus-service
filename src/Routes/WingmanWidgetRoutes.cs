@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Widgets;
+using Nexus.Service.Panel.Streams;
 using Nexus.Service.Serialization;
 using Nexus.Service.Widgets;
 using Nexus.Service.Widgets.Wingman;
@@ -70,7 +71,7 @@ public static class WingmanWidgetRoutes
             return Results.Json(response, AppJsonContext.Default.WingmanWidgetErrorsResponse);
         });
 
-        app.MapPost("/apps-api/wingman/errors/{id}", async (string id, HttpContext ctx, WingmanWidgetStore store) =>
+        app.MapPost("/apps-api/wingman/errors/{id}", async (string id, HttpContext ctx, WingmanWidgetStore store, WidgetCaptureSignals captures) =>
         {
             // Only Wingman widgets are tracked; any other app id is not an error to the caller.
             if (!store.TryGet(id, out _))
@@ -86,13 +87,47 @@ public static class WingmanWidgetRoutes
             {
                 return Results.Json(ApiResponse.Fail("body missing or malformed"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
             }
-            if (!store.Errors.Add(id, report))
+            switch (TakeReport(id, report, store.Errors, captures))
             {
-                return Results.Json(ApiResponse.Fail("unknown kind or empty message"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+                case ErrorIntake.Invalid:
+                    return Results.Json(ApiResponse.Fail("unknown kind or empty message"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
+                case ErrorIntake.Captured:
+                    return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
             }
             store.NotifyError(id);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
+
+        // The render page reports once the widget mounted (or failed to); the capture counts frames only from then on.
+        app.MapPost("/wingman/render/{captureId}/ready", (string captureId, WidgetRenderReadyRequest body, WidgetCaptureSignals captures) =>
+        {
+            return captures.Report(captureId, body.State, body.Detail, body.TileX, body.TileY, body.TileWidth, body.TileHeight) switch
+            {
+                WidgetReadyOutcome.Applied => Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse),
+                WidgetReadyOutcome.UnknownCapture => Results.Json(ApiResponse.Fail("No such capture."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status404NotFound),
+                _ => Results.Json(ApiResponse.Fail("Unknown state."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest),
+            };
+        });
+    }
+
+    internal enum ErrorIntake { Stored, Captured, Invalid }
+
+    /// <summary>A render page's errors belong to its capture alone: a tagged report never reaches the user's error history or its listeners, even when the capture has ended.</summary>
+    internal static ErrorIntake TakeReport(string appId, WingmanWidgetErrorReport report, WingmanWidgetErrors errors, WidgetCaptureSignals captures)
+    {
+        if (string.IsNullOrEmpty(report.CaptureId))
+        {
+            return errors.Add(appId, report) ? ErrorIntake.Stored : ErrorIntake.Invalid;
+        }
+        if (!WingmanWidgetErrors.IsKnownKind(report.Kind) || string.IsNullOrWhiteSpace(report.Message))
+        {
+            return ErrorIntake.Invalid;
+        }
+        if (captures.TryGet(report.CaptureId, out var capture))
+        {
+            capture.AddError(report.Kind, report.Message, report.Line);
+        }
+        return ErrorIntake.Captured;
     }
 
     private const int MaxReportBytes = 4096;

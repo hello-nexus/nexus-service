@@ -15,6 +15,8 @@ public sealed class AppDispatchRequest
     public string Action { get; set; } = "";
     /// <summary>Action-specific argument bag. Each handler narrows it.</summary>
     public Dictionary<string, JsonElement>? Args { get; set; }
+    /// <summary>Set by a widget render page: the capture this call belongs to, so actions that change a device do not run.</summary>
+    public string? RenderCapture { get; set; }
 }
 
 public sealed class AppDispatchResponse

@@ -1,6 +1,7 @@
 using System;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using Nexus.Service.Mcp;
 
 namespace Nexus.Service.Wingman;
@@ -15,6 +16,7 @@ public sealed class WingmanAuthoringGate
     public const string JobHeader = "X-Nexus-Wingman-Job";
 
     private volatile string? _jobToken;
+    private int _rendersUsed;
 
     public bool Active => _jobToken is not null;
 
@@ -23,11 +25,36 @@ public sealed class WingmanAuthoringGate
     {
         var bytes = RandomNumberGenerator.GetBytes(24);
         var token = Convert.ToBase64String(bytes).Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        Volatile.Write(ref _rendersUsed, 0);
         _jobToken = token;
         return token;
     }
 
     public void Close() => _jobToken = null;
+
+    /// <summary>Takes <paramref name="count"/> renders from this job's budget; false (and nothing taken) when fewer than that remain.</summary>
+    public bool TryUseRenders(int count, int max)
+    {
+        while (true)
+        {
+            var used = Volatile.Read(ref _rendersUsed);
+            if (used + count > max) return false;
+            if (Interlocked.CompareExchange(ref _rendersUsed, used + count, used) == used) return true;
+        }
+    }
+
+    /// <summary>Returns renders that were reserved but not spent, such as ones the renderer could not do.</summary>
+    public void RefundRenders(int count)
+    {
+        while (true)
+        {
+            var used = Volatile.Read(ref _rendersUsed);
+            var next = Math.Max(0, used - count);
+            if (Interlocked.CompareExchange(ref _rendersUsed, next, used) == used) return;
+        }
+    }
+
+    public int RendersUsed => Volatile.Read(ref _rendersUsed);
 
     public bool Accepts(string? token)
     {

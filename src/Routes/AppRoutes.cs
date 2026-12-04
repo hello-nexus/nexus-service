@@ -97,13 +97,13 @@ public static class AppRoutes
         }).AllowPanel();
 
         app.MapGet("/apps-api/instance/{instanceId}/settings",
-            (string instanceId, WidgetSettingsService settings) =>
+            (string instanceId, string? appId, WidgetSettingsService settings) =>
         {
             // Instance ids are GUIDs assigned at widget-placement time, so we
             // don't apply the marketplace-id charset whitelist. The service
             // returns an empty doc when the id doesn't resolve to a known
             // placement - the SPA renders that as "no settings".
-            return Results.Json(settings.Get(instanceId), AppJsonContext.Default.WidgetSettingsDocument);
+            return Results.Json(settings.Get(instanceId, appId), AppJsonContext.Default.WidgetSettingsDocument);
         }).AllowPanel();
 
         // The widget host posts this when an app widget mounts and hourly while it stays mounted; the settings
@@ -357,8 +357,23 @@ public static class AppRoutes
             async (AppDispatchRequest body, AppRegistry registry,
                    AppActionRegistry actions, AppDispatchRateLimiter limiter,
                    Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals,
-                   AppSideLoadConsent consent, IServiceProvider services, HttpContext ctx) =>
+                   AppSideLoadConsent consent, Nexus.Service.Panel.Streams.WidgetCaptureSignals captures, IServiceProvider services, HttpContext ctx) =>
         {
+            // A render capture is not the user using the widget. Any tag, registered or not (a page can outlive its
+            // capture), only runs the harmless reads; personal-data reads get sample data and the rest a preview.
+            if (!string.IsNullOrEmpty(body.RenderCapture))
+            {
+                switch (captures.Gate(body.RenderCapture, body.Action, out var standIn))
+                {
+                    case Nexus.Service.Panel.Streams.WidgetDispatchGate.StandIn:
+                        return Results.Json(new AppDispatchResponse { Ok = true, Result = standIn }, AppJsonContext.Default.AppDispatchResponse);
+                    case Nexus.Service.Panel.Streams.WidgetDispatchGate.Preview:
+                        using (var preview = System.Text.Json.JsonDocument.Parse("{\"preview\":true}"))
+                        {
+                            return Results.Json(new AppDispatchResponse { Ok = true, Result = preview.RootElement.Clone() }, AppJsonContext.Default.AppDispatchResponse);
+                        }
+                }
+            }
             if (!AppIds.IsValid(body.AppId))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "invalid widget id" },

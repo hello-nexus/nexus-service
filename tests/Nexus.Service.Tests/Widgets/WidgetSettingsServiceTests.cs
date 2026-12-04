@@ -105,6 +105,15 @@ public class WidgetSettingsServiceTests : IDisposable
     }
 
     [Fact]
+    public void An_instance_not_placed_yet_gets_the_named_apps_manifest_defaults()
+    {
+        var svc = SetupWidget(("color", "\"#ff8800\""));
+        Assert.Empty(svc.Get("not-placed-yet").Values);
+        Assert.Equal("#ff8800", svc.Get("not-placed-yet", AppId).Values["color"].GetString());
+        Assert.Empty(svc.Get("not-placed-yet", "com.unknown.app").Values);
+    }
+
+    [Fact]
     public void Editing_a_widget_in_one_orientation_leaves_the_other_orientations_copy_alone()
     {
         var svc = SetupWidget(("color", "\"#ff8800\""));

@@ -1223,6 +1223,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetListResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetCapabilityRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetErrorReport))]
+[JsonSerializable(typeof(Nexus.Service.Models.Widgets.WidgetRenderReadyRequest))]
+[JsonSerializable(typeof(Nexus.Service.Models.Widgets.WidgetRenderFaultRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetErrorsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetsChangedFrame))]
 [JsonSerializable(typeof(AppInstallStatusDto))]

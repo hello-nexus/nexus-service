@@ -20,6 +20,8 @@ public sealed class LinuxOverlayHost : IOverlayHost
 
     public bool IsRunning => _kiosks.Y70Running;
 
+    public string? UnavailableReason => LinuxStreamRenderHost.UnavailableReason;
+
     /// <summary>Reconcile spawns the Y70 kiosk only while one is attached and
     /// AutoLaunch is on, so Start() with no Y70 is a no-op.</summary>
     public bool Start()

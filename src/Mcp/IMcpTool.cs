@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -56,10 +57,15 @@ public interface IMcpTool
     string AuditArgsJson(JsonElement? args) => args is { } a ? a.GetRawText() : "{}";
 }
 
+/// <summary>An image content block that follows the text in a tool result.</summary>
+public sealed record McpImage(string MimeType, byte[] Data);
+
 /// <summary>Result of running an <see cref="IMcpTool"/>: the text that becomes
-/// the tool result's content[0].text, and whether it represents a tool-level error.</summary>
-public readonly record struct McpToolExecutionResult(string Text, bool IsError)
+/// the tool result's content[0].text, whether it represents a tool-level error,
+/// and any images sent as further content blocks.</summary>
+public readonly record struct McpToolExecutionResult(string Text, bool IsError, IReadOnlyList<McpImage>? Images = null)
 {
     public static McpToolExecutionResult Ok(string text) => new(text, false);
+    public static McpToolExecutionResult Ok(string text, IReadOnlyList<McpImage> images) => new(text, false, images);
     public static McpToolExecutionResult Error(string text) => new(text, true);
 }

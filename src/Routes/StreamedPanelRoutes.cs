@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Nexus.Service.Auth;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Panel;
+using Nexus.Service.Models.Widgets;
 using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Persistence;
 using Nexus.Service.Panel.Streams;
@@ -84,6 +85,17 @@ public static class StreamedPanelRoutes
             {
                 coordinator.OnIngestClosed(sessionId, ctx);
             }
+            return Results.Ok();
+        });
+
+        // A render host that cannot render a capture session says why, so the waiting capture fails at once with an accurate reason.
+        app.MapPost("/panel/streams/{sessionId}/fault", (string sessionId, WidgetRenderFaultRequest body, HttpContext ctx, WidgetCaptureSignals captures, TokenService tokens) =>
+        {
+            if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+            if (!captures.TryGet(sessionId, out var capture) || string.IsNullOrWhiteSpace(body.Reason))
+                return Results.NotFound();
+            capture.Refuse(body.Reason);
             return Results.Ok();
         });
 
