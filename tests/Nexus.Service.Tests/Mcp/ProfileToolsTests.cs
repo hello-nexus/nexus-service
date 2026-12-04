@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Nexus.Service.Mcp;
 using Nexus.Service.Mcp.Tools;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles.Sessions;
 using Nexus.Service.Sockets;
 using Xunit;
 
@@ -118,5 +119,28 @@ public sealed class ProfileToolsTests : IDisposable
         var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { }), CancellationToken.None);
 
         Assert.True(result.IsError);
+    }
+
+    private sealed class OtherUserSource : IActiveSessionUserSource
+    {
+        public bool Supported => true;
+        public SessionUser? Current { get; } = new("S-1-5-21-1-1002", "other", false);
+        public event Action<SessionUser?>? Changed { add { } remove { } }
+    }
+
+    [Fact]
+    public async Task ApplyProfile_is_denied_for_a_profile_assigned_to_someone_else()
+    {
+        var defaultId = _profiles.GetManifest().ActiveProfileId;
+        var owned = _profiles.CreateProfile("Owned").Id;
+        _profiles.SwitchProfile(defaultId);
+        _store.Update(s => s.ProfileAssignments.Add(new ProfileAssignment { UserId = "S-1-5-21-1-1001", ProfileId = owned, DisplayName = "std" }));
+        var tool = new ApplyProfileTool(_profiles, new MultiplexHub(), new ProfileSwitchGuard(_store, new OtherUserSource()));
+
+        var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { profile = "Owned" }), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("std", result.Text);
+        Assert.Equal(defaultId, _profiles.GetManifest().ActiveProfileId);
     }
 }

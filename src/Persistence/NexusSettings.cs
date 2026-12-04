@@ -106,6 +106,10 @@ public sealed class NexusSettings
     public bool DeviceCategorySeeded { get; set; }
     /// <summary>Retired marker of the old Panels-shared default. Kept so older settings.json round-trips, and set by the per-profile migration so a downgrade does not re-add Panels.</summary>
     public bool PanelsSharedByDefaultApplied { get; set; }
+    /// <summary>Profile-to-login assignments, machine-wide. Never copied by profile sharing, export or cloud sync. At most one login per profile and one profile per login.</summary>
+    public List<ProfileAssignment> ProfileAssignments { get; set; } = new();
+    /// <summary>Last profile that was active while unassigned; where a login with no assignment lands. NOT profile-scoped.</summary>
+    public string? LastUnassignedProfileId { get; set; }
     /// <summary>Set once the Panels per-profile default ran on this install; a later opt-in to Shared is never undone.</summary>
     public bool PanelsPerProfileDefaultApplied { get; set; }
     /// <summary>Set once the live panel looks were copied into every existing profile file, so the first switch after the Panels category appeared changes nothing.</summary>

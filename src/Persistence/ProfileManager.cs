@@ -391,6 +391,14 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             _manifest.Profiles.Remove(entry);
+            _store.Update(s =>
+            {
+                s.ProfileAssignments.RemoveAll(a => a.ProfileId == profileId);
+                if (s.LastUnassignedProfileId == profileId)
+                {
+                    s.LastUnassignedProfileId = null;
+                }
+            });
 
             var filePath = ProfileFilePath(profileId);
             if (File.Exists(filePath))
@@ -650,7 +658,7 @@ public sealed partial class ProfileManager : IDisposable
     /// <see cref="ArchiveLibrary"/>. An empty set falls back to a fresh
     /// Default profile so the service never ends up with zero profiles.
     /// PrimaryProfileId is reset since it may reference a profile id that no
-    /// longer exists. A shared category stays shared only when every incoming
+    /// longer exists, and every assignment is cleared for the same reason. A shared category stays shared only when every incoming
     /// profile already holds an identical value for it (see
     /// <see cref="SurvivingSharedCategories"/>), so no incoming data is overwritten.
     /// </summary>
@@ -729,6 +737,8 @@ public sealed partial class ProfileManager : IDisposable
             {
                 s.PrimaryProfileId = _manifest.ActiveProfileId;
                 s.SharedCategories = surviving;
+                s.ProfileAssignments = new List<ProfileAssignment>();
+                s.LastUnassignedProfileId = null;
             });
             _dirty = false;
             activeAfter = _manifest.ActiveProfileId;

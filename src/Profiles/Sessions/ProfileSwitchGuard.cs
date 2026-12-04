@@ -1,0 +1,64 @@
+using Nexus.Service.Persistence;
+
+namespace Nexus.Service.Profiles.Sessions;
+
+/// <summary>Outcome of a switch request. <see cref="Owner"/> is set only on a denial.</summary>
+public readonly record struct SwitchDecision(bool Allowed, ProfileAssignment? Owner)
+{
+    public static SwitchDecision Allow { get; } = new(true, null);
+}
+
+/// <summary>
+/// Stops a login from switching to a profile assigned to someone else. UI-level protection, not a security
+/// boundary: the local API cannot identify a caller per request, so the actor is the console user.
+/// </summary>
+public sealed class ProfileSwitchGuard
+{
+    private readonly IConfigStore _store;
+    private readonly IActiveSessionUserSource _source;
+
+    public ProfileSwitchGuard(IConfigStore store, IActiveSessionUserSource source)
+    {
+        _store = store;
+        _source = source;
+    }
+
+    public SwitchDecision Authorize(string profileId)
+    {
+        if (!_source.Supported)
+        {
+            return SwitchDecision.Allow;
+        }
+        var assignments = _store.Load().ProfileAssignments;
+        if (assignments.Count == 0)
+        {
+            return SwitchDecision.Allow;
+        }
+        var owner = ProfileAssignmentRules.ForProfile(assignments, profileId);
+        if (owner is null)
+        {
+            return SwitchDecision.Allow;
+        }
+        var actor = _source.Current;
+        if (actor is null || actor.IsAdmin || ProfileAssignmentRules.SameUser(owner.UserId, actor.UserId))
+        {
+            return SwitchDecision.Allow;
+        }
+        return new SwitchDecision(false, owner);
+    }
+
+    /// <summary>Profile ids the current console user may not switch to, mapped to the owner's display name.</summary>
+    public System.Collections.Generic.Dictionary<string, string> LockedProfiles()
+    {
+        var locked = new System.Collections.Generic.Dictionary<string, string>();
+        foreach (var a in _store.Load().ProfileAssignments)
+        {
+            var d = Authorize(a.ProfileId);
+            if (!d.Allowed && d.Owner is not null)
+            {
+                locked[a.ProfileId] = d.Owner.DisplayName;
+            }
+        }
+        return locked;
+    }
+}

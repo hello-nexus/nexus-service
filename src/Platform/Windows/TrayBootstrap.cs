@@ -128,19 +128,26 @@ internal static class TrayBootstrap
         var hub = app.Services.GetRequiredService<MultiplexHub>();
 
         var pm = app.Services.GetRequiredService<ProfileManager>();
+        var switchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         TrayIcon.ConfigureProfiles(
             getProfiles: () =>
             {
                 var manifest = pm.GetManifest();
+                var locked = switchGuard.LockedProfiles();
                 var items = manifest.Profiles
-                    .Select(p => (p.Id, p.Name))
+                    .Select(p => (p.Id, locked.TryGetValue(p.Id, out var owner) ? $"{p.Name} ({owner})" : p.Name))
                     .ToList();
                 return (items, manifest.ActiveProfileId);
             },
+            isLocked: id => !switchGuard.Authorize(id).Allowed,
             onSwitchProfile: id =>
             {
                 try
                 {
+                    if (!switchGuard.Authorize(id).Allowed)
+                    {
+                        return;
+                    }
                     pm.SwitchProfile(id);
                     PanelTopics.BroadcastPrefs(hub);
                     PanelTopics.BroadcastLighting(hub);
@@ -216,12 +223,13 @@ internal static class TrayBootstrap
         var helperRegistry = app.Services.GetRequiredService<HelperRegistry>();
         var pm = app.Services.GetRequiredService<ProfileManager>();
         var hub = app.Services.GetRequiredService<MultiplexHub>();
+        var profileSwitchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         var lastVisible = trayStore.Load().Monitoring.ShowWindowsTrayIcon;
 
         void PushProfiles()
         {
             var m = pm.GetManifest();
-            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId).ObserveFaults();
+            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId, lockedTo: profileSwitchGuard.LockedProfiles()).ObserveFaults();
         }
 
         // Surface a native tray balloon when a phone pair request arrives and
@@ -569,6 +577,14 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on switch failed: {ex.Message}"); }
         };
 
+        void PushProfilesQuietly()
+        {
+            try { PushProfiles(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on assignment change failed: {ex.Message}"); }
+        }
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>().Changed += PushProfilesQuietly;
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += _ => PushProfilesQuietly();
+
         trayStore.OnChanged += () =>
         {
             try
@@ -744,6 +760,11 @@ internal static class TrayBootstrap
                     env.Payload.Value,
                     AppJsonContext.Default.ProfileSwitchPayload);
                 if (p is null) return;
+                if (!profileSwitchGuard.Authorize(p.Id).Allowed)
+                {
+                    Console.Error.WriteLine($"[profiles-switch] refused: profile {p.Id} is assigned to another user");
+                    return;
+                }
                 pm.SwitchProfile(p.Id);
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
