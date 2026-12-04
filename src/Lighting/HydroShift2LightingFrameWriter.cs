@@ -22,7 +22,7 @@ namespace Nexus.Service.Lighting;
 /// rendered ahead is captured as one seamless loop (its repeat, or a crossfaded seam) and
 /// uploaded once; anything else streams as rate-limited single frames.
 /// </summary>
-public sealed class HydroShift2LightingFrameWriter : BackgroundService
+public sealed partial class HydroShift2LightingFrameWriter : BackgroundService
 {
     private const int TickMs = 100;
 
@@ -31,10 +31,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private const double LoopFrameMs = LoopIntervalTicks * HydroShift2Protocol.RingTickMs;
     /// <summary>Longest loop: past this an effect that never repeats gets a crossfaded seam.</summary>
     internal const int LoopMaxFrames = 160;
-    /// <summary>Frames rendered after the pre-roll to look for a repeat longer than <see cref="LoopMaxFrames"/>; the longest period found is just under this.</summary>
+    /// <summary>Frames rendered after the pre-roll to look for a repeat; the longest period found is just under this.</summary>
     internal const int LoopSearchFrames = 520;
-    /// <summary>Longest decimation of a full-period loop: its interval stays under the tick byte's cap.</summary>
-    private const int LoopMaxStride = 3;
     /// <summary>Frames compared to find where an effect repeats, also the crossfade length.</summary>
     internal const int LoopMatchFrames = 12;
     private const int LoopMinFrames = 8;
@@ -400,6 +398,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             _loopRequest = null;
             if (request.Frames is null || _loopRequestContext != context)
             {
+                _search = null;
                 return;
             }
             var raws = new List<byte[]>[loopBlocks.Count];
@@ -426,22 +425,23 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             {
                 loopSources[b] = new LoopSource(loopBlocks[b].Id, loopBlocks[b].Offset, loopBlocks[b].Leds, raws[b]);
             }
-            var built = BuildLoop(settings, loopSources, total, LoopMasterBrightness(settings), blocks, hold, _sent);
-            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {built.Count} frames from {raws[0].Count} rendered over {loopBlocks.Count} zone(s)");
-            var queued = Send(built.Upload, built.Count, built.Interval, total, blocks, hold);
-            var hadLoop = _loopLive is not null;
-            _loopLive = built.Driven;
-            _loopLivePlain = built.Plain;
-            _loopLiveCount = built.Count;
-            _loopLiveFrameMs = built.Interval * HydroShift2Protocol.RingTickMs;
-            _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
-            _loopBlocks = loopBlocks.ToArray();
-            _loopContext = context;
+            if (_search is { Rendering: true } rendering)
+            {
+                FinishRender(settings, rendering, loopSources, total, blocks, hold, context, ids);
+            }
+            else
+            {
+                FinishSearch(settings, loopSources, loopBlocks, total, blocks, hold, context, ids);
+            }
             return;
         }
         if (_loopContext == context)
         {
             _settlingContext = null;
+            if (_period is { } period)
+            {
+                ServicePeriod(period, total, blocks, hold);
+            }
             return;
         }
         if (!HasSettled(ref _settlingContext, ref _settlingSince, context, Environment.TickCount64))
@@ -456,6 +456,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 return;
             }
         }
+        _period = null;
+        _search = null;
         // The engine renders against Unix-epoch milliseconds.
         var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + LoopLeadMs;
         var ticks = new long[LoopMatchFrames + LoopSearchFrames];
@@ -463,6 +465,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         {
             ticks[k] = start + (long)(k * LoopFrameMs);
         }
+        _searchStartMs = start;
         _loopRequest = _engine.RequestAhead(ids, ticks);
         _loopRequestContext = context;
     }
@@ -495,8 +498,11 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         NexusSettings settings, string id, IReadOnlyList<byte[]> source, MasterLevel master) =>
         BuildLoop(settings, new[] { new LoopSource(id, 0, HydroShift2Protocol.RingLedCount, source) }, HydroShift2Protocol.RingLedCount, master);
 
-    /// <summary>Fits the rendered frames of every zone into one upload of <paramref name="totalLeds"/> LEDs a frame, plus the preview copies indexed by playback time: what the unit plays before the channel swap, and the same without brightness, decimated exactly as the upload. Gaps between zones stay black.</summary>
-    internal static (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) BuildLoop(
+    /// <summary>One loop's frames per zone merged into upload frames: the engine's raw colors, what the unit plays, and the same without brightness.</summary>
+    internal readonly record struct Composed(List<byte[]> Raws, List<byte[]> Frames, List<byte[]> Plain);
+
+    /// <summary>Merges the rendered frames of every zone into frames of <paramref name="totalLeds"/> LEDs. Gaps between zones stay black; held zones are filled before any size check, so it sees the bytes that go out.</summary>
+    internal static Composed Compose(
         NexusSettings settings, IReadOnlyList<LoopSource> sources, int totalLeds, MasterLevel master,
         IReadOnlyList<Block>? blocks = null, IReadOnlySet<string>? hold = null, IReadOnlyDictionary<string, byte[]>? sent = null)
     {
@@ -517,7 +523,6 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 ToRing(settings, source.Id, src, bytes.AsSpan(source.Offset * 3, source.Leds * 3), master);
                 ToRing(settings, source.Id, src, plainBytes.AsSpan(source.Offset * 3, source.Leds * 3), master, false);
             }
-            // Held zones are filled before the size check, so it sees the bytes that go out.
             if (blocks is not null && hold is not null && sent is not null)
             {
                 FillHeld(bytes, 1, totalLeds, blocks, hold, sent);
@@ -527,15 +532,16 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             frames.Add(bytes);
             plainFrames.Add(plainBytes);
         }
-        if (FitPeriod(raws, frames, plainFrames) is { } whole)
-        {
-            var wholeDriven = (byte[])whole.Frames.Clone();
-            UnorderBlocks(settings, sources, frameBytes, wholeDriven);
-            var wholePlain = (byte[])whole.Plain.Clone();
-            UnorderBlocks(settings, sources, frameBytes, wholePlain);
-            return (whole.Frames, whole.Count, whole.Interval, wholeDriven, wholePlain);
-        }
-        // No full period fits: the loop is searched, and seamed, within the shorter window.
+        return new Composed(raws, frames, plainFrames);
+    }
+
+    /// <summary>The seam loop for an effect that does not repeat within the search window: its first <see cref="LoopMaxFrames"/> frames after the pre-roll with the end eased into the start, plus the preview copies indexed by playback time, decimated exactly as the upload.</summary>
+    internal static (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) BuildLoop(
+        NexusSettings settings, IReadOnlyList<LoopSource> sources, int totalLeds, MasterLevel master,
+        IReadOnlyList<Block>? blocks = null, IReadOnlySet<string>? hold = null, IReadOnlyDictionary<string, byte[]>? sent = null)
+    {
+        var frameBytes = totalLeds * 3;
+        var (raws, frames, plainFrames) = Compose(settings, sources, totalLeds, master, blocks, hold, sent);
         const int window = LoopMatchFrames + LoopMaxFrames;
         if (raws.Count > window)
         {
@@ -641,6 +647,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         _loopRequest?.Abandon();
         _loopRequest = null;
         _loopContext = null;
+        _period = null;
+        _search = null;
     }
 
     /// <summary>What a rendered loop depends on: the effect object, the pins and settings of the zones it covers (the engine's ahead signature), and each zone's layout, LED map and card settings. A change restarts render-ahead.</summary>
@@ -738,9 +746,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         {
             return (Pack(output, 0, output.Count), output.Count);
         }
-        var length = FindRepeat(source, pre, body);
-        if (length > 0)
+        var period = FindRepeat(source, pre, body);
+        if (period > 0)
         {
+            var length = (int)Math.Round(period);
             return (Pack(output, pre, length), length);
         }
         var faded = new List<byte[]>(body);
@@ -763,8 +772,13 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         return (Pack(faded, 0, body), body);
     }
 
-    /// <summary>The shortest repeat of the frames after the pre-roll, in frames, or 0 when none: every frame it overlaps matches within tolerance, so a hue that steps only while the picture is dark cannot pass as a shorter period, and the half-period differs clearly unless the effect is still.</summary>
-    private static int FindRepeat(IReadOnlyList<byte[]> source, int pre, int body)
+    /// <summary>
+    /// The period of the frames after the pre-roll, in frames and fractional, or 0 when none. A repeat is the first length whose
+    /// every overlapped frame matches within tolerance (so a hue that steps only while the picture is dark cannot pass as a
+    /// shorter period) and whose half differs clearly, unless the effect is still. The period is the sub-frame minimum of that
+    /// length's contiguous dip, fitted as a V because the mean absolute difference of a smooth signal against its shifted copy is.
+    /// </summary>
+    internal static double FindRepeat(IReadOnlyList<byte[]> source, int pre, int body)
     {
         var diff = new double[body - LoopMatchFrames + 1];
         var largest = 0.0;
@@ -776,65 +790,37 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         var still = largest <= LoopMatchTolerance;
         for (int length = LoopMinFrames; length < diff.Length; length++)
         {
-            if (diff[length] <= LoopMatchTolerance
-                && (still || diff[length / 2] >= LoopHalfPeriodContrast * Math.Max(diff[length], 1.0)))
+            if (diff[length] > LoopMatchTolerance
+                || (!still && diff[length / 2] < LoopHalfPeriodContrast * Math.Max(diff[length], 1.0)))
             {
-                // The tolerance admits lengths a few frames either side of the true period; its minimum is the period.
-                while (length + 1 < diff.Length && diff[length + 1] < diff[length])
-                {
-                    length++;
-                }
+                continue;
+            }
+            if (still)
+            {
                 return length;
             }
+            var best = length;
+            for (int k = length + 1; k < diff.Length && diff[k] <= LoopMatchTolerance; k++)
+            {
+                if (diff[k] < diff[best])
+                {
+                    best = k;
+                }
+            }
+            return best + DipOffset(diff, best);
         }
         return 0;
     }
 
-    /// <summary>A repeat longer than <see cref="LoopMaxFrames"/>, uploaded whole: every frame of the period, at the finest stride that divides it and fits the decompressor, so count times interval is the period. Null when there is none or it cannot fit.</summary>
-    internal static (byte[] Frames, byte[] Plain, int Count, byte Interval)? FitPeriod(
-        IReadOnlyList<byte[]> source, IReadOnlyList<byte[]> output, IReadOnlyList<byte[]> plain)
+    /// <summary>Where, within half a frame of <paramref name="at"/>, the V through its neighbours bottoms out.</summary>
+    private static double DipOffset(double[] diff, int at)
     {
-        const int pre = LoopMatchFrames;
-        var body = output.Count - pre;
-        if (body < LoopMatchFrames + LoopMinFrames)
+        if (at < 1 || at + 1 >= diff.Length)
         {
-            return null;
+            return 0;
         }
-        var period = FindRepeat(source, pre, body);
-        if (period <= LoopMaxFrames || period > ushort.MaxValue)
-        {
-            return null;
-        }
-        for (int stride = 1; stride <= LoopMaxStride; stride++)
-        {
-            if (period % stride != 0)
-            {
-                continue;
-            }
-            var count = period / stride;
-            var packed = PackStrided(output, pre, count, stride);
-            try
-            {
-                TinyUz.Compress(packed);
-            }
-            catch (InvalidOperationException)
-            {
-                continue;
-            }
-            return (packed, PackStrided(plain, pre, count, stride), count, (byte)(LoopIntervalTicks * stride));
-        }
-        return null;
-    }
-
-    private static byte[] PackStrided(IReadOnlyList<byte[]> frames, int first, int count, int stride)
-    {
-        var size = frames[first].Length;
-        var packed = new byte[count * size];
-        for (int k = 0; k < count; k++)
-        {
-            frames[first + (k * stride)].CopyTo(packed, k * size);
-        }
-        return packed;
+        var slope = Math.Max(diff[at - 1], diff[at + 1]) - diff[at];
+        return slope <= 1e-9 ? 0 : Math.Clamp(0.5 * (diff[at - 1] - diff[at + 1]) / slope, -0.5, 0.5);
     }
 
     internal static (byte[] Frames, int Count) FitLoop(IReadOnlyList<byte[]> frames) => FitLoop(frames, frames);
