@@ -72,17 +72,15 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>Where answered ring uploads are logged; tests own it.</summary>
     internal Action<string> UploadLog { get; set; } = message => ServiceLog.Info(message);
 
-    /// <summary>Consecutive changed stills that count as a continuous stream (a live effect), not a user pick.</summary>
-    private const int StreamStreak = 2;
-
     /// <summary>A stream logs at most one upload per this interval, with a count of those it skipped.</summary>
     private const long StreamLogIntervalMs = 60_000;
 
-    /// <summary>A source that has not changed the ring for this long has settled; the stream is over.</summary>
-    private const long StreamSettleMs = 500;
-    private int _ringChangeStreak;
-    private long _ringChangeAt;
-    private long _tickNow;
+    /// <summary>
+    /// A changed still sent within this long of the previous still upload belongs to a continuous stream. A change after
+    /// a longer quiet period is a user pick and logs at once; the last upload of a stream logs once this long passes with no further one.
+    /// </summary>
+    private const long StreamWindowMs = 10_000;
+    private long _lastStillUploadAt;
     private string? _pendingUploadLog;
     private int _suppressedUploads;
     private long _lastUploadLogAt = -StreamLogIntervalMs;
@@ -255,12 +253,11 @@ public sealed class HydroShift2Aio : BackgroundService
         lock (_lock)
         {
             // A still is kept as its one frame and expanded to the vendor format when the upload is built.
-            if (_ring is not null && _ringStill == still && _ringFrames == frameCount && _ringInterval == intervalTicks && _ringLeds == ledCount && frames.SequenceEqual(_ring))
+            // A still has no animation, so its interval does not make two identical frames different.
+            if (_ring is not null && _ringStill == still && _ringFrames == frameCount && (still || _ringInterval == intervalTicks) && _ringLeds == ledCount && frames.SequenceEqual(_ring))
             {
                 return false;
             }
-            _ringChangeStreak = still ? (_tickNow - _ringChangeAt < StreamSettleMs ? _ringChangeStreak + 1 : 1) : 0;
-            _ringChangeAt = _tickNow;
             _ring = frames.ToArray();
             _ringStill = still;
             _ringLeds = ledCount;
@@ -298,7 +295,6 @@ public sealed class HydroShift2Aio : BackgroundService
 
     internal void Tick(long now)
     {
-        _tickNow = now;
         if (!_hub.IsConnected)
         {
             // Cleared even while the dongle owns the unit, so a reconnect starts without a hold.
@@ -323,6 +319,7 @@ public sealed class HydroShift2Aio : BackgroundService
                 Array.Clear(_fanSeen);
             }
             _lastParamsAt = 0;
+            ReleaseUploadLog(now);
             if (_wasAvailable)
             {
                 OnDisconnected();
@@ -450,6 +447,7 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         if (!available)
         {
+            ReleaseUploadLog(now);
             _wirelessHeld = true;
             return;
         }
@@ -506,7 +504,7 @@ public sealed class HydroShift2Aio : BackgroundService
         string? settled = null;
         lock (_lock)
         {
-            if (_pendingUploadLog is not null && !Streaming(now))
+            if (_pendingUploadLog is not null && now - _lastStillUploadAt >= StreamWindowMs)
             {
                 // The stream the last upload belonged to has settled, so that final upload is the one worth keeping.
                 settled = _pendingUploadLog;
@@ -536,7 +534,7 @@ public sealed class HydroShift2Aio : BackgroundService
             leds = _ringLeds;
             interval = _ringStill ? HydroShift2Protocol.StillIntervalTicks : _ringInterval;
             still = _ringStill;
-            streaming = Streaming(now);
+            streaming = still && _ringFresh && _lastStillUploadAt != 0 && now - _lastStillUploadAt < StreamWindowMs;
             _ringDirty = false;
             bypassed = now < _ringBackoffUntil;
             if (bypassed)
@@ -566,6 +564,7 @@ public sealed class HydroShift2Aio : BackgroundService
         _ringRefusedLogged = false;
         if (sent)
         {
+            _lastStillUploadAt = still ? now : 0;
             var line = DescribeUpload(ring, frames, leds, interval, Environment.TickCount64 - started, _driver.LastRingCompressedBytes);
             if (!streaming || now - _lastUploadLogAt >= StreamLogIntervalMs)
             {
@@ -597,7 +596,21 @@ public sealed class HydroShift2Aio : BackgroundService
         }
     }
 
-    private bool Streaming(long now) => _ringStill && _ringChangeStreak >= StreamStreak && now - _ringChangeAt < StreamSettleMs;
+    /// <summary>The unit went away or the wireless link took it: the held line describes an upload that did happen, so it is logged now and a later session starts a fresh stream.</summary>
+    private void ReleaseUploadLog(long now)
+    {
+        string? held;
+        lock (_lock)
+        {
+            held = _pendingUploadLog;
+            _lastStillUploadAt = 0;
+            _suppressedUploads = held is null ? 0 : _suppressedUploads - 1;
+        }
+        if (held is not null)
+        {
+            LogUpload(held, now);
+        }
+    }
 
     private void LogUpload(string line, long now)
     {

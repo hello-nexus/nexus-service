@@ -473,34 +473,43 @@ public class HydroShift2Tests : IDisposable
         Assert.Matches(@"ring upload answered: 30 frames x 96 LEDs, interval 100, \d+ B, \d+ ms, first LED ring #FE0000 fan1 #FE0000 fan2 #FE0000 fan3 #FE0000", line);
     }
 
-    [Fact]
-    public void A_continuous_stream_of_stills_logs_about_once_a_minute_and_a_pick_after_it_still_logs()
+    // Drives a source that changes the ring at its own pace for a while, ticking the loop at its own cadence.
+    private static long Stream(HydroShift2Aio aio, long now, long runMs, long changeEveryMs)
     {
-        var (aio, _) = Attached();
-        var lines = new List<string>();
-        aio.UploadLog = lines.Add;
-        long now = 10_000;
-        aio.Tick(now);
         var shade = 0;
-        // 15 minutes of a live effect: the source changes on every writer tick, 10 ticks per 100 ms.
-        for (; now < 10_000 + 15 * 60_000; now += 100)
+        for (var end = now + runMs; now < end; now += 100)
         {
-            for (int i = 0; i < 3; i++)
+            if ((now - (end - runMs)) % changeEveryMs == 0)
             {
                 aio.SetRing(Solid((byte)(++shade % 250), 1, 2));
             }
             aio.Tick(now);
         }
+        return now;
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(700)]
+    [InlineData(1_000)]
+    [InlineData(2_000)]
+    [InlineData(5_000)]
+    public void A_continuous_source_of_stills_stays_bounded_whatever_its_pace_and_a_pick_after_it_still_logs(long changeEveryMs)
+    {
+        var (aio, _) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.Tick(10_000);
+
+        var now = Stream(aio, 10_000, 15 * 60_000, changeEveryMs);
 
         Assert.InRange(lines.Count, 1, 20);
         Assert.Contains(lines.Skip(1), l => l.Contains("earlier stream uploads not logged"));
 
         var before = lines.Count;
-        // The user picks a static colour: one change, then the source is unchanged.
         aio.SetRing(Solid(0, 200, 0));
-        for (int i = 0; i < 40; i++)
+        for (int i = 0; i < 150; i++)
         {
-            aio.SetRing(Solid(0, 200, 0));
             now += 100;
             aio.Tick(now);
         }
@@ -510,9 +519,60 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
-    public void Every_user_change_logs_even_back_to_back()
+    public void A_pick_after_a_quiet_period_logs_at_once()
     {
         var (aio, _) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.Tick(10_000);
+
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        Assert.Single(lines);
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(40_000);
+        Assert.Equal(2, lines.Count);
+        aio.SetRing(Solid(0, 0, 255));
+        aio.Tick(70_000);
+        Assert.Equal(3, lines.Count);
+    }
+
+    [Fact]
+    public void Two_picks_closer_together_than_the_gate_both_upload_and_both_end_up_logged()
+    {
+        var (aio, pipe) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.Tick(10_000);
+
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(10_400);
+        aio.Tick(12_200);
+        Assert.Equal(2, Uploads(pipe).Count);
+
+        for (var t = 12_300L; t < 40_000; t += 100)
+        {
+            aio.Tick(t);
+        }
+
+        Assert.Equal(2, lines.Count);
+        Assert.Contains("first LED ring #FF0000", lines[0]);
+        Assert.Contains("first LED ring #00FF00", lines[1]);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_held_upload_line_is_written_when_the_unit_goes_away_and_never_after_a_reconnect(bool wirelessTakeover)
+    {
+        var owned = false;
+        var driver = new HydroShift2LcdDriver();
+        var hub = new BulkPanelHub(driver);
+        var pipe = new FirmwarePipe();
+        Assert.True(hub.Attach(pipe, null));
+        var aio = new HydroShift2Aio(hub, driver, _ => owned);
         var lines = new List<string>();
         aio.UploadLog = lines.Add;
         aio.Tick(10_000);
@@ -520,10 +580,51 @@ public class HydroShift2Tests : IDisposable
         aio.Tick(10_100);
         aio.SetRing(Solid(0, 255, 0));
         aio.Tick(12_200);
-        aio.SetRing(Solid(0, 0, 255));
-        aio.Tick(14_300);
+        Assert.Single(lines);
 
+        if (wirelessTakeover)
+        {
+            owned = true;
+            aio.Tick(12_400);
+        }
+        else
+        {
+            hub.Detach();
+            aio.Tick(12_400);
+        }
+
+        Assert.Equal(2, lines.Count);
+        Assert.Contains("first LED ring #00FF00", lines[1]);
+
+        if (wirelessTakeover)
+        {
+            owned = false;
+        }
+        else
+        {
+            Assert.True(hub.Attach(pipe, null));
+        }
+        for (var t = 13_000L; t < 60_000; t += 100)
+        {
+            aio.Tick(t);
+        }
+
+        // The ring is sent again after the return, a fresh upload logged once, carrying nothing from before.
         Assert.Equal(3, lines.Count);
+        Assert.DoesNotContain(lines.Skip(1), l => l.Contains("not logged"));
+    }
+
+    [Fact]
+    public void Identical_stills_with_different_raw_intervals_do_not_upload_twice()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+
+        Assert.True(aio.SetRingAnimation(Solid(255, 0, 0), 1, 1));
+        Assert.False(aio.SetRingAnimation(Solid(255, 0, 0), 1, 37));
+        aio.Tick(20_000);
+
+        Assert.Single(Uploads(pipe));
     }
 
     [Fact]
