@@ -30,7 +30,7 @@ internal interface IRyujinUploadLink
 
 internal enum RyujinUploadAbort { None, Cancelled, ControlOff, DeviceFailure }
 
-internal sealed record RyujinUploadResult(bool Ok, string Message, int Chunks, double TotalMs, RyujinUploadAbort Abort = RyujinUploadAbort.None);
+internal sealed record RyujinUploadResult(bool Ok, string Message, int Chunks, double TotalMs, RyujinUploadAbort Abort = RyujinUploadAbort.None, bool Erased = false);
 
 /// <summary>
 /// Sends one AVI as fast as the device acknowledges it, and repeats it paced like Armoury Crate when that

@@ -35,6 +35,10 @@ public static partial class DevicesRoutes
                 return Results.BadRequest(ApiResponse.Fail("pick a picture or GIF first"));
             }
             store.Update(s => ApplyRyujinDisplay(s.Devices.RyujinDisplay, body));
+            if (body.Brightness is not null)
+            {
+                hub.NoteBrightnessRequest();
+            }
             hub.Wake.Release();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
@@ -53,10 +57,12 @@ public static partial class DevicesRoutes
             {
                 limit.MaxRequestBodySize = RyujinMediaBodyLimit;
             }
-            if (!hub.IsConnected)
+            if (RefuseMediaPick(hub) is { } refused)
             {
-                return Results.Json(ApiResponse.Fail("Connect the cooler and turn on Nexus Control before choosing a picture or GIF"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+                return refused;
             }
+            // One read for the encode profile and the record of which cooler the pick is for.
+            int pid = hub.ProductId;
             if (hub.Upload.State == "uploading" || !RyujinMediaGate.Wait(0))
             {
                 return Results.Json(ApiResponse.Fail("A picture or GIF is already being processed"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
@@ -86,7 +92,7 @@ public static partial class DevicesRoutes
                 {
                     await input.ReadExactlyAsync(source, ctx.RequestAborted);
                 }
-                var profile = RyujinDisplayProfile.For(hub.ProductId);
+                var profile = RyujinDisplayProfile.For(pid);
                 var encoded = profile.IsWhite
                     ? await RyujinGifEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted)
                     : await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted);
@@ -124,7 +130,7 @@ public static partial class DevicesRoutes
                     var d = s.Devices.RyujinDisplay;
                     d.MediaName = name;
                     d.MediaSha = sha;
-                    d.MediaPid = hub.ProductId;
+                    d.MediaPid = pid;
                     d.UploadedSha = "";
                     d.UploadFailedSha = "";
                     d.ScreenMode = RyujinCoolingWorker.ModeImage;
@@ -139,6 +145,15 @@ public static partial class DevicesRoutes
             }
         }).DisableAntiforgery();
     }
+
+    /// <summary>The message the picker maps to its own translated text when no cooler is attached.</summary>
+    internal const string NoCoolerCode = "noCooler";
+
+    /// <summary>A pick is encoded for the attached model, so none can be taken without one.</summary>
+    internal static IResult? RefuseMediaPick(RyujinCoolingHub hub) =>
+        hub.IsConnected
+            ? null
+            : Results.Json(ApiResponse.Fail(NoCoolerCode), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
 
     private const string ReasonWrongCooler = "wrongCooler";
     private const long RyujinMediaBodyLimit = 50L * 1024 * 1024;

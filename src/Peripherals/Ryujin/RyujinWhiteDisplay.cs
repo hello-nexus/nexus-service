@@ -190,6 +190,7 @@ internal sealed class RyujinWhiteDisplay
     }
 
     private bool _inFile;
+    private bool _erased;
 
     /// <summary>Best effort: leaves the file operation, whatever state the transfer was in.</summary>
     private void CloseFile()
@@ -210,6 +211,7 @@ internal sealed class RyujinWhiteDisplay
     private RyujinUploadResult UploadCore(byte[] gif, int slot, uint nexusStoredKb, Action<int, int>? progress, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
+        _erased = false;
         int total = (gif.Length + RyujinWhiteProtocol.ChunkBytes - 1) / RyujinWhiteProtocol.ChunkBytes;
         _info($"[ryujin-upload] start model=\"{RyujinCoolingProtocol.ModelWhite}\" slot={slot} bytes={gif.Length} chunks={total} frame={RyujinWhiteProtocol.Width}x{RyujinWhiteProtocol.Height}");
         if (gif.Length is <= 0 or > RyujinWhiteProtocol.MaxFileBytes)
@@ -233,6 +235,8 @@ internal sealed class RyujinWhiteDisplay
             return Fail("select", 0, clock, "the cooler did not accept the file slot");
         }
         _inFile = true;
+        // From the begin command on, the slot's old file may be gone.
+        _erased = true;
         if (!Send(RyujinWhiteProtocol.EncodeFileBegin()) || !WaitReply(0x73))
         {
             return Fail("begin", 0, clock, "the cooler did not answer the begin command");
@@ -303,7 +307,7 @@ internal sealed class RyujinWhiteDisplay
         double totalMs = clock.Elapsed.TotalMilliseconds;
         _info(string.Create(CultureInfo.InvariantCulture,
             $"[ryujin-upload] done bytes={gif.Length} chunks={sent} total_ms={totalMs:0} ack_ms_avg_max={ackSum / Math.Max(1, sent):0.0}/{ackMax:0.0}"));
-        return new RyujinUploadResult(true, "ok", sent, totalMs);
+        return new RyujinUploadResult(true, "ok", sent, totalMs, Erased: true);
     }
 
     private bool ReadDisk(out uint totalKb, out uint freeKb)
@@ -421,6 +425,6 @@ internal sealed class RyujinWhiteDisplay
     {
         _warn($"[ryujin-upload] failed step={step} chunks_sent={sent} total_ms={clock.Elapsed.TotalMilliseconds:0} reason={message}; last reports: {string.Join(" | ", _trace)}");
         _trace.Clear();
-        return new RyujinUploadResult(false, message, sent, clock.Elapsed.TotalMilliseconds, abort);
+        return new RyujinUploadResult(false, message, sent, clock.Elapsed.TotalMilliseconds, abort, _erased);
     }
 }

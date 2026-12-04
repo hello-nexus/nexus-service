@@ -203,7 +203,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     // Targets that failed this session; each is tried again only for a different target or a new session.
     private string _failedPlay = "";
-    private int? _failedBrightness;
+    private bool _brightnessPending;
 
     /// <summary>
     /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
@@ -219,7 +219,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         _appliedMode = ModeDefault;
         _failedPlay = "";
-        _failedBrightness = null;
+        _brightnessPending = false;
         var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn);
         var status = white.ReadStatus();
         if (status is null)
@@ -235,19 +235,14 @@ public sealed class RyujinCoolingWorker : BackgroundService
             ServiceLog.Info($"[asus-ryujin-cooling] firmware {firmware}");
         }
         int onScreen = RyujinWhiteProtocol.Brightness(status);
-        _hub.ReadBackBrightness = onScreen;
         if (onScreen is >= RyujinMonitorProtocol.MinBrightness and <= RyujinMonitorProtocol.MaxBrightness)
         {
-            // The screen's own setting is the truth; nothing is written at connect.
-            _appliedBrightness = onScreen;
-            if (onScreen != stored.Brightness)
-            {
-                _store.Update(s => s.Devices.RyujinDisplay.Brightness = onScreen);
-            }
+            // Shown as the screen's brightness; the setting is the user's and nothing is written at connect.
+            _hub.ReadBackBrightness = onScreen;
         }
         else
         {
-            ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports brightness {onScreen}; left as found until the user sets one");
+            ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports brightness {onScreen}, outside the range Nexus sets; not shown as its setting");
         }
         return true;
     }
@@ -319,26 +314,34 @@ public sealed class RyujinCoolingWorker : BackgroundService
         return false;
     }
 
-    /// <summary>White Edition: a brightness change is a read, one write of the changed bytes, and a read-back.</summary>
+    /// <summary>
+    /// White Edition: one user request is one attempt, a read, a write of the changed bytes and a read-back. The
+    /// write is skipped when the screen already reports the wanted value, and a failed attempt waits for the next request.
+    /// </summary>
     private void ApplyWhiteBrightness(RyujinDisplaySettings wanted)
     {
-        if (_whiteHid is not { } white || wanted.Brightness == _appliedBrightness || wanted.Brightness == _failedBrightness)
+        if (_whiteHid is not { } white)
         {
             return;
         }
-        var result = white.SetBrightness(wanted.Brightness, out int? actual);
+        if (_hub.TakeBrightnessRequest())
+        {
+            _brightnessPending = true;
+        }
+        if (!_brightnessPending)
+        {
+            return;
+        }
+        _brightnessPending = false;
+        if (_hub.ReadBackBrightness == wanted.Brightness)
+        {
+            return;
+        }
+        white.SetBrightness(wanted.Brightness, out int? actual);
         if (actual is { } reported)
         {
             _hub.ReadBackBrightness = reported;
         }
-        if (result == RyujinWhiteWrite.Failed)
-        {
-            _failedBrightness = wanted.Brightness;
-            return;
-        }
-        // A write the cooler took but the screen did not keep is not retried; the state shows what it reports.
-        _appliedBrightness = wanted.Brightness;
-        _failedBrightness = null;
     }
 
     /// <summary>
@@ -396,7 +399,23 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private uint NexusStoredKb()
     {
         var d = _store.Load().Devices.RyujinDisplay;
-        return d.StoredPid == _hub.ProductId && d.StoredBytes > 0 ? (uint)((d.StoredBytes + 1023) / 1024) : 0;
+        return d.StoredPid == _hub.ProductId && d.StoredFileSlot == PlaySlot() && d.StoredBytes > 0 ? (uint)((d.StoredBytes + 1023) / 1024) : 0;
+    }
+
+    /// <summary>
+    /// After an upload that may have erased the slot and did not finish, the file Nexus had there is gone: the
+    /// record of it is cleared so the next free-space check does not count it.
+    /// </summary>
+    private void ForgetStoredFile()
+    {
+        _store.Update(s =>
+        {
+            var d = s.Devices.RyujinDisplay;
+            d.StoredBytes = 0;
+            d.StoredPid = 0;
+            d.StoredFileSlot = 0;
+            d.UploadedSha = "";
+        });
     }
 
     private int PlaySlot()
@@ -433,6 +452,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         catch (Exception ex)
         {
+            if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+            {
+                // Whether the erase ran is unknown.
+                ForgetStoredFile();
+            }
             RecordFailure(sha, $"{ex.GetType().Name}: {ex.Message}");
             return false;
         }
@@ -527,6 +551,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         if (!result.Ok)
         {
+            if (profile.IsWhite && result.Erased)
+            {
+                ForgetStoredFile();
+            }
             switch (result.Abort)
             {
                 case RyujinUploadAbort.ControlOff:
@@ -544,6 +572,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         int storedPid = _hub.ProductId;
+        int storedSlot = PlaySlot();
         _store.Update(s =>
         {
             s.Devices.RyujinDisplay.UploadedSha = sha;
@@ -552,6 +581,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 s.Devices.RyujinDisplay.StoredBytes = avi.Length;
                 s.Devices.RyujinDisplay.StoredPid = storedPid;
+                s.Devices.RyujinDisplay.StoredFileSlot = storedSlot;
             }
         });
         _hub.Upload = new RyujinUploadState("done", total, total, result.Message);

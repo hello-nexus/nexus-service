@@ -2616,6 +2616,9 @@ public sealed class RyujinDisplaySettings
     /// <summary>Product id of the cooler <see cref="StoredBytes"/> was stored on.</summary>
     public int StoredPid { get; set; }
 
+    /// <summary>The slot <see cref="StoredBytes"/> was stored in.</summary>
+    public int StoredFileSlot { get; set; }
+
     /// <summary>Product id of the White Edition on which Nexus switched the screen to its stored GIF and has not put the built-in animation back; 0 when none.</summary>
     public int ImageModePid { get; set; }
 }
