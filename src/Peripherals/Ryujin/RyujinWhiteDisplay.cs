@@ -19,7 +19,6 @@ internal sealed class RyujinWhiteDisplay
 {
     private const int TraceLength = 16;
     private const int ReadSliceMs = 250;
-    private const int HeadroomKb = 512;
     private const int ReportHexBytes = 16;
 
     private readonly IRyujinUploadLink _link;
@@ -75,14 +74,15 @@ internal sealed class RyujinWhiteDisplay
     /// Changes the brightness and nothing else: reads the status, writes it back with only the brightness bytes
     /// changed, then reads it again and compares. A read-back that differs is logged with both reports.
     /// </summary>
-    public RyujinWhiteWrite SetBrightness(int percent, out int actual)
+    public RyujinWhiteWrite SetBrightness(int percent, out int? actual)
     {
-        actual = percent;
+        actual = null;
         var before = ReadStatus();
         if (before is null)
         {
             return RyujinWhiteWrite.Failed;
         }
+        actual = RyujinWhiteProtocol.Brightness(before);
         var write = RyujinWhiteProtocol.EncodeDisplayStatusWrite(before, percent);
         Drain();
         if (!Send(write))
@@ -99,9 +99,9 @@ internal sealed class RyujinWhiteDisplay
         {
             return RyujinWhiteWrite.Failed;
         }
+        actual = RyujinWhiteProtocol.Brightness(after);
         if (!RyujinWhiteProtocol.StatusMatches(write, after))
         {
-            actual = RyujinWhiteProtocol.Brightness(after);
             _warn($"[asus-ryujin-cooling] display status read-back differs from the write: wrote {Hex(write)}, read {Hex(after)}");
             return RyujinWhiteWrite.Mismatch;
         }
@@ -109,22 +109,21 @@ internal sealed class RyujinWhiteDisplay
         return RyujinWhiteWrite.Ok;
     }
 
-    /// <summary>Reads and logs the display mode the cooler is in (<c>EC D0</c>) without changing it; null when it does not answer.</summary>
-    public (byte Mode, byte Arg1, byte Arg2)? ReadMode()
+    /// <summary>Logs the display mode the cooler is in (<c>EC D0</c>) without changing it. What its bytes mean is inferred, so nothing acts on them.</summary>
+    public void LogMode()
     {
         Drain();
         if (!Send(RyujinWhiteProtocol.EncodeDisplayModeRead()))
         {
-            return null;
+            return;
         }
         var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x50, ReplyTimeoutMs);
         if (reply is not null && RyujinWhiteProtocol.TryParseDisplayMode(reply, out byte mode, out byte a, out byte b))
         {
             _info($"[asus-ryujin-cooling] display mode left as found: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply)}");
-            return (mode, a, b);
+            return;
         }
         Fail("display mode read (EC D0) got no EC 50 reply");
-        return null;
     }
 
     /// <summary>Reads the firmware string (<c>EC 82</c>); null when the cooler gives none.</summary>
@@ -166,17 +165,19 @@ internal sealed class RyujinWhiteDisplay
     // ---- stored GIF upload ----
 
     /// <summary>
-    /// The vendor app's sequence: disk info, select the slot, begin and wait for the erase event, read the free
-    /// space again (the erase may have freed a file Nexus put there earlier), declare the size and wait for its
-    /// reply, then chunks with an <c>EE 14</c> after each, commit and wait for its event, and a last disk read to
-    /// see the free space drop. Nothing else goes out on HID during the transfer. Once the begin command is sent,
-    /// every exit, an exception included, sends the end command.
+    /// The vendor app's sequence: disk info, select the slot, begin and wait for the erase event, declare the size
+    /// and wait for its reply, then chunks with an <c>EE 14</c> after each, commit and wait for its event, and a
+    /// last disk read. The file must fit in the free space plus the file Nexus itself stored in this slot
+    /// (<paramref name="nexusStoredKb"/>, 0 when the slot is not known to hold one), checked before anything is
+    /// erased; the upload succeeded only when the commit event arrived and the free space then reads lower than
+    /// it did before. Nothing else goes out on HID during the transfer. Once the begin command is sent, every
+    /// exit, an exception included, sends the end command.
     /// </summary>
-    public RyujinUploadResult Upload(byte[] gif, int slot, Action<int, int>? progress, CancellationToken ct)
+    public RyujinUploadResult Upload(byte[] gif, int slot, uint nexusStoredKb, Action<int, int>? progress, CancellationToken ct)
     {
         try
         {
-            return UploadCore(gif, slot, progress, ct);
+            return UploadCore(gif, slot, nexusStoredKb, progress, ct);
         }
         finally
         {
@@ -206,7 +207,7 @@ internal sealed class RyujinWhiteDisplay
         }
     }
 
-    private RyujinUploadResult UploadCore(byte[] gif, int slot, Action<int, int>? progress, CancellationToken ct)
+    private RyujinUploadResult UploadCore(byte[] gif, int slot, uint nexusStoredKb, Action<int, int>? progress, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
         int total = (gif.Length + RyujinWhiteProtocol.ChunkBytes - 1) / RyujinWhiteProtocol.ChunkBytes;
@@ -220,7 +221,12 @@ internal sealed class RyujinWhiteDisplay
         {
             return Fail("disk info", 0, clock, "no disk info, stopping before any write");
         }
-        _info($"[ryujin-upload] disk info total_kb={totalKb} free_kb={freeBefore}");
+        _info($"[ryujin-upload] disk info total_kb={totalKb} free_kb={freeBefore} nexus_file_kb={nexusStoredKb}");
+        long fileKb = (gif.Length + 1023) / 1024;
+        if (fileKb > (long)freeBefore + nexusStoredKb)
+        {
+            return Fail("space", 0, clock, $"not enough free space on the cooler ({freeBefore} KB free, file is {fileKb} KB); nothing was erased");
+        }
 
         if (!Send(RyujinWhiteProtocol.EncodeSelectFile(slot)) || !WaitReply(0x72))
         {
@@ -236,16 +242,6 @@ internal sealed class RyujinWhiteDisplay
         {
             string why = begun is null ? "no erase event (EE 13)" : $"the slot is not ready (EE 13 {begun.Value.Status:X2} {begun.Value.Arg:X2})";
             return Fail("erase", 0, clock, why);
-        }
-        // Read after the erase: a file Nexus stored here earlier is gone, so this is the space the new file gets.
-        if (!ReadDisk(out _, out uint freeBefore2))
-        {
-            return Fail("disk info", 0, clock, "the free space could not be read after the erase");
-        }
-        freeBefore = freeBefore2;
-        if (gif.Length / 1024.0 > (double)freeBefore - HeadroomKb)
-        {
-            return Fail("space", 0, clock, $"not enough free space on the cooler ({freeBefore} KB free, file is {(gif.Length + 1023) / 1024} KB)");
         }
         if (!Send(RyujinWhiteProtocol.EncodeStoredSize(gif.Length)))
         {
@@ -300,7 +296,7 @@ internal sealed class RyujinWhiteDisplay
             return Fail("verify", sent, clock, "the free space could not be read after the upload");
         }
         _info($"[ryujin-upload] free space {freeBefore} KB -> {freeAfter} KB");
-        if (freeAfter >= freeBefore)
+        if (freeAfter >= (long)freeBefore + nexusStoredKb)
         {
             return Fail("verify", sent, clock, "the free space did not drop, so the file was not stored");
         }

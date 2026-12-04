@@ -1,4 +1,5 @@
 using Nexus.Service.Devices.Detection;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Peripherals.Ryujin;
 
@@ -20,6 +21,9 @@ internal sealed record RyujinDisplayProfile(string Key, int Width, int Height, s
     public string MediaFileName => "media." + Container;
 
     public static RyujinDisplayProfile For(int productId) => productId == RyujinCoolingProtocol.ProductIdWhite ? White : Extreme;
+
+    /// <summary>The product id the picked file was encoded for; a pick made before it was recorded was for the Extreme.</summary>
+    public static int MediaPid(RyujinDisplaySettings settings) => settings.MediaPid == 0 ? RyujinCoolingProtocol.ProductId : settings.MediaPid;
 
     /// <summary>
     /// The model in use: the attached one, else the one the bus shows (the Extreme first, as the worker probes).
