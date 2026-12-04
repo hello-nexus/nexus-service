@@ -789,7 +789,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _healthAirMax = Math.Max(_healthAirMax, _hub.RecentAirSends());
         }
         if (nowMs < _healthNextLogMs) return;
-        var rx = _hub.Reception.Take(Environment.TickCount64);
+        var rx = _hub.TakeReception();
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {

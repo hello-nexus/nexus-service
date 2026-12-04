@@ -252,11 +252,11 @@ public static partial class Slv3Routes
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
-        // POST /devices/lianli-wireless/identify - a chain we drive flashes through its streamed frames for a fixed
-        // time, then its effect resumes; RF_Select has no known end, so it only serves a chain with no effect of ours.
-        app.MapPost("/devices/lianli-wireless/identify", (Slv3MacRequest body, Slv3Hub hub, Nexus.Service.Lighting.Slv3LightingDeviceProvider lighting) =>
+        // POST /devices/lianli-wireless/identify - the chain flashes through its streamed frames for a fixed time, then
+        // its effect resumes. RF_Select is not used: the host has no command that ends it.
+        app.MapPost("/devices/lianli-wireless/identify", (Slv3MacRequest body, Nexus.Service.Lighting.Slv3LightingDeviceProvider lighting) =>
         {
-            if (!lighting.IdentifyChain(body.Mac, IdentifyFlashMs) && !hub.Identify(body.Mac))
+            if (!lighting.IdentifyChain(body.Mac, IdentifyFlashMs))
             {
                 return Results.Json(ApiResponse.Fail("fan not found"), AppJsonContext.Default.ApiResponse);
             }

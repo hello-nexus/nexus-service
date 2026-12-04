@@ -770,7 +770,10 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     internal Slv3LinkDiag Diag { get; } = new();
-    internal Slv3ReceptionHealth Reception { get; } = new();
+    private Slv3ReceptionHealth Reception { get; } = new();
+
+    /// <summary>Reception counters since the previous call, on the hub clock the polls were stamped with.</summary>
+    internal Slv3ReceptionHealth.Summary TakeReception() => Reception.Take(_nowMs());
 
     private readonly Nexus.Service.Lighting.LcdLockState? _diagLockState;
 
