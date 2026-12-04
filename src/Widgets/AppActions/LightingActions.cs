@@ -41,6 +41,14 @@ public static class LightingActions
             {
                 mode = Nexus.Service.Lighting.SimplePatternMigration.Normalize(Nexus.Service.Lighting.RemovedSyncModes.Normalize(mode));
                 l.SetSync(mode);
+                // SetSync only stores the mode. Start it through the same path a
+                // profile switch uses so the running engine follows the setting.
+                Nexus.Service.Lifecycle.LiveEngineSync.ApplyLighting(services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(), l);
+            }
+            var hub = services.GetService<Nexus.Service.Sockets.MultiplexHub>();
+            if (hub is not null)
+            {
+                Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             }
             return Task.FromResult<JsonElement?>(Ack(true, applied: mode));
         });

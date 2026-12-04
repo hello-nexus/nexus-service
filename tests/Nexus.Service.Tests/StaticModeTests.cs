@@ -68,6 +68,7 @@ public class StaticModeTests : IDisposable
         Nexus.Service.Widgets.AppActions.LightingActions.RegisterAll(registry);
         var services = new ServiceCollection()
             .AddSingleton<ILightingProvider>(_provider)
+            .AddSingleton<IConfigStore>(_store)
             .BuildServiceProvider();
         Assert.True(registry.TryGet("lighting.setMode", out var handler));
 
@@ -75,6 +76,49 @@ public class StaticModeTests : IDisposable
 
         Assert.Equal("static", _store.Load().Lighting.Sync);
         Assert.Equal("static", result!.Value.GetProperty("applied").GetString());
+    }
+
+    private async Task<JsonElement?> SetModeAsync(string mode, bool seedColor = false)
+    {
+        var registry = new Nexus.Service.Widgets.AppActionRegistry();
+        Nexus.Service.Widgets.AppActions.LightingActions.RegisterAll(registry);
+        var services = new ServiceCollection()
+            .AddSingleton<ILightingProvider>(_provider)
+            .AddSingleton<IConfigStore>(_store)
+            .BuildServiceProvider();
+        if (seedColor)
+        {
+            Assert.True(registry.TryGet("lighting.setColor", out var color));
+            await color(services, new Dictionary<string, JsonElement> { ["hex"] = JsonDocument.Parse("\"#FF0000\"").RootElement }, CancellationToken.None);
+        }
+        Assert.True(registry.TryGet("lighting.setMode", out var handler));
+        return await handler(services, new Dictionary<string, JsonElement> { ["mode"] = JsonDocument.Parse($"\"{mode}\"").RootElement }, CancellationToken.None);
+    }
+
+    [Theory]
+    [InlineData("rainbow")]
+    [InlineData("static")]
+    public async Task The_set_mode_app_action_switches_the_running_effect_after_set_color(string mode)
+    {
+        await SetModeAsync(mode, seedColor: true);
+
+        Assert.Equal(mode, _provider.GetSync());
+        Assert.NotEqual("none", _engine.CurrentEffectName);
+        if (mode == "rainbow")
+        {
+            Assert.Equal("rainbow", _engine.CurrentEffectName);
+        }
+    }
+
+    [Fact]
+    public async Task The_set_mode_app_action_none_stops_the_running_effect()
+    {
+        await SetModeAsync("rainbow", seedColor: true);
+
+        await SetModeAsync("none");
+
+        Assert.Equal("none", _engine.CurrentEffectName);
+        Assert.Equal("none", _store.Load().Lighting.Sync);
     }
 
     [Fact]
