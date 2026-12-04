@@ -100,6 +100,9 @@ Props are listed as name, then =values for an enum, =kind otherwise; * marks a r
 - Tabs(tabs*=TabsTab[], value*, fullWidth=boolean, ariaLabel; events onChange): A tab strip for switching between views inside a tile. It scrolls with arrows when narrow. For a page header use `ViewHeader`.
 - Calendar(month=CalendarMonth, selected, weekStart=number, min, max; events onPick, onMonthChange): A month grid with header arrows and a year view. Days are `YYYY-MM-DD` strings.
 - Brush(domain*=[number, number], range=[number, number], silhouette=BrushPoint[], minWindowMs=number, ariaLabel, edgeLabels=boolean, height=number; events onInput, onChange): A strip to pan, resize and zoom a window of a time domain. Pairs with a `Chart` in axis mode.
+- DatePicker(value*, min, max, ariaLabel; events onChange): A date field with a month popup, kept inside the tile. Days are `YYYY-MM-DD` strings.
+- EmojiPicker(value, searchable=boolean; events onSelect): A grid of native emoji in categories, with optional search.
+- TimezonePicker(value*; events onChange): A searchable list of IANA time zones, with a system zone entry.
 
 ### Composites hosted natively
 - WorldClock(highlightTz): The native day and night world map with a city list.
@@ -110,6 +113,7 @@ Props are listed as name, then =values for an enum, =kind otherwise; * marks a r
 - Collapsible(title*, open*=boolean, right, compact=boolean; events onToggle) takes children: A collapsible section header. Controlled: hold `open` and flip it from `onToggle`.
 - Tooltip(body*, title, side=top|bottom|left|right) takes children: A hover and focus tooltip around one child.
 - PromptDialog(open*=boolean, title*, message, placeholder, initialValue, maxLength=number, confirmLabel, cancelLabel, required=boolean, charset=any|digits|identifier, error; events onValueChange, onConfirm, onCancel): The native one-line text prompt. `open` is controlled by the app; set `error` to reject a confirm.
+- Popover(open*=boolean, trigger*=node, placement=bottom-start|bottom-end|right-start|right-end|top-start|top-end|left-start, ariaLabel, grow=boolean; events onClose) takes children: A card shown beside the `trigger` prop while `open`, kept inside the tile. Its children are the card content.
 
 ICON NAMES (lowercase, for every icon prop)
 activity alert-circle app-window arrow-down arrow-down-right arrow-left arrow-right arrow-up arrow-up-right battery battery-charging battery-low bell bitcoin bluetooth bookmark calendar camera cart chart check check-circle chevron-down chevron-left chevron-right chevron-up clock cloud cloud-drizzle cloud-fog cloud-lightning cloud-moon cloud-rain cloud-rain-wind cloud-snow cloud-sun coffee coins copy cpu dollar download droplet dumbbell edit external-link eye eye-off fan file film filter flag flame folder gamepad gauge globe hand-helping hard-drive hash headphones heart help-circle home hourglass image info key laptop leaf life-buoy lightbulb line-chart link list lock mail map-pin memory menu message-circle mic mic-off minus monitor monitor-pc moon more music navigation news package-open palette pause phone pie-chart play plug plus power radio refresh rocket rotate-ccw save search server settings share shield skip-back skip-forward smartphone snowflake sparkles square star sticker sun sunrise sunset tag thermometer timer trash trending-down trending-up trophy tv umbrella unlock upload user users video volume volume-off warning wifi wifi-off wind wrench x x-circle zap zoom-in
