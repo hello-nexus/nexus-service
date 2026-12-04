@@ -100,7 +100,14 @@ public static class ProfileSharing
                 target.Lighting = source.Lighting;
                 break;
             case Cooling:
-                target.Cooling = source.Cooling;
+                // The four Dashboard-owned fields live inside Cooling but follow Dashboard sharing,
+                // so the target keeps its own. The clone also keeps target and source from aliasing one object.
+                var cooling = source.Cooling.ShallowClone();
+                cooling.FanChannelOrder = target.Cooling.FanChannelOrder;
+                cooling.PreferredCpuTempSensorId = target.Cooling.PreferredCpuTempSensorId;
+                cooling.PreferredGpuTempSensorId = target.Cooling.PreferredGpuTempSensorId;
+                cooling.PreferredGpuId = target.Cooling.PreferredGpuId;
+                target.Cooling = cooling;
                 break;
             case Theme:
                 // ResolvedThemeMode is the host OS theme, not profile content.
@@ -111,7 +118,7 @@ public static class ProfileSharing
                 target.Theme.ResolvedThemeMode = hostTheme;
                 break;
             case Dashboard:
-                target.Monitoring = source.Monitoring;
+                target.Monitoring = source.Monitoring.ShallowClone().WithMachineFieldsFrom(target.Monitoring);
                 target.Cooling.FanChannelOrder = source.Cooling.FanChannelOrder;
                 target.Cooling.PreferredCpuTempSensorId = source.Cooling.PreferredCpuTempSensorId;
                 target.Cooling.PreferredGpuTempSensorId = source.Cooling.PreferredGpuTempSensorId;
@@ -158,13 +165,20 @@ public static class ProfileSharing
                 target.Lighting = new LightingSettings { FreeRotationLayouts = true };
                 break;
             case Cooling:
-                target.Cooling = new CoolingSettings();
+                var dashboardFields = target.Cooling;
+                target.Cooling = new CoolingSettings
+                {
+                    FanChannelOrder = dashboardFields.FanChannelOrder,
+                    PreferredCpuTempSensorId = dashboardFields.PreferredCpuTempSensorId,
+                    PreferredGpuTempSensorId = dashboardFields.PreferredGpuTempSensorId,
+                    PreferredGpuId = dashboardFields.PreferredGpuId,
+                };
                 break;
             case Theme:
                 target.Theme = new ThemeSettings { ResolvedThemeMode = target.Theme.ResolvedThemeMode };
                 break;
             case Dashboard:
-                target.Monitoring = new MonitoringSettings();
+                target.Monitoring = new MonitoringSettings().WithMachineFieldsFrom(target.Monitoring);
                 target.Cooling.FanChannelOrder = null;
                 target.Cooling.PreferredCpuTempSensorId = null;
                 target.Cooling.PreferredGpuTempSensorId = null;

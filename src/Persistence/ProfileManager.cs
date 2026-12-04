@@ -649,14 +649,17 @@ public sealed partial class ProfileManager : IDisposable
     /// account's profiles - callers must archive first via
     /// <see cref="ArchiveLibrary"/>. An empty set falls back to a fresh
     /// Default profile so the service never ends up with zero profiles.
-    /// PrimaryProfileId/SharedCategories are reset since they may reference
-    /// profile ids that no longer exist.
+    /// PrimaryProfileId is reset since it may reference a profile id that no
+    /// longer exists. A shared category stays shared only when every incoming
+    /// profile already holds an identical value for it (see
+    /// <see cref="SurvivingSharedCategories"/>), so no incoming data is overwritten.
     /// </summary>
     internal void ReplaceLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles)
     {
         string activeAfter;
         lock (_lock)
         {
+            var sharedBefore = _store.Load().SharedCategories.ToList();
             foreach (var entry in _manifest.Profiles)
             {
                 var path = ProfileFilePath(entry.Id);
@@ -721,10 +724,11 @@ public sealed partial class ProfileManager : IDisposable
                 LoadProfileIntoSettings(_manifest.ActiveProfileId);
             }
 
+            var surviving = SurvivingSharedCategories(sharedBefore, profiles.Take(MaxProfiles).Select(p => p.Data).ToList());
             _store.Update(s =>
             {
                 s.PrimaryProfileId = _manifest.ActiveProfileId;
-                s.SharedCategories = new List<string>();
+                s.SharedCategories = surviving;
             });
             _dirty = false;
             activeAfter = _manifest.ActiveProfileId;
@@ -734,6 +738,37 @@ public sealed partial class ProfileManager : IDisposable
         catch (Exception ex) { Console.Error.WriteLine($"[profiles] library handler failed: {ex.Message}"); }
         ActiveProfileChanged?.Invoke(activeAfter);
         OnProfileSwitched?.Invoke();
+    }
+
+    /// <summary>
+    /// The categories of <paramref name="wanted"/> that every incoming profile already holds an
+    /// identical value for. When none survive, Device is kept if its values are identical.
+    /// </summary>
+    private static List<string> SurvivingSharedCategories(IReadOnlyList<string> wanted, IReadOnlyList<NexusSettings> incoming)
+    {
+        bool Identical(string category)
+        {
+            string? first = null;
+            foreach (var data in incoming)
+            {
+                var probe = new NexusSettings();
+                ProfileSharing.WriteCategory(probe, data, category);
+                var json = JsonSerializer.Serialize(probe, PersistenceJsonContext.Default.NexusSettings);
+                first ??= json;
+                if (json != first)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        var kept = wanted.Where(Identical).ToList();
+        if (kept.Count == 0 && Identical(ProfileSharing.Device))
+        {
+            kept.Add(ProfileSharing.Device);
+        }
+        return kept;
     }
 
     /// <summary>With Panels shared the imported file takes the live shared copy and the imported looks are returned for <see cref="MergeImportedPanels"/>; null when Panels is per-profile. Caller holds the lock.</summary>

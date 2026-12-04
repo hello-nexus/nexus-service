@@ -1275,6 +1275,8 @@ public sealed class KeebMacroKey
 
 public sealed class CoolingSettings
 {
+    internal CoolingSettings ShallowClone() => (CoolingSettings)MemberwiseClone();
+
     public double GlobalSpeedModifier { get; set; } = InstallDefaults.Cooling.GlobalSpeedModifier;
     public List<CurveDocument> Curves { get; set; } = new();
     /// <summary>True once first-run preset seeding has run. Distinguishes a
