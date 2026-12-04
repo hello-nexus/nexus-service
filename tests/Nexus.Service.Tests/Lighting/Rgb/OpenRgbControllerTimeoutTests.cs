@@ -430,5 +430,6 @@ public class OpenRgbControllerTimeoutTests
         await Task.Delay(200);
 
         Assert.DoesNotContain(OpenRgbProtocol.PacketId.RgbControllerUpdateLeds, daemon.Received);
+        Assert.Equal(0, controller.PushFailureBurst);
     }
 }

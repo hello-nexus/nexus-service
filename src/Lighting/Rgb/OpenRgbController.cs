@@ -53,6 +53,9 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     // Pushes already queued when the socket drops all fail; only the first is logged.
     private int _pushFailureBurst;
 
+    /// <summary>Pushes that failed since the last success; a frame dropped by a freeze is not one.</summary>
+    internal int PushFailureBurst => Volatile.Read(ref _pushFailureBurst);
+
     private sealed class Session
     {
         public required TcpClient Tcp { get; init; }
@@ -712,7 +715,8 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         }
         var bodyLen = body?.Length ?? 0;
         var total = OpenRgbProtocol.HeaderSize + bodyLen;
-        if (session.ExitRequested && packetId != OpenRgbProtocol.PacketId.NexusGracefulExit)
+        // Frames are not refused here: Frozen below drops them silently, as it does after a quiesce.
+        if (session.ExitRequested && !IsFrame(packetId) && packetId != OpenRgbProtocol.PacketId.NexusGracefulExit)
         {
             _sendLock.Release();
             throw new IOException("daemon is exiting");
