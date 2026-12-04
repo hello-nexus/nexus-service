@@ -448,7 +448,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
         var flatpakApp = LinuxBrowsers.FlatpakAppId(browser);
         var args = isFirefox
             ? FirefoxKioskArgs(url, PrepareFirefoxProfile(FirefoxProfileDir(deviceId, flatpakApp)), isY70)
-            : ChromiumKioskArgs(url, ProfileDir(deviceId, flatpakApp), displayId);
+            : ChromiumKioskArgs(url, ProfileDir(deviceId, flatpakApp), LinuxSession.ChromiumOzonePlatform(), isY70, a => PlaceOnOutput(a, displayId));
 
         var (file, wrapped) = LinuxSession.WrapSpawnAsSessionUser(browser, args);
         // No stream redirection: Chromium logs to stderr for its whole
@@ -500,19 +500,25 @@ public sealed class LinuxPanelKioskHost : IDisposable
         proc.Exited += (_, _) => _ = Task.Run(onExited);
     }
 
-    private List<string> ChromiumKioskArgs(string url, string profileDir, string displayId)
+    internal static List<string> ChromiumKioskArgs(string url, string profileDir, string? ozone, bool isY70, Action<List<string>>? placeOnOutput)
     {
         var args = new List<string>();
         // Follows the session: wayland forced on an X11 login kills the kiosk on
         // its first frame ("Failed to connect to Wayland display").
-        if (LinuxSession.ChromiumOzonePlatform() is { } ozone)
+        if (ozone is not null)
             args.Add($"--ozone-platform={ozone}");
         args.Add($"--app={url}");
+        // Chromium derives its window class from the executable or flatpak desktop id, so
+        // every Chromium window of one install shares it and the placement script cannot
+        // tell the kiosk from the user's own windows. --class overrides the Wayland app_id
+        // and the X11 class of every window of this process only.
+        if (isY70)
+            args.Add($"--class={LinuxKWinPanelPlacement.FirefoxClass}");
         // Place before --kiosk: the window manager fullscreens onto the monitor the
         // window already occupies. Matters most for the Y70 slot, which self-registers
         // its record from whatever viewport it lands on. On KDE-under-X11 the KWin
         // script also moves it, to the same output.
-        PlaceOnOutput(args, displayId);
+        placeOnOutput?.Invoke(args);
         // Client-requested fullscreen: KWin keeps it across the placement
         // script's move, while a compositor-set fullscreen on a normal Chromium
         // window is not honoured.

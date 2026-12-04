@@ -219,6 +219,30 @@ public class LinuxPanelKioskHostTests
     }
 
     [Fact]
+    public void ChromiumKioskArgs_Y70GetsTheClassTheKWinScriptAndHyprlandMatch()
+    {
+        var args = LinuxPanelKioskHost.ChromiumKioskArgs("http://localhost:9400/panel?token=t", "/p", "wayland", isY70: true, placeOnOutput: null);
+
+        Assert.Contains($"--class={LinuxKWinPanelPlacement.FirefoxClass}", args);
+        Assert.Contains("--ozone-platform=wayland", args);
+        Assert.Contains("--app=http://localhost:9400/panel?token=t", args);
+        Assert.Contains("--user-data-dir=/p", args);
+        Assert.True(args.IndexOf("--app=http://localhost:9400/panel?token=t") < args.IndexOf("--kiosk"));
+        Assert.Contains("nexus-panel-y70", LinuxKWinPanelPlacement.Script("DP-1"));
+        Assert.True(LinuxHyprlandPanelPlacement.IsPanelWindow(new HyprlandIpc.Client { Mapped = true, Class = LinuxKWinPanelPlacement.FirefoxClass }));
+    }
+
+    [Fact]
+    public void ChromiumKioskArgs_MonitorKioskCarriesNoY70Class()
+    {
+        var args = LinuxPanelKioskHost.ChromiumKioskArgs("u", "/p", null, isY70: false, placeOnOutput: a => a.Add("--window-position=0,0"));
+
+        Assert.DoesNotContain(args, a => a.StartsWith("--class=", StringComparison.Ordinal));
+        Assert.DoesNotContain(args, a => a.StartsWith("--ozone-platform", StringComparison.Ordinal));
+        Assert.Contains("--window-position=0,0", args);
+    }
+
+    [Fact]
     public void PrepareFirefoxProfile_WritesUserJsVerbatimAndClearsTheStaleLock()
     {
         if (OperatingSystem.IsWindows()) return;
