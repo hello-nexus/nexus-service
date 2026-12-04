@@ -21,8 +21,8 @@ internal static class LinuxKWinPanelPlacement
 {
     private const string PluginName = "nexus-panel-y70";
 
-    /// <summary>X11 WM_CLASS and Wayland app_id the Firefox Y70 kiosk is launched with.</summary>
-    internal const string FirefoxClass = "nexus-panel-y70";
+    /// <summary>X11 WM_CLASS and Wayland app_id the Y70 kiosk is launched with (Firefox family via --name/--class, Chromium family via --class).</summary>
+    internal const string PanelClass = "nexus-panel-y70";
 
     private const string ReportName = "org.nexus.PanelPlacement";
     private const string ReportPath = "/PanelPlacement";
@@ -366,7 +366,7 @@ internal static class LinuxKWinPanelPlacement
         var safe = new string(connector.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.').ToArray());
         return ScriptTemplate
             .Replace("__TARGET_OUTPUT__", safe, StringComparison.Ordinal)
-            .Replace("__FIREFOX_CLASS__", FirefoxClass, StringComparison.Ordinal);
+            .Replace("__PANEL_CLASS__", PanelClass, StringComparison.Ordinal);
     }
 
     // Chromium ignores --class on Wayland and prefixes its app_id with the
@@ -374,12 +374,12 @@ internal static class LinuxKWinPanelPlacement
     private const string ScriptTemplate = """
 const TARGET_OUTPUT = "__TARGET_OUTPUT__";
 const CHROMIUM_SUFFIX = "-localhost__panel-Default";
-const FIREFOX_CLASS = "__FIREFOX_CLASS__";
+const PANEL_CLASS = "__PANEL_CLASS__";
 const MIN_ASPECT = 3;
 
 function isPanel(w) {
   const c = String(w.resourceClass || "");
-  return c === FIREFOX_CLASS || c.endsWith(CHROMIUM_SUFFIX);
+  return c === PANEL_CLASS || c.endsWith(CHROMIUM_SUFFIX);
 }
 
 function targetOutput() {

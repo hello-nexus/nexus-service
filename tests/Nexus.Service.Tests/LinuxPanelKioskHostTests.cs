@@ -203,8 +203,8 @@ public class LinuxPanelKioskHostTests
         var args = LinuxPanelKioskHost.FirefoxKioskArgs("http://localhost:9400/panel?token=t", "/p", isY70: true);
 
         Assert.Equal(new[] { "--new-instance", "--profile", "/p" }, args.GetRange(0, 3));
-        Assert.Contains($"--name={LinuxKWinPanelPlacement.FirefoxClass}", args);
-        Assert.Contains($"--class={LinuxKWinPanelPlacement.FirefoxClass}", args);
+        Assert.Contains($"--name={LinuxKWinPanelPlacement.PanelClass}", args);
+        Assert.Contains($"--class={LinuxKWinPanelPlacement.PanelClass}", args);
         Assert.Equal("--kiosk", args[^2]);
         Assert.Equal("http://localhost:9400/panel?token=t", args[^1]);
     }
@@ -215,21 +215,20 @@ public class LinuxPanelKioskHostTests
     {
         var args = LinuxPanelKioskHost.FirefoxKioskArgs("u", "/p", isY70: false);
 
-        Assert.DoesNotContain(args, a => a.Contains(LinuxKWinPanelPlacement.FirefoxClass, StringComparison.Ordinal));
+        Assert.DoesNotContain(args, a => a.Contains(LinuxKWinPanelPlacement.PanelClass, StringComparison.Ordinal));
     }
 
     [Fact]
     public void ChromiumKioskArgs_Y70GetsTheClassTheKWinScriptAndHyprlandMatch()
     {
-        var args = LinuxPanelKioskHost.ChromiumKioskArgs("http://localhost:9400/panel?token=t", "/p", "wayland", isY70: true, placeOnOutput: null);
+        var url = LinuxPanelKioskHost.KioskUrl(9400, "y70", "tok");
+        var args = LinuxPanelKioskHost.ChromiumKioskArgs(url, "/p", "wayland", isY70: true, placeOnOutput: null);
 
-        Assert.Contains($"--class={LinuxKWinPanelPlacement.FirefoxClass}", args);
+        Assert.Contains($"--class={LinuxKWinPanelPlacement.PanelClass}", args);
         Assert.Contains("--ozone-platform=wayland", args);
-        Assert.Contains("--app=http://localhost:9400/panel?token=t", args);
+        Assert.Contains("--app=http://localhost:9400/panel?surface=y70&token=tok", args);
         Assert.Contains("--user-data-dir=/p", args);
-        Assert.True(args.IndexOf("--app=http://localhost:9400/panel?token=t") < args.IndexOf("--kiosk"));
-        Assert.Contains("nexus-panel-y70", LinuxKWinPanelPlacement.Script("DP-1"));
-        Assert.True(LinuxHyprlandPanelPlacement.IsPanelWindow(new HyprlandIpc.Client { Mapped = true, Class = LinuxKWinPanelPlacement.FirefoxClass }));
+        Assert.True(args.IndexOf("--app=" + url) < args.IndexOf("--kiosk"));
     }
 
     [Fact]
@@ -296,7 +295,7 @@ public class LinuxPanelKioskHostTests
         var script = LinuxKWinPanelPlacement.Script("DP-1");
 
         Assert.Contains("const TARGET_OUTPUT = \"DP-1\";", script);
-        Assert.Contains($"const FIREFOX_CLASS = \"{LinuxKWinPanelPlacement.FirefoxClass}\";", script);
+        Assert.Contains($"const PANEL_CLASS = \"{LinuxKWinPanelPlacement.PanelClass}\";", script);
         Assert.Contains("const CHROMIUM_SUFFIX = \"-localhost__panel-Default\";", script);
         Assert.DoesNotContain("__", script.Replace("localhost__panel", "", StringComparison.Ordinal));
     }

@@ -39,7 +39,7 @@ internal static class LinuxHyprlandPanelPlacement
     }
 
     private static bool IsPanelClass(string cls)
-        => string.Equals(cls, LinuxKWinPanelPlacement.FirefoxClass, StringComparison.Ordinal)
+        => string.Equals(cls, LinuxKWinPanelPlacement.PanelClass, StringComparison.Ordinal)
            || cls.EndsWith(ChromiumClassSuffix, StringComparison.Ordinal);
 
     /// <summary>The named connector; with no connector, the one portrait strip output.</summary>

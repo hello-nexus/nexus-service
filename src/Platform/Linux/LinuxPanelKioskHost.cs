@@ -513,7 +513,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
         // tell the kiosk from the user's own windows. --class overrides the Wayland app_id
         // and the X11 class of every window of this process only.
         if (isY70)
-            args.Add($"--class={LinuxKWinPanelPlacement.FirefoxClass}");
+            args.Add($"--class={LinuxKWinPanelPlacement.PanelClass}");
         // Place before --kiosk: the window manager fullscreens onto the monitor the
         // window already occupies. Matters most for the Y70 slot, which self-registers
         // its record from whatever viewport it lands on. On KDE-under-X11 the KWin
@@ -545,8 +545,8 @@ public sealed class LinuxPanelKioskHost : IDisposable
         if (isY70)
         {
             // --name sets the Wayland app_id, --class the X11 WM_CLASS the script matches.
-            args.Add($"--name={LinuxKWinPanelPlacement.FirefoxClass}");
-            args.Add($"--class={LinuxKWinPanelPlacement.FirefoxClass}");
+            args.Add($"--name={LinuxKWinPanelPlacement.PanelClass}");
+            args.Add($"--class={LinuxKWinPanelPlacement.PanelClass}");
         }
         args.Add("--kiosk");
         args.Add(url);
