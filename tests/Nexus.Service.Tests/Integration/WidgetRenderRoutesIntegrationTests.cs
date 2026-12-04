@@ -60,6 +60,11 @@ public sealed class WidgetRenderRoutesIntegrationTests : IClassFixture<NexusAppF
     [InlineData("lighting.setMode")]
     [InlineData("media.transport")]
     [InlineData("media.setVolume")]
+    [InlineData("media.seek")]
+    [InlineData("audio.setMute")]
+    [InlineData("audio.setMicMute")]
+    [InlineData("lighting.setEffect")]
+    [InlineData("lighting.applyPreset")]
     [InlineData("displays.setBrightness")]
     [InlineData("some.future.write")]
     public async Task A_tagged_write_never_runs_even_when_its_capture_is_no_longer_registered(string action)
@@ -77,13 +82,19 @@ public sealed class WidgetRenderRoutesIntegrationTests : IClassFixture<NexusAppF
         var specs = await Dispatch("system.specs", "a-capture-that-ended");
 
         Assert.Equal("Sample Song", media.GetProperty("result").GetProperty("song").GetProperty("title").GetString());
+        Assert.StartsWith("data:image/png;base64,", media.GetProperty("result").GetProperty("albumArt").GetString());
         Assert.Equal("SAMPLE-0000", specs.GetProperty("result").GetProperty("serial").GetString());
     }
 
-    [Fact]
-    public async Task A_tagged_harmless_read_goes_on_to_the_normal_checks()
+    [Theory]
+    [InlineData("lighting.state")]
+    [InlineData("audio.volume")]
+    [InlineData("audio.mic")]
+    [InlineData("lighting.effects")]
+    [InlineData("lighting.presets")]
+    public async Task A_tagged_harmless_read_goes_on_to_the_normal_checks(string action)
     {
-        var body = await Dispatch("lighting.state", "a-capture-that-ended");
+        var body = await Dispatch(action, "a-capture-that-ended");
 
         Assert.False(body.GetProperty("ok").GetBoolean());
         Assert.Equal("widget not installed", body.GetProperty("error").GetString());

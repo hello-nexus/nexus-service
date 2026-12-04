@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Serialization;
 
@@ -22,4 +24,26 @@ internal static class AppActionHelpers
 
     public static double? Num(Dictionary<string, JsonElement>? args, string key)
         => args != null && args.TryGetValue(key, out var el) && el.ValueKind == JsonValueKind.Number ? el.GetDouble() : null;
+
+    /// <summary>A JSON true or false; anything else (including the strings "true" and "false") is null.</summary>
+    public static bool? Bool(Dictionary<string, JsonElement>? args, string key)
+        => args != null && args.TryGetValue(key, out var el) && el.ValueKind is JsonValueKind.True or JsonValueKind.False ? el.GetBoolean() : null;
+
+    /// <summary>Announces a lighting change on the same socket topic the routes use, so panels and app topics refetch.</summary>
+    public static void BroadcastLighting(IServiceProvider services)
+    {
+        if (services.GetService<Nexus.Service.Sockets.MultiplexHub>() is { } hub)
+        {
+            Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
+        }
+    }
+
+    /// <summary>Announces a volume or mute change on the topic the volume routes use.</summary>
+    public static void BroadcastVolume(IServiceProvider services)
+    {
+        if (services.GetService<Nexus.Service.Sockets.MultiplexHub>() is { } hub)
+        {
+            Nexus.Service.Sockets.PanelTopics.BroadcastVolume(hub);
+        }
+    }
 }

@@ -15,7 +15,7 @@ public static class ActivityRoutes
     /// <summary>~11.5 days. Longer than any real track, and low enough that the
     /// tick (x10_000) and microsecond (x1_000) conversions downstream stay well
     /// inside Int64.</summary>
-    private const long MaxSeekPositionMs = 1_000_000_000L;
+    internal const long MaxSeekPositionMs = 1_000_000_000L;
 
     public static void MapActivityEndpoints(this WebApplication app)
     {

@@ -98,3 +98,41 @@ public sealed class AppDeviceListResponse
 {
     [JsonPropertyName("devices")] public List<AppDeviceListItem> Devices { get; set; } = new();
 }
+
+/// <summary>One tunable value of a lighting effect, in the units setEffect takes.</summary>
+public sealed class AppEffectParamDto
+{
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("min")] public float Min { get; set; }
+    [JsonPropertyName("max")] public float Max { get; set; }
+    [JsonPropertyName("step")] public float Step { get; set; }
+    [JsonPropertyName("default")] public float Default { get; set; }
+}
+
+/// <summary>One lighting effect an app can start.</summary>
+public sealed class AppLightingEffectDto
+{
+    [JsonPropertyName("key")] public string Key { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    /// <summary>"static" (still fills and patterns), "animate" (built-in animated) or "custom" (user-made).</summary>
+    [JsonPropertyName("kind")] public string Kind { get; set; } = "";
+    [JsonPropertyName("audio")] public bool Audio { get; set; }
+    [JsonPropertyName("params")] public List<AppEffectParamDto> Params { get; set; } = new();
+}
+
+public sealed class AppLightingEffectsDto
+{
+    [JsonPropertyName("effects")] public List<AppLightingEffectDto> Effects { get; set; } = new();
+}
+
+public sealed class AppLightingPresetDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+}
+
+public sealed class AppLightingPresetsDto
+{
+    [JsonPropertyName("presets")] public List<AppLightingPresetDto> Presets { get; set; } = new();
+    [JsonPropertyName("activeId")] public string? ActiveId { get; set; }
+}
