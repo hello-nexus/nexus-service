@@ -153,7 +153,7 @@ public class DiagnosticsEventLogTests
         Assert.NotNull(incident);
         Assert.Equal("Application/90573", incident!.Id);
         Assert.Equal("liveKernel", incident.Source);
-        Assert.Equal("critical", incident.Severity);
+        Assert.Equal("info", incident.Severity);
         Assert.Equal("1b8", incident.Data["p1"]);
         Assert.Equal("a", incident.Data["p2"]);
         Assert.Equal("Live kernel event, code 0x1b8.", incident.Detail);
@@ -171,6 +171,25 @@ public class DiagnosticsEventLogTests
         Assert.NotNull(incident);
         Assert.Equal("1b8", incident!.Data["p1"]);
         Assert.Equal("Live kernel event, code 0x1b8.", incident.Detail);
+    }
+
+    [Theory]
+    [InlineData("117", "warning")]
+    [InlineData("141", "warning")]
+    [InlineData("193", "info")]
+    [InlineData("1a8", "info")]
+    [InlineData("1B8", "info")]
+    [InlineData("0x1a8", "info")]
+    [InlineData("144", "warning")]
+    [InlineData("", "warning")]
+    public void Live_kernel_severity_follows_p1_code(string raw, string expected)
+    {
+        var xml = Wer1001LiveKernelXml.Replace("<Data Name='P1'>1b8</Data>", $"<Data Name='P1'>{raw}</Data>");
+
+        var incident = EventXmlParser.Parse(xml);
+
+        Assert.NotNull(incident);
+        Assert.Equal(expected, incident!.Severity);
     }
 
     [Fact]

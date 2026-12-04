@@ -279,7 +279,13 @@ public static class EventXmlParser
         var detail = string.IsNullOrEmpty(p1)
             ? "Live kernel event reported by Windows Error Reporting."
             : $"Live kernel event, code 0x{p1}.";
-        return new ExtractedFields(DiagnosticSeverity.Critical, "Live kernel event", detail, null, data);
+        // Live kernel events are non-fatal by definition; real crashes arrive as bugcheck.
+        var severity = p1 switch
+        {
+            "193" or "1a8" or "1b8" => DiagnosticSeverity.Info,
+            _ => DiagnosticSeverity.Warning,
+        };
+        return new ExtractedFields(severity, "Live kernel event", detail, null, data);
     }
 
     private static ExtractedFields ExtractMemDiag(int eventId)
