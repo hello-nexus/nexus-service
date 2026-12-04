@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading.Tasks;
+using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Lighting.Engine.Effects;
+using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
 using Xunit;
@@ -1688,5 +1691,256 @@ public class Slv3LightingFrameWriterTests
         Assert.True(writer.IsNextToUpload(held, 1000));
         held.IntentPending = true;
         Assert.False(writer.IsNextToUpload(intent, 1000));
+    }
+
+    private static List<byte[]> SelectFrames(Slv3TestHub.FakeTxTransport tx) =>
+        tx.SentFrames.FindAll(f => f.Length >= 6 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfSelect);
+
+    private static bool SameFrames(List<byte[]> a, List<byte[]> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i].Length != b[i].Length) return false;
+            for (var j = 0; j < a[i].Length; j++)
+            {
+                // Bytes 20 to 23 are the effect index, new on every push; the rest is the colors.
+                if (j is < 20 or > 23 && a[i][j] != b[i][j]) return false;
+            }
+        }
+        return true;
+    }
+
+    [Fact]
+    public void IdentifyChain_flashes_the_streamed_frames_then_the_effect_resumes()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var (_, _, tx, _, _, writer, frames) = CreateBoundSetup(() => now);
+        FillAll(frames, 10, 20, 30);
+        writer.Tick();
+        var baseline = RgbSyncFrames(tx);
+        Assert.NotEmpty(baseline);
+
+        now += 500 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        writer.Tick();
+        Assert.Empty(RgbSyncFrames(tx));
+
+        Assert.True(writer.IdentifyChain(Convert.ToHexString(FanMac), 1_000));
+        now += 500 * TimeSpan.TicksPerMillisecond;
+        writer.Tick();
+        var flash = RgbSyncFrames(tx);
+        Assert.NotEmpty(flash);
+        Assert.False(SameFrames(baseline, flash));
+
+        // The flash counted from the tick that first rendered it, so it is still showing inside its duration.
+        now += 600 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        writer.Tick();
+        // Still inside the duration: the blinking flash keeps pushing, and none of it is the resumed effect.
+        var during = RgbSyncFrames(tx);
+        Assert.NotEmpty(during);
+        Assert.False(SameFrames(baseline, during));
+
+        now += 1_500 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        writer.Tick();
+        Assert.True(SameFrames(baseline, RgbSyncFrames(tx)));
+    }
+
+    [Fact]
+    public void Identify_duration_counts_from_the_push_not_from_the_request_or_a_read()
+    {
+        var tracker = new Np50IdentifyTracker();
+        tracker.Schedule("z", 1_000, startOnShown: true);
+        var later = DateTime.UtcNow.Ticks + TimeSpan.FromSeconds(10).Ticks;
+
+        // Reads, however late, neither start nor spend the flash.
+        Assert.True(tracker.TryGetActive("z", later, out _));
+        Assert.True(tracker.TryGetActive("z", later + TimeSpan.FromSeconds(5).Ticks, out _));
+
+        tracker.MarkShown("z", later);
+        Assert.True(tracker.TryGetActive("z", later + 900 * TimeSpan.TicksPerMillisecond, out var start));
+        Assert.Equal(later, start);
+        Assert.False(tracker.TryGetActive("z", later + 1_100 * TimeSpan.TicksPerMillisecond, out _));
+    }
+
+    [Fact]
+    public void An_unshown_flash_lapses_unseen_after_the_acceptance_window()
+    {
+        var tracker = new Np50IdentifyTracker();
+        tracker.Schedule("z", 1_000, startOnShown: true);
+        var now = DateTime.UtcNow.Ticks;
+
+        Assert.True(tracker.TryGetActive("z", now + TimeSpan.FromSeconds(20).Ticks, out _));
+        Assert.False(tracker.TryGetActive("z", now + TimeSpan.FromSeconds(40).Ticks, out _));
+        // A late push finds nothing to start.
+        tracker.MarkShown("z", now + TimeSpan.FromSeconds(41).Ticks);
+        Assert.False(tracker.TryGetActive("z", now + TimeSpan.FromSeconds(41).Ticks, out _));
+    }
+
+    [Fact]
+    public async Task A_held_chain_keeps_its_flash_until_a_frame_carrying_it_is_pushed()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var (_, _, tx, _, engine, writer, frames) = CreateBoundSetup(() => now);
+        try
+        {
+            await StartActiveEngine(engine);
+            FillAll(frames, 159, 0, 113);
+            writer.Tick();
+            Assert.NotEmpty(RgbSyncFrames(tx));
+            var baseline = RgbSyncFrames(tx);
+
+            // The chain's frame is rebuilt unpainted, so the writer holds it back while the flash waits.
+            var fresh = frames.ConvertAll(f => new DeviceFrame(f.Index, f.Id, f.LedCount));
+            engine.UpdateDevices(fresh.ToArray());
+            Assert.True(writer.IdentifyChain(Convert.ToHexString(FanMac), 1_000));
+            tx.SentFrames.Clear();
+            for (var i = 0; i < 4; i++)
+            {
+                now += 500 * TimeSpan.TicksPerMillisecond;
+                writer.Tick();
+            }
+            Assert.Empty(RgbSyncFrames(tx));
+
+            // Painted at last: the flash goes out, well past its duration since the request, and still shows afterwards.
+            FillAll(fresh, 159, 0, 113);
+            now += 500 * TimeSpan.TicksPerMillisecond;
+            writer.Tick();
+            var flash = RgbSyncFrames(tx);
+            Assert.NotEmpty(flash);
+            Assert.False(SameFrames(baseline, flash));
+
+            now += 600 * TimeSpan.TicksPerMillisecond;
+            tx.SentFrames.Clear();
+            writer.Tick();
+            var during = RgbSyncFrames(tx);
+            Assert.NotEmpty(during);
+            Assert.False(SameFrames(baseline, during));
+
+            now += 1_000 * TimeSpan.TicksPerMillisecond;
+            tx.SentFrames.Clear();
+            writer.Tick();
+            Assert.True(SameFrames(baseline, RgbSyncFrames(tx)));
+        }
+        finally
+        {
+            engine.Stop();
+        }
+    }
+
+    [Fact]
+    public void IdentifyChain_is_false_where_the_writer_would_not_render_the_flash()
+    {
+        var (hub, _, _, provider, engine, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(writer.IdentifyChain(mac, 1_000));
+        Assert.False(writer.IdentifyChain("AABBCCDDEEFF", 1_000));
+
+        engine.UpdateDevices(Array.Empty<DeviceFrame>());
+        Assert.False(writer.IdentifyChain(mac, 1_000));
+    }
+
+    [Fact]
+    public void IdentifyChain_is_false_when_lighting_is_off_or_every_zone_is_uncontrolled()
+    {
+        var (hub, _, _, provider, engine, _, frames) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Features.Lighting = false);
+        var off = new Slv3LightingFrameWriter(engine, hub, store, new Np50IdentifyTracker(), provider, null, new FeatureGates(store));
+        Assert.False(off.IdentifyChain(mac, 1_000));
+
+        var on = new Slv3LightingFrameWriter(engine, hub, store, new Np50IdentifyTracker(), provider);
+        var zones = ZoneResolution.Resolve(Assert.Single(provider.BuildStructures()), store.Load());
+        store.Update(s => s.Devices.UncontrolledLightingDevices = zones.Select(z => z.Id).ToList());
+        Assert.False(on.IdentifyChain(mac, 1_000));
+    }
+
+    [Fact]
+    public void Identify_route_flashes_a_driven_chain_without_RF_Select()
+    {
+        var (hub, _, tx, _, _, writer, _) = CreateBoundSetup();
+        tx.SentFrames.Clear();
+
+        Assert.True(Nexus.Service.Routes.Slv3Routes.Identify(Convert.ToHexString(FanMac), hub, writer));
+        Assert.Empty(SelectFrames(tx));
+    }
+
+    [Fact]
+    public void Identify_route_keeps_RF_Select_for_a_heard_chain_the_writer_does_not_drive()
+    {
+        var (hub, net, tx, _, _, writer, _) = CreateBoundSetup();
+        var other = Convert.FromHexString("A1A2A3A4A5A6");
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = other, RxType = 2, FanCount = 1 });
+        Assert.True(hub.DriveTick());
+        tx.SentFrames.Clear();
+
+        Assert.True(Nexus.Service.Routes.Slv3Routes.Identify(Convert.ToHexString(other), hub, writer));
+        Assert.NotEmpty(SelectFrames(tx));
+    }
+
+    [Fact]
+    public void A_failed_send_does_not_start_the_flash_clock()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var (_, _, tx, _, _, writer, frames) = CreateBoundSetup(() => now);
+        FillAll(frames, 10, 20, 30);
+        writer.Tick();
+        var baseline = RgbSyncFrames(tx);
+        Assert.True(writer.IdentifyChain(Convert.ToHexString(FanMac), 1_000));
+
+        tx.FailSends = true;
+        for (var i = 0; i < 4; i++)
+        {
+            now += 500 * TimeSpan.TicksPerMillisecond;
+            writer.Tick();
+        }
+
+        // Two seconds of failing pushes spent none of the 1 s flash: the first push that lands still carries it.
+        tx.FailSends = false;
+        tx.SentFrames.Clear();
+        now += 500 * TimeSpan.TicksPerMillisecond;
+        writer.Tick();
+        var landed = RgbSyncFrames(tx);
+        Assert.NotEmpty(landed);
+        Assert.False(SameFrames(baseline, landed));
+    }
+
+    [Fact]
+    public void A_flash_scheduled_while_a_push_is_in_flight_is_not_started_by_that_push()
+    {
+        var now = DateTime.UtcNow.Ticks;
+        var (_, _, tx, _, _, writer, frames) = CreateBoundSetup(() => now);
+        FillAll(frames, 10, 20, 30);
+        writer.Tick();
+
+        // The next push carries new colors and no flash; the flash is requested while that push is on the air.
+        FillAll(frames, 20, 30, 40);
+        now += 500 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        tx.OnSend = () =>
+        {
+            tx.OnSend = null;
+            Assert.True(writer.IdentifyChain(Convert.ToHexString(FanMac), 1_000));
+        };
+        writer.Tick();
+        var withoutFlash = RgbSyncFrames(tx);
+        Assert.NotEmpty(withoutFlash);
+
+        // The in-flight push is the plain 20,30,40 frame, not some other send and not a flash.
+        var (_, _, refTx, _, _, refWriter, refFrames) = CreateBoundSetup(() => now);
+        FillAll(refFrames, 20, 30, 40);
+        refWriter.Tick();
+        Assert.True(SameFrames(RgbSyncFrames(refTx), withoutFlash));
+
+        // Well past the duration since that push, the flash has still not been shown, so it goes out now.
+        now += 1_500 * TimeSpan.TicksPerMillisecond;
+        tx.SentFrames.Clear();
+        writer.Tick();
+        var flash = RgbSyncFrames(tx);
+        Assert.NotEmpty(flash);
+        Assert.False(SameFrames(withoutFlash, flash));
     }
 }

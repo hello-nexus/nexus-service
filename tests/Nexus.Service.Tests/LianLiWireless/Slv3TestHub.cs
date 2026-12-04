@@ -91,8 +91,12 @@ internal static class Slv3TestHub
         /// <summary>Every send is recorded, then reported as failed.</summary>
         public bool FailSends { get; set; }
 
+        /// <summary>Runs at the start of every send, so a test can act while a push is in flight.</summary>
+        public Action? OnSend { get; set; }
+
         public bool RfSend(ReadOnlySpan<byte> frame)
         {
+            OnSend?.Invoke();
             var copy = frame.ToArray();
             SentFrames.Add(copy);
             if (FailSends)

@@ -44,7 +44,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     // Static single-frame animation: the interval only matters if the
     // firmware were looping multiple frames, which direct mode never sends.
-    private const int IntervalMs = 100;
+    private const int IntervalTicks = 100;
 
     // Floor between two upload attempts of a Strimer's pre-rendered animation:
     // a max-size upload is dozens of RF payloads, so a brightness drag sends
@@ -142,14 +142,50 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
+    private enum StreamState { Open, GateOff, Disconnected, NoDevices }
+
+    /// <summary>Whether this writer streams at all right now; the one answer <see cref="Tick"/> and <see cref="IdentifyChain"/> both act on.</summary>
+    private StreamState CurrentStreamState() =>
+        !_gates.Lighting ? StreamState.GateOff
+        : !_hub.IsConnected ? StreamState.Disconnected
+        : _engine.Devices.Length == 0 ? StreamState.NoDevices
+        : StreamState.Open;
+
+    /// <summary>Whether <see cref="Tick"/> streams this chain, or hands it back to firmware because every zone is uncontrolled.</summary>
+    private static bool ChainStreams(IReadOnlyList<ResolvedZone> zones, IReadOnlyList<string> uncontrolled) =>
+        !ZoneResolution.IsFullyUncontrolled(zones, uncontrolled);
+
+    /// <summary>
+    /// Flashes every zone of a chain through the frames this writer streams, for <paramref name="durationMs"/> counted
+    /// from the first pushed frame that carries it; the chain's effect resumes through the normal path when it lapses.
+    /// False when this writer will not stream the chain, so the caller never gets a flash that is scheduled but never
+    /// shown. A chain accepted here that still cannot be pushed for the lapse (its sends keep failing) is a chain the
+    /// radio is not reaching, which RF_Select would not reach either, so no fallback is sent for it.
+    /// </summary>
+    internal bool IdentifyChain(string macHex, int durationMs)
+    {
+        if (CurrentStreamState() != StreamState.Open) return false;
+        var settings = _store.Load();
+        foreach (var structure in _provider.BuildStructures())
+        {
+            if (!string.Equals(Slv3LightingDeviceProvider.MacFromDeviceId(structure.DeviceId), macHex, StringComparison.OrdinalIgnoreCase)) continue;
+            var zones = ZoneResolution.Resolve(structure, settings);
+            if (zones.Count == 0 || !ChainStreams(zones, settings.Devices.UncontrolledLightingDevices)) return false;
+            foreach (var zone in zones) _identify.Schedule(zone.Id, durationMs, startOnShown: true);
+            return true;
+        }
+        return false;
+    }
+
     internal void Tick()
     {
-        if (!_gates.Lighting)
+        var streamState = CurrentStreamState();
+        if (streamState == StreamState.GateOff)
         {
             FreezeRollingChains();
             return;
         }
-        if (!_hub.IsConnected)
+        if (streamState == StreamState.Disconnected)
         {
             _lastSent.Clear();
             _lastPushTicks.Clear();
@@ -183,6 +219,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _planChains = 0;
         _planLeds = 0;
         _liveZones.Clear();
+        _liveFlashing.Clear();
         _liveEqual.Clear();
         var rollingChains = 0;
         string? pushMac = null;
@@ -197,7 +234,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             liveMacs.Add(macHex);
 
             var zones = ZoneResolution.Resolve(structure, settings);
-            if (ZoneResolution.IsFullyUncontrolled(zones, uncontrolled))
+            if (!ChainStreams(zones, uncontrolled))
             {
                 // Every zone of this chain is uncontrolled: stop streaming to it
                 // so its reactive/onboard mode can take over.
@@ -243,6 +280,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             SegmentFrameComposer.Compose(
                 structure, zones, devices, disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, _segmentBuffers, _engine.Live, stageLive: true);
             _liveZones[macHex] = zones;
+            // Only a flash active in this composed frame is carried by its push; one scheduled later waits for the next.
+            foreach (var zone in zones)
+            {
+                if (!_identify.TryGetActive(zone.Id, nowTicks, out _)) continue;
+                if (!_liveFlashing.TryGetValue(macHex, out var flashing)) _liveFlashing[macHex] = flashing = new List<string>();
+                flashing.Add(zone.Id);
+            }
 
             var totalLeds = FillWireBuffer(macHex, structure);
             if (totalLeds == 0) continue;
@@ -292,7 +336,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // first) keeps later ticks inside a window's join range.
         if (pushMac is not null)
         {
-            var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalMs, out var sentEffectIndexHex);
+            var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalTicks, out var sentEffectIndexHex);
             livePushed = pushed;
             // Stamped on failure too, or a failing chain stays oldest and takes every slot.
             _lastPushTicks[pushMac] = nowTicks;
@@ -300,6 +344,12 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 _lastSent[pushMac] = (pushHash, sentEffectIndexHex);
                 _presetBaseSent.Remove(pushMac);
+                // The send blocks, so the flash it carried started showing at its end, not at tick start.
+                if (_liveFlashing.TryGetValue(pushMac, out var carried))
+                {
+                    var shownTicks = _nowTicks();
+                    foreach (var id in carried) _identify.MarkShown(id, shownTicks);
+                }
             }
         }
         // Only the chain actually pushed (or already showing the same bytes) publishes; the rest keep their last output on show.
@@ -634,7 +684,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     // Starts at the chain's remembered divisor and steps down while the firmware cap refuses the payload.
-    internal async Task<bool> UploadWindowAsync(string macHex, ChainRolling st, byte[] full, int ledCount, long firstFrame, int startDivisor, double interval, long windowId = -1, int frames = WindowFrames)
+    internal async Task<bool> UploadWindowAsync(string macHex, ChainRolling st, byte[] full, int ledCount, long firstFrame, int startDivisor, int interval, long windowId = -1, int frames = WindowFrames)
     {
         var result = Slv3Hub.WindowUploadResult.TooLarge;
         var used = startDivisor;
@@ -667,6 +717,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private double _planCycleMs = WindowPeriodMs;
     private double _windowRequestPeriodMs = WindowPeriodMs;
     private readonly Dictionary<string, IReadOnlyList<ResolvedZone>> _liveZones = new();
+    private readonly Dictionary<string, List<string>> _liveFlashing = new();
     private readonly HashSet<string> _liveEqual = new();
     private int _planChains;
     private int _planLeds;
@@ -789,10 +840,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _healthAirMax = Math.Max(_healthAirMax, _hub.RecentAirSends());
         }
         if (nowMs < _healthNextLogMs) return;
+        var rx = _hub.TakeReception();
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {
-            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={_healthAirMax} tickMax={_healthTickMaxMs}");
+            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={_healthAirMax} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
         }
         _healthNextLogMs = nowMs + HealthLogPeriodMs;
         _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = _healthAirMax = 0;
@@ -848,7 +900,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
     }
 
-    private double WindowInterval => WindowIntervalTicks * _windowStretch;
+    private int WindowInterval => WindowIntervalTicks * _windowStretch;
 
     private int Frames => _planFrames;
 
@@ -1335,7 +1387,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             colors[i] = new RgbColor(payload[o], payload[o + 1], payload[o + 2]);
         }
-        if (_hub.SendRgbFrame(macHex, colors, PassThroughBrightnessPercent, IntervalMs, out var effectIndexHex))
+        if (_hub.SendRgbFrame(macHex, colors, PassThroughBrightnessPercent, IntervalTicks, out var effectIndexHex))
         {
             _lastSent[macHex] = (ComputeHash(colors), effectIndexHex);
             _presetBaseSent.Remove(macHex);
@@ -1682,7 +1734,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         Slv3StrimerAnimation animation;
         if (brightnessPercent == 0)
         {
-            animation = new Slv3StrimerAnimation { Frames = new byte[ledCount * 3], FrameCount = 1, IntervalMs = IntervalMs };
+            animation = new Slv3StrimerAnimation { Frames = new byte[ledCount * 3], FrameCount = 1, IntervalTicks = IntervalTicks };
         }
         else
         {
@@ -1704,13 +1756,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 {
                     DeviceColorAdjust.ReorderChannels(presetOrder, ref permuted[i], ref permuted[i + 1], ref permuted[i + 2]);
                 }
-                animation = new Slv3StrimerAnimation { Frames = permuted, FrameCount = animation.FrameCount, IntervalMs = animation.IntervalMs };
+                animation = new Slv3StrimerAnimation { Frames = permuted, FrameCount = animation.FrameCount, IntervalTicks = animation.IntervalTicks };
             }
         }
 
         _lastPushTicks[macHex] = nowTicks;
         if (_hub.SendRgbAnimation(
-                macHex, animation.Frames, ledCount, animation.FrameCount, animation.IntervalMs, brightnessPercent, out var sentEffectIndexHex))
+                macHex, animation.Frames, ledCount, animation.FrameCount, animation.IntervalTicks, brightnessPercent, out var sentEffectIndexHex))
         {
             _lastSent[macHex] = (sig, sentEffectIndexHex);
             _presetBaseSent[macHex] = baseSig;
