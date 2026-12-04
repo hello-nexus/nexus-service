@@ -751,10 +751,13 @@ function SetTimer(hWnd, nIDEvent, uElapse, lpTimerFunc: Longword): Longword;
 external 'SetTimer@user32.dll stdcall';
 function KillTimer(hWnd, uIDEvent: Longword): Boolean;
 external 'KillTimer@user32.dll stdcall';
+function GetTickCount(): Cardinal;
+external 'GetTickCount@kernel32.dll stdcall';
 
 var
   FlashWaitForm: TSetupForm;
   FlashWaitStart: Cardinal;
+  FlashWaitCleared: Boolean;
 
 function QueryFlashActive(var Active: Boolean): Boolean;
 var
@@ -802,7 +805,8 @@ end;
 
 procedure FlashWaitAbortClick(Sender: TObject);
 begin
-  FlashWaitForm.ModalResult := mrCancel;
+  FlashWaitCleared := False;
+  FlashWaitForm.Close;
 end;
 
 // Fires from the modal form's message loop, so the form stays responsive.
@@ -811,9 +815,15 @@ var
   Active: Boolean;
 begin
   if not (QueryFlashActive(Active) and Active) then
-    FlashWaitForm.ModalResult := mrOk
+  begin
+    FlashWaitCleared := True;
+    FlashWaitForm.Close;
+  end
   else if FlashBudgetSpent() then
-    FlashWaitForm.ModalResult := mrAbort;
+  begin
+    FlashWaitCleared := False;
+    FlashWaitForm.Close;
+  end;
 end;
 
 // Own top-level form rather than a wizard page: the uninstaller has no wizard,
@@ -849,7 +859,9 @@ begin
     TimerId := SetTimer(0, 0, FlashPollMs, CreateCallback(@FlashWaitTimerProc));
     try
       ForceWindowToFront(FlashWaitForm.Handle);
-      Result := FlashWaitForm.ShowModal = mrOk;
+      FlashWaitCleared := False;
+      FlashWaitForm.ShowModal;
+      Result := FlashWaitCleared;
     finally
       KillTimer(0, TimerId);
     end;
