@@ -354,7 +354,7 @@ public sealed class PanelDeckPolicyRouteTests : IDisposable
         Assert.Contains("deck_action_requires_desktop", await res.Content.ReadAsStringAsync());
     }
 
-    /// <summary>A panel's new widget joins only a preset the panel could activate itself; a hotkey preset at the head of the list is skipped.</summary>
+    /// <summary>At the preset cap a panel's new widget joins only a preset the panel could activate itself; a hotkey preset at the head of the list is skipped.</summary>
     [Fact]
     public async Task Panel_widget_lazy_join_skips_a_privileged_preset()
     {
@@ -368,6 +368,15 @@ public sealed class PanelDeckPolicyRouteTests : IDisposable
         });
         Assert.True(plain.IsSuccessStatusCode, await plain.Content.ReadAsStringAsync());
         var plainId = (await plain.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("preset").GetProperty("id").GetString();
+
+        var store = _factory.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+        store.Update(st =>
+        {
+            for (var i = st.StreamDeck.Presets.Count; i < Nexus.Service.Routes.DeckRoutes.PresetCap; i++)
+            {
+                st.StreamDeck.Presets.Add(new Nexus.Service.Persistence.DeckPreset { Id = $"pad{i}", Name = $"Pad {i}", Cols = 2, Rows = 2 });
+            }
+        });
 
         var panel = PanelClient();
         var res = await panel.GetAsync("/deck/instances/widget:lazy-panel-1");

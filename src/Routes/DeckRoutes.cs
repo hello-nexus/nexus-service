@@ -666,10 +666,12 @@ public static class DeckRoutes
     }
 
     /// <summary>
-    /// A new widget joins the seeded Essentials preset, else the first preset that has keys (adding a
-    /// deck is like plugging in a second Stream Deck, not starting a fresh
-    /// layout); a host with none gets a fresh preset at the widget's grid
-    /// holding the Essentials keys.
+    /// A new widget gets its own preset (the Essentials keys at the widget's grid), so
+    /// editing one Deck widget never rewrites another: presets are host-wide, and two
+    /// widgets pointing at one preset show identical keys. Only at the preset cap does
+    /// it join the seeded Essentials preset, else the first preset that has keys, else
+    /// it creates one over the cap. A
+    /// physical deck still joins an existing preset (CreateLazyPhysicalInstance).
     /// </summary>
     private static DeckInstance CreateLazyWidgetInstance(IConfigStore store, string instanceId, int? cols, int? rows, bool isDesktop, System.Func<string, bool> isListed)
     {
@@ -681,13 +683,16 @@ public static class DeckRoutes
                 created = already;
                 return;
             }
-            // A panel caller joins only what PUT would let it activate. Essentials
-            // first, then the first preset with keys (an empty one would show none).
-            bool Joinable(DeckPreset p) => isDesktop || !DeckLayoutPolicy.PrivilegedActions(p.Deck, isListed).Any();
-            var essentials = DeckDefaultPresets.FindEssentials(s.StreamDeck.Presets);
-            var presetId = essentials is not null && Joinable(essentials)
-                ? essentials.Id
-                : s.StreamDeck.Presets.FirstOrDefault(p => DeckConfigNavigation.HasContent(p.Deck) && Joinable(p))?.Id;
+            string? presetId = null;
+            if (s.StreamDeck.Presets.Count >= PresetCap)
+            {
+                // A panel caller joins only what PUT would let it activate.
+                bool Joinable(DeckPreset p) => isDesktop || !DeckLayoutPolicy.PrivilegedActions(p.Deck, isListed).Any();
+                var essentials = DeckDefaultPresets.FindEssentials(s.StreamDeck.Presets);
+                presetId = essentials is not null && Joinable(essentials)
+                    ? essentials.Id
+                    : s.StreamDeck.Presets.FirstOrDefault(p => DeckConfigNavigation.HasContent(p.Deck) && Joinable(p))?.Id;
+            }
             if (presetId is null)
             {
                 var (presetCols, presetRows, deck) = DeckDefaultPresets.EssentialsFor(

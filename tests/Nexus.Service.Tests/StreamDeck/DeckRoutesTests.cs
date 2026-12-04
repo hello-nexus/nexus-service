@@ -665,7 +665,7 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
     }
 
     [Fact]
-    public async Task GetInstance_UnknownWidgetInstance_JoinsTheFirstExistingPreset()
+    public async Task GetInstance_UnknownWidgetInstance_GetsItsOwnPresetInsteadOfJoiningAnExistingOne()
     {
         var (factory, client) = Boot();
         using (factory)
@@ -681,24 +681,41 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
             var res = await client.GetAsync("/deck/instances/widget:fresh");
             Assert.True(res.IsSuccessStatusCode);
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-            Assert.Equal("p1", doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString());
-            Assert.Equal(2, store.Load().StreamDeck.Presets.Count);
+            var presetId = doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString();
+            Assert.DoesNotContain(presetId, new[] { "p1", "p2" });
+            Assert.Equal(3, store.Load().StreamDeck.Presets.Count);
+            Assert.Equal("Key", store.Load().StreamDeck.Presets.Find(p => p.Id == "p1")!.Deck.Pages[0].Slots[0].Label);
         }
     }
 
+    /// <summary>NEX-661: two Deck widgets shared one preset, so apps added to Deck 1 showed on Deck 2.</summary>
     [Fact]
-    public async Task GetInstance_UnknownStreamdeckInstance_Returns404()
+    public async Task GetInstance_TwoUnknownWidgetInstances_GetIndependentPresets()
     {
         var (factory, client) = Boot();
         using (factory)
         {
-            var res = await client.GetAsync("/deck/instances/streamdeck:NEVER-SEEN");
-            Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
+            var store = factory.Services.GetRequiredService<IConfigStore>();
+            store.Update(s => DeckDefaultPresets.SeedOnce(s));
+
+            var ids = new List<string?>();
+            foreach (var id in new[] { "widget:one", "widget:two" })
+            {
+                var res = await client.GetAsync($"/deck/instances/{id}?cols=4&rows=2");
+                using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+                ids.Add(doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString());
+            }
+
+            Assert.NotEqual(ids[0], ids[1]);
+            Assert.NotEqual(DeckDefaultPresets.EssentialsId, ids[0]);
+            var presets = store.Load().StreamDeck.Presets;
+            Assert.Equal(presets.Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count(), presets.Count);
+            Assert.NotSame(presets.Find(p => p.Id == ids[0])!.Deck, presets.Find(p => p.Id == ids[1])!.Deck);
         }
     }
 
     [Fact]
-    public async Task GetInstance_UnknownWidgetInstance_JoinsSeededEssentialsOverAnEarlierKeyedPreset()
+    public async Task GetInstance_UnknownWidgetInstance_AtThePresetCap_JoinsSeededEssentials()
     {
         var (factory, client) = Boot();
         using (factory)
@@ -712,18 +729,21 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
                     Deck = new DeckConfig { Pages = { new DeckPage { Slots = { new DeckSlot { Label = "Key" } } } } },
                 });
                 DeckDefaultPresets.SeedOnce(s);
-                s.StreamDeck.Instances["widget:old"] = new DeckInstance { Mode = "custom", ActivePresetId = "mine" };
+                for (var i = s.StreamDeck.Presets.Count; i < Nexus.Service.Routes.DeckRoutes.PresetCap; i++)
+                {
+                    s.StreamDeck.Presets.Add(new DeckPreset { Id = $"pad{i}", Name = $"Pad {i}", Cols = 2, Rows = 2 });
+                }
             });
 
             var res = await client.GetAsync("/deck/instances/widget:fresh");
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             Assert.Equal(DeckDefaultPresets.EssentialsId, doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString());
-            Assert.Equal("mine", store.Load().StreamDeck.Instances["widget:old"].ActivePresetId);
+            Assert.Equal(Nexus.Service.Routes.DeckRoutes.PresetCap, store.Load().StreamDeck.Presets.Count);
         }
     }
 
     [Fact]
-    public async Task GetInstance_UnknownWidgetInstance_WithEssentialsDeleted_FallsBackToTheFirstKeyedPreset()
+    public async Task GetInstance_UnknownWidgetInstance_AtThePresetCap_WithEssentialsDeleted_FallsBackToTheFirstKeyedPreset()
     {
         var (factory, client) = Boot();
         using (factory)
@@ -733,11 +753,26 @@ public sealed class DeckRoutesTests : IClassFixture<DeckRoutesHostFactory>
             {
                 DeckDefaultPresets.SeedOnce(s);
                 s.StreamDeck.Presets.RemoveAll(p => p.Id == DeckDefaultPresets.EssentialsId);
+                for (var i = s.StreamDeck.Presets.Count; i < Nexus.Service.Routes.DeckRoutes.PresetCap; i++)
+                {
+                    s.StreamDeck.Presets.Add(new DeckPreset { Id = $"pad{i}", Name = $"Pad {i}", Cols = 2, Rows = 2 });
+                }
             });
 
             var res = await client.GetAsync("/deck/instances/widget:fresh");
             using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
             Assert.Equal(DeckDefaultPresets.MediaId, doc.RootElement.GetProperty("instance").GetProperty("activePresetId").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task GetInstance_UnknownStreamdeckInstance_Returns404()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            var res = await client.GetAsync("/deck/instances/streamdeck:NEVER-SEEN");
+            Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
         }
     }
 
