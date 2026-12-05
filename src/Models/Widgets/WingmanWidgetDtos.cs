@@ -9,6 +9,13 @@ public sealed class WingmanWidgetCapabilityList
     public List<string> Actions { get; set; } = new();
 }
 
+/// <summary>What still waits on the user. Only internet hosts do: the actions a widget may run need no approval, and one
+/// outside the ceiling can never be approved, so neither is reported as waiting.</summary>
+public sealed class WingmanWidgetPendingList
+{
+    public List<string> Hosts { get; set; } = new();
+}
+
 /// <summary>One Wingman-authored widget as the web lists it.</summary>
 public sealed class WingmanWidgetDto
 {
@@ -25,7 +32,7 @@ public sealed class WingmanWidgetDto
     /// <summary>The user-approved subset of <see cref="Requested"/>; only these are honored.</summary>
     public WingmanWidgetCapabilityList Approved { get; set; } = new();
     /// <summary>Requested minus approved: inert until the user approves.</summary>
-    public WingmanWidgetCapabilityList Pending { get; set; } = new();
+    public WingmanWidgetPendingList Pending { get; set; } = new();
     /// <summary>The widget can read the PC's serial number and Windows product key, so an approved internet host could receive them.</summary>
     public bool ReadsPcIdentity { get; set; }
     /// <summary>Errors held for the model to read (load and runtime), newest last.</summary>

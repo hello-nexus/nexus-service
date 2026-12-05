@@ -96,7 +96,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
         Assert.False(result.IsError, result.Text);
         using var doc = JsonDocument.Parse(result.Text);
         Assert.Equal("api.open-meteo.com", doc.RootElement.GetProperty("pending").GetProperty("hosts")[0].GetString());
-        Assert.Equal(0, doc.RootElement.GetProperty("pending").GetProperty("actions").GetArrayLength());
+        Assert.False(doc.RootElement.GetProperty("pending").TryGetProperty("actions", out _));
     }
 
     [Fact]
