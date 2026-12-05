@@ -681,12 +681,11 @@ public sealed partial class Slv3Hub : IDisposable
     private const int LatePassDeferMaxMs = 1500;
     private const int LatePassDeferStepMs = 50;
 
-    // Books the late passes' cost at decision time so a concurrent upload's check already sees it; the passes themselves are not re-counted.
-    private void BookLatePassesLocked(string macHex, int lateCost)
+    // The late passes stay reserved in the air ledger (AirTicket) until they are written; each write then counts at its own time.
+    private void NoteLatePassesDoneLocked(string macHex)
     {
         var late = _latePassCounts.GetValueOrDefault(macHex);
         _latePassCounts[macHex] = (late.Done + 1, late.Skipped);
-        _air.Add(_nowMs(), lateCost);
     }
 
     /// <summary>RF payloads handed to the TX per second over the last minute, for the busy-spell diagnostics.</summary>
@@ -723,9 +722,20 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
     private readonly Slv3AirLedger _air = new();
-    // Late-pass payloads admitted uploads still owe the ledger, so a later burst leaves room for them.
-    private int _pendingLateAir;
-    private readonly SemaphoreSlim _airGate = new(1, 1);
+    // Payloads admitted uploads still have to write (burst and late passes), so a later admission leaves room for them.
+    private int _reservedAir;
+    private readonly object _gateLock = new();
+    private bool _gateHeld;
+    private readonly Queue<TaskCompletionSource> _gateWaiters = new();
+
+    /// <summary>What an admitted upload still has reserved; each reserved write and every drop returns it.</summary>
+    internal sealed class AirTicket
+    {
+        public int Left;
+    }
+
+    /// <summary>Whether admission waits for room. The writer turns it off for a lone chain, which no evidence shows losing to peaks.</summary>
+    internal bool EnforcePeakAir { get; set; } = true;
     // The waits inside a window upload (admission, late-pass gap and deferral); tests step their simulated clock from it.
     internal Func<int, Task> DelayAsync { get; set; } = ms => Task.Delay(ms);
 
@@ -3266,7 +3276,7 @@ public sealed partial class Slv3Hub : IDisposable
         _rxRecoveries++;
         _nextRxRecoveryMs = nowMs + RecoveryBackoffFor(_rxRecoveries);
         State.LinkStatus = Slv3LinkStatus.Recovering;
-        var reset = resetViaTx && _tx is { IsOpen: true } && _tx.RfSend(Slv3Protocol.BuildResetAnother());
+        var reset = resetViaTx && _tx is { IsOpen: true } && SendTxControlLocked(Slv3Protocol.BuildResetAnother());
         ServiceLog.Warn($"[lianli-wireless] {reason}, {(reset ? "resetting RX via TX" : "reopening RX")} ({_rxRecoveries})");
         try { _rx?.Dispose(); } catch { /* best effort */ }
         _rx = null;
@@ -3302,7 +3312,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 _rxRecoveries++;
                 _nextRxRecoveryMs = nowMs + RecoveryBackoffFor(_rxRecoveries);
-                if (_tx.RfSend(Slv3Protocol.BuildResetAnother()))
+                if (SendTxControlLocked(Slv3Protocol.BuildResetAnother()))
                 {
                     ServiceLog.Warn($"[lianli-wireless] RX not enumerated, resetting RX via TX ({_rxRecoveries})");
                 }
@@ -3779,7 +3789,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 return false;
             }
-            if (!_tx.RfSend(Slv3Protocol.BuildVideoStart()))
+            if (!SendTxControlLocked(Slv3Protocol.BuildVideoStart()))
             {
                 return false;
             }
@@ -3790,7 +3800,7 @@ public sealed partial class Slv3Hub : IDisposable
             Thread.Sleep(2);
             for (var i = 0; i < deviceCount; i++)
             {
-                if (!_tx.RfSend(Slv3Protocol.BuildVideoPrep((byte)i, _channel)))
+                if (!SendTxControlLocked(Slv3Protocol.BuildVideoPrep((byte)i, _channel)))
                 {
                     return false;
                 }
@@ -4043,13 +4053,16 @@ public sealed partial class Slv3Hub : IDisposable
         var throttled = TxThrottled;
         var headerRepeats = throttled ? WindowHeaderRepeatsThrottled : WindowHeaderRepeats;
         var lateCost = throttled ? 0 : WindowLatePasses * (packets.Length - 1);
-        // A forced resend (a reverted chain) does not queue behind the limit; its sends still count against everyone else's.
-        var owedAir = 0;
-        var admitted = !priorityLatePasses;
-        if (admitted)
+        var burstCost = headerRepeats + WindowDataPasses * (packets.Length - 1);
+        // A forced resend (a reverted chain) does not queue behind the limit, but it is counted, and reported when it did not fit.
+        AirTicket? ticket = null;
+        if (priorityLatePasses)
         {
-            await AwaitAirAsync(headerRepeats + WindowDataPasses * (packets.Length - 1), lateCost).ConfigureAwait(false);
-            owedAir = lateCost;
+            lock (_lock) NoteForcedAirLocked(burstCost + lateCost);
+        }
+        else
+        {
+            ticket = await AwaitAirAsync(burstCost, lateCost).ConfigureAwait(false);
         }
         BeginUpload();
         try
@@ -4058,14 +4071,12 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 if (_tx is null)
                 {
-                    SettleOwedAirLocked(owedAir);
-                    owedAir = 0;
                     outcome.Reason = SendFailReasonLocked();
                     return WindowUploadResult.Failed;
                 }
                 for (var i = 0; i < headerRepeats; i++)
                 {
-                    if (!SendRfPayloadLocked(channel, rxType, packets[0], booked: admitted))
+                    if (!SendRfPayloadLocked(channel, rxType, packets[0], ticket))
                     {
                         outcome.Reason = SendFailReasonLocked();
                         return WindowUploadResult.Failed;
@@ -4075,7 +4086,7 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     for (var p = 1; p < packets.Length; p++)
                     {
-                        if (!SendRfPayloadLocked(channel, rxType, packets[p], booked: admitted))
+                        if (!SendRfPayloadLocked(channel, rxType, packets[p], ticket))
                         {
                             outcome.Reason = SendFailReasonLocked();
                             return WindowUploadResult.Failed;
@@ -4091,19 +4102,18 @@ public sealed partial class Slv3Hub : IDisposable
             var needDefer = false;
             lock (_lock)
             {
-                SettleOwedAirLocked(owedAir);
-                owedAir = 0;
                 var late = _latePassCounts.GetValueOrDefault(macHex);
                 if (throttled)
                 {
                     _rxBusyThrottledUploads++;
                     _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
                     lateState = "skipped-throttled";
+                    ReleaseAirLocked(ticket);
                 }
-                else if (priorityLatePasses || RecentAirSendsLocked() + lateCost <= PeakAirPerSecond)
+                else if (priorityLatePasses || LatePassesFitLocked(ticket, lateCost))
                 {
                     lateState = priorityLatePasses ? "done-priority" : "done";
-                    BookLatePassesLocked(macHex, lateCost);
+                    NoteLatePassesDoneLocked(macHex);
                     latePasses = WindowLatePasses;
                 }
                 else
@@ -4139,17 +4149,19 @@ public sealed partial class Slv3Hub : IDisposable
                             _rxBusyThrottledUploads++;
                             _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
                             lateState = "skipped-throttled";
+                            ReleaseAirLocked(ticket);
                         }
                         else if (_lastSaveSentMs != saveAtStart)
                         {
                             // A save went out meanwhile; data parts after it would split the upload from its save.
                             _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
                             lateState = "skipped-save";
+                            ReleaseAirLocked(ticket);
                         }
-                        else if (RecentAirSendsLocked() + lateCost <= PeakAirPerSecond)
+                        else if (LatePassesFitLocked(ticket, lateCost))
                         {
                             lateState = $"done-deferred {Math.Max(waitedMs, (int)(_nowMs() - startMs))}";
-                            BookLatePassesLocked(macHex, lateCost);
+                            NoteLatePassesDoneLocked(macHex);
                             latePasses = WindowLatePasses;
                         }
                         else if (waitedMs >= LatePassDeferMaxMs || _nowMs() - startMs >= LatePassDeferMaxMs)
@@ -4157,6 +4169,7 @@ public sealed partial class Slv3Hub : IDisposable
                             // Both the clock and the count of waits bound it, so a stopped clock cannot hold the upload.
                             _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
                             lateState = "skipped-budget";
+                            ReleaseAirLocked(ticket);
                         }
                         else
                         {
@@ -4189,7 +4202,7 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     lock (_lock)
                     {
-                        if (_tx is null || !WriteRfPayloadLocked(channel, rxType, packets[p], booked: true))
+                        if (_tx is null || !WriteRfPayloadLocked(channel, rxType, packets[p], ticket))
                         {
                             outcome.Reason = SendFailReasonLocked();
                             return WindowUploadResult.Failed;
@@ -4201,9 +4214,9 @@ public sealed partial class Slv3Hub : IDisposable
         }
         finally
         {
-            if (owedAir > 0)
+            if (ticket is { Left: > 0 })
             {
-                lock (_lock) SettleOwedAirLocked(owedAir);
+                lock (_lock) ReleaseAirLocked(ticket);
             }
             if (!firstPassesWritten)
             {
@@ -4427,9 +4440,9 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     // Caller holds _lock.
-    private bool SendRfPayloadLocked(byte channel, byte rxType, byte[] payload, bool booked = false)
+    private bool SendRfPayloadLocked(byte channel, byte rxType, byte[] payload, AirTicket? ticket = null)
     {
-        return WriteRfPayloadLocked(channel, rxType, payload, booked);
+        return WriteRfPayloadLocked(channel, rxType, payload, ticket);
     }
 
     // A TX control frame (GetMac) is air traffic too, so it counts in the ledger. Caller holds _lock and has checked _tx.
@@ -4441,17 +4454,20 @@ public sealed partial class Slv3Hub : IDisposable
 
     // L-Connect SendRfData attempts every chunk whatever an earlier one returned. A write that
     // times out ends the frame and the rest of the poll's sends, so a stalled TX costs one timeout under the lock.
-    // The one place a payload reaches the TX and the air ledger: a send either counts here, or was booked ahead (the late passes).
-    private bool WriteRfPayloadLocked(byte channel, byte rxType, byte[] payload, bool booked = false)
+    // The one place a payload reaches the TX and the air ledger: every send counts here, when it is written. A send from an
+    // admitted upload also returns one payload of its ticket's reservation.
+    private bool WriteRfPayloadLocked(byte channel, byte rxType, byte[] payload, AirTicket? ticket = null)
     {
+        if (ticket is { Left: > 0 })
+        {
+            ticket.Left--;
+            _reservedAir = Math.Max(_reservedAir - 1, 0);
+        }
         if (_pollSendsActive && _txStalledThisPoll)
         {
             return false;
         }
-        if (!booked)
-        {
-            _air.Add(_nowMs(), 1);
-        }
+        _air.Add(_nowMs(), 1);
         _txPayloads.Add(_nowMs());
         var sent = true;
         foreach (var frame in Slv3Protocol.BuildUsbSendRf(channel, rxType, payload))
@@ -4485,27 +4501,33 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     /// <summary>
-    /// The entry point for work that must fit the peak limit: waits (first come, first served) until
-    /// <paramref name="burst"/> payloads plus the late payloads owed by admitted uploads fit in one window, then books
-    /// <paramref name="owed"/> late payloads against later bursts. The caller sends the burst itself (each send counts on
-    /// its own) and calls <see cref="SettleOwedAir"/> once it decides its late passes. A wait that runs out goes ahead
-    /// and is counted as over the limit, never dropped.
+    /// The entry point for work that must fit the peak limit: waits first come, first served (queue time counts) until
+    /// the burst, its late payloads and what admitted uploads still have reserved fit in one window, then reserves
+    /// them. The caller writes through <see cref="SendRfPayloadLocked"/> with the ticket, which counts each send when it
+    /// is written, and ends with <see cref="ReleaseAirLocked"/>. A wait that runs out goes ahead and is counted as
+    /// over the limit, never dropped. Returns null when the limit is not enforced.
     /// </summary>
-    internal async Task AwaitAirAsync(int burst, int owed)
+    internal async Task<AirTicket?> AwaitAirAsync(int burst, int owed)
     {
-        await _airGate.WaitAsync().ConfigureAwait(false);
+        if (!EnforcePeakAir)
+        {
+            return null;
+        }
+        var requestedMs = _nowMs();
+        await AcquireGateAsync().ConfigureAwait(false);
         try
         {
-            var startMs = _nowMs();
             var steps = 0;
+            // A late pass beyond what fits next to the burst is deferred anyway, so only the part that fits is reserved.
+            var reserve = burst + Math.Min(owed, Math.Max(PeakAirPerSecond - burst, 0));
             while (true)
             {
                 long delay;
                 lock (_lock)
                 {
                     var now = _nowMs();
-                    var waitMs = _air.WaitMs(now, burst + _pendingLateAir, PeakAirPerSecond);
-                    var waited = Math.Max(now - startMs, steps * AirAdmitStepMs);
+                    var waitMs = _air.WaitMs(now, reserve + _reservedAir, PeakAirPerSecond);
+                    var waited = Math.Max(now - requestedMs, steps * AirAdmitStepMs);
                     if (waitMs <= 0 || waited >= AirAdmitMaxWaitMs)
                     {
                         if (waitMs > 0 || burst > PeakAirPerSecond)
@@ -4513,10 +4535,8 @@ public sealed partial class Slv3Hub : IDisposable
                             _air.NoteOver();
                         }
                         _air.NoteWait(waited);
-                        // Booked before the gate opens, so the next upload sees this burst before its first payload is written.
-                        _air.Add(now, burst);
-                        _pendingLateAir += owed;
-                        return;
+                        _reservedAir += reserve;
+                        return new AirTicket { Left = reserve };
                     }
                     delay = Math.Min(waitMs, AirAdmitStepMs);
                 }
@@ -4526,12 +4546,60 @@ public sealed partial class Slv3Hub : IDisposable
         }
         finally
         {
-            _airGate.Release();
+            ReleaseGate();
         }
     }
 
-    /// <summary>Caller holds _lock. Releases what <see cref="AwaitAirAsync"/> reserved once the late passes are booked or dropped.</summary>
-    private void SettleOwedAirLocked(int owed) => _pendingLateAir = Math.Max(_pendingLateAir - owed, 0);
+    private Task AcquireGateAsync()
+    {
+        lock (_gateLock)
+        {
+            if (!_gateHeld)
+            {
+                _gateHeld = true;
+                return Task.CompletedTask;
+            }
+            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _gateWaiters.Enqueue(waiter);
+            return waiter.Task;
+        }
+    }
+
+    private void ReleaseGate()
+    {
+        lock (_gateLock)
+        {
+            if (_gateWaiters.Count > 0)
+            {
+                _gateWaiters.Dequeue().SetResult();
+            }
+            else
+            {
+                _gateHeld = false;
+            }
+        }
+    }
+
+    /// <summary>Caller holds _lock. Returns what the ticket still has reserved: the passes went out, or are dropped.</summary>
+    private void ReleaseAirLocked(AirTicket? ticket)
+    {
+        if (ticket is null)
+        {
+            return;
+        }
+        _reservedAir = Math.Max(_reservedAir - ticket.Left, 0);
+        ticket.Left = 0;
+    }
+
+    // Caller holds _lock. Whether the late passes fit next to what is on the air and what other uploads reserved.
+    private bool LatePassesFitLocked(AirTicket? ticket, int lateCost) =>
+        !EnforcePeakAir || RecentAirSendsLocked() + lateCost + _reservedAir - (ticket?.Left ?? 0) <= PeakAirPerSecond;
+
+    /// <summary>A send that went out without admission (a forced resend) still counts; this notes when it did not fit.</summary>
+    private void NoteForcedAirLocked(int cost)
+    {
+        _air.NoteForced(RecentAirSendsLocked() + _reservedAir + cost > PeakAirPerSecond);
+    }
 
     /// <summary>
     /// Reads the RX master clock (0.625 ms ticks, GetMac [7..10]) with the

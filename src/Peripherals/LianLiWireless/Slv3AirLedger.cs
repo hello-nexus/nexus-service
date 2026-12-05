@@ -13,9 +13,10 @@ internal sealed class Slv3AirLedger
     private int _sum;
     private int _peak;
     private int _over;
+    private int _forced;
     private long _waitMaxMs;
 
-    public readonly record struct Stats(int Peak, int Over, long WaitMaxMs);
+    public readonly record struct Stats(int Peak, int Over, long WaitMaxMs, int Forced);
 
     public void Add(long nowMs, int count)
     {
@@ -62,15 +63,26 @@ internal sealed class Slv3AirLedger
     /// <summary>Notes an upload that went out above the limit (a burst larger than the limit, or a wait that ran out).</summary>
     public void NoteOver() => _over++;
 
+    /// <summary>A forced upload skips admission; counts it, and as over the limit when it did not fit.</summary>
+    public void NoteForced(bool overLimit)
+    {
+        _forced++;
+        if (overLimit)
+        {
+            _over++;
+        }
+    }
+
     public void NoteWait(long waitedMs) => _waitMaxMs = Math.Max(_waitMaxMs, waitedMs);
 
     /// <summary>Peak window count, uploads that went above the limit and the longest admission wait since the previous call.</summary>
     public Stats TakeStats(long nowMs)
     {
         Expire(nowMs);
-        var stats = new Stats(_peak, _over, _waitMaxMs);
+        var stats = new Stats(_peak, _over, _waitMaxMs, _forced);
         _peak = _sum;
         _over = 0;
+        _forced = 0;
         _waitMaxMs = 0;
         return stats;
     }

@@ -594,79 +594,70 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Theory]
-    [InlineData(1, 132, 1, 734, 30)]
-    [InlineData(1, 142, 2, 1528, 60)]
-    [InlineData(1, 143, 2, 1538, 60)]
-    [InlineData(1, 174, 2, 1862, 60)]
-    [InlineData(2, 264, 3, 2846, 60)]
-    [InlineData(4, 528, 4, 5692, 60)]
-    [InlineData(5, 702, 6, 7554, 60)]
-    [InlineData(6, 600, 5, 6533, 60)]
-    [InlineData(7, 720, 6, 7831, 60)]
-    [InlineData(8, 798, 6, 8690, 60)]
-    public void WindowPlan_sizes_the_round_to_the_peak_air_limit_late_passes_included(int chains, int leds, int stretch, int cycleMs, int frames)
+    [InlineData(1, 132, 1, 30)]
+    [InlineData(1, 142, 1, 30)]
+    [InlineData(1, 143, 2, 60)]
+    [InlineData(1, 174, 2, 60)]
+    [InlineData(2, 264, 3, 60)]
+    [InlineData(4, 528, 5, 60)]
+    [InlineData(5, 702, 6, 60)]
+    [InlineData(6, 600, 5, 60)]
+    [InlineData(7, 720, 6, 60)]
+    [InlineData(8, 798, 6, 60)]
+    public void WindowPlan_stretch_and_window_length_per_setup(int chains, int leds, int stretch, int frames)
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
         Assert.Equal(stretch, plan.Stretch);
-        Assert.Equal(cycleMs, plan.CycleMs, 0);
         Assert.Equal(frames, plan.Frames);
+        Assert.True(plan.Feasible);
     }
 
     [Theory]
     [InlineData(1, 132)]
+    [InlineData(1, 142)]
     [InlineData(1, 60)]
-    public void WindowPlan_keeps_short_windows_when_the_frame_interval_is_not_stretched(int chains, int leds)
+    public void WindowPlan_keeps_short_windows_and_the_first_pass_sizing_for_a_lone_chain(int chains, int leds)
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
         Assert.Equal(1, plan.Stretch);
         Assert.Equal(Slv3LightingFrameWriter.WindowFrames, plan.Frames);
+        // Not enforced for a lone chain, so its cycle is still first passes over half of 200 per second.
+        Assert.Equal(Math.Max(450, (8 * chains + 0.47 * leds) * 10), plan.CycleMs, 3);
     }
 
     [Theory]
-    [InlineData(2, 264)]
-    [InlineData(4, 528)]
-    [InlineData(7, 720)]
-    [InlineData(8, 798)]
-    [InlineData(1, 174)]
-    public void WindowPlan_long_windows_halve_uploads_without_a_longer_frame_interval(int chains, int leds)
-    {
-        var shortStretch = (int)Math.Ceiling(Math.Max(Math.Max(450, (8 * chains + 0.47 * 2 * leds) * 1000.0 / 180), 150 * chains) / 750);
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
-        Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
-        // The margin guard may add one step over the short plan.
-        Assert.True(plan.Stretch <= Math.Min(6, shortStretch + 1));
-        // A window holds more than the round it must outlast, whatever the chain count.
-        var windowMs = plan.Frames * Slv3LightingFrameWriter.WindowIntervalTicks / 1.6 * plan.Stretch;
-        Assert.True(windowMs > plan.CycleMs * 4 / 3);
-    }
-
-    [Theory]
-    [InlineData(1, 143)]
-    [InlineData(1, 174)]
     [InlineData(2, 264)]
     [InlineData(4, 528)]
     [InlineData(5, 702)]
     [InlineData(6, 600)]
     [InlineData(7, 720)]
     [InlineData(8, 798)]
-    public void WindowPlan_long_windows_pick_the_smallest_stretch_that_keeps_average_air_under_the_peak_limit_and_a_margin(int chains, int leds)
+    public void WindowPlan_shared_chains_keep_average_air_under_the_limit_less_headroom_and_a_margin(int chains, int leds)
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
+        Assert.True(plan.Feasible);
         Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
-        // Payloads per round (headers, both first data passes and both late passes) over the round: within the peak limit.
+        // Headers, both first data passes and both late passes over the round, with room left for traffic outside windows.
         var payloads = 8 * chains + 0.47 * 2 * leds * 2;
         var averageAir = payloads / (plan.CycleMs / 1000);
-        Assert.True(averageAir <= Slv3Hub.PeakAirPerSecond + 0.5, $"average air {averageAir:F0}/s");
-        // The margin a window keeps after its replacement lands.
+        Assert.True(averageAir <= Slv3Hub.PeakAirPerSecond - 10, $"average air {averageAir:F0}/s");
         Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
-        // One step lower would not fit the round into 75 percent of the window, or would leave less margin.
-        if (plan.Stretch > 1)
-        {
-            var lower = plan.Stretch - 1;
-            var fits = plan.CycleMs <= 750 * 2 * lower
-                && Slv3LightingFrameWriter.WindowMarginMs(lower, plan.Frames, plan.CycleMs, 200) >= 1000;
-            Assert.False(fits);
-        }
+        // A window holds more than the round it must outlast.
+        Assert.True(plan.Frames * Slv3LightingFrameWriter.WindowIntervalTicks / 1.6 * plan.Stretch > plan.CycleMs + 1000);
+    }
+
+    [Theory]
+    [InlineData(8, 900)]
+    [InlineData(8, 1000)]
+    [InlineData(8, 1100)]
+    [InlineData(8, 1500)]
+    public void WindowPlan_past_what_the_air_allows_is_flagged_and_keeps_windows_alive(int chains, int leds)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
+        Assert.False(plan.Feasible);
+        Assert.Equal(6, plan.Stretch);
+        // The round is clamped to what the window outlasts with the plan margin, never past it.
+        Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000 - 0.5);
     }
 
     [Fact]
@@ -1342,10 +1333,10 @@ public class Slv3LightingFrameWriterTests
         Assert.Equal(727 + 100 + 200 + 727 + 1000, deadline);
         // A slower observed upload raises it.
         Assert.Equal(deadline + 300, Slv3LightingFrameWriter.BusyDeferDeadlineMs(727, 500, 727));
-        // At the 8-chain plan a turn arrives with more window left than the deadline, so a deferral has room and still leaves a retry.
+        // The air-limited 8-chain plan leaves a window less room past the plan margin than the first-pass plan did, so a
+        // busy deferral rarely has any (a window that cannot outlast the deadline is never deferred, see ShouldDeferForBusy).
         var plan = Slv3LightingFrameWriter.WindowPlan(8, 798);
-        var turnWindowRemainingMs = Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) + 400;
-        Assert.True(turnWindowRemainingMs > deadline);
+        Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
         // A released chain keeps a full retry: the deadline is at least what one retry takes.
         Assert.True(deadline >= 727 + 100 + 200 + 727);
     }
