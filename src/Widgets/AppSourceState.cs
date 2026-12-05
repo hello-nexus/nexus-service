@@ -6,6 +6,9 @@ namespace Nexus.Service.Widgets;
 /// <summary>Persisted record of where each user-root app came from; the load gate and the source migration both read it.</summary>
 public sealed class AppSourceState
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Set once the first migration pass has recorded every app already in the user root.</summary>
     public bool Seeded { get; set; }
 
@@ -20,6 +23,9 @@ public sealed class AppSourceState
 
 public sealed class AppSourceEntry
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>The installed version this record describes; a different version on disk invalidates it.</summary>
     public string Version { get; set; } = "";
 
@@ -43,6 +49,9 @@ public static class AppSourceStates
 
 public sealed class AppMovedRecord
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Version { get; set; } = "";

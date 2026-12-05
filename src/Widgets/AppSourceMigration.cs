@@ -103,6 +103,7 @@ public sealed class AppSourceMigration
                     Version = version,
                     Preexisting = first || (existing?.Preexisting ?? false),
                     State = wanted,
+                    ExtensionData = existing?.Version == version ? Nexus.Service.Persistence.UnknownFields.Clone(existing.ExtensionData) : null,
                 };
                 changed = true;
             }
