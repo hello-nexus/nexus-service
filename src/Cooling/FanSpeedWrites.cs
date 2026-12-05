@@ -59,8 +59,7 @@ public static class FanSpeedWrites
         {
             return new(new SetFanSpeedResponse { ChannelId = id, Speed = 0, Mode = FanModes.Auto }, FanHold.None, Busy: true);
         }
-        var derived = FanProfiles.DerivePresetFromCurves(store, fans);
-        store.Update(s => s.Cooling.ActivePreset = derived);
+        DeriveActivePreset(store, fans);
         return result;
     }
 
@@ -72,7 +71,7 @@ public static class FanSpeedWrites
         // count this fan as on the shared preset, leaving the chip lit.
         FanProfiles.DetachFanFromCurves(id, store);
         var intent = CoolingSafety.ClampDuty(speed);
-        var allowed = engine is null ? intent : engine.GuardedDuty(id, intent);
+        var allowed = engine is null ? intent : engine.GuardedDuty(id, intent, channel?.IsGpu ?? false);
         int landed;
         int stored;
         var hold = FanHold.None;
@@ -128,9 +127,16 @@ public static class FanSpeedWrites
         {
             Release(id, fans, store, null);
         }
-        var derived = FanProfiles.DerivePresetFromCurves(store, fans);
-        store.Update(s => s.Cooling.ActivePreset = derived);
+        DeriveActivePreset(store, fans);
         return true;
+    }
+
+    // The channel list can refresh the sensor library, so it is read first and outside any lock; the preset is
+    // then derived from the settings as they are at the moment of the update, so concurrent writes cannot store a stale one.
+    private static void DeriveActivePreset(IConfigStore store, IFanControlProvider fans)
+    {
+        var channels = fans.GetFanChannels();
+        store.Update(s => s.Cooling.ActivePreset = FanProfiles.DerivePresetFromCurves(s.Cooling, channels));
     }
 
     private static void Release(string id, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)

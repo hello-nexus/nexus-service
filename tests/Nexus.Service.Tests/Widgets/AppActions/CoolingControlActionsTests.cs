@@ -522,6 +522,24 @@ public class CoolingControlActionsTests
     }
 
     [Fact]
+    public async Task During_a_trip_a_pump_the_guard_does_not_own_yet_never_runs_below_the_floor_for_a_tick()
+    {
+        var rig = new Rig();
+        // A pump on hardware control is not in the guard's hardware set, and not Nexus-driven until this write.
+        rig.Fans.Channels.Add(new FanChannel { Id = "pump", Name = "Pump", Kind = FanKinds.Pump });
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+        var setBefore = rig.Fans.Set.Count;
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"pump\",\"percent\":0}");
+
+        Assert.Equal(setBefore, rig.Fans.Set.Count);
+        Assert.Equal(("pump", 100), rig.Fans.Driven.Last());
+        Assert.Equal(100, result!.Value.GetProperty("percent").GetInt32());
+    }
+
+    [Fact]
     public async Task A_held_pump_write_stores_the_duty_the_normal_path_would_have_stored()
     {
         var rig = new Rig();
@@ -568,14 +586,21 @@ public class CoolingControlActionsTests
         var stalled = Task.Run(() => rig.Engine.TryRunExclusive(() =>
         {
             entered.Set();
-            release.Wait();
-            return 0;
+            return release.Wait(TimeSpan.FromSeconds(30));
         }, out _));
-        entered.Wait();
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
 
-        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}");
-        var released = await rig.Run("cooling.releaseFan", "{\"channel\":\"f1\"}");
-        release.Set();
+        JsonElement? result;
+        JsonElement? released;
+        try
+        {
+            result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}");
+            released = await rig.Run("cooling.releaseFan", "{\"channel\":\"f1\"}");
+        }
+        finally
+        {
+            release.Set();
+        }
         await stalled;
 
         Assert.False(Ok(result));
