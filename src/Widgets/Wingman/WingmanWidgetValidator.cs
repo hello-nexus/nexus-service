@@ -204,7 +204,6 @@ public static partial class WingmanWidgetValidator
             v.Errors.Add("The source never calls mount(...). Without it the tile renders blank. End with mount(App) or mount({ cell: App, page: Page }).");
         }
         CheckUiNames(code, v);
-        v.Errors.AddRange(WingmanWidgetContract.Current.Check(code));
 
         if (UsesSensor().IsMatch(code) && spec.SensorsRead is not { Count: > 0 })
             v.Errors.Add("The source calls useSensor or useSensors but 'capabilities.sensors.read' is empty. Declare e.g. [\"cpu.*\"].");

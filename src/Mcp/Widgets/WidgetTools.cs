@@ -278,7 +278,7 @@ public sealed class CreateWidgetTool : WidgetToolBase
 
     public override string Name => "create_widget";
     public override string Title => "Create Widget";
-    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. Internet hosts it declares wait for the user's approval (design clear loading, error and pending-approval states, and ask the user to approve the host on the Widgets page); device actions it declares run without approval. Prop type errors against the SDK catalog (a number where a string is required, a bad enum value, an unknown prop) are refused with a fix.";
+    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. Internet hosts it declares wait for the user's approval (design clear loading, error and pending-approval states, and ask the user to approve the host on the Widgets page); device actions it declares run without approval..";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>
@@ -324,7 +324,7 @@ public sealed class UpdateWidgetTool : WidgetToolBase
 
     public override string Name => "update_widget";
     public override string Title => "Update Widget";
-    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Existing host approvals carry over; only hosts it newly adds wait for the user's approval. Prop type errors against the SDK catalog are refused with a fix.";
+    public override string Description => "Changes a Wingman widget. Send only the fields to change; 'capabilities', when sent, replaces the whole capability set. The version is bumped automatically. Existing host approvals carry over; only hosts it newly adds wait for the user's approval.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>
@@ -460,7 +460,7 @@ public sealed class RenderWidgetTool : WidgetToolBase
 
     public override string Name => "render_widget";
     public override string Title => "Render Widget";
-    public override string Description => "Renders a Wingman widget with the real Nexus panel renderer (live data, the user's theme, the tile's real size) and returns one PNG per size plus the runtime errors the widget reported during the render and any device action it tried (those do not run during a render). Call it after every create_widget and update_widget, look at each image for clipping, empty or placeholder content, contrast, cramped layout and wrong units, then fix with update_widget. Each size that renders costs one render from the job's budget; a render the renderer could not do costs nothing. A widget that needs an internet host the user has not approved renders its loading, error or pending state: the result lists those hosts in pendingHosts and says their requests were held. Design that state on purpose, ask the user to approve the host on the Widgets page, then render again.";
+    public override string Description => "Renders a Wingman widget with the real Nexus panel renderer (live data, the user's theme, the tile's real size) and returns one PNG per size plus the runtime errors the widget reported during the render and any device action it tried (those do not run during a render). Call it after every create_widget and update_widget: it also runs the SDK's own static check over the whole source, branches the render never draws included, and returns what that check and the running widget found as errors and recordedErrors (a contract-issue is a prop or shape the host cannot use, with its fix). Those must be fixed before the widget is done. Look at each image for clipping, empty or placeholder content, contrast, cramped layout and wrong units, then fix with update_widget. Each size that renders costs one render from the job's budget; a render the renderer could not do costs nothing. A widget that needs an internet host the user has not approved renders its loading, error or pending state: the result lists those hosts in pendingHosts and says their requests were held. Design that state on purpose, ask the user to approve the host on the Widgets page, then render again.";
     public override bool ReadOnly => true;
     public override string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Declared sizes to render; default all of them.\"}},\"required\":[\"id\"],\"additionalProperties\":false}";

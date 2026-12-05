@@ -297,10 +297,6 @@
     <EmbeddedResource Include="data\wingman-widget-limits.json">
       <LogicalName>wingman-widget-limits.json</LogicalName>
     </EmbeddedResource>
-    <!-- The typed prop contract the validator applies to a widget's source, generated from the SDK catalog by the same run. -->
-    <EmbeddedResource Include="data\wingman-widget-contract.json">
-      <LogicalName>wingman-widget-contract.json</LogicalName>
-    </EmbeddedResource>
     <!-- Pre-built per-product LED mappings for anything a user hangs off an
          ARGB header. Embedded rather than fetched: a header cannot report what
          is plugged into it, so the picker is the only way to say, and it has to
