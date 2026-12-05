@@ -517,7 +517,7 @@ public sealed partial class Slv3Hub : IDisposable
     internal const int BindMismatchPollsBeforeSend = 3;
     // The polls must also span this long: poll cadence is a few per second, so the poll count alone is under a second and a flip that lasts a few polls after a stall still got bound.
     internal const long BindMismatchWindowMs = 10_000;
-    // Bumped when a stall starts or ends (busy spell, GetDev failure, RX reopen). A mismatch window that spans a bump is not persistence, so it restarts.
+    // Bumped when a real stall ends: a busy spell of at least RxBusyThrottleAfterMs, or a GetDev failure run past its first failure. An RX reopen resets windows directly. A mismatch window that spans a bump is not persistence, so it restarts.
     private long _stallEpoch;
     private const long ImplausibleRecordLogIntervalMs = 60_000;
     private long _nextImplausibleRecordLogMs;
