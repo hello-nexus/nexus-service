@@ -3,8 +3,8 @@ using Microsoft.AspNetCore.Http;
 
 namespace Nexus.Service.Security;
 
-// Per-response cache-control + CSP headers for the SPA shell and any HTML
-// payload.
+// Per-response cache-control and CSP headers: no-cache plus CSP for the SPA shell and any HTML payload,
+// and no-store for the pairing and liveness answers (token, pairing state) that no HTTP cache may replay.
 internal static class SecurityHeadersMiddleware
 {
     private static readonly HashSet<string> NoCacheShellPaths =

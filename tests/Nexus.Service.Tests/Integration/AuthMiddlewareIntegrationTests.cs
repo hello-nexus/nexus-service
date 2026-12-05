@@ -136,15 +136,17 @@ public sealed class AuthMiddlewareIntegrationTests : IClassFixture<NexusAppFacto
     [Fact]
     public async Task Routes_that_set_their_own_cache_control_are_not_overridden()
     {
-        // /hardware/profile is public and outside the no-store set; it must keep whatever the route sends.
+        // The game art route sets its own Cache-Control and is outside the no-store set; it must keep what the route sends.
         var ctx = await _factory.Server.SendAsync(c =>
         {
             c.Request.Method = "GET";
-            c.Request.Path = "/hardware/profile";
+            c.Request.Path = "/api/fps/games/no-such-game/art";
+            c.Request.QueryString = new QueryString("?iconOnly=true");
+            c.Request.Headers.Authorization = "Bearer " + Token;
             c.Connection.RemoteIpAddress = IPAddress.Loopback;
         });
 
-        Assert.DoesNotContain("no-store", ctx.Response.Headers.CacheControl.ToString());
+        Assert.Equal("private, max-age=3600", ctx.Response.Headers.CacheControl.ToString());
     }
 
     // ── LocalhostOnly route: 404 from LAN, token still required on loopback ───
