@@ -23,19 +23,19 @@ public static class ProfileActions
 {
     public static void RegisterAll(AppActionRegistry registry)
     {
-        registry.Register("profiles.list", (services, _, _) =>
+        registry.Register("profiles.list", (services, args, _) =>
         {
             var manifest = services.GetRequiredService<ProfileManager>().GetManifest();
             var dto = new AppProfilesDto
             {
                 Profiles = manifest.Profiles.Select(p => new AppProfileDto { Id = p.Id, Name = p.Name }).ToList(),
                 ActiveId = manifest.ActiveProfileId,
-                SwitchError = services.GetService<ProfileSwitcher>()?.LastError,
+                SwitchError = services.GetService<ProfileSwitcher>()?.LastErrorFor(Str(args, "__appId")),
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppProfilesDto));
         });
 
-        registry.Register("profiles.switch", (services, args, _) =>
+        registry.Register("profiles.switch", (services, args, ct) =>
         {
             var id = Str(args, "id");
             if (string.IsNullOrEmpty(id))
@@ -47,7 +47,13 @@ public static class ProfileActions
                 return Task.FromResult<JsonElement?>(Ack(false, "unknown profile"));
             }
             var switcher = services.GetRequiredService<ProfileSwitcher>();
-            services.GetRequiredService<AppDispatchFollowUp>().Add(() => switcher.Request(id!));
+            var appId = Str(args, "__appId") ?? "";
+            // Queued, not awaited: the follow-up runs inside the finished request and must not hold its connection.
+            services.GetRequiredService<AppDispatchFollowUp>().Add(() =>
+            {
+                _ = switcher.Request(appId, id!);
+                return Task.CompletedTask;
+            });
             return Task.FromResult<JsonElement?>(Ack(true, applied: id));
         });
     }

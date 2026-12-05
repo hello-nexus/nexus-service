@@ -70,7 +70,7 @@ public sealed class ProfileActionsTests : IDisposable
         using var lighting = _hub.AddTestSubscription(PanelTopics.Lighting);
         using var cooling = _hub.AddTestSubscription(PanelTopics.Cooling);
 
-        var result = await Call(_registry, _services, "profiles.switch", $"{{\"id\":\"{_second}\"}}");
+        var result = await Call(_registry, _services, "profiles.switch", $"{{\"id\":\"{_second}\",\"__appId\":\"app\"}}");
 
         Assert.True(result!.Value.GetProperty("ok").GetBoolean());
         Assert.Equal(_second, result.Value.GetProperty("applied").GetString());
@@ -85,7 +85,7 @@ public sealed class ProfileActionsTests : IDisposable
         Assert.Contains(PanelTopics.Prefs, topics);
         Assert.Contains(PanelTopics.Lighting, topics);
         Assert.Contains(PanelTopics.Cooling, topics);
-        Assert.Null(_switcher.LastError);
+        Assert.Null(_switcher.LastErrorFor("app"));
     }
 
     [Theory]
@@ -113,28 +113,44 @@ public sealed class ProfileActionsTests : IDisposable
         Task last = Task.CompletedTask;
         foreach (var id in new[] { _second, third, _first, _second, third })
         {
-            last = _switcher.Request(id);
+            last = _switcher.Request("app", id);
         }
         await last;
         await _switcher.Idle;
 
         Assert.Equal(third, _profiles.GetManifest().ActiveProfileId);
-        Assert.Null(_switcher.LastError);
+        Assert.Null(_switcher.LastErrorFor("app"));
     }
 
     [Fact]
-    public async Task A_switch_that_fails_after_the_reply_is_reported_by_the_list_and_the_active_id_stays_true()
+    public async Task A_switch_that_fails_after_the_reply_is_announced_and_reported_to_the_app_that_asked()
     {
-        await _switcher.Request("deleted-meanwhile");
+        var pings = 0;
+        _hub.OnBroadcastForTest += (topic, _) => { if (topic == PanelTopics.Prefs) pings++; };
+        using var sub = _hub.AddTestSubscription(PanelTopics.Prefs);
 
-        var list = await Call(_registry, _services, "profiles.list");
+        await _switcher.Request("app", "deleted-meanwhile");
 
-        Assert.Equal("unknown profile", list!.Value.GetProperty("switchError").GetString());
-        Assert.Equal(_first, list.Value.GetProperty("activeId").GetString());
+        Assert.Equal(1, pings);
+        var mine = await Call(_registry, _services, "profiles.list", "{\"__appId\":\"app\"}");
+        var other = await Call(_registry, _services, "profiles.list", "{\"__appId\":\"other\"}");
+        Assert.Equal("unknown profile", mine!.Value.GetProperty("switchError").GetString());
+        Assert.Equal(_first, mine.Value.GetProperty("activeId").GetString());
+        Assert.False(other!.Value.TryGetProperty("switchError", out _));
+    }
 
-        await _switcher.Request(_second);
-        var after = await Call(_registry, _services, "profiles.list");
-        Assert.False(after!.Value.TryGetProperty("switchError", out _));
-        Assert.Equal(_second, after.Value.GetProperty("activeId").GetString());
+    [Fact]
+    public async Task Any_later_change_of_the_active_profile_clears_the_error()
+    {
+        await _switcher.Request("app", "deleted-meanwhile");
+        Assert.NotNull(_switcher.LastErrorFor("app"));
+
+        // The UI route's switch goes through the manager directly.
+        _profiles.SwitchProfile(_second);
+
+        Assert.Null(_switcher.LastErrorFor("app"));
+        var list = await Call(_registry, _services, "profiles.list", "{\"__appId\":\"app\"}");
+        Assert.False(list!.Value.TryGetProperty("switchError", out _));
+        Assert.Equal(_second, list.Value.GetProperty("activeId").GetString());
     }
 }

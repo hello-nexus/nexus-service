@@ -280,7 +280,6 @@ public sealed class CurveEngine : BackgroundService
         // place before the guard pass reads it.
         lock (_externalGate)
         {
-            _livePlan = GuardPlan.None;
             try
             {
                 TickCore();
@@ -296,30 +295,61 @@ public sealed class CurveEngine : BackgroundService
     private GuardPlan _livePlan = GuardPlan.None;
     private readonly object _externalGate = new();
 
+    /// <summary>How long an outside manual write waits for a tick in progress before it gives up.</summary>
+    public int ExternalWriteWaitMs { get; init; } = 2000;
+
     /// <summary>
-    /// Runs a manual fan write from outside the engine (the speed route, an app) with the tick paused,
-    /// so the write, the stored duty it leaves and the guard's next pass cannot interleave.
+    /// Runs a manual fan write from outside the engine with the tick paused, so the write, the stored
+    /// duty it leaves and the guard's next pass cannot interleave. Waits at most
+    /// <see cref="ExternalWriteWaitMs"/> for a tick in progress; a stalled tick returns false instead of
+    /// holding the caller indefinitely.
     /// </summary>
-    public T RunExclusive<T>(Func<T> body)
+    public bool TryRunExclusive<T>(Func<T> body, out T result)
     {
-        lock (_externalGate)
+        if (!Monitor.TryEnter(_externalGate, ExternalWriteWaitMs))
         {
-            return body();
+            result = default!;
+            return false;
+        }
+        try
+        {
+            result = body();
+            return true;
+        }
+        finally
+        {
+            Monitor.Exit(_externalGate);
         }
     }
 
     /// <summary>
     /// The duty the guard allows for a manual write to this channel right now, or null when it forbids
-    /// writing it (a GPU fan handed back to the driver). While the watchdog holds cooling mode the
-    /// answer is full speed. Call inside <see cref="RunExclusive"/>.
+    /// writing it (a GPU fan handed back to the driver). It answers what the guard is actually doing:
+    /// full speed for a channel the watchdog's cooling mode drives, full speed for a hardware-control
+    /// channel the guard takes while Tripped or Escalated, otherwise the plan's own floor. The plan is the
+    /// last one evaluated: a tick that returns early (stale readings) leaves it in force. Call inside
+    /// <see cref="TryRunExclusive"/>.
     /// </summary>
-    public int? GuardedDuty(string channelId, int duty) =>
-        _guard.WatchdogLatched ? CoolingSafety.MaxDuty : _livePlan.Apply(channelId, duty);
+    public int? GuardedDuty(string channelId, int duty)
+    {
+        if (_guard.CoolingModeHolds(channelId))
+        {
+            return CoolingSafety.MaxDuty;
+        }
+        var plan = _livePlan;
+        if (plan.Hardware.Contains(channelId) && plan.Output.State is ThermalGuardStates.Tripped or ThermalGuardStates.Escalated)
+        {
+            return CoolingSafety.MaxDuty;
+        }
+        return plan.Apply(channelId, duty);
+    }
+
+    internal void SetLivePlanForTest(GuardPlan plan) => _livePlan = plan;
 
     /// <summary>
     /// Records that the guard's duty, not the user's, is on this channel: the write is not repeated
     /// next tick, and the stored manual duty is put back once the guard stops overriding.
-    /// Call inside <see cref="RunExclusive"/>.
+    /// Call inside <see cref="TryRunExclusive"/>.
     /// </summary>
     public void NoteGuardHolding(string channelId, int duty)
     {
@@ -339,6 +369,7 @@ public sealed class CurveEngine : BackgroundService
             _guardDrivenOrphans.Clear();
             _guardDrivenHardware.Clear();
             _guardPendingRelease.Clear();
+            _livePlan = GuardPlan.None;
             return;
         }
 
@@ -400,6 +431,7 @@ public sealed class CurveEngine : BackgroundService
             ReleaseWatchdogHardware();
             _guard.NotifyIdle();
             ForgetWritesNotOwned(null);
+            _livePlan = GuardPlan.None;
             return;
         }
 
@@ -441,6 +473,8 @@ public sealed class CurveEngine : BackgroundService
             var sources = _fans.GetTemperatureSources();
             _step = "evaluating the thermal guard";
             plan = _guard.Evaluate(Clock(), settings, curves, manualSnapshot, channelList, sources);
+            // Kept across ticks that return early (stale readings): it is what the guard is still doing.
+            _livePlan = plan;
         }
         catch (Exception ex)
         {
@@ -452,7 +486,6 @@ public sealed class CurveEngine : BackgroundService
             ReleaseWatchdogHardware();
         }
         var activePlan = plan;
-        _livePlan = activePlan;
         Isolated("guard side effects", () => ApplyPlanSideEffects(activePlan));
 
         Isolated("uncontrolled release", () => ReleaseUncontrolledOnAppearance(settings, present));

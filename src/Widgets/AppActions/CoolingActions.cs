@@ -26,6 +26,7 @@ namespace Nexus.Service.Widgets.AppActions;
 public static class CoolingActions
 {
     private const string CoolingDisabled = "cooling disabled";
+    private const string CoolingBusy = "the fan controller is busy, try again";
 
     public static void RegisterAll(AppActionRegistry registry)
     {
@@ -131,6 +132,10 @@ public static class CoolingActions
             }
             var asked = (int)Math.Round(percent);
             var result = FanSpeedWrites.SetManual(channel!, asked, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>());
+            if (result.Busy)
+            {
+                return Task.FromResult<JsonElement?>(Ack(false, CoolingBusy));
+            }
             var written = result.Response;
             if (written.Mode != FanModes.Manual)
             {
@@ -143,10 +148,13 @@ public static class CoolingActions
                 Channel = written.ChannelId,
                 Percent = written.Speed,
                 Mode = written.Mode,
-                // The speed that landed is reported, not echoed: the guard's while it overrides, else what the device accepted.
-                Message = result.GuardHeld
-                    ? "thermal protection is holding this fan faster; your speed is restored when it ends"
-                    : written.Speed == asked ? null : "the device adjusted this speed",
+                // The speed that landed is reported, not echoed.
+                Message = result.Hold switch
+                {
+                    FanHold.GuardFaster => "thermal protection is holding this fan faster; your speed is restored when it ends",
+                    FanHold.DriverHeld => "the GPU driver is holding this fan for thermal protection; your speed applies when Nexus control resumes",
+                    _ => written.Speed == asked ? null : "the device adjusted this speed",
+                },
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppFanWriteDto));
         });
@@ -172,7 +180,10 @@ public static class CoolingActions
             {
                 return Task.FromResult<JsonElement?>(Ack(false, "this channel is read-only"));
             }
-            FanSpeedWrites.ReleaseToAuto(channel!, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>());
+            if (!FanSpeedWrites.ReleaseToAuto(channel!, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>()))
+            {
+                return Task.FromResult<JsonElement?>(Ack(false, CoolingBusy));
+            }
             BroadcastCooling(services);
             return Task.FromResult<JsonElement?>(Ack(true, applied: channel));
         });

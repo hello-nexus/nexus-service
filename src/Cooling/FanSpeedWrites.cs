@@ -1,17 +1,34 @@
+using System.Collections.Generic;
 using System.Linq;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Cooling;
 
-/// <summary>What a manual fan speed write did. <see cref="GuardHeld"/> is true when the thermal guard, not the requested duty, is what the fan runs at.</summary>
-public readonly record struct FanSpeedWriteResult(SetFanSpeedResponse Response, bool GuardHeld);
+/// <summary>Why a manual write did not reach the fan as asked.</summary>
+public enum FanHold
+{
+    /// <summary>The request was written as asked (a provider may still have adjusted it).</summary>
+    None,
+    /// <summary>The thermal guard or the watchdog's cooling mode is driving the fan faster; the request is stored and comes back when it ends.</summary>
+    GuardFaster,
+    /// <summary>A GPU fan handed back to its driver: nothing was written, and the request takes effect when Nexus control resumes.</summary>
+    DriverHeld,
+}
+
+/// <summary>What a manual fan speed write did. <see cref="Busy"/> means the curve engine did not free up in time and nothing was written.</summary>
+public readonly record struct FanSpeedWriteResult(SetFanSpeedResponse Response, FanHold Hold, bool Busy = false);
 
 /// <summary>
 /// The manual fan speed and release-to-auto writes. The cooling routes and the app host
 /// actions both run these, so a fan set from the Cooling page and one set by an app take the
 /// same path: the same detach from curves, the same write chokepoint and the same stored manual
 /// intent that the curve engine and the thermal guard read on every tick.
+///
+/// Lock scope: with an engine, the guard decision, the hardware write, the stored manual duty and the
+/// engine's write record run inside <see cref="CurveEngine.TryRunExclusive"/>, which excludes a tick.
+/// Reading the channel list and deriving the active preset (both can refresh the sensor library) run
+/// outside it.
 /// </summary>
 public static class FanSpeedWrites
 {
@@ -19,9 +36,8 @@ public static class FanSpeedWrites
     /// Holds the channel at <paramref name="speed"/>. A channel the user marked not controlled
     /// takes no write and reports <see cref="FanModes.Auto"/>. While the thermal guard is overriding
     /// the channel the requested duty is stored but the guard's duty is what reaches the hardware,
-    /// and the stored duty is restored when the guard stops; the response then carries the guard's
-    /// duty. Otherwise the response carries the duty the hardware accepted, which a provider may
-    /// have changed (some coolers enforce a pump minimum).
+    /// and the stored duty is restored when the guard stops. Otherwise the response carries the duty
+    /// the hardware accepted, which a provider may have changed (some coolers enforce a pump minimum).
     /// </summary>
     public static FanSpeedWriteResult SetManual(string id, int speed, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
     {
@@ -31,12 +47,24 @@ public static class FanSpeedWrites
         // control came back. Report what is actually true instead.
         if (!FanControlledState.IsControlled(id, store.Load()))
         {
-            return new(new SetFanSpeedResponse { ChannelId = id, Speed = 0, Mode = FanModes.Auto }, false);
+            return new(new SetFanSpeedResponse { ChannelId = id, Speed = 0, Mode = FanModes.Auto }, FanHold.None);
         }
-        return engine is null ? Write(id, speed, fans, store, null) : engine.RunExclusive(() => Write(id, speed, fans, store, engine));
+        var channel = fans.GetFanChannels().FirstOrDefault(c => c.Id == id);
+        FanSpeedWriteResult result;
+        if (engine is null)
+        {
+            result = Write(id, speed, channel, fans, store, null);
+        }
+        else if (!engine.TryRunExclusive(() => Write(id, speed, channel, fans, store, engine), out result))
+        {
+            return new(new SetFanSpeedResponse { ChannelId = id, Speed = 0, Mode = FanModes.Auto }, FanHold.None, Busy: true);
+        }
+        var derived = FanProfiles.DerivePresetFromCurves(store, fans);
+        store.Update(s => s.Cooling.ActivePreset = derived);
+        return result;
     }
 
-    private static FanSpeedWriteResult Write(string id, int speed, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
+    private static FanSpeedWriteResult Write(string id, int speed, FanChannel? channel, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
     {
         // Detach from any curve first. Otherwise CurveEngine would
         // re-drive the fan on the next tick (silent overriding the user's
@@ -47,13 +75,15 @@ public static class FanSpeedWrites
         var allowed = engine is null ? intent : engine.GuardedDuty(id, intent);
         int landed;
         int stored;
-        var held = false;
+        var hold = FanHold.None;
+        var driverHeld = false;
         if (allowed is not { } duty)
         {
             // The guard forbids writing this channel: nothing reaches the hardware.
-            landed = fans.GetFanChannels().FirstOrDefault(c => c.Id == id)?.DutyPercent ?? intent;
+            landed = channel?.DutyPercent ?? intent;
             stored = intent;
-            held = true;
+            hold = FanHold.DriverHeld;
+            driverHeld = true;
         }
         else if (duty != intent)
         {
@@ -61,8 +91,9 @@ public static class FanSpeedWrites
             fans.DriveFanSpeed(id, duty);
             engine!.NoteGuardHolding(id, duty);
             landed = duty;
-            stored = intent;
-            held = true;
+            // What the normal path would store: a pump's own floor applied, so the restore matches.
+            stored = channel is { Kind: FanKinds.Pump, MinDuty: { } floor } ? System.Math.Max(intent, floor) : intent;
+            hold = FanHold.GuardFaster;
         }
         else
         {
@@ -70,25 +101,36 @@ public static class FanSpeedWrites
             stored = landed;
             engine?.NoteExternalWrite(id);
         }
-        store.Update(s => s.Cooling.ManualSpeeds[id] = stored);
-        var derivedAfterSpeed = FanProfiles.DerivePresetFromCurves(store, fans);
-        store.Update(s => s.Cooling.ActivePreset = derivedAfterSpeed);
-        return new(new SetFanSpeedResponse { ChannelId = id, Speed = landed, Mode = FanModes.Manual }, held);
+        store.Update(s =>
+        {
+            s.Cooling.ManualSpeeds[id] = stored;
+            // A GPU fan the guard backed up is put back from the backup on resume, so the latest request goes there too.
+            if (driverHeld && s.Cooling.GpuManualBackup.ContainsKey(id))
+            {
+                s.Cooling.GpuManualBackup[id] = stored;
+            }
+        });
+        return new(new SetFanSpeedResponse { ChannelId = id, Speed = landed, Mode = FanModes.Manual }, hold);
     }
 
-    /// <summary>Hands the channel back to its hardware's own control and drops the curve attachment and manual duty.</summary>
-    public static void ReleaseToAuto(string id, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
+    /// <summary>Hands the channel back to its hardware's own control and drops the curve attachment and manual duty. False when the curve engine did not free up in time and nothing was done.</summary>
+    public static bool ReleaseToAuto(string id, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
     {
-        if (engine is null)
-        {
-            Release(id, fans, store, null);
-            return;
-        }
-        engine.RunExclusive(() =>
+        if (engine is not null && !engine.TryRunExclusive(() =>
         {
             Release(id, fans, store, engine);
             return 0;
-        });
+        }, out _))
+        {
+            return false;
+        }
+        if (engine is null)
+        {
+            Release(id, fans, store, null);
+        }
+        var derived = FanProfiles.DerivePresetFromCurves(store, fans);
+        store.Update(s => s.Cooling.ActivePreset = derived);
+        return true;
     }
 
     private static void Release(string id, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
@@ -99,8 +141,6 @@ public static class FanSpeedWrites
         FanProfiles.DetachFanFromCurves(id, store);
         fans.ReleaseFan(id);
         store.Update(s => s.Cooling.ManualSpeeds.Remove(id));
-        var derivedAfterAuto = FanProfiles.DerivePresetFromCurves(store, fans);
-        store.Update(s => s.Cooling.ActivePreset = derivedAfterAuto);
         engine?.NoteExternalWrite(id);
     }
 }

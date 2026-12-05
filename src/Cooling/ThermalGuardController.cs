@@ -392,6 +392,18 @@ public sealed class ThermalGuardController
         }
     }
 
+    /// <summary>
+    /// True while the watchdog's cooling mode (a stalled engine, or a latch) is driving this channel to full
+    /// speed. GPU fans are never in it: watchdog cooling mode does not drive them.
+    /// </summary>
+    public bool CoolingModeHolds(string channelId)
+    {
+        lock (_gate)
+        {
+            return _watchdogArmed && (_watchdogLatched || _watchdogFired) && _coolingIds.Contains(channelId);
+        }
+    }
+
     /// <summary>Drives every cooling-mode channel not yet driven this spell to full speed, the way a trip does. Never hands a fan to hardware control.</summary>
     internal void DriveCoolingMode(bool requireLatch)
     {

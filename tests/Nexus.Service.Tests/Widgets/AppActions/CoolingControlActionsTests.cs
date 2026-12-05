@@ -66,14 +66,16 @@ public class CoolingControlActionsTests
         public MultiplexHub Hub { get; } = new();
         public long[] Clock { get; } = { 1_000_000 };
         public CurveEngine Engine { get; }
+        public ThermalGuardController Guard { get; }
         public AppActionRegistry Registry { get; } = new();
         public IServiceProvider Services { get; }
 
         public Rig(bool withEngine = true, IFanControlProvider? fans = null, InMemoryConfigStore? store = null)
         {
             Store = store ?? new InMemoryConfigStore();
-            var guard = new ThermalGuardController(Fans, Store, Hub);
-            Engine = new CurveEngine(Fans, Store, Hub, new FeatureGates(Store), guard) { Clock = () => Clock[0] };
+            var guard = new ThermalGuardController(Fans, Store, Hub) { MonotonicMs = () => Clock[0] };
+            Guard = guard;
+            Engine = new CurveEngine(Fans, Store, Hub, new FeatureGates(Store), guard) { Clock = () => Clock[0], ExternalWriteWaitMs = 200 };
             CoolingActions.RegisterAll(Registry);
             var services = new ServiceCollection()
                 .AddSingleton(fans ?? Fans)
@@ -452,6 +454,136 @@ public class CoolingControlActionsTests
         rig.Tick(2);
 
         Assert.Equal(("f2", 100), rig.Fans.Driven.Last(d => d.Id == "f2"));
+    }
+
+    [Fact]
+    public async Task While_readings_are_stale_the_last_guard_plan_still_holds_a_trip()
+    {
+        var rig = new Rig();
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+        // The walk stops delivering: every later tick returns before it reaches the guard.
+        rig.Guard.ReadingsFresh = () => false;
+        rig.Tick(3);
+        var setBefore = rig.Fans.Set.Count;
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":0}");
+
+        Assert.Equal(setBefore, rig.Fans.Set.Count);
+        Assert.Equal(("f2", 100), rig.Fans.Driven.Last());
+        Assert.Equal(100, result!.Value.GetProperty("percent").GetInt32());
+        Assert.Contains("thermal protection", Message(result));
+    }
+
+    [Fact]
+    public async Task While_the_watchdogs_cooling_mode_drives_the_fans_a_write_is_full_speed_but_a_gpu_fan_is_written_as_asked()
+    {
+        var rig = new Rig();
+        rig.Fans.Channels.Add(new FanChannel { Id = "g1", Name = "GPU Fan", IsGpu = true });
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Fans.CpuTemp = 50f;
+        rig.Tick();
+        rig.Guard.TickCompleted();
+        // The engine stops: the cool-case stall window passes and the watchdog drives cooling mode.
+        rig.Guard.WatchdogCheck(rig.Clock[0] + 121_000);
+        var setBefore = rig.Fans.Set.Count;
+
+        var cpuFan = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":0}");
+        var gpuFan = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"g1\",\"percent\":0}");
+
+        Assert.Equal(100, cpuFan!.Value.GetProperty("percent").GetInt32());
+        Assert.Contains("thermal protection", Message(cpuFan));
+        Assert.Equal(("f2", 100), rig.Fans.Driven.Last(d => d.Id == "f2"));
+        // Watchdog cooling mode never drives a GPU fan, so its write goes out as asked.
+        Assert.Equal(("g1", 0), rig.Fans.Set.Last());
+        Assert.Equal(setBefore + 1, rig.Fans.Set.Count);
+        Assert.Null(Message(gpuFan));
+    }
+
+    [Fact]
+    public async Task During_a_trip_a_channel_on_hardware_control_is_taken_to_full_speed_by_an_app_write()
+    {
+        var rig = new Rig();
+        rig.Fans.Channels.Add(new FanChannel { Id = "hw", Name = "Wireless Fan", Mode = FanModes.Auto });
+        // Some Nexus-driven config, so the engine is not idle.
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+        Assert.Equal(("hw", 100), rig.Fans.Driven.Last(d => d.Id == "hw"));
+        var setBefore = rig.Fans.Set.Count;
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"hw\",\"percent\":0}");
+
+        Assert.Equal(setBefore, rig.Fans.Set.Count);
+        Assert.Equal(("hw", 100), rig.Fans.Driven.Last());
+        Assert.Equal(100, result!.Value.GetProperty("percent").GetInt32());
+        Assert.Equal(0, rig.Store.Load().Cooling.ManualSpeeds["hw"]);
+    }
+
+    [Fact]
+    public async Task A_held_pump_write_stores_the_duty_the_normal_path_would_have_stored()
+    {
+        var rig = new Rig();
+        rig.Fans.Channels.Add(new FanChannel { Id = "pump", Name = "Pump", Kind = FanKinds.Pump, MinDuty = 50 });
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"pump\",\"percent\":60}");
+        rig.Tick();
+        Trip(rig);
+
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"pump\",\"percent\":10}");
+
+        Assert.Equal(50, rig.Store.Load().Cooling.ManualSpeeds["pump"]);
+    }
+
+    [Fact]
+    public async Task A_gpu_fan_handed_back_stores_the_latest_request_in_the_backup_the_resume_restores()
+    {
+        var rig = new Rig();
+        rig.Fans.Channels.Add(new FanChannel { Id = "g1", Name = "GPU Fan", IsGpu = true });
+        rig.Store.Update(s =>
+        {
+            s.Cooling.ManualSpeeds["g1"] = 40;
+            s.Cooling.GpuManualBackup["g1"] = 40;
+        });
+        rig.Engine.SetLivePlanForTest(new GuardPlan { Output = GuardPlan.None.Output, GpuBlocked = { "g1" } });
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"g1\",\"percent\":25}");
+
+        Assert.Empty(rig.Fans.Set);
+        Assert.Empty(rig.Fans.Driven);
+        Assert.Contains("GPU driver", Message(result));
+        Assert.DoesNotContain("faster", Message(result));
+        Assert.Equal(25, rig.Store.Load().Cooling.GpuManualBackup["g1"]);
+
+        rig.Guard.RestoreGpuManual(new[] { "g1" });
+        Assert.Equal(25, rig.Store.Load().Cooling.ManualSpeeds["g1"]);
+    }
+
+    [Fact]
+    public async Task A_write_gives_up_with_a_busy_answer_when_a_tick_does_not_finish()
+    {
+        var rig = new Rig();
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        var stalled = Task.Run(() => rig.Engine.TryRunExclusive(() =>
+        {
+            entered.Set();
+            release.Wait();
+            return 0;
+        }, out _));
+        entered.Wait();
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}");
+        var released = await rig.Run("cooling.releaseFan", "{\"channel\":\"f1\"}");
+        release.Set();
+        await stalled;
+
+        Assert.False(Ok(result));
+        Assert.Contains("busy", Message(result));
+        Assert.False(Ok(released));
+        Assert.Empty(rig.Fans.Set);
+        Assert.Empty(rig.Fans.Released);
+        Assert.True(Ok(await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}")));
     }
 
     [Fact]
