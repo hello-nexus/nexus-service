@@ -93,19 +93,31 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
     private async Task ActivateAsync()
     {
         _bridge.Activate();
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
-        while (DateTime.UtcNow < deadline && _bridge.PhysicalBufferCount < 3)
-        {
-            await Task.Delay(20);
-        }
+        await WaitAsync(() => _bridge.PhysicalBufferCount >= 3, 20, "physical buffers reach 3");
         Assert.Equal(3, _bridge.PhysicalBufferCount);
         _controller.RaiseDetecting(false);
-        var settled = DateTime.UtcNow + TimeSpan.FromSeconds(20);
-        while (DateTime.UtcNow < settled && (_bridge.DeviceListIsSettling || _engine.Devices.Length < 3))
+        await WaitAsync(() => !_bridge.DeviceListIsSettling && _engine.Devices.Length >= 3, 20, "device list settles with 3 engine devices");
+        Assert.False(_bridge.DeviceListIsSettling);
+    }
+
+    // Names the state at the deadline so a red run says which wait stalled: the poll
+    // gated by DetectionInProgress, the process-wide detector hold, or poll cadence.
+    private async Task WaitAsync(Func<bool> done, int seconds, string what)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(seconds);
+        while (!done())
         {
+            if (DateTime.UtcNow >= deadline)
+            {
+                Assert.Fail(
+                    $"Timed out after {seconds}s waiting for: {what}. bridge.Devices.Count={_bridge.Devices.Count}, " +
+                    $"bridge.Devices[0]={(_bridge.Devices.Count > 0 ? _bridge.Devices[0].Name : "none")}, " +
+                    $"engine.Devices.Length={_engine.Devices.Length}, PhysicalBufferCount={_bridge.PhysicalBufferCount}, " +
+                    $"DeviceListIsSettling={_bridge.DeviceListIsSettling}, " +
+                    $"pushed={_controller.PushedAddresses.Count}, modeSets={_controller.ModeSetAddresses.Count}");
+            }
             await Task.Delay(20);
         }
-        Assert.False(_bridge.DeviceListIsSettling);
     }
 
     private static ReadOnlyMemory<byte> Wire(DeviceFrame[] devices)
@@ -237,16 +249,8 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
             Clone(d[0], 11),
             Clone(d[1], 12),
         };
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
-        while (DateTime.UtcNow < deadline && !(_bridge.Devices.Count == 3 && _bridge.Devices[0].Name == "DRAM"))
-        {
-            await Task.Delay(50);
-        }
-        Assert.Equal("DRAM", _bridge.Devices[0].Name);
-        while (_engine.Devices.Length < 3 || _bridge.PhysicalBufferCount < 3)
-        {
-            await Task.Delay(20);
-        }
+        await WaitAsync(() => _bridge.Devices.Count == 3 && _bridge.Devices[0].Name == "DRAM", 30, "reordered list adopted with DRAM first");
+        await WaitAsync(() => _engine.Devices.Length >= 3 && _bridge.PhysicalBufferCount >= 3, 20, "engine devices and physical buffers rebuilt to 3");
         while (_controller.PushedAddresses.TryTake(out _)) { }
 
         PaintAndPush(90);
@@ -273,12 +277,11 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         _bridge.RequestZoneResize(GpuAddress, 0, 10);
         _bridge.RequestZoneResize(DramAddress, 0, 10);
         _controller.Connected = false;
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
-        while (DateTime.UtcNow < deadline && !_controller.ModeSetAddresses.Contains(DramAddress))
+        await WaitAsync(() =>
         {
             _bridge.OnFrame(Wire(_engine.Devices));
-            await Task.Delay(100);
-        }
+            return _controller.ModeSetAddresses.Contains(DramAddress);
+        }, 30, "mode set reaches the DRAM device after reconnect");
 
         Assert.Contains(DramAddress, _controller.ModeSetAddresses);
         Assert.DoesNotContain(MotherboardAddress, _controller.ModeSetAddresses);
