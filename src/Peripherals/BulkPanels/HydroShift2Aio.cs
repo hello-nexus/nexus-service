@@ -815,7 +815,7 @@ public sealed class HydroShift2Aio : BackgroundService
             }
             if (repeating)
             {
-                RepeatLog($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus, repeat: true) + ", " + fingerprint);
+                RepeatLog($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus, repeat: true) + LcdNote() + ", " + fingerprint);
                 _ringRetryMs = 0;
                 _ringBackoffUntil = 0;
                 if (_repeatPrecise && --_repeatCopiesLeft > 0)
@@ -846,7 +846,7 @@ public sealed class HydroShift2Aio : BackgroundService
                     _repeatAt = now + RingRepeatMs;
                 }
             }
-            var line = DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus) + ", " + fingerprint;
+            var line = DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus) + LcdNote() + ", " + fingerprint;
             if (!streaming || now - _lastUploadLogAt >= StreamLogIntervalMs)
             {
                 LogUpload(line, now);
@@ -885,6 +885,10 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         KeepUpload(attempted, sent, fingerprint);
     }
+
+    /// <summary>Where the upload sat in the LCD stream and when it ended, so a later "write stalled" warning can be matched to it: the log time of a held line is not the upload's.</summary>
+    private string LcdNote() =>
+        $", ended {DateTime.UtcNow:HH:mm:ss.fff}Z, lcd idle before {(_driver.LastRingLcdIdleMs is { } idle ? idle + " ms" : "n/a")}, waited {_driver.LastRingLcdWaitedMs} ms";
 
     private string SafeFingerprint(int frames, byte interval)
     {

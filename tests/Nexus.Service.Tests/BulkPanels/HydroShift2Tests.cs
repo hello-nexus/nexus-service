@@ -1889,6 +1889,24 @@ public class HydroShift2Tests : IDisposable
         Assert.Equal(Body(false), Body(true));
     }
 
+    [Theory]
+    [InlineData(false, "lcd idle before 0 ms, waited 0 ms")]
+    [InlineData(true, "lcd idle before 16 ms, waited 16 ms")]
+    public void The_upload_line_names_where_it_sat_in_the_lcd_stream_and_when_it_ended(bool pacing, string expected)
+    {
+        var rig = new LcdRig(pacing);
+        var lines = new List<string>();
+        rig.Aio.UploadLog = lines.Add;
+        rig.Frame();
+        rig.Aio.SetRing(Solid(255, 0, 0));
+
+        rig.Aio.Tick(rig.Now);
+
+        var line = Assert.Single(lines);
+        Assert.Contains(expected, line);
+        Assert.Matches(@", ended \d\d:\d\d:\d\d\.\d{3}Z, lcd idle", line);
+    }
+
     private static byte[] Frames(int count, byte seed)
     {
         var rgb = new byte[count * HydroShift2Protocol.RingLedCount * 3];

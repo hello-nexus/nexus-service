@@ -25,6 +25,8 @@ public sealed class PacedStreamWriter : IDisposable
     private readonly Thread _thread;
     private IStreamedPanelTransport? _transport;
     private long _lastWriteStallLogTicks;
+    private int _stallsSinceLog;
+    private long _longestStallMs;
     private long _lastStatsLogTicks;
     private (long Enqueued, long Sent, long Dropped, long Trims, int Depth, long MaxIngestGapMs) _lastStats;
     private volatile bool _disposed;
@@ -236,10 +238,21 @@ public sealed class PacedStreamWriter : IDisposable
             // forwarding, device fifo); on a render-on-arrival device every
             // stall shows on glass as a time snap when the backlog flushes.
             var writeMs = (Stopwatch.GetTimestamp() - writeStart) * 1000 / Stopwatch.Frequency - transport.TakePacedMs();
-            if (writeMs > 50 && Stopwatch.GetTimestamp() - _lastWriteStallLogTicks > Stopwatch.Frequency)
+            if (writeMs > 50)
             {
-                _lastWriteStallLogTicks = Stopwatch.GetTimestamp();
-                ServiceLog.Warn($"[streamed-panel] write stalled {writeMs}ms serial={_session.Info.Serial} ({payload.Length}b{(isIdr ? " idr" : "")})");
+                if (Stopwatch.GetTimestamp() - _lastWriteStallLogTicks > Stopwatch.Frequency)
+                {
+                    _lastWriteStallLogTicks = Stopwatch.GetTimestamp();
+                    var more = _stallsSinceLog > 0 ? $" (+{_stallsSinceLog} more since the last, longest {_longestStallMs}ms)" : string.Empty;
+                    _stallsSinceLog = 0;
+                    _longestStallMs = 0;
+                    ServiceLog.Warn($"[streamed-panel] write stalled {writeMs}ms serial={_session.Info.Serial} ({payload.Length}b{(isIdr ? " idr" : "")}){more}");
+                }
+                else
+                {
+                    _stallsSinceLog++;
+                    _longestStallMs = Math.Max(_longestStallMs, writeMs);
+                }
             }
             return true;
         }
