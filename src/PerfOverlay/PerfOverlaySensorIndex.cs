@@ -29,13 +29,16 @@ public sealed class PerfOverlaySensorIndex
     public sealed record Entry(PerfSourceRef Source, string Type, string Name);
 
     private readonly ISensorProvider _sensors;
+    private readonly Func<string?> _preferredGpu;
     private readonly object _gate = new();
     private Dictionary<string, Entry>? _byId;
     private long _builtAtMs;
 
-    public PerfOverlaySensorIndex(ISensorProvider sensors)
+    /// <param name="preferredGpu">The stored Cooling.PreferredGpuId (a model name; null or empty = auto).</param>
+    public PerfOverlaySensorIndex(ISensorProvider sensors, Func<string?>? preferredGpu = null)
     {
         _sensors = sensors;
+        _preferredGpu = preferredGpu ?? (() => null);
     }
 
     /// <summary>Walks every hardware source; also refreshes the id dictionary.</summary>
@@ -49,9 +52,12 @@ public sealed class PerfOverlaySensorIndex
         }
         Add(new PerfSourceRef(PerfSourceKind.Cpu), "cpu", Safe(() => _sensors.GetCpuModel(), "CPU") ?? "CPU", "cpu", Safe(_sensors.GetCpuSensors));
         var gpus = Safe(_sensors.GetGpus) ?? Array.Empty<GpuReadout>();
-        var primary = SummarySensors.PrimaryGpu(gpus);
+        var primary = PerfOverlayGpu.Primary(gpus, _preferredGpu());
         foreach (var gpu in gpus)
-            Add(new PerfSourceRef(PerfSourceKind.Gpu, gpu.Id), "gpu:" + gpu.Id, gpu.Name, GpuCategory(gpu, primary), gpu.Sensors);
+        {
+            foreach (var category in PerfOverlayGpu.Categories(gpu, primary, gpus))
+                Add(new PerfSourceRef(PerfSourceKind.Gpu, gpu.Id), "gpu:" + gpu.Id, gpu.Name, category, gpu.Sensors);
+        }
         Add(new PerfSourceRef(PerfSourceKind.Memory), "mem", "Memory", "memory", Safe(_sensors.GetMemorySensors));
         Add(new PerfSourceRef(PerfSourceKind.Motherboard), "mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", Safe(_sensors.GetMotherboardSensorsCached));
         var storage = Safe(() => _sensors.GetStorageComponents(true));
@@ -88,10 +94,6 @@ public sealed class PerfOverlaySensorIndex
         }
         return hardware;
     }
-
-    /// <summary>The monitoring picker's split: the primary card is "gpu", an integrated one beside a discrete card "igpu", any other discrete card "gpu2".</summary>
-    private static string GpuCategory(GpuReadout gpu, GpuReadout? primary) =>
-        ReferenceEquals(gpu, primary) ? "gpu" : gpu.Integrated ? "igpu" : "gpu2";
 
     private static void AddExtras(List<PerfOverlayHardware> hardware, string list, string kind, List<HardwareComponent> components)
     {
@@ -134,6 +136,42 @@ public sealed class PerfOverlaySensorIndex
     {
         try { return read(); }
         catch { return fallback; }
+    }
+}
+
+/// <summary>The dashboard's GPU split (resolvePrimaryGpu, gpu2Components, igpuComponents in nexus-web), so the overlay's GPU is the card the monitoring picker calls GPU.</summary>
+public static class PerfOverlayGpu
+{
+    /// <summary>The preferred model while a present card has that name, else <see cref="SummarySensors.PrimaryGpu(IReadOnlyList{GpuReadout})"/>.</summary>
+    public static GpuReadout? Primary(IReadOnlyList<GpuReadout> gpus, string? preferredName)
+    {
+        if (!string.IsNullOrEmpty(preferredName))
+        {
+            foreach (var g in gpus)
+            {
+                if (g.Name == preferredName) return g;
+            }
+        }
+        return SummarySensors.PrimaryGpu(gpus);
+    }
+
+    /// <summary>The picker categories a card is listed under: "gpu" for the primary; "igpu" for an integrated card beside a discrete one (a preferred iGPU is listed under both, as the dashboard does); "gpu2" for any other discrete card. An integrated card that is not primary on a box with no discrete card gets none, as in the dashboard.</summary>
+    public static IEnumerable<string> Categories(GpuReadout gpu, GpuReadout? primary, IReadOnlyList<GpuReadout> gpus)
+    {
+        if (ReferenceEquals(gpu, primary)) yield return "gpu";
+        if (gpu.Integrated)
+        {
+            foreach (var g in gpus)
+            {
+                if (g.Integrated) continue;
+                yield return "igpu";
+                yield break;
+            }
+        }
+        else if (!ReferenceEquals(gpu, primary))
+        {
+            yield return "gpu2";
+        }
     }
 }
 

@@ -226,7 +226,8 @@
             "number",
             "bar",
             "graph"
-          ]
+          ],
+          "parent": ""
         },
         {
           "id": "/amdcpu/0/temperature/2",
@@ -236,7 +237,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         },
         {
           "id": "/amdcpu/0/clock/1",
@@ -246,7 +248,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         },
         {
           "id": "/amdcpu/0/power/0",
@@ -256,7 +259,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -275,7 +279,8 @@
             "number",
             "bar",
             "graph"
-          ]
+          ],
+          "parent": ""
         },
         {
           "id": "/gpu-nvidia/0/temperature/0",
@@ -285,7 +290,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         },
         {
           "id": "/gpu-nvidia/0/fan/1",
@@ -295,7 +301,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -314,7 +321,8 @@
             "number",
             "bar",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -333,7 +341,8 @@
             "number",
             "bar",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -352,7 +361,8 @@
             "number",
             "bar",
             "graph"
-          ]
+          ],
+          "parent": "Memory"
         }
       ]
     },
@@ -370,7 +380,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -389,7 +400,28 @@
             "number",
             "bar",
             "graph"
-          ]
+          ],
+          "parent": "C:"
+        }
+      ]
+    },
+    {
+      "id": "storage:/Volumes/Games",
+      "name": "Games",
+      "kind": "storage",
+      "group": "DISK",
+      "sensors": [
+        {
+          "id": "storage/games/used",
+          "name": "Used Space",
+          "type": "Load",
+          "unit": "%",
+          "modes": [
+            "number",
+            "bar",
+            "graph"
+          ],
+          "parent": "/Volumes/Games"
         }
       ]
     },
@@ -408,7 +440,8 @@
             "number",
             "bar",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -426,7 +459,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -444,7 +478,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         },
         {
           "id": "/nzxt/kraken/0/fan/0",
@@ -454,7 +489,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -472,7 +508,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -490,7 +527,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -508,7 +546,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     },
@@ -526,7 +565,8 @@
           "modes": [
             "number",
             "graph"
-          ]
+          ],
+          "parent": ""
         }
       ]
     }

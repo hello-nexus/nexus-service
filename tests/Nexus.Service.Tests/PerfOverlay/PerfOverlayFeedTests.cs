@@ -365,6 +365,43 @@ public class PerfOverlayFeedTests
         Assert.Contains(sources.Hardware, h => h.Id == "mem" && h.Group == "RAM");
     }
 
+    private static GpuReadout Gpu(string id, string name, bool integrated, float temp) =>
+        new() { Id = id, Name = name, Integrated = integrated, Sensors = { new HardwareSensor { Id = id + "/temp", Type = "Temperature", Name = "GPU Core", Value = temp } } };
+
+    private static string[] Split(IReadOnlyList<GpuReadout> gpus, string? preferred)
+    {
+        var primary = PerfOverlayGpu.Primary(gpus, preferred);
+        return gpus.Select(g => g.Id + "=" + string.Join("+", PerfOverlayGpu.Categories(g, primary, gpus))).ToArray();
+    }
+
+    [Fact]
+    public void The_gpu_split_matches_the_dashboard_picker()
+    {
+        var dual = new[] { Gpu("i", "Radeon iGPU", true, 50), Gpu("d", "RTX 4080", false, 60), Gpu("d2", "RTX 3060", false, 40) };
+        Assert.Equal(new[] { "i=igpu", "d=gpu", "d2=gpu2" }, Split(dual, null));
+        Assert.Equal(new[] { "i=igpu", "d=gpu2", "d2=gpu" }, Split(dual, "RTX 3060"));
+        Assert.Equal(new[] { "i=gpu+igpu", "d=gpu2", "d2=gpu2" }, Split(dual, "Radeon iGPU"));
+        Assert.Equal(new[] { "i=igpu", "d=gpu", "d2=gpu2" }, Split(dual, "A card no longer present"));
+        var twoIntegrated = new[] { Gpu("a", "iGPU A", true, 50), Gpu("b", "iGPU B", true, 50) };
+        Assert.Equal(new[] { "a=gpu", "b=" }, Split(twoIntegrated, null));
+        Assert.Equal(new[] { "a=", "b=gpu" }, Split(twoIntegrated, "iGPU B"));
+    }
+
+    [Fact]
+    public void The_preferred_gpu_drives_the_gpu_metrics_and_the_gpu_category()
+    {
+        var sensors = new StubSensorProvider { Gpus = { Gpu("d", "RTX 4080", false, 60), Gpu("d2", "RTX 3060", false, 40) } };
+        var store = new Store();
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
+        store.Update(s => s.Cooling.PreferredGpuId = "RTX 3060");
+        Show(store, "gpu.temp");
+        Assert.Equal(40, feed.Read().Items.Single().V);
+        var sources = feed.ReadSources();
+        Assert.Equal("gpu", sources.Hardware.Single(h => h.Id == "gpu:d2").Kind);
+        Assert.Equal("gpu2", sources.Hardware.Single(h => h.Id == "gpu:d").Kind);
+        Assert.Equal("d2/temp", sources.Hardware.Single(h => h.Kind == "gpu").Sensors.Single().Id);
+    }
+
     /// <summary>nexus-web keeps a byte-identical copy of this fixture and builds its picker test from it; update both together.</summary>
     [Fact]
     public void The_sources_response_matches_the_fixture_the_web_picker_is_tested_against()
@@ -387,7 +424,8 @@ public class PerfOverlayFeedTests
             MotherboardSensors = { S("/lpc/nct6799d/0/temperature/1", "System", "Temperature", 33) },
             StorageComponents =
             {
-                ["C:"] = new StorageComponent { Id = "C:", Name = "Windows (C:)", Sensors = { S("storage/C:/used", "Used Space", "Load", 41) } },
+                ["C:"] = new StorageComponent { Id = "C:", Name = "Windows (C:)", Sensors = { new HardwareSensor { Id = "storage/C:/used", Name = "Used Space", Type = "Load", Value = 41, Parent = new SensorParent { Id = "C:", Name = "C:" } } } },
+                ["/Volumes/Games"] = new StorageComponent { Id = "/Volumes/Games", Name = "Games", Sensors = { new HardwareSensor { Id = "storage/games/used", Name = "Used Space", Type = "Load", Value = 63, Parent = new SensorParent { Id = "/Volumes/Games", Name = "/Volumes/Games" } } } },
                 ["smart/nvme/0"] = new StorageComponent { Id = "smart/nvme/0", Name = "Samsung SSD 990 PRO 2TB", Sensors = { S("/nvme/0/temperature/0", "Composite Temperature", "Temperature", 44) } },
             },
             Extras = new SensorExtras
