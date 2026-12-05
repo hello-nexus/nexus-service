@@ -255,7 +255,8 @@ public static class LightingEffectActions
                 problem = string.Create(CultureInfo.InvariantCulture, $"'{name}' must be a number");
                 return result;
             }
-            result.Add(new KeyValuePair<string, float>(name, ShaderParamSpec.Clamp(spec, (float)number)));
+            // Clamped in double: a value past the float range would cast to infinity and fall back to the default.
+            result.Add(new KeyValuePair<string, float>(name, (float)Math.Clamp(number, spec.Min, spec.Max)));
         }
         return result;
     }

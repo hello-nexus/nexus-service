@@ -23,7 +23,7 @@ public static class MediaActions
             var s = Focused(media);
             if (s is null) return Task.FromResult<JsonElement?>(null);
             var node = JsonSerializer.SerializeToNode(s, AppJsonContext.Default.MediaSession)!.AsObject();
-            node["albumArt"] = AlbumArtDataUrl(media, s.SourceAppName);
+            node["albumArt"] = AlbumArtDataUrl(media, s);
             using var doc = JsonDocument.Parse(node.ToJsonString());
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
         });
@@ -84,28 +84,61 @@ public static class MediaActions
     // Larger art is left out so one now-playing frame stays small.
     private const int MaxArtBytes = 1024 * 1024;
 
-    private static readonly object ArtLock = new();
-    private static (string Source, byte[] Bytes, string Url)? _lastArt;
+    // A track that has no art yet is asked again after this long, since a player can publish art a moment after the title.
+    private static readonly TimeSpan EmptyArtRetry = TimeSpan.FromSeconds(10);
 
-    /// <summary>The session's art as a data URL the sandbox draws without any network access, or null when there is none or it is too large.</summary>
-    private static string? AlbumArtDataUrl(IMediaProvider media, string source)
+    private static readonly object ArtLock = new();
+    private static readonly Dictionary<string, (string Track, string? Url, DateTime At)> ArtBySource = new(StringComparer.Ordinal);
+
+    /// <summary>The session's art as a data URL the sandbox draws without any network access, or null when there is none or it is too large. Fetched and encoded once per track.</summary>
+    private static string? AlbumArtDataUrl(IMediaProvider media, MediaSession session)
     {
-        var bytes = media.GetAlbumArt(source);
-        if (bytes.Length == 0 || bytes.Length > MaxArtBytes)
-        {
-            return null;
-        }
+        var source = session.SourceAppName;
+        // ArtVersion is the provider's own art signal where it has one; title, artist and album cover the others.
+        var track = $"{session.Song.Title}|{session.Song.Artist}|{session.Song.Album}|{session.Song.ArtVersion}";
         lock (ArtLock)
         {
-            if (_lastArt is { } last && last.Source == source && ReferenceEquals(last.Bytes, bytes))
+            if (ArtBySource.TryGetValue(source, out var hit) && hit.Track == track
+                && (hit.Url is not null || DateTime.UtcNow - hit.At < EmptyArtRetry))
             {
-                return last.Url;
+                return hit.Url;
             }
-            var mime = bytes[0] == 0xFF ? "image/jpeg" : "image/png";
-            var url = $"data:{mime};base64," + Convert.ToBase64String(bytes);
-            _lastArt = (source, bytes, url);
-            return url;
         }
+        var bytes = media.GetAlbumArt(source);
+        var url = bytes.Length == 0 || bytes.Length > MaxArtBytes || ImageMime(bytes) is not { } mime
+            ? null
+            : $"data:{mime};base64," + Convert.ToBase64String(bytes);
+        lock (ArtLock)
+        {
+            ArtBySource[source] = (track, url, DateTime.UtcNow);
+        }
+        return url;
+    }
+
+    /// <summary>The image type from the leading magic bytes, or null for anything else.</summary>
+    internal static string? ImageMime(ReadOnlySpan<byte> b)
+    {
+        if (b.StartsWith(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }))
+        {
+            return "image/png";
+        }
+        if (b.StartsWith(new byte[] { 0xFF, 0xD8, 0xFF }))
+        {
+            return "image/jpeg";
+        }
+        if (b.StartsWith("GIF8"u8))
+        {
+            return "image/gif";
+        }
+        if (b.StartsWith("BM"u8))
+        {
+            return "image/bmp";
+        }
+        if (b.Length >= 12 && b[..4].SequenceEqual("RIFF"u8) && b.Slice(8, 4).SequenceEqual("WEBP"u8))
+        {
+            return "image/webp";
+        }
+        return null;
     }
 
     private static MediaSession? Focused(IMediaProvider media)
