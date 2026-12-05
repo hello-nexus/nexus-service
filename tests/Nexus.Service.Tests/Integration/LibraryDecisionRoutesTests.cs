@@ -103,11 +103,12 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
         SetOwnerAndActive("acct-b", "acct-a");
 
         var read = await client.GetAsync("/preferences");
-        var write = await client.PostAsJsonAsync("/preferences", new { accentColor = "#ff0000" });
+        var write = await client.PostAsJsonAsync("/preferences", new { theme = new { accentColor = "#ff0000" } });
         var appWrite = await client.PutAsJsonAsync("/apps-api/data/some.app/key", new { data = new { a = 1 } });
 
         Assert.Equal(HttpStatusCode.OK, read.StatusCode);
-        Assert.NotEqual(HttpStatusCode.Conflict, write.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, write.StatusCode);
+        Assert.Equal("#ff0000", (await client.GetFromJsonAsync<JsonElement>("/preferences")).GetProperty("theme").GetProperty("accentColor").GetString());
         Assert.Equal(HttpStatusCode.Conflict, appWrite.StatusCode);
     }
 
@@ -162,6 +163,19 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
 
         Assert.False(result.IsError);
         Assert.True(tool.Ran);
+    }
+
+    [Fact]
+    public async Task The_keep_answer_makes_open_widgets_reread_their_app_data()
+    {
+        SetOwnerAndActive("acct-b", "acct-a");
+        var resets = 0;
+        _factory.Services.GetRequiredService<Nexus.Service.Widgets.AppDataStore>().ResetRequested += _ => Interlocked.Increment(ref resets);
+
+        var res = await AuthedClient().PostAsJsonAsync("/cloud/sync/library-decision", new { keep = true, accountId = "acct-a" });
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.True(Volatile.Read(ref resets) > 0);
     }
 
     private sealed class WriteTool : Nexus.Service.Mcp.IMcpTool

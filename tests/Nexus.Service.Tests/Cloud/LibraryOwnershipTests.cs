@@ -523,10 +523,15 @@ public sealed class LibraryOwnershipTests : IDisposable
         await LoginAsync("acct-a");
         _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
 
+        var file = ActiveProfileFile();
+        var before = File.ReadAllText(file);
+
         await LoginAsync("acct-c");
+        _profiles.SaveActiveProfile();
 
         Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
         Assert.Equal("acct-c", _sync.GetStatus().LibraryDecisionAccountId);
+        Assert.Equal(before, File.ReadAllText(file));
     }
 
     [Fact]
@@ -568,5 +573,124 @@ public sealed class LibraryOwnershipTests : IDisposable
 
         Assert.Equal(saved, store2.Load().Lighting.GlobalBrightness);
         Assert.Equal(before, File.ReadAllText(ActiveProfileFile()));
+    }
+
+    [Fact]
+    public async Task An_autosave_between_the_logout_and_the_discard_does_not_write_held_edits_into_the_owners_file()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var saved = _store.Load().Lighting.GlobalBrightness;
+        var file = ActiveProfileFile();
+        var before = File.ReadAllText(file);
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+
+        // The account service has changed the store but the sync service has not heard yet.
+        _store.Update(s => s.Auth!.ActiveCloudAccountId = null);
+        _profiles.FlushIfDirty();
+
+        Assert.Equal(before, File.ReadAllText(file));
+
+        _sync.HandleActivation("acct-a");
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+        Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
+        Assert.Equal(before, File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task An_autosave_between_the_owner_signing_back_in_and_the_discard_does_not_write_held_edits()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        var before = File.ReadAllText(file);
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+
+        _store.Update(s => s.Auth!.ActiveCloudAccountId = "acct-b");
+        _profiles.FlushIfDirty();
+
+        Assert.Equal(before, File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task The_owners_own_unflushed_edit_is_saved_when_another_account_signs_in_and_survives_the_trip_back()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.SaveActiveProfile();
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.5f);
+
+        await LoginAsync("acct-a");
+        Assert.Contains("0.5", File.ReadAllText(ActiveProfileFile()));
+        var reapplied = 0;
+        _profiles.ActiveProfileChanged += _ => reapplied++;
+
+        Assert.True(_accounts.Activate("acct-b").Success);
+
+        Assert.Equal(0.5f, _store.Load().Lighting.GlobalBrightness);
+        Assert.Contains("0.5", File.ReadAllText(ActiveProfileFile()));
+        Assert.Equal(0, reapplied);
+        Assert.False(_profiles.EditsHeld);
+    }
+
+    [Fact]
+    public async Task Nothing_is_reapplied_when_no_edit_was_held()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        await LoginAsync("acct-a");
+        var reapplied = 0;
+        _profiles.ActiveProfileChanged += _ => reapplied++;
+
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.Equal(0, reapplied);
+        Assert.False(_profiles.EditsHeld);
+    }
+
+    [Fact]
+    public async Task An_unreadable_saved_profile_keeps_the_hold_and_the_discard_is_retried_on_the_next_tick()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var saved = _store.Load().Lighting.GlobalBrightness;
+        var file = ActiveProfileFile();
+        var before = File.ReadAllText(file);
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        File.WriteAllText(file, "{ not json");
+
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.True(_profiles.EditsHeld);
+        Assert.Equal(0.123f, _store.Load().Lighting.GlobalBrightness);
+        _profiles.FlushIfDirty();
+        Assert.Equal("{ not json", File.ReadAllText(file));
+
+        File.WriteAllText(file, before);
+        _profiles.FlushIfDirty();
+
+        Assert.False(_profiles.EditsHeld);
+        Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
+        Assert.Equal(before, File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task A_profile_that_was_never_saved_restores_to_a_blank_one_instead_of_keeping_the_held_edits()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        File.Delete(file);
+
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.False(_profiles.EditsHeld);
+        Assert.Equal(new NexusSettings().Lighting.GlobalBrightness, _store.Load().Lighting.GlobalBrightness);
+        Assert.False(File.Exists(file));
     }
 }

@@ -388,11 +388,12 @@ internal static class AppBootstrap
 
         // The recovery poll loop can sign in after its dialog closed, so account changes are pushed.
         var cloudAccounts = app.Services.GetRequiredService<Nexus.Service.Cloud.CloudAccountService>();
-        cloudAccounts.OnAccountActivated += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
-        cloudAccounts.OnAccountLoggedOut += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
         if (app.Services.GetService<Nexus.Service.Cloud.CloudProfileSyncService>() is { } profileSync)
         {
-            // A discarded hold or a replaced library changes the running profile under connected UIs, so everything refetches.
+            // The sync service answers every activation and logout with this event, and also
+            // fires it for the keep-or-replace answer, so one subscription covers all three and
+            // the accounts topic is pushed once. A library decision or a discarded hold changes
+            // the running profile under connected UIs, so those refetch too.
             profileSync.OnLibraryDecisionChanged += () =>
             {
                 PanelTopics.BroadcastCloudAccounts(muxHub);
@@ -400,6 +401,11 @@ internal static class AppBootstrap
                 PanelTopics.BroadcastLighting(muxHub);
                 PanelTopics.BroadcastCooling(muxHub);
             };
+        }
+        else
+        {
+            cloudAccounts.OnAccountActivated += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
+            cloudAccounts.OnAccountLoggedOut += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
         }
         // Graceful stops; an SCM stop skips ApplicationStopping, so FastServiceShutdown calls it directly.
         app.Lifetime.ApplicationStopping.Register(cloudAccounts.QuiesceForShutdown);
