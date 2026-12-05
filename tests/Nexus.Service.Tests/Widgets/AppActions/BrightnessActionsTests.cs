@@ -112,6 +112,7 @@ public class BrightnessActionsTests
                 .AddSingleton<IConfigStore>(Store)
                 .AddSingleton(new DisplayBrightnessController(Provider, null, Store))
                 .AddSingleton(new PanelBrightnessTargets(panels, Streams, Tryx, QSeries))
+                .AddSingleton(new BrightnessWriteOrder())
                 .BuildServiceProvider();
             LightingActions.RegisterAll(Registry);
             DisplayActions.RegisterAll(Registry);
@@ -406,5 +407,48 @@ public class BrightnessActionsTests
         var result = await rig.Call("displays.setBrightness", new { id = "ddc-1", value = "70" });
 
         Assert.Equal(DisplayBrightnessWriteStatuses.Applied, result.GetProperty("status").GetString());
+    }
+
+    private static object Stamped(string id, int value, bool live, long seq) =>
+        new Dictionary<string, object> { ["id"] = id, ["value"] = value, ["live"] = live, ["__appId"] = "com.example.w", ["__epoch"] = "e1", ["__seq"] = seq };
+
+    [Fact]
+    public async Task A_live_step_numbered_before_a_commit_but_delivered_after_it_changes_nothing()
+    {
+        var rig = new Rig();
+
+        await rig.Call("displays.setBrightness", Stamped("panel:cooler-1", 25, live: false, seq: 5));
+        var late = await rig.Call("displays.setBrightness", Stamped("panel:cooler-1", 20, live: true, seq: 4));
+
+        Assert.Equal(DisplayBrightnessWriteStatuses.Superseded, late.GetProperty("status").GetString());
+        Assert.Equal(new[] { 25 }, rig.Streams.Commits);
+        Assert.Empty(rig.Streams.Previews);
+    }
+
+    [Fact]
+    public async Task A_stale_commit_is_dropped_and_a_newer_drag_after_a_commit_still_previews()
+    {
+        var rig = new Rig();
+
+        await rig.Call("displays.setBrightness", Stamped("panel:cooler-1", 25, live: false, seq: 5));
+        var stale = await rig.Call("displays.setBrightness", Stamped("panel:cooler-1", 99, live: false, seq: 3));
+        var next = await rig.Call("displays.setBrightness", Stamped("panel:cooler-1", 40, live: true, seq: 6));
+
+        Assert.Equal(DisplayBrightnessWriteStatuses.Superseded, stale.GetProperty("status").GetString());
+        Assert.Equal(DisplayBrightnessWriteStatuses.Applied, next.GetProperty("status").GetString());
+        Assert.Equal(new[] { 25 }, rig.Streams.Commits);
+        Assert.Equal(new[] { 40 }, rig.Streams.Previews);
+    }
+
+    [Fact]
+    public async Task Ordering_is_per_target_and_per_page_load()
+    {
+        var rig = new Rig();
+
+        await rig.Call("displays.setBrightness", Stamped("panel:cooler-1", 25, live: false, seq: 5));
+        var otherTarget = await rig.Call("displays.setBrightness", Stamped("tryx", 10, live: false, seq: 1));
+
+        Assert.Equal(DisplayBrightnessWriteStatuses.Applied, otherTarget.GetProperty("status").GetString());
+        Assert.Equal(10, rig.Tryx.Brightness);
     }
 }

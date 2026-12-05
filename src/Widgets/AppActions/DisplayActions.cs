@@ -45,6 +45,7 @@ public static class DisplayActions
         // step). A bad argument returns a failed result with the reason, never null or a thrown error.
         // Only a streamed panel has a cheap preview path, so a live step on any other target is answered
         // "ignored" and writes nothing; the committing call is the one that reaches the hardware.
+        registry.MarkLiveCapable("displays.setBrightness");
         registry.Register("displays.setBrightness", async (services, args, ct) =>
         {
             var id = Str(args, "id") ?? "";
@@ -52,25 +53,39 @@ public static class DisplayActions
             if (!TryWholePercent(args, out var brightness, out var problem)) return Brightness(Rejected(id, problem));
             var live = args is not null && args.TryGetValue("live", out var liveEl) && liveEl.ValueKind == JsonValueKind.True;
 
-            DisplayBrightnessDto result;
-            if (services.GetService<PanelBrightnessTargets>() is { } panels && panels.Owns(id))
+            // The host numbers the calls it sends for one target; an older call than the last commit is dropped.
+            var epoch = Str(args, "__epoch") ?? "";
+            long? seq = args is not null && args.TryGetValue("__seq", out var seqEl) && seqEl.ValueKind == JsonValueKind.Number && seqEl.TryGetInt64(out var n) ? n : null;
+            var key = $"{Str(args, "__appId")}|{epoch}|{id}";
+            var order = services.GetService<BrightnessWriteOrder>();
+
+            Task<DisplayBrightnessDto> Write()
             {
-                result = panels.Set(id, brightness, live);
-            }
-            else if (live)
-            {
-                result = new DisplayBrightnessDto
+                if (services.GetService<PanelBrightnessTargets>() is { } panels && panels.Owns(id))
                 {
-                    Id = id,
-                    RequestedBrightness = brightness,
-                    Status = DisplayBrightnessWriteStatuses.Ignored,
-                };
+                    return Task.FromResult(panels.Set(id, brightness, live));
+                }
+                if (live)
+                {
+                    return Task.FromResult(new DisplayBrightnessDto
+                    {
+                        Id = id,
+                        RequestedBrightness = brightness,
+                        Status = DisplayBrightnessWriteStatuses.Ignored,
+                    });
+                }
+                // The level is queued by the time this returns, so the order lock covers the part that matters.
+                return services.GetRequiredService<DisplayBrightnessController>().SetBrightnessAsync(id, brightness, ct);
             }
-            else
+
+            Task<DisplayBrightnessDto> Superseded() => Task.FromResult(new DisplayBrightnessDto
             {
-                var controller = services.GetRequiredService<DisplayBrightnessController>();
-                result = await controller.SetBrightnessAsync(id, brightness, ct);
-            }
+                Id = id,
+                RequestedBrightness = brightness,
+                Status = DisplayBrightnessWriteStatuses.Superseded,
+            });
+
+            var result = await (order is null ? Write() : order.Run(key, seq, !live, Write, Superseded));
             return Brightness(result);
         });
 

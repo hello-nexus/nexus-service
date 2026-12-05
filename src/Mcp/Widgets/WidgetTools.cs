@@ -719,7 +719,7 @@ internal static class WidgetResults
                 {
                     w.WriteString("approvalNeeded", "These internet hosts stay inert until the user approves them in Nexus. Tell the user.");
                     w.WritePropertyName("pending");
-                    WriteCapabilities(w, dto.Pending);
+                    WritePending(w, dto.Pending);
                 }
             }
             w.WriteEndObject();
@@ -742,8 +742,20 @@ internal static class WidgetResults
         w.WritePropertyName("approved");
         WriteCapabilities(w, dto.Approved);
         w.WritePropertyName("pending");
-        WriteCapabilities(w, dto.Pending);
+        WritePending(w, dto.Pending);
         w.WriteNumber("errorCount", dto.ErrorCount);
+        w.WriteEndObject();
+    }
+
+    private static void WritePending(Utf8JsonWriter w, WingmanWidgetPendingList pending)
+    {
+        w.WriteStartObject();
+        w.WriteStartArray("hosts");
+        foreach (var host in pending.Hosts)
+        {
+            w.WriteStringValue(host);
+        }
+        w.WriteEndArray();
         w.WriteEndObject();
     }
 

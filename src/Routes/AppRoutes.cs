@@ -401,7 +401,7 @@ public static class AppRoutes
             }
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.
-            if (!limiter.TryAcquire(AppDispatchRateLimiter.BucketFor(body.AppId, body.Args)))
+            if (!limiter.TryAcquire(AppDispatchRateLimiter.BucketFor(body.AppId, actions.SupportsLive(body.Action), body.Args)))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "rate limit exceeded" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 429);
@@ -418,6 +418,16 @@ public static class AppRoutes
                     StringComparer.Ordinal);
                 using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{body.AppId}\"");
                 enrichedArgs["__appId"] = appIdDoc.RootElement.Clone();
+                // The host's ordering stamp: never taken from the widget's own args.
+                enrichedArgs.Remove("__epoch");
+                enrichedArgs.Remove("__seq");
+                if (body.Seq is { } seq && body.Epoch is { Length: > 0 and <= 32 } epoch && epoch.All(char.IsAsciiLetterOrDigit))
+                {
+                    using var epochDoc = System.Text.Json.JsonDocument.Parse($"\"{epoch}\"");
+                    enrichedArgs["__epoch"] = epochDoc.RootElement.Clone();
+                    using var seqDoc = System.Text.Json.JsonDocument.Parse(seq.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    enrichedArgs["__seq"] = seqDoc.RootElement.Clone();
+                }
                 var result = await handler(services, enrichedArgs, ctx.RequestAborted);
                 return Results.Json(new AppDispatchResponse { Ok = true, Result = result },
                     AppJsonContext.Default.AppDispatchResponse);
