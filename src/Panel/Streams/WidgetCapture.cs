@@ -57,9 +57,16 @@ public sealed class WidgetCaptureSignal
     private long _readyAtTimestamp;
     private string? _refusal;
 
-    public WidgetCaptureSignal(string captureId)
+    private readonly TimeProvider _time;
+
+    /// <summary>
+    /// <paramref name="time"/> stamps the ready report. It must be the clock the capture's frames are stamped
+    /// with, so "arrived after the widget was ready" compares two readings of one clock.
+    /// </summary>
+    public WidgetCaptureSignal(string captureId, TimeProvider? time = null)
     {
         CaptureId = captureId;
+        _time = time ?? TimeProvider.System;
     }
 
     public string CaptureId { get; }
@@ -86,7 +93,7 @@ public sealed class WidgetCaptureSignal
             if (_ready != WidgetReadyKind.None) return;
             _readyDetail = detail is { Length: > MaxMessageChars } ? detail[..MaxMessageChars] : detail;
             _tile = tile;
-            _readyAtTimestamp = Stopwatch.GetTimestamp();
+            _readyAtTimestamp = _time.GetTimestamp();
             _ready = kind;
         }
     }

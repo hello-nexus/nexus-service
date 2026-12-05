@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
@@ -21,6 +20,12 @@ public sealed partial class StreamedPanelCoordinator : IWidgetFrameCapturer
     }
 
     private readonly Dictionary<string, Capture> _captures = new(StringComparer.Ordinal);
+
+    /// <summary>The clock a capture measures its waits with and stamps frames and the ready report on; tests replace it.</summary>
+    internal TimeProvider CaptureTime { get; set; } = TimeProvider.System;
+
+    /// <summary>Called at the top of every pass of a capture's wait loop, so a test can know a pass ran at the clock reading it set.</summary>
+    internal Action? CapturePassed { get; set; }
 
     private const int CaptureFps = 10;
     private const int FramePollMs = 50;
@@ -102,13 +107,13 @@ public sealed partial class StreamedPanelCoordinator : IWidgetFrameCapturer
             Codec = StreamCodec.RawBgra,
         };
         var info = new StreamedPanelDeviceInfo { Serial = "widget-capture", Profile = profile };
-        var session = new StreamSession(request.Signal.CaptureId, info, request.PanelDeviceId);
+        var session = new StreamSession(request.Signal.CaptureId, info, request.PanelDeviceId) { Time = CaptureTime };
         session.SetTransportUp(true);
         lock (_lock) _captures[session.SessionId] = new Capture { Session = session, Profile = profile };
         _notifyOverlay?.Invoke();
         try
         {
-            return await Task.Run(() => CollectFrame(session, profile, request.Signal, timing, RenderUnavailableReason, ct), ct).ConfigureAwait(false);
+            return await Task.Run(() => CollectFrame(session, profile, request.Signal, timing, RenderUnavailableReason, CaptureTime, CapturePassed, ct), ct).ConfigureAwait(false);
         }
         finally
         {
@@ -118,21 +123,24 @@ public sealed partial class StreamedPanelCoordinator : IWidgetFrameCapturer
         }
     }
 
-    private static WidgetCaptureResult CollectFrame(StreamSession session, StreamedPanelProfile profile, WidgetCaptureSignal signal, WidgetCaptureTiming timing, Func<string?>? unavailable, CancellationToken ct)
+    private static WidgetCaptureResult CollectFrame(StreamSession session, StreamedPanelProfile profile, WidgetCaptureSignal signal, WidgetCaptureTiming timing, Func<string?>? unavailable, TimeProvider time, Action? passed, CancellationToken ct)
     {
         var width = StreamedPanelProfile.FramePixels(profile.CssWidth, profile.Dpr);
         var height = StreamedPanelProfile.FramePixels(profile.CssHeight, profile.Dpr);
         var expected = (long)width * height * 4;
-        var start = Stopwatch.GetTimestamp();
+        var start = time.GetTimestamp();
+        // Only a frame that arrived after the widget reported ready can be the capture: an earlier one is a
+        // half-drawn page, however long ago it was and however quiet the stream has been since.
         byte[]? latest = null;
         long boundAt = 0;
         long firstFrameAt = 0;
-        long lastFrameAt = 0;
+        long lastEligibleAt = 0;
         var frames = 0;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var now = Stopwatch.GetTimestamp();
+            passed?.Invoke();
+            var now = time.GetTimestamp();
             var live = session.State == StreamSessionState.Live;
             if (live && boundAt == 0) boundAt = now;
 
@@ -143,18 +151,20 @@ public sealed partial class StreamedPanelCoordinator : IWidgetFrameCapturer
 
             if (ready.Kind != WidgetReadyKind.None && latest is not null)
             {
-                var sinceFrame = Stopwatch.GetElapsedTime(Math.Max(lastFrameAt, ready.AtTimestamp), now);
-                var sinceReady = Stopwatch.GetElapsedTime(ready.AtTimestamp, now);
+                var sinceFrame = time.GetElapsedTime(Math.Max(lastEligibleAt, ready.AtTimestamp), now);
+                var sinceReady = time.GetElapsedTime(ready.AtTimestamp, now);
                 if (sinceFrame >= timing.Quiet || sinceReady >= timing.MaxSettle) return Result(WidgetCaptureStatus.Captured, null);
             }
 
-            if (boundAt == 0 && Stopwatch.GetElapsedTime(start, now) >= timing.Bind) return Result(WidgetCaptureStatus.NoRenderer, null);
-            if (boundAt != 0 && latest is null && Stopwatch.GetElapsedTime(boundAt, now) >= timing.Frame) return Result(live ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.NoRenderer, null);
-            if (latest is not null && ready.Kind == WidgetReadyKind.None && Stopwatch.GetElapsedTime(firstFrameAt, now) >= timing.Mount) return Result(live ? WidgetCaptureStatus.NeverMounted : WidgetCaptureStatus.NoRenderer, null);
-            if (Stopwatch.GetElapsedTime(start, now) >= timing.Total)
+            if (boundAt == 0 && time.GetElapsedTime(start, now) >= timing.Bind) return Result(WidgetCaptureStatus.NoRenderer, null);
+            if (boundAt != 0 && frames == 0 && time.GetElapsedTime(boundAt, now) >= timing.Frame) return Result(live ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.NoRenderer, null);
+            if (frames > 0 && ready.Kind == WidgetReadyKind.None && time.GetElapsedTime(firstFrameAt, now) >= timing.Mount) return Result(live ? WidgetCaptureStatus.NeverMounted : WidgetCaptureStatus.NoRenderer, null);
+            // Ready, but the host has sent nothing since: there is no frame of the mounted widget to take.
+            if (ready.Kind != WidgetReadyKind.None && latest is null && time.GetElapsedTime(ready.AtTimestamp, now) >= timing.Frame) return Result(live ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.NoRenderer, null);
+            if (time.GetElapsedTime(start, now) >= timing.Total)
             {
                 if (ready.Kind != WidgetReadyKind.None && latest is not null) return Result(WidgetCaptureStatus.Captured, null);
-                return Result(latest is not null ? WidgetCaptureStatus.NeverMounted : boundAt != 0 ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.NoRenderer, null);
+                return Result(ready.Kind != WidgetReadyKind.None ? WidgetCaptureStatus.TimedOut : frames > 0 ? WidgetCaptureStatus.NeverMounted : boundAt != 0 ? WidgetCaptureStatus.TimedOut : WidgetCaptureStatus.NoRenderer, null);
             }
 
             session.WaitForFrame(FramePollMs);
@@ -163,15 +173,21 @@ public sealed partial class StreamedPanelCoordinator : IWidgetFrameCapturer
             try
             {
                 if (frame.Bytes.Length != expected) return Result(WidgetCaptureStatus.BadFrame, null);
-                latest = frame.Bytes.ToArray();
+                frames++;
+                if (frames == 1) firstFrameAt = frame.ArrivedAt;
+                // Read after the frame was taken: a report that landed while it waited in the queue is seen,
+                // and one that has not landed yet makes the frame pre-ready for good.
+                var readyNow = signal.Snapshot();
+                if (readyNow.Kind != WidgetReadyKind.None && frame.ArrivedAt > readyNow.AtTimestamp)
+                {
+                    latest = frame.Bytes.ToArray();
+                    lastEligibleAt = frame.ArrivedAt;
+                }
             }
             finally
             {
                 frame.Release();
             }
-            frames++;
-            lastFrameAt = Stopwatch.GetTimestamp();
-            if (frames == 1) firstFrameAt = lastFrameAt;
         }
 
         WidgetCaptureResult Result(WidgetCaptureStatus status, string? reason) => new()
