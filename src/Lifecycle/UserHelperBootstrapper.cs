@@ -258,7 +258,7 @@ internal static class UserHelperBootstrapper
 
                 // A logon notification precedes the user's shell; a task run before it is accepted but starts nothing.
                 var consoleSession = (int)WTSGetActiveConsoleSessionId();
-                await UserSessionReadiness.WaitForShellAsync(consoleSession, s_stopToken, () => s_serviceStopping);
+                await UserSessionReadiness.WaitForShellAsync(consoleSession, trigger == "logon", s_stopToken, () => s_serviceStopping);
                 if (StopRequested()) return;
 
                 var before = NexusPidsInSession(consoleSession);
@@ -288,7 +288,7 @@ internal static class UserHelperBootstrapper
                             // A Nexus.exe already in the session may be a helper in its reconnect backoff or a
                             // slow one; a duplicate exits on the per-session mutex. Only the absence of any
                             // helper process, before or after the run, shows the scheduler started nothing.
-                            fastRetry = HelperSpawnProbe.ShouldFastRetry(before.Count > 0, appeared);
+                            fastRetry = HelperSpawnProbe.ShouldFastRetry(before.Count > 0, appeared, attempt == LaunchAttempts);
                             if (!fastRetry && !StopRequested()) connected = await WaitForHelperAsync(ConnectWait - SpawnProbe);
                         }
                     }

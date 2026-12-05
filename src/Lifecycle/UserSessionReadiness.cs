@@ -24,8 +24,12 @@ internal static partial class UserSessionReadiness
     internal static TimeSpan? LogonAge(long logonTime, long currentTime)
         => logonTime <= 0 || currentTime < logonTime ? null : TimeSpan.FromTicks(currentTime - logonTime);
 
-    /// <summary>An unknown age is not waited for: the wait exists for a logon known to be in progress.</summary>
-    internal static bool ShouldWait(TimeSpan? logonAge, TimeSpan recent) => logonAge is { } age && age < recent;
+    /// <summary>
+    /// An unknown age (the clock field unfilled or unreadable) is waited for only when the caller knows a logon is in
+    /// progress, such as the WTS logon event itself; otherwise a session of unknown age is left alone.
+    /// </summary>
+    internal static bool ShouldWait(TimeSpan? logonAge, TimeSpan recent, bool assumeRecentWhenUnknown = false)
+        => logonAge is { } age ? age < recent : assumeRecentWhenUnknown;
 
     /// <summary>
     /// Process name of the configured shell from the Winlogon Shell value (the value is a command line, possibly

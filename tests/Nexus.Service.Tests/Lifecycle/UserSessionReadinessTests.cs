@@ -69,9 +69,11 @@ public class UserSessionReadinessTests
     }
 
     [Fact]
-    public void An_unknown_logon_age_is_not_waited_for()
+    public void An_unknown_logon_age_is_not_waited_for_unless_a_logon_is_known_to_be_in_progress()
     {
         Assert.False(UserSessionReadiness.ShouldWait(null, UserSessionReadiness.RecentLogon));
+        Assert.True(UserSessionReadiness.ShouldWait(null, UserSessionReadiness.RecentLogon, assumeRecentWhenUnknown: true));
+        Assert.False(UserSessionReadiness.ShouldWait(TimeSpan.FromMinutes(5), UserSessionReadiness.RecentLogon, assumeRecentWhenUnknown: true));
     }
 
     [Theory]

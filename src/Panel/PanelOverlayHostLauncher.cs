@@ -212,6 +212,8 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             _starting = true;
             _stopRequested = false;
             generation = _spawnGeneration;
+            // The previous source is finished or already cancelled by Stop, which also clears _starting.
+            _spawnCts?.Dispose();
             _spawnCts = cts = new CancellationTokenSource();
         }
         _ = System.Threading.Tasks.Task.Run(async () =>
@@ -393,7 +395,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         }
 #if WINDOWS
         // A task run before the user's shell exists is accepted and starts nothing.
-        await Nexus.Service.Lifecycle.UserSessionReadiness.WaitForShellAsync(ConsoleSessionId(), ct, superseded);
+        await Nexus.Service.Lifecycle.UserSessionReadiness.WaitForShellAsync(ConsoleSessionId(), false, ct, superseded);
         if (ct.IsCancellationRequested || superseded()) return null;
 #endif
         // Unique task name so concurrent spawns or stale tasks don't collide.

@@ -10,7 +10,8 @@ public readonly record struct SwitchDecision(bool Allowed, ProfileAssignment? Ow
 
 /// <summary>
 /// Stops a login from switching to a profile assigned to someone else. UI-level protection, not a security
-/// boundary: the local API cannot identify a caller per request, so the actor is the console user.
+/// boundary: the local API cannot identify a caller per request, so REST and MCP act as the console user, while a tray
+/// switch passes the sending helper's own session user.
 /// </summary>
 public sealed class ProfileSwitchGuard
 {

@@ -21,10 +21,16 @@ internal static partial class UserSessionReadiness
     /// timeout or cancellation (the caller launches anyway on timeout, and re-checks its stop state either way).
     /// Logs at most once per logon.
     /// </summary>
-    internal static async Task<bool> WaitForShellAsync(int sessionId, CancellationToken ct = default, Func<bool>? stopping = null)
+    internal static async Task<bool> WaitForShellAsync(int sessionId, bool logonTrigger, CancellationToken ct = default, Func<bool>? stopping = null)
     {
         var info = ReadLogon(sessionId);
-        if (!ShouldWait(info is { } i ? LogonAge(i.Logon, i.Current) : null, RecentLogon))
+        var age = info is { } i ? LogonAge(i.Logon, i.Current) : null;
+        // The logon event itself proves a logon is under way even when the clock field reads empty.
+        if (logonTrigger)
+        {
+            ServiceLog.Info($"[session-ready] session {sessionId} logon age at the logon trigger: {(age is { } a ? $"{a.TotalSeconds:0.0}s" : "unknown")}");
+        }
+        if (!ShouldWait(age, RecentLogon, logonTrigger || info is null))
         {
             return true;
         }
@@ -34,7 +40,7 @@ internal static partial class UserSessionReadiness
             || ShellReady(ProcessInSession(shell, sessionId), ProcessInSession("userinit", sessionId), ref userinitSeen);
         if (Ready()) return true;
 
-        var first = LogOnce(sessionId, info!.Value.Logon);
+        var first = LogOnce(sessionId, info?.Logon ?? 0);
         if (first) ServiceLog.Info($"[session-ready] waiting for the shell ({shell}) in session {sessionId}");
         var ok = await WaitUntilAsync(Ready, ShellWait, ShellPoll, ct).ConfigureAwait(false);
         if (!ok && first && !ct.IsCancellationRequested)
@@ -63,8 +69,9 @@ internal static partial class UserSessionReadiness
         catch { return null; }
     }
 
-    // WTSINFOW: eight 4-byte counters, WinStationName[32], Domain[17], UserName[21] (all WCHAR), then the
-    // 8-aligned FILETIMEs ConnectTime, DisconnectTime, LastInputTime, LogonTime, CurrentTime.
+    // WTSINFOW: eight DWORD counters, WinStationName[WINSTATIONNAME_LENGTH], Domain[DOMAIN_LENGTH],
+    // UserName[USERNAME_LENGTH + 1] (all WCHAR), then the 8-aligned LARGE_INTEGERs ConnectTime, DisconnectTime,
+    // LastInputTime, LogonTime, CurrentTime; the offsets below follow from that layout.
     private const int WtsSessionInfo = 24;
     private const int LogonTimeOffset = 200;
     private const int CurrentTimeOffset = 208;
