@@ -85,10 +85,11 @@ public sealed class ProfileAssignmentService
 
     public List<ProfileAssignmentDto> AssignmentDtos()
     {
+        var accounts = _directory.ListCached();
         return _store.Load().ProfileAssignments
             .Select(a =>
             {
-                var account = _directory.Find(a.UserId);
+                var account = accounts.FirstOrDefault(x => ProfileAssignmentRules.SameUser(x.UserId, a.UserId));
                 return new ProfileAssignmentDto
                 {
                     ProfileId = a.ProfileId,
