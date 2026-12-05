@@ -33,11 +33,15 @@ public sealed partial class ProfileManager : IDisposable
 
     // The account whose edits are held back from the owner's saved profile; set under _lock.
     private string? _heldFor;
-    // The owner's unsaved edits when the flush before the hold failed; the flush tick retries writing them into the owner's file.
-    private NexusSettings? _unsavedOwnerState;
-    private DateTimeOffset _lastParkedErrorAt = DateTimeOffset.MinValue;
+    // The owner's profile-scoped state when the hold began; also in a sidecar file next to its profile.
+    private NexusSettings? _ownerSnapshot;
+    // The sidecar write failed; the flush tick retries it.
+    private bool _sidecarUnwritten;
+    // A restore has not reached the owner's file yet, so the sidecar stays until a flush does.
+    private bool _sidecarCleanupPending;
+    private DateTimeOffset _lastSidecarErrorAt = DateTimeOffset.MinValue;
     // Boot seeds that copy live state into other profile files, postponed because a hold was active.
-    private bool _liveSeedsDeferred;
+    private bool _bootSeedsDeferred;
     private JitteredPeriodicTimer? _flushTimer;
 
     public event Action? OnProfileSwitched;
@@ -127,8 +131,8 @@ public sealed partial class ProfileManager : IDisposable
             SettleHoldAtBoot();
             if (_heldFor is not null)
             {
-                RunSeedStep("file migrations", RunFileMigrations);
-                _liveSeedsDeferred = true;
+                // Migrations rewrite profile files, and the owner's are not touched during a hold.
+                _bootSeedsDeferred = true;
             }
             else
             {
@@ -505,19 +509,16 @@ public sealed partial class ProfileManager : IDisposable
             {
                 return;
             }
+            // Best effort: the sidecar, not this flush, is what the hold relies on.
             if (_dirty)
             {
                 TryFlushActiveProfile();
             }
-            if (_dirty)
-            {
-                ServiceLog.Warn("[profiles] the owner's latest edits could not be saved before the hold; parking them in memory");
-                _store.Read(s => _unsavedOwnerState = JsonSerializer.Deserialize(
-                    JsonSerializer.Serialize(ProfileSharing.ExtractShareable(s), PersistenceJsonContext.Default.NexusSettings),
-                    PersistenceJsonContext.Default.NexusSettings));
-                WriteParkedSidecar();
-            }
-            _lastParkedErrorAt = DateTimeOffset.MinValue;
+            _store.Read(s => _ownerSnapshot = JsonSerializer.Deserialize(
+                JsonSerializer.Serialize(ProfileSharing.ExtractShareable(s), PersistenceJsonContext.Default.NexusSettings),
+                PersistenceJsonContext.Default.NexusSettings));
+            _lastSidecarErrorAt = DateTimeOffset.MinValue;
+            TryWriteSidecar();
             SetHeldMarker(accountId);
             _heldFor = accountId;
         }
@@ -538,7 +539,7 @@ public sealed partial class ProfileManager : IDisposable
         _store.FlushNow();
     }
 
-    /// <summary>Ends the hold because the account kept the library or it was replaced. Clears the marker (a commit may already have) and persists the store before the hold ends.</summary>
+    /// <summary>Ends the hold because the account kept the library or it was replaced. Clears the marker (a commit may already have), persists the store, then drops the snapshot.</summary>
     internal void ReleaseHold()
     {
         lock (_lock)
@@ -549,12 +550,13 @@ public sealed partial class ProfileManager : IDisposable
             }
             SetHeldMarker(null);
             _heldFor = null;
-            ClearParked();
-            RunDeferredLiveSeeds();
+            _ownerSnapshot = null;
+            DeleteSidecars();
+            RunDeferredBootSeeds();
         }
     }
 
-    /// <summary>Ends the hold by restoring the owner's saved profile over the live settings (defaults only if that file does not exist). A read failure leaves the hold and live state untouched for the next retry. Returns the notification to run after the caller's locks are released.</summary>
+    /// <summary>Ends the hold by restoring the owner's snapshot over the live settings and writing it back to the owner's file. A failed write-back does not keep the hold: the flush tick retries it. Returns the notification to run after the caller's locks are released.</summary>
     internal Action? DiscardHeldEdits()
     {
         lock (_lock)
@@ -568,16 +570,11 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    /// <summary>Caller holds _lock. Nothing is applied until the file has been read, so a failed attempt can be retried without a partial apply.</summary>
+    /// <summary>Caller holds _lock.</summary>
     private string DiscardLocked()
     {
         var activeId = _manifest.ActiveProfileId;
-        if (_unsavedOwnerState is { } parked)
-        {
-            UpdateProfileFile(activeId, ProfileSharing.All, parked);
-            ClearParked();
-        }
-        var data = ReadOwnerFileOrQuarantine(activeId);
+        var data = _ownerSnapshot ?? ReadSidecar(activeId) ?? ReadOwnerFileOrQuarantine(activeId);
         try
         {
             LoadProfileIntoSettings(activeId, data);
@@ -588,15 +585,21 @@ public sealed partial class ProfileManager : IDisposable
             ServiceLog.Error($"[profiles] restoring the owner's profile hit an error after applying it: {ex.GetType().Name}: {ex.Message}");
         }
         _heldFor = null;
-        _dirty = false;
+        _ownerSnapshot = null;
+        // Restored live state and the cleared marker reach settings.json together.
         SetHeldMarker(null);
-        RunDeferredLiveSeeds();
+        // The next flush writes the restored state into the owner's file and then drops the sidecar.
+        _dirty = true;
+        _sidecarCleanupPending = true;
+        TryFlushActiveProfile();
+        RunDeferredBootSeeds();
         return activeId;
     }
 
-    /// <summary>Caller holds _lock. A transient read failure (IO, access) throws so the hold is retried; a file that cannot be parsed or migrated is moved aside and read as missing, as the settings store does.</summary>
+    /// <summary>Caller holds _lock. Fallback when neither the memory copy nor the sidecar is usable, which a marker should make practically unreachable. A transient read failure (IO, access) throws so the hold is retried; a file that cannot be parsed or migrated is moved aside and read as missing, as the settings store does.</summary>
     private NexusSettings ReadOwnerFileOrQuarantine(string profileId)
     {
+        ServiceLog.Error("[profiles] no usable hold snapshot, restoring the owner's profile from its file");
         try
         {
             return ReadProfileFileOrThrow(profileId) ?? new NexusSettings();
@@ -610,25 +613,72 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    private string ParkedSidecarPath(string profileId) => Path.Combine(_dataDir, $"profile-{profileId}.json.parked");
+    private string SidecarPath(string profileId) => Path.Combine(_dataDir, $"profile-{profileId}.json.parked");
 
-    /// <summary>Caller holds _lock. Only written when the flush before the hold failed, so a crash after the marker still has the owner's edits.</summary>
-    private void WriteParkedSidecar()
+    /// <summary>Caller holds _lock. A failed write is retried by the flush tick; the memory copy covers meanwhile.</summary>
+    private void TryWriteSidecar()
     {
+        if (_ownerSnapshot is null)
+        {
+            return;
+        }
+        var profileId = _manifest.ActiveProfileId;
         try
         {
-            WriteAtomic(ParkedSidecarPath(_manifest.ActiveProfileId), JsonSerializer.Serialize(_unsavedOwnerState, PersistenceJsonContext.Default.NexusSettings));
+            var record = new HeldOwnerSnapshot
+            {
+                OwnerAccountId = Nexus.Service.Cloud.CloudLibraryOwnership.Owner(_store) ?? "",
+                ProfileId = profileId,
+                Snapshot = _ownerSnapshot,
+            };
+            WriteAtomic(SidecarPath(profileId), JsonSerializer.Serialize(record, PersistenceJsonContext.Default.HeldOwnerSnapshot));
+            _sidecarUnwritten = false;
         }
         catch (Exception ex)
         {
-            ServiceLog.Error($"[profiles] the owner's unsaved edits could not be parked on disk, keeping them in memory only: {ex.GetType().Name}");
+            _sidecarUnwritten = true;
+            var now = DateTimeOffset.UtcNow;
+            if (now - _lastSidecarErrorAt >= TimeSpan.FromMinutes(1))
+            {
+                _lastSidecarErrorAt = now;
+                ServiceLog.Error($"[profiles] the hold snapshot could not be written, keeping it in memory and retrying: {ex.GetType().Name}");
+            }
         }
     }
 
-    /// <summary>Caller holds _lock. Drops the parked copy and its sidecar.</summary>
-    private void ClearParked()
+    /// <summary>Caller holds _lock. The sidecar for the active profile, only if it names the persisted owner and this profile; null (logged) otherwise.</summary>
+    private NexusSettings? ReadSidecar(string profileId)
     {
-        _unsavedOwnerState = null;
+        try
+        {
+            var path = SidecarPath(profileId);
+            if (!File.Exists(path))
+            {
+                ServiceLog.Error("[profiles] a hold is marked but its snapshot file is missing");
+                return null;
+            }
+            var record = JsonSerializer.Deserialize(File.ReadAllText(path), PersistenceJsonContext.Default.HeldOwnerSnapshot);
+            if (record is null
+                || !string.Equals(record.ProfileId, profileId, StringComparison.Ordinal)
+                || !string.Equals(record.OwnerAccountId, Nexus.Service.Cloud.CloudLibraryOwnership.Owner(_store), StringComparison.Ordinal))
+            {
+                ServiceLog.Error("[profiles] the hold snapshot does not belong to this owner and profile, ignoring it");
+                return null;
+            }
+            return record.Snapshot;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Error($"[profiles] the hold snapshot could not be read: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>Caller holds _lock.</summary>
+    private void DeleteSidecars()
+    {
+        _sidecarUnwritten = false;
+        _sidecarCleanupPending = false;
         try
         {
             foreach (var sidecar in Directory.GetFiles(_dataDir, "profile-*.json.parked"))
@@ -638,59 +688,37 @@ public sealed partial class ProfileManager : IDisposable
         }
         catch (Exception ex)
         {
-            ServiceLog.Warn($"[profiles] the parked sidecar could not be removed: {ex.GetType().Name}");
+            ServiceLog.Warn($"[profiles] the hold snapshot file could not be removed: {ex.GetType().Name}");
         }
     }
 
-    /// <summary>Caller holds _lock, at boot. A sidecar applies only to a hold still marked for the pending account and only if it is newer than the owner's file; any other is moved aside as .stale.</summary>
-    private void LoadParkedSidecar(bool markerMatchesPending)
-    {
-        var sidecar = ParkedSidecarPath(_manifest.ActiveProfileId);
-        if (!File.Exists(sidecar))
-        {
-            return;
-        }
-        try
-        {
-            var file = ProfileFilePath(_manifest.ActiveProfileId);
-            var newer = !File.Exists(file) || File.GetLastWriteTimeUtc(sidecar) > File.GetLastWriteTimeUtc(file);
-            if (markerMatchesPending && newer
-                && JsonSerializer.Deserialize(File.ReadAllText(sidecar), PersistenceJsonContext.Default.NexusSettings) is { } parked)
-            {
-                _unsavedOwnerState = parked;
-                return;
-            }
-            File.Move(sidecar, sidecar + ".stale", overwrite: true);
-            ServiceLog.Warn($"[profiles] a parked edit did not apply to the current hold; kept at {sidecar}.stale");
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Error($"[profiles] the parked sidecar could not be used: {ex.GetType().Name}");
-        }
-    }
-
-    /// <summary>Caller holds _lock, at boot before anything can flush. A marker that is not the pending account means live settings carry edits held for someone else: they are discarded. A pending account with no marker never got its hold started, so the live state is still the owner's and is saved first.</summary>
+    /// <summary>Caller holds _lock, at boot before anything can flush. A marker means live settings are untrusted and the snapshot file is the owner's state: a marker that is not the pending account is discarded from it. A pending account with no marker never got its hold started, so live is still the owner's and is saved first.</summary>
     private void SettleHoldAtBoot()
     {
         var auth = _store.Load().Auth;
         var pending = Nexus.Service.Cloud.CloudLibraryOwnership.PendingAccount(auth);
         var marker = auth?.LibraryHeldFor;
-        LoadParkedSidecar(marker is not null && string.Equals(marker, pending, StringComparison.Ordinal));
-        if (marker is not null && !string.Equals(marker, pending, StringComparison.Ordinal))
+        if (marker is not null)
         {
+            _ownerSnapshot = ReadSidecar(_manifest.ActiveProfileId);
             _heldFor = marker;
-            try
+            if (!string.Equals(marker, pending, StringComparison.Ordinal))
             {
-                DiscardLocked();
-            }
-            catch (Exception ex)
-            {
-                ServiceLog.Error($"[profiles] could not restore the owner's profile at boot, will retry: {ex.GetType().Name}: {ex.Message}");
+                try
+                {
+                    DiscardLocked();
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Error($"[profiles] could not restore the owner's profile at boot, will retry: {ex.GetType().Name}: {ex.Message}");
+                }
             }
         }
-        else if (marker is not null)
+        else if (File.Exists(SidecarPath(_manifest.ActiveProfileId)))
         {
-            _heldFor = marker;
+            // An earlier restore finished in settings.json but may not have reached the owner's file.
+            _dirty = true;
+            _sidecarCleanupPending = true;
         }
         if (_heldFor is null && pending is not null)
         {
@@ -700,14 +728,14 @@ public sealed partial class ProfileManager : IDisposable
     }
 
     /// <summary>Caller holds _lock.</summary>
-    private void RunDeferredLiveSeeds()
+    private void RunDeferredBootSeeds()
     {
-        if (!_liveSeedsDeferred)
+        if (!_bootSeedsDeferred)
         {
             return;
         }
-        _liveSeedsDeferred = false;
-        RunSeedStep("deferred boot seeds", RunLiveSeeds);
+        _bootSeedsDeferred = false;
+        RunSeedStep("deferred boot seeds", RunBootSeeds);
     }
 
     /// <summary>Each handler runs on its own, so one that throws cannot keep the others from hearing of the change.</summary>
@@ -939,7 +967,7 @@ public sealed partial class ProfileManager : IDisposable
                 }
             }
             // The owner's edits that only a hold parked are newer than its file: archive them as that profile.
-            if (_heldFor is not null && _unsavedOwnerState is { } parked)
+            if (_heldFor is not null && _ownerSnapshot is { } parked)
             {
                 File.WriteAllText(
                     Path.Combine(archiveDir, Path.GetFileName(ProfileFilePath(_manifest.ActiveProfileId))),
@@ -1034,8 +1062,9 @@ public sealed partial class ProfileManager : IDisposable
                 s.SharedCategories = new List<string>();
             });
             _dirty = false;
-            // The parked copy was archived with the old library; the marker stays until the answer commits.
-            ClearParked();
+            // The snapshot was archived with the old library; the marker stays until the answer commits.
+            _ownerSnapshot = null;
+            DeleteSidecars();
             activeAfter = _manifest.ActiveProfileId;
         }
 
@@ -1346,42 +1375,26 @@ public sealed partial class ProfileManager : IDisposable
         }
 
         _dirty = false;
+        if (_sidecarCleanupPending)
+        {
+            DeleteSidecars();
+        }
     }
 
     internal void FlushIfDirty()
     {
-        if (!_dirty && _unsavedOwnerState is null)
+        if (!_dirty && !_sidecarUnwritten)
         {
             return;
         }
 
         lock (_lock)
         {
-            TryWriteParkedState();
-            TryFlushActiveProfile();
-        }
-    }
-
-    /// <summary>Caller holds _lock. Retries writing the owner's parked edits into its own file.</summary>
-    private void TryWriteParkedState()
-    {
-        if (_unsavedOwnerState is not { } parked)
-        {
-            return;
-        }
-        try
-        {
-            UpdateProfileFile(_manifest.ActiveProfileId, ProfileSharing.All, parked);
-            ClearParked();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            var now = DateTimeOffset.UtcNow;
-            if (now - _lastParkedErrorAt >= TimeSpan.FromMinutes(1))
+            if (_sidecarUnwritten && _heldFor is not null)
             {
-                _lastParkedErrorAt = now;
-                ServiceLog.Warn($"[profiles] the owner's parked edit could not be written into its file yet, will retry: {ex.GetType().Name}");
+                TryWriteSidecar();
             }
+            TryFlushActiveProfile();
         }
     }
 
@@ -1489,6 +1502,11 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            // The owner's profile files are not written during a hold.
+            if (_heldFor is not null)
+            {
+                return;
+            }
             var live = _store.Load().PanelDevices;
             foreach (var entry in _manifest.Profiles)
             {
