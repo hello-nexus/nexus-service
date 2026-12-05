@@ -122,4 +122,6 @@ public static class DisplayBrightnessWriteStatuses
     public const string Failed = "failed";
     /// <summary>A live drag step on a target with no cheap preview path: nothing was written, the committing call writes.</summary>
     public const string Ignored = "ignored";
+    /// <summary>The call arrived after a later committing call for the same target, so it was dropped.</summary>
+    public const string Superseded = "superseded";
 }

@@ -1197,6 +1197,23 @@ public sealed class StreamedPanelCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public void A_failed_step_after_an_applied_one_keeps_the_applied_level_tracked()
+    {
+        var (coordinator, panelId, transport) = DimmablePanel(stored: 35);
+        Assert.True(coordinator.PreviewBrightness(panelId, 55));
+        transport.FailWrites = true;
+
+        Assert.False(coordinator.PreviewBrightness(panelId, 60));
+        transport.FailWrites = false;
+        Advance(coordinator, (int)StreamedPanelCoordinator.PreviewIdleMs + 1);
+        coordinator.TickOnce();
+
+        // The panel still shows the applied step, and that is what the record ends up with.
+        Assert.Equal(55, _registry.Get(panelId)!.LcdBrightness);
+        Assert.Equal(55, transport.Applied);
+    }
+
+    [Fact]
     public void Lock_after_a_lapsed_preview_restores_the_persisted_level()
     {
         var (coordinator, panelId, transport) = DimmablePanel(stored: null);

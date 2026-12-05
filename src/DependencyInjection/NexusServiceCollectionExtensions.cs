@@ -2549,6 +2549,7 @@ public static class NexusServiceCollectionExtensions
             sp.GetService<Nexus.Service.Platform.Displays.IEdgeSwipePolicy>(),
             recovery: sp.GetService<Nexus.Service.Platform.Displays.TouchDigitizerRecovery>()));
         services.AddSingleton<Nexus.Service.Platform.Displays.DisplayBrightnessController>();
+        services.AddSingleton<Nexus.Service.Platform.Displays.BrightnessWriteOrder>();
         // Widget brightness actions list and set these panels beside the monitors, through each family's own call.
         services.AddSingleton(sp => new Nexus.Service.Platform.Displays.PanelBrightnessTargets(
             sp.GetService<Nexus.Service.Panel.PanelDeviceRegistry>(),

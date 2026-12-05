@@ -38,5 +38,13 @@ public sealed class AppActionRegistry
         return _handlers.TryGetValue(action, out handler!);
     }
 
+    private readonly HashSet<string> _liveCapable = new(StringComparer.Ordinal);
+
+    /// <summary>Marks an action whose callers send slider drag steps (<c>live: true</c>) ahead of the committing call.</summary>
+    public void MarkLiveCapable(string action) => _liveCapable.Add(action);
+
+    /// <summary>True when drag steps are part of this action's contract; only those count in the drag rate bucket.</summary>
+    public bool SupportsLive(string action) => _liveCapable.Contains(action);
+
     public IReadOnlyCollection<string> RegisteredActions => _handlers.Keys;
 }

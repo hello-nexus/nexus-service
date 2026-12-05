@@ -646,13 +646,23 @@ public sealed partial class StreamedPanelCoordinator : BackgroundService
     public bool PreviewBrightness(string panelDeviceId, int percent)
     {
         var entry = (Math.Clamp(percent, 0, 100), _nowMs());
+        var hadEarlier = _previews.TryGetValue(panelDeviceId, out var earlier);
         _previews[panelDeviceId] = entry;
         if (ApplyBrightness(panelDeviceId))
         {
             return true;
         }
-        // A level the panel did not take must not stay: the sweep would save it to the record as if it had been applied.
-        _previews.TryRemove(new KeyValuePair<string, (int Percent, long AtMs)>(panelDeviceId, entry));
+        // The panel did not take this level. Tracking it would let the sweep save a level that was reported failed, so
+        // the entry goes back to the earlier step of the drag, which is what the panel still shows, or is dropped
+        // when there was none and the record governs.
+        if (hadEarlier)
+        {
+            _previews.TryUpdate(panelDeviceId, earlier, entry);
+        }
+        else
+        {
+            _previews.TryRemove(new KeyValuePair<string, (int Percent, long AtMs)>(panelDeviceId, entry));
+        }
         return false;
     }
 

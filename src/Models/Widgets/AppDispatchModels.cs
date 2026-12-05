@@ -17,6 +17,10 @@ public sealed class AppDispatchRequest
     public Dictionary<string, JsonElement>? Args { get; set; }
     /// <summary>Set by a widget render page: the capture this call belongs to, so actions that change a device do not run.</summary>
     public string? RenderCapture { get; set; }
+    /// <summary>Stamped by the web host on calls it orders per target: which page load sent it, and its position among
+    /// that page's calls to the target. Lets the service ignore a drag step that arrives after a later commit.</summary>
+    public string? Epoch { get; set; }
+    public long? Seq { get; set; }
 }
 
 public sealed class AppDispatchResponse
