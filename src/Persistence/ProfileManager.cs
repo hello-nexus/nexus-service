@@ -77,10 +77,25 @@ public sealed partial class ProfileManager : IDisposable
         {
             // A swap whose intent was recorded finishes before anything reads the library: the owner already changed, so the files must follow.
             var redoneSwap = false;
-            if (_store.Load().Auth?.LibrarySwapPending is not null)
+            if (SwapMarkerSet)
             {
-                redoneSwap = SwapStagedFiles() is not null;
-                FinishSwap();
+                // A failure leaves the marker set: the library stays hidden and the flush tick retries, instead of running on the previous owner's files.
+                try
+                {
+                    redoneSwap = SwapStagedFiles() is not null;
+                    if (!redoneSwap)
+                    {
+                        ServiceLog.Error("[profiles] a library swap is pending but its staging directory is missing; the library stays hidden");
+                    }
+                    else if (!StagedAppDataPresent())
+                    {
+                        FinishSwap();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Error($"[profiles] could not finish the pending library swap at boot, will retry: {ex.GetType().Name}: {ex.Message}");
+                }
             }
             var manifestPath = ManifestPath();
             if (File.Exists(manifestPath))
@@ -145,9 +160,9 @@ public sealed partial class ProfileManager : IDisposable
                 });
             }
             SettleHoldAtBoot();
-            if (_heldFor is not null)
+            if (_heldFor is not null || SwapMarkerSet)
             {
-                // Migrations rewrite profile files, and the owner's are not touched during a hold.
+                // Migrations rewrite profile files, and the owner's are not touched during a hold or an unfinished swap.
                 _bootSeedsDeferred = true;
             }
             else
@@ -746,7 +761,7 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Caller holds _lock.</summary>
     private void RunDeferredBootSeeds()
     {
-        if (!_bootSeedsDeferred)
+        if (!_bootSeedsDeferred || SwapMarkerSet)
         {
             return;
         }
@@ -772,6 +787,11 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Caller holds _lock.</summary>
     private void ThrowIfHeld()
     {
+        // The files and live settings may still be the previous owner's until the swap finishes.
+        if (SwapMarkerSet)
+        {
+            throw new LibraryDecisionPendingException("library_restore_pending");
+        }
         // The derived check closes the window between an account change and the sync service starting the hold.
         if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store))
         {
@@ -1009,6 +1029,44 @@ public sealed partial class ProfileManager : IDisposable
         ApplyStagedLibrary();
     }
 
+    /// <summary>Applies one staged profile's app data; set by the sync service, so a swap that staged app data cannot finish without it.</summary>
+    internal Action<string, Dictionary<string, Dictionary<string, JsonElement>>>? StagedAppDataApplier { get; set; }
+
+    private bool SwapMarkerSet => _store.Load().Auth?.LibrarySwapPending is not null;
+
+    private bool StagedAppDataPresent() => File.Exists(Path.Combine(StagingDir(), "app-data.json"));
+
+    private DateTimeOffset _lastSwapErrorAt = DateTimeOffset.MinValue;
+
+    private void LogSwapError(string message)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastSwapErrorAt >= TimeSpan.FromMinutes(1))
+        {
+            _lastSwapErrorAt = now;
+            ServiceLog.Error(message);
+        }
+    }
+
+    /// <summary>Retries an unfinished swap; true once none is pending. Does nothing without the marker, so it cannot swap a library whose owner change was never stored.</summary>
+    internal bool TryCompleteStagedSwap()
+    {
+        if (!SwapMarkerSet)
+        {
+            return true;
+        }
+        try
+        {
+            ApplyStagedLibrary();
+            return !SwapMarkerSet;
+        }
+        catch (Exception ex)
+        {
+            LogSwapError($"[profiles] the pending library swap could not finish, will retry: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
     internal const string StagingDirName = "profiles-staging";
 
     private string StagingDir() => Path.Combine(_dataDir, StagingDirName);
@@ -1020,7 +1078,7 @@ public sealed partial class ProfileManager : IDisposable
     /// fresh Default profile; names are deduped in ascending profileId order so the lower id keeps
     /// the plain name.
     /// </summary>
-    internal void StageLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles)
+    internal void StageLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles, IReadOnlyDictionary<string, Dictionary<string, Dictionary<string, JsonElement>>>? appData = null)
     {
         lock (_lock)
         {
@@ -1067,6 +1125,12 @@ public sealed partial class ProfileManager : IDisposable
                 }
             }
             manifest.ActiveProfileId = manifest.Profiles[0].Id;
+            if (appData is { Count: > 0 })
+            {
+                WriteAtomic(Path.Combine(dir, "app-data.json"), JsonSerializer.Serialize(
+                    new Dictionary<string, Dictionary<string, Dictionary<string, JsonElement>>>(appData),
+                    PersistenceJsonContext.Default.DictionaryStringDictionaryStringDictionaryStringJsonElement));
+            }
             WriteAtomic(Path.Combine(dir, "profiles.json"), JsonSerializer.Serialize(manifest, PersistenceJsonContext.Default.ProfileManifest));
         }
     }
@@ -1091,6 +1155,26 @@ public sealed partial class ProfileManager : IDisposable
         }
         WriteAtomic(ManifestPath(), File.ReadAllText(stagedManifest));
         return manifest;
+    }
+
+    /// <summary>Caller holds _lock. True when the staged app data (if any) is applied; false while no applier is set yet. A throw leaves the marker for the retry.</summary>
+    private bool ApplyStagedAppData()
+    {
+        var path = Path.Combine(StagingDir(), "app-data.json");
+        if (!File.Exists(path))
+        {
+            return true;
+        }
+        if (StagedAppDataApplier is not { } applier)
+        {
+            return false;
+        }
+        var staged = JsonSerializer.Deserialize(File.ReadAllText(path), PersistenceJsonContext.Default.DictionaryStringDictionaryStringDictionaryStringJsonElement) ?? new();
+        foreach (var (profileId, bundle) in staged)
+        {
+            applier(profileId, bundle);
+        }
+        return true;
     }
 
     /// <summary>Caller holds _lock. The swap is done: the intent marker goes first, then the staging directory.</summary>
@@ -1125,7 +1209,11 @@ public sealed partial class ProfileManager : IDisposable
         {
             if (SwapStagedFiles() is not { } manifest)
             {
-                FinishSwap();
+                // Marker set with no staging is not a finished swap: stay hidden rather than guess whose files these are.
+                if (SwapMarkerSet)
+                {
+                    LogSwapError("[profiles] a library swap is pending but its staging directory is missing; the library stays hidden");
+                }
                 return;
             }
             _manifest = manifest;
@@ -1139,7 +1227,11 @@ public sealed partial class ProfileManager : IDisposable
             // The snapshot was archived with the old library; the marker stays until the answer commits.
             _ownerSnapshot = null;
             DeleteSidecars();
-            FinishSwap();
+            if (ApplyStagedAppData())
+            {
+                FinishSwap();
+                RunDeferredBootSeeds();
+            }
             activeAfter = _manifest.ActiveProfileId;
         }
 
@@ -1412,8 +1504,8 @@ public sealed partial class ProfileManager : IDisposable
 
     private void FlushActiveProfile()
     {
-        // Held edits stay live and unsaved; Keep saves them, DiscardHeldEdits drops them.
-        if (_heldFor is not null)
+        // Held edits stay live and unsaved; Keep saves them, DiscardHeldEdits drops them. While a swap is unfinished live settings may be the previous owner's and reach no profile file.
+        if (_heldFor is not null || SwapMarkerSet)
         {
             return;
         }
@@ -1458,6 +1550,10 @@ public sealed partial class ProfileManager : IDisposable
 
     internal void FlushIfDirty()
     {
+        if (SwapMarkerSet)
+        {
+            TryCompleteStagedSwap();
+        }
         if (!_dirty && !_sidecarUnwritten)
         {
             return;
@@ -1577,8 +1673,8 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
-            // The owner's profile files are not written during a hold.
-            if (_heldFor is not null)
+            // The owner's profile files are not written during a hold or an unfinished swap.
+            if (_heldFor is not null || SwapMarkerSet)
             {
                 return;
             }

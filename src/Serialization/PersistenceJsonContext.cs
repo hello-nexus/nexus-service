@@ -90,6 +90,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Dictionary<string, HubCompositionSettings>))]
 [JsonSerializable(typeof(ProfileManifest))]
 [JsonSerializable(typeof(HeldOwnerSnapshot))]
+[JsonSerializable(typeof(System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>>>))]
 [JsonSerializable(typeof(ProfileExport))]
 [JsonSerializable(typeof(AppDataFile))]
 [JsonSerializable(typeof(Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>>))]

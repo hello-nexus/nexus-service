@@ -17,7 +17,7 @@ namespace Nexus.Service.Tests.Cloud;
 public sealed class LibraryOwnershipTests : IDisposable
 {
     private readonly string _tempDir;
-    private readonly JsonConfigStore _store;
+    private readonly FlushFailingStore _store;
     private readonly ProfileManager _profiles;
     private readonly FakeCloudApiClient _api;
     private readonly CloudAccountService _accounts;
@@ -31,7 +31,7 @@ public sealed class LibraryOwnershipTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), "nexus-lib-owner-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
-        _store = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
+        _store = new FlushFailingStore(new JsonConfigStore(Path.Combine(_tempDir, "settings.json")));
         // No real flush tick: tests that exercise the autosave call FlushIfDirty themselves, so a timer cannot mask or cause what they assert.
         _profiles = new ProfileManager(_store, autosave: false);
         _profiles.Initialize();
@@ -1584,8 +1584,8 @@ public sealed class LibraryOwnershipTests : IDisposable
         }
     }
 
-    /// <summary>B's library holds Richmond and A answers Replace; A's cloud profile carries app data, and the app-data store cannot write, so the replace fails after the swap.</summary>
-    private async Task<CloudActionResult> ReplaceThatFailsAfterTheSwapAsync()
+    /// <summary>B's library holds Richmond and A is pending, with one cloud profile for A that carries app data. Nothing is answered yet.</summary>
+    private async Task ReplaceSetupAsync(bool withAppData = true)
     {
         await _sync.StartAsync(CancellationToken.None);
         await LoginAsync("acct-b");
@@ -1602,39 +1602,70 @@ public sealed class LibraryOwnershipTests : IDisposable
             Name = "Incoming",
             Revision = 5,
             Payload = new ProfileExport { Name = "Incoming", Settings = new NexusSettings() },
-            AppData = new Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>>
-            {
-                ["com.test.app"] = new() { ["note"] = System.Text.Json.JsonDocument.Parse("\"x\"").RootElement },
-            },
+            AppData = withAppData
+                ? new Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>>
+                {
+                    ["com.test.app"] = new() { ["note"] = System.Text.Json.JsonDocument.Parse("\"x\"").RootElement },
+                }
+                : null,
         });
-        // A file where the app-data directory belongs makes every write there fail.
-        File.WriteAllText(Path.Combine(_tempDir, "app-data"), "not a directory");
-
-        return await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
     }
 
+    private void BlockAppData() => File.WriteAllText(Path.Combine(_tempDir, "app-data"), "not a directory");
+
+    private void UnblockAppData() => File.Delete(Path.Combine(_tempDir, "app-data"));
+
+    private Task<CloudActionResult> AnswerReplaceAsync() => _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
+
+    private async Task ReplaceThatFailsAfterTheSwapAsync()
+    {
+        await ReplaceSetupAsync();
+        BlockAppData();
+        await AnswerReplaceAsync();
+    }
+
+    private IEnumerable<string> ProfileFileNames() => Directory.GetFiles(_tempDir, "profile-*.json").Select(f => Path.GetFileName(f));
+
     [Fact]
-    public async Task A_replace_that_fails_after_the_swap_still_hands_the_library_to_the_account_and_a_logout_never_restores_its_files_as_the_old_owners()
+    public async Task A_replace_whose_app_data_cannot_be_applied_stays_hidden_and_pushes_nothing_until_it_completes_with_its_app_data()
     {
         await ReplaceThatFailsAfterTheSwapAsync();
 
+        // Owner and records moved together; the swap has not finished, so the library is hidden and refuses everything.
         Assert.Equal("error", _sync.GetStatus().State);
         Assert.Equal("acct-a", CloudLibraryOwnership.Owner(_store));
-        Assert.Null(_store.Load().Auth!.LibraryHeldFor);
-        Assert.Null(_profiles.HeldFor);
-        Assert.Equal((null, null), _sync.PendingSwitch);
+        Assert.Equal(ProfileManager.StagingDirName, _store.Load().Auth!.LibrarySwapPending);
+        Assert.True(CloudLibraryOwnership.IsHidden(_store));
+        Assert.Empty(LibraryProfileView.Visible(_profiles, _store).Profiles);
+        Assert.Empty(_sync.GetStatus().Profiles);
+        var refused = await _sync.TriggerNowAsync(null);
+        Assert.Equal("library_restore_pending", refused.ErrorCode);
+        await _sync.RunSyncPassAsync("acct-a", CancellationToken.None, manual: true);
+        Assert.Empty(_puts);
+        Assert.Single(_store.Load().Auth!.CloudAccounts.First(a => a.AccountId == "acct-a").ProfileSync);
         var archived = Assert.Single(Directory.GetDirectories(Path.Combine(_tempDir, "profiles-archive")));
         Assert.True(Directory.GetFiles(archived, "profile-*.json").Length >= 2);
 
-        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+        UnblockAppData();
+        _profiles.FlushIfDirty();
 
-        Assert.Contains("Incoming", LocalNames());
-        Assert.DoesNotContain("Richmond", LocalNames());
-        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(_store));
+        Assert.Null(_store.Load().Auth!.LibrarySwapPending);
+        Assert.False(CloudLibraryOwnership.IsHidden(_store));
+        Assert.True(_appData.ReadProfile("cloud-profile-1").ContainsKey("com.test.app"));
+        var appDataPushed = new List<bool>();
+        _api.OnPutProfile = (token, _, profileId, body) =>
+        {
+            _puts.Add((token, profileId, body.Name));
+            appDataPushed.Add(body.AppData?.ContainsKey("com.test.app") == true);
+            return CloudApiResult<CloudPutProfileResult>.Ok(new CloudPutProfileResult { Revision = 6 });
+        };
+        await _sync.TriggerNowAsync(null);
+        Assert.DoesNotContain(false, appDataPushed);
+        Assert.DoesNotContain(_puts, p => p.Name == "Richmond");
     }
 
     [Fact]
-    public async Task A_crash_after_the_swap_boots_as_the_new_owner()
+    public async Task A_crash_with_staged_app_data_pending_finishes_it_after_boot_and_never_exposes_the_library_before()
     {
         await ReplaceThatFailsAfterTheSwapAsync();
         _store.FlushNow();
@@ -1644,9 +1675,115 @@ public sealed class LibraryOwnershipTests : IDisposable
         using var ____ = profiles2;
         using var _____ = sync2;
 
-        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(store2));
-        Assert.Null(profiles2.HeldFor);
+        // The files are the new account's, but the swap is unfinished, so nothing is visible or pushable.
+        Assert.True(CloudLibraryOwnership.IsHidden(store2));
         Assert.Contains("Incoming", profiles2.GetManifest().Profiles.Select(p => p.Name));
+        UnblockAppData();
+        profiles2.FlushIfDirty();
+        Assert.False(CloudLibraryOwnership.IsHidden(store2));
+        Assert.NotNull(Directory.GetFiles(Path.Combine(_tempDir, "app-data"), "*", SearchOption.AllDirectories).FirstOrDefault());
+    }
+
+    [Fact]
+    public async Task A_swap_that_throws_midway_keeps_the_library_hidden_writes_no_live_settings_and_pushes_nothing_until_it_finishes()
+    {
+        await ReplaceSetupAsync(withAppData: false);
+        var oldActive = _profiles.GetManifest().ActiveProfileId;
+        // A directory where the incoming profile file belongs makes the file swap throw after the old files are deleted.
+        Directory.CreateDirectory(Path.Combine(_tempDir, "profile-cloud-profile-1.json"));
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+
+        await AnswerReplaceAsync();
+
+        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(_store));
+        Assert.True(CloudLibraryOwnership.IsHidden(_store));
+        Assert.Empty(LibraryProfileView.Visible(_profiles, _store).Profiles);
+        Assert.Throws<LibraryDecisionPendingException>(() => _profiles.CreateProfile("Nope"));
+        // The old owner's live settings reach no profile file.
+        _profiles.SaveActiveProfile();
+        _profiles.FlushIfDirty();
+        Assert.DoesNotContain($"profile-{oldActive}.json", ProfileFileNames());
+        var refused = await _sync.TriggerNowAsync(null);
+        Assert.Equal("library_restore_pending", refused.ErrorCode);
+        await _sync.RunSyncPassAsync("acct-a", CancellationToken.None, manual: true);
+        Assert.Empty(_puts);
+
+        Directory.Delete(Path.Combine(_tempDir, "profile-cloud-profile-1.json"));
+        _profiles.FlushIfDirty();
+
+        Assert.False(CloudLibraryOwnership.IsHidden(_store));
+        Assert.Equal(new[] { "Incoming" }, LocalNames().ToArray());
+        await _sync.TriggerNowAsync(null);
+        Assert.DoesNotContain(_puts, p => p.Name == "Richmond" || p.ProfileId == oldActive);
+    }
+
+    [Fact]
+    public async Task A_boot_redo_that_fails_leaves_the_library_hidden_instead_of_running_on_the_old_live_settings()
+    {
+        await ReplaceSetupAsync(withAppData: false);
+        var oldActive = _profiles.GetManifest().ActiveProfileId;
+        Directory.CreateDirectory(Path.Combine(_tempDir, "profile-cloud-profile-1.json"));
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        await AnswerReplaceAsync();
+        _store.FlushNow();
+
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.True(CloudLibraryOwnership.IsHidden(store2));
+        Assert.Throws<LibraryDecisionPendingException>(() => profiles2.CreateProfile("Nope"));
+        profiles2.FlushIfDirty();
+        Assert.DoesNotContain($"profile-{oldActive}.json", ProfileFileNames());
+
+        Directory.Delete(Path.Combine(_tempDir, "profile-cloud-profile-1.json"));
+        profiles2.FlushIfDirty();
+
+        Assert.False(CloudLibraryOwnership.IsHidden(store2));
+        Assert.Equal(new[] { "Incoming" }, profiles2.GetManifest().Profiles.Select(p => p.Name).ToArray());
+    }
+
+    [Fact]
+    public async Task A_hand_over_that_cannot_be_made_durable_swaps_nothing_and_a_crash_keeps_the_old_pairing()
+    {
+        await ReplaceSetupAsync(withAppData: false);
+        _store.FailDurableFlush = true;
+
+        await AnswerReplaceAsync();
+
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+        Assert.Null(_store.Load().Auth!.LibrarySwapPending);
+        Assert.Contains("Richmond", LocalNames());
+        Assert.DoesNotContain("Incoming", LocalNames());
+        _store.FailDurableFlush = false;
+        _store.FlushNow();
+
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(store2));
+        Assert.Contains("Richmond", profiles2.GetManifest().Profiles.Select(p => p.Name));
+        Assert.DoesNotContain("Incoming", profiles2.GetManifest().Profiles.Select(p => p.Name));
+    }
+
+    [Fact]
+    public async Task A_pending_swap_marker_with_no_staging_keeps_the_library_hidden()
+    {
+        await StageIncomingAsync();
+        CommitSwapIntent();
+        Directory.Delete(Path.Combine(_tempDir, ProfileManager.StagingDirName), recursive: true);
+
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.True(CloudLibraryOwnership.IsHidden(store2));
+        Assert.NotNull(store2.Load().Auth!.LibrarySwapPending);
+        Assert.Throws<LibraryDecisionPendingException>(() => profiles2.CreateProfile("Nope"));
     }
 
     /// <summary>B's library holds Richmond, A is pending, and A's incoming library is archived-over and staged; returns after the staging step only.</summary>
@@ -1731,22 +1868,6 @@ public sealed class LibraryOwnershipTests : IDisposable
         Assert.NotEmpty(Directory.GetFiles(_tempDir, "profile-cloud-profile-1.json"));
     }
 
-    [Fact]
-    public async Task A_swap_marker_whose_staging_is_gone_just_clears()
-    {
-        await StageIncomingAsync();
-        CommitSwapIntent();
-        Directory.Delete(Path.Combine(_tempDir, ProfileManager.StagingDirName), recursive: true);
-
-        var (store2, profiles2, _, sync2) = Restart();
-        using var ___ = store2;
-        using var ____ = profiles2;
-        using var _____ = sync2;
-
-        Assert.Null(store2.Load().Auth!.LibrarySwapPending);
-        Assert.Contains("Richmond", profiles2.GetManifest().Profiles.Select(p => p.Name));
-    }
-
     /// <summary>The lighting brightness a saved profile file carries, parsed rather than matched as text.</summary>
     private static float SavedBrightness(string file)
     {
@@ -1767,4 +1888,24 @@ public sealed class LibraryOwnershipTests : IDisposable
         }
         throw new InvalidOperationException("no lighting brightness in " + file);
     }
+}
+
+/// <summary>Delegates to a real store; <see cref="FailDurableFlush"/> makes the flush that reports durability say it failed.</summary>
+internal sealed class FlushFailingStore(JsonConfigStore inner) : IConfigStore, IDisposable
+{
+    public bool FailDurableFlush { get; set; }
+    public NexusSettings Load() => inner.Load();
+    public void Update(Action<NexusSettings> mutator) => inner.Update(mutator);
+    public bool TryUpdate(Func<NexusSettings, bool> mutator) => inner.TryUpdate(mutator);
+    public void Read(Action<NexusSettings> reader) => inner.Read(reader);
+    public void FlushNow() => inner.FlushNow();
+    public bool TryFlushNow() => !FailDurableFlush && inner.TryFlushNow();
+    public string SettingsPath => inner.SettingsPath;
+    public void Reload() => inner.Reload();
+    public event Action? OnChanged
+    {
+        add => inner.OnChanged += value;
+        remove => inner.OnChanged -= value;
+    }
+    public void Dispose() => inner.Dispose();
 }

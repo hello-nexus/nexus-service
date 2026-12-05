@@ -63,6 +63,9 @@ public sealed class CloudProfileSyncService : BackgroundService
         _clock = clock;
         _accounts.OnAccountLoggedOut += ClearLocalState;
         _accounts.OnAccountActivated += HandleActivation;
+        // A swap that was cut short finishes here, now that the app-data store it needs exists.
+        _profiles.StagedAppDataApplier = (profileId, bundle) => _appData.ReplaceProfile(profileId, bundle);
+        _profiles.TryCompleteStagedSwap();
         // Adopted at construction so the library holds before any route is served.
         if (_accounts.ActiveAccountId is { } active)
         {
@@ -135,6 +138,10 @@ public sealed class CloudProfileSyncService : BackgroundService
         if (_accounts.ActiveAccountId is not { } accountId)
         {
             return CloudActionResult.Ok();
+        }
+        if (CloudLibraryOwnership.SwapPending(_store))
+        {
+            return CloudActionResult.Fail("library_restore_pending", RestorePendingMessage, 409);
         }
         if (CloudLibraryOwnership.IsForeign(_store, accountId))
         {
@@ -394,12 +401,19 @@ public sealed class CloudProfileSyncService : BackgroundService
     private const string RestorePendingMessage = "The previous account's profiles are still being restored. Try again in a moment.";
 
     /// <summary>Caller holds _holdLock. The library already holds (or is about to hold) this account's cloud profiles, so it becomes theirs even if the account moved on, and the store reaches disk now. True when the answer is stale.</summary>
-    private bool CommitReplacedOwnerLocked(string toAccountId)
+    private bool CommitReplacedOwnerLocked(
+        string toAccountId, List<CloudProfileSummaryDto> cloudRows, List<(string Id, string Name, NexusSettings Data, Dictionary<string, Dictionary<string, JsonElement>> AppData, string Hash)> pulled)
     {
         var committed = false;
+        string? prevOwner = null;
+        string? prevHeldFor = null;
+        Dictionary<string, CloudProfileSyncRecord>? prevSync = null;
+        var now = _clock.GetUtcNow().ToString("o");
         _store.Update(st =>
         {
             st.Auth ??= new AuthSettings();
+            prevOwner = st.Auth.LibraryOwnerAccountId;
+            prevHeldFor = st.Auth.LibraryHeldFor;
             st.Auth.LibraryOwnerAccountId = toAccountId;
             st.Auth.LibrarySwapPending = ProfileManager.StagingDirName;
             if (string.Equals(st.Auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))
@@ -407,8 +421,33 @@ public sealed class CloudProfileSyncService : BackgroundService
                 st.Auth.LibraryHeldFor = null;
                 committed = true;
             }
+            if (st.Auth.CloudAccounts.FirstOrDefault(a => a.AccountId == toAccountId) is { } rec)
+            {
+                prevSync = rec.ProfileSync;
+                // The account's backup records describe the profiles being swapped in, so they travel with the owner change.
+                rec.ProfileSync = pulled.ToDictionary(m => m.Id, m => new CloudProfileSyncRecord
+                {
+                    Revision = cloudRows.First(r => r.ProfileId == m.Id).Revision,
+                    LastSyncedAt = now,
+                    LastSyncedHash = m.Hash,
+                });
+            }
         });
-        _store.FlushNow();
+        if (!_store.TryFlushNow())
+        {
+            // Not durable: a crash now would pair the old owner with the new files, so nothing is swapped and the change is undone.
+            _store.Update(st =>
+            {
+                st.Auth!.LibraryOwnerAccountId = prevOwner;
+                st.Auth.LibraryHeldFor = prevHeldFor;
+                st.Auth.LibrarySwapPending = null;
+                if (prevSync is not null && st.Auth.CloudAccounts.FirstOrDefault(a => a.AccountId == toAccountId) is { } rec)
+                {
+                    rec.ProfileSync = prevSync;
+                }
+            });
+            throw new IOException("the library hand-over could not be saved");
+        }
         return !committed;
     }
 
@@ -1075,21 +1114,39 @@ public sealed class CloudProfileSyncService : BackgroundService
             // to touch local state now. The outgoing library is archived
             // locally, never uploaded.
             _profiles.ArchiveLibrary();
-            // The incoming library is staged first, then ownership and the swap intent are stored together, so a crash at any point either keeps the old pairing or finishes the swap at boot.
-            _profiles.StageLibrary(pulled.Select(p => (p.Id, p.Name, p.Data)).ToList());
+            // The incoming library, its app data and its sync records are staged or stored before the swap, and ownership with the swap intent is stored in one durable update, so a crash or a throw at any point either keeps the old pairing or finishes the swap.
+            _profiles.StageLibrary(
+                pulled.Select(p => (p.Id, p.Name, p.Data)).ToList(),
+                pulled.ToDictionary(p => p.Id, p => p.AppData));
             bool stale;
             lock (_holdLock)
             {
-                stale = CommitReplacedOwnerLocked(toAccountId);
+                stale = CommitReplacedOwnerLocked(toAccountId, cloudRows, pulled);
             }
             try
             {
-                SwapLocalLibrary(toAccountId, cloudRows, pulled);
+                try
+                {
+                    SwapLocalLibrary(toAccountId);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Console.Error.WriteLine($"[cloud-sync] the library swap failed, retrying: {ex.GetType().Name}: {ex.Message}");
+                    // A transient lock (a scanner on a profile file) often clears at once; otherwise the library stays hidden and the flush tick retries.
+                    if (!_profiles.TryCompleteStagedSwap())
+                    {
+                        throw;
+                    }
+                    SwapLocalLibrary(toAccountId, filesAlreadySwapped: true);
+                }
             }
             finally
             {
-                // The files are the new account's from here on, whether or not the bookkeeping after the swap finished.
-                _pendingSwitch = null;
+                // A switch is disarmed only if it is still the one that ran.
+                if (ReferenceEquals(_pendingSwitch, current))
+                {
+                    _pendingSwitch = null;
+                }
                 lock (_holdLock)
                 {
                     SettleHoldAfterCommitLocked(toAccountId);
@@ -1135,34 +1192,13 @@ public sealed class CloudProfileSyncService : BackgroundService
     }
 
     /// <summary>Replaces the local library wholesale with the already-pulled cloud rows, updates per-profile sync bookkeeping, and resets in-flight dirty/conflict tracking; the caller has archived the old library.</summary>
-    private void SwapLocalLibrary(
-        string accountId, List<CloudProfileSummaryDto> cloudRows, List<(string Id, string Name, NexusSettings Data, Dictionary<string, Dictionary<string, JsonElement>> AppData, string Hash)> pulled)
+    private void SwapLocalLibrary(string accountId, bool filesAlreadySwapped = false)
     {
-        _profiles.ApplyStagedLibrary();
-        foreach (var match in pulled)
+        if (!filesAlreadySwapped)
         {
-            _appData.ReplaceProfile(match.Id, match.AppData);
+            _profiles.ApplyStagedLibrary();
         }
-
         var now = _clock.GetUtcNow();
-        _store.Update(s =>
-        {
-            var rec = s.Auth?.CloudAccounts.FirstOrDefault(a => a.AccountId == accountId);
-            if (rec is null)
-            {
-                return;
-            }
-            rec.ProfileSync.Clear();
-            foreach (var match in pulled)
-            {
-                rec.ProfileSync[match.Id] = new CloudProfileSyncRecord
-                {
-                    Revision = cloudRows.First(r => r.ProfileId == match.Id).Revision,
-                    LastSyncedAt = now.ToString("o"),
-                    LastSyncedHash = match.Hash,
-                };
-            }
-        });
 
         _dirtySince.Clear();
         _conflicts.Clear();

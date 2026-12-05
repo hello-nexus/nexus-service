@@ -604,6 +604,8 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
     /// <summary>Force any pending debounced write to run now. Safe from any thread, but never from inside an Update mutator: it takes the write lock before the doc lock.</summary>
     public void FlushNow() => FlushPending();
 
+    public bool TryFlushNow() => FlushPending();
+
     private void ScheduleFlushLocked()
     {
         if (_disposed)
@@ -614,7 +616,8 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         _flushTimer.Change(FlushDebounceMs, Timeout.Infinite);
     }
 
-    private void FlushPending()
+    /// <summary>True when nothing was left to write or the write landed.</summary>
+    private bool FlushPending()
     {
         // _writeLock admits one flusher at a time (they share settings.json.tmp)
         // and is taken BEFORE serializing, so a slower writer never lands an
@@ -627,7 +630,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             {
                 if (!_dirty || _cached is null)
                 {
-                    return;
+                    return true;
                 }
                 json = JsonSerializer.Serialize(_cached, PersistenceJsonContext.Default.NexusSettings);
                 _dirty = false;
@@ -641,7 +644,9 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 // The next Update, FlushNow or Dispose retries the write.
                 lock (_lock)
                 { _dirty = true; }
+                return false;
             }
+            return true;
         }
     }
 

@@ -23,11 +23,14 @@ public static class CloudLibraryOwnership
     }
 
     /// <summary>True while local profiles must not be listed, switched, edited, exported or uploaded.</summary>
-    public static bool IsHidden(IConfigStore store) => PendingAccount(store) is not null;
+    public static bool IsHidden(IConfigStore store) => PendingAccount(store) is not null || SwapPending(store);
+
+    /// <summary>True while a library swap whose owner change is stored has not finished: the files and live settings may still be the previous owner's.</summary>
+    public static bool SwapPending(IConfigStore store) => store.Load().Auth?.LibrarySwapPending is not null;
 
     /// <summary>True when the library belongs to a different account than <paramref name="accountId"/>.</summary>
     internal static bool IsForeign(IConfigStore store, string accountId) =>
-        Owner(store) is { Length: > 0 } owner && !string.Equals(owner, accountId, System.StringComparison.Ordinal);
+        SwapPending(store) || (Owner(store) is { Length: > 0 } owner && !string.Equals(owner, accountId, System.StringComparison.Ordinal));
 
     /// <summary>Gives an ownerless library to <paramref name="accountId"/> in one compare-and-set. Returns false, changing nothing, when another account owns it.</summary>
     internal static bool AdoptIfUnowned(IConfigStore store, string accountId)
