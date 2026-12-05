@@ -387,8 +387,14 @@ public sealed class CloudProfileSyncService : BackgroundService
             if (localEntry is not null)
             {
                 localExport = _profiles.ExportProfileForSync(id);
+                if (localExport is null)
+                {
+                    // A profile that cannot be exported whole (a section this build could not read) is neither pushed nor replaced; it waits.
+                    anyPending = true;
+                    continue;
+                }
                 localAppData = _appData.ReadProfile(id);
-                localHash = localExport is null ? null : HashPayload(localExport, localAppData);
+                localHash = HashPayload(localExport, localAppData);
             }
 
             var action = CloudSyncDecision.Decide(

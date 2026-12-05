@@ -39,6 +39,8 @@ public sealed partial class ProfileManager : IDisposable
     private ProfileManifest _manifest = new();
     private bool _dirty;
     private bool _flushFailing;
+    // True when profiles.json could not be opened: the list in memory is a rebuild, and writing it would replace a file never seen.
+    private bool _manifestUnreadable;
     private JitteredPeriodicTimer? _flushTimer;
 
     public event Action? OnProfileSwitched;
@@ -164,6 +166,7 @@ public sealed partial class ProfileManager : IDisposable
         {
             // A file that cannot be opened is not shown to be bad: the rebuilt list serves this run and the file is left as it is.
             unreadable = true;
+            _manifestUnreadable = true;
         }
 
         if (parsed is { Failures.Count: 0 })
@@ -187,10 +190,19 @@ public sealed partial class ProfileManager : IDisposable
         {
             // Which profile was active is not recorded anywhere else, and guessing would flush the live state into
             // another profile's file. The live state gets a profile of its own and every file found stays as it is.
-            var live = CreateDefaultProfile();
-            live.Name = "Recovered";
-            manifest.Profiles.Add(live);
-            manifest.ActiveProfileId = live.Id;
+            if (manifest.Profiles.Count >= MaxProfiles)
+            {
+                // No room for another entry: the profile whose file was written last carries the live state.
+                manifest.ActiveProfileId = manifest.Profiles
+                    .OrderByDescending(p => File.GetLastWriteTimeUtc(ProfileFilePath(p.Id))).First().Id;
+            }
+            else
+            {
+                var live = CreateDefaultProfile();
+                live.Name = "Recovered";
+                manifest.Profiles.Add(live);
+                manifest.ActiveProfileId = live.Id;
+            }
         }
         return manifest;
     }
@@ -699,7 +711,9 @@ public sealed partial class ProfileManager : IDisposable
         // Sections this build could not read hold defaults; pushing them would replace the good copy in the cloud.
         lock (_lock)
         {
-            if (_store.Load().Unread is { Count: > 0 } || ReadProfileFile(profileId)?.Unread is { Count: > 0 })
+            // A non-active profile's payload is its own file; only the active one also reads the live settings.
+            if ((profileId == _manifest.ActiveProfileId && _store.Load().Unread is { Count: > 0 })
+                || ReadProfileFile(profileId)?.Unread is { Count: > 0 })
             {
                 return null;
             }
@@ -1606,6 +1620,10 @@ public sealed partial class ProfileManager : IDisposable
 
     private void SaveManifest()
     {
+        if (_manifestUnreadable)
+        {
+            return;
+        }
         var json = JsonSerializer.Serialize(_manifest, PersistenceJsonContext.Default.ProfileManifest);
         WriteAtomic(ManifestPath(), json);
         LoadProblems.NoteWritten(ManifestPath(), json);
