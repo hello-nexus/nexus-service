@@ -191,7 +191,7 @@ public sealed class WidgetCaptureSignalTests
     {
         var render = Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render;
 
-        Assert.Equal(new[] { "audio.devices", "audio.mixer", "cooling.presets", "media.nowPlaying", "profiles.list", "screentime.today", "system.specs" }, render.StandIns.Keys.OrderBy(k => k));
+        Assert.Equal(new[] { "audio.devices", "audio.mixer", "cooling.presets", "focus.state", "fps.current", "fps.sessions", "homeAssistant.entities", "lighting.devices", "media.nowPlaying", "obs.status", "panel.pages", "profiles.list", "screentime.today", "streamdeck.pages", "system.specs" }, render.StandIns.Keys.OrderBy(k => k));
         Assert.All(render.StandIns.Keys, k => Assert.DoesNotContain(k, render.LiveActions));
         Assert.Equal("SAMPLE-0000", render.StandIns["system.specs"].GetProperty("serial").GetString());
         Assert.StartsWith("XXXXX", render.StandIns["system.specs"].GetProperty("windowsProductKey").GetString());
