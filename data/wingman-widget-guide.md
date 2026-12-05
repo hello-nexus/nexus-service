@@ -41,7 +41,7 @@ SDK (SDK.*)
 Also available from SDK: clamp, pct, formatDuration(ms, 'hmsAuto'). Not available to Wingman widgets: useAudio, track.
 
 UI COMPONENTS (UI.*)
-Props are listed as name, then =values for an enum, =kind otherwise; * marks a required prop. The icon prop takes a name from the icons section (see MORE SECTIONS).
+Props are listed as name, then =values for an enum, =kind otherwise; * marks a required prop. The icon prop takes a name from the icon list below.
 ### Layout
 - Stack(direction=row|column, gap=number, padding=number, align=start|center|end|baseline|stretch, justify=start|center|end|between|around, wrap=boolean, grow=boolean, flex=number, basis) takes children: Flexbox row or column. The basic layout container.
 - Grid(columns=number, rows=number, gap=number, padding=number, align=start|center|end|baseline|stretch, justify=start|center|end|between|around, grow=boolean) takes children: CSS grid container.
@@ -54,7 +54,7 @@ Props are listed as name, then =values for an enum, =kind otherwise; * marks a r
 
 ### Content
 - Text(value=string | number, tone=color, size=number | string, weight=light|regular|medium|semibold|bold|black, align=start|center|end|baseline|stretch, transform=none|uppercase|lowercase|capitalize, mono=boolean, opacity=number, letterSpacing=number, lineHeight=number, tabular=boolean, truncate=boolean, copyable=boolean, fit=boolean, maxLines=number, href) takes children: One run of text. Pass `value` or children. Nest `Text` runs (and `Icon`s) inside one `Text` to mix weight, color and glyphs in a single wrapping line; each nested run is inline. `href` makes a link run. `tabular` keeps ticking digits from reflowing, `fit` scales one line to its box and `maxLines` clamps a wrapped run.
-- Icon(name=icon, size=number, tone=color, weatherCode=number, night=boolean): A glyph by lowercase name from the icons section, or a weather glyph from a WMO code with `weatherCode`.
+- Icon(name=icon, size=number, tone=color, weatherCode=number, night=boolean): A glyph by lowercase name from the list under Icon names, or a weather glyph from a WMO code with `weatherCode`.
 - Image(src*, alt, fit=cover|contain|fill|none, radius=number, width=number, height=number, aspect=string | number, tone=color, pixelated=boolean): An image from an `https:`, `data:` or `blob:` URL, or an app asset.
 - Video(src*, fit=cover|contain|fill|none, radius=number, width=number, height=number, aspect=string | number, tone=color, loop=boolean): A looping, muted, inline video from an `https:`, `data:` or `blob:` URL.
 - YouTube(videoId*, autoplay=boolean, title, radius=number): A YouTube embed player by video id, 16:9 and as wide as its parent.
@@ -117,6 +117,9 @@ Props are listed as name, then =values for an enum, =kind otherwise; * marks a r
 
 Any prop whose value is an object or an array of objects (tabs, options, rows, items) has exact field names: a tab is { key, label }, never { value, label }. Fetch the shapes section for them before you pass one.
 
+ICON NAMES (lowercase, for every icon prop; a name not listed here is rejected)
+activity alert-circle app-window arrow-down arrow-down-right arrow-left arrow-right arrow-up arrow-up-right battery battery-charging battery-low bell bitcoin bluetooth bookmark calendar camera cart chart check check-circle chevron-down chevron-left chevron-right chevron-up clock cloud cloud-drizzle cloud-fog cloud-lightning cloud-moon cloud-rain cloud-rain-wind cloud-snow cloud-sun coffee coins copy cpu dollar download droplet dumbbell edit external-link eye eye-off fan file film filter flag flame folder gamepad gauge globe hand-helping hard-drive hash headphones heart help-circle home hourglass image info key laptop leaf life-buoy lightbulb line-chart link list lock mail map-pin memory menu message-circle mic mic-off minus monitor monitor-pc moon more music navigation news package-open palette pause phone pie-chart play plug plus power radio refresh rocket rotate-ccw save search server settings share shield skip-back skip-forward smartphone snowflake sparkles square star sticker sun sunrise sunset tag thermometer timer trash trending-down trending-up trophy tv umbrella unlock upload user users video volume volume-off warning wifi wifi-off wind wrench x x-circle zap zoom-in
+
 create_widget / update_widget FIELDS
 - name (max 40 characters), description (max 200), id (optional slug; default from name; the final id is local.wingman.<slug>).
 - sizes: any of 1x1, 2x2, 4x2, 4x4 (columns x rows of the dashboard grid). default_size must be one of them. Design for every size you list; read useSize().
@@ -133,7 +136,6 @@ create_widget / update_widget FIELDS
 MORE SECTIONS (call get_widget_authoring_guide again with section set to one of these names; each is complete on its own)
 Fetch a section before you use anything it covers. A name that is not in the core or in a section does not exist. A declared action is called with SDK.useDispatch() or SDK.useHostAction.
 - shapes: exact field names of every object a component prop takes (tab, option, row, item, payload types)
-- icons: every valid icon name for an icon prop
 - actions-lighting: args, result and notes of the lighting, display brightness, panel and device actions. Actions: displays.list, displays.panelVariant, displays.setBrightness, devices.list, lighting.state, lighting.brightness, lighting.setBrightness, lighting.setColor, lighting.setMode, lighting.effects, lighting.setEffect, lighting.presets, lighting.applyPreset, lighting.devices, lighting.setDevicePower, lighting.setDeviceBrightness, panel.pages, panel.activatePage
 - actions-cooling: args, result and notes of the cooling, profile and FPS actions. Actions: cooling.state, cooling.profiles, cooling.applyProfile, cooling.presets, cooling.applyPreset, cooling.setFanSpeed, cooling.releaseFan, profiles.list, profiles.switch, fps.current, fps.sessions
 - actions-media: args, result and notes of the media, audio, Stream Deck and OBS actions. Actions: media.nowPlaying, media.transport, media.seek, media.setVolume, audio.volume, audio.setMute, audio.mic, audio.setMicMute, audio.mixer, audio.setAppVolume, audio.setAppMute, audio.devices, audio.setDefaultOutput, audio.setDefaultInput, streamdeck.pages, streamdeck.setPage, obs.status, obs.toggleRecording, obs.toggleStreaming, obs.setScene
