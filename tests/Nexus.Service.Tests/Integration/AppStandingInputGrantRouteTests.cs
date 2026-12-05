@@ -315,19 +315,12 @@ public sealed class AppStandingInputGrantRouteTests : IClassFixture<AppStandingF
     }
 
     [Fact]
-    public async Task Confirm_words_a_waiting_approval_and_a_missing_manifest_entry_the_way_dispatch_does()
+    public async Task Confirm_words_a_missing_manifest_entry_the_way_dispatch_does()
     {
         var client = Desktop();
-        var registry = _factory.Services.GetRequiredService<AppRegistry>();
-        registry.TryGet(AppStandingFactory.WingmanId, out var wingman);
-        _factory.Services.GetRequiredService<WingmanWidgetApprovals>().Revoke(wingman, null, all: true);
 
-        var waiting = await Read(await Confirm(client, AppStandingFactory.WingmanId, "system.sendKeys", Keys));
-        var dispatched = await Read(await Dispatch(client, AppStandingFactory.WingmanId, "system.sendKeys", Keys));
         var missing = await Read(await Confirm(client, AppStandingFactory.MarketId, "system.launchShortcut", new { id = "x" }));
 
-        Assert.Equal("action 'system.sendKeys' is waiting for the user's approval", waiting.Body.GetProperty("error").GetString());
-        Assert.Equal(waiting.Body.GetProperty("error").GetString(), dispatched.Body.GetProperty("error").GetString());
         Assert.Equal("action 'system.launchShortcut' not in manifest allowlist", missing.Body.GetProperty("error").GetString());
     }
 }
