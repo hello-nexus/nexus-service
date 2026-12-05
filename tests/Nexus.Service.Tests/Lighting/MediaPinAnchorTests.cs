@@ -30,6 +30,14 @@ public sealed class MediaPinAnchorTests : IDisposable
             new Nexus.Service.Platform.DefaultMonitorEnumerator());
     }
 
+
+    // Waits for the wall clock to tick over so a rebuilt anchor would differ from the old one.
+    private static void AdvanceClock()
+    {
+        var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        SpinWait.SpinUntil(() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() > start);
+    }
+
     public void Dispose()
     {
         _provider.Dispose();
@@ -54,28 +62,29 @@ public sealed class MediaPinAnchorTests : IDisposable
     private MediaFramesEffect Build() => Assert.IsType<MediaFramesEffect>(_engine.PinEffectFactory!(LightingEngine.MediaPinKey, null));
 
     [Fact]
-    public async Task Pin_builds_for_one_item_share_an_anchor_that_unrelated_rebuilds_keep()
+    public void Pin_builds_for_one_item_share_an_anchor_that_unrelated_rebuilds_keep()
     {
         AddItem("clip-a");
         PinMedia("clip-a");
         var first = Build();
-        await Task.Delay(30);
+        var tagBefore = _engine.PinLookTag!(LightingEngine.MediaPinKey);
+        AdvanceClock();
         _config.Update(s => s.Lighting.MusicReactive = !s.Lighting.MusicReactive);
         var second = Build();
 
         Assert.Equal(first.AnchorMs, second.AnchorMs);
-        Assert.Equal(_engine.PinLookTag!(LightingEngine.MediaPinKey), _engine.PinLookTag!(LightingEngine.MediaPinKey));
+        Assert.Equal(tagBefore, _engine.PinLookTag!(LightingEngine.MediaPinKey));
     }
 
     [Fact]
-    public async Task A_new_item_gets_a_new_anchor_and_a_new_pin_tag()
+    public void A_new_item_gets_a_new_anchor_and_a_new_pin_tag()
     {
         AddItem("clip-a");
         AddItem("clip-b");
         PinMedia("clip-a");
         var first = Build();
         var tagA = _engine.PinLookTag!(LightingEngine.MediaPinKey);
-        await Task.Delay(30);
+        AdvanceClock();
 
         _config.Update(s => s.Lighting.LastMediaId = "clip-b");
 

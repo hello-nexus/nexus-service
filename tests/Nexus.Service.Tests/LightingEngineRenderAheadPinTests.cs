@@ -234,6 +234,7 @@ public class LightingEngineRenderAheadPinTests
         for (var i = 0; i < ticks.Length; i++)
         {
             clip.RenderFrame(live, ticks[i]);
+            Assert.Equal(live.GetPixel(0, 0).r, Led(frames[i][0], 0)[0]);
             Assert.Equal((byte)(clip.FrameIndexAt(ticks[i]) * 30), Led(frames[i][0], 0)[0]);
             Assert.Equal(Led(frames[i][0], 0), Led(frames[i][1], 0));
         }

@@ -1306,9 +1306,9 @@ public sealed partial class LightingEngine : IDisposable
 
     /// <summary>
     /// True when every requested zone shows a pure function of time: its own static pin, its own animate pin on a
-    /// shader that reads no audio, or a time-pure global effect (a looping media item included) when it follows
-    /// the global. A zone that follows a global that reads audio or mirrors the screen, or is pinned to such a
-    /// source or to media, forces the live path. Also false while paused, blacked out, ramping, in an LED editor
+    /// shader that reads no audio, its own media pin on a looping item, or a time-pure global effect (a looping
+    /// media item included) when it follows the global. A zone that follows a global that reads audio or mirrors
+    /// the screen, or is pinned to a mirror or to any other source that is not time-pure, forces the live path. Also false while paused, blacked out, ramping, in an LED editor
     /// overlay, key-reactive, or inside the settle window of a change to anything the window shows.
     /// </summary>
     public bool CanRenderAhead(IReadOnlyList<string> deviceIds)
@@ -1844,7 +1844,7 @@ public sealed partial class LightingEngine : IDisposable
     private enum AheadPinKind { Base, FollowActive, Pin }
 
     /// <summary>
-    /// Where a look-ahead device reads its canvas: the base canvas (no animate pin, or its pinned source cannot render),
+    /// Where a look-ahead device reads its canvas: the base canvas (no animate or media pin, or its pinned source cannot render),
     /// the active effect's canvas (pinned to what runs globally), or its own pinned source. Shared by the canvas
     /// window and the LED window so both route every device the same way.
     /// </summary>
@@ -1875,7 +1875,7 @@ public sealed partial class LightingEngine : IDisposable
     }
 
     /// <summary>
-    /// Renders each animate-pinned source the chain uses at <paramref name="tickMs"/> onto its own scratch
+    /// Renders each animate-pinned or media-pinned source the chain uses at <paramref name="tickMs"/> onto its own scratch
     /// canvas and records which canvas each shadow device samples, as <see cref="RenderPins"/> does live.
     /// A device whose pinned source is not rendering follows the base canvas. True when a pinned shader failed
     /// while rendering this frame. Engine thread.

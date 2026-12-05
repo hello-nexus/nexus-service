@@ -1207,7 +1207,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
 
     /// <summary>
     /// Loads the media item media pins play (meta and frame bytes) on the calling
-    /// thread, only when a media pin exists and the item changed, so the engine
+    /// thread, only when a media pin exists and the item or its start anchor changed, so the engine
     /// thread never touches the disk. The inputs come from a locked settings
     /// snapshot taken by the caller; <paramref name="seq"/> orders snapshots so a
     /// slow load of an older one never publishes over a newer one. The snapshot
