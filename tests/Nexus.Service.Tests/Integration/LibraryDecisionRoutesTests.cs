@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Auth;
 using Nexus.Service.Persistence;
@@ -74,6 +75,83 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
         };
 
         Assert.All(responses, r => Assert.Equal(HttpStatusCode.Conflict, r.StatusCode));
+    }
+
+    public class CallRecorder : System.Reflection.DispatchProxy
+    {
+        public List<string> Calls { get; } = new();
+
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            Calls.Add(targetMethod!.Name);
+            return targetMethod.ReturnType.IsValueType && targetMethod.ReturnType != typeof(void) ? Activator.CreateInstance(targetMethod.ReturnType) : null;
+        }
+    }
+
+    [Fact]
+    public async Task A_refused_reset_leaves_the_lighting_engine_running()
+    {
+        var lighting = System.Reflection.DispatchProxy.Create<Nexus.Service.Lighting.ILightingProvider, CallRecorder>();
+        using var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.AddSingleton(lighting)));
+        factory.Services.GetRequiredService<ProfileManager>().Initialize();
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", factory.Services.GetRequiredService<TokenService>().Token);
+        var id = (await client.GetFromJsonAsync<JsonElement>("/profiles")).GetProperty("activeId").GetString()!;
+        factory.Services.GetRequiredService<IConfigStore>().Update(s =>
+        {
+            s.Auth ??= new AuthSettings();
+            s.Auth.LibraryOwnerAccountId = "acct-b";
+            s.Auth.ActiveCloudAccountId = "acct-a";
+        });
+
+        var whole = await client.PostAsync($"/profiles/{id}/reset", null);
+        var category = await client.PostAsync($"/profiles/{id}/reset/lighting", null);
+
+        Assert.Equal(HttpStatusCode.Conflict, whole.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, category.StatusCode);
+        Assert.DoesNotContain("StopAll", ((CallRecorder)(object)lighting).Calls);
+    }
+
+    [Fact]
+    public async Task A_stuck_restore_answers_library_restore_pending_while_nothing_is_pending()
+    {
+        var client = AuthedClient();
+        var id = (await client.GetFromJsonAsync<JsonElement>("/profiles")).GetProperty("profiles")[0].GetProperty("id").GetString()!;
+        _factory.Services.GetRequiredService<ProfileManager>().BeginHold("acct-gone");
+
+        var res = await client.PostAsJsonAsync("/profiles/create", new { name = "New" });
+
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+        Assert.Equal("library_restore_pending", (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("msg").GetString());
+        Assert.NotNull(id);
+    }
+
+    [Fact]
+    public async Task A_single_account_user_sees_the_same_routes_and_tools_as_before()
+    {
+        var client = AuthedClient();
+        SetOwnerAndActive("acct-a", "acct-a");
+
+        var list = await client.GetFromJsonAsync<JsonElement>("/profiles");
+        var id = list.GetProperty("profiles")[0].GetProperty("id").GetString()!;
+        var appRead = await client.GetAsync("/apps-api/data/some.app/key");
+        var appWrite = await client.PutAsJsonAsync("/apps-api/data/some.app/key", new { data = new { a = 1 } });
+        var sharing = await client.GetAsync("/profiles/sharing");
+        var export = await client.GetAsync($"/profiles/{id}/export");
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        var tool = new Nexus.Service.Mcp.Tools.ListProfilesTool(_factory.Services.GetRequiredService<ProfileManager>(), store);
+        var mcp = await tool.ExecuteAsync(null, CancellationToken.None);
+
+        Assert.Equal("acct-a", list.GetProperty("forAccountId").GetString());
+        Assert.Equal(JsonValueKind.Null, list.GetProperty("libraryDecisionAccountId").ValueKind);
+        Assert.NotEqual(HttpStatusCode.Conflict, appRead.StatusCode);
+        Assert.NotEqual(HttpStatusCode.Conflict, appWrite.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, sharing.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, export.StatusCode);
+        Assert.False(mcp.IsError);
+        Assert.Null(_factory.Services.GetRequiredService<ProfileManager>().HeldFor);
+        Assert.Null(store.Load().Auth!.LibraryHeldFor);
     }
 
     [Fact]

@@ -20,20 +20,6 @@ public static class ProfileRoutes
 {
     public static void MapProfileEndpoints(this WebApplication app)
     {
-        // ProfileManager refuses every library change and export while another account's library awaits its decision.
-        app.Use(async (context, next) =>
-        {
-            try
-            {
-                await next(context).ConfigureAwait(false);
-            }
-            catch (LibraryDecisionPendingException) when (!context.Response.HasStarted)
-            {
-                context.Response.StatusCode = StatusCodes.Status409Conflict;
-                await context.Response.WriteAsJsonAsync(ApiResponse.Fail("library_decision_pending"), AppJsonContext.Default.ApiResponse).ConfigureAwait(false);
-            }
-        });
-
         app.MapGet("/profiles", (ProfileManager pm, IConfigStore store) =>
         {
             // One snapshot, so the pending marker and the account it names always agree.
@@ -388,6 +374,8 @@ public static class ProfileRoutes
         {
             try
             {
+                // A refused reset must not stop the engine first.
+                pm.EnsureNotHeld();
                 // Halt the live lighting engine when the reset clears in-memory
                 // lighting state: the named profile is the active one (reset
                 // touches ALL categories on active), or the named profile is
@@ -441,6 +429,7 @@ public static class ProfileRoutes
         {
             try
             {
+                pm.EnsureNotHeld();
                 var normalized = ProfileSharing.Normalize(category);
                 var settings = store.Load();
                 var isActive = id == pm.GetManifest().ActiveProfileId;

@@ -651,6 +651,7 @@ app.Use(async (ctx, next) =>
 
 // Unhandled request exceptions never reach ILogger under every host, so observe them here (report, then rethrow).
 Nexus.Service.Telemetry.ErrorCaptureMiddleware.UseErrorCapture(app, app.Services.GetRequiredService<Nexus.Service.Telemetry.ErrorReporter>());
+Nexus.Service.Cloud.LibraryDecisionMiddleware.UseLibraryDecisionMapping(app);
 
 var wsOptions = new WebSocketOptions();
 // Real PING/PONG keepalive. KeepAliveTimeout must be set: without it the

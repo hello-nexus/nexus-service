@@ -245,6 +245,10 @@ public static class SupportBundleBuilder
             {
                 copy.Auth.LibraryOwnerAccountId = accountAliases.GetValueOrDefault(owner, blank);
             }
+            if (copy.Auth.LibraryHeldFor is { } heldFor)
+            {
+                copy.Auth.LibraryHeldFor = accountAliases.GetValueOrDefault(heldFor, blank);
+            }
         }
         copy.HostDisplayName = string.IsNullOrEmpty(copy.HostDisplayName) ? "" : blank;
         copy.Steam.SteamId = string.IsNullOrEmpty(copy.Steam.SteamId) ? "" : blank;

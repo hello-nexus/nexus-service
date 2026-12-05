@@ -2920,6 +2920,9 @@ public sealed class AuthSettings
 
     /// <summary>The cloud account the local profile library belongs to; survives logout, null until the first account adopts it. Install-scoped, never profile-synced.</summary>
     public string? LibraryOwnerAccountId { get; set; }
+
+    /// <summary>The account whose edits are held out of the owner's profile; lives in settings.json so it travels with the held edits.</summary>
+    public string? LibraryHeldFor { get; set; }
 }
 
 /// <summary>

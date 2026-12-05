@@ -33,10 +33,8 @@ public sealed partial class ProfileManager : IDisposable
 
     // The account whose edits are held back from the owner's saved profile; set under _lock.
     private string? _heldFor;
-    // The owner's unsaved edits when neither the flush nor the hold-snapshot file could be written.
+    // The owner's unsaved edits when the flush before the hold failed; the flush tick retries writing them into the owner's file.
     private NexusSettings? _unsavedOwnerState;
-    // A hold-snapshot file may exist, so the next successful flush clears it.
-    private bool _snapshotFilePending;
     // Boot seeds that copy live state into other profile files, postponed because a hold was active.
     private bool _liveSeedsDeferred;
     private JitteredPeriodicTimer? _flushTimer;
@@ -497,7 +495,7 @@ public sealed partial class ProfileManager : IDisposable
         get { lock (_lock) { return _heldFor; } }
     }
 
-    /// <summary>Starts holding edits made for <paramref name="accountId"/> out of the owner's saved profile. The owner's earlier edits are flushed first, or parked in a hold-snapshot file if that fails. No-op while a hold is active.</summary>
+    /// <summary>Starts holding edits made for <paramref name="accountId"/> out of the owner's saved profile. The owner's earlier edits are flushed first, or parked in memory if that fails; the marker in settings.json is set only after that. No-op while a hold is active.</summary>
     internal void BeginHold(string accountId)
     {
         lock (_lock)
@@ -506,106 +504,38 @@ public sealed partial class ProfileManager : IDisposable
             {
                 return;
             }
-            WriteHoldMarker(accountId);
             if (_dirty)
             {
                 TryFlushActiveProfile();
             }
             if (_dirty)
             {
-                ParkOwnerState();
+                ServiceLog.Warn("[profiles] the owner's latest edits could not be saved before the hold; parking them in memory");
+                _store.Read(s => _unsavedOwnerState = JsonSerializer.Deserialize(
+                    JsonSerializer.Serialize(ProfileSharing.ExtractShareable(s), PersistenceJsonContext.Default.NexusSettings),
+                    PersistenceJsonContext.Default.NexusSettings));
             }
+            SetHeldMarker(accountId);
             _heldFor = accountId;
         }
     }
 
-    /// <summary>Caller holds _lock. The flush failed, so the live state is still the only copy of the owner's latest edits.</summary>
-    private void ParkOwnerState()
+    /// <summary>The marker rides in settings.json with the live edits it covers, so no write can carry a held edit without it.</summary>
+    private void SetHeldMarker(string? accountId)
     {
-        NexusSettings? copy = null;
-        _store.Read(s => copy = JsonSerializer.Deserialize(
-            JsonSerializer.Serialize(ProfileSharing.ExtractShareable(s), PersistenceJsonContext.Default.NexusSettings),
-            PersistenceJsonContext.Default.NexusSettings));
-        try
+        _store.Update(s =>
         {
-            WriteAtomic(HoldSnapshotPath(_manifest.ActiveProfileId), JsonSerializer.Serialize(copy, PersistenceJsonContext.Default.NexusSettings));
-            _snapshotFilePending = true;
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Error($"[profiles] the owner's unsaved edits could not be parked on disk, keeping them in memory: {ex.GetType().Name}");
-            _unsavedOwnerState = copy;
-        }
-    }
-
-    private string HoldSnapshotPath(string profileId) => Path.Combine(_dataDir, $"hold-snapshot-{profileId}.json");
-
-    private string HoldMarkerPath() => Path.Combine(_dataDir, "library-hold.txt");
-
-    private void WriteHoldMarker(string accountId)
-    {
-        try
-        {
-            WriteAtomic(HoldMarkerPath(), accountId);
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Warn($"[profiles] the hold marker could not be written: {ex.GetType().Name}");
-        }
-    }
-
-    private string? ReadHoldMarker()
-    {
-        try
-        {
-            return File.Exists(HoldMarkerPath()) ? File.ReadAllText(HoldMarkerPath()).Trim() : null;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private NexusSettings? ReadSnapshotFile(string profileId)
-    {
-        var path = HoldSnapshotPath(profileId);
-        if (string.IsNullOrEmpty(profileId) || !File.Exists(path))
-        {
-            return null;
-        }
-        try
-        {
-            return JsonSerializer.Deserialize(File.ReadAllText(path), PersistenceJsonContext.Default.NexusSettings);
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Warn($"[profiles] the hold snapshot could not be read: {ex.GetType().Name}");
-            return null;
-        }
-    }
-
-    /// <summary>Removes the marker and, once the owner's file carries the edits it parked, the hold-snapshot files.</summary>
-    private void DeleteHoldFiles(bool includeSnapshots = true)
-    {
-        try
-        {
-            File.Delete(HoldMarkerPath());
-            if (includeSnapshots)
+            if (accountId is null && s.Auth is null)
             {
-                foreach (var file in Directory.GetFiles(_dataDir, "hold-snapshot-*.json"))
-                {
-                    File.Delete(file);
-                }
-                _snapshotFilePending = false;
+                return;
             }
-        }
-        catch (Exception ex)
-        {
-            ServiceLog.Warn($"[profiles] hold files could not be removed: {ex.GetType().Name}");
-        }
+            s.Auth ??= new AuthSettings();
+            s.Auth.LibraryHeldFor = accountId;
+        });
+        _store.FlushNow();
     }
 
-    /// <summary>Ends the hold because the account kept the library or it was replaced. The store reaches disk before any hold file goes, so a crash cannot boot as pending without the owner's state.</summary>
+    /// <summary>Ends the hold because the account kept the library or it was replaced. The commit already cleared the marker in its own update; the store reaches disk before the hold ends.</summary>
     internal void ReleaseHold()
     {
         lock (_lock)
@@ -617,12 +547,11 @@ public sealed partial class ProfileManager : IDisposable
             _store.FlushNow();
             _heldFor = null;
             _unsavedOwnerState = null;
-            DeleteHoldFiles();
             RunDeferredLiveSeeds();
         }
     }
 
-    /// <summary>Ends the hold by restoring the owner's state over the live settings: the parked snapshot when there is one, else the saved profile (defaults if a boot found neither). Returns the notification to run after the caller's locks are released.</summary>
+    /// <summary>Ends the hold by restoring the owner's saved profile over the live settings (defaults only if that file does not exist). A read failure leaves the hold and live state untouched for the next retry. Returns the notification to run after the caller's locks are released.</summary>
     internal Action? DiscardHeldEdits()
     {
         lock (_lock)
@@ -636,60 +565,58 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    /// <summary>Caller holds _lock.</summary>
+    /// <summary>Caller holds _lock. Nothing is applied until the file has been read, so a failed attempt can be retried without a partial apply.</summary>
     private string DiscardLocked()
     {
         var activeId = _manifest.ActiveProfileId;
-        var parked = ReadSnapshotFile(activeId) ?? _unsavedOwnerState;
-        LoadProfileIntoSettings(activeId, parked ?? ReadProfileFile(activeId) ?? new NexusSettings());
+        if (_unsavedOwnerState is { } parked)
+        {
+            UpdateProfileFile(activeId, ProfileSharing.All, parked);
+            _unsavedOwnerState = null;
+        }
+        var data = ReadProfileFileOrThrow(activeId) ?? new NexusSettings();
+        try
+        {
+            LoadProfileIntoSettings(activeId, data);
+        }
+        catch (Exception ex)
+        {
+            // The store update ran; applying it again would only repeat the partial effect.
+            ServiceLog.Error($"[profiles] restoring the owner's profile hit an error after applying it: {ex.GetType().Name}: {ex.Message}");
+        }
         _heldFor = null;
         _dirty = false;
-        if (parked is null)
-        {
-            DeleteHoldFiles();
-        }
-        else
-        {
-            // The parked edits are the owner's and newer than its file: save them, and only then drop the copies.
-            _dirty = true;
-            DeleteHoldFiles(includeSnapshots: false);
-            TryFlushActiveProfile();
-            if (!_dirty)
-            {
-                _unsavedOwnerState = null;
-                DeleteHoldFiles();
-            }
-        }
+        SetHeldMarker(null);
         RunDeferredLiveSeeds();
         return activeId;
     }
 
-    /// <summary>Caller holds _lock, at boot before anything can flush. A hold marker whose account no longer matches means live settings still carry edits that were held for someone else; they are discarded before the first flush. A pending library is held from here on.</summary>
+    /// <summary>Caller holds _lock, at boot before anything can flush. A marker that is not the pending account means live settings carry edits held for someone else: they are discarded. A pending account with no marker never got its hold started, so the live state is still the owner's and is saved first.</summary>
     private void SettleHoldAtBoot()
     {
-        var pending = Nexus.Service.Cloud.CloudLibraryOwnership.PendingAccount(_store);
-        var marker = ReadHoldMarker();
-        var owner = Nexus.Service.Cloud.CloudLibraryOwnership.Owner(_store);
-        var snapshotExists = File.Exists(HoldSnapshotPath(_manifest.ActiveProfileId));
-        _snapshotFilePending = snapshotExists;
-        var keptByMarkedAccount = marker is not null && string.Equals(marker, owner, StringComparison.Ordinal);
-        var staleLive = !keptByMarkedAccount
-            && ((marker is not null && !string.Equals(marker, pending, StringComparison.Ordinal)) || (marker is null && snapshotExists));
-        if (keptByMarkedAccount)
+        var auth = _store.Load().Auth;
+        var pending = Nexus.Service.Cloud.CloudLibraryOwnership.PendingAccount(auth);
+        var marker = auth?.LibraryHeldFor;
+        if (marker is not null && !string.Equals(marker, pending, StringComparison.Ordinal))
         {
-            DeleteHoldFiles();
-        }
-        else if (staleLive)
-        {
-            DiscardLocked();
-        }
-        if (pending is not null)
-        {
-            if (!string.Equals(marker, pending, StringComparison.Ordinal))
+            _heldFor = marker;
+            try
             {
-                WriteHoldMarker(pending);
+                DiscardLocked();
             }
-            _heldFor = pending;
+            catch (Exception ex)
+            {
+                ServiceLog.Error($"[profiles] could not restore the owner's profile at boot, will retry: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+        else if (marker is not null)
+        {
+            _heldFor = marker;
+        }
+        if (_heldFor is null && pending is not null)
+        {
+            _dirty = true;
+            BeginHold(pending);
         }
     }
 
@@ -723,10 +650,22 @@ public sealed partial class ProfileManager : IDisposable
     private void ThrowIfHeld()
     {
         // The derived check closes the window between an account change and the sync service starting the hold.
-        if (_heldFor is not null || Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store))
+        if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store))
         {
             throw new LibraryDecisionPendingException();
         }
+        // Held with nothing pending: a restore of the owner's profile has not finished yet.
+        if (_heldFor is not null)
+        {
+            throw new LibraryDecisionPendingException("library_restore_pending");
+        }
+    }
+
+    /// <summary>Throws the library-hold exception when a library change would be refused; for routes that act before they reach a mutator.</summary>
+    internal void EnsureNotHeld()
+    {
+        lock (_lock)
+        { ThrowIfHeld(); }
     }
 
     public void SaveActiveProfile()
@@ -921,8 +860,7 @@ public sealed partial class ProfileManager : IDisposable
                 }
             }
             // The owner's edits that only a hold parked are newer than its file: archive them as that profile.
-            var parked = _heldFor is null ? null : ReadSnapshotFile(_manifest.ActiveProfileId) ?? _unsavedOwnerState;
-            if (parked is not null)
+            if (_heldFor is not null && _unsavedOwnerState is { } parked)
             {
                 File.WriteAllText(
                     Path.Combine(archiveDir, Path.GetFileName(ProfileFilePath(_manifest.ActiveProfileId))),
@@ -1017,16 +955,8 @@ public sealed partial class ProfileManager : IDisposable
                 s.SharedCategories = new List<string>();
             });
             _dirty = false;
-            // The parked copy was archived with the old library; a discard must restore the incoming files.
+            // The parked copy was archived with the old library; the marker stays until the answer commits.
             _unsavedOwnerState = null;
-            if (_snapshotFilePending)
-            {
-                DeleteHoldFiles(includeSnapshots: true);
-                if (_heldFor is not null)
-                {
-                    WriteHoldMarker(_heldFor);
-                }
-            }
             activeAfter = _manifest.ActiveProfileId;
         }
 
@@ -1337,21 +1267,37 @@ public sealed partial class ProfileManager : IDisposable
         }
 
         _dirty = false;
-        if (_snapshotFilePending)
-        {
-            DeleteHoldFiles();
-        }
     }
 
     internal void FlushIfDirty()
     {
-        if (!_dirty)
+        if (!_dirty && _unsavedOwnerState is null)
         {
             return;
         }
 
         lock (_lock)
-        { TryFlushActiveProfile(); }
+        {
+            TryWriteParkedState();
+            TryFlushActiveProfile();
+        }
+    }
+
+    /// <summary>Caller holds _lock. Retries writing the owner's parked edits into its own file.</summary>
+    private void TryWriteParkedState()
+    {
+        if (_unsavedOwnerState is not { } parked)
+        {
+            return;
+        }
+        try
+        {
+            UpdateProfileFile(_manifest.ActiveProfileId, ProfileSharing.All, parked);
+            _unsavedOwnerState = null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
     }
 
     // A profile file held open without delete sharing past AtomicJsonFile's
@@ -1537,27 +1483,33 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Returns the raw deserialized contents of a profile file, or null if missing/corrupt. Used by sharing-aware load and copy paths.</summary>
     private NexusSettings? ReadProfileFile(string profileId)
     {
-        var path = ProfileFilePath(profileId);
-        if (!File.Exists(path))
-        {
-            return null;
-        }
         try
         {
-            var json = File.ReadAllText(path);
-            var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
-            // Profile files never pass through JsonConfigStore.Load, so a
-            // pre-pin file is folded into pins here (a no-op once migrated).
-            Nexus.Service.Lighting.PinMigration.Apply(data);
-            Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
-            Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(data, _store.Load().UsbMonitorPanelPairs);
-            Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(data, _store.Load().Ui.LightingDashboardMode);
-            return data;
+            return ReadProfileFileOrThrow(profileId);
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>Null only when the file does not exist; any read or parse failure throws.</summary>
+    private NexusSettings? ReadProfileFileOrThrow(string profileId)
+    {
+        var path = ProfileFilePath(profileId);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+        var json = File.ReadAllText(path);
+        var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
+        // Profile files never pass through JsonConfigStore.Load, so a
+        // pre-pin file is folded into pins here (a no-op once migrated).
+        Nexus.Service.Lighting.PinMigration.Apply(data);
+        Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
+        Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(data, _store.Load().UsbMonitorPanelPairs);
+        Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(data, _store.Load().Ui.LightingDashboardMode);
+        return data;
     }
 
     /// <summary>Moves a profile file's stored keeb brightness from the old default to the new one, rewriting the file only when it changed.</summary>

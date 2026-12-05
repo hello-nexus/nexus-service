@@ -259,8 +259,17 @@ public sealed class CloudProfileSyncService : BackgroundService
         using var timer = new PeriodicTimer(TickInterval, _clock);
         while (await WaitAsync(timer, stoppingToken).ConfigureAwait(false))
         {
-            // Retries a discard that failed earlier.
-            TryReconcileHold()?.Invoke();
+            ReconcileTick();
+        }
+    }
+
+    /// <summary>Retries a discard that failed earlier; a UI that saw the restore pending refetches once it lands.</summary>
+    internal void ReconcileTick()
+    {
+        if (TryReconcileHold() is { } reapply)
+        {
+            reapply();
+            RaiseLibraryDecisionChanged();
         }
     }
 
@@ -321,10 +330,14 @@ public sealed class CloudProfileSyncService : BackgroundService
     /// <summary>Serializes the hold bookkeeping (activation, logout, keep) so a logout cannot slip between a keep's steps and discard edits the account just kept.</summary>
     private readonly object _holdLock = new();
 
-    // The replace finished but the account had moved on; the library already holds the cloud profiles.
-    private volatile bool _replaceWentStale;
-    // The replace was dropped mid-fetch; the library is untouched.
-    private volatile bool _replaceAbandoned;
+    /// <summary>How a library replace ended: Abandoned left the library untouched, ReplacedStale replaced it after the account had moved on.</summary>
+    internal enum SwitchOutcome
+    {
+        Done,
+        NotDone,
+        Abandoned,
+        ReplacedStale,
+    }
 
     /// <summary>Caller holds _holdLock. Moves the profile manager's hold to match the store: edits held for an account that is no longer the pending one are discarded, then a pending account is held. Returns the reapply to run after the locks are released.</summary>
     private Action? SyncHoldWithStoreLocked()
@@ -342,6 +355,8 @@ public sealed class CloudProfileSyncService : BackgroundService
         return reapply;
     }
 
+    private DateTimeOffset _lastDiscardErrorAt = DateTimeOffset.MinValue;
+
     /// <summary>A failed discard leaves the hold in place, so the next account event or tick retries it.</summary>
     internal Action? TryReconcileHold()
     {
@@ -349,11 +364,18 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             try
             {
-                return SyncHoldWithStoreLocked();
+                var reapply = SyncHoldWithStoreLocked();
+                _lastDiscardErrorAt = DateTimeOffset.MinValue;
+                return reapply;
             }
             catch (Exception ex)
             {
-                Nexus.Service.Platform.ServiceLog.Error($"[cloud-sync] could not discard the held edits, will retry: {ex.GetType().Name}: {ex.Message}");
+                var now = _clock.GetUtcNow();
+                if (now - _lastDiscardErrorAt >= TimeSpan.FromMinutes(1))
+                {
+                    _lastDiscardErrorAt = now;
+                    Nexus.Service.Platform.ServiceLog.Error($"[cloud-sync] could not restore the owner's profile, will retry: {ex.GetType().Name}: {ex.Message}");
+                }
                 return null;
             }
         }
@@ -380,6 +402,7 @@ public sealed class CloudProfileSyncService : BackgroundService
                     && string.Equals(auth.LibraryOwnerAccountId, owner, StringComparison.Ordinal))
                 {
                     auth.LibraryOwnerAccountId = accountId;
+                    auth.LibraryHeldFor = null;
                     return true;
                 }
                 return false;
@@ -428,14 +451,12 @@ public sealed class CloudProfileSyncService : BackgroundService
                 return;
             }
             AnnounceSwitch(owner, accountId);
-            _replaceWentStale = false;
-            _replaceAbandoned = false;
-            await HandleSwitchAsync(owner, accountId, CancellationToken.None).ConfigureAwait(false);
-            if (_replaceAbandoned)
+            var switched = await HandleSwitchAsync(owner, accountId, CancellationToken.None).ConfigureAwait(false);
+            if (switched == SwitchOutcome.Abandoned)
             {
                 outcome = CloudActionResult.Fail("state_changed", "The signed-in account changed while the profiles were loading.", 409);
             }
-            else if (_replaceWentStale)
+            else if (switched == SwitchOutcome.ReplacedStale)
             {
                 outcome = CloudActionResult.Fail("library_replaced", "The profiles were replaced, but the signed-in account changed meanwhile.", 409);
             }
@@ -964,19 +985,19 @@ public sealed class CloudProfileSyncService : BackgroundService
         _pendingSwitch = new PendingSwitchPair(fromAccountId, toAccountId);
     }
 
-    internal async Task HandleSwitchAsync(string fromAccountId, string toAccountId, CancellationToken ct)
+    internal async Task<SwitchOutcome> HandleSwitchAsync(string fromAccountId, string toAccountId, CancellationToken ct)
     {
         // Only the announced, still-pending switch may run: a duplicate, or one
         // superseded by a logout or a newer switch, must not replace the library again.
         if (_pendingSwitch is not { } current || current.From != fromAccountId || current.To != toAccountId)
         {
-            return;
+            return SwitchOutcome.NotDone;
         }
         if (_accounts.ActiveAccountId != toAccountId)
         {
             // The target is no longer the signed-in account (signed out, or switched back).
             _pendingSwitch = null;
-            return;
+            return SwitchOutcome.NotDone;
         }
         _state = "syncing";
         try
@@ -993,14 +1014,14 @@ public sealed class CloudProfileSyncService : BackgroundService
             if (!listResult.Success)
             {
                 _state = listResult.Offline ? "offline" : "error";
-                return;
+                return SwitchOutcome.NotDone;
             }
             var cloudRows = OwnRows(listResult.Value);
 
             var pulled = await PullCloudProfilesAsync(toAccountId, cloudRows, ct).ConfigureAwait(false);
             if (pulled is null)
             {
-                return;
+                return SwitchOutcome.NotDone;
             }
 
             // The network awaits above let a sign-out or switch back land.
@@ -1011,15 +1032,15 @@ public sealed class CloudProfileSyncService : BackgroundService
                 {
                     _pendingSwitch = null;
                 }
-                _replaceAbandoned = true;
                 _state = "idle";
-                return;
+                return SwitchOutcome.Abandoned;
             }
 
             // The incoming library is fully and successfully retrieved - safe
             // to touch local state now. The outgoing library is archived
             // locally, never uploaded.
             ReplaceLocalLibrary(toAccountId, cloudRows, pulled);
+            bool stale;
             lock (_holdLock)
             {
                 // The library already holds this account's cloud profiles, so it becomes theirs even if the account moved on; the answer reports it stale.
@@ -1028,6 +1049,7 @@ public sealed class CloudProfileSyncService : BackgroundService
                     if (st.Auth is { } auth && string.Equals(auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))
                     {
                         auth.LibraryOwnerAccountId = toAccountId;
+                        auth.LibraryHeldFor = null;
                         return true;
                     }
                     return false;
@@ -1036,17 +1058,19 @@ public sealed class CloudProfileSyncService : BackgroundService
                 {
                     CloudLibraryOwnership.Set(_store, toAccountId);
                 }
-                _replaceWentStale = !committed;
                 SettleHoldAfterCommitLocked();
+                stale = !committed;
             }
 
             _pendingSwitch = null;
             _state = "idle";
+            return stale ? SwitchOutcome.ReplacedStale : SwitchOutcome.Done;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
             Console.Error.WriteLine($"[cloud-sync] account switch failed: {ex.GetType().Name}: {ex.Message}");
             _state = "error";
+            return SwitchOutcome.NotDone;
         }
     }
 

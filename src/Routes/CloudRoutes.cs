@@ -214,16 +214,10 @@ public static class CloudRoutes
             return CloudResult(result);
         });
 
-        app.MapPost("/cloud/sync/library-decision", async (CloudLibraryDecisionBody body, CloudProfileSyncService sync, MultiplexHub hub, CancellationToken ct) =>
+        app.MapPost("/cloud/sync/library-decision", async (CloudLibraryDecisionBody body, CloudProfileSyncService sync, CancellationToken ct) =>
         {
+            // The service's decision event refetches connected UIs.
             var result = await sync.ResolveLibraryDecisionAsync(body.Keep, body.AccountId, ct).ConfigureAwait(false);
-            if (result.Success)
-            {
-                // A replaced library changes the profile in use under connected UIs.
-                PanelTopics.BroadcastPrefs(hub);
-                PanelTopics.BroadcastLighting(hub);
-                PanelTopics.BroadcastCooling(hub);
-            }
             return CloudResult(result);
         });
 
