@@ -10,32 +10,46 @@ namespace Nexus.Service.Profiles.Sessions;
 /// </summary>
 public sealed class NestedAdminResolver
 {
-    private readonly Func<string, bool?> _lookup;
+    private readonly Func<string, string, bool?> _lookup;
     private readonly long _ttlMs;
     private readonly Func<long> _nowMs;
     private readonly Dictionary<string, (bool? Result, long At)> _cache = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <param name="lookup">Whether the account is an administrator through nested groups, or null when it cannot be resolved.</param>
+    /// <param name="lookup">Whether the account (SID, name) is an administrator through nested groups, or null when it cannot be resolved.</param>
     /// <param name="nowMs">Monotonic milliseconds; wall-clock steps must not move it.</param>
-    public NestedAdminResolver(Func<string, bool?> lookup, TimeSpan ttl, Func<long>? nowMs = null)
+    public NestedAdminResolver(Func<string, string, bool?> lookup, TimeSpan ttl, Func<long>? nowMs = null)
     {
         _lookup = lookup;
         _ttlMs = (long)ttl.TotalMilliseconds;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
     }
 
-    /// <summary>The known nested answer per account SID; an account never resolved is absent.</summary>
-    public Dictionary<string, bool> Resolve(IEnumerable<string> accountSids)
+    /// <summary>Cached answers only, never a lookup.</summary>
+    public Dictionary<string, bool> Known(IEnumerable<string> accountSids)
     {
         var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         foreach (var sid in accountSids)
         {
+            if (_cache.TryGetValue(sid, out var entry) && entry.Result is { } known)
+            {
+                result[sid] = known;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>The known nested answer per account SID; an account never resolved is absent.</summary>
+    public Dictionary<string, bool> Resolve(IEnumerable<(string Sid, string Name)> accounts)
+    {
+        var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (sid, name) in accounts)
+        {
             var now = _nowMs();
-            var known0 = _cache.TryGetValue(sid, out var entry);
-            if (!known0 || now - entry.At >= _ttlMs)
+            var seen = _cache.TryGetValue(sid, out var entry);
+            if (!seen || now - entry.At >= _ttlMs)
             {
                 bool? answer = null;
-                try { answer = _lookup(sid); }
+                try { answer = _lookup(sid, name); }
                 catch { /* unresolved, handled below */ }
                 entry = (answer ?? entry.Result, now);
                 _cache[sid] = entry;

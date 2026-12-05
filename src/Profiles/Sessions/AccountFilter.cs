@@ -48,4 +48,24 @@ public static class AccountFilter
         }
         return true;
     }
+
+    /// <summary>
+    /// A name that failed to resolve now (unreachable domain controller) keeps the name from the previous
+    /// listing, so the account does not drop out of the picker.
+    /// </summary>
+    public static string? NameOrPrevious(string? fresh, string sid, System.Collections.Generic.IEnumerable<AccountInfo> previous)
+    {
+        if (fresh is not null)
+        {
+            return fresh;
+        }
+        foreach (var a in previous)
+        {
+            if (string.Equals(a.UserId, sid, StringComparison.OrdinalIgnoreCase))
+            {
+                return a.Name;
+            }
+        }
+        return null;
+    }
 }

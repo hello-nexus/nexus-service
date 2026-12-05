@@ -14,7 +14,7 @@ namespace Nexus.Service.Profiles.Sessions;
 /// (Microsoft, domain and Entra accounts appear under ProfileList only after first sign-in).
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class WindowsAccountDirectory : IAccountDirectory
+public sealed class WindowsAccountDirectory : IAccountDirectory, IDisposable
 {
     private const string ProfileListPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     private const int FilterNormalAccount = 2;
@@ -23,7 +23,8 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(15);
 
     // Requests never run LSA or NetAPI calls: a single background thread builds the snapshot, so a hung domain
-    // controller stalls only that thread. The wait covers a cold start; after it an empty list is served.
+    // controller stalls only that thread. The waits cover a cold start and a stale picker listing; after them
+    // whatever exists is served, an empty list when nothing does.
     private static readonly TimeSpan ColdWait = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan NestedCacheFor = TimeSpan.FromMinutes(5);
 
@@ -35,22 +36,29 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
         _snapshot = new BackgroundSnapshot<IReadOnlyList<AccountInfo>>(Build, CacheFor);
     }
 
-    public IReadOnlyList<AccountInfo> List() => _snapshot.Get(ColdWait) ?? Array.Empty<AccountInfo>();
+    public void Dispose() => _snapshot.Dispose();
+
+    // The picker listing also waits for a stale rebuild it starts; Find and the assignment paths never do.
+    public IReadOnlyList<AccountInfo> List() => _snapshot.Get(ColdWait, ColdWait) ?? Array.Empty<AccountInfo>();
 
     public AccountInfo? Find(string userId) =>
-        List().FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
+        (_snapshot.Get(ColdWait) ?? Array.Empty<AccountInfo>()).FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
 
     // Admin flag is display-only: authorization reads the session token, so a missing nested answer only costs a label.
-    private IReadOnlyList<AccountInfo> Build()
+    // The direct-only list is published first so a cold start does not wait on the nested lookups.
+    private IReadOnlyList<AccountInfo> Build(Action<IReadOnlyList<AccountInfo>> publishInterim)
     {
         var direct = AdministratorSids();
-        var accounts = Enumerate(direct);
-        var candidates = accounts.Where(a => !a.IsAdmin && AdminGroupMembership.CanResolveIndirect(a.UserId)).Select(a => a.UserId).ToList();
-        var nested = _nested.Resolve(candidates);
-        return accounts.Select(a => a with { IsAdmin = AdminGroupMembership.IsAdmin(a.UserId, direct, nested) }).ToList();
+        var accounts = Enumerate(direct, _snapshot?.Current ?? Array.Empty<AccountInfo>());
+        var candidates = accounts.Where(a => !a.IsAdmin && AdminGroupMembership.CanResolveIndirect(a.UserId)).ToList();
+        publishInterim(WithNested(accounts, direct, _nested.Known(candidates.Select(a => a.UserId))));
+        return WithNested(accounts, direct, _nested.Resolve(candidates.Select(a => (a.UserId, a.Name))));
     }
 
-    private static IReadOnlyList<AccountInfo> Enumerate(HashSet<string> admins)
+    private static IReadOnlyList<AccountInfo> WithNested(IReadOnlyList<AccountInfo> accounts, HashSet<string> direct, Dictionary<string, bool> nested) =>
+        accounts.Select(a => a with { IsAdmin = AdminGroupMembership.IsAdmin(a.UserId, direct, nested) }).ToList();
+
+    private static IReadOnlyList<AccountInfo> Enumerate(HashSet<string> admins, IReadOnlyList<AccountInfo> previous)
     {
         var bySid = new Dictionary<string, AccountInfo>(StringComparer.OrdinalIgnoreCase);
 
@@ -82,7 +90,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
                 {
                     continue;
                 }
-                var name = TryName(sid);
+                var name = AccountFilter.NameOrPrevious(TryName(sid), sid, previous);
                 if (name is not null && AccountFilter.IsListable(sid, name, disabled: false))
                 {
                     bySid[sid] = Make(sid, name, admins);
@@ -140,13 +148,12 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
 
     // Whether the account is in Administrators through nested groups; null when the account or its domain
     // controller cannot be queried.
-    private static bool? NestedAdmin(string accountSid)
+    private static bool? NestedAdmin(string accountSid, string name)
     {
         try
         {
-            var name = TryName(accountSid);
             var adminGroup = AdministratorsGroupName();
-            if (name is null || adminGroup is null)
+            if (adminGroup is null)
             {
                 return null;
             }
