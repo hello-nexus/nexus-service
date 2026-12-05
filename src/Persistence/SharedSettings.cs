@@ -192,6 +192,8 @@ public sealed class Preferences
 {
     public ThemeSettings Theme { get; set; } = new();
     public PanelSettings Panel { get; set; } = new();
+    /// <summary>Counts writes to the dashboard layout; a layout save sends the value it was based on as <see cref="PreferencesPatch.DashboardBaseRevision"/>.</summary>
+    public long DashboardRevision { get; set; }
     public MonitoringSettings Monitoring { get; set; } = new();
     public CoolingPrefs Cooling { get; set; } = new();
     public UiSettings Ui { get; set; } = new();
@@ -339,6 +341,8 @@ public sealed class PreferencesPatch
 {
     public ThemeSettingsPatch? Theme { get; set; }
     public PanelSettingsPatch? Panel { get; set; }
+    /// <summary>The <see cref="Preferences.DashboardRevision"/> the sent dashboard layout was edited from; absent from an older client.</summary>
+    public long? DashboardBaseRevision { get; set; }
     public MonitoringSettingsPatch? Monitoring { get; set; }
     public CoolingPrefsPatch? Cooling { get; set; }
     public UiSettingsPatch? Ui { get; set; }

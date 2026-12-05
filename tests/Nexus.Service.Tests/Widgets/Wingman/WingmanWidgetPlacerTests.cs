@@ -1,6 +1,8 @@
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Models.Widgets;
+using Nexus.Service.Panel;
 using Nexus.Service.Sockets;
+using Nexus.Service.Telemetry;
 using Nexus.Service.Widgets;
 using Nexus.Service.Widgets.Wingman;
 using Xunit;
@@ -11,13 +13,20 @@ public sealed class WingmanWidgetPlacerTests : IDisposable
 {
     private readonly TempDir _dir = new();
     private readonly TestableConfigStore _config;
-    private DateTime _now = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private readonly DashboardLayoutRevision _revision = new();
+    private readonly List<(string Event, (string Key, object? Value)[] Props)> _events = new();
     private readonly WingmanWidgetPlacer _placer;
+
+    private sealed class Recorder(List<(string Event, (string Key, object? Value)[] Props)> sink) : ITelemetry
+    {
+        public void Capture(string @event, params (string Key, object? Value)[] properties) => sink.Add((@event, properties));
+        public void Identify(params (string Key, object? Value)[] properties) { }
+    }
 
     public WingmanWidgetPlacerTests()
     {
         _config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
-        _placer = new WingmanWidgetPlacer(_config, new MultiplexHub(), () => _now);
+        _placer = new WingmanWidgetPlacer(_config, new MultiplexHub(), _revision, new Recorder(_events));
     }
 
     public void Dispose() => _dir.Dispose();
@@ -80,26 +89,67 @@ public sealed class WingmanWidgetPlacerTests : IDisposable
     }
 
     [Fact]
-    public void A_full_dashboard_refuses_with_a_reason_and_changes_nothing()
+    public void A_full_grid_grows_below_instead_of_refusing()
     {
         SetLayout(Fill(WingmanWidgetPlacer.GridCols, WingmanWidgetPlacer.MinGridRows, "4x4", 4).ToArray());
-        var before = Widgets().Count;
-        var result = _placer.Place(Entry("local.wingman.cpu", new[] { "2x2", "4x4" }), null);
-        Assert.False(result.Placed);
-        Assert.Contains("no free space", result.Reason);
-        Assert.Equal(before, Widgets().Count);
+        var result = _placer.Place(Entry("local.wingman.cpu", new[] { "2x2", "4x4" }), "4x4");
+        Assert.True(result.Placed);
+        Assert.Equal((0, WingmanWidgetPlacer.MinGridRows), (result.Col, result.Row));
+        Assert.Equal(9, Widgets().Count);
     }
 
     [Fact]
-    public void A_hole_too_small_for_the_asked_size_takes_a_smaller_size_of_the_widget_and_says_so()
+    public void Only_the_first_page_counts_for_room_and_for_an_existing_copy()
+    {
+        _config.Update(s =>
+        {
+            var page0 = new PanelPageDto { Id = "p0" };
+            var page1 = new PanelPageDto { Id = "p1" };
+            page1.Widgets.Add(new PanelWidgetDto { Id = "far", Type = "clock", Size = "2x2", Col = 0, Row = 40 });
+            page1.Widgets.Add(new PanelWidgetDto { Id = "dup", Type = "app:local.wingman.cpu", Size = "2x2", Col = 0, Row = 0 });
+            s.Panel.DashboardLayout = new PanelLayoutDto { Surface = "desktop", LayoutSchemaVersion = 2, Pages = { page0, page1 } };
+        });
+        var result = _placer.Place(Entry("local.wingman.cpu", new[] { "4x4" }), null);
+        Assert.True(result.Placed);
+        Assert.False(result.AlreadyPlaced);
+        Assert.Equal((0, 0), (result.Col, result.Row));
+        Assert.Single(_config.Load().Panel.DashboardLayout!.Pages[0].Widgets);
+    }
+
+    [Fact]
+    public void Placing_writes_a_copy_and_leaves_the_layout_a_reader_holds_untouched()
+    {
+        SetLayout(Tile("a", "2x2", 0, 0));
+        var held = _config.Load().Panel.DashboardLayout!;
+        _placer.Place(Entry("local.wingman.cpu", new[] { "2x2" }), null);
+        Assert.Single(held.Pages[0].Widgets);
+        Assert.Equal(2, Widgets().Count);
+        Assert.NotSame(held, _config.Load().Panel.DashboardLayout);
+    }
+
+    [Fact]
+    public void A_placement_reports_app_placed_telemetry_and_bumps_the_revision()
+    {
+        SetLayout();
+        var before = _revision.Current;
+        _placer.Place(Entry("local.wingman.cpu", new[] { "2x2" }), null);
+        Assert.Equal(before + 1, _revision.Current);
+        var placed = Assert.Single(_events, e => e.Event == TelemetryEvents.AppPlaced);
+        Assert.Contains(placed.Props, p => p.Key == "app_id" && (string?)p.Value == "local.wingman.cpu");
+        _placer.Place(Entry("local.wingman.cpu", new[] { "2x2" }), null);
+        Assert.Equal(before + 1, _revision.Current);
+    }
+
+    [Fact]
+    public void A_hole_too_small_for_the_asked_size_grows_the_grid_instead_of_shrinking_the_widget()
     {
         var widgets = Fill(WingmanWidgetPlacer.GridCols, WingmanWidgetPlacer.MinGridRows, "2x2", 2).Where(w => w.Id != "f1-1").ToArray();
         SetLayout(widgets);
         var result = _placer.Place(Entry("local.wingman.cpu", new[] { "2x2", "4x4" }), "4x4");
         Assert.True(result.Placed);
-        Assert.Equal("2x2", result.Size);
-        Assert.True(result.SizeChanged);
-        Assert.Equal((2, 2), (result.Col, result.Row));
+        Assert.Equal("4x4", result.Size);
+        Assert.False(result.SizeChanged);
+        Assert.Equal((0, WingmanWidgetPlacer.MinGridRows), (result.Col, result.Row));
     }
 
     [Theory]
@@ -135,26 +185,60 @@ public sealed class WingmanWidgetPlacerTests : IDisposable
         Assert.Single(Widgets());
     }
 
+    private PanelLayoutDto Place(out long revisionAfter)
+    {
+        _placer.Place(Entry("local.wingman.cpu", new[] { "2x2" }), null);
+        revisionAfter = _revision.Current;
+        return _config.Load().Panel.DashboardLayout!;
+    }
+
+    private static PanelLayoutDto Saved(params PanelWidgetDto[] widgets) =>
+        new() { Surface = "desktop", Pages = { new PanelPageDto { Id = "p0", Widgets = widgets.ToList() } } };
+
     [Fact]
-    public void A_stale_layout_save_right_after_a_placement_does_not_drop_it()
+    public void A_late_save_based_on_an_older_revision_keeps_the_placed_widget()
     {
         SetLayout(Tile("a", "2x2", 0, 0));
-        _placer.Place(Entry("local.wingman.cpu", new[] { "2x2" }), null);
-        var stale = new PanelLayoutDto { Surface = "desktop", Pages = { new PanelPageDto { Id = "p0", Widgets = { Tile("a", "2x2", 0, 0), Tile("b", "2x2", 2, 0) } } } };
-        _placer.KeepRecent(stale);
+        var baseRevision = _revision.Current;
+        var stored = Place(out _);
+        var stale = Saved(Tile("a", "2x2", 0, 0), Tile("b", "2x2", 2, 0));
+        _placer.KeepRecent(stale, baseRevision, stored);
         Assert.Equal(3, stale.Pages[0].Widgets.Count);
         var kept = stale.Pages[0].Widgets.Single(w => w.Type == "app:local.wingman.cpu");
         Assert.NotEqual((2, 0), (kept.Col, kept.Row));
     }
 
     [Fact]
-    public void A_layout_saved_after_the_protection_window_may_remove_the_widget()
+    public void A_save_based_on_the_revision_that_included_the_widget_may_remove_it()
     {
         SetLayout();
-        _placer.Place(Entry("local.wingman.cpu", new[] { "2x2" }), null);
-        _now += WingmanWidgetPlacer.ProtectWindow + TimeSpan.FromSeconds(1);
-        var saved = new PanelLayoutDto { Surface = "desktop", Pages = { new PanelPageDto { Id = "p0" } } };
-        _placer.KeepRecent(saved);
+        var stored = Place(out var revision);
+        var removed = Saved();
+        _placer.KeepRecent(removed, revision, stored);
+        Assert.Empty(removed.Pages[0].Widgets);
+    }
+
+    [Fact]
+    public void A_removal_stays_removed_when_a_stale_save_arrives_later()
+    {
+        SetLayout();
+        var older = _revision.Current;
+        Place(out var seen);
+        SetLayout();
+        var storedAfterRemoval = _config.Load().Panel.DashboardLayout;
+        var stale = Saved();
+        _placer.KeepRecent(stale, older, storedAfterRemoval);
+        Assert.Empty(stale.Pages[0].Widgets);
+        Assert.True(seen > older);
+    }
+
+    [Fact]
+    public void A_save_with_no_base_revision_is_left_alone()
+    {
+        SetLayout();
+        var stored = Place(out _);
+        var saved = Saved();
+        _placer.KeepRecent(saved, null, stored);
         Assert.Empty(saved.Pages[0].Widgets);
     }
 
@@ -162,9 +246,10 @@ public sealed class WingmanWidgetPlacerTests : IDisposable
     public void A_save_that_already_has_the_placed_widget_is_left_alone()
     {
         SetLayout();
-        _placer.Place(Entry("local.wingman.cpu", new[] { "2x2" }), null);
-        var saved = new PanelLayoutDto { Surface = "desktop", Pages = { new PanelPageDto { Id = "p0", Widgets = { Widgets().Single() } } } };
-        _placer.KeepRecent(saved);
+        var baseRevision = _revision.Current;
+        var stored = Place(out _);
+        var saved = Saved(stored.Pages[0].Widgets.Single());
+        _placer.KeepRecent(saved, baseRevision, stored);
         Assert.Single(saved.Pages[0].Widgets);
     }
 }
