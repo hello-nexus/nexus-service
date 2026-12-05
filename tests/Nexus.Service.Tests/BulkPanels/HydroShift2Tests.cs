@@ -1928,6 +1928,109 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public void With_repeat_spacing_a_still_is_sent_again_one_and_two_seconds_after_its_send_started()
+    {
+        var (aio, pipe) = Attached();
+        aio.Switches = new HydroShift2Switches(false, false, false, true, false);
+        aio.RepeatLog = _ => { };
+        aio.TickClock = () => 0;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        Assert.Equal(1, Pushes(pipe));
+        Assert.Equal(1_000, aio.RepeatDueInMs(10_100, out _));
+
+        aio.Tick(10_600);
+        aio.Tick(11_000);
+        Assert.Equal(1, Pushes(pipe));
+
+        aio.Tick(11_100);
+        Assert.Equal(2, Pushes(pipe));
+        Assert.Equal(1_000, aio.RepeatDueInMs(11_100, out _));
+
+        aio.Tick(11_600);
+        aio.Tick(12_000);
+        Assert.Equal(2, Pushes(pipe));
+
+        aio.Tick(12_100);
+        Assert.Equal(3, Pushes(pipe));
+        Assert.Null(aio.RepeatDueInMs(12_100, out _));
+
+        aio.Tick(15_000);
+        Assert.Equal(3, Pushes(pipe));
+        var sent = Uploads(pipe);
+        Assert.Equal(sent[0][512..], sent[1][512..]);
+        Assert.Equal(sent[0][512..], sent[2][512..]);
+    }
+
+    [Fact]
+    public void Repeat_spacing_counts_from_the_send_start_not_the_tick_start()
+    {
+        var (aio, pipe) = Attached();
+        aio.Switches = new HydroShift2Switches(false, false, false, true, false);
+        aio.RepeatLog = _ => { };
+        aio.TickClock = () => 0;
+        aio.Tick(10_000);
+        var clock = new Queue<long>(new long[] { 0, 150, 300 });
+        aio.TickClock = () => clock.Count > 0 ? clock.Dequeue() : 0;
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+
+        Assert.Equal(1_150, aio.RepeatDueInMs(10_100, out var at));
+        Assert.Equal(11_250, at);
+        aio.Tick(11_100);
+        Assert.Equal(1, Pushes(pipe));
+        aio.Tick(11_250);
+        Assert.Equal(2, Pushes(pipe));
+    }
+
+    [Fact]
+    public void A_new_pick_cancels_the_pending_copies_of_the_old_one_under_repeat_spacing()
+    {
+        var (aio, pipe) = Attached();
+        aio.Switches = new HydroShift2Switches(false, false, false, true, false);
+        aio.RepeatLog = _ => { };
+        aio.TickClock = () => 0;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(10_600);
+        Assert.Equal(2, Pushes(pipe));
+        Assert.Equal(1_000, aio.RepeatDueInMs(10_600, out _));
+
+        aio.Tick(11_100);
+        Assert.Equal(2, Pushes(pipe));
+        aio.Tick(11_600);
+        aio.Tick(12_600);
+        Assert.Equal(4, Pushes(pipe));
+        var sent = Uploads(pipe);
+        Assert.Equal(255, FirstFrame(sent[1])[1]);
+        Assert.Equal(sent[1][512..], sent[2][512..]);
+        Assert.Equal(sent[1][512..], sent[3][512..]);
+    }
+
+    [Fact]
+    public void Without_repeat_spacing_the_still_repeat_keeps_the_half_second_rule()
+    {
+        var (aio, pipe) = Attached();
+        aio.RepeatLog = _ => { };
+        aio.TickClock = () => 0;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+
+        Assert.Null(aio.RepeatDueInMs(10_100, out _));
+        aio.Tick(10_500);
+        Assert.Equal(1, Pushes(pipe));
+        aio.Tick(10_600);
+        Assert.Equal(2, Pushes(pipe));
+        aio.Tick(12_100);
+        Assert.Equal(2, Pushes(pipe));
+    }
+
+    [Fact]
     public void An_upload_log_line_carries_the_fingerprint_of_its_bytes_and_the_switch_state()
     {
         var (aio, _) = Attached();

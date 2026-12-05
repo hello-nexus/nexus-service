@@ -50,6 +50,12 @@ public sealed class HydroShift2Aio : BackgroundService
     /// </summary>
     private const int RingRepeatMs = 500;
 
+    /// <summary>Switch D: when the first repeat of a still goes out, counted from the send start of its first copy.</summary>
+    internal const int StillRepeatFirstMs = 1000;
+
+    /// <summary>Switch D: when the second repeat goes out, counted from the send start of the first copy.</summary>
+    internal const int StillRepeatSecondMs = 2000;
+
     /// <summary>Switch C: the gap between distinct still uploads, the spacing L-Connect kept between distinct uploads (captured).</summary>
     internal const int StillSpacingMs = 1000;
 
@@ -175,6 +181,9 @@ public sealed class HydroShift2Aio : BackgroundService
     private volatile bool _resumed;
     private long _ringResendAt;
     private long _repeatAt;
+    private long _repeatOriginAt;
+    private int _repeatCopiesLeft;
+    private bool _repeatPrecise;
     private byte[]? _repeatBuffer;
     private int _repeatFrames;
     private int _repeatLeds;
@@ -389,7 +398,26 @@ public sealed class HydroShift2Aio : BackgroundService
             }
             try
             {
-                if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false)) break;
+                var next = timer.WaitForNextTickAsync(stoppingToken).AsTask();
+                var earlyFor = 0L;
+                while (!next.IsCompleted && RepeatDueInMs(Environment.TickCount64, out var repeatAt) is { } due && repeatAt != earlyFor)
+                {
+                    // A copy due between ticks gets its own wake, once, so it is not up to a tick late.
+                    if (await Task.WhenAny(next, Task.Delay(TimeSpan.FromMilliseconds(due + 1), stoppingToken)).ConfigureAwait(false) == next)
+                    {
+                        break;
+                    }
+                    earlyFor = repeatAt;
+                    try
+                    {
+                        Tick(Environment.TickCount64);
+                    }
+                    catch (Exception ex)
+                    {
+                        ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] aio tick failed: {ex.Message}");
+                    }
+                }
+                if (!await next.ConfigureAwait(false)) break;
             }
             catch (OperationCanceledException)
             {
@@ -425,6 +453,16 @@ public sealed class HydroShift2Aio : BackgroundService
         if (ExecuteTask is null || ExecuteTask.IsCompleted)
         {
             ReleaseUploadLog(Environment.TickCount64);
+        }
+    }
+
+    /// <summary>Milliseconds until a precisely scheduled still copy is due, or null when none is waiting; <paramref name="at"/> is its due time.</summary>
+    internal long? RepeatDueInMs(long now, out long at)
+    {
+        lock (_lock)
+        {
+            at = _repeatAt;
+            return _repeatPrecise && _repeatAt != 0 && _repeatBuffer is not null && !_ringDirty ? Math.Max(0, _repeatAt - now) : null;
         }
     }
 
@@ -780,6 +818,10 @@ public sealed class HydroShift2Aio : BackgroundService
                 RepeatLog($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus, repeat: true) + ", " + fingerprint);
                 _ringRetryMs = 0;
                 _ringBackoffUntil = 0;
+                if (_repeatPrecise && --_repeatCopiesLeft > 0)
+                {
+                    _repeatAt = _repeatOriginAt + StillRepeatSecondMs;
+                }
                 return;
             }
             _lastStillUploadAt = still ? now : 0;
@@ -790,7 +832,19 @@ public sealed class HydroShift2Aio : BackgroundService
                 _repeatFrames = frames;
                 _repeatLeds = leds;
                 _repeatInterval = interval;
-                _repeatAt = now + RingRepeatMs;
+                if (Switches.StillRepeatSpacing)
+                {
+                    // Counted from when this send began rather than from the tick, so a slow tick does not shift the copies.
+                    _repeatOriginAt = now + (started - _tickClockAtTick);
+                    _repeatCopiesLeft = 2;
+                    _repeatPrecise = true;
+                    _repeatAt = _repeatOriginAt + StillRepeatFirstMs;
+                }
+                else
+                {
+                    _repeatPrecise = false;
+                    _repeatAt = now + RingRepeatMs;
+                }
             }
             var line = DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus) + ", " + fingerprint;
             if (!streaming || now - _lastUploadLogAt >= StreamLogIntervalMs)
