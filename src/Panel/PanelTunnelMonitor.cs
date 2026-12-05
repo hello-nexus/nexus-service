@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Linq;
 using System.Threading;
 using Microsoft.AspNetCore.Http;
 
@@ -142,6 +143,50 @@ public sealed class PanelTunnelMonitor
 
     public void MarkQshellRecovering() =>
         Interlocked.Exchange(ref _lastQshellRecoveringUnixMs, _nowMs());
+
+    private long _unauthorizedSinceUnixMs;
+    private long _lastUnauthorizedUnixMs;
+    private string _lastUnauthorizedClient = "";
+
+    /// <summary>Unix ms of the first 401 with no authenticated success since; 0 while auth is fine.</summary>
+    public long UnauthorizedSinceUnixMs => Interlocked.Read(ref _unauthorizedSinceUnixMs);
+
+    public long LastUnauthorizedUnixMs => Interlocked.Read(ref _lastUnauthorizedUnixMs);
+
+    /// <summary>Client class of the last 401 (see TunnelRequestMiddleware.ClientOf).</summary>
+    public string LastUnauthorizedClient => Volatile.Read(ref _lastUnauthorizedClient);
+
+    /// <summary>A 401 opens or extends the rejected run; an authenticated success ends it.</summary>
+    public void RecordAuthOutcome(int status, bool authenticated, string client)
+    {
+        var now = _nowMs();
+        if (status == StatusCodes.Status401Unauthorized)
+        {
+            Interlocked.CompareExchange(ref _unauthorizedSinceUnixMs, now, 0);
+            Interlocked.Exchange(ref _lastUnauthorizedUnixMs, now);
+            Volatile.Write(ref _lastUnauthorizedClient, client);
+        }
+        else if (authenticated && status < 400)
+        {
+            Interlocked.Exchange(ref _unauthorizedSinceUnixMs, 0);
+        }
+    }
+
+    /// <summary>Header qshell adds to its own requests carrying the git SHA it was built from.</summary>
+    internal const string QshellBuildHeader = "X-Nexus-Qshell-Build";
+
+    private string _qshellBuild = "";
+
+    /// <summary>Last qshell build seen on the tunnel; empty for a qshell that predates the header.</summary>
+    public string QshellBuild => Volatile.Read(ref _qshellBuild);
+
+    /// <summary>Returns the sanitized build when it differs from the last one seen, else null; the value is client-controlled.</summary>
+    public string? NoteQshellBuild(string? headerValue)
+    {
+        var value = headerValue?.Trim() ?? "";
+        if (value.Length is 0 or > 64 || !value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '+' or '_')) return null;
+        return Interlocked.Exchange(ref _qshellBuild, value) == value ? null : value;
+    }
 
     /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>
     public TunnelRequestLog RequestLog { get; } = new();
