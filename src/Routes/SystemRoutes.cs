@@ -317,20 +317,10 @@ public static class SystemRoutes
             mixer.SetOrder(body.Direction ?? "", body.Ids) is { Length: > 0 } error ? ApiResponse.Fail(error) : ApiResponse.Ok()).AllowPanel();
         // The bump is what tells other open mixers to re-read the endpoints; the
         // caller's own view updates off its POST resolving.
-        app.MapPost("/system/audio/default-output", (SetAudioDefaultBody body,
-            Nexus.Service.Actions.SystemActions actions, Nexus.Service.Audio.AudioMixerService mixer) =>
-        {
-            if (!actions.SetDefaultOutput(body.DeviceId)) return ApiResponse.Fail("failed to set output device");
-            mixer.NotifyEndpointsChanged();
-            return ApiResponse.Ok();
-        }).AllowPanel();
-        app.MapPost("/system/audio/default-input", (SetAudioDefaultBody body,
-            Nexus.Service.Actions.SystemActions actions, Nexus.Service.Audio.AudioMixerService mixer) =>
-        {
-            if (!actions.SetDefaultInput(body.DeviceId)) return ApiResponse.Fail("failed to set input device");
-            mixer.NotifyEndpointsChanged();
-            return ApiResponse.Ok();
-        }).AllowPanel();
+        app.MapPost("/system/audio/default-output", (SetAudioDefaultBody body, Nexus.Service.Audio.AudioMixerService mixer) =>
+            mixer.SetDefaultDevice(output: true, body.DeviceId) ? ApiResponse.Ok() : ApiResponse.Fail("failed to set output device")).AllowPanel();
+        app.MapPost("/system/audio/default-input", (SetAudioDefaultBody body, Nexus.Service.Audio.AudioMixerService mixer) =>
+            mixer.SetDefaultDevice(output: false, body.DeviceId) ? ApiResponse.Ok() : ApiResponse.Fail("failed to set input device")).AllowPanel();
         // Spatial sound (Windows Sonic / Dolby Atmos / DTS:X) on one output; an
         // empty formatId turns it off. The provider reads the switch back from
         // audiosrv before reporting success.

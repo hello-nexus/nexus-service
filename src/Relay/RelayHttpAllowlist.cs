@@ -135,6 +135,9 @@ public static class RelayHttpAllowlist
             if (MatchesPrefix(p, denied))
                 return false;
         }
+        // Assignment edits are admin-only on the console; the relay carries no per-request identity.
+        if (p.StartsWith("/profiles/", StringComparison.OrdinalIgnoreCase) && p.EndsWith("/assignment", StringComparison.OrdinalIgnoreCase))
+            return false;
 
         foreach (var allowed in AllowedPrefixes)
         {

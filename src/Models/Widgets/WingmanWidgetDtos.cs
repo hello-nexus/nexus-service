@@ -104,6 +104,8 @@ public sealed class WidgetRenderReadyRequest
     public double? TileY { get; set; }
     public double? TileWidth { get; set; }
     public double? TileHeight { get; set; }
+    /// <summary>Contract findings the page withheld before posting them (its caps and report budget).</summary>
+    public int? ContractDropped { get; set; }
 }
 
 /// <summary>Why a render host cannot render a capture session.</summary>

@@ -46,7 +46,74 @@ namespace Nexus.Service.Routes;
 /// </summary>
 public static class AppRoutes
 {
+    /// <summary>True when the caller is a phone session and the action is desktop only: the dispatch gate's tier rule.</summary>
+    internal static bool RefusesPhone(AppActionRegistry actions, string action, HttpContext ctx)
+        => actions.TierOf(action) == AppActionTier.DesktopOnly && AuthRequestPolicy.IsPhoneCaller(ctx);
+
+    /// <summary>
+    /// The args a handler receives: the body's own, then <c>__appId</c> after them so an app cannot claim another's. It lets
+    /// self-referential actions (e.g. app.*) find their own manifest block without a second argument channel; AppIds.IsValid
+    /// has already verified the id contains only [a-z0-9.-], so wrapping it in quotes is valid JSON without escaping.
+    /// </summary>
+    internal static Dictionary<string, System.Text.Json.JsonElement> EnrichArgs(
+        Dictionary<string, System.Text.Json.JsonElement>? bodyArgs, string appId)
+    {
+        var enriched = new Dictionary<string, System.Text.Json.JsonElement>(
+            bodyArgs ?? new Dictionary<string, System.Text.Json.JsonElement>(), StringComparer.Ordinal);
+        using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{appId}\"");
+        enriched["__appId"] = appIdDoc.RootElement.Clone();
+        return enriched;
+    }
+
     public const string ApiPrefix = "/apps-api/";
+
+    /// <summary>The refusal for an action that acts on the user's machine and arrived without the user's confirmation of that call.</summary>
+    internal const string ConfirmationRequired = "this action needs the user's confirmation";
+
+    /// <summary>
+    /// The gates a confirmation passes before anything is asked or issued, worded as dispatch words them: installed, approved by
+    /// the user, in the manifest allowlist, approved for a Wingman widget, and arguments the handler would accept.
+    /// </summary>
+    private static (string Error, int Status)? ConfirmRefusal(AppConfirmRequest body, AppRegistry registry, AppActionRegistry actions,
+        Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals, AppSideLoadConsent consent, out AppEntry? entry)
+    {
+        entry = null;
+        if (!AppIds.IsValid(body.AppId) || !registry.TryGet(body.AppId, out entry))
+        {
+            return ("widget not installed", 404);
+        }
+        if (consent.IsPending(entry))
+        {
+            return (ConsentRequired, 403);
+        }
+        if (!actions.TryGet(body.Action, out _))
+        {
+            return ($"action '{body.Action}' is not registered", 404);
+        }
+        if (!actions.RequiresConfirmation(body.Action))
+        {
+            return ($"action '{body.Action}' does not need confirmation", 400);
+        }
+        if (!entry.Manifest.Capabilities.Dispatch.Contains(body.Action))
+        {
+            return ($"action '{body.Action}' not in manifest allowlist", 403);
+        }
+        if (!approvals.IsActionAllowed(entry, body.Action))
+        {
+            return ($"action '{body.Action}' is waiting for the user's approval", 403);
+        }
+        if (Nexus.Service.Widgets.AppActions.SystemControlActions.Precheck(body.Action, body.Args) is { } invalid)
+        {
+            return (invalid, 400);
+        }
+        return null;
+    }
+
+    private static IResult PreviewResult()
+    {
+        using var preview = System.Text.Json.JsonDocument.Parse("{\"preview\":true}");
+        return Results.Json(new AppDispatchResponse { Ok = true, Result = preview.RootElement.Clone() }, AppJsonContext.Default.AppDispatchResponse);
+    }
 
     private static readonly HashSet<string> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -67,7 +134,8 @@ public static class AppRoutes
 #if DEV_TOOLS
         app.MapAppTelemetryEndpoints();
 #endif
-        app.MapGet("/apps-api/installed", (AppRegistry registry, OemInfo oemInfo, IConfigStore store, AppSideLoadConsent consent, AppSourceMigration migration) =>
+        app.MapGet("/apps-api/installed", (AppRegistry registry, OemInfo oemInfo, IConfigStore store, AppSideLoadConsent consent, AppSourceMigration migration,
+                   Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals) =>
         {
             var response = new AppInstalledListingResponse();
             response.Moved.AddRange(migration.Status().Moved);
@@ -75,7 +143,7 @@ public static class AppRoutes
             foreach (var entry in registry.All())
             {
                 if (IsOemHidden(entry, oemInfo)) continue;
-                response.Apps.Add(BuildListing(entry, oemInfo, autoInstalled, consent));
+                response.Apps.Add(BuildListing(entry, oemInfo, autoInstalled, consent, approvals));
             }
             foreach (var off in registry.Off())
             {
@@ -88,12 +156,13 @@ public static class AppRoutes
             return Results.Json(response, AppJsonContext.Default.AppInstalledListingResponse);
         }).AllowPanel();
 
-        app.MapGet("/apps-api/installed/{id}", (string id, AppRegistry registry, OemInfo oemInfo, IConfigStore store, AppSideLoadConsent consent) =>
+        app.MapGet("/apps-api/installed/{id}", (string id, AppRegistry registry, OemInfo oemInfo, IConfigStore store, AppSideLoadConsent consent,
+             Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals) =>
         {
             if (!AppIds.IsValid(id)) return Results.NotFound();
             if (!registry.TryGet(id, out var entry)) return Results.NotFound();
             if (IsOemHidden(entry, oemInfo)) return Results.NotFound();
-            return Results.Json(BuildListing(entry, oemInfo, store.Load().AutoInstalledApps, consent), AppJsonContext.Default.AppInstalledListing);
+            return Results.Json(BuildListing(entry, oemInfo, store.Load().AutoInstalledApps, consent, approvals), AppJsonContext.Default.AppInstalledListing);
         }).AllowPanel();
 
         app.MapGet("/apps-api/instance/{instanceId}/settings",
@@ -355,7 +424,7 @@ public static class AppRoutes
         // the handler's result (action-specific JsonElement shape).
         app.MapPost("/apps-api/dispatch",
             async (AppDispatchRequest body, AppRegistry registry,
-                   AppActionRegistry actions, AppDispatchRateLimiter limiter,
+                   AppActionRegistry actions, AppDispatchRateLimiter limiter, AppActionConfirmations confirmations,
                    Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals,
                    AppSideLoadConsent consent, Nexus.Service.Panel.Streams.WidgetCaptureSignals captures, IServiceProvider services, HttpContext ctx) =>
         {
@@ -368,11 +437,20 @@ public static class AppRoutes
                     case Nexus.Service.Panel.Streams.WidgetDispatchGate.StandIn:
                         return Results.Json(new AppDispatchResponse { Ok = true, Result = standIn }, AppJsonContext.Default.AppDispatchResponse);
                     case Nexus.Service.Panel.Streams.WidgetDispatchGate.Preview:
-                        using (var preview = System.Text.Json.JsonDocument.Parse("{\"preview\":true}"))
-                        {
-                            return Results.Json(new AppDispatchResponse { Ok = true, Result = preview.RootElement.Clone() }, AppJsonContext.Default.AppDispatchResponse);
-                        }
+                        return PreviewResult();
                 }
+                // An action that needs the user's confirmation is never a live read, whatever a list says.
+                if (actions.RequiresConfirmation(body.Action))
+                {
+                    return PreviewResult();
+                }
+            }
+            // A phone session runs only what a phone reaches in Nexus itself: each action carries the tier of the route it
+            // reuses, so an app on a paired phone cannot do through here what the phone cannot do directly.
+            if (RefusesPhone(actions, body.Action, ctx))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' requires the desktop app" },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
             }
             if (!AppIds.IsValid(body.AppId))
             {
@@ -399,6 +477,16 @@ public static class AppRoutes
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' is not registered" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 404);
             }
+            // A standing grant stands in for the dialog for key presses and typed text of a local app, nothing else. A render
+            // capture left above, before this line, so a grant is never spent on one; a phone was refused above for these
+            // desktop-only actions, so it never reaches it either.
+            var needsConfirmation = actions.RequiresConfirmation(body.Action)
+                && !(Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible(body.Action) && approvals.InputGranted(entry));
+            if (needsConfirmation && string.IsNullOrEmpty(body.ConfirmToken))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = ConfirmationRequired },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.
             if (!limiter.TryAcquire(AppDispatchRateLimiter.BucketFor(body.AppId, actions.SupportsLive(body.Action), body.Args)))
@@ -406,18 +494,16 @@ public static class AppRoutes
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "rate limit exceeded" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 429);
             }
+            // Spent here, after every cheaper refusal, so a call that was turned away for another reason keeps its confirmation.
+            if (needsConfirmation && !confirmations.TryConsume(body.ConfirmToken, body.AppId, body.Action, body.Args))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = ConfirmationRequired },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
 
             try
             {
-                // Inject the caller's app id so self-referential actions (e.g. app.*)
-                // can look up their own manifest block without a second argument channel.
-                // AppIds.IsValid has already verified the id contains only [a-z0-9.-],
-                // so wrapping it in quotes produces valid JSON without escaping.
-                var enrichedArgs = new Dictionary<string, System.Text.Json.JsonElement>(
-                    body.Args ?? new Dictionary<string, System.Text.Json.JsonElement>(),
-                    StringComparer.Ordinal);
-                using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{body.AppId}\"");
-                enrichedArgs["__appId"] = appIdDoc.RootElement.Clone();
+                var enrichedArgs = EnrichArgs(body.Args, body.AppId);
                 // The host's ordering stamp: never taken from the widget's own args.
                 enrichedArgs.Remove("__epoch");
                 enrichedArgs.Remove("__seq");
@@ -429,6 +515,12 @@ public static class AppRoutes
                     enrichedArgs["__seq"] = seqDoc.RootElement.Clone();
                 }
                 var result = await handler(services, enrichedArgs, ctx.RequestAborted);
+                // Work an action deferred until the app has its reply (a profile switch restarts the app).
+                var followUp = services.GetService<AppDispatchFollowUp>();
+                if (followUp is not null)
+                {
+                    ctx.Response.OnCompleted(followUp.RunAsync);
+                }
                 return Results.Json(new AppDispatchResponse { Ok = true, Result = result },
                     AppJsonContext.Default.AppDispatchResponse);
             }
@@ -438,6 +530,70 @@ public static class AppRoutes
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 500);
             }
         }).AllowPanel();
+
+        // The host asks this before it shows a dialog: would the call be refused, and does a standing grant already cover it.
+        // Panels may ask (a widget on a panel dispatches with a standing grant), but it only reads, and a phone is turned away
+        // for a desktop-only action exactly as at dispatch.
+        app.MapPost("/apps-api/confirm/check",
+            (AppConfirmRequest body, AppRegistry registry, AppActionRegistry actions,
+             Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals, AppSideLoadConsent consent, HttpContext ctx) =>
+        {
+            var refusal = ConfirmRefusal(body, registry, actions, approvals, consent, out var entry);
+            if (refusal is null && RefusesPhone(actions, body.Action, ctx))
+            {
+                refusal = ($"action '{body.Action}' requires the desktop app", 403);
+            }
+            if (refusal is { } refused)
+            {
+                return Results.Json(new AppConfirmCheckResponse { Ok = false, Error = refused.Error }, AppJsonContext.Default.AppConfirmCheckResponse, statusCode: refused.Status);
+            }
+            var eligible = Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible(body.Action);
+            return Results.Json(new AppConfirmCheckResponse
+            {
+                Ok = true,
+                Standing = eligible && approvals.InputGranted(entry!),
+                CanRemember = eligible && Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals.IsLocalApp(entry!),
+            }, AppJsonContext.Default.AppConfirmCheckResponse);
+        }).AllowPanel();
+
+        // The Nexus window posts this once the user said yes to a dialog naming the app and the exact call. The token it
+        // returns is what dispatch demands for the actions that act on the user's machine. The same gates as dispatch
+        // apply first, so a confirmation is never issued for a call dispatch would refuse anyway. Desktop token only:
+        // the dialog lives in the desktop window, so a paired phone has no way to answer one.
+        app.MapPost("/apps-api/confirm",
+            (AppConfirmRequest body, AppRegistry registry, AppActionRegistry actions, AppActionConfirmations confirmations,
+             Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals, AppSideLoadConsent consent,
+             Nexus.Service.Sockets.MultiplexHub hub) =>
+        {
+            if (ConfirmRefusal(body, registry, actions, approvals, consent, out var entry) is { } refused)
+            {
+                return Results.Json(new AppConfirmResponse { Ok = false, Error = refused.Error }, AppJsonContext.Default.AppConfirmResponse, statusCode: refused.Status);
+            }
+            var token = confirmations.Issue(body.AppId, body.Action, body.Args);
+            if (token is null)
+            {
+                return Results.Json(new AppConfirmResponse { Ok = false, Error = "too many confirmations waiting" }, AppJsonContext.Default.AppConfirmResponse, statusCode: 429);
+            }
+            // "Always allow" is the user's choice in the dialog this call comes from; the service decides whether this app may hold one.
+            if (body.Remember && Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible(body.Action) && approvals.GrantInput(entry!))
+            {
+                PanelTopics.BroadcastAppsChanged(hub);
+            }
+            return Results.Json(new AppConfirmResponse { Ok = true, Token = token }, AppJsonContext.Default.AppConfirmResponse);
+        });
+
+        // Revoking a standing grant is the user's own act in Settings, so it is desktop token only like granting.
+        app.MapDelete("/apps-api/input-grant/{appId}",
+            (string appId, Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals, Nexus.Service.Sockets.MultiplexHub hub) =>
+        {
+            if (!AppIds.IsValid(appId))
+            {
+                return Results.Json(ApiResponse.Fail("invalid app id"), AppJsonContext.Default.ApiResponse, statusCode: 400);
+            }
+            approvals.RevokeInput(appId);
+            PanelTopics.BroadcastAppsChanged(hub);
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+        });
 
         app.MapPost("/apps-api/proxy",
             async (AppProxyRequest body, AppProxyService proxy, AppRegistry registry, AppSideLoadConsent consent, HttpContext ctx) =>
@@ -769,7 +925,8 @@ public static class AppRoutes
         _ => "unknown",
     };
 
-    private static AppInstalledListing BuildListing(AppEntry entry, OemInfo oemInfo, List<string> autoInstalled, AppSideLoadConsent consent)
+    private static AppInstalledListing BuildListing(AppEntry entry, OemInfo oemInfo, List<string> autoInstalled, AppSideLoadConsent consent,
+        Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals)
     {
         // Icons / SVG assets are now served from `/apps-api/installed/{id}/asset/...`,
         // not the (removed) per-widget origin. Building the URL here keeps the
@@ -809,6 +966,7 @@ public static class AppRoutes
             ConsentRequired = missing.Count > 0,
             RequestedCapabilities = !entry.SideLoaded ? new List<string>() : AppSideLoadConsent.Requested(entry),
             MissingCapabilities = missing,
+            InputGranted = approvals.InputGranted(entry),
             // Preinstall is an OEM bake-in honored only for bundled apps; a user
             // copy of the same id is a deliberate user choice, not a pre-install.
             // A hardware auto-install is also "placed for you, unasked", which

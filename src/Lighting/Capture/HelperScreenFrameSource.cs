@@ -15,7 +15,7 @@ namespace Nexus.Service.Lighting.Capture;
 /// the user-session helper. <see cref="Start"/> issues a
 /// <c>screenMirror.start</c> RPC; the helper pushes canvas-sized RGB24
 /// frames back via <c>screenMirror.frame</c> envelopes. We subscribe to
-/// <see cref="HelperRegistry.InboundEnvelope"/> and cache the latest frame
+/// <see cref="HelperRegistry.ConsoleInboundEnvelope"/> and cache the latest frame
 /// so <see cref="ScreenMirrorEffect"/> can pull without blocking on the
 /// pipe.
 /// </summary>
@@ -140,7 +140,7 @@ public sealed class HelperScreenFrameSource : IScreenFrameSource, IDisposable
         if (_subscribed)
         {
             _subscribed = false;
-            _registry.InboundEnvelope -= OnEnvelope;
+            _registry.ConsoleInboundEnvelope -= OnEnvelope;
         }
     }
 
@@ -194,7 +194,7 @@ public sealed class HelperScreenFrameSource : IScreenFrameSource, IDisposable
     {
         if (_subscribed) return;
         _subscribed = true;
-        _registry.InboundEnvelope += OnEnvelope;
+        _registry.ConsoleInboundEnvelope += OnEnvelope;
     }
 
     private void OnEnvelope(HelperConnection _, HelperEnvelope env)

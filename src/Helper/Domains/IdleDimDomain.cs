@@ -51,7 +51,11 @@ public static class IdleDimCommands
     public static Task SetWatchAsync(HelperRegistry registry, int thresholdSeconds, bool displayWatch, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
+        return conn is null ? Task.CompletedTask : SetWatchAsync(conn, thresholdSeconds, displayWatch, ct);
+    }
+
+    public static Task SetWatchAsync(HelperConnection conn, int thresholdSeconds, bool displayWatch, CancellationToken ct = default)
+    {
         return conn.SendAsync(
             type: WatchType,
             payload: new IdleDimWatchPayload { ThresholdSeconds = thresholdSeconds, DisplayWatch = displayWatch },

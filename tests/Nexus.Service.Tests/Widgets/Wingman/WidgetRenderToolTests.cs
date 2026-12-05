@@ -17,6 +17,7 @@ public sealed class WidgetRenderToolTests : IDisposable
     private readonly TempDir _dir = new();
     private readonly WingmanAuthoringGate _gate = new();
     private readonly WingmanWidgetStore _store;
+    private readonly WingmanWidgetApprovals _approvals;
     private readonly FakeCapturer _capturer = new();
     private readonly CreateWidgetTool _create;
     private readonly UpdateWidgetTool _update;
@@ -29,7 +30,8 @@ public sealed class WidgetRenderToolTests : IDisposable
         var wingmanRoot = _dir.Dir("apps-wingman");
         var config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
         var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(wingmanRoot, AppInstallPaths.Source.Wingman) });
-        _store = new WingmanWidgetStore(registry, new WingmanWidgetApprovals(config), new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
+        _approvals = new WingmanWidgetApprovals(config);
+        _store = new WingmanWidgetStore(registry, _approvals, new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
         _create = new CreateWidgetTool(_gate, _store);
         _update = new UpdateWidgetTool(_gate, _store);
         _tool = NewTool(_limits);
@@ -55,6 +57,58 @@ public sealed class WidgetRenderToolTests : IDisposable
 
     private Task<McpToolExecutionResult> Render(object args, RenderWidgetTool? tool = null) =>
         (tool ?? _tool).ExecuteAsync(JsonSerializer.SerializeToElement(args), CancellationToken.None);
+
+    private async Task CreateFetchWidget()
+    {
+        var args = new Dictionary<string, object?>
+        {
+            ["name"] = "CPU Chart",
+            ["sizes"] = new[] { "2x2" },
+            ["capabilities"] = new Dictionary<string, object> { ["net.fetch"] = new[] { "api.open-meteo.com" } },
+            ["code"] = WingmanWidgetValidatorTests.GoodCode.Replace("useSensor('cpu.load')", "useFetch('https://api.open-meteo.com/v1/forecast')").Replace("useSensor }", "useFetch }"),
+        };
+        var result = await _create.ExecuteAsync(JsonSerializer.SerializeToElement(args), CancellationToken.None);
+        Assert.False(result.IsError, result.Text);
+    }
+
+    [Fact]
+    public async Task A_render_names_the_hosts_still_waiting_and_says_their_requests_were_held_until_the_user_approves_them()
+    {
+        await CreateFetchWidget();
+        Assert.True(_store.TryGet(Id, out var entry));
+
+        var before = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+
+        Assert.Equal("api.open-meteo.com", before.GetProperty("pendingHosts")[0].GetString());
+        var note = before.GetProperty("approval").GetString()!;
+        Assert.Contains("refuses every request", note);
+        Assert.Contains("not an endless spinner", note);
+        Assert.Contains("Widgets page", note);
+        Assert.Contains("call render_widget again", note);
+        // The widget cannot reach the host before approval, and can as soon as the user approves it, without a restart.
+        Assert.Empty(_approvals.EffectiveHosts(entry));
+
+        _approvals.Approve(entry, new[] { "api.open-meteo.com" }, all: false);
+
+        var after = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+        Assert.False(after.TryGetProperty("pendingHosts", out _));
+        Assert.False(after.TryGetProperty("approval", out _));
+        Assert.Equal(new[] { "api.open-meteo.com" }, _approvals.EffectiveHosts(entry));
+    }
+
+    [Fact]
+    public async Task A_render_returns_the_errors_the_widget_reported_on_the_users_tile_including_contract_issues()
+    {
+        await CreateWidget("2x2");
+        _store.Errors.Add(Id, new Nexus.Service.Models.Widgets.WingmanWidgetErrorReport { Kind = "contract-issue", Message = "Stack basis expects a string, got 12 [bad-type]. Fix: write it as a string: \"12\"" });
+
+        var root = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+
+        var recorded = root.GetProperty("recordedErrors");
+        Assert.Equal("contract-issue", recorded[0].GetProperty("kind").GetString());
+        Assert.Contains("Stack basis expects a string", recorded[0].GetProperty("message").GetString());
+        Assert.Contains("update_widget", root.GetProperty("recordedErrorsNote").GetString());
+    }
 
     [Fact]
     public async Task Renders_every_declared_size_and_returns_one_png_each()
@@ -102,6 +156,34 @@ public sealed class WidgetRenderToolTests : IDisposable
     }
 
     [Fact]
+    public void Without_a_reported_tile_the_crop_still_leaves_out_the_marker_corner()
+    {
+        var reserve = (int)Math.Ceiling(WidgetRenderService.MarkerReservePx * 2.0);
+
+        var region = WidgetRenderService.TileRegion(null, 2, 400, 300);
+
+        Assert.Equal((0, 0, 400 - reserve, 300 - reserve), region);
+    }
+
+    [Fact]
+    public void A_tile_that_reaches_the_frame_edge_is_trimmed_clear_of_the_marker_corner()
+    {
+        var reserve = (int)Math.Ceiling(WidgetRenderService.MarkerReservePx * 2.0);
+
+        var (x, y, w, h) = WidgetRenderService.TileRegion(new WidgetTileRect(0, 0, 200, 150), 2, 400, 300);
+
+        Assert.Equal((0, 0), (x, y));
+        Assert.Equal(400 - reserve, x + w);
+        Assert.Equal(300 - reserve, y + h);
+    }
+
+    [Fact]
+    public void A_tile_clear_of_the_marker_corner_is_cropped_exactly()
+    {
+        Assert.Equal((20, 20, 100, 80), WidgetRenderService.TileRegion(new WidgetTileRect(10, 10, 50, 40), 2, 400, 300));
+    }
+
+    [Fact]
     public async Task The_image_is_the_tile_rectangle_the_page_reported_cropped_out_of_the_frame()
     {
         await CreateWidget("2x2");
@@ -117,14 +199,14 @@ public sealed class WidgetRenderToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_reported_tile_the_whole_frame_is_returned()
+    public async Task Without_a_reported_tile_the_whole_frame_less_the_marker_corner_is_returned()
     {
         await CreateWidget("2x2");
 
         var result = await Render(new { id = Id });
 
         var viewport = WidgetRenderService.ViewportCssSize("2x2", _limits)!.Value;
-        Assert.Equal(StreamedPanelProfile.FramePixels(viewport.Width, 2), PngWidth(result.Images![0].Data));
+        Assert.Equal(StreamedPanelProfile.FramePixels(viewport.Width, 2) - (int)Math.Ceiling(WidgetRenderService.MarkerReservePx * 2.0), PngWidth(result.Images![0].Data));
     }
 
     [Fact]
@@ -361,6 +443,49 @@ public sealed class WidgetRenderToolTests : IDisposable
         Assert.Equal("x is not defined", errors[0].GetProperty("message").GetString());
         Assert.Equal(7, errors[0].GetProperty("line").GetInt32());
         Assert.Equal("an older error", _store.Errors.Get(Id).Single().Message);
+    }
+
+    [Fact]
+    public async Task Contract_and_static_check_findings_come_back_apart_from_runtime_errors_with_a_count_of_what_was_dropped()
+    {
+        await CreateWidget("2x2");
+        _capturer.OnCapture = r =>
+        {
+            r.Signal.AddError("worker-error", "x is not defined", 7);
+            for (var i = 0; i < 15; i++)
+            {
+                r.Signal.AddError("contract-issue", $"Stack basis expects a string, got {i} (line 9) [bad-type]", null);
+            }
+            r.Signal.AddError("contract-issue", "static check unavailable: the TypeScript compiler could not load", null);
+        };
+
+        var root = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+
+        Assert.Equal(1, root.GetProperty("errors").GetArrayLength());
+        // Twelve findings, plus the note that a check did not run, which the bound never counts or drops.
+        Assert.Equal(13, root.GetProperty("contractIssues").GetArrayLength());
+        Assert.Contains(root.GetProperty("contractIssues").EnumerateArray(), e => e.GetProperty("message").GetString()!.StartsWith("static check unavailable"));
+        Assert.Equal(3, root.GetProperty("contractIssuesDropped").GetInt32());
+        Assert.Contains("Fix them all before the widget is done", root.GetProperty("contractIssuesNote").GetString());
+        Assert.Contains("static check unavailable", root.GetProperty("contractIssuesNote").GetString());
+    }
+
+    [Fact]
+    public async Task The_dropped_count_of_a_source_rendered_at_two_sizes_is_counted_once()
+    {
+        await CreateWidget("2x2", "4x2");
+        _capturer.OnCapture = r =>
+        {
+            for (var i = 0; i < 15; i++)
+            {
+                r.Signal.AddError("contract-issue", $"Stack basis expects a string, got {i} (line 9) [bad-type]", null);
+            }
+        };
+
+        var root = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+
+        Assert.Equal(12, root.GetProperty("contractIssues").GetArrayLength());
+        Assert.Equal(3, root.GetProperty("contractIssuesDropped").GetInt32());
     }
 
     [Fact]

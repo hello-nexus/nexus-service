@@ -129,7 +129,8 @@ public class StaticModeTests : IDisposable
 
         Assert.True(result!.Value.GetProperty("ok").GetBoolean());
         Assert.True(_engine.Frozen);
-        Assert.Equal(StaticEffectCatalog.Coerce(_store.Load().Lighting.Static.Effect), _engine.CurrentEffectName);
+        Assert.Equal("#ff0000", _store.Load().Lighting.Static.Color);
+        Assert.IsType<Nexus.Service.Lighting.Engine.Effects.FlatColorEffect>(_engine.CurrentEffect);
         Assert.Equal("static", _provider.GetSync());
     }
 

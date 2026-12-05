@@ -326,6 +326,21 @@ public sealed class AudioMixerService : IDisposable
         return head;
     }
 
+    /// <summary>
+    /// Makes <paramref name="deviceId"/> the default output or input and tells open mixers. The
+    /// routes and the app actions both come here, so the provider call and the notification
+    /// cannot drift apart.
+    /// </summary>
+    public bool SetDefaultDevice(bool output, string deviceId)
+    {
+        var set = output ? _devices.SetDefaultOutput(deviceId) : _devices.SetDefaultInput(deviceId);
+        if (set)
+        {
+            NotifyEndpointsChanged();
+        }
+        return set;
+    }
+
     /// <summary>The default output or input moved, so open mixers must re-read
     /// the device list rather than wait out their poll.</summary>
     public void NotifyEndpointsChanged() => BumpConfig();
@@ -412,6 +427,45 @@ public sealed class AudioMixerService : IDisposable
     {
         ApplyStickyToNewSessions();
         Broadcast();
+        BroadcastSessionChange();
+    }
+
+    private (string Id, string Name, double Volume, bool Muted, bool Active)[] _lastStrips = Array.Empty<(string, string, double, bool, bool)>();
+
+    /// <summary>
+    /// Pings the meter-free topic only when a strip appeared, vanished, or changed level, mute or activity.
+    /// A snapshot that moves only meters is compared in place and allocates nothing, so the cost at
+    /// meter rate (another surface streaming) is one pass over the strips.
+    /// </summary>
+    private void BroadcastSessionChange()
+    {
+        if (!_hub.TopicHasSubscribers(PanelTopics.AudioSessions)) return;
+        var all = _sessions.GetSessions();
+        lock (_lock)
+        {
+            var last = _lastStrips;
+            var index = 0;
+            var changed = false;
+            foreach (var s in all)
+            {
+                if (!s.OnDefault) continue;
+                if (index >= last.Length || last[index].Id != s.Id || last[index].Name != s.Name
+                    || last[index].Volume != Math.Round(s.Volume, 2) || last[index].Muted != s.Muted || last[index].Active != s.Active)
+                {
+                    changed = true;
+                    break;
+                }
+                index++;
+            }
+            if (!changed && index == last.Length) return;
+            var next = new List<(string, string, double, bool, bool)>();
+            foreach (var s in all)
+            {
+                if (s.OnDefault) next.Add((s.Id, s.Name, Math.Round(s.Volume, 2), s.Muted, s.Active));
+            }
+            _lastStrips = next.ToArray();
+        }
+        PanelTopics.BroadcastAudioSessions(_hub);
     }
 
     private void ApplyStickyToNewSessions()

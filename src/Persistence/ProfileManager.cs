@@ -89,8 +89,8 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             // PrimaryProfileId defaults to the active profile so the
-            // day-one default-Shared categories (device and
-            // panels, per the NexusSettings.SharedCategories field initializer) resolve to a
+            // day-one default-Shared category (device, per the
+            // NexusSettings.SharedCategories field initializer) resolves to a
             // valid source. Repaired on every boot in case the Primary was
             // deleted while the service was off.
             _store.Update(s =>
@@ -165,8 +165,7 @@ public sealed partial class ProfileManager : IDisposable
         // it is never overwritten, and the active profile's saved looks go back
         // onto the live panels instead.
         var seededAtBoot = root.PanelsCategorySeeded;
-        var panelsWasShared = root.SharedCategories.Contains(ProfileSharing.Panels);
-        var panelsDefaultApplied = root.PanelsSharedByDefaultApplied;
+        var panelsDefaultApplied = root.PanelsPerProfileDefaultApplied;
         RunSeedStep("panels seed", () =>
         {
             if (!seededAtBoot)
@@ -203,30 +202,24 @@ public sealed partial class ProfileManager : IDisposable
             }
         });
 
-        // Panels defaults to Shared like Device. Installs that predate the
-        // default (or ran an earlier build of the category) get it added
-        // exactly once; the marker keeps a later opt-out from being undone.
-        // Files are written before the marker so a crash in between re-runs
-        // the step. When the seed above just ran it already wrote the files.
-        RunSeedStep("panels share default", () =>
+        // Panels defaults to Per-profile. An install that still has Panels shared (the
+        // previous default) flushes first, while the category is still shared, so every
+        // profile file holds the current live looks, and only then drops the linkage.
+        // Files are written before the marker so a crash in between re-runs the step.
+        // The old marker is set too so a downgrade does not re-add Panels.
+        RunSeedStep("panels per-profile default", () =>
         {
             if (!panelsDefaultApplied)
             {
-                if (seededAtBoot && !panelsWasShared)
+                if (_store.Load().SharedCategories.Contains(ProfileSharing.Panels))
                 {
-                    var live = _store.Load();
-                    foreach (var p in _manifest.Profiles)
-                    {
-                        TryWriteProfile(p.Id, "panels share default", () => UpdateProfileFile(p.Id, new[] { ProfileSharing.Panels }, live));
-                    }
+                    FlushActiveProfile();
                 }
                 _store.Update(s =>
                 {
-                    if (!s.SharedCategories.Contains(ProfileSharing.Panels))
-                    {
-                        s.SharedCategories.Add(ProfileSharing.Panels);
-                    }
+                    s.SharedCategories.Remove(ProfileSharing.Panels);
                     s.PanelsSharedByDefaultApplied = true;
+                    s.PanelsPerProfileDefaultApplied = true;
                 });
             }
         });
@@ -398,6 +391,14 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             _manifest.Profiles.Remove(entry);
+            _store.Update(s =>
+            {
+                s.ProfileAssignments = s.ProfileAssignments.Where(a => a.ProfileId != profileId).ToList();
+                if (s.LastUnassignedProfileId == profileId)
+                {
+                    s.LastUnassignedProfileId = null;
+                }
+            });
 
             var filePath = ProfileFilePath(profileId);
             if (File.Exists(filePath))
@@ -410,7 +411,7 @@ public sealed partial class ProfileManager : IDisposable
             switched = _manifest.ActiveProfileId == profileId;
             if (switched)
             {
-                _manifest.ActiveProfileId = _manifest.Profiles[0].Id;
+                _manifest.ActiveProfileId = FallbackProfileId();
                 LoadProfileIntoSettings(_manifest.ActiveProfileId);
             }
             SaveManifest();
@@ -428,6 +429,69 @@ public sealed partial class ProfileManager : IDisposable
         {
             ActiveProfileChanged?.Invoke(activeAfter);
             OnProfileSwitched?.Invoke();
+        }
+    }
+
+    /// <summary>The console user's login id while one is known; set by the session follower. Null means nobody or unsupported.</summary>
+    internal Func<string?>? ConsoleUserId { get; set; }
+
+    /// <summary>Where the active profile lands when it disappears: the console user's profile, else an unassigned one, never someone else's. Caller holds the lock.</summary>
+    private string FallbackProfileId()
+    {
+        var settings = _store.Load();
+        var assignments = settings.ProfileAssignments;
+        if (assignments.Count == 0)
+        {
+            return _manifest.Profiles[0].Id;
+        }
+        var userId = ConsoleUserId?.Invoke();
+        var user = userId is null ? null : new Nexus.Service.Profiles.Sessions.SessionUser(userId, "", false);
+        return Nexus.Service.Profiles.Sessions.ProfileSessionFollower.ChooseTarget(assignments, _manifest.Profiles, settings.LastUnassignedProfileId, user)
+            ?? _manifest.Profiles.FirstOrDefault(p => Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.ForProfile(assignments, p.Id) is null)?.Id
+            ?? _manifest.Profiles[0].Id;
+    }
+
+    /// <summary>Binds a profile to a login under the manifest lock, so a concurrent delete cannot leave an orphan. Assignments for profiles that no longer exist are dropped on the way.</summary>
+    internal Nexus.Service.Profiles.Sessions.AssignmentOutcome AssignProfile(
+        string profileId, string userId, string displayName, bool move, out string? holderProfileId, out List<string> affectedUserIds)
+    {
+        holderProfileId = null;
+        affectedUserIds = new List<string>();
+        lock (_lock)
+        {
+            if (_manifest.Profiles.All(p => p.Id != profileId))
+            {
+                return Nexus.Service.Profiles.Sessions.AssignmentOutcome.ProfileNotFound;
+            }
+            var list = _store.Load().ProfileAssignments.Where(a => _manifest.Profiles.Any(p => p.Id == a.ProfileId)).ToList();
+            var replaced = Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.ForProfile(list, profileId);
+            var result = Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.Assign(list, profileId, userId, displayName, move, out holderProfileId);
+            if (result != Nexus.Service.Profiles.Sessions.AssignResult.Ok)
+            {
+                return Nexus.Service.Profiles.Sessions.AssignmentOutcome.UserAlreadyAssigned;
+            }
+            affectedUserIds.Add(userId);
+            if (replaced is not null)
+            {
+                affectedUserIds.Add(replaced.UserId);
+            }
+            _store.Update(s => s.ProfileAssignments = list);
+            return Nexus.Service.Profiles.Sessions.AssignmentOutcome.Ok;
+        }
+    }
+
+    /// <summary>Removes the profile's assignment by id, whether or not the profile still exists. False when neither the profile nor an assignment exists.</summary>
+    internal bool ClearAssignment(string profileId, out string? formerUserId)
+    {
+        lock (_lock)
+        {
+            var existing = Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.ForProfile(_store.Load().ProfileAssignments, profileId);
+            formerUserId = existing?.UserId;
+            if (existing is not null)
+            {
+                _store.Update(s => s.ProfileAssignments = s.ProfileAssignments.Where(a => a.ProfileId != profileId).ToList());
+            }
+            return existing is not null || _manifest.Profiles.Any(p => p.Id == profileId);
         }
     }
 
@@ -656,14 +720,18 @@ public sealed partial class ProfileManager : IDisposable
     /// account's profiles - callers must archive first via
     /// <see cref="ArchiveLibrary"/>. An empty set falls back to a fresh
     /// Default profile so the service never ends up with zero profiles.
-    /// PrimaryProfileId/SharedCategories are reset since they may reference
-    /// profile ids that no longer exist.
+    /// PrimaryProfileId is reset since it may reference a profile id that no
+    /// longer exists, and every assignment is cleared for the same reason.
+    /// A shared category stays shared only when every incoming profile already
+    /// holds an identical value for it (see <see cref="SurvivingSharedCategories"/>),
+    /// so no incoming data is overwritten.
     /// </summary>
     internal void ReplaceLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles)
     {
         string activeAfter;
         lock (_lock)
         {
+            var sharedBefore = _store.Load().SharedCategories.ToList();
             foreach (var entry in _manifest.Profiles)
             {
                 var path = ProfileFilePath(entry.Id);
@@ -728,10 +796,13 @@ public sealed partial class ProfileManager : IDisposable
                 LoadProfileIntoSettings(_manifest.ActiveProfileId);
             }
 
+            var surviving = SurvivingSharedCategories(sharedBefore, profiles.Take(MaxProfiles).Select(p => p.Data).ToList());
             _store.Update(s =>
             {
                 s.PrimaryProfileId = _manifest.ActiveProfileId;
-                s.SharedCategories = new List<string>();
+                s.SharedCategories = surviving;
+                s.ProfileAssignments = new List<ProfileAssignment>();
+                s.LastUnassignedProfileId = null;
             });
             _dirty = false;
             activeAfter = _manifest.ActiveProfileId;
@@ -741,6 +812,37 @@ public sealed partial class ProfileManager : IDisposable
         catch (Exception ex) { Console.Error.WriteLine($"[profiles] library handler failed: {ex.Message}"); }
         ActiveProfileChanged?.Invoke(activeAfter);
         OnProfileSwitched?.Invoke();
+    }
+
+    /// <summary>
+    /// The categories of <paramref name="wanted"/> that every incoming profile already holds an
+    /// identical value for. When none survive, Device is kept if its values are identical.
+    /// </summary>
+    private static List<string> SurvivingSharedCategories(IReadOnlyList<string> wanted, IReadOnlyList<NexusSettings> incoming)
+    {
+        bool Identical(string category)
+        {
+            string? first = null;
+            foreach (var data in incoming)
+            {
+                var probe = new NexusSettings();
+                ProfileSharing.WriteCategory(probe, data, category);
+                var json = JsonSerializer.Serialize(probe, PersistenceJsonContext.Default.NexusSettings);
+                first ??= json;
+                if (json != first)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        var kept = ProfileSharing.InAllOrder(wanted).Where(Identical).ToList();
+        if (kept.Count == 0 && Identical(ProfileSharing.Device))
+        {
+            kept.Add(ProfileSharing.Device);
+        }
+        return kept;
     }
 
     /// <summary>With Panels shared the imported file takes the live shared copy and the imported looks are returned for <see cref="MergeImportedPanels"/>; null when Panels is per-profile. Caller holds the lock.</summary>
@@ -1307,7 +1409,7 @@ public sealed partial class ProfileManager : IDisposable
         Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(target, _store.Load().Ui.LightingDashboardMode);
         KeebSharedBrightness.ApplyProfile(target, _store.Load().KeebSharedBrightnessFoldPercent);
 
-        foreach (var cat in categories)
+        foreach (var cat in ProfileSharing.InAllOrder(categories))
         {
             ProfileSharing.WriteCategory(target, source, cat);
         }

@@ -73,6 +73,8 @@ public sealed class ThermalGuardController
 {
     private const long CpuInfoRefreshMs = 5000;
     private const long WatchdogHotStallMs = 10_000;
+    /// <summary>The longest the curve engine can go without completing a tick before the watchdog calls it stalled.</summary>
+    public const long EngineStallLimitMs = WatchdogHotStallMs;
     // A cool stall is left alone until the last temperature reading is too old to trust.
     private const long WatchdogStaleStallMs = 2 * 60_000;
     // Stalls this many times within the window mean the engine cannot be trusted with the fans.
@@ -389,6 +391,30 @@ public sealed class ThermalGuardController
             {
                 PanelTopics.BroadcastCooling(_hub);
             }
+        }
+    }
+
+    /// <summary>True while the watchdog has declared the curve engine stalled or latched.</summary>
+    public bool EngineStalled
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _watchdogFired || _watchdogLatched;
+            }
+        }
+    }
+
+    /// <summary>
+    /// True while the watchdog's cooling mode (a stalled engine, or a latch) is driving this channel to full
+    /// speed. GPU fans are never in it: watchdog cooling mode does not drive them.
+    /// </summary>
+    public bool CoolingModeHolds(string channelId)
+    {
+        lock (_gate)
+        {
+            return _watchdogArmed && (_watchdogLatched || _watchdogFired) && _coolingIds.Contains(channelId);
         }
     }
 

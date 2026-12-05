@@ -101,7 +101,7 @@ public static class WingmanWidgetRoutes
         // The render page reports once the widget mounted (or failed to); the capture counts frames only from then on.
         app.MapPost("/wingman/render/{captureId}/ready", (string captureId, WidgetRenderReadyRequest body, WidgetCaptureSignals captures) =>
         {
-            return captures.Report(captureId, body.State, body.Detail, body.TileX, body.TileY, body.TileWidth, body.TileHeight) switch
+            return captures.Report(captureId, body.State, body.Detail, body.TileX, body.TileY, body.TileWidth, body.TileHeight, body.ContractDropped) switch
             {
                 WidgetReadyOutcome.Applied => Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse),
                 WidgetReadyOutcome.UnknownCapture => Results.Json(ApiResponse.Fail("No such capture."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status404NotFound),

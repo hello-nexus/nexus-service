@@ -26,7 +26,7 @@ public sealed class PanelDeckDispatchResolutionTests
         "{\"action\":{\"type\":\"toggle\",\"on\":{\"type\":\"openUrl\",\"url\":\"https://on\"},\"off\":{\"type\":\"openFile\",\"path\":\"C:\\\\off.exe\"}}}," +
         "{}" +
         "]}," +
-        "{\"slots\":[{\"action\":{\"type\":\"power\",\"action\":\"lock\"}}]}" +
+        "{\"slots\":[{\"action\":{\"type\":\"page\",\"op\":\"prev\"}},{\"action\":{\"type\":\"power\",\"action\":\"lock\"}}]}" +
         "]}";
 
     private static PanelLayoutDto Layout(string widgetType = "deck")
@@ -71,7 +71,7 @@ public sealed class PanelDeckDispatchResolutionTests
         var settings = Settings();
         Assert.Equal("ctrl+shift+m", PanelDeckRoutes.ResolveAction(layout, settings, Press(0))?.Keys);
         Assert.Equal("nested", PanelDeckRoutes.ResolveAction(layout, settings, Press(0, folderPath: new List<int> { 1 }))?.Text);
-        Assert.Equal("lock", PanelDeckRoutes.ResolveAction(layout, settings, Press(0, page: 1))?.PowerAction);
+        Assert.Equal("lock", PanelDeckRoutes.ResolveAction(layout, settings, Press(1, page: 1))?.PowerAction);
     }
 
     [Fact]
@@ -94,7 +94,8 @@ public sealed class PanelDeckDispatchResolutionTests
         Assert.Null(PanelDeckRoutes.ResolveAction(layout, settings, Press(0, widgetId: "missing")));
         Assert.Null(PanelDeckRoutes.ResolveAction(layout, settings, Press(0, widgetId: "clock")));
         Assert.Null(PanelDeckRoutes.ResolveAction(Layout(widgetType: "clock"), settings, Press(0)));
-        Assert.Null(PanelDeckRoutes.ResolveAction(layout, settings, Press(3)));                        // empty slot
+        Assert.Equal("page", PanelDeckRoutes.ResolveAction(layout, settings, Press(3))?.Type);          // the auto next key a multi-page deck reserves
+        Assert.Null(PanelDeckRoutes.ResolveAction(layout, settings, Press(2, page: 1)));               // empty slot
         Assert.Null(PanelDeckRoutes.ResolveAction(layout, settings, Press(1)));                        // a folder, not an action
         Assert.Null(PanelDeckRoutes.ResolveAction(layout, settings, Press(9)));                        // out of range
         Assert.Null(PanelDeckRoutes.ResolveAction(layout, settings, Press(-1)));

@@ -67,7 +67,11 @@ public static class AudioMixerCommands
     public static Task StreamAsync(HelperRegistry registry, bool enabled, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
+        return conn is null ? Task.CompletedTask : StreamAsync(conn, enabled, ct);
+    }
+
+    public static Task StreamAsync(HelperConnection conn, bool enabled, CancellationToken ct = default)
+    {
         return conn.SendAsync(
             type: "audioMixer.stream",
             payload: new AudioMixerStreamPayload { Enabled = enabled },

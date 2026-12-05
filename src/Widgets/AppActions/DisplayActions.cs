@@ -39,7 +39,7 @@ public static class DisplayActions
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.DisplayListResponse);
             using var doc = JsonDocument.Parse(json);
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
-        });
+        }, AppActionTier.Phone);
 
         // Args: id (from displays.list), value (whole number 0..100), live (optional, true on a drag
         // step). A bad argument returns a failed result with the reason, never null or a thrown error.
@@ -87,7 +87,7 @@ public static class DisplayActions
 
             var result = await (order is null ? Write() : order.Run(key, seq, !live, Write, Superseded));
             return Brightness(result);
-        });
+        }, AppActionTier.Phone);
 
         // Which DDC-only HYTE panel is attached, as a Y70DisplayProtocol
         // variant key ("y70-gw" / "y70-ina"), or "" when none is. An app whose

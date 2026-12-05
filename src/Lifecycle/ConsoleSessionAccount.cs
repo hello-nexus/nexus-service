@@ -1,8 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
+using Nexus.Service.Profiles.Sessions;
 
 namespace Nexus.Service.Lifecycle;
 
@@ -38,6 +40,77 @@ internal static class ConsoleSessionAccount
             return null;
         }
     }
+
+    /// <summary>The console user plus whether the token belongs to the Administrators group (deny-only counts, see <see cref="AdminGroupMembership"/>). Needs LocalSystem; null otherwise.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static (string Sid, string DisplayName, bool IsAdmin)? TryResolveUser()
+        => TryResolveUser(WTSGetActiveConsoleSessionId());
+
+    /// <summary>The same for any session id, so each helper's own user can be told apart from the console user.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static (string Sid, string DisplayName, bool IsAdmin)? TryResolveUser(uint sessionId)
+    {
+        try
+        {
+            if (sessionId == 0xFFFFFFFF || !WTSQueryUserToken(sessionId, out var raw) || raw == IntPtr.Zero)
+            {
+                return null;
+            }
+            using var token = new SafeAccessTokenHandle(raw);
+            using var identity = new WindowsIdentity(token.DangerousGetHandle());
+            if (identity.User is not { } sid)
+            {
+                return null;
+            }
+            var user = SessionUserName(sessionId);
+            return (sid.Value, string.IsNullOrEmpty(user) ? sid.Value : user, AdminGroupMembership.IsAdmin(ReadGroups(token.DangerousGetHandle())));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private const int TokenGroupsClass = 2;
+
+    [SupportedOSPlatform("windows")]
+    private static List<TokenGroup> ReadGroups(IntPtr token)
+    {
+        var groups = new List<TokenGroup>();
+        GetTokenInformation(token, TokenGroupsClass, IntPtr.Zero, 0, out var needed);
+        if (needed <= 0)
+        {
+            return groups;
+        }
+        var buf = Marshal.AllocHGlobal(needed);
+        try
+        {
+            if (!GetTokenInformation(token, TokenGroupsClass, buf, needed, out _))
+            {
+                return groups;
+            }
+            var count = Marshal.ReadInt32(buf);
+            // TOKEN_GROUPS: a 4-byte count, padded to pointer alignment, then SID_AND_ATTRIBUTES entries (pointer + 4-byte attributes, padded).
+            var first = IntPtr.Size;
+            var stride = IntPtr.Size * 2;
+            for (var i = 0; i < count; i++)
+            {
+                var entry = buf + first + i * stride;
+                var sidPtr = Marshal.ReadIntPtr(entry);
+                var attributes = (uint)Marshal.ReadInt32(entry + IntPtr.Size);
+                groups.Add(new TokenGroup(new SecurityIdentifier(sidPtr).Value, attributes));
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buf);
+        }
+        return groups;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetTokenInformation(IntPtr token, int infoClass, IntPtr info, int length, out int returnLength);
 
     private const int WtsUserName = 5;
     private const int WtsDomainName = 7;

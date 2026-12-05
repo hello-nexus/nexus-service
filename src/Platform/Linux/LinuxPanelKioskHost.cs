@@ -282,6 +282,18 @@ public sealed class LinuxPanelKioskHost : IDisposable
             return DeferIfClosing(displayId);
     }
 
+    /// <summary>The pid the service started for this slot's kiosk, or null while none runs.</summary>
+    private int? KioskPid(string displayId)
+    {
+        lock (_lock)
+        {
+            if (!_running.TryGetValue(displayId, out var kiosk))
+                return null;
+            try { return kiosk.Process.HasExited ? null : kiosk.Process.Id; }
+            catch (InvalidOperationException) { return null; }
+        }
+    }
+
     internal int RunningCount { get { lock (_lock) return _running.Count; } }
     internal bool IsRunning(string displayId) { lock (_lock) return _running.ContainsKey(displayId); }
     internal bool IsClosing(string displayId) { lock (_lock) return _closing.Contains(displayId); }
@@ -442,13 +454,13 @@ public sealed class LinuxPanelKioskHost : IDisposable
         var isY70 = string.Equals(displayId, Y70Slot, StringComparison.Ordinal);
         var y70Connector = isY70 ? LinuxX11Outputs.ConnectorFromDisplayId(_topology.Y70DisplayId()) : "";
         if (isY70)
-            _ = LinuxKWinPanelPlacement.EnsureLoadedAsync(_dbus, y70Connector);
+            _ = LinuxKWinPanelPlacement.EnsureLoadedAsync(_dbus, y70Connector, () => KioskPid(Y70Slot));
 
         var url = KioskUrl(_servicePort, deviceId, _tokens.Token);
         var flatpakApp = LinuxBrowsers.FlatpakAppId(browser);
         var args = isFirefox
             ? FirefoxKioskArgs(url, PrepareFirefoxProfile(FirefoxProfileDir(deviceId, flatpakApp)), isY70)
-            : ChromiumKioskArgs(url, ProfileDir(deviceId, flatpakApp), displayId);
+            : ChromiumKioskArgs(url, ProfileDir(deviceId, flatpakApp), LinuxSession.ChromiumOzonePlatform(), isY70, a => PlaceOnOutput(a, displayId));
 
         var (file, wrapped) = LinuxSession.WrapSpawnAsSessionUser(browser, args);
         // No stream redirection: Chromium logs to stderr for its whole
@@ -474,10 +486,11 @@ public sealed class LinuxPanelKioskHost : IDisposable
                 return;
             }
             AttachExited(proc, () => OnKioskExited(displayId, proc));
-            var placement = isY70 ? LinuxHyprlandPanelPlacement.Start(y70Connector) : null;
+            var placement = isY70 ? LinuxHyprlandPanelPlacement.Start(y70Connector, () => KioskPid(Y70Slot)) : null;
             _running[displayId] = new Kiosk(proc, deviceId, DateTime.UtcNow, flatpakApp, placement);
             if (isY70)
             {
+                LinuxKWinPanelPlacement.KioskStarted(proc.Id);
                 _y70Running = true;
                 _ = LinuxScreenInhibit.AcquireAsync(_dbus);
             }
@@ -500,19 +513,24 @@ public sealed class LinuxPanelKioskHost : IDisposable
         proc.Exited += (_, _) => _ = Task.Run(onExited);
     }
 
-    private List<string> ChromiumKioskArgs(string url, string profileDir, string displayId)
+    internal static List<string> ChromiumKioskArgs(string url, string profileDir, string? ozone, bool isY70, Action<List<string>>? placeOnOutput)
     {
         var args = new List<string>();
         // Follows the session: wayland forced on an X11 login kills the kiosk on
         // its first frame ("Failed to connect to Wayland display").
-        if (LinuxSession.ChromiumOzonePlatform() is { } ozone)
+        if (ozone is not null)
             args.Add($"--ozone-platform={ozone}");
         args.Add($"--app={url}");
+        // Names the kiosk for the placement script where the browser honors it. A Flatpak
+        // browser reports its Flatpak app id for an --app window regardless, so the script
+        // also claims the window by process ancestry.
+        if (isY70)
+            args.Add($"--class={LinuxKWinPanelPlacement.PanelClass}");
         // Place before --kiosk: the window manager fullscreens onto the monitor the
         // window already occupies. Matters most for the Y70 slot, which self-registers
         // its record from whatever viewport it lands on. On KDE-under-X11 the KWin
         // script also moves it, to the same output.
-        PlaceOnOutput(args, displayId);
+        placeOnOutput?.Invoke(args);
         // Client-requested fullscreen: KWin keeps it across the placement
         // script's move, while a compositor-set fullscreen on a normal Chromium
         // window is not honoured.
@@ -539,8 +557,8 @@ public sealed class LinuxPanelKioskHost : IDisposable
         if (isY70)
         {
             // --name sets the Wayland app_id, --class the X11 WM_CLASS the script matches.
-            args.Add($"--name={LinuxKWinPanelPlacement.FirefoxClass}");
-            args.Add($"--class={LinuxKWinPanelPlacement.FirefoxClass}");
+            args.Add($"--name={LinuxKWinPanelPlacement.PanelClass}");
+            args.Add($"--class={LinuxKWinPanelPlacement.PanelClass}");
         }
         args.Add("--kiosk");
         args.Add(url);

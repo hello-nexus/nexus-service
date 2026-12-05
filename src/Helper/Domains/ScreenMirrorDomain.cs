@@ -57,7 +57,11 @@ public static class ScreenMirrorCommands
     public static Task StopAsync(HelperRegistry registry, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
+        return conn is null ? Task.CompletedTask : StopAsync(conn, ct);
+    }
+
+    public static Task StopAsync(HelperConnection conn, CancellationToken ct = default)
+    {
         return conn.SendAsync(
             type: "screenMirror.stop",
             payload: new ScreenMirrorStopPayload(),

@@ -6,7 +6,7 @@ using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Tests.Integration;
 
-/// <summary>Panels defaults to Shared like Device: fresh installs, the one-time upgrade add, and an opt-out that sticks.</summary>
+/// <summary>Panels defaults to Per-profile: fresh installs, the one-time migration off the old shared default, and an opt-in that sticks.</summary>
 public class ProfileManagerPanelsDefaultTests : IDisposable
 {
     private readonly string _dir;
@@ -50,46 +50,110 @@ public class ProfileManagerPanelsDefaultTests : IDisposable
     }
 
     [Fact]
-    public void Fresh_install_shares_device_and_panels()
+    public void Fresh_install_shares_only_device()
     {
         var (store, pm) = Boot();
         try
         {
             var s = store.Load();
-            Assert.Contains(ProfileSharing.Device, s.SharedCategories);
-            Assert.Contains(ProfileSharing.Panels, s.SharedCategories);
+            Assert.Equal(new[] { ProfileSharing.Device }, s.SharedCategories);
+            Assert.True(s.PanelsPerProfileDefaultApplied);
             Assert.True(s.PanelsSharedByDefaultApplied);
         }
         finally { pm.Dispose(); store.Dispose(); }
     }
 
+    private static string SettingsJson(string sharedCategories, bool oldMarker, bool newMarker, bool seeded = true) => $$"""
+    {
+      "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+      "sharedCategories": {{sharedCategories}},
+      "deviceCategorySeeded": true,
+      "panelsCategorySeeded": {{(seeded ? "true" : "false")}},
+      "panelsSharedByDefaultApplied": {{(oldMarker ? "true" : "false")}},
+      "panelsPerProfileDefaultApplied": {{(newMarker ? "true" : "false")}},
+      "panelDevices": { "y70-a": { "id": "y70-a", "displayName": "Y70", "accentColor": "#123456", "capabilities": { "surface": "y70", "orientation": "landscape" } } }
+    }
+    """;
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Upgrade_adds_panels_once_and_stamps_every_profile_file(bool seededByEarlierBuild)
+    public void Panels_shared_install_is_flushed_to_every_file_then_unshared(bool seededByEarlierBuild)
     {
         WriteTwoProfiles();
-        File.WriteAllText(_settingsPath, $$"""
-        {
-          "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
-          "sharedCategories": ["device"],
-          "deviceCategorySeeded": true,
-          "panelsCategorySeeded": {{(seededByEarlierBuild ? "true" : "false")}},
-          "panelDevices": { "y70-a": { "id": "y70-a", "displayName": "Y70", "accentColor": "#123456", "capabilities": { "surface": "y70", "orientation": "landscape" } } }
-        }
-        """);
+        File.WriteAllText(_settingsPath, SettingsJson("[\"device\", \"panels\"]", oldMarker: true, newMarker: false, seeded: seededByEarlierBuild));
 
         var (store, pm) = Boot();
         try
         {
             var s = store.Load();
-            Assert.Contains(ProfileSharing.Panels, s.SharedCategories);
+            Assert.DoesNotContain(ProfileSharing.Panels, s.SharedCategories);
             Assert.Contains(ProfileSharing.Device, s.SharedCategories);
-            Assert.True(s.PanelsSharedByDefaultApplied);
+            Assert.True(s.PanelsPerProfileDefaultApplied);
             Assert.Contains("#123456", File.ReadAllText(Path.Combine(_dir, "profile-p1.json")));
             Assert.Contains("#123456", File.ReadAllText(Path.Combine(_dir, "profile-p2.json")));
         }
         finally { pm.Dispose(); store.Dispose(); }
+    }
+
+    [Fact]
+    public void Migrated_profiles_keep_independent_looks_afterwards()
+    {
+        WriteTwoProfiles();
+        File.WriteAllText(_settingsPath, SettingsJson("[\"device\", \"panels\"]", oldMarker: true, newMarker: false));
+
+        var (store, pm) = Boot();
+        try
+        {
+            var a = pm.GetActiveEntry()!.Id;
+            var b = a == "p1" ? "p2" : "p1";
+            store.Update(s => s.PanelDevices["y70-a"].AccentColor = "#445566");
+            pm.SwitchProfile(b);
+            Assert.Equal("#123456", store.Load().PanelDevices["y70-a"].AccentColor);
+            pm.SwitchProfile(a);
+            Assert.Equal("#445566", store.Load().PanelDevices["y70-a"].AccentColor);
+        }
+        finally { pm.Dispose(); store.Dispose(); }
+    }
+
+    [Theory]
+    [InlineData(true, false, "[\"device\", \"panels\"]")]
+    [InlineData(true, false, "[\"device\"]")]
+    [InlineData(false, false, "[\"device\"]")]
+    [InlineData(false, false, "[\"device\", \"panels\"]")]
+    public void Old_marker_cases_all_end_per_profile_with_both_markers_set(bool oldMarker, bool newMarker, string shared)
+    {
+        WriteTwoProfiles();
+        File.WriteAllText(_settingsPath, SettingsJson(shared, oldMarker, newMarker));
+
+        var (store, pm) = Boot();
+        try
+        {
+            var s = store.Load();
+            Assert.DoesNotContain(ProfileSharing.Panels, s.SharedCategories);
+            Assert.True(s.PanelsSharedByDefaultApplied);
+            Assert.True(s.PanelsPerProfileDefaultApplied);
+        }
+        finally { pm.Dispose(); store.Dispose(); }
+    }
+
+    [Fact]
+    public void Opt_in_after_the_migration_survives_a_second_boot()
+    {
+        WriteTwoProfiles();
+        File.WriteAllText(_settingsPath, SettingsJson("[\"device\"]", oldMarker: true, newMarker: true));
+
+        var (store, pm) = Boot();
+        pm.SetCategoryShared(ProfileSharing.Panels, true);
+        pm.Dispose();
+        store.Dispose();
+
+        var (store2, pm2) = Boot();
+        try
+        {
+            Assert.Contains(ProfileSharing.Panels, store2.Load().SharedCategories);
+        }
+        finally { pm2.Dispose(); store2.Dispose(); }
     }
 
     private static string FileWithLook(string accent, string overlay)
@@ -128,9 +192,10 @@ public class ProfileManagerPanelsDefaultTests : IDisposable
         File.WriteAllText(_settingsPath, $$"""
         {
           "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
-          "sharedCategories": ["device"],
+          "sharedCategories": ["device", "panels"],
           "deviceCategorySeeded": true,
           "panelsCategorySeeded": true,
+          "panelsSharedByDefaultApplied": true,
           "panelDevices": { "y70-a": { "id": "y70-a", "displayName": "Y70", "accentColor": "#111111", "capabilities": { "surface": "y70", "orientation": "landscape" } } }
         }
         """);
@@ -158,6 +223,7 @@ public class ProfileManagerPanelsDefaultTests : IDisposable
         var (store, pm) = Boot();
         try
         {
+            pm.SetCategoryShared(ProfileSharing.Panels, true);
             AssertCoolerContent(store.Load(), "#111111", "#010101");
 
             pm.FlushNow();
@@ -188,7 +254,6 @@ public class ProfileManagerPanelsDefaultTests : IDisposable
 
             Assert.Equal("#111111", store.Load().PanelDevices[record.Id].AccentColor);
             Assert.Equal("#111111", ReadFile("p1").PanelDevices[record.Id].AccentColor);
-            Assert.Equal("#111111", ReadFile("p2").PanelDevices[record.Id].AccentColor);
             Assert.Single(store.Load().PanelDevices);
         }
         finally { pm.Dispose(); store.Dispose(); }
@@ -274,8 +339,8 @@ public class ProfileManagerPanelsDefaultTests : IDisposable
         {
             var s = store.Load();
             Assert.True(s.PanelsCategorySeeded);
-            Assert.True(s.PanelsSharedByDefaultApplied);
-            Assert.Contains(ProfileSharing.Panels, s.SharedCategories);
+            Assert.True(s.PanelsPerProfileDefaultApplied);
+            Assert.DoesNotContain(ProfileSharing.Panels, s.SharedCategories);
             Assert.Contains("#123456", File.ReadAllText(Path.Combine(_dir, "profile-p1.json")));
 
             store.Update(x => x.PanelDevices["y70-a"].AccentColor = "#654321");
@@ -287,29 +352,13 @@ public class ProfileManagerPanelsDefaultTests : IDisposable
     }
 
     [Fact]
-    public void Opt_out_survives_restart_and_is_not_re_added()
-    {
-        var (store, pm) = Boot();
-        pm.SetCategoryShared(ProfileSharing.Panels, false);
-        pm.Dispose();
-        store.Dispose();
-
-        var (store2, pm2) = Boot();
-        try
-        {
-            Assert.DoesNotContain(ProfileSharing.Panels, store2.Load().SharedCategories);
-            Assert.Contains(ProfileSharing.Device, store2.Load().SharedCategories);
-        }
-        finally { pm2.Dispose(); store2.Dispose(); }
-    }
-
-    [Fact]
     public void Edit_with_sharing_on_persists_across_a_switch_and_reaches_every_profile()
     {
         var (store, pm) = Boot();
         try
         {
             store.Update(s => s.PanelDevices["y70-a"] = Y70());
+            pm.SetCategoryShared(ProfileSharing.Panels, true);
             var a = pm.GetActiveEntry()!.Id;
             var b = pm.CreateProfile("B").Id;
             store.Update(s => s.PanelDevices["y70-a"].AccentColor = "#445566");
@@ -329,6 +378,7 @@ public class ProfileManagerPanelsDefaultTests : IDisposable
         try
         {
             store.Update(s => s.PanelDevices["y70-a"] = Y70());
+            pm.SetCategoryShared(ProfileSharing.Panels, true);
             var a = pm.GetActiveEntry()!.Id;
             var b = pm.CreateProfile("B").Id;
             store.Update(s => s.PanelDevices["y70-a"].AccentColor = "#445566");

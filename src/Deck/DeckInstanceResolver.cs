@@ -40,11 +40,11 @@ public static class DeckInstanceResolver
     /// targetRows grid, or an empty single-page config when the instance has
     /// no resolvable preset.
     /// </summary>
-    public static DeckConfig ResolveFittedConfig(StreamDeckSettings settings, string instanceId, int targetCols, int targetRows, DeckTargetKind kind)
+    public static DeckConfig ResolveFittedConfig(StreamDeckSettings settings, string instanceId, int targetCols, int targetRows, DeckTargetKind kind, bool pageNav = true)
     {
         var preset = ResolveActivePreset(settings, instanceId);
         return preset is null
             ? new DeckConfig()
-            : DeckConfigNavigation.FitToGrid(preset.Cols, preset.Rows, preset.Deck, targetCols, targetRows, kind);
+            : DeckConfigNavigation.FitToGrid(preset.Cols, preset.Rows, preset.Deck, targetCols, targetRows, kind, pageNav);
     }
 }

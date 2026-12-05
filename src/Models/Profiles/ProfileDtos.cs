@@ -7,6 +7,68 @@ public class ListProfilesResponse : ApiResponse
 {
     public List<ProfileEntry> Profiles { get; set; } = new();
     public string ActiveId { get; set; } = "";
+    /// <summary>Omitted for non-desktop callers.</summary>
+    public List<ProfileAssignmentDto>? Assignments { get; set; }
+    /// <summary>Omitted for non-desktop callers.</summary>
+    public SessionUserDto? Session { get; set; }
+}
+
+public sealed class ProfileAssignmentDto
+{
+    public string ProfileId { get; set; } = "";
+    public string UserId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    /// <summary>False when the login no longer resolves on this PC; <see cref="DisplayName"/> is then the cached label.</summary>
+    public bool AccountAvailable { get; set; }
+}
+
+public sealed class SessionUserDto
+{
+    public bool Supported { get; set; }
+    public string UserId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public bool IsAdmin { get; set; }
+    /// <summary>Always written, null when the login has no assignment.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
+    public string? AssignedProfileId { get; set; }
+}
+
+public sealed class SessionAccountDto
+{
+    public string UserId { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+    public bool IsAdmin { get; set; }
+}
+
+public sealed class SessionAccountsResponse : ApiResponse
+{
+    public List<SessionAccountDto> Accounts { get; set; } = new();
+}
+
+public sealed class SetAssignmentBody
+{
+    public string UserId { get; set; } = "";
+    /// <summary>When the login already holds another profile, drop that assignment and set this one in one step instead of answering 409.</summary>
+    public bool Move { get; set; }
+}
+
+public sealed class AssignedToDto
+{
+    public string UserId { get; set; } = "";
+    public string DisplayName { get; set; } = "";
+}
+
+/// <summary>403 body of a switch to a profile assigned to someone else.</summary>
+public sealed class ProfileAssignedToOtherResponse : ApiResponse
+{
+    public AssignedToDto AssignedTo { get; set; } = new();
+}
+
+/// <summary>409 body when the login already holds another profile.</summary>
+public sealed class UserAlreadyAssignedResponse : ApiResponse
+{
+    public string ProfileId { get; set; } = "";
 }
 
 public class ProfileResponse : ApiResponse

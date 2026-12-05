@@ -121,7 +121,7 @@ public static class AppInstallActions
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.AppInstallStatusDto);
             using var doc = JsonDocument.Parse(json);
             return doc.RootElement.Clone();
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("app.install", async (services, args, ct) =>
         {
@@ -169,7 +169,7 @@ public static class AppInstallActions
             var dtoJson = JsonSerializer.Serialize(dto, AppJsonContext.Default.AppInstallTriggerDto);
             using var dtoDoc = JsonDocument.Parse(dtoJson);
             return dtoDoc.RootElement.Clone();
-        });
+        }, AppActionTier.Phone);
     }
 
     public static IReadOnlyList<string> AllActions => new[] { "app.installStatus", "app.install" };

@@ -27,9 +27,12 @@ public sealed class WindowsWindowSetProvider : IWindowSetProvider, IDisposable
     public WindowsWindowSetProvider(HelperRegistry helper)
     {
         _helper = helper;
-        _helper.InboundEnvelope += OnEnvelope;
-        _helper.Disconnected += OnDisconnected;
+        _helper.ConsoleInboundEnvelope += OnEnvelope;
+        _helper.ConsoleHelperChanged += OnRoutedChanged;
     }
+
+    // Another user's pids are not the new console user's; the new helper is asked to resend.
+    private void OnRoutedChanged(HelperConnection? previous, HelperConnection? current) => OnDisconnected(null!);
 
     private void OnEnvelope(HelperConnection _, HelperEnvelope env)
     {
@@ -69,8 +72,8 @@ public sealed class WindowsWindowSetProvider : IWindowSetProvider, IDisposable
 
     public void Dispose()
     {
-        _helper.InboundEnvelope -= OnEnvelope;
-        _helper.Disconnected -= OnDisconnected;
+        _helper.ConsoleInboundEnvelope -= OnEnvelope;
+        _helper.ConsoleHelperChanged -= OnRoutedChanged;
     }
 }
 #endif

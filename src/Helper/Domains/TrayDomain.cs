@@ -82,13 +82,12 @@ public static class TrayCommands
 {
     public static Task SetVisibleAsync(HelperRegistry registry, bool visible, CancellationToken ct = default)
     {
-        var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
-        return conn.SendAsync(
+        // Every signed-in user's helper owns its own tray icon.
+        return registry.SendToAllAsync(conn => conn.SendAsync(
             type: "trayIcon.setVisible",
             payload: new TraySetVisiblePayload { Visible = visible },
             payloadType: AppJsonContext.Default.TraySetVisiblePayload,
-            ct: ct);
+            ct: ct));
     }
 
     public static Task PairNoticeAsync(HelperRegistry registry, bool show, string deviceLabel, CancellationToken ct = default)
@@ -104,13 +103,18 @@ public static class TrayCommands
 
     private static Task SendAsync_pairNotice(HelperRegistry registry, bool show, string deviceLabel, CancellationToken ct)
     {
-        var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
-        return conn.SendAsync(
+        Task Send(HelperConnection conn) => conn.SendAsync(
             type: "trayIcon.pairNotice",
             payload: new TrayPairNoticePayload { Show = show, DeviceLabel = deviceLabel ?? "" },
             payloadType: AppJsonContext.Default.TrayPairNoticePayload,
             ct: ct);
+        // Shown to the console user; a dismiss reaches every helper so a balloon left by a console switch goes too.
+        if (show)
+        {
+            var conn = registry.GetAny();
+            return conn is null ? Task.CompletedTask : Send(conn);
+        }
+        return registry.SendToAllAsync(Send);
     }
 
     public static Task NoticeAsync(HelperRegistry registry, string title, string text, string? folderPath, string? windowPath = null, string? buttonLabel = null, bool urgent = false, string? severity = null, CancellationToken ct = default)
@@ -189,8 +193,8 @@ public static class TrayCommands
 
     public static Task CloseUpdaterWindowAsync(HelperRegistry registry, CancellationToken ct = default)
     {
-        var conn = registry.GetAny();
-        return conn is null ? Task.CompletedTask : CloseUpdaterWindowAsync(conn, ct);
+        // The splash may sit in any session, so the close reaches every helper.
+        return registry.SendToAllAsync(conn => CloseUpdaterWindowAsync(conn, ct));
     }
 
     public static Task CloseUpdaterWindowAsync(HelperConnection conn, CancellationToken ct = default)

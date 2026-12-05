@@ -38,9 +38,12 @@ public sealed class WindowsMediaProvider : IMediaProvider, IMediaChangeSource, I
     public WindowsMediaProvider(HelperRegistry helper)
     {
         _helper = helper;
-        _helper.InboundEnvelope += OnEnvelope;
-        _helper.Disconnected += OnDisconnected;
+        _helper.ConsoleInboundEnvelope += OnEnvelope;
+        _helper.ConsoleHelperChanged += OnRoutedChanged;
     }
+
+    // The previous console user's sessions are not the new one's; the new helper is asked to push.
+    private void OnRoutedChanged(HelperConnection? previous, HelperConnection? current) => OnDisconnected(null!);
 
     // A crashed helper sends no closing envelope, so without this the last
     // sessions keep answering - and a playing one would keep advancing to the
@@ -133,8 +136,8 @@ public sealed class WindowsMediaProvider : IMediaProvider, IMediaChangeSource, I
 
     public void Dispose()
     {
-        _helper.InboundEnvelope -= OnEnvelope;
-        _helper.Disconnected -= OnDisconnected;
+        _helper.ConsoleInboundEnvelope -= OnEnvelope;
+        _helper.ConsoleHelperChanged -= OnRoutedChanged;
     }
 
     private readonly record struct CachedArt(byte[] Bytes, string TrackKey, DateTime At)

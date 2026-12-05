@@ -33,6 +33,8 @@ public sealed class AppInstalledListing
     public bool ConsentRequired { get; set; }
     public List<string> RequestedCapabilities { get; set; } = new();
     public List<string> MissingCapabilities { get; set; } = new();
+    /// <summary>The user chose "always allow" for this local app's key presses and typed text. Never true for a Marketplace app.</summary>
+    public bool InputGranted { get; set; }
     public bool Preinstalled { get; set; }   // OEM bake-in: active at first boot, no user install
     public bool Immersive { get; set; }      // widget opts into the panel's fullscreen view
     public bool ImmersiveDoubleSwipe { get; set; } // immersive view requires a second swipe to close

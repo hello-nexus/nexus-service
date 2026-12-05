@@ -2791,6 +2791,42 @@ public static class NexusServiceCollectionExtensions
         }
         services.AddSingleton<Nexus.Service.Benchmarks.BenchmarkRunner>();
         services.AddSingleton<ProfileManager>();
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource, Nexus.Service.Profiles.Sessions.WindowsActiveSessionUserSource>();
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IAccountDirectory, Nexus.Service.Profiles.Sessions.WindowsAccountDirectory>();
+#else
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource, Nexus.Service.Profiles.Sessions.NullActiveSessionUserSource>();
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IAccountDirectory, Nexus.Service.Profiles.Sessions.NullAccountDirectory>();
+#endif
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
+        services.AddSingleton(_ => new Nexus.Service.Profiles.Sessions.SessionUserDirectory(sessionId =>
+        {
+#if WINDOWS
+            if (OperatingSystem.IsWindows() && Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser((uint)sessionId) is { } u)
+            {
+                return new Nexus.Service.Profiles.Sessions.SessionUser(u.Sid, u.DisplayName, u.IsAdmin);
+            }
+#endif
+            return null;
+        }));
+        services.AddSingleton(sp =>
+        {
+            var hub = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
+            return new Nexus.Service.Profiles.Sessions.ProfileSessionFollower(
+                sp.GetRequiredService<IConfigStore>(),
+                sp.GetRequiredService<ProfileManager>(),
+                sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>(),
+                () =>
+                {
+                    Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(hub);
+                    Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
+                    Nexus.Service.Sockets.PanelTopics.BroadcastCooling(hub);
+                },
+                () => Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(hub),
+                TimeSpan.FromMilliseconds(750));
+        });
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSessionFollower>());
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>();
         services.AddSingleton<Nexus.Service.Media.MediaLibrary>();
         services.AddSingleton<Nexus.Service.Panel.PanelBgLibrary>();
         services.AddSingleton<Nexus.Service.Panel.PanelDeviceRemover>();
@@ -2833,6 +2869,7 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
             sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals>();
+        services.AddSingleton<Nexus.Service.Widgets.AppActionConfirmations>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetErrors>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetStore>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanAuthoringGate>();
@@ -2857,6 +2894,9 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService<Nexus.Service.Store.StoreAppUpdater>();
         services.AddHostedService<Nexus.Service.Store.StoreRevocationWatcher>();
         services.AddSingleton<Nexus.Service.Widgets.AppCodeSessionService>();
+        services.AddSingleton<Nexus.Service.Widgets.AppActions.ProfileSwitcher>();
+        services.AddScoped<Nexus.Service.Widgets.AppDispatchFollowUp>();
+        services.AddSingleton<Nexus.Service.Widgets.AppActions.AppDeviceIds>();
         services.AddSingleton<Nexus.Service.Widgets.AppActionRegistry>(sp =>
         {
             var registry = new Nexus.Service.Widgets.AppActionRegistry();
@@ -2868,10 +2908,21 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.MediaActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.CoolingActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.LightingActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.LightingEffectActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.AudioActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.ProfileActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.FocusActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.LightingDeviceActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.FpsActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.PanelPageActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.HomeAssistantActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.ObsActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.AppInstallActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.SystemSpecsActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.DeviceListActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.OpenUrlActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.SystemControlActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.NotifyActions.RegisterAll(registry);
             return registry;
         });
 #if WINDOWS

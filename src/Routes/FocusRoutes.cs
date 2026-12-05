@@ -32,19 +32,10 @@ public static class FocusRoutes
 
         app.MapPost("/api/focus/active", (SetFocusActiveBody body, FocusModeState state, IConfigStore config, MultiplexHub hub) =>
         {
-            if (string.IsNullOrWhiteSpace(body.ModeId))
-            {
-                state.TurnOff();
-            }
-            else
-            {
-                // Answering 200 for an id that does not exist reports "nothing
-                // active" and reads as the mode silently refusing to turn on.
-                if (!config.Load().Focus.Modes.Any(m => m.Id == body.ModeId))
-                    return Results.NotFound(new ApiResponse { Error = true, Msg = "unknown mode" });
-                state.ActivateManually(body.ModeId);
-            }
-            PanelTopics.BroadcastFocus(hub);
+            // Answering 200 for an id that does not exist reports "nothing
+            // active" and reads as the mode silently refusing to turn on.
+            if (!SetActive(body.ModeId, state, config, hub))
+                return Results.NotFound(new ApiResponse { Error = true, Msg = "unknown mode" });
             return Results.Ok(BuildStatus(state, config));
         });
 
@@ -158,6 +149,26 @@ public static class FocusRoutes
         });
     }
 
+    /// <summary>
+    /// The manual on/off behind POST /api/focus/active, shared with the app host action: a blank id turns focus off,
+    /// a known id activates it, and either announces on the focus topic. False for an id that is not a mode.
+    /// </summary>
+    internal static bool SetActive(string? modeId, FocusModeState state, IConfigStore config, MultiplexHub hub)
+    {
+        if (string.IsNullOrWhiteSpace(modeId))
+        {
+            state.TurnOff();
+        }
+        else
+        {
+            if (!config.Load().Focus.Modes.Any(m => m.Id == modeId))
+                return false;
+            state.ActivateManually(modeId);
+        }
+        PanelTopics.BroadcastFocus(hub);
+        return true;
+    }
+
     private static string Clean(string? value, int maxLength)
     {
         if (string.IsNullOrWhiteSpace(value)) return "";
@@ -165,7 +176,7 @@ public static class FocusRoutes
         return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
     }
 
-    private static FocusStatus BuildStatus(FocusModeState state, IConfigStore config)
+    internal static FocusStatus BuildStatus(FocusModeState state, IConfigStore config)
     {
         var settings = LoadSettings(config);
         return new FocusStatus

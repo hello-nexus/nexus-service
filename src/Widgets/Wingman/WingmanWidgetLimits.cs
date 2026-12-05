@@ -78,6 +78,8 @@ public sealed record WingmanRenderLimits
     public required double CellPx { get; init; }
     public required double GapPx { get; init; }
     public required int ViewportMarginPx { get; init; }
+    /// <summary>CSS pixels of the repaint marker the render page paints in the bottom right corner; no returned image may contain them.</summary>
+    public required int PaintMarkerPx { get; init; }
     public required double Dpr { get; init; }
     public required int MaxRendersPerJob { get; init; }
     public required int BindTimeoutSeconds { get; init; }
@@ -98,6 +100,7 @@ public sealed record WingmanRenderLimits
         CellPx = e.GetProperty("cellPx").GetDouble(),
         GapPx = e.GetProperty("gapPx").GetDouble(),
         ViewportMarginPx = e.GetProperty("viewportMarginPx").GetInt32(),
+        PaintMarkerPx = e.GetProperty("paintMarkerPx").GetInt32(),
         Dpr = e.GetProperty("dpr").GetDouble(),
         MaxRendersPerJob = e.GetProperty("maxRendersPerJob").GetInt32(),
         BindTimeoutSeconds = e.GetProperty("bindTimeoutSeconds").GetInt32(),

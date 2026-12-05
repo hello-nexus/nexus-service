@@ -32,6 +32,9 @@ internal static class PathAuthMiddleware
     /// <summary>HttpContext.Items key carrying the authenticated phone-session id.</summary>
     public const string PhoneSessionIdItem = "PhoneSessionId";
 
+    /// <summary>Set to true only for a request authenticated by the loopback desktop token; absent for relayed and panel or phone sessions.</summary>
+    public const string DesktopCallerItem = "DesktopCaller";
+
     private static readonly HashSet<string> AlwaysPublicPaths =
         new(StringComparer.OrdinalIgnoreCase)
         {
@@ -239,6 +242,7 @@ internal static class PathAuthMiddleware
                 && AuthRequestPolicy.IsLocalHostHeader(ctx)
                 && tokens.Validate(requestToken))
             {
+                ctx.Items[DesktopCallerItem] = true;
                 await next(ctx);
                 return;
             }
@@ -279,8 +283,8 @@ internal static class PathAuthMiddleware
             // socket with MultiplexHub under this phone-session id - that's
             // how KickPhoneSessionsAsync / KickAllPhoneAsync find the right
             // sockets to close.
-            if (!string.IsNullOrEmpty(sessionId))
-                ctx.Items[PhoneSessionIdItem] = sessionId;
+            // Always set, even for an empty id: the key's presence is what marks the caller a phone.
+            ctx.Items[PhoneSessionIdItem] = sessionId;
             await next(ctx);
         });
 }

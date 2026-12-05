@@ -11,7 +11,7 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Widgets.AppActions;
 
-/// <summary>Apps get only the cooling read action; every write stays unregistered.</summary>
+/// <summary>The cooling state read and the registration surface. The writes are covered in CoolingControlActionsTests.</summary>
 public class CoolingActionsTests
 {
     private sealed class StubFanControlProvider : IFanControlProvider
@@ -51,11 +51,18 @@ public class CoolingActionsTests
 
     [Theory]
     [InlineData("cooling.setDuty")]
-    [InlineData("cooling.applyPreset")]
     [InlineData("cooling.setCurve")]
-    public void Writes_AreNotRegistered(string action)
+    public void Unsupported_writes_stay_unregistered(string action)
     {
         Assert.False(Registry().TryGet(action, out _));
         Assert.DoesNotContain(action, CoolingActions.AllActions);
+    }
+
+    [Fact]
+    public void Every_listed_action_is_registered()
+    {
+        var registry = Registry();
+
+        Assert.All(CoolingActions.AllActions, a => Assert.True(registry.TryGet(a, out _), a));
     }
 }

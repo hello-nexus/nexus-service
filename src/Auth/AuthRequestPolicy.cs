@@ -150,6 +150,13 @@ public static class AuthRequestPolicy
         return string.IsNullOrWhiteSpace(queryToken) ? null : queryToken;
     }
 
+    /// <summary>
+    /// True when the request was authenticated as a phone session: a LAN phone, a relayed phone, or the wired phone
+    /// tunnel (which reaches the service over loopback but presents a session token, not the desktop token). Only the
+    /// desktop token, honored from loopback alone, leaves the mark unset.
+    /// </summary>
+    public static bool IsPhoneCaller(HttpContext ctx) => ctx.Items.ContainsKey(PathAuthMiddleware.PhoneSessionIdItem);
+
     public static bool IsPanelSessionAllowed(HttpContext ctx)
     {
         // Routes opt in at registration via .AllowPanel(). The marker rides on
