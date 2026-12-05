@@ -61,8 +61,34 @@ public class HydroShift2SwitchReloadTests : IDisposable
         Assert.Null(_source);
 
         Assert.Equal(3, _log.Count);
-        Assert.Contains($"upload experiments: A=off B=off C=off D=on E=off (file: {path})", _log[1]);
+        Assert.Contains($"upload experiments: A=off B=off C=off D=on E=off F=off (file: {path})", _log[1]);
         Assert.Contains("(file: none)", _log[2]);
+    }
+
+    [Theory]
+    [InlineData("F", false, true)]
+    [InlineData("DF", true, true)]
+    [InlineData("FD", true, true)]
+    [InlineData("D,F", true, true)]
+    [InlineData("f", false, true)]
+    [InlineData("D", true, false)]
+    [InlineData("Dog", false, false)]
+    public void Switch_F_parses_alone_and_with_D(string text, bool d, bool f)
+    {
+        var parsed = HydroShift2Switches.Parse(text);
+        Assert.Equal(d, parsed.StillRepeatSpacing);
+        Assert.Equal(f, parsed.LcdStreamOff);
+    }
+
+    [Fact]
+    public void A_file_with_F_is_applied_and_the_log_line_shows_F()
+    {
+        var watcher = Watch();
+        var path = Write(HydroShift2Switches.FileName, "F", 1);
+        watcher.Poll();
+
+        Assert.True(_applied.LcdStreamOff);
+        Assert.Contains($"E=off F=on (file: {path})", _log.Single());
     }
 
     [Fact]

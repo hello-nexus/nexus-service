@@ -59,10 +59,26 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     /// <summary>Outside the hub's lock, so a frame that waits for the frame spacing or a ring upload's trail never holds up an exchange.</summary>
     public void BeforeFrame()
     {
-        if (SwitchSource().LcdPacing)
+        var switches = SwitchSource();
+        if (switches.LcdPacing && !switches.LcdStreamOff)
         {
             Wait(Pacer.FrameWaitMs(includeRate: true));
         }
+    }
+
+    private bool _streamOff;
+
+    /// <summary>Tests replace it to capture the switch F transition lines.</summary>
+    internal Action<string> Log { get; set; } = message => ServiceLog.Info(message);
+
+    private bool NoteStreamOff(bool off)
+    {
+        if (off != _streamOff)
+        {
+            _streamOff = off;
+            Log($"[{Id}] LCD stream {(off ? "stopped" : "resumed")} by switch F");
+        }
+        return off;
     }
 
     /// <summary>Set by the first connect; until then the device row cannot tell the heads apart.</summary>
@@ -135,7 +151,13 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
         {
             return false;
         }
-        if (SwitchSource().LcdPacing)
+        var switches = SwitchSource();
+        if (NoteStreamOff(switches.LcdStreamOff))
+        {
+            // Reported as taken so the stream treats the pause as healthy: no rejected-frame warning, no handshake rerun.
+            return true;
+        }
+        if (switches.LcdPacing)
         {
             // A ring upload may have run between BeforeFrame and the lock; only its short trail is waited out here.
             Wait(Pacer.FrameWaitMs(includeRate: false));

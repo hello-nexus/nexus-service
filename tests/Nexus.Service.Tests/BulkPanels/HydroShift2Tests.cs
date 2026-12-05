@@ -1761,6 +1761,47 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public void Switch_F_sends_no_LCD_frames_while_ring_uploads_still_go_out_and_frames_resume_when_it_turns_off()
+    {
+        var rig = new LcdRig(false);
+        var logs = new List<string>();
+        rig.Driver.Log = logs.Add;
+        var off = new HydroShift2Switches(false, false, false, false, false, true);
+        rig.Driver.SwitchSource = () => off;
+
+        rig.Frame();
+        rig.Frame();
+        Assert.Empty(rig.Events);
+
+        Assert.True(rig.Hub.Exchange(pipe => rig.Driver.PushRing(pipe, Solid(255, 0, 0), 1, 1, switches: off), false));
+        Assert.Contains(rig.Events, e => e.Command == HydroShift2Protocol.CommandPushRgb);
+        Assert.DoesNotContain(rig.Events, e => e.Command == HydroShift2Protocol.CommandPushJpeg);
+        Assert.Single(logs, l => l.Contains("stopped by switch F"));
+
+        rig.Driver.SwitchSource = () => default;
+        rig.Frame();
+        rig.Frame();
+        Assert.Equal(2, rig.Events.Count(e => e.Command == HydroShift2Protocol.CommandPushJpeg));
+        Assert.Single(logs, l => l.Contains("resumed by switch F"));
+        Assert.Equal(2, logs.Count);
+    }
+
+    [Fact]
+    public void Switch_F_skips_the_pacing_wait_even_with_E_on()
+    {
+        var rig = new LcdRig(true);
+        rig.Frame();
+        rig.Sleeps.Clear();
+        rig.Driver.Log = _ => { };
+        rig.Driver.SwitchSource = () => new HydroShift2Switches(false, false, false, false, true, true);
+
+        rig.Frame();
+
+        Assert.Empty(rig.Sleeps);
+        Assert.Equal(0, rig.Driver.TakePacedMs());
+    }
+
+    [Fact]
     public void A_ring_upload_paces_by_the_switches_it_was_encoded_with_not_a_second_read_of_the_source()
     {
         var on = new HydroShift2Switches(false, false, false, false, true);
@@ -2270,8 +2311,8 @@ public class HydroShift2Tests : IDisposable
         Assert.Contains(", uz ", line);
         Assert.Contains("hdr 4096 maxdist ", line);
         Assert.Contains("frames 30 interval 100 raw ", line);
-        Assert.EndsWith("switches A=off B=off C=off D=off E=off", line);
-        Assert.EndsWith("switches A=off B=off C=off D=off E=off", Assert.Single(repeats));
+        Assert.EndsWith("switches A=off B=off C=off D=off E=off F=off", line);
+        Assert.EndsWith("switches A=off B=off C=off D=off E=off F=off", Assert.Single(repeats));
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 
@@ -16,7 +17,8 @@ namespace Nexus.Service.Peripherals.BulkPanels;
 /// <param name="StillSpacing">C: distinct still uploads are held apart by the still spacing.</param>
 /// <param name="StillRepeatSpacing">D: a still is sent again about one and two seconds after its first send started, instead of once soon after.</param>
 /// <param name="LcdPacing">E: the LCD stream is paced and held off around ring uploads the way the vendor app does.</param>
-public readonly record struct HydroShift2Switches(bool TuzLConnect, bool BrightnessSettle, bool StillSpacing, bool StillRepeatSpacing = false, bool LcdPacing = false)
+/// <param name="LcdStreamOff">F: no LCD frames are sent at all; ring uploads are unaffected.</param>
+public readonly record struct HydroShift2Switches(bool TuzLConnect, bool BrightnessSettle, bool StillSpacing, bool StillRepeatSpacing = false, bool LcdPacing = false, bool LcdStreamOff = false)
 {
     public const string FileName = "hs2-experiments.txt";
 
@@ -103,22 +105,32 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
 
     public static HydroShift2Switches Parse(string? value)
     {
-        bool a = false, b = false, c = false, d = false, e = false;
+        bool a = false, b = false, c = false, d = false, e = false, f = false;
         foreach (var token in (value ?? string.Empty).Split(new[] { ',', ';', ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries))
         {
-            switch (token.Trim().ToUpperInvariant())
+            // A run of letters such as DF sets each of them; a token with any other character sets none.
+            var letters = token.Trim().ToUpperInvariant();
+            if (letters.Length == 0 || letters.Any(ch => ch is < 'A' or > 'F'))
             {
-                case "A": a = true; break;
-                case "B": b = true; break;
-                case "C": c = true; break;
-                case "D": d = true; break;
-                case "E": e = true; break;
+                continue;
+            }
+            foreach (var letter in letters)
+            {
+                switch (letter)
+                {
+                    case 'A': a = true; break;
+                    case 'B': b = true; break;
+                    case 'C': c = true; break;
+                    case 'D': d = true; break;
+                    case 'E': e = true; break;
+                    case 'F': f = true; break;
+                }
             }
         }
-        return new HydroShift2Switches(a, b, c, d, e);
+        return new HydroShift2Switches(a, b, c, d, e, f);
     }
 
-    public override string ToString() => $"A={(TuzLConnect ? "on" : "off")} B={(BrightnessSettle ? "on" : "off")} C={(StillSpacing ? "on" : "off")} D={(StillRepeatSpacing ? "on" : "off")} E={(LcdPacing ? "on" : "off")}";
+    public override string ToString() => $"A={(TuzLConnect ? "on" : "off")} B={(BrightnessSettle ? "on" : "off")} C={(StillSpacing ? "on" : "off")} D={(StillRepeatSpacing ? "on" : "off")} E={(LcdPacing ? "on" : "off")} F={(LcdStreamOff ? "on" : "off")}";
 }
 
 /// <summary>
