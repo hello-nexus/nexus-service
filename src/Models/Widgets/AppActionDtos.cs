@@ -226,3 +226,119 @@ public sealed class AppAudioDevicesDto
     [JsonPropertyName("outputs")] public List<AppAudioDeviceDto> Outputs { get; set; } = new();
     [JsonPropertyName("inputs")] public List<AppAudioDeviceDto> Inputs { get; set; } = new();
 }
+
+public sealed class AppFocusModeDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("icon")] public string Icon { get; set; } = "";
+    [JsonPropertyName("builtIn")] public bool BuiltIn { get; set; }
+    [JsonPropertyName("trigger")] public string Trigger { get; set; } = "";
+}
+
+/// <summary>Focus modes and the one in effect. The games that triggered a mode stay out: their names are the user's library.</summary>
+public sealed class AppFocusStateDto
+{
+    [JsonPropertyName("activeId")] public string? ActiveId { get; set; }
+    [JsonPropertyName("reason")] public string Reason { get; set; } = "";
+    [JsonPropertyName("modes")] public List<AppFocusModeDto> Modes { get; set; } = new();
+}
+
+/// <summary>One lighting card as an app sees it: an opaque id in place of the hardware id.</summary>
+public sealed class AppLightingDeviceDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("type")] public string Type { get; set; } = "";
+    [JsonPropertyName("on")] public bool On { get; set; }
+    [JsonPropertyName("brightness")] public int Brightness { get; set; }
+    [JsonPropertyName("controlled")] public bool Controlled { get; set; }
+}
+
+public sealed class AppLightingDevicesDto
+{
+    [JsonPropertyName("devices")] public List<AppLightingDeviceDto> Devices { get; set; } = new();
+}
+
+/// <summary>The frame rate of the game in front. <c>fps</c> is absent while nothing is being measured.</summary>
+public sealed class AppFpsCurrentDto
+{
+    [JsonPropertyName("supported")] public bool Supported { get; set; }
+    [JsonPropertyName("active")] public bool Active { get; set; }
+    [JsonPropertyName("fps")] public double? Fps { get; set; }
+}
+
+public sealed class AppFpsSessionDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("startedUtcMs")] public long StartedUtcMs { get; set; }
+    [JsonPropertyName("endedUtcMs")] public long EndedUtcMs { get; set; }
+    [JsonPropertyName("avgFps")] public double AvgFps { get; set; }
+}
+
+public sealed class AppFpsSessionsDto
+{
+    [JsonPropertyName("sessions")] public List<AppFpsSessionDto> Sessions { get; set; } = new();
+}
+
+/// <summary>One saved display preset of a panel, which apps call a page.</summary>
+public sealed class AppPanelPageDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+}
+
+public sealed class AppPanelDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("activePageId")] public string? ActivePageId { get; set; }
+    [JsonPropertyName("pages")] public List<AppPanelPageDto> Pages { get; set; } = new();
+}
+
+public sealed class AppPanelPagesDto
+{
+    [JsonPropertyName("panels")] public List<AppPanelDto> Panels { get; set; } = new();
+}
+
+/// <summary>One Stream Deck with its page position. The id is opaque: the deck's serial stays host-side.</summary>
+public sealed class AppDeckDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+    [JsonPropertyName("connected")] public bool Connected { get; set; }
+    [JsonPropertyName("page")] public int Page { get; set; }
+    [JsonPropertyName("pageCount")] public int PageCount { get; set; }
+}
+
+public sealed class AppDecksDto
+{
+    [JsonPropertyName("decks")] public List<AppDeckDto> Decks { get; set; } = new();
+}
+
+/// <summary>Home Assistant answer for a write: the entity as Home Assistant reports it afterwards.</summary>
+public sealed class AppHomeAssistantSetDto
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("message")] public string? Message { get; set; }
+    [JsonPropertyName("entity")] public Nexus.Service.Integrations.HomeAssistant.HaEntityDto? Entity { get; set; }
+}
+
+/// <summary>OBS as the app sees it. Host and port stay out; <c>reason</c> says why a down connection is down.</summary>
+public sealed class AppObsStatusDto
+{
+    [JsonPropertyName("connected")] public bool Connected { get; set; }
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+    [JsonPropertyName("activeScene")] public string? ActiveScene { get; set; }
+    [JsonPropertyName("scenes")] public List<string> Scenes { get; set; } = new();
+    [JsonPropertyName("recording")] public bool Recording { get; set; }
+    [JsonPropertyName("streaming")] public bool Streaming { get; set; }
+}
+
+public sealed class AppObsWriteDto
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("message")] public string? Message { get; set; }
+    [JsonPropertyName("status")] public AppObsStatusDto? Status { get; set; }
+}

@@ -99,6 +99,9 @@ public sealed class NexusSettings
     /// <summary>Capability grants the user approved per side-loaded app id (see <see cref="Nexus.Service.Store.AppCapabilityGrants"/>); an app asking for more than listed waits for approval again. NOT profile-scoped.</summary>
     public Dictionary<string, List<string>> DevAppGrants { get; set; } = new();
 
+    /// <summary>Random key (base64) that turns a device's hardware id into the opaque id apps see (see <see cref="Nexus.Service.Widgets.AppActions.AppDeviceIds"/>). Created on first use and never shown to apps, so an id means nothing off this install. NOT profile-scoped: ids stay valid across profile switches.</summary>
+    public string AppDeviceIdKey { get; set; } = "";
+
     /// <summary>User-overridden display name for this host PC. Empty means "fall back to Environment.MachineName". Surfaced in the panel tray header and in the QR/claim payload paired phones see. NOT profile-scoped: a host has one name regardless of which profile is active.</summary>
     public string HostDisplayName { get; set; } = "";
 

@@ -425,6 +425,18 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
     private int GetCurrentPageLocked(string serial) =>
         _currentPageBySerial.TryGetValue(serial, out var page) ? page : 0;
 
+    /// <summary>How many pages the deck has right now, the bound <see cref="SetNav"/> clamps against: the Recent Apps view's pages in that mode, else the preset's (at least one).</summary>
+    public int GetPageCount(string serial)
+    {
+        lock (_lock)
+        {
+            return PageCountLocked(serial);
+        }
+    }
+
+    private int PageCountLocked(string serial) =>
+        IsRecentAppsMode(serial) ? RecentAppsPageCountLocked(serial) : Math.Max(LoadConfig(serial).Pages.Count, 1);
+
     /// <summary>
     /// Applies a desktop-editor navigation (page + folder path) to the deck's
     /// tracked state and re-renders the physical surface, so navigating in the
@@ -440,8 +452,7 @@ public sealed partial class StreamDeckConnectionWorker : BackgroundService, IDec
             {
                 return false;
             }
-            var pageCount = IsRecentAppsMode(serial) ? RecentAppsPageCountLocked(serial) : Math.Max(LoadConfig(serial).Pages.Count, 1);
-            _currentPageBySerial[serial] = Math.Clamp(page, 0, pageCount - 1);
+            _currentPageBySerial[serial] = Math.Clamp(page, 0, PageCountLocked(serial) - 1);
             _folderPathsBySerial[serial] = new List<int>(folderPath);
             var surface = FindBySerialLocked(serial);
             if (surface is not null)

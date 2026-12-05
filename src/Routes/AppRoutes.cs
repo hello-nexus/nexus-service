@@ -46,6 +46,26 @@ namespace Nexus.Service.Routes;
 /// </summary>
 public static class AppRoutes
 {
+    /// <summary>
+    /// The args a handler receives: the body's own, then the two the host adds after them so an app cannot claim either.
+    /// <c>__appId</c> lets self-referential actions (e.g. app.*) find their own manifest block without a second argument
+    /// channel; AppIds.IsValid has already verified the id contains only [a-z0-9.-], so wrapping it in quotes is valid
+    /// JSON without escaping. <c>__local</c> says whether the caller is on this PC: the Stream Deck routes answer loopback
+    /// callers only, and the actions that mirror them ask the same.
+    /// </summary>
+    internal static Dictionary<string, System.Text.Json.JsonElement> EnrichArgs(
+        Dictionary<string, System.Text.Json.JsonElement>? bodyArgs, string appId, HttpContext ctx)
+    {
+        var enriched = new Dictionary<string, System.Text.Json.JsonElement>(
+            bodyArgs ?? new Dictionary<string, System.Text.Json.JsonElement>(), StringComparer.Ordinal);
+        using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{appId}\"");
+        enriched["__appId"] = appIdDoc.RootElement.Clone();
+        var local = ctx.Connection.RemoteIpAddress is { } remote && System.Net.IPAddress.IsLoopback(remote);
+        using var localDoc = System.Text.Json.JsonDocument.Parse(local ? "true" : "false");
+        enriched["__local"] = localDoc.RootElement.Clone();
+        return enriched;
+    }
+
     public const string ApiPrefix = "/apps-api/";
 
     private static readonly HashSet<string> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -414,15 +434,7 @@ public static class AppRoutes
 
             try
             {
-                // Inject the caller's app id so self-referential actions (e.g. app.*)
-                // can look up their own manifest block without a second argument channel.
-                // AppIds.IsValid has already verified the id contains only [a-z0-9.-],
-                // so wrapping it in quotes produces valid JSON without escaping.
-                var enrichedArgs = new Dictionary<string, System.Text.Json.JsonElement>(
-                    body.Args ?? new Dictionary<string, System.Text.Json.JsonElement>(),
-                    StringComparer.Ordinal);
-                using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{body.AppId}\"");
-                enrichedArgs["__appId"] = appIdDoc.RootElement.Clone();
+                var enrichedArgs = EnrichArgs(body.Args, body.AppId, ctx);
                 var result = await handler(services, enrichedArgs, ctx.RequestAborted);
                 // Work an action deferred until the app has its reply (a profile switch restarts the app).
                 var followUp = services.GetService<AppDispatchFollowUp>();

@@ -146,6 +146,20 @@ public sealed class HomeAssistantHub : BackgroundService
 
     private static bool IsRoomDomain(string domain) => domain == "light" || domain == "switch";
 
+    /// <summary>Sets the connection state and the entity cache as a live connection would leave them.</summary>
+    internal void SeedForTests(bool connected, IEnumerable<HaEntityDto> entities)
+    {
+        lock (_lock)
+        {
+            _connected = connected;
+            _cache.Clear();
+            foreach (var entity in entities)
+            {
+                _cache[entity.Id] = entity;
+            }
+        }
+    }
+
     public HaConfigResponse GetConfigResponse()
     {
         var settings = _store.Load().HomeAssistant;

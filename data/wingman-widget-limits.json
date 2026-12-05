@@ -44,6 +44,178 @@
       "audio.mic"
     ],
     "standIns": {
+      "focus.state": {
+        "activeId": "sample-focus",
+        "reason": "manual",
+        "modes": [
+          {
+            "id": "sample-focus",
+            "name": "Sample Focus",
+            "icon": "focus",
+            "builtIn": false,
+            "trigger": "manual"
+          },
+          {
+            "id": "sample-play",
+            "name": "Sample Play",
+            "icon": "gamepad",
+            "builtIn": false,
+            "trigger": "game"
+          }
+        ]
+      },
+      "lighting.devices": {
+        "devices": [
+          {
+            "id": "sample-strip",
+            "name": "Sample Strip",
+            "type": "strip",
+            "on": true,
+            "brightness": 80,
+            "controlled": true
+          },
+          {
+            "id": "sample-fans",
+            "name": "Sample Fans",
+            "type": "fan",
+            "on": false,
+            "brightness": 50,
+            "controlled": true
+          }
+        ]
+      },
+      "fps.current": {
+        "supported": true,
+        "active": true,
+        "fps": 60
+      },
+      "fps.sessions": {
+        "sessions": [
+          {
+            "id": "sample-session-1",
+            "name": "Sample Game",
+            "startedUtcMs": 1700000000000,
+            "endedUtcMs": 1700003600000,
+            "avgFps": 72.5
+          },
+          {
+            "id": "sample-session-2",
+            "name": "Sample Racer",
+            "startedUtcMs": 1700100000000,
+            "endedUtcMs": 1700102400000,
+            "avgFps": 118.3
+          }
+        ]
+      },
+      "panel.pages": {
+        "panels": [
+          {
+            "id": "sample-panel",
+            "name": "Sample Panel",
+            "activePageId": "sample-page-work",
+            "pages": [
+              {
+                "id": "sample-page-work",
+                "name": "Sample Work"
+              },
+              {
+                "id": "sample-page-play",
+                "name": "Sample Play"
+              }
+            ]
+          }
+        ]
+      },
+      "streamdeck.pages": {
+        "decks": [
+          {
+            "id": "sample-deck",
+            "name": "Sample Deck",
+            "connected": true,
+            "page": 0,
+            "pageCount": 3
+          }
+        ]
+      },
+      "homeAssistant.entities": {
+        "configured": true,
+        "connected": true,
+        "error": "",
+        "entities": [
+          {
+            "id": "light.sample_lamp",
+            "name": "Sample Lamp",
+            "domain": "light",
+            "state": "on",
+            "on": true,
+            "reachable": true,
+            "brightnessPct": 70,
+            "supportsBrightness": true,
+            "supportsColor": true,
+            "supportsColorTemp": true,
+            "rgb": [
+              255,
+              180,
+              90
+            ],
+            "colorTempK": 3000,
+            "area": "Sample Room",
+            "unit": "",
+            "deviceClass": "",
+            "positionPct": -1,
+            "codeRequired": false,
+            "hidden": false
+          },
+          {
+            "id": "switch.sample_plug",
+            "name": "Sample Plug",
+            "domain": "switch",
+            "state": "off",
+            "on": false,
+            "reachable": true,
+            "brightnessPct": 0,
+            "supportsBrightness": false,
+            "supportsColor": false,
+            "supportsColorTemp": false,
+            "colorTempK": 0,
+            "area": "Sample Room",
+            "unit": "",
+            "deviceClass": "",
+            "positionPct": -1,
+            "codeRequired": false,
+            "hidden": false
+          },
+          {
+            "id": "cover.sample_blind",
+            "name": "Sample Blind",
+            "domain": "cover",
+            "state": "open",
+            "on": false,
+            "reachable": true,
+            "brightnessPct": 0,
+            "supportsBrightness": false,
+            "supportsColor": false,
+            "supportsColorTemp": false,
+            "colorTempK": 0,
+            "area": "Sample Room",
+            "unit": "",
+            "deviceClass": "blind",
+            "positionPct": 100,
+            "codeRequired": false,
+            "hidden": false
+          }
+        ]
+      },
+      "obs.status": {
+        "connected": true,
+        "activeScene": "Sample Scene",
+        "scenes": [
+          "Sample Scene",
+          "Sample Chat"
+        ],
+        "recording": false,
+        "streaming": false
+      },
       "cooling.presets": {
         "presets": [
           {
@@ -275,6 +447,23 @@
     "audio.devices",
     "audio.setDefaultOutput",
     "audio.setDefaultInput",
+    "focus.state",
+    "focus.setActive",
+    "lighting.devices",
+    "lighting.setDevicePower",
+    "lighting.setDeviceBrightness",
+    "fps.current",
+    "fps.sessions",
+    "panel.pages",
+    "panel.activatePage",
+    "streamdeck.pages",
+    "streamdeck.setPage",
+    "homeAssistant.entities",
+    "homeAssistant.setEntity",
+    "obs.status",
+    "obs.toggleRecording",
+    "obs.toggleStreaming",
+    "obs.setScene",
     "system.specs"
   ],
   "components": [
