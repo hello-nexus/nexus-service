@@ -524,7 +524,7 @@ public class UnknownFieldPersistenceTests : IDisposable
         // Once the property holds a value, that value is written and the kept one is not written a second time.
         action.Url = "https://a";
         var rewritten = JsonSerializer.Serialize(read, PersistenceJsonContext.Default.DeckConfig);
-        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(rewritten, "\"url\"").Count);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(rewritten, "\"url\""));
         Assert.Equal("\"https://a\"", JsonNode.Parse(rewritten)!["pages"]![0]!["slots"]![0]!["action"]!["url"]!.ToJsonString());
     }
 
