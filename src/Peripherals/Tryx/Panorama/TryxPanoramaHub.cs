@@ -1394,6 +1394,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 Label = item.Label ?? "",
                 X = Math.Clamp(item.X, 0.0, 1.0),
                 Y = Math.Clamp(item.Y, 0.0, 1.0),
+                ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(item.ExtensionData),
             });
             if (items.Count >= MaxSplitOverlayItems) break;
         }
@@ -1407,7 +1408,9 @@ public sealed class TryxPanoramaHub : IDisposable
                 Font = TryxRkProtocol.IsValidOverlayFont(overlay.Font) ? overlay.Font : "roboto-regular",
                 Size = Math.Clamp(overlay.Size, 50, 150),
                 Docked = overlay.Docked,
+                ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(overlay.ExtensionData),
             },
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(a.ExtensionData),
             CpuBadge = a.CpuBadge,
             GpuBadge = a.GpuBadge,
             BadgeSize = a.BadgeSize == "large" ? "large" : "normal",

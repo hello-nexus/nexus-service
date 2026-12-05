@@ -101,7 +101,7 @@ public static class PanelSkinOverrides
             {
                 continue;
             }
-            copy[key] = new PanelSkinOverride { Accent = value.Accent, Font = value.Font, BackgroundMode = value.BackgroundMode, BackgroundEffect = value.BackgroundEffect };
+            copy[key] = new PanelSkinOverride { Accent = value.Accent, Font = value.Font, BackgroundMode = value.BackgroundMode, BackgroundEffect = value.BackgroundEffect, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(value.ExtensionData) };
         }
         return copy;
     }

@@ -103,6 +103,9 @@ public class ImportProfileBody
 
 public sealed class ProfileExport
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string? Name { get; set; }
     public NexusSettings? Settings { get; set; }
 

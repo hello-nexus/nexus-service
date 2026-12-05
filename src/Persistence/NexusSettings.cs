@@ -12,8 +12,14 @@ namespace Nexus.Service.Persistence;
 /// default values on each property. Renamed or deleted fields are NOT safe; bump
 /// SchemaVersion and write a migration in JsonConfigStore.Load() if you do that.
 /// </summary>
-public sealed class NexusSettings
+public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>Keys this build retired; a file that still carries one is not kept as unknown.</summary>
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => UnknownFields.Drop(ExtensionData, "streamedPanelFpsCap", "lcdUploadHashes", "deck", "gameSyncRemovedNotice");
+
     /// <summary>
     /// Latest persisted-settings schema number. Bump in lockstep when adding
     /// a migration in <c>JsonConfigStore.Load()</c>. Lives as a constant so
@@ -246,6 +252,9 @@ public sealed class NexusSettings
 /// </summary>
 public sealed class AiIntegrationSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
     /// <summary>Bearer token the MCP client presents on every request. Minted on first enable; empty until then.</summary>
     public string Token { get; set; } = "";
@@ -284,6 +293,9 @@ public sealed class AiIntegrationSettings
 /// deserializes every flag to true via these initializers.</summary>
 public sealed class FeaturesSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Lighting { get; set; } = true;
     public bool Cooling { get; set; } = true;
     public bool Monitoring { get; set; } = true;
@@ -299,6 +311,9 @@ public sealed class FeaturesSettings
 /// </summary>
 public sealed class SmartLightsSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public List<SmartLightConfig> Devices { get; set; } = new();
     /// <summary>Per-brand toggle (key = brand prefix like "hue"). A brand absent or
     /// false is OFF: not scanned, not probed, and its lights stay off the lighting
@@ -308,6 +323,9 @@ public sealed class SmartLightsSettings
 
 public sealed class SmartLightConfig
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Stable device id, e.g. "hue:&lt;bridgeId&gt;:&lt;rid&gt;". The id prefix
     /// (brand) is how <see cref="Nexus.Service.Lighting.CompositeLightingDeviceProvider"/>
     /// routes control + frames.</summary>
@@ -329,8 +347,13 @@ public sealed class SmartLightConfig
     public bool Enabled { get; set; } = true;
 }
 
-public sealed class TelemetrySettings
+public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "fleetInventoryReadAt", "fleetSpecsSentAt");
+
     /// <summary>Default true only for a fresh install (JsonConfigStore.Load's !File.Exists branch); existing/migrated/corrupt-fallback settings keep this false until the user opts in.</summary>
     public bool CollectAnonymousData { get; set; }
 
@@ -385,12 +408,20 @@ public sealed class TelemetrySettings
 
 public sealed class ScreenTimeSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>When false, providers stop writing new focus sessions to the store. Reads of existing history continue to work.</summary>
     public bool TrackingEnabled { get; set; } = InstallDefaults.ScreenTime.TrackingEnabled;
 }
 
-public sealed class FpsSettings
+public sealed class FpsSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "holdBackgroundNetwork");
+
     /// <summary>When false, capture stops entirely: no fps history series, no game sessions, no upload. Reads of existing history continue to work.</summary>
     public bool TrackingEnabled { get; set; } = InstallDefaults.Fps.TrackingEnabled;
 }
@@ -403,6 +434,9 @@ public sealed class FpsSettings
 /// </summary>
 public sealed class FocusSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public List<FocusModeSettings> Modes { get; set; } = FocusModeSettings.StockModes();
 }
 
@@ -416,8 +450,13 @@ public static class FocusTriggers
     public static bool IsKnown(string? id) => id is Manual or Game or Obs;
 }
 
-public sealed class FocusModeSettings
+public sealed class FocusModeSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "autoActivate");
+
     public const string GameModeId = "game";
     public const string StreamingModeId = "streaming";
 
@@ -472,13 +511,21 @@ public sealed class FocusModeSettings
 
 public sealed class ObsSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Host { get; set; } = InstallDefaults.Obs.Host;
     public int Port { get; set; } = InstallDefaults.Obs.Port;
     public string Password { get; set; } = "";
 }
 
-public sealed class AudioMixerSettings
+public sealed class AudioMixerSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
+
     /// <summary>Re-apply a remembered level when that app next opens a session.
     /// On by default: Windows resets app levels on relaunch and reboot, which is
     /// the complaint this feature exists to answer.</summary>
@@ -499,12 +546,18 @@ public sealed class AudioMixerSettings
 
 public sealed class SteamSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string ApiKey { get; set; } = "";
     public string SteamId { get; set; } = "";
 }
 
 public sealed class DiscordSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string ClientId { get; set; } = "";
     public string ClientSecret { get; set; } = "";
     /// <summary>Rich Presence needs no OAuth, so it is independent of ClientId/ClientSecret above.</summary>
@@ -513,8 +566,13 @@ public sealed class DiscordSettings
     public string RichPresencePreset { get; set; } = "";
 }
 
-public sealed class HomeAssistantSettings
+public sealed class HomeAssistantSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "disableConflictAlerts");
+
     public string Url { get; set; } = "";
     /// <summary>Wrapped via SecretProtector on Windows; plaintext on macOS/Linux.</summary>
     public string Token { get; set; } = "";
@@ -523,6 +581,9 @@ public sealed class HomeAssistantSettings
 
 public sealed class WeatherSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>"auto" (per location country) | "C" | "F". Governs the weather page; each widget keeps its own unit.</summary>
     public string Unit { get; set; } = "auto";
     public List<WeatherSavedLocation> Locations { get; set; } = new();
@@ -531,6 +592,9 @@ public sealed class WeatherSettings
 /// <summary>Same field names as the widget's per-instance <c>config.location</c> so one object flows through every surface.</summary>
 public sealed class WeatherSavedLocation
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public double Lat { get; set; }
     public double Lon { get; set; }
     public string Label { get; set; } = "";
@@ -543,8 +607,13 @@ public sealed class WeatherSavedLocation
 /// <see cref="ThemeSettings"/>, <see cref="MonitoringSettings"/>,
 /// <see cref="PanelSettings"/>, and <see cref="LegacyOverlaySettings"/>.
 /// </summary>
-public sealed class UiSettings
+public sealed class UiSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "dashboardMode", "showUncontrolledSidebarDevices");
+
     public bool ShowConflictAlerts { get; set; } = true;
     /// <summary>Shut down every catalog conflict app except the opted-out ones at service start and as they launch just after it or a logon. On by default for a fresh install; the sweep itself waits until onboarding has run, where the conflict step shows the user what it will end (see <see cref="Nexus.Service.Conflicts.ConflictStartupShutdown.SweepAllowed"/>).</summary>
     public bool AutoKillConflictsAtStartup { get; set; } = true;
@@ -713,6 +782,9 @@ public sealed class UiSettingsPatch
 /// </summary>
 public sealed class UnitsSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>"c" | "f".</summary>
     public string MonitoringTempUnit { get; set; } = "c";
     /// <summary>"system" | "12h" | "24h".</summary>
@@ -757,6 +829,9 @@ public static class DevicePinKinds
 /// </summary>
 public sealed class DevicePin
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>"static", "animate", "mirror" or "media".</summary>
     public string Kind { get; set; } = "";
     /// <summary>Static: the effect key. Animate: the shader key. Unused for mirror and media.</summary>
@@ -787,6 +862,7 @@ public sealed class DevicePin
         Params = Params is null ? null : new Dictionary<string, float>(Params),
         Sensors = SensorBinding.CopyMap(Sensors),
         Slot = Slot,
+        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData),
     };
 }
 
@@ -795,6 +871,9 @@ public sealed class DevicePin
 /// turns every entry into a static <see cref="DevicePin"/> and clears the field.</summary>
 public sealed class StaticDeviceLook
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Effect { get; set; } = "";
     /// <summary>Flat palette pick, "#rrggbb". Set means the look is that colour
     /// and every field below is inert.</summary>
@@ -816,6 +895,9 @@ public sealed class StaticDeviceLook
 /// </summary>
 public sealed class DeviceGroup
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public List<string> Members { get; set; } = new();
@@ -827,8 +909,13 @@ public sealed class DeviceGroup
     public string? Layout { get; set; }
 }
 
-public sealed class LightingSettings
+public sealed class LightingSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "animateDeviceLocks", "deviceLinks");
+
     public string Sync { get; set; } = InstallDefaults.Lighting.Sync;
     public Dictionary<string, float> BrightnessScale { get; set; } = new();
     public bool BrightnessEnabled { get; set; } = InstallDefaults.Lighting.BrightnessEnabled;
@@ -952,6 +1039,9 @@ public sealed class LightingSettings
 /// </summary>
 public sealed class BrightnessSchedule
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
     /// <summary>Whether the lighting master brightness follows the schedule while it is on. Null (a file from before the setting) reads as true, so existing installs keep capping lighting.</summary>
     public bool? LightingFollows { get; set; }
@@ -978,6 +1068,9 @@ public sealed class BrightnessSchedule
 
 public sealed class IdleDimSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
     /// <summary>0 follows the OS screen-off; otherwise seconds of input idle, within the controller's timeout range.</summary>
     public int TimeoutSeconds { get; set; }
@@ -988,6 +1081,9 @@ public sealed class IdleDimSettings
 
 public sealed class BrightnessSchedulePoint
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Whole hour of the day, 0..23.</summary>
     public int Hour { get; set; }
     /// <summary>0..100.</summary>
@@ -1001,6 +1097,9 @@ public sealed class BrightnessSchedulePoint
 /// </summary>
 public sealed class PostProcessSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public float Hue { get; set; } = InstallDefaults.Lighting.PostProcess.Hue;
     public float Colorize { get; set; } = InstallDefaults.Lighting.PostProcess.Colorize;
     public float Saturation { get; set; } = InstallDefaults.Lighting.PostProcess.Saturation;
@@ -1018,6 +1117,9 @@ public sealed class PostProcessSettings
 /// <summary>One keyboard's key-reaction look. Ids and bounds live in <see cref="Nexus.Service.Lighting.KeyReactive.KeyReactionCatalog"/>.</summary>
 public sealed class KeyReaction
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
     public string Effect { get; set; } = Nexus.Service.Lighting.KeyReactive.KeyReactionCatalog.Ripple;
     /// <summary>"custom" paints <see cref="Color"/>; "rainbow" steps the hue per press; "random" picks one per press.</summary>
@@ -1033,6 +1135,9 @@ public sealed class KeyReaction
 
 public sealed class StaticColorSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public byte R { get; set; } = InstallDefaults.Lighting.StaticColor.R;
     public byte G { get; set; } = InstallDefaults.Lighting.StaticColor.G;
     public byte B { get; set; } = InstallDefaults.Lighting.StaticColor.B;
@@ -1040,6 +1145,9 @@ public sealed class StaticColorSettings
 
 public sealed class AnimateSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Key of the last-selected animate effect.</summary>
     public string Effect { get; set; } = InstallDefaults.Lighting.Animate.Effect;
     /// <summary>Whether <see cref="Effect"/> was started from simple mode, so a restored sweep keeps sampling the whole canvas on every device.</summary>
@@ -1059,6 +1167,9 @@ public sealed class AnimateSettings
 
 public sealed class StaticSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Key of the last-selected static fill or pattern.</summary>
     public string Effect { get; set; } = Nexus.Service.Lighting.StaticEffectCatalog.DefaultEffect;
     /// <summary>"#rrggbb" when the global Static look is one exact flat color (an unpinned device shows it instead of <see cref="Effect"/>); null when it is the effect. Mirrored into <see cref="LightingSettings.StaticColor"/>.</summary>
@@ -1070,6 +1181,9 @@ public sealed class StaticSettings
 
 public sealed class AnimateEffectState
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Speed { get; set; } = InstallDefaults.Lighting.Animate.State.Speed;
     public float Intensity { get; set; } = InstallDefaults.Lighting.Animate.State.Intensity;
     public float Hue { get; set; } = InstallDefaults.Lighting.Animate.State.Hue;
@@ -1083,6 +1197,9 @@ public sealed class AnimateEffectState
 
 public sealed class AnimateEffectTemplates
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Index of the currently-active slot, 0..3.</summary>
     public int Selected { get; set; }
     /// <summary>Preset slider states for this effect, sparse: only user-edited
@@ -1094,6 +1211,9 @@ public sealed class AnimateEffectTemplates
 
 public sealed class DeviceLayout
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public float X { get; set; }
     public float Y { get; set; }
     public float W { get; set; } = InstallDefaults.Cooling.DeviceLayoutSize.W;
@@ -1104,6 +1224,9 @@ public sealed class DeviceLayout
 /// <summary>The 3D lighting view: when on, devices placed in the scene sample the canvas where this camera sees them.</summary>
 public sealed class SceneView
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
     public SceneCamera? Camera { get; set; }
 }
@@ -1111,6 +1234,9 @@ public sealed class SceneView
 /// <summary>Perspective camera in scene millimetres; Fov is vertical, in degrees.</summary>
 public sealed class SceneCamera
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public float[] Position { get; set; } = [0f, 0f, 0f];
     public float[] Target { get; set; } = [0f, 0f, 0f];
     public float Fov { get; set; } = 40f;
@@ -1128,8 +1254,13 @@ public interface IAppBoundPreset
     IReadOnlyList<PresetAppBinding>? Apps { get; }
 }
 
-public sealed class LayoutPreset : IAppBoundPreset
+public sealed class LayoutPreset : IAppBoundPreset, System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "animateDeviceLocks");
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public Dictionary<string, DeviceLayout> Layouts { get; set; } = new();
@@ -1169,6 +1300,9 @@ public sealed class LayoutPreset : IAppBoundPreset
 /// falls back to comparing normalized display names.</summary>
 public sealed class PresetAppBinding
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Shortcut target id from <c>GET /shortcuts</c>, or
     /// <c>proc:&lt;name&gt;</c> for an app picked off the running list.</summary>
     public string Id { get; set; } = "";
@@ -1180,6 +1314,9 @@ public sealed class PresetAppBinding
 /// preset is set and a mode starts.</summary>
 public sealed class LightingPresetLook
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary><see cref="LightingSettings.Sync"/> at capture time: an animate
     /// effect key, or "static" / "screen" / "media" / "music" / "none".</summary>
     public string Sync { get; set; } = "";
@@ -1215,8 +1352,13 @@ public sealed class LightingPresetLook
     public PostProcessSettings? MediaEffect { get; set; }
 }
 
-public sealed class KeebSettings
+public sealed class KeebSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "rotaryApps", "rotarySensitivity");
+
     public string RotaryLeft { get; set; } = InstallDefaults.Keeb.RotaryLeft;
     public string RotaryRight { get; set; } = InstallDefaults.Keeb.RotaryRight;
 
@@ -1235,6 +1377,9 @@ public sealed class KeebSettings
 
 public sealed class KeebKeyOverride
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Profile { get; set; }
     public int Layer { get; set; }
     public int X { get; set; }
@@ -1246,6 +1391,9 @@ public sealed class KeebKeyOverride
 
 public sealed class KeebGameMode
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool AltF4 { get; set; }
     public bool AltTab { get; set; }
     public bool ShiftTab { get; set; }
@@ -1254,6 +1402,9 @@ public sealed class KeebGameMode
 
 public sealed class KeebFirmwareLighting
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string AnimationMode { get; set; } = InstallDefaults.Keeb.FirmwareLighting.AnimationMode;
     public string Speed { get; set; } = InstallDefaults.Keeb.FirmwareLighting.Speed;
     public string Direction { get; set; } = InstallDefaults.Keeb.FirmwareLighting.Direction;
@@ -1266,20 +1417,36 @@ public sealed class KeebFirmwareLighting
 
 public sealed class KeebMacroDocument
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Index { get; set; }
     public List<KeebMacroKey> Keys { get; set; } = new();
 }
 
 public sealed class KeebMacroKey
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Key { get; set; } = "";
     public int Duration { get; set; }
     public string Type { get; set; } = "KeyDown";
 }
 
-public sealed class CoolingSettings
+public sealed class CoolingSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    internal CoolingSettings ShallowClone() => (CoolingSettings)MemberwiseClone();
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "guardCurveLimitC", "miniHubLayout");
+
+    internal CoolingSettings ShallowClone()
+    {
+        var copy = (CoolingSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
 
     public double GlobalSpeedModifier { get; set; } = InstallDefaults.Cooling.GlobalSpeedModifier;
     public List<CurveDocument> Curves { get; set; } = new();
@@ -1358,6 +1525,9 @@ public sealed class CoolingSettings
 
 public sealed class HealedChannelRecord
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Hazard { get; set; } = "";
@@ -1365,6 +1535,9 @@ public sealed class HealedChannelRecord
 
 public sealed class ThermalGuardTripRecord
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public long AtUtcMs { get; set; }
     public double PeakC { get; set; }
     /// <summary>"limit" or "cooling-loss".</summary>
@@ -1379,6 +1552,9 @@ public sealed class ThermalGuardTripRecord
 /// <summary>One user-saved cooling configuration. Holds fan-to-curve assignments rather than copies of the curves, so the curve library stays shared and editing a curve is visible to every preset that uses it.</summary>
 public sealed class CoolingPreset
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>Fan channel id -> curve id, in <see cref="CoolingSettings.CustomFanCurveAssignments"/> format. A fan absent from the map falls through to BIOS control on activate.</summary>
@@ -1392,6 +1568,9 @@ public sealed class CoolingPreset
 
 public sealed class CurveDocument
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>"Flat", "Linear", "Graph", "Mixed", "Trigger", "Sync", "Auto"</summary>
@@ -1411,6 +1590,9 @@ public sealed class CurveDocument
 
 public sealed class MixedCurveData
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public double ResponseTime { get; set; } = 1.0;
     public List<string> CurveIds { get; set; } = new();
     public string Fn { get; set; } = "max";
@@ -1424,6 +1606,9 @@ public sealed class MixedCurveData
 /// </summary>
 public sealed class TriggerCurveData
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Debounce a threshold crossing must hold for, in seconds.</summary>
     public double ResponseTime { get; set; } = 1.0;
     public double IdleTemp { get; set; }
@@ -1438,6 +1623,9 @@ public sealed class TriggerCurveData
 /// </summary>
 public sealed class SyncCurveData
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Fan channel whose applied duty this curve follows.</summary>
     public string SourceChannelId { get; set; } = "";
     public double Offset { get; set; }
@@ -1451,6 +1639,9 @@ public sealed class SyncCurveData
 /// </summary>
 public sealed class AutoCurveData
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Trend window and step debounce base, in seconds.</summary>
     public double ResponseTime { get; set; } = 5.0;
     public double IdleTemp { get; set; }
@@ -1465,6 +1656,9 @@ public sealed class AutoCurveData
 
 public sealed class CurveInputDocument
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Type { get; set; } = "";
     public string Device { get; set; } = "";
@@ -1472,17 +1666,26 @@ public sealed class CurveInputDocument
 
 public sealed class CurveOutputDocument
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Type { get; set; } = "";
 }
 
 public sealed class FlatCurveData
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Speed { get; set; }
 }
 
 public sealed class LinearCurveData
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public double ResponseTime { get; set; } = 1.0;
     public double MinTemp { get; set; }
     public double MaxTemp { get; set; }
@@ -1492,6 +1695,9 @@ public sealed class LinearCurveData
 
 public sealed class GraphCurveData
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public double ResponseTime { get; set; } = 1.0;
     public double SpeedModifier { get; set; } = 1.0;
     public List<GraphPoint> Points { get; set; } = new();
@@ -1499,12 +1705,20 @@ public sealed class GraphCurveData
 
 public sealed class GraphPoint
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public double Temp { get; set; }
     public double Speed { get; set; }
 }
 
-public sealed class Y70Settings
+public sealed class Y70Settings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "overlayPosX", "overlayPosY", "overlayStats");
+
     /// <summary>"Landscape", "Portrait", "LandscapeFlipped", "PortraitFlipped"</summary>
     public string Orientation { get; set; } = InstallDefaults.Y70.Orientation;
     public int Brightness { get; set; } = InstallDefaults.Y70.Brightness;
@@ -1525,6 +1739,9 @@ public sealed class Y70Settings
 
 public sealed class QSeriesSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>"Portrait" or "PortraitFlipped" - the Q60/Q80 panel has no landscape mode.</summary>
     public string Orientation { get; set; } = Nexus.Service.Models.Displays.DisplayOrientations.Portrait;
 
@@ -1549,6 +1766,9 @@ public sealed class QSeriesSettings
 /// runtime equivalent.</summary>
 public sealed class TryxOverlaySensorItemSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string SensorId { get; set; } = "";
     public string Device { get; set; } = "";
     public string Label { get; set; } = "";
@@ -1558,6 +1778,9 @@ public sealed class TryxOverlaySensorItemSettings
 
 public sealed class TryxSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public List<TryxOverlaySensorItemSettings> OverlayItems { get; set; } = new();
     public string OverlayColor { get; set; } = "#ffffff";
     /// <summary>"left", "center", or "right".</summary>
@@ -1606,6 +1829,9 @@ public sealed class TryxSettings
 /// the area clips are 1:1 panel file names and stay stored while the switch is off.</summary>
 public sealed class TryxSplitSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     // A damaged file can carry an explicit null for any of these; the setters keep them usable.
     private string _leftMedia = "";
     private string _rightMedia = "";
@@ -1632,6 +1858,9 @@ public sealed class TryxSplitSettings
 /// align and docked flag).</summary>
 public sealed class TryxSplitOverlaySettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     private List<TryxOverlaySensorItemSettings> _items = new();
     private string _color = "#ffffff";
     private string _align = "left";
@@ -1654,6 +1883,9 @@ public sealed class TryxSplitOverlaySettings
 /// <summary>One split area: its overlay, the badges and the clip cycle.</summary>
 public sealed class TryxSplitAreaSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     private TryxSplitOverlaySettings _overlay = new();
     private string _badgeSize = "normal";
 
@@ -1687,6 +1919,9 @@ public sealed class TryxSplitAreaSettings
 /// "#rrggbb" entries in the order the animation reads them.</summary>
 public sealed class KrakenFirmwareLighting
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Effect { get; set; } = "fixed";
     /// <summary>0 slowest to 4 fastest, matching the cooler's five animation speeds.</summary>
     public int Speed { get; set; } = 2;
@@ -1697,14 +1932,22 @@ public sealed class KrakenFirmwareLighting
 /// <summary>The firmware animation last written to the Galahad II LCD pump ring. An empty <see cref="Effect"/> means none was set from the device page.</summary>
 public sealed class Galahad2LcdRingEffectSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Effect { get; set; } = "";
     public int Speed { get; set; } = Nexus.Service.Lighting.Galahad2LcdRingEffects.DefaultSpeed;
     public int Brightness { get; set; } = Nexus.Service.Lighting.Galahad2LcdRingEffects.MaxLevel;
     public List<string> Colors { get; set; } = new();
 }
 
-public sealed class DevicesSettings
+public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+
     /// <summary>
     /// Hidden, no UI. Pacing of the Glacial LCD picture upload as a percent of the gaps copied
     /// from the vendor app's capture. 0 or less means unset, which is the default, so files store
@@ -1895,6 +2138,9 @@ public sealed class DevicesSettings
 /// </summary>
 public sealed class OpenRgbManualDevices
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public List<QmkOpenRgbDeviceEntry> Qmk { get; set; } = new();
     public List<E131DeviceEntry> E131 { get; set; } = new();
 }
@@ -1902,6 +2148,9 @@ public sealed class OpenRgbManualDevices
 /// <summary>One QMK-OpenRGB keyboard. Ids are hex strings without a prefix, matching what OpenRGB parses with std::stoi(s, 0, 16).</summary>
 public sealed class QmkOpenRgbDeviceEntry
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Name { get; set; } = "";
     public string UsbVid { get; set; } = "";
     public string UsbPid { get; set; } = "";
@@ -1910,6 +2159,9 @@ public sealed class QmkOpenRgbDeviceEntry
 /// <summary>One E1.31 / WLED device. Field names and defaults mirror E131ControllerDetect.cpp.</summary>
 public sealed class E131DeviceEntry
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Name { get; set; } = "";
     public string Ip { get; set; } = "";
     public int NumLeds { get; set; }
@@ -1922,6 +2174,9 @@ public sealed class E131DeviceEntry
 /// <summary>Identity snapshot of an OpenRGB device taken when its detector was excluded.</summary>
 public sealed class OpenRgbDetectorExclusion
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Name of the detector to denylist in the daemon's OpenRGB.json, resolved through its detector-map.json; not the device name wherever one detector emits several models.</summary>
     public string DetectorName { get; set; } = "";
     /// <summary>OpenRGB device name, for the synthesized card. Empty on snapshots taken before the two were told apart, where DetectorName held it.</summary>
@@ -1939,6 +2194,9 @@ public sealed class OpenRgbDetectorExclusion
 /// <summary>One zone of a detector-excluded device's snapshot.</summary>
 public sealed class OpenRgbExcludedZone
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Name { get; set; } = "";
     public uint ZoneType { get; set; }
     public int LedCount { get; set; }
@@ -1951,6 +2209,9 @@ public sealed class OpenRgbExcludedZone
 /// <summary>One user-defined zone of a device partition: an ordered run of segment-local slices. One zone = one lighting card = one engine frame.</summary>
 public sealed class ZoneDef
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Name { get; set; } = "";
     public List<ZoneSlice> Slices { get; set; } = new();
 }
@@ -1963,6 +2224,9 @@ public sealed class ZoneDef
 /// </summary>
 public sealed class ChainEntry
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Catalog product key, or a <c>generic:</c> key. Nullable only so a record written by a build that allowed keyless links still loads; it reads as a generic strip.</summary>
     public string? Key { get; set; }
     /// <summary>LEDs this link occupies. Authoritative for a generic link; a mirror of the product's count otherwise.</summary>
@@ -1972,6 +2236,9 @@ public sealed class ChainEntry
 /// <summary>A run of LEDs local to one hardware segment of a device.</summary>
 public sealed class ZoneSlice
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Segment { get; set; }
     public int Start { get; set; }
     public int Count { get; set; }
@@ -1984,6 +2251,9 @@ public sealed class ZoneSlice
 /// </summary>
 public sealed class SegmentLedOverride
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Segment { get; set; }
     public int LedIndex { get; set; }
     public float U { get; set; }
@@ -2007,8 +2277,13 @@ public sealed class LedPositionOverride
     public bool Disabled { get; set; }
 }
 
-public sealed class LightingDevicePreference
+public sealed class LightingDevicePreference : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "maxRateHz");
+
     public int Brightness { get; set; } = InstallDefaults.Lighting.DevicePreference.Brightness;
     public float Hue { get; set; }
     public float Saturation { get; set; } = InstallDefaults.Lighting.DevicePreference.Saturation;
@@ -2028,18 +2303,29 @@ public sealed class LightingDevicePreference
 
 public sealed class MotherboardLedChannel
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Name { get; set; } = "";
     public int Count { get; set; }
 }
 
 public sealed class CnvsSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool PlayAnimation { get; set; } = InstallDefaults.Cnvs.PlayAnimation;
     public bool PlayWhenPCOff { get; set; } = InstallDefaults.Cnvs.PlayWhenPCOff;
 }
 
-public sealed class LianLiSettings
+public sealed class LianLiSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "stopConflictingApps");
+
     public int Port0Fans { get; set; } = 4;
     public int Port1Fans { get; set; } = 4;
     public int Port2Fans { get; set; } = 4;
@@ -2068,12 +2354,20 @@ public sealed class LianLiSettings
 
 public sealed class LianLiHubSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public LianLiSettings Fans { get; set; } = new();
     public LianLiLightingSettings Lighting { get; set; } = new();
 }
 
-public sealed class LianLiWirelessSettings
+public sealed class LianLiWirelessSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "strimers");
+
     /// <summary>Per-screen LCD content and display settings, keyed by the SL-LCD Wireless screen's 16-hex serial.</summary>
     public Dictionary<string, LianLiWirelessScreenSettings> Screens { get; set; } = new();
 
@@ -2099,6 +2393,9 @@ public sealed class LianLiWirelessSettings
 /// <summary>One LCD Flex chain's wireless themes: off leaves the screens to USB content.</summary>
 public sealed class LianLiFlexWirelessLcdSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
     /// <summary>Backlight, percent.</summary>
     public int Brightness { get; set; } = 60;
@@ -2110,6 +2407,9 @@ public sealed class LianLiFlexWirelessLcdSettings
 
 public sealed class LianLiFlexWirelessLcdFan
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Built-in theme index, 0..28.</summary>
     public int Theme { get; set; }
     /// <summary>Index into L-Connect's 25 data sources.</summary>
@@ -2121,6 +2421,9 @@ public sealed class LianLiFlexWirelessLcdFan
 /// <summary>What a HydroShift II's screen shows while Nexus drives its pump.</summary>
 public sealed class LianLiAioScreenSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Backlight, percent.</summary>
     public int Brightness { get; set; } = Nexus.Service.Peripherals.LianLiWireless.Slv3Protocol.AioLcdBrightness;
     /// <summary>Put the screen dark while the PC is locked and restore <see cref="Brightness"/> on unlock; the stored brightness is never changed.</summary>
@@ -2149,6 +2452,9 @@ public sealed class LianLiAioScreenSettings
 /// </summary>
 public sealed class LianLiWirelessChainLighting
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public const string ModeCustom = "custom";
     public const string ModePerLane = "perLane";
 
@@ -2177,6 +2483,9 @@ public sealed class LianLiWirelessChainLighting
 /// </summary>
 public sealed class LianLiFlexUnitSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public const string ModePerZone = "perZone";
 
     public string Mode { get; set; } = LianLiWirelessChainLighting.ModeCustom;
@@ -2204,11 +2513,19 @@ public sealed class LianLiFlexUnitSettings
     public bool? MotherboardArgb { get; set; }
 
     /// <summary>Shallow copy; the lists are replaced, never edited, so sharing them is safe.</summary>
-    public LianLiFlexUnitSettings Clone() => (LianLiFlexUnitSettings)MemberwiseClone();
+    public LianLiFlexUnitSettings Clone()
+    {
+        var copy = (LianLiFlexUnitSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
 }
 
 public sealed class LianLiFlexZoneSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Mode { get; set; } = "rainbow";
     public int Speed { get; set; } = 3;
     public int Direction { get; set; }
@@ -2218,6 +2535,9 @@ public sealed class LianLiFlexZoneSettings
 
 public sealed class LianLiWirelessLane
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Mode { get; set; } = "rainbow";
     public int Direction { get; set; }
     public string Color { get; set; } = "#FF0000";
@@ -2225,6 +2545,9 @@ public sealed class LianLiWirelessLane
 
 public sealed class StreamDeckSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Per-deck HID prefs, keyed by device serial. Presets moved to <see cref="Presets"/> in schema v18.</summary>
     public Dictionary<string, PhysicalDeckSettings> Decks { get; set; } = new();
     /// <summary>Host-wide preset list shared by every physical deck AND the on-screen Deck widget instances.</summary>
@@ -2240,6 +2563,9 @@ public sealed class StreamDeckSettings
 /// <summary>One physical Stream Deck's persisted name, brightness and HID prefs. Layout lives on <see cref="StreamDeckSettings.Presets"/>/<see cref="StreamDeckSettings.Instances"/> since schema v18.</summary>
 public sealed class PhysicalDeckSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public const int DefaultBrightness = 60;
 
     /// <summary>Empty falls back to the model name.</summary>
@@ -2273,6 +2599,9 @@ public sealed class PhysicalDeckSettings
 /// <summary>One host-wide deck preset: config-only and grid-independent, shared by any physical deck or widget instance that points at it via <see cref="DeckInstance.ActivePresetId"/>.</summary>
 public sealed class DeckPreset : IAppBoundPreset
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>The grid this preset was authored in (seeded from the creating deck/widget); DeckConfigNavigation.FitToGrid chunks it onto whatever grid an instance actually has.</summary>
@@ -2293,6 +2622,9 @@ public sealed class DeckPreset : IAppBoundPreset
 /// <summary>One deck instance's mode + active preset. Keyed "streamdeck:&lt;serial&gt;" (never GC'd) or "widget:&lt;panelWidgetId&gt;" (GC'd when the widget id no longer appears in any layout).</summary>
 public sealed class DeckInstance
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>"custom" | "recentApps" | "appAware". Unrecognized reads as "custom".</summary>
     public string Mode { get; set; } = "custom";
     /// <summary>The preset this instance shows in Custom/App Aware mode. Null only transiently, before the first preset is assigned.</summary>
@@ -2302,6 +2634,9 @@ public sealed class DeckInstance
 /// <summary>One entry of the host-wide Recent Apps MRU ring.</summary>
 public sealed class RecentApp
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>AppPresetMatching.ProcessKey identity - the ring's dedup key.</summary>
     public string ProcessKey { get; set; } = "";
     public string Name { get; set; } = "";
@@ -2313,8 +2648,13 @@ public sealed class RecentApp
 }
 
 /// <summary>One Lian Li fan screen's persisted content selection and display settings (SL wireless and Uni Fan TL).</summary>
-public sealed class LianLiWirelessScreenSettings
+public sealed class LianLiWirelessScreenSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "screenSource");
+
     /// <summary>The screen is a streamed Nexus panel; <see cref="ContentType"/> is what it shows when this is off.</summary>
     public bool NexusPanel { get; set; }
     /// <summary>"off" | "image" | "gif" | "video" | "sensor" | "clock" | "animation".</summary>
@@ -2348,6 +2688,9 @@ public sealed class LianLiWirelessScreenSettings
 
 public sealed class LianLiLightingSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Mode { get; set; } = "rainbowWave";
     /// <summary>Last mode other than the Lighting page one, restored when Lighting page control is turned off.</summary>
     public string? EffectMode { get; set; }
@@ -2381,6 +2724,9 @@ public sealed class LianLiLightingSettings
 /// <summary>A firmware animation and its parameters.</summary>
 public sealed class LianLiEffectSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Mode { get; set; } = "static";
     public int Speed { get; set; } = 2;
     public int Direction { get; set; }
@@ -2394,12 +2740,16 @@ public sealed class LianLiEffectSettings
         Direction = Direction,
         Brightness = Brightness,
         Colors = new List<string>(Colors),
+        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData),
     };
 }
 
 /// <summary>A port's own look in place of the hub's.</summary>
 public sealed class LianLiPortLighting
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public LianLiEffectSettings Whole { get; set; } = new();
     /// <summary>The port's rings play these instead of <see cref="Whole"/>; both set or both null.</summary>
     public LianLiEffectSettings? InnerRing { get; set; }
@@ -2408,6 +2758,9 @@ public sealed class LianLiPortLighting
 
 public sealed class TlLightingSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Mode { get; set; } = "rainbow";
     public int Speed { get; set; } = 2;
     public int Direction { get; set; } = 0;
@@ -2424,6 +2777,9 @@ public sealed class TlLightingSettings
 
 public sealed class StrimerLightingSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Mode { get; set; } = "rainbow";
     /// <summary>Last mode other than the Lighting page one, restored when Lighting page control is turned off.</summary>
     public string? EffectMode { get; set; }
@@ -2445,6 +2801,9 @@ public sealed class StrimerLightingSettings
 /// <summary>The effect one cable or port plays in place of the shared one.</summary>
 public sealed class StrimerTargetLook
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Mode { get; set; } = "rainbow";
     public int Direction { get; set; }
     public int Brightness { get; set; } = 4;
@@ -2455,6 +2814,9 @@ public sealed class StrimerTargetLook
 /// <summary>The HydroShift II pump ring: "canvas" follows the Lighting page, any other mode is a ring effect the pump head plays on its own.</summary>
 public sealed class HydroShift2LightingSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public const string CanvasMode = "canvas";
 
     public string Mode { get; set; } = "rainbow";
@@ -2471,8 +2833,13 @@ public sealed class HydroShift2LightingSettings
 }
 
 /// <summary>The HydroShift II OLED Curved head position Nexus last drove; the motors have no position readback.</summary>
-public sealed class HydroShift2CurveSettings
+public sealed class HydroShift2CurveSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "offlineClock");
+
     /// <summary>Degrees.</summary>
     public int Tilt { get; set; }
     /// <summary>0 is the middle of the slide's range.</summary>
@@ -2502,6 +2869,9 @@ public sealed class HydroShift2CurveSettings
 /// <summary>One hardware-monitor widget: the sensor it shows and the label sent to the panel.</summary>
 public sealed class GlacialLcdSlot
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Monitoring category ("cpu", "gpu", "motherboard"); empty falls back to the slot's default sensor.</summary>
     public string Category { get; set; } = "";
 
@@ -2511,7 +2881,7 @@ public sealed class GlacialLcdSlot
     /// <summary>Label text. Empty uses the sensor's own name.</summary>
     public string Label { get; set; } = "";
 
-    public GlacialLcdSlot Copy() => new() { Category = Category, Sensor = Sensor, Label = Label };
+    public GlacialLcdSlot Copy() => new() { Category = Category, Sensor = Sensor, Label = Label, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData) };
 }
 
 /// <summary>
@@ -2521,6 +2891,9 @@ public sealed class GlacialLcdSlot
 /// </summary>
 public sealed class GlacialLcdSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public const string ModeStatic = "static";
     public const string ModeAnimated = "animated";
     public const string ModeMonitor = "monitor";
@@ -2568,6 +2941,7 @@ public sealed class GlacialLcdSettings
     public GlacialLcdSettings Copy()
     {
         var copy = (GlacialLcdSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
         copy.Mode = Mode ?? ModeAnimated;
         copy.Slots = new List<GlacialLcdSlot>();
         var defaults = DefaultSlots();
@@ -2576,7 +2950,7 @@ public sealed class GlacialLcdSettings
             var slot = Slots is not null && i < Slots.Count ? Slots[i] : null;
             copy.Slots.Add(slot is null
                 ? defaults[i]
-                : new GlacialLcdSlot { Category = slot.Category ?? "", Sensor = slot.Sensor ?? "", Label = slot.Label ?? "" });
+                : new GlacialLcdSlot { Category = slot.Category ?? "", Sensor = slot.Sensor ?? "", Label = slot.Label ?? "", ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(slot.ExtensionData) });
         }
         return copy;
     }
@@ -2585,6 +2959,9 @@ public sealed class GlacialLcdSettings
 /// <summary>What the ROG Ryujin III Extreme's screen is set to, as Nexus last sent it.</summary>
 public sealed class RyujinDisplaySettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Armoury Crate's default, and the value assumed until the user changes it.</summary>
     public int Brightness { get; set; } = Nexus.Service.Peripherals.Ryujin.RyujinMonitorProtocol.DefaultBrightness;
 
@@ -2619,6 +2996,9 @@ public sealed class RyujinDisplaySettings
 /// <summary>A picture or GIF uploaded to the Mystique screen from this PC.</summary>
 public sealed class DeepCoolMystiqueMediaItem
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public const string KindPicture = "picture";
     public const string KindGif = "gif";
 
@@ -2636,18 +3016,21 @@ public sealed class DeepCoolMystiqueMediaItem
     /// <summary>The crop the item was last encoded with, in <see cref="Nexus.Service.Media.CropRect"/> text form; empty for the whole frame.</summary>
     public string Crop { get; set; } = "";
 
-    public DeepCoolMystiqueMediaItem Copy() => new() { Kind = Kind ?? KindPicture, Id = Id ?? "", Name = Name ?? "", Ext = Ext ?? "", Crop = Crop ?? "" };
+    public DeepCoolMystiqueMediaItem Copy() => new() { Kind = Kind ?? KindPicture, Id = Id ?? "", Name = Name ?? "", Ext = Ext ?? "", Crop = Crop ?? "", ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData) };
 }
 
 /// <summary>A motherboard or cooler sensor picked to feed one of the Mystique's RPM readouts.</summary>
 public sealed class DeepCoolMystiqueSensorPick
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Monitoring category; empty selects the automatic pick.</summary>
     public string Category { get; set; } = "";
 
     public string Sensor { get; set; } = "";
 
-    public DeepCoolMystiqueSensorPick Copy() => new() { Category = Category ?? "", Sensor = Sensor ?? "" };
+    public DeepCoolMystiqueSensorPick Copy() => new() { Category = Category ?? "", Sensor = Sensor ?? "", ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData) };
 }
 
 /// <summary>
@@ -2655,8 +3038,13 @@ public sealed class DeepCoolMystiqueSensorPick
 /// written only after the user has changed something in it; a group the user never touched
 /// keeps whatever the screen already holds.
 /// </summary>
-public sealed class DeepCoolMystiqueSettings
+public sealed class DeepCoolMystiqueSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pictureIds", "quietSinceFormat");
+
     public const string ModeMonitor = "monitor";
     public const string ModeMedia = "media";
     public const string ModeRecording = "recording";
@@ -2771,6 +3159,7 @@ public sealed class DeepCoolMystiqueSettings
     public DeepCoolMystiqueSettings Copy()
     {
         var copy = (DeepCoolMystiqueSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
         copy.Mode = Mode ?? ModeMonitor;
         copy.Readout = Readout ?? ReadoutTemperature;
         copy.ReadoutStyle = ReadoutStyle ?? StyleNormal;
@@ -2796,6 +3185,9 @@ public sealed class DeepCoolMystiqueSettings
 
 public sealed class Galahad2LightingSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Mode { get; set; } = "canvas";
     /// <summary>Last mode other than the Lighting page one, restored when Lighting page control is turned off.</summary>
     public string? EffectMode { get; set; }
@@ -2809,6 +3201,9 @@ public sealed class Galahad2LightingSettings
 
 public sealed class AsiahorseUmbraSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>"nexus" streams the lighting engine, "firmware" runs a device effect, "argbInput" passes the ARGB input header through.</summary>
     public string Source { get; set; } = "nexus";
     public bool LightOn { get; set; } = true;
@@ -2824,6 +3219,9 @@ public sealed class AsiahorseUmbraSettings
 
 public sealed class UmbraEffectGroupSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Effect { get; set; } = "rainbow";
     /// <summary>Last values per effect key, so switching back restores them.</summary>
     public Dictionary<string, UmbraEffectValues> Values { get; set; } = new();
@@ -2831,6 +3229,9 @@ public sealed class UmbraEffectGroupSettings
 
 public sealed class UmbraEffectValues
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Speed { get; set; } = 3;
     public int Brightness { get; set; } = 3;
     public string Direction { get; set; } = "forward";
@@ -2839,6 +3240,9 @@ public sealed class UmbraEffectValues
 
 public sealed class NollieSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Standalone lighting per controller, keyed by controller id. Absent = <see cref="NollieStandaloneSettings"/>'s defaults.</summary>
     public Dictionary<string, NollieStandaloneSettings> Standalone { get; set; } = new();
 }
@@ -2849,6 +3253,9 @@ public sealed class NollieSettings
 /// </summary>
 public sealed class NollieStandaloneSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public const string ModeStatic = "static";
     public const string ModeBuiltIn = "builtin";
 
@@ -2860,6 +3267,9 @@ public sealed class NollieStandaloneSettings
 
 public sealed class CorsairSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Put the LCD dark while the PC is locked and restore <see cref="LcdBrightness"/> on unlock; the stored brightness is never changed.</summary>
     public bool SleepWhenLocked { get; set; } = true;
     public string? LcdSelectedMediaId { get; set; }
@@ -2882,12 +3292,18 @@ public sealed class CorsairSettings
 /// </summary>
 public sealed class HubCompositionSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Mirror { get; set; }
     public bool CombineRings { get; set; }
 }
 
 public sealed class AuthSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Token { get; set; } = "";
     public List<PanelPhoneSessionToken> PanelPhoneSessions { get; set; } = new();
     /// <summary>
@@ -2937,6 +3353,9 @@ public sealed class AuthSettings
 /// </summary>
 public sealed class CloudAccountRecord
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string AccountId { get; set; } = "";
     public string Email { get; set; } = "";
     public string Username { get; set; } = "";
@@ -2961,6 +3380,9 @@ public sealed class CloudAccountRecord
 /// </summary>
 public sealed class CloudProfileSyncRecord
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Revision { get; set; }
     public string LastSyncedAt { get; set; } = "";
     public string LastSyncedHash { get; set; } = "";
@@ -2974,6 +3396,9 @@ public sealed class CloudProfileSyncRecord
 
 public sealed class PairBroadcastSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>"never" | "always" | "until"</summary>
     public string Mode { get; set; } = "always";
 
@@ -2988,6 +3413,9 @@ public sealed class PairBroadcastSettings
 
 public sealed class SentrySettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>True while Sentry is waiting for input on a locked PC. Survives restarts; an unlock clears it.</summary>
     public bool Armed { get; set; }
 
@@ -2998,6 +3426,9 @@ public sealed class SentrySettings
 /// <summary>See <see cref="NexusSettings.LogitechSpeaker"/>.</summary>
 public sealed class LogitechSpeakerSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>The subwoofer level (0-100) last set from Nexus; null until then, so a level set elsewhere is left alone.</summary>
     public int? SubwooferLevel { get; set; }
     /// <summary>The preset the current EQ bands came from; null once a band was moved by hand.</summary>
@@ -3008,6 +3439,9 @@ public sealed class LogitechSpeakerSettings
 /// <summary>A named ten-band EQ, dB per band.</summary>
 public sealed class LogitechEqPreset
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Name { get; set; } = "";
     public List<float> Bands { get; set; } = new();
 }
@@ -3015,6 +3449,9 @@ public sealed class LogitechEqPreset
 /// <summary>Where a phone's Sentry alerts are pushed, as the phone's panel page registered it. Title and body are already translated; <c>{pc}</c> is filled at send time.</summary>
 public sealed class PanelPhonePushTarget
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Platform { get; set; } = "";
     public string Token { get; set; } = "";
     public string Environment { get; set; } = "";
@@ -3024,6 +3461,9 @@ public sealed class PanelPhonePushTarget
 
 public sealed class PanelPhoneSessionToken
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Push target for Sentry alerts. Lives and dies with the session: unpair and revoke remove the record, and this with it.</summary>
     public PanelPhonePushTarget? PushTarget { get; set; }
 
@@ -3080,6 +3520,9 @@ public sealed class PanelPhoneSessionToken
 /// <summary>RGBA color used in firmware lighting + animations. Bytes for RGB, double for A (0..1).</summary>
 public sealed class RgbaColor
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public byte R { get; set; }
     public byte G { get; set; }
     public byte B { get; set; }
@@ -3089,8 +3532,13 @@ public sealed class RgbaColor
 /// <summary>
 /// OTA self-update preferences. Adding fields is schema-safe; no SchemaVersion bump needed.
 /// </summary>
-public sealed class UpdateSettings
+public sealed class UpdateSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "autoUpdateDisabled");
+
     /// <summary>
     /// Auto-update behavior: "notify" (detect only), "download" (stage but don't install),
     /// "always" (download and install automatically). Default "always".
@@ -3120,6 +3568,9 @@ public sealed class UpdateSettings
 /// <summary>ROG Astral Power Detector settings; also the wire shape of the Astral state's settings. Limits are fixed, a ROG Equalizer cable raises them. Both shutdowns are off until the user turns them on.</summary>
 public sealed class AstralSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Alerts { get; set; } = true;
     public bool Equalizer { get; set; }
     public bool OvercurrentShutdown { get; set; }
@@ -3142,6 +3593,9 @@ public sealed class AstralSettingsPatch
 /// <summary>One card's Level Sense calibration: smoothed X, Y and Z angles in degrees and when it was taken (Unix ms).</summary>
 public sealed class AstralCalibration
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public float X { get; set; }
     public float Y { get; set; }
     public float Z { get; set; }

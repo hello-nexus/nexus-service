@@ -1444,6 +1444,7 @@ public sealed partial class ProfileManager : IDisposable
             PanelDevices = source.PanelDevices,
             PrimaryProfileId = source.PrimaryProfileId,
             SharedCategories = source.SharedCategories,
+            ExtensionData = UnknownFields.Clone(source.ExtensionData),
         };
     }
 
