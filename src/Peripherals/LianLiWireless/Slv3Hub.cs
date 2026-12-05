@@ -3166,7 +3166,6 @@ public sealed partial class Slv3Hub : IDisposable
 
     private void BeginRxBusySpellLocked(long nowMs, byte[] reply)
     {
-        _stallEpoch++;
         _firstBusyReply = reply;
         Volatile.Write(ref _rxBusySinceMs, nowMs);
         _rxBusySpellLogged = false;
@@ -3204,8 +3203,12 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return;
         }
-        _stallEpoch++;
         var nowMs = _nowMs();
+        // A short spell is the RX's own periodic gap; only one long enough to ease the TX interrupts a mismatch window.
+        if (nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
+        {
+            _stallEpoch++;
+        }
         // Reverts during a spell are invisible, so a spell long enough to ease the TX ends with every window re-uploaded.
         if (replay && nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
         {
@@ -3226,8 +3229,12 @@ public sealed partial class Slv3Hub : IDisposable
     private bool HandleGetDevFailureLocked()
     {
         AgeChainsLocked(_nowMs());
-        _stallEpoch++;
         _rxFailStreak++;
+        // A lone failure is below the reset streak and does not interrupt a window; a run does.
+        if (_rxFailStreak >= 2)
+        {
+            _stallEpoch++;
+        }
         if (_rxFailStreak < RxFailStreakForReset)
         {
             // Transient: keep the last-known list and let the next tick retry.

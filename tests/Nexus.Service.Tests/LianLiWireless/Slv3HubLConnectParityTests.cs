@@ -381,11 +381,36 @@ public partial class Slv3HubTests
         fan.RxType = 7;
         Ticks(hub, 1);
         rx.BusyReads = true;
+        Ticks(hub, 1);
         clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs + 2_000);
         Ticks(hub, 1);
         rx.BusyReads = false;
 
         AssertWindowRestartsAfterStall(hub, tx, clock);
+    }
+
+    [Fact]
+    public void Scattered_single_busy_replies_and_single_failures_do_not_keep_a_steady_mismatch_from_binding()
+    {
+        var (hub, tx, rx, fan, clock) = StrandedWithRx();
+
+        fan.RxType = 7;
+        Ticks(hub, 1);
+        long elapsed = 0;
+        for (var poll = 0; poll < 16; poll++)
+        {
+            rx.BusyReads = poll % 4 == 1;
+            rx.FailReads = poll % 4 == 3;
+            clock.AdvanceMs(1_000);
+            elapsed += 1_000;
+            Ticks(hub, 1);
+            if (elapsed < Slv3Hub.BindMismatchWindowMs)
+            {
+                Assert.Empty(AllBindFrames(tx));
+            }
+        }
+
+        Assert.NotEmpty(AllBindFrames(tx));
     }
 
     [Fact]
