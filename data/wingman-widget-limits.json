@@ -4,7 +4,6 @@
   "sdkVersion": "0.8.0",
   "idPrefix": "local.wingman.",
   "sizes": [
-    "1x1",
     "2x2",
     "4x2",
     "4x4"

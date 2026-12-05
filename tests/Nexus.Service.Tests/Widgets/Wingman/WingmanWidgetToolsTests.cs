@@ -70,6 +70,26 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task Create_and_update_refuse_a_single_cell_size_and_never_offer_it()
+    {
+        var args = (Dictionary<string, object?>)CreateArgs();
+        args["sizes"] = new[] { "1x1", "2x2" };
+        var refused = await Call("create_widget", args);
+        Assert.True(refused.IsError);
+        Assert.Contains("1x1", refused.Text);
+        Assert.Contains("2x2, 4x2, 4x4", refused.Text);
+        Assert.Empty(_store.Entries());
+
+        Assert.False((await Call("create_widget", CreateArgs())).IsError);
+        var update = await Call("update_widget", new { id = "local.wingman.cpu-chart", sizes = new[] { "1x1" } });
+        Assert.True(update.IsError);
+        Assert.Contains("1x1", update.Text);
+
+        Assert.DoesNotContain("1x1", Tool("create_widget").InputSchemaJson);
+        Assert.DoesNotContain("1x1", Tool("update_widget").InputSchemaJson);
+    }
+
+    [Fact]
     public async Task Create_installs_without_placing_and_reports_the_id_first()
     {
         var result = await Call("create_widget", CreateArgs());
