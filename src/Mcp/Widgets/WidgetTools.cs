@@ -266,7 +266,7 @@ public sealed class GetWidgetAuthoringGuideTool : WidgetToolBase
     {
         get
         {
-            var names = string.Join(",", WingmanWidgetLimits.GuideSections.Select(s => JsonSerializer.Serialize(s.Name)));
+            var names = string.Join(",", WingmanWidgetLimits.GuideSections.Select(s => "\"" + JsonEncodedText.Encode(s.Name) + "\""));
             return "{\"type\":\"object\",\"properties\":{\"section\":{\"type\":\"string\",\"enum\":[" + names + "],\"description\":\"Optional. One extra section named in the core guide. Omit it for the core.\"}},\"additionalProperties\":false}";
         }
     }
