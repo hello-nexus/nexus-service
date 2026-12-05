@@ -388,15 +388,22 @@ public class PerfOverlayFeedTests
     }
 
     [Fact]
-    public void The_preferred_gpu_drives_the_gpu_metrics_and_the_gpu_category()
+    public void A_preferred_gpu_change_moves_the_gpu_metrics_their_availability_and_the_gpu_category()
     {
-        var sensors = new StubSensorProvider { Gpus = { Gpu("d", "RTX 4080", false, 60), Gpu("d2", "RTX 3060", false, 40) } };
+        var d = Gpu("d", "RTX 4080", false, 60);
+        d.Sensors.Add(new HardwareSensor { Id = "d/fan", Type = "Fan", Name = "GPU Fan", Value = 1200 });
+        var sensors = new StubSensorProvider { Gpus = { d, Gpu("d2", "RTX 3060", false, 40) } };
         var store = new Store();
         var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
-        store.Update(s => s.Cooling.PreferredGpuId = "RTX 3060");
         Show(store, "gpu.temp");
+        Assert.Equal(60, feed.Read().Items.Single().V);
+        Assert.True(feed.ReadSources().Metrics.Single(m => m.Metric == "gpu.fan").Available);
+
+        store.Update(s => s.Cooling.PreferredGpuId = "RTX 3060");
         Assert.Equal(40, feed.Read().Items.Single().V);
         var sources = feed.ReadSources();
+        Assert.False(sources.Metrics.Single(m => m.Metric == "gpu.fan").Available);
+        Assert.Null(sources.Metrics.Single(m => m.Metric == "gpu.fan").ResolvedName);
         Assert.Equal("gpu", sources.Hardware.Single(h => h.Id == "gpu:d2").Kind);
         Assert.Equal("gpu2", sources.Hardware.Single(h => h.Id == "gpu:d").Kind);
         Assert.Equal("d2/temp", sources.Hardware.Single(h => h.Kind == "gpu").Sensors.Single().Id);

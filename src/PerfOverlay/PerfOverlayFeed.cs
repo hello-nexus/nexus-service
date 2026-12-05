@@ -291,31 +291,34 @@ public sealed class PerfOverlayFeed
     private readonly object _availabilityGate = new();
     private Dictionary<string, bool>? _availability;
     private long _availabilityAtMs;
+    private string? _availabilityGpu;
 
-    /// <summary>Whether this machine's sensors supply each catalog metric, cached for a minute: the settings reads would otherwise poll hardware on every edit.</summary>
+    /// <summary>Whether this machine's sensors supply each catalog metric, cached for a minute per preferred GPU: the settings reads would otherwise poll hardware on every edit.</summary>
     public IReadOnlyDictionary<string, bool> Availability()
     {
         var now = Environment.TickCount64;
+        var preferred = PreferredGpu();
         lock (_availabilityGate)
         {
-            if (_availability is not null && now - _availabilityAtMs < AvailabilityTtlMs)
+            if (_availability is not null && now - _availabilityAtMs < AvailabilityTtlMs && _availabilityGpu == preferred)
                 return _availability;
         }
-        var map = ReadAvailability();
+        var map = ReadAvailability(preferred);
         lock (_availabilityGate)
         {
             _availability = map;
             _availabilityAtMs = now;
+            _availabilityGpu = preferred;
         }
         return map;
     }
 
-    private Dictionary<string, bool> ReadAvailability()
+    private Dictionary<string, bool> ReadAvailability(string? preferredGpu)
     {
         var map = new Dictionary<string, bool>(StringComparer.Ordinal);
         try
         {
-            var gpu = PerfOverlayGpu.Primary(_sensors.GetGpus(), PreferredGpu());
+            var gpu = PerfOverlayGpu.Primary(_sensors.GetGpus(), preferredGpu);
             var sources = new PerfOverlayReadings.Sources(_sensors.GetCpuSensors(), gpu?.Sensors, _sensors.GetMemorySensors(), default, default);
             foreach (var metric in PerfOverlayCatalog.All)
             {
