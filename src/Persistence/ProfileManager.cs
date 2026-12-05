@@ -11,6 +11,15 @@ using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Persistence;
 
+/// <summary>Thrown by SwitchProfile when the target's file cannot be read at all; nothing is changed, so the file stays as it is.</summary>
+public sealed class ProfileUnreadableException : InvalidOperationException
+{
+    public ProfileUnreadableException(string profileId)
+        : base($"The file of profile '{profileId}' could not be read.")
+    {
+    }
+}
+
 /// <summary>Thrown by CreateProfile/RenameProfile/ImportProfile when the target name (trimmed, case-insensitive) collides with a different profile.</summary>
 public sealed class ProfileNameConflictException : Exception
 {
@@ -60,17 +69,10 @@ public sealed partial class ProfileManager : IDisposable
         lock (_lock)
         {
             var manifestPath = ManifestPath();
+            var manifestDamaged = false;
             if (File.Exists(manifestPath))
             {
-                try
-                {
-                    var json = File.ReadAllText(manifestPath);
-                    _manifest = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileManifest) ?? new ProfileManifest();
-                }
-                catch
-                {
-                    _manifest = new ProfileManifest();
-                }
+                _manifest = LoadManifest(manifestPath, out manifestDamaged);
             }
 
             if (_manifest.Profiles.Count == 0)
@@ -85,6 +87,10 @@ public sealed partial class ProfileManager : IDisposable
                      _manifest.Profiles.All(p => p.Id != _manifest.ActiveProfileId))
             {
                 _manifest.ActiveProfileId = _manifest.Profiles[0].Id;
+                SaveManifest();
+            }
+            else if (manifestDamaged)
+            {
                 SaveManifest();
             }
 
@@ -133,6 +139,93 @@ public sealed partial class ProfileManager : IDisposable
                 periodMs: ProfileFlushIntervalMs,
                 jitterMs: ProfileFlushJitterMs,
                 FlushIfDirty);
+        }
+    }
+
+    /// <summary>
+    /// Reads profiles.json. A file that does not read in full keeps its original aside, and the manifest is rebuilt from
+    /// the entries that did read plus every profile file found on disk, so a bad manifest never orphans a profile.
+    /// </summary>
+    private ProfileManifest LoadManifest(string manifestPath, out bool damaged)
+    {
+        string? json = null;
+        TolerantParse<ProfileManifest>? parsed = null;
+        try
+        {
+            json = File.ReadAllText(manifestPath);
+            parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.ProfileManifest);
+        }
+        catch (IOException) { /* treated as unreadable below */ }
+        catch (UnauthorizedAccessException) { }
+
+        if (parsed is { Failures.Count: 0 })
+        {
+            damaged = false;
+            return parsed.Value;
+        }
+
+        damaged = true;
+        if (json is not null)
+        {
+            LoadProblems.Report(manifestPath, json, parsed?.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList() ?? []);
+        }
+        var manifest = parsed?.Value ?? new ProfileManifest();
+        if (parsed?.Failures.FirstOrDefault(f => f.Name == "profiles") is { } badList)
+        {
+            SalvageEntries(manifest, badList.Raw);
+        }
+        AddProfilesFoundOnDisk(manifest);
+        if (manifest.Profiles.All(p => p.Id != manifest.ActiveProfileId))
+        {
+            var primary = _store.Load().PrimaryProfileId;
+            manifest.ActiveProfileId = manifest.Profiles.Any(p => p.Id == primary) ? primary! : "";
+        }
+        return manifest;
+    }
+
+    /// <summary>Adds the entries of a profile list that did not deserialize as a whole, each read on its own.</summary>
+    private static void SalvageEntries(ProfileManifest manifest, string rawList)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawList);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+            foreach (var element in doc.RootElement.EnumerateArray())
+            {
+                try
+                {
+                    if (element.Deserialize(PersistenceJsonContext.Default.ProfileEntry) is { Id.Length: > 0 } entry
+                        && manifest.Profiles.All(p => p.Id != entry.Id))
+                    {
+                        manifest.Profiles.Add(entry);
+                    }
+                }
+                catch (Exception)
+                {
+                    // An entry that does not read is found again from its file below.
+                }
+            }
+        }
+        catch (JsonException) { }
+    }
+
+    private void AddProfilesFoundOnDisk(ProfileManifest manifest)
+    {
+        const string Prefix = "profile-";
+        const string Suffix = ".json";
+        foreach (var file in Directory.GetFiles(_dataDir, Prefix + "*" + Suffix).OrderBy(File.GetLastWriteTimeUtc))
+        {
+            var name = Path.GetFileName(file);
+            var id = name[Prefix.Length..^Suffix.Length];
+            if (id.Length == 0 || manifest.Profiles.Any(p => p.Id == id))
+            {
+                continue;
+            }
+            var stamp = File.GetLastWriteTimeUtc(file).ToString("o");
+            manifest.Profiles.Add(new ProfileEntry { Id = id, Name = "Recovered " + id, CreatedAt = stamp, UpdatedAt = stamp });
         }
     }
 
@@ -186,7 +279,7 @@ public sealed partial class ProfileManager : IDisposable
                             // Presets saved before WidgetSize joined them take the record's, so loading one
                             // keeps the size its layout was built for.
                             PanelProfileData.BackfillPresetWidgetSize(file);
-                            WriteAtomic(ProfileFilePath(p.Id), JsonSerializer.Serialize(file, PersistenceJsonContext.Default.NexusSettings));
+                            WriteProfile(ProfileFilePath(p.Id), file);
                         }
                     });
                 }
@@ -507,6 +600,12 @@ public sealed partial class ProfileManager : IDisposable
             var entry = _manifest.Profiles.FirstOrDefault(p => p.Id == profileId)
                         ?? throw new KeyNotFoundException("Profile not found.");
 
+            // A file that cannot be read at all is left as it is and the active profile stays, instead of being replaced by defaults.
+            if (TryReadProfile(ProfileFilePath(profileId), out _) == ProfileRead.Unreadable)
+            {
+                throw new ProfileUnreadableException(profileId);
+            }
+
             FlushActiveProfile();
             LoadProfileIntoSettings(profileId);
 
@@ -547,15 +646,13 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             var filePath = ProfileFilePath(profileId);
-            if (!File.Exists(filePath))
+            if (TryReadProfile(filePath, out var settings) != ProfileRead.Ok)
             {
                 return null;
             }
 
             try
             {
-                var json = File.ReadAllText(filePath);
-                var settings = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
                 Nexus.Service.Lighting.PinMigration.Apply(settings);
                 Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(settings);
                 Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(settings, _store.Load().UsbMonitorPanelPairs);
@@ -1279,7 +1376,7 @@ public sealed partial class ProfileManager : IDisposable
                 }
                 if (changed)
                 {
-                    WriteAtomic(ProfileFilePath(entry.Id), JsonSerializer.Serialize(file, PersistenceJsonContext.Default.NexusSettings));
+                    WriteProfile(ProfileFilePath(entry.Id), file);
                 }
             }
         }
@@ -1336,27 +1433,71 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Returns the raw deserialized contents of a profile file, or null if missing/corrupt. Used by sharing-aware load and copy paths.</summary>
     private NexusSettings? ReadProfileFile(string profileId)
     {
-        var path = ProfileFilePath(profileId);
-        if (!File.Exists(path))
+        if (TryReadProfile(ProfileFilePath(profileId), out var data) != ProfileRead.Ok)
         {
             return null;
         }
         try
         {
-            var json = File.ReadAllText(path);
-            var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
             // Profile files never pass through JsonConfigStore.Load, so a
             // pre-pin file is folded into pins here (a no-op once migrated).
             Nexus.Service.Lighting.PinMigration.Apply(data);
             Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
             Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(data, _store.Load().UsbMonitorPanelPairs);
             Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(data, _store.Load().Ui.LightingDashboardMode);
+            data!.Unread?.EnsureBaselines(data);
             return data;
         }
         catch
         {
             return null;
         }
+    }
+
+    private enum ProfileRead { Missing, Unreadable, Ok }
+
+    /// <summary>
+    /// Reads a profile file section by section. <see cref="ProfileRead.Unreadable"/> is a file that exists but is not a
+    /// JSON object (or cannot be opened): callers must not write it, since the write would replace what is there. A file
+    /// with some bad sections is <see cref="ProfileRead.Ok"/> with those sections kept in <see cref="NexusSettings.Unread"/>.
+    /// </summary>
+    private static ProfileRead TryReadProfile(string path, out NexusSettings? data)
+    {
+        data = null;
+        if (!File.Exists(path))
+        {
+            return ProfileRead.Missing;
+        }
+        string json;
+        try
+        {
+            json = File.ReadAllText(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ProfileRead.Unreadable;
+        }
+        var parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.NexusSettings);
+        if (parsed is null)
+        {
+            LoadProblems.Report(path, json, []);
+            return ProfileRead.Unreadable;
+        }
+        data = parsed.Value;
+        if (parsed.Failures.Count > 0)
+        {
+            data.Unread = UnreadSections.From(parsed.Failures);
+            LoadProblems.Report(path, json, parsed.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList());
+        }
+        return ProfileRead.Ok;
+    }
+
+    /// <summary>Writes a profile document, keeping the sections of it that could not be read exactly as the file had them.</summary>
+    private static void WriteProfile(string path, NexusSettings data)
+    {
+        var json = PersistedJson.Serialize(data);
+        WriteAtomic(path, json);
+        LoadProblems.NoteWritten(path, json);
     }
 
     /// <summary>Moves a profile file's stored keeb brightness from the old default to the new one, rewriting the file only when it changed.</summary>
@@ -1367,18 +1508,18 @@ public sealed partial class ProfileManager : IDisposable
         {
             return;
         }
-        WriteAtomic(ProfileFilePath(profileId), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
+        WriteProfile(ProfileFilePath(profileId), data);
     }
 
     /// <summary>Folds the workstation's recorded keys zone factor into a profile file's keeb firmware level, rewriting the file only when it changed.</summary>
     private void MigrateProfileKeebSharedBrightness(string profileId, int factorPercent)
     {
         var data = ReadProfileFile(profileId);
-        if (!KeebSharedBrightness.ApplyProfile(data, factorPercent))
+        if (data is null || !KeebSharedBrightness.ApplyProfile(data, factorPercent))
         {
             return;
         }
-        WriteAtomic(ProfileFilePath(profileId), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
+        WriteProfile(ProfileFilePath(profileId), data);
     }
 
     /// <summary>Reads the on-disk profile file, applies the named categories from <paramref name="source"/> via <see cref="ProfileSharing.ApplyCategory"/>, and writes it back atomically. Used to mirror shared-category writes to the Primary, and to propagate values when sharing is turned off.</summary>
@@ -1386,28 +1527,24 @@ public sealed partial class ProfileManager : IDisposable
     {
         var path = ProfileFilePath(profileId);
         NexusSettings target;
-        if (File.Exists(path))
+        switch (TryReadProfile(path, out var existing))
         {
-            try
-            {
-                var migrated = File.ReadAllText(path);
-                target = JsonSerializer.Deserialize(migrated, PersistenceJsonContext.Default.NexusSettings)
-                         ?? new NexusSettings();
-            }
-            catch
-            {
+            // A file that cannot be read is never replaced by defaults plus the categories.
+            case ProfileRead.Unreadable:
+                return;
+            case ProfileRead.Ok:
+                target = existing!;
+                break;
+            default:
                 target = new NexusSettings();
-            }
-        }
-        else
-        {
-            target = new NexusSettings();
+                break;
         }
         // The file is rewritten stamped current, so its untouched categories must be shifted first.
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(target);
         Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(target, _store.Load().UsbMonitorPanelPairs);
         Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(target, _store.Load().Ui.LightingDashboardMode);
         KeebSharedBrightness.ApplyProfile(target, _store.Load().KeebSharedBrightnessFoldPercent);
+        target.Unread?.EnsureBaselines(target);
 
         foreach (var cat in ProfileSharing.InAllOrder(categories))
         {
@@ -1422,8 +1559,7 @@ public sealed partial class ProfileManager : IDisposable
         target.SharedCategories = new List<string>();
         target.AiIntegration = new AiIntegrationSettings();
 
-        var json = JsonSerializer.Serialize(target, PersistenceJsonContext.Default.NexusSettings);
-        WriteAtomic(path, json);
+        WriteProfile(path, target);
     }
 
 
@@ -1452,6 +1588,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         var json = JsonSerializer.Serialize(_manifest, PersistenceJsonContext.Default.ProfileManifest);
         WriteAtomic(ManifestPath(), json);
+        LoadProblems.NoteWritten(ManifestPath(), json);
     }
 
     private static void WriteAtomic(string path, string content)

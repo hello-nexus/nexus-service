@@ -172,6 +172,10 @@ public static class ProfileRoutes
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
             }
+            catch (ProfileUnreadableException)
+            {
+                return Results.Conflict(ApiResponse.Fail("profile_unreadable"));
+            }
         });
 
         app.MapPost("/profiles/{id}/rename", (string id, RenameProfileBody body, ProfileManager pm) =>

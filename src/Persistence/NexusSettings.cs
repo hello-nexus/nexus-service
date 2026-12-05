@@ -20,6 +20,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
     /// <summary>Keys this build retired; a file that still carries one is not kept as unknown.</summary>
     void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => UnknownFields.Drop(ExtensionData, "streamedPanelFpsCap", "lcdUploadHashes", "deck", "gameSyncRemovedNotice");
 
+    /// <summary>Sections of the file this build could not read, written back as the file had them until the section is changed. Not part of the document: it never serializes, and a copy of the settings does not carry it.</summary>
+    internal UnreadSections? Unread { get; set; }
+
     /// <summary>
     /// Latest persisted-settings schema number. Bump in lockstep when adding
     /// a migration in <c>JsonConfigStore.Load()</c>. Lives as a constant so

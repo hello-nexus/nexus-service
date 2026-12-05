@@ -386,6 +386,8 @@ internal static class AppBootstrap
             rgbBridge.ZoneResizeApplied += () => PanelTopics.BroadcastLighting(muxHub);
         }
 
+        Nexus.Service.Persistence.LoadProblems.Changed += () => PanelTopics.BroadcastLoadProblems(muxHub);
+
         // The recovery poll loop can sign in after its dialog closed, so account changes are pushed.
         var cloudAccounts = app.Services.GetRequiredService<Nexus.Service.Cloud.CloudAccountService>();
         cloudAccounts.OnAccountActivated += _ => PanelTopics.BroadcastCloudAccounts(muxHub);

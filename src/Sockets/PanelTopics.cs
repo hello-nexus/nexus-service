@@ -155,6 +155,18 @@ public static class PanelTopics
         _ = hub.BroadcastTopicAsync(SensorAlerts, env);
     }
 
+    /// <summary>A settings, profile or profile-list file did not read in full, or the user dismissed the notice; subscribers refetch GET /system/load-problems.</summary>
+    public const string LoadProblems = "system/load-problems";
+
+    public static void BroadcastLoadProblems(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(LoadProblems))
+            return;
+        var frame = new Persistence.LoadProblemsChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(LoadProblems, frame, AppJsonContext.Default.LoadProblemsChangedFrame);
+        _ = hub.BroadcastTopicAsync(LoadProblems, env);
+    }
+
     public static void BroadcastCloudAccounts(MultiplexHub hub)
     {
         if (!hub.TopicHasSubscribers(CloudAccounts))

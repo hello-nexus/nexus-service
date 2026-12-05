@@ -1,0 +1,179 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using Nexus.Service.Platform;
+
+namespace Nexus.Service.Persistence;
+
+/// <summary>One persisted file this build could not read in full. An empty <see cref="Sections"/> means the whole file was unreadable; otherwise those top-level sections were reset to defaults. <see cref="KeptPath"/> is the copy of the original.</summary>
+public sealed class LoadProblem
+{
+    public string Id { get; set; } = "";
+    public string File { get; set; } = "";
+    public List<string> Sections { get; set; } = [];
+    public string? KeptPath { get; set; }
+    public long At { get; set; }
+
+    /// <summary>Full path of the file, so two data folders never share a problem. Not on the wire.</summary>
+    internal string Path { get; set; } = "";
+}
+
+public sealed class LoadProblemsResponse : Nexus.Service.Models.ApiResponse
+{
+    public List<LoadProblem> Problems { get; set; } = [];
+}
+
+/// <summary>Revision frame for the "system/load-problems" topic; subscribers refetch GET /system/load-problems.</summary>
+public sealed class LoadProblemsChangedFrame
+{
+    public long Revision { get; set; }
+}
+
+/// <summary>
+/// Keeps the original of any settings, profile or profile-list file that failed to load, as a stamped copy that is never
+/// overwritten (the newest few are kept), writes the warning line a support bundle shows, and records a problem the
+/// dashboard lists until the user dismisses it.
+/// </summary>
+public static class LoadProblems
+{
+    /// <summary>Copies of one file kept at a time.</summary>
+    internal const int KeepCopies = 5;
+
+    private static readonly object Gate = new();
+    private static readonly List<LoadProblem> Current = [];
+    // path -> hash of the content last reported, so a file read again every flush is reported once, and the file
+    // this build wrote back (with its unread sections kept) is not mistaken for a new failure.
+    private static readonly Dictionary<string, string> Seen = new(StringComparer.Ordinal);
+
+    /// <summary>Test seam for the copy's stamp.</summary>
+    internal static Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+
+    /// <summary>Raised after the list changed; the dashboard refetches.</summary>
+    public static event Action? Changed;
+
+    public static List<LoadProblem> Snapshot()
+    {
+        lock (Gate)
+        {
+            return Current.ToList();
+        }
+    }
+
+    public static void Dismiss(string? id = null)
+    {
+        lock (Gate)
+        {
+            if (Current.RemoveAll(p => id is null || p.Id == id) == 0)
+            {
+                return;
+            }
+        }
+        Changed?.Invoke();
+    }
+
+    /// <summary>Forgets everything; tests only.</summary>
+    internal static void Reset()
+    {
+        lock (Gate)
+        {
+            Current.Clear();
+            Seen.Clear();
+        }
+    }
+
+    /// <summary>Records that this build wrote <paramref name="content"/> to <paramref name="path"/>, so reading it back is not reported again.</summary>
+    internal static void NoteWritten(string path, string content)
+    {
+        lock (Gate)
+        {
+            if (Seen.ContainsKey(path))
+            {
+                Seen[path] = Hash(content);
+            }
+        }
+    }
+
+    /// <summary>Keeps <paramref name="path"/>'s current content aside, logs, and lists the problem. Empty <paramref name="sections"/> means the whole file was unreadable. Returns the copy's path, or null when this content was already reported or the copy failed.</summary>
+    internal static string? Report(string path, string content, IReadOnlyList<string> sections)
+    {
+        var hash = Hash(content);
+        lock (Gate)
+        {
+            if (Seen.TryGetValue(path, out var known) && known == hash)
+            {
+                return null;
+            }
+            Seen[path] = hash;
+        }
+
+        var kept = KeepCopy(path, content);
+        var file = Path.GetFileName(path);
+        var what = sections.Count == 0 ? "the whole file" : "section(s) " + string.Join(", ", sections);
+        ServiceLog.Warn($"[persistence] {file} could not be read in full; reset {what} to defaults and kept the original at {kept ?? "(no copy could be made)"}");
+
+        lock (Gate)
+        {
+            Current.RemoveAll(p => p.Path == path);
+            Current.Add(new LoadProblem
+            {
+                Id = Guid.NewGuid().ToString("N")[..8],
+                File = file,
+                Path = path,
+                Sections = sections.ToList(),
+                KeptPath = kept,
+                At = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            });
+        }
+        Changed?.Invoke();
+        return kept;
+    }
+
+    /// <summary>Writes <c>&lt;path&gt;.corrupt-&lt;stamp&gt;</c> without replacing anything, then drops the oldest beyond <see cref="KeepCopies"/>.</summary>
+    internal static string? KeepCopy(string path, string content)
+    {
+        try
+        {
+            // A restart that finds the same unreadable file again points at the copy it already has.
+            if (NewestCopy(path) is { } newest && File.ReadAllText(newest) == content)
+            {
+                return newest;
+            }
+            var stamp = UtcNow().ToString("yyyyMMdd-HHmmss");
+            var target = path + ".corrupt-" + stamp;
+            for (var n = 2; File.Exists(target); n++)
+            {
+                target = path + ".corrupt-" + stamp + "-" + n;
+            }
+            File.WriteAllText(target, content);
+            Prune(path);
+            return target;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[persistence] could not keep a copy of {Path.GetFileName(path)}: {ex.GetType().Name}: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>The kept copies of <paramref name="path"/>, oldest first. The stamp sorts by time, and a same-second repeat carries a numeric suffix that sorts after its original.</summary>
+    internal static List<string> Copies(string path) =>
+        Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt-*")
+            .OrderBy(f => f, StringComparer.Ordinal)
+            .ToList();
+
+    private static string? NewestCopy(string path) => Copies(path).LastOrDefault();
+
+    private static void Prune(string path)
+    {
+        var copies = Copies(path);
+        foreach (var old in copies.Take(Math.Max(0, copies.Count - KeepCopies)))
+        {
+            try { File.Delete(old); } catch { /* an old copy that cannot go stays until the next failure */ }
+        }
+    }
+
+    private static string Hash(string content) =>
+        Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)));
+}

@@ -34,7 +34,7 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         using var store = new JsonConfigStore(path);
         var s = store.Load().PerfOverlay;
 
-        Assert.False(File.Exists(path + ".corrupt"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt*"));
         Assert.True(s.Enabled);
         Assert.Equal("bottom-right", s.Corner);
         var normalized = Nexus.Service.PerfOverlay.PerfOverlayRules.Normalized(s);
@@ -113,7 +113,7 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         using var store = new JsonConfigStore(path);
         var settings = store.Load();
 
-        Assert.False(File.Exists(path + ".corrupt"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt*"));
         Assert.Equal("NVIDIA GeForce RTX 4080", settings.Cooling.PreferredGpuId);
         Assert.Equal("bottom-right", settings.PerfOverlay.Corner);
         Assert.Equal("network-in", Assert.Single(settings.PerfOverlay.Items!).Sensor);
