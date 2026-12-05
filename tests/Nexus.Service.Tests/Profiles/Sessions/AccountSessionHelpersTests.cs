@@ -24,6 +24,44 @@ public class AdminGroupMembershipTests
     }
 }
 
+public class AccountPickerAdminTests
+{
+    private const string Ann = "S-1-5-21-1-2-3-1001";
+    private static readonly HashSet<string> NoDirect = new();
+
+    [Fact]
+    public void Direct_member_is_admin_even_when_indirect_lookup_failed()
+    {
+        Assert.True(AdminGroupMembership.IsAdmin(Ann, new HashSet<string> { Ann }, null));
+    }
+
+    [Fact]
+    public void Nested_membership_through_a_group_counts()
+    {
+        Assert.True(AdminGroupMembership.IsAdmin(Ann, NoDirect, new[] { "S-1-5-32-545", "s-1-5-32-544" }));
+    }
+
+    [Fact]
+    public void Unresolved_indirect_list_falls_back_to_not_admin()
+    {
+        Assert.False(AdminGroupMembership.IsAdmin(Ann, NoDirect, null));
+    }
+
+    [Fact]
+    public void Resolved_list_without_administrators_is_not_admin()
+    {
+        Assert.False(AdminGroupMembership.IsAdmin(Ann, NoDirect, new[] { "S-1-5-32-545" }));
+    }
+
+    [Theory]
+    [InlineData("S-1-5-21-1-2-3-1001", true)]
+    [InlineData("S-1-12-1-1-2-3-4", false)]
+    public void Only_entra_accounts_skip_the_indirect_lookup(string sid, bool expected)
+    {
+        Assert.Equal(expected, AdminGroupMembership.CanResolveIndirect(sid));
+    }
+}
+
 public class AccountFilterTests
 {
     [Theory]

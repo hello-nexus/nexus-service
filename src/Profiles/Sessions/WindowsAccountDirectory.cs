@@ -19,6 +19,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
     private const string ProfileListPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     private const int FilterNormalAccount = 2;
     private const int AccountDisabled = 0x2;
+    private const int LgIncludeIndirect = 0x1;
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(15);
 
     private readonly object _gate = new();
@@ -90,7 +91,8 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
     private static AccountInfo Make(string sid, string name, HashSet<string> admins)
     {
         var slash = name.LastIndexOf('\\');
-        return new AccountInfo(sid, name, slash >= 0 ? name[(slash + 1)..] : name, admins.Contains(sid));
+        var indirect = !admins.Contains(sid) && AdminGroupMembership.CanResolveIndirect(sid) ? LocalGroupSids(name) : null;
+        return new AccountInfo(sid, name, slash >= 0 ? name[(slash + 1)..] : name, AdminGroupMembership.IsAdmin(sid, admins, indirect));
     }
 
     private static string? TrySid(string name)
@@ -131,6 +133,35 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
         return result;
     }
 
+    // Local groups of the account including nested ones (domain groups inside Administrators); null when the
+    // account or its domain controller cannot be queried.
+    private static List<string>? LocalGroupSids(string accountName)
+    {
+        try
+        {
+            if (NetUserGetLocalGroups(null, accountName, 0, LgIncludeIndirect, out var buf, -1, out var read, out _) != 0)
+            {
+                return null;
+            }
+            try
+            {
+                var sids = new List<string>(read);
+                for (var i = 0; i < read; i++)
+                {
+                    var name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(buf + i * IntPtr.Size));
+                    var sid = name is null ? null : TrySid(name);
+                    if (sid is not null)
+                    {
+                        sids.Add(sid);
+                    }
+                }
+                return sids;
+            }
+            finally { NetApiBufferFree(buf); }
+        }
+        catch { return null; }
+    }
+
     private static List<(string Name, bool Disabled)> LocalUsers()
     {
         var users = new List<(string, bool)>();
@@ -163,6 +194,9 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
 
     [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int NetLocalGroupGetMembers(string? serverName, string groupName, int level, out IntPtr buffer, int prefMaxLength, out int entriesRead, out int totalEntries, ref IntPtr resumeHandle);
+
+    [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int NetUserGetLocalGroups(string? serverName, string userName, int level, int flags, out IntPtr buffer, int prefMaxLength, out int entriesRead, out int totalEntries);
 
     [DllImport("netapi32.dll")]
     private static extern int NetApiBufferFree(IntPtr buffer);
