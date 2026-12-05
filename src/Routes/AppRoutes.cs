@@ -424,6 +424,12 @@ public static class AppRoutes
                 using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{body.AppId}\"");
                 enrichedArgs["__appId"] = appIdDoc.RootElement.Clone();
                 var result = await handler(services, enrichedArgs, ctx.RequestAborted);
+                // Work an action deferred until the app has its reply (a profile switch restarts the app).
+                var followUp = services.GetService<AppDispatchFollowUp>();
+                if (followUp is not null)
+                {
+                    ctx.Response.OnCompleted(followUp.RunAsync);
+                }
                 return Results.Json(new AppDispatchResponse { Ok = true, Result = result },
                     AppJsonContext.Default.AppDispatchResponse);
             }

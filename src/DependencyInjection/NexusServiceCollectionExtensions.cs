@@ -2856,6 +2856,8 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService<Nexus.Service.Store.StoreAppUpdater>();
         services.AddHostedService<Nexus.Service.Store.StoreRevocationWatcher>();
         services.AddSingleton<Nexus.Service.Widgets.AppCodeSessionService>();
+        services.AddSingleton<Nexus.Service.Widgets.AppActions.ProfileSwitcher>();
+        services.AddScoped<Nexus.Service.Widgets.AppDispatchFollowUp>();
         services.AddSingleton<Nexus.Service.Widgets.AppActionRegistry>(sp =>
         {
             var registry = new Nexus.Service.Widgets.AppActionRegistry();

@@ -427,6 +427,27 @@ public sealed class AudioMixerService : IDisposable
     {
         ApplyStickyToNewSessions();
         Broadcast();
+        BroadcastSessionChange();
+    }
+
+    private string _sessionSignature = "";
+
+    /// <summary>Pings the meter-free topic only when a strip appeared, vanished, or changed level, mute or activity.</summary>
+    private void BroadcastSessionChange()
+    {
+        if (!_hub.TopicHasSubscribers(PanelTopics.AudioSessions)) return;
+        var sb = new System.Text.StringBuilder();
+        foreach (var s in DefaultOutputSessions(_sessions.GetSessions()))
+        {
+            sb.Append(s.Id).Append('|').Append(s.Name).Append('|').Append(Math.Round(s.Volume, 2)).Append('|').Append(s.Muted).Append('|').Append(s.Active).Append(';');
+        }
+        var signature = sb.ToString();
+        lock (_lock)
+        {
+            if (signature == _sessionSignature) return;
+            _sessionSignature = signature;
+        }
+        PanelTopics.BroadcastAudioSessions(_hub);
     }
 
     private void ApplyStickyToNewSessions()

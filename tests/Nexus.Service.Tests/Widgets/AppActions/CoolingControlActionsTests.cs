@@ -349,7 +349,7 @@ public class CoolingControlActionsTests
 
         Assert.True(Ok(result));
         Assert.Equal(50, result!.Value.GetProperty("percent").GetInt32());
-        Assert.Equal("the device holds this fan at its own minimum", Message(result));
+        Assert.Equal("the device adjusted this speed", Message(result));
         Assert.Equal(50, rig.Store.Load().Cooling.ManualSpeeds[pump.Id]);
         Assert.Equal((0, 50), Assert.Single(transport.Writes)[0]);
     }
@@ -379,25 +379,65 @@ public class CoolingControlActionsTests
     }
 
     [Fact]
-    public async Task During_a_trip_a_low_app_speed_is_raised_to_full_by_the_next_tick()
+    public async Task During_a_trip_no_app_write_reaches_the_fan_below_the_guards_duty()
     {
         var rig = new Rig();
         await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
         rig.Tick();
         Trip(rig);
-        Assert.Equal(100, rig.Fans.Driven.Last(d => d.Id == "f2").Duty);
+        Assert.Equal(("f2", 100), rig.Fans.Driven.Last(d => d.Id == "f2"));
+        var setBefore = rig.Fans.Set.Count;
         var drivenBefore = rig.Fans.Driven.Count;
 
-        // The app now tries to turn the fan down in the middle of the trip.
-        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":5}");
-        Assert.True(Ok(result));
-        Assert.Equal(("f2", 5), rig.Fans.Set.Last());
+        // An app looping a zero speed in the middle of the trip, with ticks in between.
+        JsonElement? last = null;
+        for (var i = 0; i < 20; i++)
+        {
+            last = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":0}");
+            if (i % 5 == 4)
+            {
+                rig.Tick();
+            }
+        }
+
+        // Nothing was set, and every duty driven since the trip is the guard's.
+        Assert.Equal(setBefore, rig.Fans.Set.Count);
+        Assert.All(rig.Fans.Driven.Skip(drivenBefore).Where(d => d.Id == "f2"), d => Assert.Equal(100, d.Duty));
+        Assert.True(Ok(last));
+        Assert.Equal(100, last!.Value.GetProperty("percent").GetInt32());
+        Assert.Contains("thermal protection", Message(last));
+        // The app's own speed is what is stored.
+        Assert.Equal(0, rig.Store.Load().Cooling.ManualSpeeds["f2"]);
+    }
+
+    [Fact]
+    public async Task After_the_trip_the_apps_stored_speed_is_restored()
+    {
+        var rig = new Rig();
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":5}");
+
+        rig.Fans.CpuTemp = 40f;
+        rig.Tick(70);
+
+        Assert.Equal(5, rig.Store.Load().Cooling.ManualSpeeds["f2"]);
+        Assert.Equal(("f2", 5), rig.Fans.Driven.Last(d => d.Id == "f2"));
+    }
+
+    [Fact]
+    public async Task A_write_before_any_trip_is_set_as_asked_and_the_guard_still_wins_on_the_next_tick()
+    {
+        var rig = new Rig();
         rig.Tick();
 
-        Assert.True(rig.Fans.Driven.Count > drivenBefore);
-        Assert.Equal(("f2", 100), rig.Fans.Driven.Last());
-        // The app's own intent stays stored: the guard overrides the duty, it does not rewrite the choice.
-        Assert.Equal(5, rig.Store.Load().Cooling.ManualSpeeds["f2"]);
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        Assert.Null(Message(result));
+        Assert.Equal(("f2", 30), rig.Fans.Set.Last());
+
+        Trip(rig);
+        Assert.Equal(("f2", 100), rig.Fans.Driven.Last(d => d.Id == "f2"));
     }
 
     [Fact]
@@ -415,35 +455,29 @@ public class CoolingControlActionsTests
     }
 
     [Fact]
-    public async Task Once_the_trip_ends_the_apps_speed_is_back_in_force()
+    public async Task Set_fan_speed_and_the_engine_tick_never_interleave()
     {
         var rig = new Rig();
         await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
         rig.Tick();
         Trip(rig);
-
-        rig.Fans.CpuTemp = 40f;
-        rig.Tick(70);
-
-        Assert.Equal(30, rig.Store.Load().Cooling.ManualSpeeds["f2"]);
-        Assert.Equal(("f2", 30), rig.Fans.Driven.Last(d => d.Id == "f2"));
-    }
-
-    [Fact]
-    public async Task Without_the_engine_note_the_guard_would_miss_a_write_that_equals_its_own_last_one()
-    {
-        // The reason SetManual tells the engine: the guard's duty equals what it last wrote, so it
-        // would skip as already applied while the app's lower duty sat on the fan. This pins the
-        // mechanism, so a change to the engine's write record cannot reopen it unseen.
-        var rig = new Rig(withEngine: false);
-        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
-        rig.Tick();
-        Trip(rig);
         var drivenBefore = rig.Fans.Driven.Count;
+        var setBefore = rig.Fans.Set.Count;
 
-        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":5}");
-        rig.Tick();
+        var writer = Task.Run(async () =>
+        {
+            for (var i = 0; i < 200; i++)
+            {
+                await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":0}");
+            }
+        });
+        for (var i = 0; i < 50; i++)
+        {
+            rig.Tick();
+        }
+        await writer;
 
-        Assert.Equal(drivenBefore, rig.Fans.Driven.Count);
+        Assert.All(rig.Fans.Driven.Skip(drivenBefore).Where(d => d.Id == "f2"), d => Assert.Equal(100, d.Duty));
+        Assert.Equal(setBefore, rig.Fans.Set.Count);
     }
 }

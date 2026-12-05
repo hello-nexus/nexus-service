@@ -36,17 +36,63 @@
       "devices.list",
       "cooling.state",
       "cooling.profiles",
-      "cooling.presets",
-      "profiles.list",
       "lighting.state",
       "lighting.brightness",
       "lighting.effects",
       "lighting.presets",
       "audio.volume",
-      "audio.mic",
-      "audio.devices"
+      "audio.mic"
     ],
     "standIns": {
+      "cooling.presets": {
+        "presets": [
+          {
+            "id": "sample-quiet",
+            "name": "Sample Quiet",
+            "mode": "silent"
+          },
+          {
+            "id": "sample-fast",
+            "name": "Sample Fast",
+            "mode": "turbo"
+          }
+        ],
+        "activeId": "sample-quiet"
+      },
+      "profiles.list": {
+        "profiles": [
+          {
+            "id": "sample-main",
+            "name": "Sample Main"
+          },
+          {
+            "id": "sample-work",
+            "name": "Sample Work"
+          }
+        ],
+        "activeId": "sample-main"
+      },
+      "audio.devices": {
+        "outputs": [
+          {
+            "id": "sample-speakers",
+            "name": "Sample Speakers",
+            "isDefault": true
+          },
+          {
+            "id": "sample-headset",
+            "name": "Sample Headset",
+            "isDefault": false
+          }
+        ],
+        "inputs": [
+          {
+            "id": "sample-mic",
+            "name": "Sample Microphone",
+            "isDefault": true
+          }
+        ]
+      },
       "audio.mixer": {
         "supported": true,
         "sessions": [

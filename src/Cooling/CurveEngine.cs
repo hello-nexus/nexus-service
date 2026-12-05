@@ -275,14 +275,56 @@ public sealed class CurveEngine : BackgroundService
 
     internal void Tick()
     {
-        try
+        // Held for the whole tick, so a manual write from outside (see RunExclusive) sees either the
+        // plan of the previous tick or this one, never a plan being built, and its stored duty is in
+        // place before the guard pass reads it.
+        lock (_externalGate)
         {
-            TickCore();
+            _livePlan = GuardPlan.None;
+            try
+            {
+                TickCore();
+            }
+            finally
+            {
+                _guard.CommitFloorApplied();
+            }
         }
-        finally
+    }
+
+    // The plan the current tick built; None while a tick has not reached the guard or the guard is off.
+    private GuardPlan _livePlan = GuardPlan.None;
+    private readonly object _externalGate = new();
+
+    /// <summary>
+    /// Runs a manual fan write from outside the engine (the speed route, an app) with the tick paused,
+    /// so the write, the stored duty it leaves and the guard's next pass cannot interleave.
+    /// </summary>
+    public T RunExclusive<T>(Func<T> body)
+    {
+        lock (_externalGate)
         {
-            _guard.CommitFloorApplied();
+            return body();
         }
+    }
+
+    /// <summary>
+    /// The duty the guard allows for a manual write to this channel right now, or null when it forbids
+    /// writing it (a GPU fan handed back to the driver). While the watchdog holds cooling mode the
+    /// answer is full speed. Call inside <see cref="RunExclusive"/>.
+    /// </summary>
+    public int? GuardedDuty(string channelId, int duty) =>
+        _guard.WatchdogLatched ? CoolingSafety.MaxDuty : _livePlan.Apply(channelId, duty);
+
+    /// <summary>
+    /// Records that the guard's duty, not the user's, is on this channel: the write is not repeated
+    /// next tick, and the stored manual duty is put back once the guard stops overriding.
+    /// Call inside <see cref="RunExclusive"/>.
+    /// </summary>
+    public void NoteGuardHolding(string channelId, int duty)
+    {
+        _guardOverriddenManual.Add(channelId);
+        lock (_lastWrite) { _lastWrite[channelId] = (duty, Clock()); }
     }
 
     private void TickCore()
@@ -410,6 +452,7 @@ public sealed class CurveEngine : BackgroundService
             ReleaseWatchdogHardware();
         }
         var activePlan = plan;
+        _livePlan = activePlan;
         Isolated("guard side effects", () => ApplyPlanSideEffects(activePlan));
 
         Isolated("uncontrolled release", () => ReleaseUncontrolledOnAppearance(settings, present));

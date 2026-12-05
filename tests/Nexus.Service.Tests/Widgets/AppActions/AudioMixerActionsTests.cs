@@ -32,9 +32,8 @@ public class AudioMixerActionsTests
         public void SetMuted(string id, bool muted) => MuteWrites.Add((id, muted));
         public void StartStreaming() { }
         public void StopStreaming() { }
-#pragma warning disable CS0067 // the fake never raises it
         public event Action? SessionsChanged;
-#pragma warning restore CS0067
+        public void Raise() => SessionsChanged?.Invoke();
     }
 
     private sealed class Devices : IAudioDeviceProvider
@@ -78,11 +77,12 @@ public class AudioMixerActionsTests
     private readonly AppActionRegistry _registry = new();
     private readonly IServiceProvider _services;
     private readonly AudioMixerService _mixer;
+    private readonly MultiplexHub _hub = new();
 
     public AudioMixerActionsTests()
     {
         AudioActions.RegisterAll(_registry);
-        _mixer = new AudioMixerService(_sessions, new Volume(), _devices, _store, new MultiplexHub());
+        _mixer = new AudioMixerService(_sessions, new Volume(), _devices, _store, _hub);
         _services = new ServiceCollection().AddSingleton(_mixer).BuildServiceProvider();
     }
 
@@ -220,5 +220,33 @@ public class AudioMixerActionsTests
     public void Every_listed_action_is_registered()
     {
         Assert.All(AudioActions.AllActions, a => Assert.True(_registry.TryGet(a, out _), a));
+    }
+
+    [Fact]
+    public void The_session_topic_pings_on_real_changes_only_and_never_asks_for_meter_streaming()
+    {
+        var pings = 0;
+        _hub.OnBroadcastForTest += (topic, _) => { if (topic == PanelTopics.AudioSessions) pings++; };
+        using var sub = _hub.AddTestSubscription(PanelTopics.AudioSessions);
+
+        _sessions.Raise();
+        Assert.Equal(1, pings);
+
+        // Meter movement alone is not a change.
+        _sessions.Strips[0].Peak = 0.2;
+        _sessions.Raise();
+        _sessions.Strips[0].Peak = 0.7;
+        _sessions.Raise();
+        Assert.Equal(1, pings);
+
+        _sessions.Strips[0].Volume = 0.3;
+        _sessions.Raise();
+        Assert.Equal(2, pings);
+        _sessions.Strips[1].Muted = false;
+        _sessions.Raise();
+        Assert.Equal(3, pings);
+
+        // Subscribing to it is not subscribing to the meter topic the streaming rate hangs on.
+        Assert.False(_hub.TopicHasSubscribers(PanelTopics.AudioMixer));
     }
 }

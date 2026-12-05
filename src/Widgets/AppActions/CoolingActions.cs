@@ -20,8 +20,8 @@ namespace Nexus.Service.Widgets.AppActions;
 /// fan actions run: profiles through <see cref="FanProfiles.Apply"/>, saved presets through
 /// <see cref="CoolingPresets.Activate"/>, and a manual speed or release through
 /// <see cref="FanSpeedWrites"/>. An app therefore gets no separate path past the safety Nexus
-/// enforces: the duty clamp and each provider's pump and fan minimums apply at the write, and the
-/// thermal guard reads the stored manual intent on every curve engine tick and raises it.
+/// enforces: while the thermal guard overrides a channel it is the guard's duty that reaches the hardware
+/// (the requested one is stored and comes back when the guard stops), and the duty clamp applies at the write.
 /// </summary>
 public static class CoolingActions
 {
@@ -130,7 +130,8 @@ public static class CoolingActions
                 return Task.FromResult<JsonElement?>(Ack(false, "this channel is read-only"));
             }
             var asked = (int)Math.Round(percent);
-            var written = FanSpeedWrites.SetManual(channel!, asked, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>());
+            var result = FanSpeedWrites.SetManual(channel!, asked, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>());
+            var written = result.Response;
             if (written.Mode != FanModes.Manual)
             {
                 return Task.FromResult<JsonElement?>(Ack(false, "this fan is not under Nexus control"));
@@ -142,8 +143,10 @@ public static class CoolingActions
                 Channel = written.ChannelId,
                 Percent = written.Speed,
                 Mode = written.Mode,
-                // The device and the thermal guard have the last word, so the speed that landed is reported, not echoed.
-                Message = written.Speed == asked ? null : "the device holds this fan at its own minimum",
+                // The speed that landed is reported, not echoed: the guard's while it overrides, else what the device accepted.
+                Message = result.GuardHeld
+                    ? "thermal protection is holding this fan faster; your speed is restored when it ends"
+                    : written.Speed == asked ? null : "the device adjusted this speed",
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppFanWriteDto));
         });
@@ -160,9 +163,14 @@ public static class CoolingActions
                 return Task.FromResult<JsonElement?>(Ack(false, CoolingDisabled));
             }
             var fans = services.GetRequiredService<IFanControlProvider>();
-            if (!fans.GetFanChannels().Any(c => c.Id == channel))
+            var target = fans.GetFanChannels().FirstOrDefault(c => c.Id == channel);
+            if (target is null)
             {
                 return Task.FromResult<JsonElement?>(Ack(false, "unknown fan channel"));
+            }
+            if (target.ReadOnly)
+            {
+                return Task.FromResult<JsonElement?>(Ack(false, "this channel is read-only"));
             }
             FanSpeedWrites.ReleaseToAuto(channel!, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>());
             BroadcastCooling(services);

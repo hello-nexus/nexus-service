@@ -13,7 +13,6 @@ using static Nexus.Service.Tests.Widgets.AppActions.AppActionTestSupport;
 namespace Nexus.Service.Tests.Widgets.AppActions;
 
 /// <summary>Real ProfileManager over a temp directory: the switch is the one POST /profiles/{id}/switch runs.</summary>
-[Collection("ProfileActionsStatics")]
 public sealed class ProfileActionsTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "nexus-profile-actions-" + Guid.NewGuid().ToString("n"));
@@ -22,7 +21,8 @@ public sealed class ProfileActionsTests : IDisposable
     private readonly MultiplexHub _hub = new();
     private readonly AppActionRegistry _registry = new();
     private readonly IServiceProvider _services;
-    private readonly TimeSpan _delay = ProfileActions.SwitchDelay;
+    private readonly ProfileSwitcher _switcher;
+    private readonly AppDispatchFollowUp _followUp = new();
     private readonly string _first;
     private readonly string _second;
 
@@ -37,14 +37,13 @@ public sealed class ProfileActionsTests : IDisposable
         var manifest = _profiles.GetManifest();
         _first = manifest.ActiveProfileId;
         _second = manifest.Profiles.First(p => p.Id != _first).Id;
-        ProfileActions.SwitchDelay = TimeSpan.Zero;
         ProfileActions.RegisterAll(_registry);
-        _services = new ServiceCollection().AddSingleton(_profiles).AddSingleton(_hub).BuildServiceProvider();
+        _switcher = new ProfileSwitcher(_profiles, _hub);
+        _services = new ServiceCollection().AddSingleton(_profiles).AddSingleton(_hub).AddSingleton(_switcher).AddSingleton(_followUp).BuildServiceProvider();
     }
 
     public void Dispose()
     {
-        ProfileActions.SwitchDelay = _delay;
         _profiles.Dispose();
         _store.Dispose();
         try { Directory.Delete(_dir, true); } catch (IOException) { }
@@ -63,42 +62,79 @@ public sealed class ProfileActionsTests : IDisposable
     }
 
     [Fact]
-    public async Task Switch_acknowledges_first_and_switches_afterwards_announcing_prefs_lighting_and_cooling()
+    public async Task Switch_replies_first_and_switches_only_when_the_follow_up_runs_announcing_prefs_lighting_and_cooling()
     {
         var topics = new System.Collections.Concurrent.ConcurrentBag<string>();
         _hub.OnBroadcastForTest += (topic, _) => topics.Add(topic);
         using var prefs = _hub.AddTestSubscription(PanelTopics.Prefs);
         using var lighting = _hub.AddTestSubscription(PanelTopics.Lighting);
         using var cooling = _hub.AddTestSubscription(PanelTopics.Cooling);
-        // A long delay shows the reply does not wait for the switch.
-        ProfileActions.SwitchDelay = TimeSpan.FromMilliseconds(400);
 
         var result = await Call(_registry, _services, "profiles.switch", $"{{\"id\":\"{_second}\"}}");
 
         Assert.True(result!.Value.GetProperty("ok").GetBoolean());
         Assert.Equal(_second, result.Value.GetProperty("applied").GetString());
+        // The reply exists and nothing has switched: the route runs the follow-up once the reply is written.
         Assert.Equal(_first, _profiles.GetManifest().ActiveProfileId);
-        await ProfileActions.PendingSwitch;
+        Assert.Empty(topics);
+
+        await _followUp.RunAsync();
+        await _switcher.Idle;
+
         Assert.Equal(_second, _profiles.GetManifest().ActiveProfileId);
         Assert.Contains(PanelTopics.Prefs, topics);
         Assert.Contains(PanelTopics.Lighting, topics);
         Assert.Contains(PanelTopics.Cooling, topics);
+        Assert.Null(_switcher.LastError);
     }
 
     [Theory]
     [InlineData("{\"id\":\"nope\"}", "unknown profile")]
     [InlineData("{}", "missing id")]
     [InlineData("{\"id\":4}", "missing id")]
-    public async Task Switch_rejects_a_bad_id_and_schedules_nothing(string args, string message)
+    public async Task Switch_rejects_a_bad_id_and_queues_nothing(string args, string message)
     {
-        ProfileActions.PendingSwitch = Task.CompletedTask;
-
         var result = await Call(_registry, _services, "profiles.switch", args);
 
         Assert.False(result!.Value.GetProperty("ok").GetBoolean());
         Assert.Equal(message, result.Value.GetProperty("message").GetString());
-        Assert.True(ProfileActions.PendingSwitch.IsCompleted);
-        await ProfileActions.PendingSwitch;
+        await _followUp.RunAsync();
+        await _switcher.Idle;
         Assert.Equal(_first, _profiles.GetManifest().ActiveProfileId);
+    }
+
+    [Fact]
+    public async Task Overlapping_requests_run_one_at_a_time_and_the_last_wins()
+    {
+        var third = _profiles.CreateProfile("Third").Id;
+        // CreateProfile can move the active profile; start from a known one.
+        _profiles.SwitchProfile(_first);
+
+        Task last = Task.CompletedTask;
+        foreach (var id in new[] { _second, third, _first, _second, third })
+        {
+            last = _switcher.Request(id);
+        }
+        await last;
+        await _switcher.Idle;
+
+        Assert.Equal(third, _profiles.GetManifest().ActiveProfileId);
+        Assert.Null(_switcher.LastError);
+    }
+
+    [Fact]
+    public async Task A_switch_that_fails_after_the_reply_is_reported_by_the_list_and_the_active_id_stays_true()
+    {
+        await _switcher.Request("deleted-meanwhile");
+
+        var list = await Call(_registry, _services, "profiles.list");
+
+        Assert.Equal("unknown profile", list!.Value.GetProperty("switchError").GetString());
+        Assert.Equal(_first, list.Value.GetProperty("activeId").GetString());
+
+        await _switcher.Request(_second);
+        var after = await Call(_registry, _services, "profiles.list");
+        Assert.False(after!.Value.TryGetProperty("switchError", out _));
+        Assert.Equal(_second, after.Value.GetProperty("activeId").GetString());
     }
 }

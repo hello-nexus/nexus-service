@@ -194,9 +194,11 @@ public sealed class AppProfilesDto
 {
     [JsonPropertyName("profiles")] public List<AppProfileDto> Profiles { get; set; } = new();
     [JsonPropertyName("activeId")] public string? ActiveId { get; set; }
+    /// <summary>Why the last switch an app asked for failed after it was acknowledged; omitted when it worked.</summary>
+    [JsonPropertyName("switchError")] [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SwitchError { get; set; }
 }
 
-/// <summary>One app strip of the volume mixer. Meter peaks are left out: they change every frame and would make a topic refetch endlessly.</summary>
+/// <summary>One app strip of the volume mixer. The meter peak is left out: an app mixer needs levels and mute, not a meter.</summary>
 public sealed class AppAudioSessionDto
 {
     [JsonPropertyName("id")] public string Id { get; set; } = "";

@@ -236,7 +236,7 @@ public static class CoolingRoutes
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
             id = Uri.UnescapeDataString(id);
-            var response = FanSpeedWrites.SetManual(id, body.Speed, f, store, engine);
+            var response = FanSpeedWrites.SetManual(id, body.Speed, f, store, engine).Response;
             if (response.Mode == Nexus.Service.Models.Cooling.FanModes.Manual)
             {
                 PanelTopics.BroadcastCooling(hub);
@@ -412,7 +412,6 @@ public static class CoolingRoutes
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
-            // "auto" resolves to "off" here, the same as for the app action.
             var requested = FanProfiles.ResolveBuiltInName(name);
             if (requested is null)
             {
