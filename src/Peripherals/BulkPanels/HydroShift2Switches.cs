@@ -1,25 +1,40 @@
 using System;
+using System.IO;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>
-/// Opt-in behaviors of the HydroShift II upload path, each off by default. They are read once at startup from the
-/// <c>NEXUS_HS2_EXPERIMENTS</c> environment variable, a comma separated list of the letters below.
+/// Opt-in behaviors of the HydroShift II upload path, each off by default. They are read once at startup from
+/// <see cref="FileName"/> in the Nexus data root (%ProgramData%\Nexus on Windows): a comma separated list of the letters below.
+/// A missing or unreadable file leaves every switch off.
 /// </summary>
 /// <param name="TuzLConnect">A: TinyUZ streams declare the largest distance used and never use the length-borrow distance range.</param>
 /// <param name="BrightnessSettle">B: a brightness change is uploaded once the value has held still for a second.</param>
 /// <param name="StillSpacing">C: distinct still uploads are at least a second apart.</param>
 public readonly record struct HydroShift2Switches(bool TuzLConnect, bool BrightnessSettle, bool StillSpacing)
 {
-    public const string EnvironmentVariable = "NEXUS_HS2_EXPERIMENTS";
+    public const string FileName = "hs2-experiments.txt";
 
     /// <summary>The switches this process runs with; tests replace it.</summary>
-    public static HydroShift2Switches Current { get; internal set; } = Parse(Environment.GetEnvironmentVariable(EnvironmentVariable));
+    public static HydroShift2Switches Current { get; internal set; } = Load(Path.Combine(NexusDataPaths.NexusRoot(), FileName));
+
+    public static HydroShift2Switches Load(string path)
+    {
+        try
+        {
+            return Parse(File.ReadAllText(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return default;
+        }
+    }
 
     public static HydroShift2Switches Parse(string? value)
     {
         bool a = false, b = false, c = false;
-        foreach (var token in (value ?? string.Empty).Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var token in (value ?? string.Empty).Split(new[] { ',', ';', ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries))
         {
             switch (token.Trim().ToUpperInvariant())
             {

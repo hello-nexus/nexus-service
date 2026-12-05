@@ -43,6 +43,23 @@ public class HydroShift2TuzSwitchTests
     }
 
     [Fact]
+    public void The_file_selects_switches_and_a_missing_one_leaves_them_off()
+    {
+        var path = System.IO.Path.GetTempFileName();
+        try
+        {
+            System.IO.File.WriteAllText(path, " b ,\r\nC\n");
+            Assert.Equal(new HydroShift2Switches(false, true, true), HydroShift2Switches.Load(path));
+        }
+        finally
+        {
+            System.IO.File.Delete(path);
+        }
+        Assert.Equal(default, HydroShift2Switches.Load(path));
+        Assert.Equal(default, HydroShift2Switches.Load(System.IO.Path.GetTempPath()));
+    }
+
+    [Fact]
     public void The_default_stream_is_byte_identical_to_the_one_the_wireless_path_always_produced()
     {
         var compressed = TinyUz.Compress(Gradient());
