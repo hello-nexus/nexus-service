@@ -246,15 +246,6 @@ public sealed class WingmanWidgetStore
         }, TaskScheduler.Default);
     }
 
-    /// <summary>Asks the web to add the widget to the dashboard the user is on.</summary>
-    public string RequestPlacement(AppEntry entry, string? size)
-    {
-        var requestId = Guid.NewGuid().ToString("N");
-        var chosen = size is not null && entry.Manifest.Sizes.Contains(size) ? size : entry.Manifest.DefaultSize ?? entry.Manifest.Sizes.FirstOrDefault() ?? "2x2";
-        PanelTopics.BroadcastWingmanWidgets(_hub, "place", entry.Id, requestId, chosen);
-        return requestId;
-    }
-
     private void AfterChange(string kind, string id)
     {
         PanelTopics.BroadcastAppsChanged(_hub);

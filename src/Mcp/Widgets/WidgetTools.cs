@@ -238,11 +238,13 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
         return list;
     }
 
-    protected const string SpecSchemaProperties =
+    private static string SizeEnumJson => "[" + string.Join(",", WingmanWidgetValidator.AllowedSizes.Select(size => "\"" + JsonEncodedText.Encode(size) + "\"")) + "]";
+
+    protected static string SpecSchemaProperties =>
         "\"name\":{\"type\":\"string\",\"maxLength\":40}," +
         "\"description\":{\"type\":\"string\",\"maxLength\":200}," +
-        "\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":[\"1x1\",\"2x2\",\"4x2\",\"4x4\"]}}," +
-        "\"default_size\":{\"type\":\"string\",\"enum\":[\"1x1\",\"2x2\",\"4x2\",\"4x4\"]}," +
+        "\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":" + SizeEnumJson + "}}," +
+        "\"default_size\":{\"type\":\"string\",\"enum\":" + SizeEnumJson + "}," +
         "\"page\":{\"type\":\"boolean\"}," +
         "\"capabilities\":{\"type\":\"object\",\"properties\":{" +
         "\"sensors.read\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}," +
@@ -288,10 +290,12 @@ public sealed class GetWidgetAuthoringGuideTool : WidgetToolBase
 public sealed class CreateWidgetTool : WidgetToolBase
 {
     private readonly WingmanWidgetStore _store;
+    private readonly WingmanWidgetPlacer _placer;
 
-    public CreateWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store) : base(gate)
+    public CreateWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store, WingmanWidgetPlacer placer) : base(gate)
     {
         _store = store;
+        _placer = placer;
     }
 
     public override string Name => "create_widget";
@@ -318,13 +322,12 @@ public sealed class CreateWidgetTool : WidgetToolBase
         {
             return Task.FromResult(Failure(result));
         }
-        var placeRequested = HasTrue(args, "place");
-        string? requestId = null;
-        if (placeRequested && _store.TryGet(result.Id!, out var entry))
+        WingmanPlacementResult? placement = null;
+        if (HasTrue(args, "place") && _store.TryGet(result.Id!, out var entry))
         {
-            requestId = _store.RequestPlacement(entry, null);
+            placement = _placer.Place(entry, null);
         }
-        return Task.FromResult(McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, placeRequested, requestId)));
+        return Task.FromResult(McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, placement)));
     }
 
     private static bool HasTrue(JsonElement? args, string name) =>
@@ -363,7 +366,7 @@ public sealed class UpdateWidgetTool : WidgetToolBase
         }
         var result = _store.Update(id, spec);
         return Task.FromResult(result.Ok
-            ? McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, false, null))
+            ? McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, null))
             : Failure(result));
     }
 }
@@ -481,7 +484,7 @@ public sealed class RenderWidgetTool : WidgetToolBase
     public override string Description => "Renders a Wingman widget with the real Nexus panel renderer (live data, the user's theme, the tile's real size) and returns one PNG per size plus the runtime errors the widget reported during the render and any device action it tried (those do not run during a render). Call it after every create_widget and update_widget: it also runs the SDK's own static check over the whole source, branches the render never draws included, and returns what that check and the running widget found as errors and recordedErrors (a contract-issue is a prop or shape the host cannot use, with its fix). Those must be fixed before the widget is done. Look at each image for clipping, empty or placeholder content, contrast, cramped layout and wrong units, then fix with update_widget. Each size that renders costs one render from the job's budget; a render the renderer could not do costs nothing. A widget that needs an internet host the user has not approved gets an immediate refusal, so it renders its error or pending state: the result lists those hosts in pendingHosts and says their requests were refused. Design that error or pending-approval state on purpose, not an endless spinner, ask the user to approve the host on the Widgets page, then render again.";
     public override bool ReadOnly => true;
     public override string InputSchemaJson =>
-        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Declared sizes to render; default all of them.\"}},\"required\":[\"id\"],\"additionalProperties\":false}";
+        "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Sizes to render, each one of the widget\'s declared sizes the renderer supports; default all of them.\"}},\"required\":[\"id\"],\"additionalProperties\":false}";
 
     protected override async Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
     {
@@ -490,7 +493,12 @@ public sealed class RenderWidgetTool : WidgetToolBase
         {
             return McpToolExecutionResult.Error($"No Wingman widget '{id}'. Call list_widgets for the ids.");
         }
-        var declared = entry.Manifest.Sizes;
+        // A widget made before a size was withdrawn still declares it; it is neither offered nor rendered.
+        var declared = entry.Manifest.Sizes.Where(WingmanWidgetValidator.AllowedSizes.Contains).ToList();
+        if (declared.Count == 0)
+        {
+            return McpToolExecutionResult.Error($"This widget declares no size that can be rendered. Call update_widget with 'sizes' (and 'default_size') using only {string.Join(", ", WingmanWidgetValidator.AllowedSizes)}, then render again.");
+        }
         var sizes = new List<string>();
         if (McpArgs.TryGetArray(args, "sizes", out var array))
         {
@@ -499,7 +507,7 @@ public sealed class RenderWidgetTool : WidgetToolBase
                 var size = item.ValueKind == JsonValueKind.String ? item.GetString() : null;
                 if (size is null || !declared.Contains(size))
                 {
-                    return McpToolExecutionResult.Error($"'{size}' is not a size of this widget. Declared sizes: {string.Join(", ", declared)}.");
+                    return McpToolExecutionResult.Error($"'{size}' is not a size this widget can be rendered at. Renderable sizes: {string.Join(", ", declared)}.");
                 }
                 if (!sizes.Contains(size))
                 {
@@ -704,15 +712,17 @@ public sealed class DeleteWidgetTool : WidgetToolBase
 public sealed class PlaceWidgetTool : WidgetToolBase
 {
     private readonly WingmanWidgetStore _store;
+    private readonly WingmanWidgetPlacer _placer;
 
-    public PlaceWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store) : base(gate)
+    public PlaceWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store, WingmanWidgetPlacer placer) : base(gate)
     {
         _store = store;
+        _placer = placer;
     }
 
     public override string Name => "place_widget";
     public override string Title => "Place Widget";
-    public override string Description => "Adds an existing Wingman widget to the dashboard the user is on, at one of its sizes (default size when omitted).";
+    public override string Description => "Adds an existing Wingman widget to the desktop dashboard at its first free spot, at one of its sizes (default size when omitted). Works with no dashboard open. Reports placed with the position, or refused with the reason; never moves or removes other widgets, and a widget already on the dashboard is reported where it is.";
     public override bool ReadOnly => false;
     public override string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"}},\"required\":[\"id\"],\"additionalProperties\":false}";
@@ -720,17 +730,11 @@ public sealed class PlaceWidgetTool : WidgetToolBase
     protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
     {
         var id = McpArgs.StringArg(args, "id");
-        if (id is null || !_store.TryGet(id, out var entry))
-        {
-            return Task.FromResult(McpToolExecutionResult.Error($"No Wingman widget '{id}'. Call list_widgets for the ids."));
-        }
-        var requestId = _store.RequestPlacement(entry, McpArgs.StringArg(args, "size"));
-        return Task.FromResult(McpToolExecutionResult.Ok(Json(w =>
-        {
-            w.WriteString("id", entry.Id);
-            w.WriteString("placement", "requested");
-            w.WriteString("requestId", requestId);
-        })));
+        var placement = id is null || !_store.TryGet(id, out var entry)
+            ? WingmanPlacementResult.Refused($"No Wingman widget '{id}'. Call list_widgets for the ids.")
+            : _placer.Place(entry, McpArgs.StringArg(args, "size"));
+        var text = Json(w => WidgetResults.WritePlacement(w, id ?? "", placement));
+        return Task.FromResult(placement.Placed ? McpToolExecutionResult.Ok(text) : McpToolExecutionResult.Error(text));
     }
 }
 
@@ -760,7 +764,30 @@ internal static class WidgetResults
         w.WriteString("recordedErrorsNote", "These were reported by the widget running on the user's tile since its last update; findings from a render are in that render's own lists. A contract-issue names a prop or shape the host could not use and how to fix it; fix them all with update_widget.");
     }
 
-    public static string Written(WingmanWidgetStore store, WingmanWidgetWriteResult result, bool placementRequested, string? requestId)
+    public static void WritePlacement(Utf8JsonWriter w, string id, WingmanPlacementResult placement)
+    {
+        w.WriteString("id", id);
+        w.WriteString("placement", placement.Placed ? "placed" : "refused");
+        if (!placement.Placed)
+        {
+            w.WriteString("reason", placement.Reason);
+            return;
+        }
+        w.WriteString("size", placement.Size);
+        w.WriteNumber("col", placement.Col);
+        w.WriteNumber("row", placement.Row);
+        w.WriteString("note", "col and row are cells of the stored dashboard grid; a window narrower than the grid may show the widget in another spot.");
+        if (placement.AlreadyPlaced)
+        {
+            w.WriteBoolean("alreadyPlaced", true);
+        }
+        if (placement.SizeChanged)
+        {
+            w.WriteBoolean("sizeChanged", true);
+        }
+    }
+
+    public static string Written(WingmanWidgetStore store, WingmanWidgetWriteResult result, WingmanPlacementResult? placement)
     {
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream))
@@ -778,10 +805,9 @@ internal static class WidgetResults
                 }
                 w.WriteEndArray();
             }
-            if (placementRequested)
+            if (placement is not null)
             {
-                w.WriteString("placement", "requested");
-                w.WriteString("requestId", requestId);
+                WritePlacement(w, result.Id!, placement);
             }
             if (result.Id is not null && store.TryGet(result.Id, out var entry))
             {

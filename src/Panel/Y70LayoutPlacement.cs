@@ -18,11 +18,18 @@ internal static class Y70LayoutPlacement
 
     private const int MaxSideSpan = 32;
 
-    /// <summary>Span for a stored size: the legacy enum names plus any
-    /// <c>"{cols}x{rows}"</c> pair of plain decimal digits, each side in range
-    /// of the web grammar, clamped to the grid. Anything unparseable is a 4x4,
-    /// matching the web's size normalization.</summary>
+    /// <summary>Span for a stored size, clamped to the Y70 grid.</summary>
     public static (int Cols, int Rows) SpanForSize(string? size)
+    {
+        var (cols, rows) = ParseSpan(size);
+        return (cols > GridCols ? GridCols : cols, rows > GridRows ? GridRows : rows);
+    }
+
+    /// <summary>Unclamped span for a stored size: the legacy enum names plus any
+    /// <c>"{cols}x{rows}"</c> pair of plain decimal digits, each side in range
+    /// of the web grammar. Anything unparseable is a 4x4, matching the web's
+    /// size normalization.</summary>
+    internal static (int Cols, int Rows) ParseSpan(string? size)
     {
         if (size == "2x2round")
         {
@@ -31,7 +38,7 @@ internal static class Y70LayoutPlacement
         var parts = size?.Split('x');
         if (parts is { Length: 2 } && TryParseSide(parts[0], out var cols) && TryParseSide(parts[1], out var rows))
         {
-            return (cols > GridCols ? GridCols : cols, rows > GridRows ? GridRows : rows);
+            return (cols, rows);
         }
         return (4, 4);
     }
