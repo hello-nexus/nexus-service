@@ -319,7 +319,7 @@ public sealed class HydroShift2Aio : BackgroundService
     internal static string Fingerprint(HydroShift2Protocol.RingUpload upload, int frameCount, byte interval, HydroShift2Switches switches) =>
         $"uz {upload.Compressed.Length} B hdr {upload.Stats.HeaderDictSize} maxdist {upload.Stats.MaxDistance} frames {frameCount} interval {interval} raw {upload.RawHash} stream {upload.CompressedHash} switches {switches}";
 
-    private HydroShift2UploadKeeper Keeper { get; } = new(() => Diagnostics.DeviceIncidentLog.SharedDirectoryOverride?.Invoke() ?? ServiceLog.LogsDirectory);
+    internal HydroShift2UploadKeeper Keeper { get; } = new(() => Diagnostics.DeviceIncidentLog.SharedDirectoryOverride?.Invoke() ?? ServiceLog.LogsDirectory);
 
     private static string DescribeStatus(byte[] status) => string.Join(' ', Array.ConvertAll(status, b => b.ToString("X2")));
 

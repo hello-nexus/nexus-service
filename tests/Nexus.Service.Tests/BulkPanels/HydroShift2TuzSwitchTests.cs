@@ -68,6 +68,15 @@ public class HydroShift2TuzSwitchTests
             Assert.Equal(default, HydroShift2Switches.LoadFromDirectory(dir, out var none));
             Assert.Null(none);
 
+            foreach (var renamed in new[] { ".bak", ".off", ".old" })
+            {
+                var path = System.IO.Path.Combine(dir, HydroShift2Switches.FileName + renamed);
+                System.IO.File.WriteAllText(path, "A");
+                Assert.Equal(default, HydroShift2Switches.LoadFromDirectory(dir, out var renamedSource));
+                Assert.Null(renamedSource);
+                System.IO.File.Delete(path);
+            }
+
             var doubled = System.IO.Path.Combine(dir, HydroShift2Switches.FileName + ".txt");
             System.IO.File.WriteAllText(doubled, "A");
             Assert.Equal(new HydroShift2Switches(true, false, false), HydroShift2Switches.LoadFromDirectory(dir, out var found));

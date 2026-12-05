@@ -19,6 +19,8 @@ internal sealed class HydroShift2UploadKeeper
 
     public HydroShift2UploadKeeper(Func<string?> directory) => _directory = directory;
 
+    internal int Count => _kept.Count;
+
     public void Keep(string line, byte[] compressed)
     {
         _kept.Enqueue((line, compressed));

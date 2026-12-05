@@ -29,20 +29,22 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
         return loaded;
     }
 
-    /// <summary>Reads the single file in <paramref name="directory"/> named like <see cref="FileName"/> (any extension suffix); more than one, or none, leaves every switch off.</summary>
+    /// <summary>Reads <see cref="FileName"/> or its doubled-extension form from <paramref name="directory"/>; both present, neither, or any other name (a renamed backup) leaves every switch off.</summary>
     public static HydroShift2Switches LoadFromDirectory(string directory, out string? source)
     {
         source = null;
         try
         {
-            var stem = Path.GetFileNameWithoutExtension(FileName);
-            var files = Directory.GetFiles(directory, stem + "*");
-            if (files.Length != 1)
+            var plain = Path.Combine(directory, FileName);
+            var doubled = plain + ".txt";
+            var hasPlain = File.Exists(plain);
+            var hasDoubled = File.Exists(doubled);
+            if (hasPlain == hasDoubled)
             {
                 return default;
             }
-            source = files[0];
-            return Load(files[0]);
+            source = hasPlain ? plain : doubled;
+            return Load(source);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

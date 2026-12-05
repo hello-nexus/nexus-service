@@ -1798,7 +1798,7 @@ public class HydroShift2Tests : IDisposable
         Assert.Equal(1, Pushes(pipe));
         aio.Tick(10_100 + 5_000);
         Assert.Equal(2, Pushes(pipe));
-        Assert.Equal(warns.Count, 2);
+        Assert.Equal(2, warns.Count);
         Assert.Equal(Payloads(pipe)[0], Payloads(pipe)[1]);
     }
 
@@ -2173,6 +2173,7 @@ public class HydroShift2Tests : IDisposable
         aio.Tick(1_000);
 
         Assert.Contains(warnings, w => w.Contains("unanswered"));
+        Assert.Equal(0, aio.Keeper.Count);
     }
 
     [Fact]
