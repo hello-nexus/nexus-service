@@ -336,4 +336,130 @@ public sealed class LibraryOwnershipTests : IDisposable
         Assert.False(result.Success);
         Assert.Equal("library_decision_pending", result.ErrorCode);
     }
+
+    [Fact]
+    public async Task Keeping_the_library_drops_the_previous_owners_conflicts_dirty_marks_and_sync_records()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        var id = _profiles.GetActiveEntry()!.Id;
+        var baseHash = CloudProfileSyncService.HashPayload(_profiles.ExportProfileForSync(id)!);
+        _store.Update(s => s.Auth!.CloudAccounts.First(a => a.AccountId == "acct-b").ProfileSync[id] = new CloudProfileSyncRecord { Revision = 1, LastSyncedHash = baseHash });
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.2f);
+        _cloudByAccount["access-acct-b"] = new List<CloudProfileSummaryDto>
+        {
+            new() { InstallId = _accounts.ResolveStableInstallId(), ProfileId = id, Name = "Default", Revision = 2, UpdatedAt = "t", UpdatedByInstallId = "other-machine" },
+        };
+        await _sync.RunSyncPassAsync("acct-b", CancellationToken.None);
+        Assert.Single(_sync.GetStatus().Conflicts);
+        // The new account also holds a stale record for the same profile id from an earlier session.
+        _store.Update(s => s.Auth!.CloudAccounts.Add(new CloudAccountRecord { AccountId = "acct-a", RefreshToken = "refresh-acct-a", ProfileSync = { [id] = new CloudProfileSyncRecord { Revision = 9, LastSyncedHash = "stale" } } }));
+        await LoginAsync("acct-a");
+
+        Assert.True((await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None)).Success);
+
+        var status = _sync.GetStatus();
+        Assert.Empty(status.Conflicts);
+        Assert.Equal("", status.LastSyncAt);
+        Assert.Equal("idle", status.State);
+        Assert.Empty(_store.Load().Auth!.CloudAccounts.First(a => a.AccountId == "acct-a").ProfileSync);
+        var resolved = await _sync.ResolveConflictAsync(id, "local", CancellationToken.None);
+        Assert.Equal("not_found", resolved.ErrorCode);
+        Assert.Empty(_puts);
+    }
+
+    [Fact]
+    public async Task A_missing_account_id_is_refused_and_a_mismatched_one_conflicts()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        await LoginAsync("acct-a");
+
+        var missing = await _sync.ResolveLibraryDecisionAsync(keep: true, "", CancellationToken.None);
+        var mismatched = await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-b", CancellationToken.None);
+
+        Assert.Equal(400, missing.StatusCode);
+        Assert.Equal(409, mismatched.StatusCode);
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+    }
+
+    [Fact]
+    public async Task A_cancelled_request_token_does_not_abandon_the_replace_halfway()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        await LoginAsync("acct-a");
+        using var cts = new CancellationTokenSource();
+        _api.OnListProfiles = _ =>
+        {
+            cts.Cancel();
+            return CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>());
+        };
+
+        var result = await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", cts.Token);
+
+        Assert.True(result.Success);
+        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(_store));
+        Assert.Equal("idle", _sync.GetStatus().State);
+        Assert.DoesNotContain("Richmond", LocalNames());
+    }
+
+    [Fact]
+    public async Task Everything_that_lists_profiles_is_told_on_sign_in_logout_and_decision()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        var changes = 0;
+        _sync.OnLibraryDecisionChanged += () => changes++;
+        await LoginAsync("acct-b");
+        _profiles.CreateProfile("Richmond");
+        Assert.Equal(1, changes);
+        await _accounts.LogoutAsync("acct-b", CancellationToken.None);
+        Assert.Equal(2, changes);
+        await LoginAsync("acct-a");
+        Assert.Equal(3, changes);
+
+        await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
+
+        Assert.Equal(4, changes);
+    }
+
+    [Fact]
+    public async Task The_tray_list_and_switch_follow_the_decision()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        var other = _profiles.GetManifest().Profiles.First(p => p.Name == "Richmond").Id;
+        var before = _profiles.GetManifest().ActiveProfileId;
+        Assert.NotEmpty(LibraryProfileView.Visible(_profiles, _store).Profiles);
+
+        await LoginAsync("acct-a");
+
+        Assert.Empty(LibraryProfileView.Visible(_profiles, _store).Profiles);
+        Assert.False(LibraryProfileView.TrySwitch(_profiles, _store, other));
+        Assert.Equal(before, _profiles.GetManifest().ActiveProfileId);
+
+        await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
+
+        Assert.NotEmpty(LibraryProfileView.Visible(_profiles, _store).Profiles);
+        Assert.True(LibraryProfileView.TrySwitch(_profiles, _store, other));
+    }
+
+    [Fact]
+    public async Task Edits_made_while_the_question_is_open_are_not_written_into_the_owners_saved_profile_until_kept()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var activeId = _profiles.GetManifest().ActiveProfileId;
+        var file = Directory.GetFiles(_tempDir, $"profile-{activeId}.json", SearchOption.AllDirectories).Single();
+        await LoginAsync("acct-a");
+        var before = File.ReadAllText(file);
+
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        _profiles.SaveActiveProfile();
+        _profiles.FlushIfDirty();
+
+        Assert.Equal(before, File.ReadAllText(file));
+
+        await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
+        _profiles.SaveActiveProfile();
+
+        Assert.Contains("0.123", File.ReadAllText(file));
+    }
 }

@@ -95,4 +95,88 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
 
         Assert.True(list.GetProperty("profiles").GetArrayLength() > 0);
     }
+
+    [Fact]
+    public async Task Writes_into_the_hidden_running_profile_are_refused_but_reads_still_work()
+    {
+        var client = AuthedClient();
+        SetOwnerAndActive("acct-b", "acct-a");
+
+        var read = await client.GetAsync("/preferences");
+        var write = await client.PostAsJsonAsync("/preferences", new { accentColor = "#ff0000" });
+        var appWrite = await client.PutAsJsonAsync("/apps-api/data/some.app/key", new { data = new { a = 1 } });
+
+        Assert.Equal(HttpStatusCode.OK, read.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, write.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, appWrite.StatusCode);
+    }
+
+    [Fact]
+    public async Task Back_up_and_cloud_import_are_refused_over_http_while_pending()
+    {
+        var client = AuthedClient();
+        SetOwnerAndActive("acct-b", "acct-a");
+
+        var backUp = await client.PostAsJsonAsync("/cloud/sync/now", new { });
+        var import = await client.PostAsJsonAsync("/cloud/profiles/import", new { installId = "i", profileId = "p" });
+
+        Assert.Equal(HttpStatusCode.Conflict, backUp.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, import.StatusCode);
+    }
+
+    [Fact]
+    public async Task The_decision_route_refuses_a_panel_session_a_missing_account_and_a_mismatched_account()
+    {
+        SetOwnerAndActive("acct-b", "acct-a");
+
+        var fromPanel = await TestPhoneSession.CreateClient(_factory).PostAsJsonAsync("/cloud/sync/library-decision", new { keep = true, accountId = "acct-a" });
+        var missing = await AuthedClient().PostAsJsonAsync("/cloud/sync/library-decision", new { keep = true });
+        var mismatched = await AuthedClient().PostAsJsonAsync("/cloud/sync/library-decision", new { keep = true, accountId = "acct-someone-else" });
+
+        Assert.False(fromPanel.IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, mismatched.StatusCode);
+        Assert.Equal("acct-b", _factory.Services.GetRequiredService<IConfigStore>().Load().Auth!.LibraryOwnerAccountId);
+    }
+
+    [Fact]
+    public async Task The_decision_route_keeps_the_library_for_the_account_it_was_asked_for()
+    {
+        SetOwnerAndActive("acct-b", "acct-a");
+
+        var res = await AuthedClient().PostAsJsonAsync("/cloud/sync/library-decision", new { keep = true, accountId = "acct-a" });
+
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("acct-a", _factory.Services.GetRequiredService<IConfigStore>().Load().Auth!.LibraryOwnerAccountId);
+    }
+
+    [Fact]
+    public async Task Mcp_write_tools_are_refused_by_the_registry_while_pending()
+    {
+        SetOwnerAndActive("acct-b", "acct-a");
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        var tool = new WriteTool();
+        var registry = new Nexus.Service.Mcp.McpToolRegistry(new Nexus.Service.Mcp.IMcpTool[] { tool }, store, new Nexus.Service.Mcp.LoggingMcpAuditSink());
+
+        var result = await registry.CallAsync(tool, null, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.False(tool.Ran);
+    }
+
+    private sealed class WriteTool : Nexus.Service.Mcp.IMcpTool
+    {
+        public bool Ran { get; private set; }
+        public string Name => "write_something";
+        public string Title => "Write";
+        public string Description => "writes";
+        public Nexus.Service.Mcp.McpCapability Capability => Nexus.Service.Mcp.McpCapability.Telemetry;
+        public bool ReadOnly => false;
+        public string InputSchemaJson => "{\"type\":\"object\"}";
+        public Task<Nexus.Service.Mcp.McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
+        {
+            Ran = true;
+            return Task.FromResult(Nexus.Service.Mcp.McpToolExecutionResult.Ok("ok"));
+        }
+    }
 }

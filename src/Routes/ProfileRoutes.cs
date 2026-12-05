@@ -26,8 +26,13 @@ public static class ProfileRoutes
         app.Use(async (context, next) =>
         {
             var path = context.Request.Path;
-            if (path.StartsWithSegments("/profiles")
-                && !(HttpMethods.IsGet(context.Request.Method) && path.Value is "/profiles" or "/profiles/")
+            var isRead = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method);
+            // Writes into the hidden running profile are refused too: preferences and SDK app data
+            // belong to the profile, and every other settings write is kept out of the owner's
+            // saved profile by ProfileManager while the question is open.
+            var guarded = (path.StartsWithSegments("/profiles") && !(isRead && path.Value is "/profiles" or "/profiles/"))
+                || (!isRead && (path.StartsWithSegments("/preferences") || path.StartsWithSegments("/apps-api/data")));
+            if (guarded
                 && CloudLibraryOwnership.IsHidden(context.RequestServices.GetRequiredService<IConfigStore>()))
             {
                 context.Response.StatusCode = StatusCodes.Status409Conflict;
@@ -39,8 +44,10 @@ public static class ProfileRoutes
 
         app.MapGet("/profiles", (ProfileManager pm, IConfigStore store) =>
         {
-            var pending = CloudLibraryOwnership.PendingAccount(store);
-            var forAccount = store.Load().Auth?.ActiveCloudAccountId;
+            // One snapshot, so the pending marker and the account it names always agree.
+            var auth = store.Load().Auth;
+            var pending = CloudLibraryOwnership.PendingAccount(auth);
+            var forAccount = auth?.ActiveCloudAccountId;
             if (pending is not null)
             {
                 return new ListProfilesResponse { LibraryDecisionAccountId = pending, ForAccountId = forAccount };

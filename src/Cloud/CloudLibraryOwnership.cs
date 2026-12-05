@@ -16,9 +16,11 @@ public static class CloudLibraryOwnership
     public static string? Owner(IConfigStore store) => store.Load().Auth?.LibraryOwnerAccountId;
 
     /// <summary>The active account when the library belongs to a different one and that account has not answered yet; null otherwise.</summary>
-    public static string? PendingAccount(IConfigStore store)
+    public static string? PendingAccount(IConfigStore store) => PendingAccount(store.Load().Auth);
+
+    /// <summary>Same as <see cref="PendingAccount(IConfigStore)"/> over one snapshot, for callers that read other fields of the same moment.</summary>
+    public static string? PendingAccount(AuthSettings? auth)
     {
-        var auth = store.Load().Auth;
         if (auth?.ActiveCloudAccountId is { Length: > 0 } active
             && auth.LibraryOwnerAccountId is { Length: > 0 } owner
             && !string.Equals(owner, active, System.StringComparison.Ordinal))

@@ -133,25 +133,20 @@ internal static class TrayBootstrap
         TrayIcon.ConfigureProfiles(
             getProfiles: () =>
             {
-                if (CloudLibraryOwnership.IsHidden(libraryStore))
-                {
-                    return (new List<(string Id, string Name)>(), "");
-                }
-                var manifest = pm.GetManifest();
-                var items = manifest.Profiles
+                var (visible, activeId) = LibraryProfileView.Visible(pm, libraryStore);
+                var items = visible
                     .Select(p => (p.Id, p.Name))
                     .ToList();
-                return (items, manifest.ActiveProfileId);
+                return (items, activeId);
             },
             onSwitchProfile: id =>
             {
-                if (CloudLibraryOwnership.IsHidden(libraryStore))
-                {
-                    return;
-                }
                 try
                 {
-                    pm.SwitchProfile(id);
+                    if (!LibraryProfileView.TrySwitch(pm, libraryStore, id))
+                    {
+                        return;
+                    }
                     PanelTopics.BroadcastPrefs(hub);
                     PanelTopics.BroadcastLighting(hub);
                     PanelTopics.BroadcastCooling(hub);
@@ -230,13 +225,8 @@ internal static class TrayBootstrap
 
         void PushProfiles()
         {
-            if (CloudLibraryOwnership.IsHidden(trayStore))
-            {
-                ProfileCommands.PushListAsync(helperRegistry, new List<Nexus.Service.Models.Profiles.ProfileEntry>(), "").ObserveFaults();
-                return;
-            }
-            var m = pm.GetManifest();
-            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId).ObserveFaults();
+            var (visible, activeId) = LibraryProfileView.Visible(pm, trayStore);
+            ProfileCommands.PushListAsync(helperRegistry, visible, activeId).ObserveFaults();
         }
 
         // Surface a native tray balloon when a phone pair request arrives and
@@ -584,6 +574,17 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on switch failed: {ex.Message}"); }
         };
 
+        // The tray menu follows the library decision: a different account signing in, a logout,
+        // and the keep-or-replace answer all change which profiles may be listed.
+        if (app.Services.GetService<Nexus.Service.Cloud.CloudProfileSyncService>() is { } librarySync)
+        {
+            librarySync.OnLibraryDecisionChanged += () =>
+            {
+                try { PushProfiles(); }
+                catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on library decision failed: {ex.Message}"); }
+            };
+        }
+
         trayStore.OnChanged += () =>
         {
             try
@@ -759,7 +760,7 @@ internal static class TrayBootstrap
                     env.Payload.Value,
                     AppJsonContext.Default.ProfileSwitchPayload);
                 if (p is null) return;
-                pm.SwitchProfile(p.Id);
+                if (!LibraryProfileView.TrySwitch(pm, trayStore, p.Id)) return;
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);

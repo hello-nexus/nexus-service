@@ -66,12 +66,24 @@ public sealed class CloudProfileSyncService : BackgroundService
         _fans = fans;
         _appData = appData;
         _clock = clock;
+        // Signing in uploads nothing. A library that belongs to another account is never replaced
+        // behind the user's back, whether the account arrived by sign-in or by switching: the
+        // library stays hidden and untouched until the new account answers keep or replace.
+        _accounts.OnAccountLoggedOut += ClearLocalState;
+        _accounts.OnAccountActivated += HandleActivation;
         // A library that predates ownership belongs to the account already signed in on it. Done
         // at construction so it holds before any route can be served or any account can change.
         if (_accounts.ActiveAccountId is { } active)
         {
             CloudLibraryOwnership.AdoptIfUnowned(_store, active);
         }
+    }
+
+    public override void Dispose()
+    {
+        _accounts.OnAccountLoggedOut -= ClearLocalState;
+        _accounts.OnAccountActivated -= HandleActivation;
+        base.Dispose();
     }
 
     public CloudSyncStatusResponse GetStatus() => new()
@@ -237,11 +249,9 @@ public sealed class CloudProfileSyncService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        // Signing in uploads nothing. A library that belongs to another account is never replaced
-        // behind the user's back, whether the account arrived by sign-in or by switching: the
-        // library stays hidden and untouched until the new account answers keep or replace.
-        _accounts.OnAccountLoggedOut += ClearLocalState;
-        _accounts.OnAccountActivated += HandleActivation;
+        // Account events are wired in the constructor, not here: BackgroundService does not
+        // promise this method has started running by the time StartAsync returns, and a sign-in
+        // that raced it would go unnoticed.
 
         // No periodic pass and no pass at boot: profiles reach the cloud only
         // when the user asks (TriggerNowAsync), so nothing is uploaded behind their
@@ -313,25 +323,35 @@ public sealed class CloudProfileSyncService : BackgroundService
     /// </summary>
     public async Task<CloudActionResult> ResolveLibraryDecisionAsync(bool keep, string? forAccountId, CancellationToken ct)
     {
+        if (string.IsNullOrEmpty(forAccountId))
+        {
+            return CloudActionResult.Fail("account_required", "Say which account this answer is for.", 400);
+        }
         CloudActionResult? outcome = null;
+        // The swap itself runs to completion: an abandoned HTTP request must not leave the state at "syncing" or the library half replaced, so only the wait for the gate honors ct.
         await RunGuardedAsync(async () =>
         {
-            if (CloudLibraryOwnership.PendingAccount(_store) is not { } accountId
-                || (forAccountId is not null && !string.Equals(forAccountId, accountId, StringComparison.Ordinal)))
+            if (CloudLibraryOwnership.PendingAccount(_store) is not { } accountId)
             {
                 outcome = CloudActionResult.Fail("not_found", "There is nothing to decide.", 404);
+                return;
+            }
+            if (!string.Equals(forAccountId, accountId, StringComparison.Ordinal))
+            {
+                outcome = CloudActionResult.Fail("account_mismatch", "That question was for a different account.", 409);
                 return;
             }
             var owner = CloudLibraryOwnership.Owner(_store)!;
             if (keep)
             {
                 _pendingSwitch = null;
+                ForgetPreviousOwnersSyncState(accountId);
                 CloudLibraryOwnership.Set(_store, accountId);
                 _store.FlushNow();
                 return;
             }
             AnnounceSwitch(owner, accountId);
-            await HandleSwitchAsync(owner, accountId, ct).ConfigureAwait(false);
+            await HandleSwitchAsync(owner, accountId, CancellationToken.None).ConfigureAwait(false);
             if (CloudLibraryOwnership.PendingAccount(_store) is not null)
             {
                 outcome = CloudActionResult.Fail(_state == "offline" ? "offline" : "switch_failed", "Could not load this account's cloud profiles.", 502);
@@ -339,6 +359,28 @@ public sealed class CloudProfileSyncService : BackgroundService
         }, ct).ConfigureAwait(false);
         OnLibraryDecisionChanged?.Invoke();
         return outcome ?? CloudActionResult.Ok();
+    }
+
+    /// <summary>
+    /// Keep hands the library to a new account, so nothing the previous owner's sessions left in
+    /// memory (conflicts naming its cloud copies, dirty marks, the last sync time) or in the new
+    /// account's own records may apply to it. Every profile then reads as never synced and the
+    /// first Back up treats the library as the source, as for any ownerless library.
+    /// </summary>
+    private void ForgetPreviousOwnersSyncState(string newOwnerId)
+    {
+        _dirtySince.Clear();
+        _conflicts.Clear();
+        lock (_overCapWarned)
+        {
+            _overCapWarned.Clear();
+        }
+        _lastSyncAt = "";
+        _state = "idle";
+        _store.Update(s =>
+        {
+            s.Auth?.CloudAccounts.FirstOrDefault(a => a.AccountId == newOwnerId)?.ProfileSync.Clear();
+        });
     }
 
     private void ClearLocalState(string accountId)

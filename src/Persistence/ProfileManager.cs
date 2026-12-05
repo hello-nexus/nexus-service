@@ -1005,6 +1005,13 @@ public sealed partial class ProfileManager : IDisposable
 
     private void FlushActiveProfile()
     {
+        // While the library belongs to another account than the signed-in one, edits made in the
+        // meantime stay in the live settings and are not written into the owner's saved profile.
+        // The dirty mark stays, so they persist once the signed-in account keeps the library.
+        if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store))
+        {
+            return;
+        }
         if (string.IsNullOrEmpty(_manifest.ActiveProfileId))
         {
             return;
