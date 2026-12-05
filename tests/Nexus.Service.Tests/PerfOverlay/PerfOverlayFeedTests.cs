@@ -336,6 +336,34 @@ public class PerfOverlayFeedTests
     }
 
     [Fact]
+    public void Network_lists_the_dashboard_totals_instead_of_each_adapter_and_reads_their_sum()
+    {
+        static HardwareSensor S(string id, string name, float value) => new() { Id = id, Name = name, Type = "Throughput", Value = value };
+        var sensors = new StubSensorProvider
+        {
+            Extras = new SensorExtras
+            {
+                Nics =
+                {
+                    new HardwareComponent { Id = "/nic/{A}", Name = "Ethernet", Sensors = { S("/nic/{A}/throughput/7", "Upload Speed", 500_000), S("/nic/{A}/throughput/8", "Download Speed", 2_000_000) } },
+                    new HardwareComponent { Id = "/nic/{B}", Name = "Wi-Fi", Sensors = { S("/nic/{B}/throughput/7", "Upload Speed", 250_000), S("/nic/{B}/throughput/8", "Download Speed", 1_000_000) } },
+                    new HardwareComponent { Id = "/nic/{C}", Name = "Ethernet-QoS Packet Scheduler-0000", Sensors = { new HardwareSensor { Id = "/nic/{C}/load/1", Name = "Network Utilization", Type = "Load", Value = 3 } } },
+                },
+            },
+        };
+        var store = new Store();
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
+
+        var network = Assert.Single(feed.ReadSources().Hardware, h => h.Kind == "network");
+        Assert.Equal(new[] { "network-total", "network-in", "network-out" }, network.Sensors.Select(s => s.Id));
+        Assert.Equal(new[] { "Network Total", "Network In", "Network Out" }, network.Sensors.Select(s => s.Name));
+        Assert.All(network.Sensors, s => Assert.Equal("MB/s", s.Unit));
+
+        ShowItems(store, Sensor("in", "network-in"), Sensor("out", "network-out"), Sensor("total", "network-total"));
+        Assert.Equal(new double?[] { 3.0, 0.75, 3.75 }, feed.Read().Items.Select(i => i.V));
+    }
+
+    [Fact]
     public void Sensor_items_and_fps_demand_do_not_interfere()
     {
         var (feed, fps, store, _) = Build();
@@ -438,7 +466,11 @@ public class PerfOverlayFeedTests
             Extras = new SensorExtras
             {
                 Batteries = { C("/battery/0", "UPS", S("/battery/0/level/0", "Charge Level", "Level", 100)) },
-                Nics = { C("/nic/0", "Ethernet", S("/nic/0/throughput/7", "Download Speed", "Throughput", 1_250_000)) },
+                Nics =
+                {
+                    C("/nic/{7C1A2B3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}", "Ethernet", S("/nic/{7C1A2B3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}/throughput/7", "Upload Speed", "Throughput", 250_000), S("/nic/{7C1A2B3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}/throughput/8", "Download Speed", "Throughput", 1_250_000)),
+                    C("/nic/{0F3E2D1C-5B4A-4987-A6B5-C4D3E2F1A0B9}", "Ethernet-WFP Native MAC Layer LightWeight Filter-0000", S("/nic/{0F3E2D1C-5B4A-4987-A6B5-C4D3E2F1A0B9}/throughput/8", "Download Speed", "Throughput", 0)),
+                },
                 Coolers = { C("/nzxt/kraken/0", "NZXT Kraken Elite", S("/nzxt/kraken/0/temperature/0", "Liquid", "Temperature", 31), S("/nzxt/kraken/0/fan/0", "Pump", "Fan", 2400)) },
                 FanSensors = { C("/corsair/qx/0", "iCUE LINK QX120", S("/corsair/qx/0/temperature/0", "Fan Probe", "Temperature", 29)) },
                 Psus = { C("/psu/corsair/0", "Corsair HX1000i", S("/psu/corsair/0/power/0", "Total", "Power", 412)) },

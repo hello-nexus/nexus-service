@@ -446,21 +446,43 @@
       ]
     },
     {
-      "id": "extra:nic:/nic/0",
-      "name": "Ethernet",
+      "id": "network",
+      "name": "Network",
       "kind": "network",
       "group": "NET",
       "sensors": [
         {
-          "id": "/nic/0/throughput/7",
-          "name": "Download Speed",
-          "type": "Throughput",
+          "id": "network-total",
+          "name": "Network Total",
+          "type": "Rate",
           "unit": "MB/s",
           "modes": [
             "number",
             "graph"
           ],
-          "parent": ""
+          "parent": "Network"
+        },
+        {
+          "id": "network-in",
+          "name": "Network In",
+          "type": "Rate",
+          "unit": "MB/s",
+          "modes": [
+            "number",
+            "graph"
+          ],
+          "parent": "Network"
+        },
+        {
+          "id": "network-out",
+          "name": "Network Out",
+          "type": "Rate",
+          "unit": "MB/s",
+          "modes": [
+            "number",
+            "graph"
+          ],
+          "parent": "Network"
         }
       ]
     },

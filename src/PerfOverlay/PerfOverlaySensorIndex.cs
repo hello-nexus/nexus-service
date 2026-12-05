@@ -5,7 +5,7 @@ using Nexus.Service.Sensors;
 
 namespace Nexus.Service.PerfOverlay;
 
-public enum PerfSourceKind { Cpu, Memory, Motherboard, Gpu, Storage, Extra }
+public enum PerfSourceKind { Cpu, Memory, Motherboard, Gpu, Storage, Extra, Network }
 
 /// <summary>Where a sensor list comes from, parsed once at index build so a tick does no string work.</summary>
 public readonly record struct PerfSourceRef(PerfSourceKind Kind, string Id = "", string List = "");
@@ -73,7 +73,7 @@ public sealed class PerfOverlaySensorIndex
         if (extras is not null)
         {
             AddExtras(hardware, "battery", "battery", extras.Batteries);
-            AddExtras(hardware, "nic", "network", extras.Nics);
+            Add(new PerfSourceRef(PerfSourceKind.Network), "network", "Network", "network", SensorSnapshotResolver.BuildNicNetworkSensors(extras.Nics));
             AddExtras(hardware, "cooler", "cooler", extras.Coolers);
             AddExtras(hardware, "fan", "fanSensors", extras.FanSensors);
             AddExtras(hardware, "psu", "psu", extras.Psus);
@@ -175,7 +175,7 @@ public static class PerfOverlayGpu
     }
 }
 
-/// <summary>Sources the overlay never offers, each with its reason; the index skips them so neither the picker nor a tick sees them. Network totals need no entry: the dashboard sums them from the adapters and the service lists each adapter's own rates.</summary>
+/// <summary>Sources the overlay never offers, each with its reason; the index skips them so neither the picker nor a tick sees them. Network adapters are listed only as the dashboard's three totals (SensorSnapshotResolver.BuildNicNetworkSensors): Windows reports every filter and scheduler pseudo-adapter as its own NIC.</summary>
 public static class PerfOverlayExclusions
 {
     /// <summary>SMART drives (the smart/* storage components; the same LHM drives as the extras NVMe/SATA list, which the index does not walk): their values refresh only on the SMART poll schedule, so an overlay line would sit on a stale number.</summary>
@@ -186,7 +186,7 @@ public static class PerfOverlayExclusions
 public sealed class PerfOverlayTickSources
 {
     private readonly ISensorProvider _sensors;
-    private IReadOnlyList<HardwareSensor>? _cpu, _memory, _mobo;
+    private IReadOnlyList<HardwareSensor>? _cpu, _memory, _mobo, _network;
     private IReadOnlyList<GpuReadout>? _gpus;
     private IReadOnlyDictionary<string, StorageComponent>? _storage;
     private SensorExtras? _extras;
@@ -199,7 +199,7 @@ public sealed class PerfOverlayTickSources
     /// <summary>Starts a new tick: every list is fetched again on first use.</summary>
     public void Reset()
     {
-        _cpu = _memory = _mobo = null;
+        _cpu = _memory = _mobo = _network = null;
         _gpus = null;
         _storage = null;
         _extras = null;
@@ -230,11 +230,12 @@ public sealed class PerfOverlayTickSources
                     return null;
                 case PerfSourceKind.Storage:
                     return Storage.TryGetValue(source.Id, out var drive) ? drive.Sensors : null;
+                case PerfSourceKind.Network:
+                    return _network ??= SensorSnapshotResolver.BuildNicNetworkSensors(Extras.Nics);
                 case PerfSourceKind.Extra:
                     var components = source.List switch
                     {
                         "battery" => Extras.Batteries,
-                        "nic" => Extras.Nics,
                         "cooler" => Extras.Coolers,
                         "fan" => Extras.FanSensors,
                         "psu" => Extras.Psus,
