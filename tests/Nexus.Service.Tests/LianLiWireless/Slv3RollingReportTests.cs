@@ -197,7 +197,7 @@ public class Slv3RollingReportTests
 
         Assert.Null(st.Loop);
         Assert.Null(st.UploadLoop);
-        Assert.Null(st.SpareLoop);
+        Assert.NotNull(st.SpareLoop);
         rig.LiveNow += 10_000;
         rig.Writer.ReportRolling(st, rig.Zones, rig.NowMs);
         Assert.Null(rig.Shown(id));
@@ -219,5 +219,48 @@ public class Slv3RollingReportTests
             Assert.Equal((byte)9, rig.Shown(id));
         }
         pending.SetResult(true);
+    }
+
+    [Fact]
+    public void Two_zones_with_a_device_pref_report_the_bytes_the_live_path_computes()
+    {
+        var zones = new List<ResolvedZone>
+        {
+            new() { Id = "z1", Slices = new[] { new ZoneSlice { Segment = 0, Start = 0, Count = 3 } } },
+            new() { Id = "z2", Slices = new[] { new ZoneSlice { Segment = 0, Start = 3, Count = 4 } } },
+        };
+        var prefs = new Dictionary<string, LightingDevicePreference>
+        {
+            ["z2"] = new LightingDevicePreference { Brightness = 40, AdjustRed = 0.5f },
+        };
+        // z2's engine frame is shorter than its slices.
+        var frames = new[] { new DeviceFrame(0, "z1", 3), new DeviceFrame(1, "z2", 3) };
+        frames[0].Fill(200, 100, 50);
+        frames[1].Fill(90, 180, 255);
+        foreach (var f in frames) f.Publish();
+        var master = new MasterLevel(0.8f, false);
+
+        var loop = new Slv3RollingLoop { Divisor = 1 };
+        loop.Begin(zones, frames, 1);
+        loop.FillFrame(0, frames, new List<string>(), new List<string>(), prefs, master);
+        loop.First = 0;
+        var sink = new LiveLedSink { Enabled = true };
+        loop.Report(sink, 0);
+
+        var live = new LiveLedSink { Enabled = true };
+        for (var i = 0; i < 2; i++)
+        {
+            var leds = zones[i].Slices[0].Count;
+            var mul = SegmentFrameComposer.ComputeBrightnessMul(zones[i].Id, new List<string>(), new List<string>(), prefs, master, out var adjust);
+            live.Report(zones[i].Id, frames[i].LedBytes, leds, mul, adjust, LiveScale.Banded);
+            var expected = new byte[leds * 3];
+            var got = new byte[leds * 3];
+            var expectedPlain = new byte[leds * 3];
+            var gotPlain = new byte[leds * 3];
+            var n = live.CopyFresh(zones[i].Id, expected, expectedPlain);
+            Assert.Equal(sink.CopyFresh(zones[i].Id, got, gotPlain), n);
+            Assert.Equal(expected, got);
+            Assert.Equal(expectedPlain, gotPlain);
+        }
     }
 }

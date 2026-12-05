@@ -1095,7 +1095,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.WindowPayload = st.UploadPayload;
             st.WindowLedCount = st.UploadLedCount;
             st.WindowDivisor = d;
-            // Upload success means the USB writes finished, not that the window is on air; the device keeps no confirm the writer can match to a window.
+            // Upload success means the USB writes finished, not that the window is on air; the writer has no device confirm it can match to a window.
             if (st.UploadLoop is { } landed)
             {
                 landed.Divisor = d;
@@ -1114,7 +1114,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // The upload paused the chain's playback, so it is not known to loop a window and live frames carry it.
             // Intent gets one attempt per event: a failure in a busy spell drops it until the spell ends, otherwise it retries.
             st.WindowFirstFrame = long.MinValue;
-            st.Loop = st.UploadLoop = st.SpareLoop = null;
+            st.SpareLoop = st.Loop ?? st.UploadLoop ?? st.SpareLoop;
+            st.Loop = st.UploadLoop = null;
             if (!_hub.TxThrottled)
             {
                 st.IntentPending = true;
@@ -1192,7 +1193,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.InInterlude = true;
             st.IntentPending = true;
             st.WindowFirstFrame = long.MinValue;
-            st.Loop = st.UploadLoop = st.SpareLoop = null;
+            st.SpareLoop = st.Loop ?? st.UploadLoop ?? st.SpareLoop;
+            st.Loop = st.UploadLoop = null;
             st.Joinable = false;
             st.BusyDeferred = false;
             return false;
@@ -1250,7 +1252,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         return true;
     }
 
-    // The chain plays its uploaded window, so the dashboard shows the frame on air instead of a guess.
+    // The chain plays its uploaded window, so the dashboard shows the frame on air.
     internal void ReportRolling(ChainRolling st, IReadOnlyList<ResolvedZone> zones, double nowMs)
     {
         if (st.Loop is { } loop && TryCurrentFrame(nowMs, out var current))
