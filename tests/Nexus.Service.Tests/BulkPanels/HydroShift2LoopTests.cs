@@ -220,7 +220,7 @@ public class HydroShift2LoopTests
     }
 
     [Fact]
-    public async Task A_ring_pinned_to_a_time_pure_shader_still_rolls_under_a_media_global()
+    public async Task A_ring_pinned_to_a_clock_only_effect_still_rolls_under_a_media_global()
     {
         var id = HydroShift2LightingDeviceProvider.RingZoneId;
         var media = new Nexus.Service.Lighting.Engine.Effects.MediaFramesEffect(new byte[5 * 12], 2, 2, 10, null, 0);
