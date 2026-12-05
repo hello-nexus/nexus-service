@@ -1,3 +1,4 @@
+using System.Threading;
 using Nexus.Service.Profiles.Sessions;
 
 namespace Nexus.Service.Tests.Profiles.Sessions;
@@ -30,27 +31,23 @@ public class AccountPickerAdminTests
     private static readonly HashSet<string> NoDirect = new();
 
     [Fact]
-    public void Direct_member_is_admin_even_when_indirect_lookup_failed()
+    public void Direct_member_is_admin_without_a_nested_answer()
     {
         Assert.True(AdminGroupMembership.IsAdmin(Ann, new HashSet<string> { Ann }, null));
     }
 
     [Fact]
-    public void Nested_membership_through_a_group_counts()
+    public void Nested_answer_true_counts()
     {
-        Assert.True(AdminGroupMembership.IsAdmin(Ann, NoDirect, new[] { "S-1-5-32-545", "s-1-5-32-544" }));
+        Assert.True(AdminGroupMembership.IsAdmin(Ann, NoDirect, new Dictionary<string, bool> { [Ann] = true }));
     }
 
     [Fact]
-    public void Unresolved_indirect_list_falls_back_to_not_admin()
+    public void Missing_or_false_nested_answer_is_not_admin()
     {
         Assert.False(AdminGroupMembership.IsAdmin(Ann, NoDirect, null));
-    }
-
-    [Fact]
-    public void Resolved_list_without_administrators_is_not_admin()
-    {
-        Assert.False(AdminGroupMembership.IsAdmin(Ann, NoDirect, new[] { "S-1-5-32-545" }));
+        Assert.False(AdminGroupMembership.IsAdmin(Ann, NoDirect, new Dictionary<string, bool>()));
+        Assert.False(AdminGroupMembership.IsAdmin(Ann, NoDirect, new Dictionary<string, bool> { [Ann] = false }));
     }
 
     [Theory]
@@ -59,6 +56,75 @@ public class AccountPickerAdminTests
     public void Only_entra_accounts_skip_the_indirect_lookup(string sid, bool expected)
     {
         Assert.Equal(expected, AdminGroupMembership.CanResolveIndirect(sid));
+    }
+}
+
+public class NestedAdminLookupTests
+{
+    private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(5);
+
+    [Fact]
+    public void Resolved_answers_are_returned_and_cached()
+    {
+        var calls = 0;
+        var lookup = new NestedAdminLookup(_ => { Interlocked.Increment(ref calls); return true; }, Ttl);
+        Assert.True(lookup.Resolve(new[] { "a" }, TimeSpan.FromSeconds(5))["a"]);
+        Assert.True(lookup.Resolve(new[] { "a" }, TimeSpan.FromSeconds(5))["a"]);
+        Assert.Equal(1, calls);
+    }
+
+    [Fact]
+    public void Failure_and_exception_are_absent_and_not_retried_within_ttl()
+    {
+        var calls = 0;
+        var lookup = new NestedAdminLookup(sid => { Interlocked.Increment(ref calls); return sid == "x" ? throw new InvalidOperationException() : null; }, Ttl);
+        Assert.Empty(lookup.Resolve(new[] { "x", "y" }, TimeSpan.FromSeconds(5)));
+        Assert.Empty(lookup.Resolve(new[] { "x", "y" }, TimeSpan.FromSeconds(5)));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void Failure_is_retried_after_ttl()
+    {
+        var now = DateTime.UtcNow;
+        var calls = 0;
+        var lookup = new NestedAdminLookup(_ => { Interlocked.Increment(ref calls); return null; }, Ttl, () => now);
+        lookup.Resolve(new[] { "a" }, TimeSpan.FromSeconds(5));
+        now += Ttl + TimeSpan.FromSeconds(1);
+        lookup.Resolve(new[] { "a" }, TimeSpan.FromSeconds(5));
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
+    public void A_slow_lookup_is_cut_off_and_fills_the_cache_in_the_background()
+    {
+        using var release = new ManualResetEventSlim();
+        var lookup = new NestedAdminLookup(sid => { if (sid == "slow") { release.Wait(TimeSpan.FromSeconds(10)); } return true; }, Ttl);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var first = lookup.Resolve(new[] { "fast", "slow" }, TimeSpan.FromMilliseconds(200));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5));
+        Assert.True(first["fast"]);
+        Assert.False(first.ContainsKey("slow"));
+
+        release.Set();
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        IReadOnlyDictionary<string, bool> second;
+        do
+        {
+            second = lookup.Resolve(new[] { "slow" }, TimeSpan.FromMilliseconds(50));
+        }
+        while (!second.ContainsKey("slow") && DateTime.UtcNow < deadline);
+        Assert.True(second["slow"]);
+    }
+
+    [Fact]
+    public void Accounts_run_in_parallel_under_one_budget()
+    {
+        using var gate = new Barrier(3);
+        var lookup = new NestedAdminLookup(_ => gate.SignalAndWait(TimeSpan.FromSeconds(5)), Ttl);
+        var result = lookup.Resolve(new[] { "a", "b", "c" }, TimeSpan.FromSeconds(5));
+        Assert.Equal(3, result.Count);
     }
 }
 

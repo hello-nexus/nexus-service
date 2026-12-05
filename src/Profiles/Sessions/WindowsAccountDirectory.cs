@@ -22,30 +22,49 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
     private const int LgIncludeIndirect = 0x1;
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(15);
 
+    // Display-only flag: authorization reads the session token, so a late or failed lookup only costs a label.
+    private static readonly TimeSpan NestedBudget = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan NestedCacheFor = TimeSpan.FromMinutes(5);
+
     private readonly object _gate = new();
+    private readonly NestedAdminLookup _nested = new(NestedAdmin, NestedCacheFor);
     private IReadOnlyList<AccountInfo>? _cache;
+    private HashSet<string> _directAdmins = new(StringComparer.OrdinalIgnoreCase);
     private DateTime _cachedAt;
 
     public IReadOnlyList<AccountInfo> List()
     {
+        var accounts = Base(out var direct);
+        var candidates = accounts.Where(a => !a.IsAdmin && AdminGroupMembership.CanResolveIndirect(a.UserId)).Select(a => a.UserId).ToList();
+        if (candidates.Count == 0)
+        {
+            return accounts;
+        }
+        var nested = _nested.Resolve(candidates, NestedBudget);
+        return accounts.Select(a => a with { IsAdmin = AdminGroupMembership.IsAdmin(a.UserId, direct, nested) }).ToList();
+    }
+
+    // Find needs only the identity, so it never waits on a nested lookup.
+    public AccountInfo? Find(string userId) =>
+        Base(out _).FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
+
+    private IReadOnlyList<AccountInfo> Base(out HashSet<string> direct)
+    {
         lock (_gate)
         {
-            if (_cache is not null && DateTime.UtcNow - _cachedAt < CacheFor)
+            if (_cache is null || DateTime.UtcNow - _cachedAt >= CacheFor)
             {
-                return _cache;
+                _directAdmins = AdministratorSids();
+                _cache = Enumerate(_directAdmins);
+                _cachedAt = DateTime.UtcNow;
             }
-            _cache = Enumerate();
-            _cachedAt = DateTime.UtcNow;
+            direct = _directAdmins;
             return _cache;
         }
     }
 
-    public AccountInfo? Find(string userId) =>
-        List().FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
-
-    private static IReadOnlyList<AccountInfo> Enumerate()
+    private static IReadOnlyList<AccountInfo> Enumerate(HashSet<string> admins)
     {
-        var admins = AdministratorSids();
         var bySid = new Dictionary<string, AccountInfo>(StringComparer.OrdinalIgnoreCase);
 
         var disabledSids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -91,8 +110,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
     private static AccountInfo Make(string sid, string name, HashSet<string> admins)
     {
         var slash = name.LastIndexOf('\\');
-        var indirect = !admins.Contains(sid) && AdminGroupMembership.CanResolveIndirect(sid) ? LocalGroupSids(name) : null;
-        return new AccountInfo(sid, name, slash >= 0 ? name[(slash + 1)..] : name, AdminGroupMembership.IsAdmin(sid, admins, indirect));
+        return new AccountInfo(sid, name, slash >= 0 ? name[(slash + 1)..] : name, admins.Contains(sid));
     }
 
     private static string? TrySid(string name)
@@ -133,33 +151,43 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
         return result;
     }
 
-    // Local groups of the account including nested ones (domain groups inside Administrators); null when the
-    // account or its domain controller cannot be queried.
-    private static List<string>? LocalGroupSids(string accountName)
+    // Whether the account is in Administrators through nested groups; null when the account or its domain
+    // controller cannot be queried.
+    private static bool? NestedAdmin(string accountSid)
     {
         try
         {
-            if (NetUserGetLocalGroups(null, accountName, 0, LgIncludeIndirect, out var buf, -1, out var read, out _) != 0)
+            var name = TryName(accountSid);
+            var adminGroup = AdministratorsGroupName();
+            if (name is null || adminGroup is null)
+            {
+                return null;
+            }
+            if (NetUserGetLocalGroups(null, name, 0, LgIncludeIndirect, out var buf, -1, out var read, out _) != 0)
             {
                 return null;
             }
             try
             {
-                var sids = new List<string>(read);
                 for (var i = 0; i < read; i++)
                 {
-                    var name = Marshal.PtrToStringUni(Marshal.ReadIntPtr(buf + i * IntPtr.Size));
-                    var sid = name is null ? null : TrySid(name);
-                    if (sid is not null)
+                    var group = Marshal.PtrToStringUni(Marshal.ReadIntPtr(buf + i * IntPtr.Size));
+                    if (string.Equals(group, adminGroup, StringComparison.OrdinalIgnoreCase))
                     {
-                        sids.Add(sid);
+                        return true;
                     }
                 }
-                return sids;
+                return false;
             }
             finally { NetApiBufferFree(buf); }
         }
         catch { return null; }
+    }
+
+    private static string? AdministratorsGroupName()
+    {
+        var group = TryName(AdminGroupMembership.AdministratorsSid);
+        return group is null ? null : group[(group.LastIndexOf('\\') + 1)..];
     }
 
     private static List<(string Name, bool Disabled)> LocalUsers()
