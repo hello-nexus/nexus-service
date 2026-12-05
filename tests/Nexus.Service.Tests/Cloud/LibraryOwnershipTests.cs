@@ -1584,6 +1584,71 @@ public sealed class LibraryOwnershipTests : IDisposable
         }
     }
 
+    /// <summary>B's library holds Richmond and A answers Replace; A's cloud profile carries app data, and the app-data store cannot write, so the replace fails after the swap.</summary>
+    private async Task<CloudActionResult> ReplaceThatFailsAfterTheSwapAsync()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.CreateProfile("Richmond");
+        _profiles.SaveActiveProfile();
+        await LoginAsync("acct-a");
+        _cloudByAccount["access-acct-a"] = new List<CloudProfileSummaryDto>
+        {
+            new() { InstallId = _accounts.ResolveStableInstallId(), ProfileId = "cloud-profile-1", Name = "Incoming", Revision = 5 },
+        };
+        _api.OnGetProfile = (_, _, id) => CloudApiResult<CloudProfileDto>.Ok(new CloudProfileDto
+        {
+            ProfileId = id,
+            Name = "Incoming",
+            Revision = 5,
+            Payload = new ProfileExport { Name = "Incoming", Settings = new NexusSettings() },
+            AppData = new Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>>
+            {
+                ["com.test.app"] = new() { ["note"] = System.Text.Json.JsonDocument.Parse("\"x\"").RootElement },
+            },
+        });
+        // A file where the app-data directory belongs makes every write there fail.
+        File.WriteAllText(Path.Combine(_tempDir, "app-data"), "not a directory");
+
+        return await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task A_replace_that_fails_after_the_swap_still_hands_the_library_to_the_account_and_a_logout_never_restores_its_files_as_the_old_owners()
+    {
+        await ReplaceThatFailsAfterTheSwapAsync();
+
+        Assert.Equal("error", _sync.GetStatus().State);
+        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(_store));
+        Assert.Null(_store.Load().Auth!.LibraryHeldFor);
+        Assert.Null(_profiles.HeldFor);
+        Assert.Equal((null, null), _sync.PendingSwitch);
+        var archived = Assert.Single(Directory.GetDirectories(Path.Combine(_tempDir, "profiles-archive")));
+        Assert.True(Directory.GetFiles(archived, "profile-*.json").Length >= 2);
+
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.Contains("Incoming", LocalNames());
+        Assert.DoesNotContain("Richmond", LocalNames());
+        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(_store));
+    }
+
+    [Fact]
+    public async Task A_crash_after_the_swap_boots_as_the_new_owner()
+    {
+        await ReplaceThatFailsAfterTheSwapAsync();
+        _store.FlushNow();
+
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(store2));
+        Assert.Null(profiles2.HeldFor);
+        Assert.Contains("Incoming", profiles2.GetManifest().Profiles.Select(p => p.Name));
+    }
+
     /// <summary>The lighting brightness a saved profile file carries, parsed rather than matched as text.</summary>
     private static float SavedBrightness(string file)
     {

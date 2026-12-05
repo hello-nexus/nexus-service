@@ -393,6 +393,27 @@ public sealed class CloudProfileSyncService : BackgroundService
 
     private const string RestorePendingMessage = "The previous account's profiles are still being restored. Try again in a moment.";
 
+    /// <summary>Caller holds _holdLock. The library already holds (or is about to hold) this account's cloud profiles, so it becomes theirs even if the account moved on, and the store reaches disk now. True when the answer is stale.</summary>
+    private bool CommitReplacedOwnerLocked(string toAccountId)
+    {
+        var committed = _store.TryUpdate(st =>
+        {
+            if (st.Auth is { } auth && string.Equals(auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))
+            {
+                auth.LibraryOwnerAccountId = toAccountId;
+                auth.LibraryHeldFor = null;
+                return true;
+            }
+            return false;
+        });
+        if (!committed)
+        {
+            CloudLibraryOwnership.Set(_store, toAccountId);
+        }
+        _store.FlushNow();
+        return !committed;
+    }
+
     /// <summary>Compare-and-set in one store update: the owner changes only if the account that was asked is still the active one and the owner is still the one the check saw. A sign-out or a switch that raced the answer leaves everything, the hold included, as it is.</summary>
     internal string? TryCommitKeep(string accountId, string owner)
     {
@@ -1055,31 +1076,30 @@ public sealed class CloudProfileSyncService : BackgroundService
             // The incoming library is fully and successfully retrieved - safe
             // to touch local state now. The outgoing library is archived
             // locally, never uploaded.
-            ReplaceLocalLibrary(toAccountId, cloudRows, pulled);
+            _profiles.ArchiveLibrary();
+            // Ownership moves before the old files go, so no stored state pairs the previous owner with the new account's profiles.
             bool stale;
             lock (_holdLock)
             {
-                // The library already holds this account's cloud profiles, so it becomes theirs even if the account moved on; the answer reports it stale.
-                var committed = _store.TryUpdate(st =>
+                stale = CommitReplacedOwnerLocked(toAccountId);
+            }
+            try
+            {
+                SwapLocalLibrary(toAccountId, cloudRows, pulled);
+            }
+            finally
+            {
+                // The files are the new account's from here on, whether or not the bookkeeping after the swap finished.
+                _pendingSwitch = null;
+                lock (_holdLock)
                 {
-                    if (st.Auth is { } auth && string.Equals(auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))
-                    {
-                        auth.LibraryOwnerAccountId = toAccountId;
-                        auth.LibraryHeldFor = null;
-                        return true;
-                    }
-                    return false;
-                });
-                if (!committed)
-                {
-                    CloudLibraryOwnership.Set(_store, toAccountId);
+                    SettleHoldAfterCommitLocked(toAccountId);
                 }
-                SettleHoldAfterCommitLocked(toAccountId);
-                stale = !committed;
             }
 
-            _pendingSwitch = null;
             _state = "idle";
+            // The account can also move on during the swap itself.
+            stale |= _accounts.ActiveAccountId != toAccountId;
             return stale ? SwitchOutcome.ReplacedStale : SwitchOutcome.Done;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
@@ -1115,11 +1135,10 @@ public sealed class CloudProfileSyncService : BackgroundService
         return pulled;
     }
 
-    /// <summary>Archives the current local library then replaces it wholesale with the already-pulled cloud rows, updates per-profile sync bookkeeping, and resets in-flight dirty/conflict tracking. Shared by the account-switch handler and the first-login pristine-bootstrap-Default fast path.</summary>
-    private void ReplaceLocalLibrary(
+    /// <summary>Replaces the local library wholesale with the already-pulled cloud rows, updates per-profile sync bookkeeping, and resets in-flight dirty/conflict tracking; the caller has archived the old library.</summary>
+    private void SwapLocalLibrary(
         string accountId, List<CloudProfileSummaryDto> cloudRows, List<(string Id, string Name, NexusSettings Data, Dictionary<string, Dictionary<string, JsonElement>> AppData, string Hash)> pulled)
     {
-        _profiles.ArchiveLibrary();
         _profiles.ReplaceLibrary(pulled.Select(p => (p.Id, p.Name, p.Data)).ToList());
         foreach (var match in pulled)
         {
