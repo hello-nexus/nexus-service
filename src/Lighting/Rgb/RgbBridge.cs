@@ -538,15 +538,15 @@ public sealed class RgbBridge : IDisposable
     }
 
     /// <summary>
-    /// Time the daemon gets, from the start of a stop, to finish its pending device writes and exit
-    /// before it is killed. Headroom for a slow bus, and the cap on the added stop time when the daemon
-    /// is wedged: with the kill wait it must stay inside the teardown cap of a plain service stop.
+    /// Longest the daemon gets, from the start of a stop, to finish its pending device writes and exit
+    /// before it is killed. A caller with a hard cap of its own gets less: <see cref="DaemonStopBudget"/>
+    /// derives that from what a missed deadline still costs.
     /// </summary>
     internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(750);
     // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
-    private static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
+    internal static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
     // The least budget worth sending; the daemon's own floor is the same.
-    private static readonly TimeSpan DaemonDrainFloor = TimeSpan.FromMilliseconds(50);
+    internal static readonly TimeSpan DaemonDrainFloor = TimeSpan.FromMilliseconds(50);
     // Covers the stop task's other steps: waiting for a deferred spawn, the process kill and the socket close.
     private static readonly TimeSpan StopTaskSlack = TimeSpan.FromSeconds(4);
 

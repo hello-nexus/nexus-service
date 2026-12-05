@@ -402,19 +402,28 @@ public class OpenRgbControllerTimeoutTests
         var counted = DateTime.UtcNow + TimeSpan.FromSeconds(10);
         while (controller.UnackedFrameCount == 0 && DateTime.UtcNow < counted)
         {
-            await Task.Yield();
+            await Task.Delay(2);
         }
         Assert.Equal(1, controller.UnackedFrameCount);
         Assert.False(push.IsCompleted, "the frame write should be parked mid-write");
 
         var budgetTakenAfterTheWait = false;
+        var budgetEvaluated = false;
         var exit = controller.RequestGracefulExitAsync(() =>
         {
             // Evaluated only once the frame write and the lock waits are behind it.
+            budgetEvaluated = true;
             budgetTakenAfterTheWait = daemon.ReadGate!.Task.IsCompleted;
             return TimeSpan.FromSeconds(1);
         }, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
-        Assert.False(exit.IsCompleted, "the request must not pass a frame that is half written");
+        // The budget is taken right before the packet is written, after the send-lock barrier: while the frame still
+        // holds the lock the request must not have got that far. Without the barrier it would within milliseconds.
+        var barrierDeadline = DateTime.UtcNow + TimeSpan.FromMilliseconds(300);
+        while (!budgetEvaluated && DateTime.UtcNow < barrierDeadline)
+        {
+            await Task.Delay(5);
+        }
+        Assert.False(budgetEvaluated, "the request must not pass a frame that is half written");
 
         daemon.ReadGate!.SetResult();
         Assert.Equal(GracefulExitRequest.Drained, await exit);

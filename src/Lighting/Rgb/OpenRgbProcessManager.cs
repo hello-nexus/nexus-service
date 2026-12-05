@@ -938,7 +938,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                 else
                 {
                     // Start() sweeps it again via CleanupOrphans.
-                    ServiceLog.Warn($"[openrgb-proc] pid={pid} still alive 500ms after kill");
+                    ServiceLog.Warn($"[openrgb-proc] pid={pid} still alive {PostKillWait.TotalMilliseconds:F0}ms after kill");
                 }
             }
         }

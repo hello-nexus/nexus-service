@@ -13,8 +13,12 @@ internal static class DaemonStopBudget
     /// <summary>For Kill(entireProcessTree), the reclaim thread's start and the log lines.</summary>
     internal static readonly TimeSpan Margin = TimeSpan.FromMilliseconds(250);
 
-    /// <summary>The least graceful budget worth asking for; below it a plain kill is the stop.</summary>
-    internal static readonly TimeSpan MinUseful = TimeSpan.FromMilliseconds(50);
+    /// <summary>
+    /// The least deadline worth a graceful stop: the daemon's floor budget plus the margin it leaves itself, so
+    /// whenever a deadline is returned the daemon is told at least its floor and its exit still lands before the kill.
+    /// Below it a plain kill is the stop.
+    /// </summary>
+    internal static TimeSpan MinUseful => RgbBridge.DaemonDrainFloor + RgbBridge.DaemonExitMargin;
 
     /// <summary>What a stop that missed its deadline still needs.</summary>
     internal static TimeSpan KillTail => OpenRgbProcessManager.PostKillWait + SmbusMutexReclaimer.WaitTimeout + Margin;

@@ -10,7 +10,11 @@ public class DaemonStopBudgetTests
     [Theory]
     [InlineData(0)]
     [InlineData(100)]
+    [InlineData(200)]
+    [InlineData(250)]
     [InlineData(300)]
+    [InlineData(500)]
+    [InlineData(600)]
     [InlineData(450)]
     [InlineData(700)]
     [InlineData(1400)]
@@ -24,6 +28,8 @@ public class DaemonStopBudgetTests
         if (deadline is { } d)
         {
             Assert.True(d >= DaemonStopBudget.MinUseful);
+            // The daemon is told at least its floor and still keeps its margin below the deadline.
+            Assert.True(d - RgbBridge.DaemonExitMargin >= RgbBridge.DaemonDrainFloor, $"{d} leaves no margin");
             Assert.True(d <= Max);
             Assert.True(elapsed + d + DaemonStopBudget.KillTail <= cap, $"{elapsed} + {d} + {DaemonStopBudget.KillTail} overruns {cap}");
         }
