@@ -214,6 +214,13 @@ public static class CloudRoutes
             return CloudResult(result);
         });
 
+        app.MapPost("/cloud/sync/library-decision", async (CloudLibraryDecisionBody body, CloudProfileSyncService sync, CancellationToken ct) =>
+        {
+            // The service's decision event refetches connected UIs.
+            var result = await sync.ResolveLibraryDecisionAsync(body.Keep, body.AccountId, ct).ConfigureAwait(false);
+            return CloudResult(result);
+        });
+
         app.MapPost("/cloud/sync/resolve", async (CloudSyncResolveBody body, CloudProfileSyncService sync, CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(body.ProfileId) || string.IsNullOrWhiteSpace(body.Choice))

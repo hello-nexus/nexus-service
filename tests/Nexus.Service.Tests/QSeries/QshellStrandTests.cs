@@ -110,7 +110,7 @@ public class EscalationHeldDarkTests
 
 public class RebootSettleRemainingTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 10, 14, 12, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan Now = TimeSpan.FromHours(100);
 
     [Fact]
     public void Reset_waits_out_the_cooldown_after_our_reboot()

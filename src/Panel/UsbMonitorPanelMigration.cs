@@ -9,6 +9,9 @@ namespace Nexus.Service.Panel;
 /// <summary>A USB device in secondary-monitor mode and the separate panel record that sat on its virtual display.</summary>
 public sealed class UsbMonitorPanelPair
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string UsbId { get; set; } = "";
     public string VirtualId { get; set; } = "";
 }

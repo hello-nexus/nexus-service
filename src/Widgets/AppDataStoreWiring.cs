@@ -15,8 +15,8 @@ public static class AppDataStoreWiring
     {
         store.DocumentChanged += (profileId, appId, key) =>
         {
-            // Topics are per (app, key); subscribers are viewing the active profile.
-            if (!string.Equals(profileId, store.ActiveProfileId, StringComparison.Ordinal))
+            // Topics are per (app, key); subscribers are viewing the active profile, and a held library is another account's.
+            if (profiles.HeldFor is not null || !string.Equals(profileId, store.ActiveProfileId, StringComparison.Ordinal))
             {
                 return;
             }

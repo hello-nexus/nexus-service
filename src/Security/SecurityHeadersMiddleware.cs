@@ -3,12 +3,15 @@ using Microsoft.AspNetCore.Http;
 
 namespace Nexus.Service.Security;
 
-// Per-response cache-control + CSP headers for the SPA shell and any HTML
-// payload.
+// Per-response cache-control and CSP headers for the SPA shell and HTML payloads, and revalidate-always for the pairing and liveness answers.
 internal static class SecurityHeadersMiddleware
 {
     private static readonly HashSet<string> NoCacheShellPaths =
         new(StringComparer.OrdinalIgnoreCase) { "/", "/index.html", "/sw.js", "/manifest.webmanifest", "/panel-phone.webmanifest" };
+
+    // Always revalidated, never no-store: a no-store answer cannot overwrite an entry an old build left in the Q60 host's OkHttp cache.
+    private static readonly HashSet<string> RevalidateApiPaths =
+        new(StringComparer.OrdinalIgnoreCase) { "/pair", "/ping", "/ready" };
 
     // CSP: applied to HTML responses (the panel SPA + any /panel/* shell).
     // Module workers inherit their creator document's CSP, so a policy here
@@ -91,6 +94,11 @@ internal static class SecurityHeadersMiddleware
                     ctx.Response.Headers.CacheControl = "no-store, no-cache, max-age=0, must-revalidate";
                     ctx.Response.Headers.Pragma = "no-cache";
                     ctx.Response.Headers.Expires = "0";
+                }
+
+                if (!noCacheShell && RevalidateApiPaths.Contains(path.Length > 1 ? path.TrimEnd('/') : path))
+                {
+                    ctx.Response.Headers.CacheControl = "private, no-cache";
                 }
 
                 var contentType = ctx.Response.ContentType ?? string.Empty;

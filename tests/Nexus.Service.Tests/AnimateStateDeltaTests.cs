@@ -239,7 +239,7 @@ public class AnimateStateDeltaTests : IDisposable
 
             Assert.Equal(NexusSettings.CurrentSchemaVersion, loaded.SchemaVersion);
             Assert.True(loaded.OnboardingCompleted);
-            Assert.False(File.Exists(path + ".corrupt"));
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt*"));
             Assert.False(loaded.Lighting.Animate.States.ContainsKey("fire"));
         }
         finally

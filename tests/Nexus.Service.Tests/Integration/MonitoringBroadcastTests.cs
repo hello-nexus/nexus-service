@@ -65,10 +65,11 @@ internal sealed class StubSensorProvider : ISensorProvider
         };
     }
     public string GetMemoryTotalFormatted() => "16 GB";
+    public Dictionary<string, StorageComponent> StorageComponents { get; init; } = new();
     public IReadOnlyDictionary<string, StorageComponent> GetStorageComponents(bool includeSmart = true)
     {
         StorageReads++;
-        return new Dictionary<string, StorageComponent>();
+        return StorageComponents;
     }
     public IReadOnlyList<string> GetStoragePartitions() => Array.Empty<string>();
     public IReadOnlyList<StorageDriveInfo> GetStorageInfo() => Array.Empty<StorageDriveInfo>();
@@ -85,9 +86,12 @@ internal sealed class StubSensorProvider : ISensorProvider
         return MotherboardSensors.Select(s => s.Clone()).ToList();
     }
     public string GetMotherboardModel() => "test-mobo";
+    /// <summary>When set, returned by <see cref="GetSensorExtras"/> instead of the default battery and memory modules.</summary>
+    public SensorExtras? Extras { get; init; }
     public SensorExtras GetSensorExtras()
     {
         ExtrasReads++;
+        if (Extras is not null) return Extras;
         return new SensorExtras
         {
             Batteries =

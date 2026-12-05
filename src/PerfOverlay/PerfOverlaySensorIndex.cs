@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Sensors;
 
 namespace Nexus.Service.PerfOverlay;
 
-public enum PerfSourceKind { Cpu, Memory, Motherboard, Gpu, Storage, Extra }
+public enum PerfSourceKind { Cpu, Memory, Motherboard, Gpu, Storage, Extra, Network }
 
 /// <summary>Where a sensor list comes from, parsed once at index build so a tick does no string work.</summary>
 public readonly record struct PerfSourceRef(PerfSourceKind Kind, string Id = "", string List = "");
@@ -16,7 +17,7 @@ public sealed class PerfOverlayHardware
     public PerfSourceRef Source { get; init; }
     public string Key { get; init; } = "";
     public string Name { get; init; } = "";
-    /// <summary>"cpu" | "gpu" | "memory" | "motherboard" | "storage" | "network" | "cooler" | "psu" | "battery" | "controller" | "module".</summary>
+    /// <summary>The monitoring picker's category key: "cpu" | "gpu" | "gpu2" | "igpu" | "memory" | "memoryModule" | "motherboard" | "storage" | "network" | "battery" | "cooler" | "fanSensors" | "psu" | "embeddedController".</summary>
     public string Kind { get; init; } = "";
     public List<HardwareSensor> Sensors { get; init; } = new();
 }
@@ -29,13 +30,16 @@ public sealed class PerfOverlaySensorIndex
     public sealed record Entry(PerfSourceRef Source, string Type, string Name);
 
     private readonly ISensorProvider _sensors;
+    private readonly Func<string?> _preferredGpu;
     private readonly object _gate = new();
     private Dictionary<string, Entry>? _byId;
     private long _builtAtMs;
 
-    public PerfOverlaySensorIndex(ISensorProvider sensors)
+    /// <param name="preferredGpu">The stored Cooling.PreferredGpuId (a model name; null or empty = auto).</param>
+    public PerfOverlaySensorIndex(ISensorProvider sensors, Func<string?>? preferredGpu = null)
     {
         _sensors = sensors;
+        _preferredGpu = preferredGpu ?? (() => null);
     }
 
     /// <summary>Walks every hardware source; also refreshes the id dictionary.</summary>
@@ -48,27 +52,37 @@ public sealed class PerfOverlaySensorIndex
             hardware.Add(new PerfOverlayHardware { Source = source, Key = key, Name = name, Kind = kind, Sensors = new List<HardwareSensor>(sensors) });
         }
         Add(new PerfSourceRef(PerfSourceKind.Cpu), "cpu", Safe(() => _sensors.GetCpuModel(), "CPU") ?? "CPU", "cpu", Safe(_sensors.GetCpuSensors));
-        foreach (var gpu in Safe(_sensors.GetGpus) ?? Array.Empty<GpuReadout>())
-            Add(new PerfSourceRef(PerfSourceKind.Gpu, gpu.Id), "gpu:" + gpu.Id, gpu.Name, "gpu", gpu.Sensors);
+        var gpus = Safe(_sensors.GetGpus) ?? Array.Empty<GpuReadout>();
+        var primary = PerfOverlayGpu.Primary(gpus, _preferredGpu());
+        foreach (var gpu in gpus)
+        {
+            foreach (var category in PerfOverlayGpu.Categories(gpu, primary, gpus))
+                Add(new PerfSourceRef(PerfSourceKind.Gpu, gpu.Id), "gpu:" + gpu.Id, gpu.Name, category, gpu.Sensors);
+        }
         Add(new PerfSourceRef(PerfSourceKind.Memory), "mem", "Memory", "memory", Safe(_sensors.GetMemorySensors));
-        Add(new PerfSourceRef(PerfSourceKind.Motherboard), "mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", Safe(_sensors.GetMotherboardSensorsCached));
+        var mobo = Safe(_sensors.GetMotherboardSensorsCached);
+        if (mobo is not null) mobo = mobo.Where(x => !PerfOverlayExclusions.IsMotherboardNic(x.Id)).ToList();
+        Add(new PerfSourceRef(PerfSourceKind.Motherboard), "mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", mobo);
         var storage = Safe(() => _sensors.GetStorageComponents(true));
         if (storage is not null)
         {
             foreach (var (key, component) in storage)
+            {
+                if (PerfOverlayExclusions.IsSmartDrive(key)) continue;
                 Add(new PerfSourceRef(PerfSourceKind.Storage, key), "storage:" + key, component.Name, "storage", component.Sensors);
+            }
         }
         var extras = Safe(_sensors.GetSensorExtras);
         if (extras is not null)
         {
             AddExtras(hardware, "battery", "battery", extras.Batteries);
-            AddExtras(hardware, "nic", "network", extras.Nics);
+            // The dashboard's three totals, not each adapter: Windows reports every filter and scheduler pseudo-adapter as its own NIC.
+            Add(new PerfSourceRef(PerfSourceKind.Network), "network", "Network", "network", SensorSnapshotResolver.BuildNicNetworkSensors(extras.Nics));
             AddExtras(hardware, "cooler", "cooler", extras.Coolers);
-            AddExtras(hardware, "fan", "controller", extras.FanSensors);
+            AddExtras(hardware, "fan", "fanSensors", extras.FanSensors);
             AddExtras(hardware, "psu", "psu", extras.Psus);
-            AddExtras(hardware, "nvme", "storage", extras.NvmeStorage);
-            AddExtras(hardware, "ec", "controller", extras.EmbeddedControllers);
-            AddExtras(hardware, "dimm", "module", extras.MemoryModules);
+            AddExtras(hardware, "ec", "embeddedController", extras.EmbeddedControllers);
+            AddExtras(hardware, "dimm", "memoryModule", extras.MemoryModules);
         }
 
         var map = new Dictionary<string, Entry>(StringComparer.Ordinal);
@@ -129,11 +143,57 @@ public sealed class PerfOverlaySensorIndex
     }
 }
 
+/// <summary>The dashboard's GPU split (resolvePrimaryGpu, gpu2Components, igpuComponents in nexus-web), so the overlay's GPU is the card the monitoring picker calls GPU.</summary>
+public static class PerfOverlayGpu
+{
+    /// <summary>The preferred model while a present card has that name, else <see cref="SummarySensors.PrimaryGpu(IReadOnlyList{GpuReadout})"/>.</summary>
+    public static GpuReadout? Primary(IReadOnlyList<GpuReadout> gpus, string? preferredName)
+    {
+        if (!string.IsNullOrEmpty(preferredName))
+        {
+            foreach (var g in gpus)
+            {
+                if (g.Name == preferredName) return g;
+            }
+        }
+        return SummarySensors.PrimaryGpu(gpus);
+    }
+
+    /// <summary>The picker categories a card is listed under: "gpu" for the primary; "igpu" for an integrated card beside a discrete one (a preferred iGPU is listed under both, as the dashboard does); "gpu2" for any other discrete card. An integrated card that is not primary on a box with no discrete card gets none, as in the dashboard.</summary>
+    public static IEnumerable<string> Categories(GpuReadout gpu, GpuReadout? primary, IReadOnlyList<GpuReadout> gpus)
+    {
+        if (ReferenceEquals(gpu, primary)) yield return "gpu";
+        if (gpu.Integrated)
+        {
+            foreach (var g in gpus)
+            {
+                if (g.Integrated) continue;
+                yield return "igpu";
+                yield break;
+            }
+        }
+        else if (!ReferenceEquals(gpu, primary))
+        {
+            yield return "gpu2";
+        }
+    }
+}
+
+/// <summary>Sources the overlay never offers, each with its reason; the index skips them so neither the picker nor a tick sees them.</summary>
+public static class PerfOverlayExclusions
+{
+    /// <summary>SMART drives (the smart/* storage components; the same LHM drives as the extras NVMe/SATA list, which the index does not walk): their values refresh only on the SMART poll schedule, so an overlay line would sit on a stale number.</summary>
+    public static bool IsSmartDrive(string storageKey) => LhmComponentIdentifiers.IsSmartStorageComponent(storageKey);
+
+    /// <summary>LinuxSensorProvider's per-interface rates on the motherboard ("mobo/nic/&lt;iface&gt;/rx|tx"): the Network group's totals already sum every adapter.</summary>
+    public static bool IsMotherboardNic(string sensorId) => sensorId.StartsWith("mobo/nic/", StringComparison.Ordinal);
+}
+
 /// <summary>The hardware lists one overlay tick reads, each fetched at most once per tick and shared by metrics and sensors; the motherboard comes from the cached reader.</summary>
 public sealed class PerfOverlayTickSources
 {
     private readonly ISensorProvider _sensors;
-    private IReadOnlyList<HardwareSensor>? _cpu, _memory, _mobo;
+    private IReadOnlyList<HardwareSensor>? _cpu, _memory, _mobo, _network;
     private IReadOnlyList<GpuReadout>? _gpus;
     private IReadOnlyDictionary<string, StorageComponent>? _storage;
     private SensorExtras? _extras;
@@ -146,7 +206,7 @@ public sealed class PerfOverlayTickSources
     /// <summary>Starts a new tick: every list is fetched again on first use.</summary>
     public void Reset()
     {
-        _cpu = _memory = _mobo = null;
+        _cpu = _memory = _mobo = _network = null;
         _gpus = null;
         _storage = null;
         _extras = null;
@@ -177,15 +237,15 @@ public sealed class PerfOverlayTickSources
                     return null;
                 case PerfSourceKind.Storage:
                     return Storage.TryGetValue(source.Id, out var drive) ? drive.Sensors : null;
+                case PerfSourceKind.Network:
+                    return _network ??= SensorSnapshotResolver.BuildNicNetworkSensors(Extras.Nics);
                 case PerfSourceKind.Extra:
                     var components = source.List switch
                     {
                         "battery" => Extras.Batteries,
-                        "nic" => Extras.Nics,
                         "cooler" => Extras.Coolers,
                         "fan" => Extras.FanSensors,
                         "psu" => Extras.Psus,
-                        "nvme" => Extras.NvmeStorage,
                         "ec" => Extras.EmbeddedControllers,
                         "dimm" => Extras.MemoryModules,
                         _ => null,

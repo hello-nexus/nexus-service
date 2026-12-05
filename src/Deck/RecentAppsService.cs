@@ -93,6 +93,7 @@ public sealed class RecentAppsService : BackgroundService
             ExePath = a.ExePath,
             ShortcutId = a.ShortcutId,
             LastFocusedUtcMs = a.LastFocusedUtcMs,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(a.ExtensionData),
         });
         _state.Seed(seeded, settings.RecentAppsExcluded);
 

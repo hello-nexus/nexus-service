@@ -338,6 +338,59 @@ public class CommanderCoreCoolingProviderTests
     }
 
     [Fact]
+    public async Task Flush_sends_a_queued_hand_back_before_it_returns()
+    {
+        var rig = new Rig();
+        rig.Transport.Status = Aio();
+        await rig.Poll();
+        var fan1 = rig.Provider.GetFanChannels()[1];
+        rig.Provider.DriveFanSpeed(fan1.Id, 90);
+        await rig.Poll();
+        rig.Transport.Status = Aio(CommanderCore, 70, 90, 50, 50);
+        await rig.Poll();
+        var written = rig.Transport.Writes.Count;
+
+        rig.Provider.ReleaseAll();
+        Assert.Equal(written, rig.Transport.Writes.Count);
+        await rig.Provider.FlushPendingAsync(TimeSpan.FromSeconds(2));
+
+        Assert.Equal(written + 1, rig.Transport.Writes.Count);
+        Assert.Empty(rig.Transport.Writes[^1].Table);
+    }
+
+    [Fact]
+    public async Task A_release_queued_by_the_curve_engine_while_cooling_is_off_is_sent_by_the_flush()
+    {
+        var rig = new Rig();
+        rig.Transport.Status = Aio();
+        await rig.Poll();
+        var fan1 = rig.Provider.GetFanChannels()[1];
+        rig.Provider.DriveFanSpeed(fan1.Id, 90);
+        await rig.Poll();
+        rig.Transport.Status = Aio(CommanderCore, 70, 90, 50, 50);
+        await rig.Poll();
+        var written = rig.Transport.Writes.Count;
+        var dir = Path.Combine(Path.GetTempPath(), "nexus-cmdcore-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var engine = new CurveEngine(rig.Provider, new TestableConfigStore(Path.Combine(dir, "settings.json")), new Nexus.Service.Sockets.MultiplexHub());
+
+            engine.RequestRelease();
+            engine.DrainPendingRelease();
+            Assert.Equal(written, rig.Transport.Writes.Count);
+            await rig.Provider.FlushPendingAsync(TimeSpan.FromSeconds(2));
+
+            Assert.Equal(written + 1, rig.Transport.Writes.Count);
+            Assert.Empty(rig.Transport.Writes[^1].Table);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task A_channel_nobody_commanded_reports_the_default_duty_not_zero()
     {
         var rig = new Rig();

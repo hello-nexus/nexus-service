@@ -162,10 +162,11 @@ internal sealed class FanNameOverlay
                 ControlChannel = source.ControlChannel,
                 Sensors = source.Sensors,
                 Sensor = source.Sensor is { } tach && name is not null
-                    ? new SensorRef { Category = tach.Category, Id = tach.Id, Name = name, Type = tach.Type, ParentName = group ?? tach.ParentName }
+                    ? new SensorRef { Category = tach.Category, Id = tach.Id, Name = name, Type = tach.Type, ParentName = group ?? tach.ParentName, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(tach.ExtensionData) }
                     : source.Sensor is { } groupOnly && group is not null
-                        ? new SensorRef { Category = groupOnly.Category, Id = groupOnly.Id, Name = groupOnly.Name, Type = groupOnly.Type, ParentName = group }
+                        ? new SensorRef { Category = groupOnly.Category, Id = groupOnly.Id, Name = groupOnly.Name, Type = groupOnly.Type, ParentName = group, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(groupOnly.ExtensionData) }
                         : source.Sensor,
+                ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(source.ExtensionData),
             };
         }
         return copy;

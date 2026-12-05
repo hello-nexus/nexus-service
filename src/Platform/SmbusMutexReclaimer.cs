@@ -14,7 +14,7 @@ internal static class SmbusMutexReclaimer
 {
     internal const string MutexName = @"Global\Access_SMBUS.HTP.Method";
 
-    private static readonly TimeSpan WaitTimeout = TimeSpan.FromMilliseconds(250);
+    internal static readonly TimeSpan WaitTimeout = TimeSpan.FromMilliseconds(250);
     private static readonly TimeSpan JoinTimeout = TimeSpan.FromSeconds(1);
 
     internal enum Outcome

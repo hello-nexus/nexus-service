@@ -15,7 +15,7 @@ namespace Nexus.Service.Tests.QSeries;
 public class QSeriesResumeSettleTests
 {
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(60);
-    private static readonly DateTimeOffset Now = new(2026, 8, 26, 20, 15, 44, TimeSpan.Zero);
+    private static readonly TimeSpan Now = TimeSpan.FromHours(100);
 
     [Fact]
     public void A_run_that_never_resumed_does_not_suppress_the_reseat_reboot() =>
@@ -26,27 +26,27 @@ public class QSeriesResumeSettleTests
     {
         // 2026-08-26: resume 20:15:34, transport id 4 -> 5 at 20:15:44.
         var resumedAt = Now.AddSeconds(-10);
-        Assert.True(QSeriesPortWatcher.IsResumeReenumeration(Now, resumedAt.UtcTicks, Window));
+        Assert.True(QSeriesPortWatcher.IsResumeReenumeration(Now, resumedAt.Ticks, Window));
     }
 
     [Fact]
     public void A_reseat_past_the_window_still_reboots()
     {
         var resumedAt = Now.AddSeconds(-61);
-        Assert.False(QSeriesPortWatcher.IsResumeReenumeration(Now, resumedAt.UtcTicks, Window));
+        Assert.False(QSeriesPortWatcher.IsResumeReenumeration(Now, resumedAt.Ticks, Window));
     }
 
     [Fact]
     public void The_window_is_exclusive_at_its_edge()
     {
         var resumedAt = Now - Window;
-        Assert.False(QSeriesPortWatcher.IsResumeReenumeration(Now, resumedAt.UtcTicks, Window));
+        Assert.False(QSeriesPortWatcher.IsResumeReenumeration(Now, resumedAt.Ticks, Window));
     }
 
     [Fact]
     public void A_resume_far_in_the_past_does_not_suppress_a_later_reseat()
     {
         var resumedAt = Now.AddHours(-3);
-        Assert.False(QSeriesPortWatcher.IsResumeReenumeration(Now, resumedAt.UtcTicks, Window));
+        Assert.False(QSeriesPortWatcher.IsResumeReenumeration(Now, resumedAt.Ticks, Window));
     }
 }

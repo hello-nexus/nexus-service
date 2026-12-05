@@ -21,6 +21,9 @@ public sealed class OpenRgbProcessManager : IDisposable
 {
     public const int DefaultPort = 6742;
 
+    /// <summary>How long a kill waits for the process to be gone.</summary>
+    internal static readonly TimeSpan PostKillWait = TimeSpan.FromMilliseconds(500);
+
     private static readonly TimeSpan StableUptime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
@@ -747,9 +750,150 @@ public sealed class OpenRgbProcessManager : IDisposable
         }
     }
 
+    /// <summary>How <see cref="StopGracefulAsync"/> ended the subprocess.</summary>
+    public enum GracefulStopOutcome
+    {
+        /// <summary>No subprocess was running.</summary>
+        NotRunning,
+
+        /// <summary>The daemon exited by itself inside the deadline.</summary>
+        Exited,
+
+        /// <summary>No request was made (the caller asked for a plain stop); it was killed at once.</summary>
+        KilledWithoutRequest,
+
+        /// <summary>The daemon answered that it has no such request (an older build); it was killed at once.</summary>
+        KilledUnsupported,
+
+        /// <summary>The request never reached the daemon (no connection, a failure, or the deadline first); it was killed.</summary>
+        KilledNotSent,
+
+        /// <summary>The request was accepted but the daemon did not exit inside the deadline; it was killed.</summary>
+        KilledAtDeadline,
+    }
+
     /// <summary>
-    /// Stop the subprocess. Idempotent. Sends a kill (no graceful shutdown signal;
-    /// the headless server holds no on-disk state, so kill is safe).
+    /// Stops the subprocess after giving it <paramref name="deadline"/> to finish its pending device writes.
+    /// <paramref name="requestExit"/> asks the daemon to do that and returns whether its exit is coming
+    /// (<see cref="GracefulExitRequest.Drained"/> or <see cref="GracefulExitRequest.Exiting"/>); it runs
+    /// under the deadline token. Respawning is latched off first, so the exit is not mistaken for a crash.
+    /// The kill of <see cref="Stop"/> always runs afterwards: whatever the daemon did, the process is
+    /// gone and its files are free when this returns. Never throws.
+    /// </summary>
+    public async Task<GracefulStopOutcome> StopGracefulAsync(Func<CancellationToken, Task<GracefulExitRequest>>? requestExit, TimeSpan deadline)
+    {
+        Process? proc;
+        CancellationTokenSource? cts;
+        lock (_lock)
+        {
+            proc = _proc;
+            cts = _supervisorCts;
+            _supervisorCts = null;
+        }
+        try
+        { cts?.Cancel(); }
+        catch { }
+        try
+        { cts?.Dispose(); }
+        catch { }
+
+        var outcome = GracefulStopOutcome.NotRunning;
+        var exitCode = 0;
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            if (proc is not null && !HasExited(proc))
+            {
+                outcome = GracefulStopOutcome.KilledWithoutRequest;
+                if (requestExit is not null)
+                {
+                    using var deadlineCts = new CancellationTokenSource(deadline);
+                    var request = GracefulExitRequest.NotSent;
+                    try
+                    { request = await requestExit(deadlineCts.Token).ConfigureAwait(false); }
+                    catch { }
+                    outcome = request switch
+                    {
+                        GracefulExitRequest.Unsupported => GracefulStopOutcome.KilledUnsupported,
+                        GracefulExitRequest.NotSent => GracefulStopOutcome.KilledNotSent,
+                        _ => GracefulStopOutcome.KilledAtDeadline,
+                    };
+                    if (outcome == GracefulStopOutcome.KilledAtDeadline)
+                    {
+                        try
+                        {
+                            await proc.WaitForExitAsync(deadlineCts.Token).ConfigureAwait(false);
+                            outcome = GracefulStopOutcome.Exited;
+                            exitCode = proc.ExitCode;
+                        }
+                        catch { /* deadline hit, or the process object was disposed under us */ }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        if (outcome != GracefulStopOutcome.NotRunning)
+        {
+            ServiceLog.Info($"[openrgb-proc] graceful stop {outcome}{(outcome == GracefulStopOutcome.Exited ? $" code={exitCode}" : "")} after {sw.ElapsedMilliseconds}ms");
+        }
+        StopCaptured(proc);
+        // A daemon that gave up its drain exits mid-transaction and can leave the SMBus mutex abandoned; the kill
+        // path reclaims it, a graceful exit with a non-zero code has to as well.
+        if (outcome == GracefulStopOutcome.Exited && exitCode != 0)
+        {
+            SmbusMutexReclaimer.Reclaim($"after OpenRGB exit code {exitCode}");
+        }
+        return outcome;
+    }
+
+    /// <summary>Test seam: manage an already-running process without the launch path, which sweeps every OpenRGB daemon on the machine.</summary>
+    internal void AdoptForTest(Process proc)
+    {
+        lock (_lock)
+        {
+            _proc = proc;
+            _supervisorCts = new CancellationTokenSource();
+        }
+    }
+
+    /// <summary>Test seam: whether a crash of the child would still respawn it.</summary>
+    internal bool RespawnArmed
+    {
+        get { lock (_lock) { return _supervisorCts is not null; } }
+    }
+
+    /// <summary>Stops the process this stop began with: a daemon started since is not ours to kill, and keeps its supervisor.</summary>
+    private void StopCaptured(Process? proc)
+    {
+        bool current;
+        lock (_lock)
+        {
+            current = ReferenceEquals(_proc, proc);
+        }
+        if (current || proc is null)
+        {
+            Stop();
+            return;
+        }
+        try
+        { if (!proc.HasExited) { proc.Kill(entireProcessTree: true); proc.WaitForExit((int)PostKillWait.TotalMilliseconds); } }
+        catch { }
+        try
+        { proc.Dispose(); }
+        catch { }
+    }
+
+    private static bool HasExited(Process proc)
+    {
+        try
+        { return proc.HasExited; }
+        catch { return true; }
+    }
+
+    /// <summary>
+    /// Stop the subprocess. Idempotent. Sends a kill; use <see cref="StopGracefulAsync"/> where the
+    /// daemon's last device writes matter.
     /// </summary>
     public void Stop()
     {
@@ -786,7 +930,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             {
                 var pid = _proc.Id;
                 _proc.Kill(entireProcessTree: true);
-                if (_proc.WaitForExit(500))
+                if (_proc.WaitForExit((int)PostKillWait.TotalMilliseconds))
                 {
                     ServiceLog.Info($"[openrgb-proc] killed pid={pid}");
                     SmbusMutexReclaimer.Reclaim("after OpenRGB kill");
@@ -794,7 +938,7 @@ public sealed class OpenRgbProcessManager : IDisposable
                 else
                 {
                     // Start() sweeps it again via CleanupOrphans.
-                    ServiceLog.Warn($"[openrgb-proc] pid={pid} still alive 500ms after kill");
+                    ServiceLog.Warn($"[openrgb-proc] pid={pid} still alive {PostKillWait.TotalMilliseconds:F0}ms after kill");
                 }
             }
         }

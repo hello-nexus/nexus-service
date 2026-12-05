@@ -16,6 +16,7 @@ using AdvancedSharpAdbClient.Receivers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Common;
 using Nexus.Service.Common.ExternalTools;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
@@ -150,7 +151,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private string? _registeredSerial;
 
     /// <summary>When each serial's standing reverse was applied; keeps the steady-state path quiet and anchors the tunnel-silence check.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _reverseAppliedAtBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _reverseAppliedAtBySerial = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Serials whose reverse was force-refreshed (remove + re-add) this run. The
@@ -189,7 +190,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// First time a serial was seen <c>offline</c> this run. Cleared when it returns
     /// online or leaves the adb list.
     /// </summary>
-    private readonly Dictionary<string, DateTimeOffset> _offlineSince = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _offlineSince = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Offline serials whose USB instance proved non-MediaTek (a phone, not the
@@ -201,7 +202,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>Serial -> last USB instance-id lookup time; the lookup runs on the
     /// recovery-threshold cadence, not per tick.
     /// Cleared when the serial returns online or detaches.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _lastInstanceIdLookupBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _lastInstanceIdLookupBySerial = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Serial -> last instance-id lookup for the present-but-invisible path. Separate
@@ -209,7 +210,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// whenever a serial is absent from the adb device list - always true here.
     /// Cleared when a Q-series becomes visible again.
     /// </summary>
-    private readonly Dictionary<string, DateTimeOffset> _lastInvisibleLookupBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _lastInvisibleLookupBySerial = new(StringComparer.Ordinal);
 
 
     /// <summary>
@@ -223,28 +224,35 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// Last USB reset time per USB instance id (the granularity a reset acts on).
     /// A different replugged device gets its own cooldown.
     /// </summary>
-    private readonly Dictionary<string, DateTimeOffset> _lastRecoveryByInstanceId = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _lastRecoveryByInstanceId = new(StringComparer.Ordinal);
     private readonly QSeriesCycleBackoff _cycleBackoff = new();
 
-    private readonly Dictionary<string, DateTimeOffset> _cycleWallAtBySerial = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TimeSpan> _cycleAtBySerial = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Records one of our own port cycles with the backoff and the reseat tracker.</summary>
     private int NoteOwnPortCycle(string serial, bool forced)
     {
-        var wall = DateTimeOffset.UtcNow;
-        _cycleWallAtBySerial[serial] = wall;
-        QSeriesUsbSwitchTracker.Shared.NoteOwnCycle(wall);
-        return _cycleBackoff.RecordCycle(serial, MonotonicNow(), forced);
+        var now = MonotonicNow();
+        _cycleAtBySerial[serial] = now;
+        QSeriesUsbSwitchTracker.Shared.NoteOwnCycle(now);
+        return _cycleBackoff.RecordCycle(serial, now, forced);
     }
 
-    private static TimeSpan MonotonicNow() => TimeSpan.FromMilliseconds(Environment.TickCount64);
+    /// <summary>Elapsed-time clock; counts suspended time and never follows a wall-clock step.</summary>
+    private TimeSpan MonotonicNow() => HostClock.MonotonicNow(_clock);
+
+    private long MonotonicMs() => HostClock.MonotonicMs(_clock);
+
+    private static long Ms(TimeSpan monotonic) => (long)monotonic.TotalMilliseconds;
 
     public QSeriesPortWatcher(int servicePort, HardwarePresence presence, PanelDeviceRegistry panelDevices, DeviceControlGate gate, IConfigStore configStore, IAdbDeviceRegistry? deviceRegistry = null, Nexus.Service.Panel.PanelTunnelMonitor? tunnelMonitor = null, Nexus.Service.Devices.Firmware.FlashGate? flashGate = null)
         : this(servicePort, presence, panelDevices, gate, configStore, new QSeriesTransportStore(), deviceRegistry, tunnelMonitor, flashGate) { }
 
-    /// <summary>Test seam: inject a store pointing at a tmp path.</summary>
-    public QSeriesPortWatcher(int servicePort, HardwarePresence presence, PanelDeviceRegistry panelDevices, DeviceControlGate gate, IConfigStore configStore, QSeriesTransportStore transportStore, IAdbDeviceRegistry? deviceRegistry = null, Nexus.Service.Panel.PanelTunnelMonitor? tunnelMonitor = null, Nexus.Service.Devices.Firmware.FlashGate? flashGate = null)
+    /// <summary>Test seam: inject a store pointing at a tmp path, the clock and the adb client.</summary>
+    internal QSeriesPortWatcher(int servicePort, HardwarePresence presence, PanelDeviceRegistry panelDevices, DeviceControlGate gate, IConfigStore configStore, QSeriesTransportStore transportStore, IAdbDeviceRegistry? deviceRegistry = null, Nexus.Service.Panel.PanelTunnelMonitor? tunnelMonitor = null, Nexus.Service.Devices.Firmware.FlashGate? flashGate = null, TimeProvider? clock = null, TimedAdbClient? adbClient = null)
     {
+        _clock = clock ?? HostClock.Instance;
+        _runStartedAt = MonotonicNow();
         _servicePort = servicePort;
         _presence = presence;
         _panelDevices = panelDevices;
@@ -255,7 +263,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         _flashGate = flashGate;
         _deviceSpec = $"tcp:{servicePort}";
         _hostSpec = tunnelMonitor?.Port is int tunnelPort ? $"tcp:{tunnelPort}" : $"tcp:{servicePort}";
-        _client = new TimedAdbClient();
+        _client = adbClient ?? new TimedAdbClient();
         _transportStore = transportStore;
         _promoted = _transportStore.Load();
     }
@@ -328,7 +336,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>Construction time; anchors the shutdown-reboot silence check
     /// when the tunnel saw no bytes at all this run.</summary>
-    private readonly DateTimeOffset _runStartedAt = DateTimeOffset.UtcNow;
+    private readonly TimeSpan _runStartedAt;
+
+    private readonly TimeProvider _clock;
 
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
@@ -362,6 +372,16 @@ public sealed class QSeriesPortWatcher : BackgroundService
         await base.StopAsync(cancellationToken);
     }
 
+    /// <summary>Silence of the page, not the shell, anchored on run start when no page socket opened, so a shutdown just after service start reboots nothing.</summary>
+    internal bool PageSilentForShutdownReboot()
+    {
+        if (_tunnelMonitor?.IsActive != true) return false;
+        if (_tunnelMonitor.AuthenticatedSockets > 0 || _tunnelMonitor.PageLoading(MonotonicMs())) return false;
+        var last = _tunnelMonitor.LastPageSocketMs;
+        var referenceMs = last != PanelTunnelMonitor.Never ? last : Ms(_runStartedAt);
+        return MonotonicMs() - referenceMs >= ShutdownRebootSilence.TotalMilliseconds;
+    }
+
     /// <summary>
     /// A panel already stranded at OS shutdown (splash-latched or adbd-wedged)
     /// stays stranded across the host restart, because the wedge survives host
@@ -380,22 +400,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private void TryRebootStrandedPanelsForShutdown()
     {
         if (_knownQSeriesSerials.Count == 0) return;
-        if (_tunnelMonitor?.IsActive != true) return;
-
-        // Silence of the page, not the shell: qshell's own retries put bytes through
-        // the tunnel while the page never loaded.
-        if (_tunnelMonitor.AuthenticatedSockets > 0
-            || _tunnelMonitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
-        {
-            return;
-        }
-        // No page socket at all this run anchors on run start: a shutdown moments
-        // after service start must not reboot a panel whose reconnect is still
-        // in flight (Windows Update restart chains).
-        var last = _tunnelMonitor.LastPageSocketUnixMs;
-        var referenceMs = last > 0 ? last : _runStartedAt.ToUnixTimeMilliseconds();
-        var silenceMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - referenceMs;
-        if (silenceMs < ShutdownRebootSilence.TotalMilliseconds) return;
+        if (!PageSilentForShutdownReboot()) return;
 
         var adbPath = AdbLocator.ResolveAdbPath();
         if (adbPath is null) return;
@@ -494,7 +499,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private void MarkHostResumed()
     {
-        var nowTicks = DateTimeOffset.UtcNow.UtcTicks;
+        var nowTicks = MonotonicNow().Ticks;
         var previous = Interlocked.Exchange(ref _lastResumeAtTicks, nowTicks);
         // The resume is stamped twice per event (power thread, then the hand-off), so
         // only a stamp past the settle window opens a new escalation budget epoch.
@@ -516,8 +521,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private long _resumeEpochOpenedAtTicks;
 
     /// <summary>True once the serial was re-sighted after the current epoch opened, so its grace anchor is post-resume.</summary>
-    private bool SightedSinceResume(DateTimeOffset firstSeenAt) =>
-        firstSeenAt.UtcTicks > Interlocked.Read(ref _resumeEpochOpenedAtTicks);
+    private bool SightedSinceResume(TimeSpan firstSeenAt) =>
+        firstSeenAt.Ticks > Interlocked.Read(ref _resumeEpochOpenedAtTicks);
     private readonly Dictionary<string, long> _escalationBudgetEpochBySerial = new(StringComparer.Ordinal);
     private readonly Dictionary<string, long> _staleSessionBudgetEpochBySerial = new(StringComparer.Ordinal);
     private readonly HashSet<string> _escalationSuppressLogged = new(StringComparer.Ordinal);
@@ -551,7 +556,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         long epoch,
         Dictionary<string, long> appliedEpochBySerial,
         Dictionary<string, int> countBySerial,
-        Dictionary<string, DateTimeOffset>? lastEscalationBySerial,
+        Dictionary<string, TimeSpan>? lastEscalationBySerial,
         bool sightedSinceResume = true)
     {
         if (!sightedSinceResume) return false;
@@ -573,7 +578,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// True while a host resume is recent enough that a changed transport id is
     /// more likely the USB stack re-enumerating than a reseat.
     /// </summary>
-    private bool WithinResumeSettleWindow(DateTimeOffset now) =>
+    private bool WithinResumeSettleWindow(TimeSpan now) =>
         IsResumeReenumeration(now, Interlocked.Read(ref _lastResumeAtTicks), ResumeSettleWindow);
 
     /// <summary>
@@ -582,10 +587,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// host has not resumed this run, which must never suppress a reseat reboot.
     /// </summary>
     internal static bool IsResumeReenumeration(
-        DateTimeOffset now, long lastResumeAtTicks, TimeSpan window)
+        TimeSpan now, long lastResumeAtTicks, TimeSpan window)
     {
         if (lastResumeAtTicks == 0) return false;
-        return now - new DateTimeOffset(lastResumeAtTicks, TimeSpan.Zero) < window;
+        return now - TimeSpan.FromTicks(lastResumeAtTicks) < window;
     }
 
     /// <summary>
@@ -836,8 +841,30 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
     }
 
+    /// <summary>Smallest tick-to-tick change of wall minus monotonic read as a clock step: above slew and jitter, below the zone-sized steps of a dual-boot, and a false positive costs one clock sync.</summary>
+    internal static readonly TimeSpan ClockStepThreshold = TimeSpan.FromMinutes(2);
+
+    private long? _lastWallMinusMonotonicTicks;
+
+    /// <summary>Compares wall minus monotonic with the previous tick; a jump is logged once and re-syncs every panel clock on this tick.</summary>
+    internal bool ObserveClockStep()
+    {
+        var offset = _clock.GetUtcNow().UtcTicks - MonotonicNow().Ticks;
+        var previous = _lastWallMinusMonotonicTicks;
+        _lastWallMinusMonotonicTicks = offset;
+        if (previous is not { } before) return false;
+        var step = TimeSpan.FromTicks(offset - before);
+        if (step.Duration() < ClockStepThreshold) return false;
+        _lastClockSyncBySerial.Clear();
+        _clockSyncFailuresBySerial.Clear();
+        ServiceLog.Info($"[qseries-port-watcher] host wall clock stepped {step.TotalMinutes:F0} min since the previous tick; re-syncing the panel clock now");
+        return true;
+    }
+
     private async Task TickAsync(CancellationToken ct)
     {
+        ObserveClockStep();
+
         // A power hook drove the screen from the SystemEvents thread, so the
         // record no longer matches the panel and the diff below would skip the
         // very command needed to undo it.
@@ -1028,7 +1055,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
         // Per-serial state for serials that left the adb list. A re-attach re-logs
         // the applied reverse and force-refreshes it again.
-        var pruneNow = DateTimeOffset.UtcNow;
+        var pruneNow = MonotonicNow();
         _postRebootReenumSerials.RemoveWhere(k => !seenSerials.Contains(k)
             && !(_lastQshellRebootBySerial.TryGetValue(k, out var rebootedAt) && pruneNow - rebootedAt < QshellRebootCooldown));
         foreach (var key in _reverseAppliedAtBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
@@ -1113,10 +1140,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _transportIdBySerial.Remove(key);
         }
         // Re-sync the clock on a re-attach (a reboot may have reset the device clock).
-        foreach (var key in _lastClockSyncBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
-        {
-            _lastClockSyncBySerial.Remove(key);
-        }
+        ForgetDetachedClockSync(seenSerials);
 
         if (_registeredSerial is not null && !seenSerials.Contains(_registeredSerial))
         {
@@ -1183,7 +1207,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             return;
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         if (_adbInvisibleSince is not { } since)
         {
             _adbInvisibleSince = now;
@@ -1285,14 +1309,14 @@ public sealed class QSeriesPortWatcher : BackgroundService
         foreach (var tracked in _cycleBackoff.TrackedSerials)
         {
             if (QSeriesUsbSwitchTracker.Shared.TakeReseat(
-                    tracked, _cycleWallAtBySerial.GetValueOrDefault(tracked), DateTimeOffset.UtcNow))
+                    tracked, _cycleAtBySerial.GetValueOrDefault(tracked), MonotonicNow()))
             {
                 _cycleBackoff.Clear(tracked);
                 ServiceLog.Info($"[qseries-port-watcher] {tracked}: physical reseat seen, port-cycle backoff cleared");
             }
         }
 
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         var present = new HashSet<string>(StringComparer.Ordinal);
         foreach (var device in deviceList)
         {
@@ -1428,7 +1452,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 _cycleBackoff.NoteNotGone(key);
             }
             else if (_cycleBackoff.NoteGone(
-                key, MonotonicNow(), QSeriesUsbSwitchTracker.Shared.InOwnCycleWindow(DateTimeOffset.UtcNow)))
+                key, MonotonicNow(), QSeriesUsbSwitchTracker.Shared.InOwnCycleWindow(MonotonicNow())))
             {
                 _cycleBackoff.Clear(key);
                 ServiceLog.Info($"[qseries-port-watcher] {key}: gone from adb and USB, port-cycle backoff cleared");
@@ -1473,7 +1497,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             return;
         }
         _hostRebootPending = true;
-        _hostRebootPendingSince = DateTimeOffset.UtcNow;
+        _hostRebootPendingSince = MonotonicNow();
         ServiceLog.Info(
             $"[qseries-port-watcher] {serial}: the devnode is queued for a host restart; "
             + "suspending USB-reset recovery until the host reboots");
@@ -1489,7 +1513,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     {
         if (force || !_hostRebootPending) return false;
         if (_hostRebootPendingSince is { } since
-            && DateTimeOffset.UtcNow - since >= HostRebootPendingRetest)
+            && MonotonicNow() - since >= HostRebootPendingRetest)
         {
             _hostRebootPending = false;
             return false;
@@ -1636,7 +1660,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             Model: device.Model ?? string.Empty,
             IpAddress: ip.ToString(),
             Port: QSeriesTransport.DefaultAdbTcpPort,
-            PromotedAt: DateTimeOffset.UtcNow);
+            PromotedAt: _clock.GetUtcNow());
         _promoted[device.Serial] = record;
         _transportStore.Save(_promoted);
     }
@@ -1879,7 +1903,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// Last <c>am start</c> time per serial. Throttles re-launch; the foreground
     /// check itself is cheap and runs every tick.
     /// </summary>
-    private readonly Dictionary<string, DateTimeOffset> _lastQshellStartBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _lastQshellStartBySerial = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Serials whose first sighting this run has been handled (escalation grace
@@ -1901,7 +1925,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>Serial -> when the pin first failed this attach; bounds the
     /// un-latch retry below. Cleared on success and on detach.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _homePinFirstFailureBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _homePinFirstFailureBySerial = new(StringComparer.Ordinal);
 
     /// <summary>Serials whose current chooser episode has already triggered a
     /// re-pin. Cleared when qshell regains focus, and on detach.</summary>
@@ -1930,7 +1954,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>Serial -> when the display apply first failed this attach;
     /// bounds the un-latch retry below. Cleared on success and on detach.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _displayFirstFailureBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _displayFirstFailureBySerial = new(StringComparer.Ordinal);
 
     /// <summary>Display state last confirmed on the panel.</summary>
     private readonly record struct AppliedDisplayState(string Orientation, int Brightness, bool ScreenOff);
@@ -1970,10 +1994,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>When the panel was first seen enumerated on USB with no online
     /// adb link; null while online or absent. Anchors the reported downtime.</summary>
-    private DateTimeOffset? _linkDownSince;
+    private TimeSpan? _linkDownSince;
 
     /// <summary>When <see cref="_hostRebootPending"/> latched.</summary>
-    private DateTimeOffset? _hostRebootPendingSince;
+    private TimeSpan? _hostRebootPendingSince;
 
     /// <summary>How long the latch holds before one reset is tried again.</summary>
     private static readonly TimeSpan HostRebootPendingRetest = TimeSpan.FromMinutes(15);
@@ -1995,7 +2019,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     {
         // Both reset paths are Windows APIs; elsewhere a stamp would only block the route.
         if (!OperatingSystem.IsWindows()) return false;
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         lock (_linkRepairLock)
         {
             if (_linkRepairRequestedAt is not null) return false;
@@ -2010,7 +2034,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>Guards the link-repair stamps, written from request threads.</summary>
     private readonly object _linkRepairLock = new();
-    private DateTimeOffset? _lastLinkRepairAt;
+    private TimeSpan? _lastLinkRepairAt;
     private static readonly TimeSpan LinkRepairMinInterval = TimeSpan.FromSeconds(30);
 
     /// <summary>
@@ -2018,7 +2042,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <see cref="LinkRepairWindow"/> passes, so a safety gate defers it instead
     /// of dropping it.
     /// </summary>
-    private DateTimeOffset? _linkRepairRequestedAt;
+    private TimeSpan? _linkRepairRequestedAt;
 
     /// <summary>The longest <see cref="QshellRebootCooldown"/> can hold a repair, plus the tick that runs it.</summary>
     private static TimeSpan LinkRepairWindow => QshellRebootCooldown + PollInterval;
@@ -2033,7 +2057,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         lock (_linkRepairLock)
         {
             if (_linkRepairRequestedAt is not { } at) return false;
-            age = DateTimeOffset.UtcNow - at;
+            age = MonotonicNow() - at;
             if (age <= LinkRepairWindow) return true;
         }
         DropLinkRepair();
@@ -2048,19 +2072,19 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private void ConsumeLinkRepair()
     {
-        DateTimeOffset? at;
+        TimeSpan? at;
         lock (_linkRepairLock) at = _linkRepairRequestedAt;
         if (at is not { } requestedAt) return;
         DropLinkRepair();
         _hostRebootPending = false;
-        ServiceLog.Info($"[qseries-port-watcher] link repair requested {(DateTimeOffset.UtcNow - requestedAt).TotalSeconds:F0}s ago; running USB reset now");
+        ServiceLog.Info($"[qseries-port-watcher] link repair requested {(MonotonicNow() - requestedAt).TotalSeconds:F0}s ago; running USB reset now");
     }
 
     /// <summary>Time left before a USB reset may follow our reboot at <paramref name="lastReboot"/>, or null once it may.</summary>
-    internal static TimeSpan? RebootSettleRemaining(DateTimeOffset? lastReboot, DateTimeOffset now) =>
+    internal static TimeSpan? RebootSettleRemaining(TimeSpan? lastReboot, TimeSpan now) =>
         lastReboot is { } at && now - at < QshellRebootCooldown ? QshellRebootCooldown - (now - at) : null;
 
-    private DateTimeOffset? LastQshellReboot(string serial) =>
+    private TimeSpan? LastQshellReboot(string serial) =>
         _lastQshellRebootBySerial.TryGetValue(serial, out var at) ? at : null;
 
     private void NoteLinkRepairDeferred(string serial, TimeSpan remaining)
@@ -2102,7 +2126,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // read as "panel on USB, adbd not answering" and offer a repair button.
         var usbPresent = _presence.UsbEntriesFor(MediaTekAdbVendorId).Any(IsQSeriesUsbEntry);
         var online = onlineQSeries.Count > 0;
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
 
         if (online)
         {
@@ -2175,7 +2199,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     internal void RequestReboot(string? serial = null, string reason = "reboot requested by user")
     {
-        _rebootRequests.Add(serial, reason, DateTimeOffset.UtcNow);
+        _rebootRequests.Add(serial, reason, MonotonicNow());
         try { _wake.Release(); }
         catch (SemaphoreFullException) { }
     }
@@ -2208,32 +2232,55 @@ public sealed class QSeriesPortWatcher : BackgroundService
     internal static bool StaleSessionDetected(
         Nexus.Service.Panel.PanelTunnelMonitor monitor, QshellEpisodeTracker episodes, string serial, long firstSeenAtMs, long nowMs) =>
         StaleSessionDetected(
-            monitor.LastInboundActivityUnixMs, monitor.LastPageSocketOpenedUnixMs, monitor.AuthenticatedSockets,
+            monitor.LastInboundActivityMs, monitor.LastPageSocketOpenedMs, monitor.AuthenticatedSockets,
             monitor.PageLoading(nowMs), episodes.RecentlyLive(serial, nowMs, (long)StaleSessionGrace.TotalMilliseconds),
             firstSeenAtMs, episodes.AnchorMs(serial, firstSeenAtMs), nowMs);
 
-    /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_recordMissingLock"/>.</summary>
-    private (string Id, DateTimeOffset At)? _recordMissingSighting;
+    /// <summary>First tunnel-port fetch of a gone record in the current run of such fetches, with the latest id; cleared by any recovery, guarded by <see cref="_recordMissingLock"/>.</summary>
+    private (string Id, TimeSpan At)? _recordMissingSighting;
+
+    /// <summary>How long a gone-record sighting may stand with no recovery before the reboot: one full SPA build-reload poll (nexus-web buildReloadWatcher POLL_MS) plus reload and refetch time.</summary>
+    internal static readonly TimeSpan RecordMissingGrace = TimeSpan.FromSeconds(90);
 
     /// <summary>Time a panel keeps answering after <c>adb reboot</c> returns (measured 1-2 s on a Q60).</summary>
     private static readonly TimeSpan RebootShutdownMargin = TimeSpan.FromSeconds(10);
 
-    public static void NotifyTunnelRecordMissing(HttpContext ctx, IServiceProvider sp, string id)
+    /// <summary>Returns true when the request came over the Q-series tunnel listener, which only a Q-series panel's qshell reaches.</summary>
+    public static bool NotifyTunnelRecordMissing(HttpContext ctx, IServiceProvider sp, string id)
     {
-        if (sp.GetService<Nexus.Service.Panel.PanelTunnelMonitor>()?.IsTunnelRequest(ctx) != true) return;
+        if (sp.GetService<Nexus.Service.Panel.PanelTunnelMonitor>()?.IsTunnelRequest(ctx) != true) return false;
         sp.GetService<QSeriesPortWatcher>()?.NoteRecordMissing(id);
+        return true;
     }
 
-    private void NoteRecordMissing(string id)
+    /// <summary>A real record or an allocation was served on the tunnel port, so a standing sighting is void.</summary>
+    public static void NotifyTunnelRecordServed(HttpContext ctx, IServiceProvider sp)
+    {
+        if (sp.GetService<Nexus.Service.Panel.PanelTunnelMonitor>()?.IsTunnelRequest(ctx) != true) return;
+        sp.GetService<QSeriesPortWatcher>()?.NoteRecordServed();
+    }
+
+    /// <summary>Keeps the first sighting time so retries cannot postpone the fallback.</summary>
+    internal void NoteRecordMissing(string id)
     {
         lock (_recordMissingLock)
         {
-            var first = _recordMissingSighting is null;
-            _recordMissingSighting = (id, DateTimeOffset.UtcNow);
-            if (!first) return;
+            _recordMissingSighting = (id, _recordMissingSighting?.At ?? MonotonicNow());
         }
-        try { _wake.Release(); }
-        catch (SemaphoreFullException) { }
+    }
+
+    internal void NoteRecordServed()
+    {
+        lock (_recordMissingLock) _recordMissingSighting = null;
+    }
+
+    /// <summary>Drops the sighting only while it is still the one read.</summary>
+    private void DropRecordMissing(TimeSpan at)
+    {
+        lock (_recordMissingLock)
+        {
+            if (_recordMissingSighting is { } current && current.At == at) _recordMissingSighting = null;
+        }
     }
 
     /// <summary>
@@ -2245,30 +2292,35 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private readonly Dictionary<string, int> _staleSessionRebootCountBySerial = new(StringComparer.Ordinal);
 
     /// <summary>Runs after the first-sighting anchor is set.</summary>
-    private async Task TryRebootStaleSessionAsync(DeviceData device, CancellationToken ct)
+    internal async Task TryRebootStaleSessionAsync(DeviceData device, CancellationToken ct)
     {
         if (_tunnelMonitor?.IsActive != true) return;
         if (!_firstSeenAtBySerial.TryGetValue(device.Serial, out var firstSeenAt)) return;
         if (_qshellMissingBySerial.Contains(device.Serial)) return;
         if (_configStore.Load().QSeries.ScreenOff) return;
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
 
         string? reason = null;
-        (string Id, DateTimeOffset At)? missing;
+        (string Id, TimeSpan At)? missing;
         lock (_recordMissingLock) missing = _recordMissingSighting;
-        // A sighting from the old page landing in the seconds a reboot takes
-        // to go down survives the clear; ignore that window.
-        if (missing is { } sighting && sighting.At >= firstSeenAt
-            && (!_lastQshellRebootBySerial.TryGetValue(device.Serial, out var rebootedAt) || sighting.At >= rebootedAt + RebootShutdownMargin))
+        // Drop a sighting older than the panel sighting, inside the post-reboot margin, or already recovered from.
+        if (missing is { } old
+            && (old.At < firstSeenAt
+                || (_lastQshellRebootBySerial.TryGetValue(device.Serial, out var rebootedAt) && old.At < rebootedAt + RebootShutdownMargin)))
         {
-            reason = $"stale panel session: fetched record {sighting.Id}, which is gone";
+            DropRecordMissing(old.At);
+            missing = null;
+        }
+        if (missing is { } sighting && now - sighting.At >= RecordMissingGrace)
+        {
+            reason = $"stale panel session: fetched record {sighting.Id}, which is gone and the page has not recovered {(now - sighting.At).TotalSeconds:F0}s later";
         }
         else if (StaleSessionDetected(
                      _tunnelMonitor,
                      _episodes,
                      device.Serial,
-                     firstSeenAt.ToUnixTimeMilliseconds(),
-                     now.ToUnixTimeMilliseconds())
+                     Ms(firstSeenAt),
+                     Ms(now))
                  && !DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "no page socket"))
         {
             reason = $"stale panel session: no page socket {(now - firstSeenAt).TotalSeconds:F0}s after first sighting";
@@ -2304,7 +2356,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     }
 
     private bool TakeRebootRequest(string deviceSerial, out string reason) =>
-        _rebootRequests.TryTake(deviceSerial, DateTimeOffset.UtcNow, SameTransport, out reason);
+        _rebootRequests.TryTake(deviceSerial, MonotonicNow(), SameTransport, out reason);
 
     /// <summary>True for the same serial, or a USB serial and the TCP serial it was promoted to.</summary>
     private bool SameTransport(string a, string b) =>
@@ -2326,7 +2378,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private async Task<bool> RebootOnRequestAsync(DeviceData device, string reason, CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         _lastQshellRebootBySerial[device.Serial] = now;
         _lastAppliedBySerial.Remove(device.Serial);
         _displayAppliedThisRun.Remove(device.Serial);
@@ -2434,11 +2486,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
         return online.Count;
     }
 
-    private bool DefersPageRecoveryToQshell(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now, string symptom)
+    private bool DefersPageRecoveryToQshell(string serial, TimeSpan firstSeenAt, TimeSpan now, string symptom)
     {
         if (_tunnelMonitor is null) return false;
         var version = _qshellVersionCodeBySerial.TryGetValue(serial, out var v) ? v : (int?)null;
-        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastQshellRecoveringUnixMs, now.ToUnixTimeMilliseconds(), now - firstSeenAt, _onlineQSeriesPanelCount))
+        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastQshellRecoveringMs, Ms(now), now - firstSeenAt, _onlineQSeriesPanelCount))
         {
             return false;
         }
@@ -2483,9 +2535,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
     {
         if (!_qshellFirstSeenThisRun.Contains(device.Serial)) return false;
         var (read, pid) = await ReadQshellPidAsync(device, ct);
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var nowMs = MonotonicMs();
         var socketOpen = (_tunnelMonitor?.AuthenticatedSockets ?? 0) > 0;
-        var lastOpened = _tunnelMonitor?.LastPageSocketOpenedUnixMs ?? 0;
+        var lastOpened = _tunnelMonitor?.LastPageSocketOpenedMs ?? PanelTunnelMonitor.Never;
         if (!read)
         {
             _episodes.Sample(device.Serial, nowMs, socketOpen, lastOpened);
@@ -2527,7 +2579,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     internal static bool ShouldReprobeQshellVersion(int? known, TimeSpan sinceLastProbe, bool installFinished) =>
         installFinished || ((known is null or < 0) && sinceLastProbe >= QshellVersionReprobeInterval);
 
-    private readonly Dictionary<string, DateTimeOffset> _lastQshellProbeBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _lastQshellProbeBySerial = new(StringComparer.Ordinal);
 
     /// <summary>Serials with an install seen since their last conclusive version read; cleared by an Installed or Absent result.</summary>
     private readonly HashSet<string> _qshellReprobeAfterInstall = new(StringComparer.Ordinal);
@@ -2546,7 +2598,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>Serial → last reboot time (anti-loop cooldown). NOT cleared on detach,
     /// so it survives the reboot's own re-enumeration.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _lastQshellRebootBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _lastQshellRebootBySerial = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Shared flash gate. Covers a whole flash, including the download before the
@@ -2562,7 +2614,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// When the "present on USB, absent from adb" state began, or null while a
     /// Q-series is visible to adb. Anchors <see cref="AdbInvisibleRecoveryThreshold"/>.
     /// </summary>
-    private DateTimeOffset? _adbInvisibleSince;
+    private TimeSpan? _adbInvisibleSince;
 
     /// <summary>
     /// Leaves the present-but-invisible state: forgets both when it started and the
@@ -2579,7 +2631,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// Time a serial was first seen this run; anchors <see cref="EscalationGrace"/>.
     /// Cleared on detach (a re-attach re-arms it).
     /// </summary>
-    private readonly Dictionary<string, DateTimeOffset> _firstSeenAtBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _firstSeenAtBySerial = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Serial -> escalation reboots issued this run. Bounded by
@@ -2592,7 +2644,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     private readonly Dictionary<string, int> _escalationRebootCountBySerial = new(StringComparer.Ordinal);
 
     /// <summary>Serial -> last escalation reboot time; spaces retries.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _lastEscalationRebootBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _lastEscalationRebootBySerial = new(StringComparer.Ordinal);
 
     /// <summary>Minimum gap between escalation reboots for one serial.</summary>
     private static readonly TimeSpan EscalationRetryCooldown = TimeSpan.FromMinutes(30);
@@ -2640,7 +2692,29 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     /// <summary>Serial -> last device-clock sync time. Cleared on detach so a
     /// re-attach (which may have reset the clock on reboot) re-syncs at once.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _lastClockSyncBySerial = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, TimeSpan> _lastClockSyncBySerial = new(StringComparer.Ordinal);
+
+    /// <summary>A detached panel syncs at once on re-attach, with its failure count cleared.</summary>
+    internal void ForgetDetachedClockSync(HashSet<string> seenSerials)
+    {
+        foreach (var key in _lastClockSyncBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
+        {
+            _lastClockSyncBySerial.Remove(key);
+            _clockSyncFailuresBySerial.Remove(key);
+        }
+    }
+
+    /// <summary>Serial -> consecutive sync attempts that threw, read back NOT APPLIED or could not be verified.</summary>
+    private readonly Dictionary<string, int> _clockSyncFailuresBySerial = new(StringComparer.Ordinal);
+
+    /// <summary>Wait before the next sync attempt: a failure is retried on the next tick, then after a short back-off, then at the normal interval.</summary>
+    internal static TimeSpan ClockSyncDelayAfter(int consecutiveFailures) => consecutiveFailures switch
+    {
+        1 => TimeSpan.Zero,
+        2 => TimeSpan.FromMinutes(2),
+        3 => TimeSpan.FromMinutes(5),
+        _ => ClockSyncInterval,
+    };
 
     /// <summary>
     /// Keep qshell foreground: dump <c>mCurrentFocus</c>; if something else holds
@@ -2650,19 +2724,19 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// its own, so a force-stop would gratuitously bounce the panel through the
     /// splash. First sighting this run only anchors the escalation grace.
     /// </summary>
-    private async Task EnsureQshellForegroundAsync(DeviceData device, CancellationToken ct)
+    internal async Task EnsureQshellForegroundAsync(DeviceData device, CancellationToken ct)
     {
         var restartRearm = await NoteQshellRestartAsync(device, ct);
         if (!_qshellFirstSeenThisRun.Contains(device.Serial))
         {
             _qshellFirstSeenThisRun.Add(device.Serial);
-            var seenAt = DateTimeOffset.UtcNow;
+            var seenAt = MonotonicNow();
             _firstSeenAtBySerial[device.Serial] = seenAt;
             // A restart-driven re-arm keeps the tracker's anchor and pid; any other re-arm baselines them, with the
             // anchor taken before the read so a socket opened meanwhile counts.
             if (!restartRearm)
             {
-                _episodes.Baseline(device.Serial, (await ReadQshellPidAsync(device, ct)).Pid, seenAt.ToUnixTimeMilliseconds());
+                _episodes.Baseline(device.Serial, (await ReadQshellPidAsync(device, ct)).Pid, Ms(seenAt));
             }
             _tunnelMonitor?.RequestLog.Rearm();
             _escalationSuppressLogged.Remove(device.Serial);
@@ -2676,7 +2750,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             var knownVersion = _qshellVersionCodeBySerial.TryGetValue(device.Serial, out var kv) ? kv : (int?)null;
             var sinceProbe = _lastQshellProbeBySerial.TryGetValue(device.Serial, out var probedAt)
-                ? DateTimeOffset.UtcNow - probedAt
+                ? MonotonicNow() - probedAt
                 : TimeSpan.MaxValue;
             if (ShouldReprobeQshellVersion(knownVersion, sinceProbe, _qshellReprobeAfterInstall.Contains(device.Serial)))
             {
@@ -2729,7 +2803,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
 
         // Throttle: give a just-issued am start time to take.
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         if (_lastQshellStartBySerial.TryGetValue(device.Serial, out var last)
             && now - last < QshellRestartThrottle)
         {
@@ -2808,7 +2882,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private async Task<QshellPresence> ProbeQshellPresenceAsync(DeviceData device, string reason, CancellationToken ct)
     {
-        _lastQshellProbeBySerial[device.Serial] = DateTimeOffset.UtcNow;
+        _lastQshellProbeBySerial[device.Serial] = MonotonicNow();
         var receiver = new ConsoleOutputReceiver();
         string output;
         try
@@ -3066,7 +3140,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             "logcat -d -b events -t 400 -v time am_proc_died:I am_kill:I am_finish_activity:I am_destroy_activity:I am_crash:I am_anr:I am_proc_start:I am_create_activity:I am_resume_activity:I am_pause_activity:I am_task_to_front:I *:S",
         };
         var sb = new StringBuilder();
-        sb.Append("host-utc ").Append(DateTimeOffset.UtcNow.ToString("O")).Append(" reason=").Append(reason).Append('\n');
+        sb.Append("host-utc ").Append(_clock.GetUtcNow().ToString("O")).Append(" reason=").Append(reason).Append('\n');
         if (focus.Length > 0) sb.Append("focus-at-trigger: ").Append(focus.Trim()).Append('\n');
         foreach (var command in commands)
         {
@@ -3088,7 +3162,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             var path = Path.Combine(
                 ServiceLog.LogsDirectory,
-                $"qseries-home-diag-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}-{device.Serial}-{reason}.txt");
+                $"qseries-home-diag-{_clock.GetUtcNow():yyyyMMdd-HHmmss}-{device.Serial}-{reason}.txt");
             await File.WriteAllTextAsync(path, sb.ToString(), ct);
             ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: HOME diagnostics ({reason}) -> {path} ({sb.Length} chars)");
         }
@@ -3108,7 +3182,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private void RecordHomePinFailure(string serial, string detail)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         if (!_homePinFirstFailureBySerial.TryGetValue(serial, out var firstFailure))
         {
             _homePinFirstFailureBySerial[serial] = now;
@@ -3273,7 +3347,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private void RecordDisplayFailure(string serial, string detail)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         if (!_displayFirstFailureBySerial.TryGetValue(serial, out var firstFailure))
         {
             _displayFirstFailureBySerial[serial] = now;
@@ -3347,7 +3421,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private async Task<bool> TryRebootOnReseatAsync(DeviceData device, string lastTransportId, string transportId, CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         if (_lastQshellRebootBySerial.TryGetValue(device.Serial, out var lastReboot)
             && now - lastReboot < QshellRebootCooldown)
         {
@@ -3468,11 +3542,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// alarm</c>, which the shell user can call without root. Re-synced on first
     /// sighting and every <see cref="ClockSyncInterval"/> for drift.
     /// </summary>
-    private async Task SyncDeviceClockAsync(DeviceData device, CancellationToken ct)
+    internal async Task SyncDeviceClockAsync(DeviceData device, CancellationToken ct)
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         if (_lastClockSyncBySerial.TryGetValue(device.Serial, out var last)
-            && now - last < ClockSyncInterval)
+            && now - last < ClockSyncDelayAfter(_clockSyncFailuresBySerial.GetValueOrDefault(device.Serial)))
         {
             return;
         }
@@ -3496,7 +3570,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             // Captured here, not at method entry: the timezone round trip above
             // would otherwise be pushed onto the panel as a stale clock and read
             // back as drift.
-            var setAt = DateTimeOffset.UtcNow;
+            var setAt = _clock.GetUtcNow();
             var timeReceiver = new ConsoleOutputReceiver();
             await _client.ExecuteShellCommandAsync(
                 device, $"cmd alarm set-time {setAt.ToUnixTimeMilliseconds()}", timeReceiver, ct);
@@ -3508,7 +3582,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             await _client.ExecuteShellCommandAsync(device, ClockReadbackCommand, readbackReceiver, ct);
             var readback = readbackReceiver.ToString().Trim();
             var check = EvaluateClockReadback(
-                readback, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ClockSyncToleranceSeconds, out var driftSeconds);
+                readback, _clock.GetUtcNow().ToUnixTimeSeconds(), ClockSyncToleranceSeconds, out var driftSeconds);
 
             var timeDetail = check switch
             {
@@ -3524,17 +3598,18 @@ public sealed class QSeriesPortWatcher : BackgroundService
             var line = $"[qseries-port-watcher] {device.Serial}: clock sync tz={tzDetail} time={timeDetail}";
             if (check == ClockSyncCheck.Ok)
             {
+                _clockSyncFailuresBySerial.Remove(device.Serial);
                 ServiceLog.Info(line);
             }
             else
             {
+                _clockSyncFailuresBySerial[device.Serial] = _clockSyncFailuresBySerial.GetValueOrDefault(device.Serial) + 1;
                 ServiceLog.Warn(line);
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            // Forget the sync time so the next tick retries.
-            _lastClockSyncBySerial.Remove(device.Serial);
+            _clockSyncFailuresBySerial[device.Serial] = _clockSyncFailuresBySerial.GetValueOrDefault(device.Serial) + 1;
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: clock sync failed: {ex.GetType().Name}: {ex.Message}");
         }
@@ -3600,7 +3675,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>The retry cooldown is waived once per budget, for a serial that re-enumerated after our reboot.</summary>
     internal static bool RetryCooldownWaivable(bool reenumPending, bool waiverSpent) => reenumPending && !waiverSpent;
 
-    internal static void RestoreOrRemove(Dictionary<string, DateTimeOffset> map, string key, DateTimeOffset? prior)
+    internal static void RestoreOrRemove(Dictionary<string, TimeSpan> map, string key, TimeSpan? prior)
     {
         if (prior is { } value) map[key] = value;
         else map.Remove(key);
@@ -3636,7 +3711,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// in a fresh wedge); shares <see cref="_lastQshellRebootBySerial"/> with
     /// the reseat path so they can't double-reboot across the re-enumeration.
     /// </summary>
-    private async Task TryEscalateRebootAsync(DeviceData device, CancellationToken ct)
+    internal async Task TryEscalateRebootAsync(DeviceData device, CancellationToken ct)
     {
         // No anchor -> not seen this run yet; nothing to escalate.
         if (!_firstSeenAtBySerial.TryGetValue(device.Serial, out var firstSeenAt)) return;
@@ -3647,11 +3722,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (_qshellMissingBySerial.Contains(device.Serial)) return;
         if (EscalationHeldDark(_configStore.Load().QSeries.ScreenOff, SleepingForSessionLock())) return;
 
-        var now = DateTimeOffset.UtcNow;
+        var now = MonotonicNow();
         var sinceFirstSeen = now - firstSeenAt;
         var beforeGrace = sinceFirstSeen < EscalationGrace;
         // Only inbound tunnel bytes are fine-grained enough to prove a strand early.
-        var tunnelOpenFor = _tunnelMonitor?.IsActive == true ? TunnelOpenFor(device.Serial, firstSeenAt, now) : null;
+        var tunnelOpenFor = _tunnelMonitor?.IsActive == true ? TunnelOpenFor(device.Serial, firstSeenAt, now, sinceFirstSeen) : null;
         if (beforeGrace && !(tunnelOpenFor >= TunnelSilenceGrace)) return;
 
         // Backstop for a probe that never resolves: "Activity class ... does not exist"
@@ -3677,9 +3752,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 _tunnelMonitor?.IsActive == true ? _tunnelMonitor : null,
                 _episodes,
                 device.Serial,
-                QSeriesPanelLastSeenUtcMs(),
-                firstSeenAt.ToUnixTimeMilliseconds(),
-                now.ToUnixTimeMilliseconds()))
+                QSeriesPanelRecordAge(),
+                Ms(firstSeenAt),
+                Ms(now)))
         {
             _postRebootReenumSerials.Remove(device.Serial);
             return;
@@ -3727,8 +3802,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // Recorded before the call: a reboot that times out may still have rebooted the
         // panel, and the next tick must not issue another. A failure that provably did
         // not reboot (anything but a timeout) rolls the record back so it retries.
-        var priorAny = _lastQshellRebootBySerial.TryGetValue(device.Serial, out var pa) ? pa : (DateTimeOffset?)null;
-        var priorEscalation = _lastEscalationRebootBySerial.TryGetValue(device.Serial, out var pe) ? pe : (DateTimeOffset?)null;
+        var priorAny = _lastQshellRebootBySerial.TryGetValue(device.Serial, out var pa) ? pa : (TimeSpan?)null;
+        var priorEscalation = _lastEscalationRebootBySerial.TryGetValue(device.Serial, out var pe) ? pe : (TimeSpan?)null;
         var waiverNeeded = _postRebootReenumSerials.Contains(device.Serial)
             && priorEscalation is { } prior && now - prior < EscalationRetryCooldown;
         _lastQshellRebootBySerial[device.Serial] = now;
@@ -3762,12 +3837,13 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// first sighting, the standing reverse and our last <c>am start</c>. Null
     /// while no reverse stands.
     /// </summary>
-    private TimeSpan? TunnelOpenFor(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now)
+    private TimeSpan? TunnelOpenFor(string serial, TimeSpan firstSeenAt, TimeSpan now, TimeSpan sinceFirstSeen)
     {
         if (!_reverseAppliedAtBySerial.TryGetValue(serial, out var openedAt)) return null;
         if (firstSeenAt > openedAt) openedAt = firstSeenAt;
         if (_lastQshellStartBySerial.TryGetValue(serial, out var startedAt) && startedAt > openedAt) openedAt = startedAt;
-        return now - openedAt;
+        var open = now - openedAt;
+        return open < sinceFirstSeen ? open : sinceFirstSeen;
     }
 
     private const string QshellUptimeCommand = "cat /proc/uptime /proc/$(pidof -s " + QshellPackage + ")/stat";
@@ -3821,17 +3897,17 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <see cref="QshellRebootCooldown"/> window after ANY reboot (a reseat
     /// reboot may still be playing out).
     /// </summary>
-    internal static bool EscalationRebootPermitted(int rebootCount, DateTimeOffset? lastAnyReboot, DateTimeOffset? lastEscalationReboot, DateTimeOffset now) =>
+    internal static bool EscalationRebootPermitted(int rebootCount, TimeSpan? lastAnyReboot, TimeSpan? lastEscalationReboot, TimeSpan now) =>
         EscalationSuppressionReason(rebootCount, lastAnyReboot, lastEscalationReboot, now) is null;
 
     /// <summary>Why the budget blocks an escalation reboot, or null when one is permitted.</summary>
     internal static string? EscalationSuppressionReason(
-        int rebootCount, DateTimeOffset? lastAnyReboot, DateTimeOffset? lastEscalationReboot, DateTimeOffset now,
+        int rebootCount, TimeSpan? lastAnyReboot, TimeSpan? lastEscalationReboot, TimeSpan now,
         bool ignoreRetryCooldown = false)
     {
         if (rebootCount >= MaxEscalationRebootsPerRun) return $"{rebootCount}/{MaxEscalationRebootsPerRun} reboots used since the last host resume or service start";
-        if (lastAnyReboot is DateTimeOffset any && now - any < QshellRebootCooldown) return $"another reboot {(now - any).TotalSeconds:F0}s ago";
-        if (!ignoreRetryCooldown && lastEscalationReboot is DateTimeOffset escalation && now - escalation < EscalationRetryCooldown) return $"last escalation reboot {(now - escalation).TotalMinutes:F0}min ago, cooldown {EscalationRetryCooldown.TotalMinutes:F0}min";
+        if (lastAnyReboot is TimeSpan any && now - any < QshellRebootCooldown) return $"another reboot {(now - any).TotalSeconds:F0}s ago";
+        if (!ignoreRetryCooldown && lastEscalationReboot is TimeSpan escalation && now - escalation < EscalationRetryCooldown) return $"last escalation reboot {(now - escalation).TotalMinutes:F0}min ago, cooldown {EscalationRetryCooldown.TotalMinutes:F0}min";
         return null;
     }
 
@@ -3840,8 +3916,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// or was seen live within the reconnect window (a dropped socket's gap, which a healthy page closes within the stale grace).
     /// </summary>
     internal static bool PageContacted(
-        Nexus.Service.Panel.PanelTunnelMonitor? tunnel, QshellEpisodeTracker episodes, string serial, long? recordLastSeenMs, long firstSeenAtMs, long nowMs) =>
-        PanelContactedSince(tunnel, recordLastSeenMs, episodes.AnchorMs(serial, firstSeenAtMs))
+        Nexus.Service.Panel.PanelTunnelMonitor? tunnel, QshellEpisodeTracker episodes, string serial, TimeSpan? recordAge, long firstSeenAtMs, long nowMs) =>
+        PanelContactedSince(tunnel, recordAge, episodes.AnchorMs(serial, firstSeenAtMs), nowMs, TimeSpan.FromMilliseconds(nowMs - firstSeenAtMs))
         || (tunnel is not null && episodes.RecentlyLive(serial, nowMs, (long)StaleSessionGrace.TotalMilliseconds));
 
     /// <summary>
@@ -3853,26 +3929,24 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// the desktop dashboard). The legacy fallback, used only when the tunnel listener could
     /// not bind, compares the record instead.
     /// </summary>
-    internal static bool PanelContactedSince(Nexus.Service.Panel.PanelTunnelMonitor? tunnel, long? recordLastSeenMs, long firstSeenAtMs)
+    internal static bool PanelContactedSince(Nexus.Service.Panel.PanelTunnelMonitor? tunnel, TimeSpan? recordAge, long anchorMs, long nowMs, TimeSpan sinceFirstSeen)
     {
         if (tunnel is not null)
         {
-            return tunnel.PageLiveSince(firstSeenAtMs) || tunnel.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            return tunnel.PageLiveSince(anchorMs) || tunnel.PageLoading(nowMs);
         }
-        return recordLastSeenMs is long recordMs && recordMs >= firstSeenAtMs;
+        return recordAge is { } age && age <= sinceFirstSeen;
     }
 
-    /// <summary>
-    /// Freshest <c>LastSeenAt</c> (unix ms UTC) among Q-series panel records, or null
-    /// if none exist yet. The Q-series posts <c>surface == "q60"</c> for both Q60 and
-    /// Q80, and the registry keeps one single-instance record per surface, so this is
-    /// the attached panel's last contact with the service.
-    /// </summary>
-    private long? QSeriesPanelLastSeenUtcMs() =>
-        _panelDevices.List()
+    /// <summary>Age of the freshest Q-series panel record; the registry stamps it in wall time, so this one elapsed reading stays on the wall clock and only feeds the legacy fallback without a tunnel listener.</summary>
+    private TimeSpan? QSeriesPanelRecordAge()
+    {
+        var lastSeen = _panelDevices.List()
             .Where(d => string.Equals(d.Capabilities?.Surface, PanelSurfaces.Q60, StringComparison.Ordinal))
             .Select(d => (long?)d.LastSeenAt)
             .FirstOrDefault();
+        return lastSeen is long ms ? _clock.GetUtcNow() - DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
+    }
 
     private void RegisterDeviceTarget(string serial)
     {
@@ -3924,7 +3998,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             {
                 ServiceLog.Info(
                     $"[qseries-port-watcher] reverse applied: {device.Serial} ({device.Model}) device {_deviceSpec} -> host {_hostSpec}");
-                _reverseAppliedAtBySerial[device.Serial] = DateTimeOffset.UtcNow;
+                _reverseAppliedAtBySerial[device.Serial] = MonotonicNow();
             }
         }
         catch (Exception ex)

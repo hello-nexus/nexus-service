@@ -279,6 +279,7 @@ public sealed class DesktopWidgetsMigration
             CellUnits = existing?.CellUnits ?? (Os == HostOs.Windows ? "device" : "css"),
             Merge = merge || existing?.Merge == true,
             Widgets = existing is null ? widgets : existing.Widgets.Concat(widgets).ToList(),
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(existing?.ExtensionData),
         };
     }
 

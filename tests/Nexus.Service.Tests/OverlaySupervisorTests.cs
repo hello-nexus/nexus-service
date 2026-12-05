@@ -7,7 +7,7 @@ namespace Nexus.Service.Tests;
 
 public class OverlaySupervisorTests
 {
-    private static readonly DateTime T0 = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly TimeSpan T0 = TimeSpan.FromHours(100);
 
     private static (OverlaySupervisor supervisor, FakeHost host, InMemoryConfigStore store) Build(bool y70 = false, bool streams = false)
     {

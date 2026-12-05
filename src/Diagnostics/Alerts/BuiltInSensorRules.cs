@@ -150,6 +150,7 @@ public static class BuiltInSensorRules
             Name = current.Sensor.Name,
             Type = current.Sensor.Type,
             ParentName = current.Sensor.ParentName,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(current.Sensor.ExtensionData),
         };
         var spec = SpecOf(rule.BuiltIn)!;
         rule.Low = ClampLimit(rule.Low, spec);

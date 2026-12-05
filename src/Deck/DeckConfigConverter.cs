@@ -46,6 +46,7 @@ public sealed class DeckConfigConverter : JsonConverter<DeckConfig>
             {
                 config.DefaultTitleStyle = defEl.Deserialize(GetTypeInfo<DeckTitleStyle>(options));
             }
+            config.ExtensionData = DeckUnknownFields.Capture(root, "pages", "slots", "defaultTitleStyle");
         }
 
         if (config.Pages.Count == 0)
@@ -70,6 +71,7 @@ public sealed class DeckConfigConverter : JsonConverter<DeckConfig>
         {
             page.Dials = DeckDialListConverter.ReadList(dialsEl, options);
         }
+        page.ExtensionData = DeckUnknownFields.Capture(pageEl, "slots", "dials");
         return page;
     }
 
@@ -88,6 +90,7 @@ public sealed class DeckConfigConverter : JsonConverter<DeckConfig>
                 writer.WritePropertyName("dials");
                 JsonSerializer.Serialize(writer, page.Dials, GetTypeInfo<List<DeckDial>>(options));
             }
+            DeckUnknownFields.Write(writer, page.ExtensionData, "slots", "dials");
             writer.WriteEndObject();
         }
         writer.WriteEndArray();
@@ -96,6 +99,7 @@ public sealed class DeckConfigConverter : JsonConverter<DeckConfig>
             writer.WritePropertyName("defaultTitleStyle");
             JsonSerializer.Serialize(writer, value.DefaultTitleStyle, GetTypeInfo<DeckTitleStyle>(options));
         }
+        DeckUnknownFields.Write(writer, value.ExtensionData, "pages", "defaultTitleStyle");
         writer.WriteEndObject();
     }
 

@@ -95,8 +95,8 @@ internal static partial class QSeriesUsbPortCycle
 
         // A panel can re-enumerate under another product id, which retires this
         // instance id, so its devnode leaving is proof as well.
-        var deadline = DateTime.UtcNow + ReArrivalTimeout;
-        while (DateTime.UtcNow < deadline)
+        var deadline = Nexus.Service.Common.HostClock.MonotonicNow(Nexus.Service.Common.HostClock.Instance) + ReArrivalTimeout;
+        while (Nexus.Service.Common.HostClock.MonotonicNow(Nexus.Service.Common.HostClock.Instance) < deadline)
         {
             if (CfgMgr32.LocateDevNode(instanceId, out _) != CfgMgr32.CR_SUCCESS
                 || (CfgMgr32.TryGetLastArrival(instanceId, out var arrivedNow) && arrivedNow > arrivedBefore))

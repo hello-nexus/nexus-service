@@ -23,6 +23,57 @@ public class DeckActionConverterTests
             JsonSerializer.Serialize(action, AppJsonContext.Default.DeckAction),
             AppJsonContext.Default.DeckAction)!;
 
+    [Theory]
+    [InlineData("target", "1.5")]
+    [InlineData("value", "99999999999")]
+    [InlineData("step", "2.25")]
+    [InlineData("volume", "-99999999999")]
+    [InlineData("min", "1e999")]
+    [InlineData("lat", "1e999")]
+    public void NumberThatDoesNotFit_LoadsAndIsWrittenBackUnchanged(string key, string literal)
+    {
+        var a = Deserialize("{\"type\":\"nexus\",\"" + key + "\":" + literal + "}");
+        Assert.Equal("nexus", a.Type);
+        Assert.Null(a.Target);
+        Assert.Null(a.Value);
+        Assert.Null(a.Step);
+        Assert.Null(a.Volume);
+
+        var written = JsonSerializer.Serialize(a, AppJsonContext.Default.DeckAction);
+        using var doc = JsonDocument.Parse(written);
+        Assert.Equal(literal, doc.RootElement.GetProperty(key).GetRawText());
+    }
+
+    [Theory]
+    [InlineData("max")]
+    [InlineData("lon")]
+    public void DoubleThatOverflows_LoadsAndIsWrittenBackUnchanged(string key)
+    {
+        var a = Deserialize("{\"type\":\"nexus\",\"" + key + "\":1e999}");
+        var written = JsonSerializer.Serialize(a, AppJsonContext.Default.DeckAction);
+        using var doc = JsonDocument.Parse(written);
+        Assert.Equal("1e999", doc.RootElement.GetProperty(key).GetRawText());
+    }
+
+    [Fact]
+    public void NumberThatDoesNotFit_InsideToggleBranchesAndSequenceSteps_IsKept()
+    {
+        var a = Deserialize(
+            "{\"type\":\"toggle\",\"on\":{\"type\":\"nexus\",\"step\":2.5},\"off\":{\"type\":\"nexus\",\"volume\":99999999999}}");
+        Assert.NotNull(a.On);
+        Assert.Null(a.On!.Step);
+        Assert.Null(a.Off!.Volume);
+
+        var b = Deserialize("{\"type\":\"sequence\",\"steps\":[{\"action\":{\"type\":\"nexus\",\"target\":1.5}}]}");
+        Assert.Null(b.Steps![0].Action!.Target);
+
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(a, AppJsonContext.Default.DeckAction));
+        Assert.Equal("2.5", doc.RootElement.GetProperty("on").GetProperty("step").GetRawText());
+        Assert.Equal("99999999999", doc.RootElement.GetProperty("off").GetProperty("volume").GetRawText());
+        using var docB = JsonDocument.Parse(JsonSerializer.Serialize(b, AppJsonContext.Default.DeckAction));
+        Assert.Equal("1.5", docB.RootElement.GetProperty("steps")[0].GetProperty("action").GetProperty("target").GetRawText());
+    }
+
     [Fact]
     public void LaunchApp_RoundTrips()
     {

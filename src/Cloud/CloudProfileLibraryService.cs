@@ -132,6 +132,10 @@ public sealed class CloudProfileLibraryService
 
     public async Task<CloudActionResult> ImportAsync(CloudImportRequest request, CancellationToken ct)
     {
+        if (_accounts.ActiveAccountId is { } active && CloudLibraryOwnership.IsForeign(_store, active))
+        {
+            return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
+        }
         var fetched = await FetchAsync(request.InstallId, request.ProfileId, ct).ConfigureAwait(false);
         if (!fetched.Success)
         {
@@ -140,6 +144,11 @@ public sealed class CloudProfileLibraryService
         if (fetched.Value?.Payload?.Settings is not { } settings)
         {
             return CloudActionResult.Fail("not_found", "That profile has no payload.", 404);
+        }
+        // The fetch awaited the network; an account switch can have landed meanwhile.
+        if (_accounts.ActiveAccountId is { } now && CloudLibraryOwnership.IsForeign(_store, now))
+        {
+            return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
         }
 
         var sourceName = string.IsNullOrWhiteSpace(fetched.Value.Name) ? "Imported" : fetched.Value.Name;
@@ -166,6 +175,10 @@ public sealed class CloudProfileLibraryService
                 LastImportReplacedActive = restored.Id == _profiles.ActiveProfileId;
                 return CloudActionResult.Ok(setupOutcome);
             }
+            catch (LibraryDecisionPendingException)
+            {
+                return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
+            }
             catch (InvalidOperationException)
             {
                 return CloudActionResult.Fail("profile_limit_reached", "This computer already has the maximum number of profiles.", 400);
@@ -189,6 +202,10 @@ public sealed class CloudProfileLibraryService
             // The caller asks the user whether to replace, then retries with
             // ReplaceExisting. Importing the same profile twice lands here.
             return CloudActionResult.Fail("profile_name_taken", name, 409);
+        }
+        catch (LibraryDecisionPendingException)
+        {
+            return CloudActionResult.Fail("library_decision_pending", "Decide what to do with the profiles on this PC first.", 409);
         }
         catch (InvalidOperationException)
         {

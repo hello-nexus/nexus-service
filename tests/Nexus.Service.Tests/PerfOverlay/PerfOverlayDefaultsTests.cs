@@ -20,7 +20,7 @@ public sealed class PerfOverlayDefaultsTests : IDisposable
         var path = Path.Combine(_dir, Guid.NewGuid().ToString("N")[..6] + ".json");
         File.WriteAllText(path, "{\"schemaVersion\": " + NexusSettings.CurrentSchemaVersion + perfOverlayJson + "}");
         using var store = new JsonConfigStore(path);
-        Assert.False(File.Exists(path + ".corrupt"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt*"));
         return store.Load().PerfOverlay;
     }
 

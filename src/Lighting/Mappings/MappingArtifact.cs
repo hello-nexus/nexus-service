@@ -13,6 +13,9 @@ namespace Nexus.Service.Lighting.Mappings;
 /// </summary>
 public sealed class MappingArtifact
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int SchemaVersion { get; set; } = MappingSchema.Version;
     public string Name { get; set; } = "";
     public string? Description { get; set; }
@@ -33,6 +36,9 @@ public static class MappingSchema
 
 public sealed class MappingDeviceInfo
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Device fingerprint the registry matches on. See <see cref="DeviceKeyComputer"/>.</summary>
     public string Key { get; set; } = "";
     public MappingDeviceMatch? Match { get; set; }
@@ -41,6 +47,9 @@ public sealed class MappingDeviceInfo
 /// <summary>Secondary match evidence; used for ranking/disambiguation, never required.</summary>
 public sealed class MappingDeviceMatch
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string? Vid { get; set; }
     public string? Pid { get; set; }
     public string? NameHint { get; set; }
@@ -51,6 +60,9 @@ public sealed class MappingDeviceMatch
 
 public sealed class MappingZoneSignature
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>OpenRGB zone type: single, linear, or matrix.</summary>
     public int Type { get; set; }
     public int DefaultLeds { get; set; }
@@ -58,6 +70,9 @@ public sealed class MappingZoneSignature
 
 public sealed class MappingZone
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int ZoneIndex { get; set; }
     /// <summary>Target LED count. Null = keep the device default (count fixed by firmware or not part of this mapping).</summary>
     public int? LedCount { get; set; }
@@ -69,6 +84,9 @@ public sealed class MappingZone
 
 public sealed class MappingLed
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int I { get; set; }
     public float U { get; set; }
     public float V { get; set; }
@@ -80,6 +98,9 @@ public sealed class MappingLed
 /// </summary>
 public sealed class MappingGroup
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Name { get; set; } = "";
     public List<MappingLedRange> Ranges { get; set; } = new();
 }
@@ -87,6 +108,9 @@ public sealed class MappingGroup
 /// <summary>Inclusive LED index range.</summary>
 public sealed class MappingLedRange
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Start { get; set; }
     public int End { get; set; }
 }
@@ -99,6 +123,9 @@ public sealed class MappingLedRange
 /// </summary>
 public sealed class AppliedMappingRef
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Registry id for a community mapping, product key for a built-in; null for file imports.</summary>
     public string? MappingId { get; set; }
     /// <summary>"community" | "file" | "builtin"</summary>

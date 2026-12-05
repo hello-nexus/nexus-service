@@ -692,6 +692,7 @@ public static partial class LianLiFlexRoutes
                 Direction = p?.Direction is { } d ? Math.Clamp(d, 0, 1) : o.Direction,
                 Brightness = p?.Brightness is { } b ? Math.Clamp(b, 0, 4) : o.Brightness,
                 Colors = p?.Colors is { } c ? new List<string>(c) : o.Colors,
+                ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(o.ExtensionData),
             });
         }
         var next = old.Clone();
