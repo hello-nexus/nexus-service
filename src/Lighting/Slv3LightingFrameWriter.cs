@@ -405,12 +405,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal const int WindowIntervalTicks = 53;
     private const int WindowPeriodMs = 450;
     private int PendingTimeoutMs => 3 * WindowPeriodMs * Frames / WindowFrames;
-    // Air cost of one upload: header repeats plus two data passes, parts per LED measured on neonrain.
-    // Air the host spends outside window uploads each second: clock samples, the heartbeat, power-sync, save and AIO frames. Estimated from their cadence (GetMac every sample period, one heartbeat a second), not measured.
-    // A starting value, not a measurement: check it on hardware against airOther (the measured non-window rate in the health line) and airMax/airWaitMs.
+    // Air the host spends outside uploads each second (clock samples, heartbeat, power-sync, save and AIO frames). A starting value, not a measurement: check it on hardware against airOther in the health line, and airMax/airWaitMs.
     private const double NonWindowAirPerSecond = 15;
-    // The sizing a lone chain has always had: first passes only, against half of 200.
+    // The sizing a lone chain has always had: first passes only, against a fixed per-second budget.
     private const double LoneChainAirPerSecond = 100;
+    // Air cost of one upload: header repeats plus two data passes, parts per LED measured on neonrain.
     private const double WindowHeaderCost = 8;
     private const double WindowPartsPerLed = 0.47;
     private const double MinRenderPeriodMs = 150;
@@ -874,7 +873,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {
-            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={air.Peak} airLimit={Slv3Hub.PeakAirPerSecond} airOver={air.Over} airForced={air.Forced} airWaitMs={air.WaitMaxMs} airOther={(air.Total - air.Window) * 1000.0 / HealthLogPeriodMs:F1}/s airTotal={air.Total * 1000.0 / HealthLogPeriodMs:F1}/s tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
+            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={air.Peak} airLimit={Slv3Hub.PeakAirPerSecond} airOver={air.Over} airForced={air.Forced} airWaitMs={air.WaitMaxMs} airOther={(air.Total - air.Upload) * 1000.0 / HealthLogPeriodMs:F1}/s airTotal={air.Total * 1000.0 / HealthLogPeriodMs:F1}/s tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
         }
         _healthNextLogMs = nowMs + HealthLogPeriodMs;
         _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = 0;

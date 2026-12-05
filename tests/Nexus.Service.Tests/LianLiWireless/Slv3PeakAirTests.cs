@@ -23,11 +23,11 @@ public class Slv3AirLedgerTests
     public void Splits_window_payloads_from_the_rest_for_the_health_line()
     {
         var ledger = new Slv3AirLedger();
-        ledger.Add(0, 30, window: true);
+        ledger.Add(0, 30, upload: true);
         ledger.Add(10, 5);
         var stats = ledger.TakeStats(10);
         Assert.Equal(35, stats.Total);
-        Assert.Equal(30, stats.Window);
+        Assert.Equal(30, stats.Upload);
         Assert.Equal(0, ledger.TakeStats(20).Total);
     }
 
@@ -305,8 +305,39 @@ public partial class Slv3HubTests
         var stats = hub.TakeAirStats();
         Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
         Assert.True(stats.Peak <= Slv3Hub.PeakAirPerSecond, $"peak {stats.Peak}");
-        // Reported, not queued.
-        Assert.Equal(1, stats.Forced);
+        // Not queued, and nothing went over the limit.
+        Assert.Equal(0, stats.Over);
+        Assert.Equal(0, stats.Forced);
+    }
+
+    [Theory]
+    [InlineData(1100)]
+    [InlineData(700)]
+    public async Task A_lone_chains_overage_count_matches_what_actually_went_over_the_limit(int spacingMs)
+    {
+        var run = await RunRoundsAsync(1, 60, spacingMs, rounds: 6, enforce: false);
+        Assert.Equal(run.Uploads, run.Sent);
+        // Late passes that wait are not overage: the count is nonzero only when a window really held more than the limit.
+        Assert.Equal(run.Peak > Slv3Hub.PeakAirPerSecond, run.Over > 0);
+        if (spacingMs >= 1100)
+        {
+            Assert.Equal(0, run.Over);
+        }
+    }
+
+    [Fact]
+    public async Task A_waiter_is_admitted_as_soon_as_the_reservation_ahead_of_it_is_dropped()
+    {
+        var (hub, _, _, _, _, _) = CreateClockedHubCountingRxOpens();
+        // The clock stands still, so only the release can open the way (the step-count timeout is 1.5 s of real waits).
+        var first = await hub.AwaitAirAsync(150, 0);
+        var second = hub.AwaitAirAsync(100, 0);
+        await Task.Delay(100);
+        Assert.False(second.IsCompleted);
+        hub.ReleaseAir(first);
+        var done = await Task.WhenAny(second, Task.Delay(1000));
+        Assert.Same(second, done);
+        Assert.Equal(0, hub.TakeAirStats().Over);
     }
 
     [Fact]

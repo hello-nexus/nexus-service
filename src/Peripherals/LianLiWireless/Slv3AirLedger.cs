@@ -10,18 +10,24 @@ internal sealed class Slv3AirLedger
     internal const int WindowMs = 1000;
 
     private readonly Queue<(long Ms, int Count)> _entries = new();
+    private readonly int _limit;
+
+    public Slv3AirLedger(int limit = int.MaxValue)
+    {
+        _limit = limit;
+    }
     private int _sum;
     private int _peak;
     private int _over;
     private int _forced;
     private long _total;
-    private long _window;
+    private long _upload;
     private long _waitMaxMs;
 
-    /// <summary>Payloads since the previous take: all of them, and those sent by window uploads (the rest is the non-window traffic the plan leaves headroom for).</summary>
-    public readonly record struct Stats(int Peak, int Over, long WaitMaxMs, int Forced, long Total, long Window);
+    /// <summary>Payloads since the previous take: all of them, and those sent by uploads, window or live (the rest is the background traffic the plan leaves headroom for).</summary>
+    public readonly record struct Stats(int Peak, int Over, long WaitMaxMs, int Forced, long Total, long Upload);
 
-    public void Add(long nowMs, int count, bool window = false)
+    public void Add(long nowMs, int count, bool upload = false)
     {
         if (count <= 0)
         {
@@ -31,11 +37,15 @@ internal sealed class Slv3AirLedger
         _entries.Enqueue((nowMs, count));
         _sum += count;
         _total += count;
-        if (window)
+        if (upload)
         {
-            _window += count;
+            _upload += count;
         }
         _peak = Math.Max(_peak, _sum);
+        if (_sum > _limit)
+        {
+            _over++;
+        }
     }
 
     public int Recent(long nowMs)
@@ -68,31 +78,21 @@ internal sealed class Slv3AirLedger
         return 1;
     }
 
-    /// <summary>Notes an upload that went out above the limit (a burst larger than the limit, or a wait that ran out).</summary>
-    public void NoteOver() => _over++;
-
-    /// <summary>An upload that skipped admission (forced resend, lone chain, infeasible plan); counts it, and as over the limit when it did not fit.</summary>
-    public void NoteForced(bool overLimit)
-    {
-        _forced++;
-        if (overLimit)
-        {
-            _over++;
-        }
-    }
+    /// <summary>A forced upload skipped admission.</summary>
+    public void NoteForced() => _forced++;
 
     public void NoteWait(long waitedMs) => _waitMaxMs = Math.Max(_waitMaxMs, waitedMs);
 
-    /// <summary>Peak window count, uploads that went above the limit and the longest admission wait since the previous call.</summary>
+    /// <summary>Peak window count, payloads written while the window held more than the limit and the longest admission wait since the previous call.</summary>
     public Stats TakeStats(long nowMs)
     {
         Expire(nowMs);
-        var stats = new Stats(_peak, _over, _waitMaxMs, _forced, _total, _window);
+        var stats = new Stats(_peak, _over, _waitMaxMs, _forced, _total, _upload);
         _peak = _sum;
         _over = 0;
         _forced = 0;
         _total = 0;
-        _window = 0;
+        _upload = 0;
         _waitMaxMs = 0;
         return stats;
     }

@@ -723,7 +723,7 @@ public sealed partial class Slv3Hub : IDisposable
             return total;
         }
     }
-    private readonly Slv3AirLedger _air = new();
+    private readonly Slv3AirLedger _air = new(PeakAirPerSecond);
     // Payloads admitted uploads still have to write (burst and late passes), so a later admission leaves room for them.
     private int _reservedAir;
     private readonly object _gateLock = new();
@@ -736,7 +736,7 @@ public sealed partial class Slv3Hub : IDisposable
         public int Left;
     }
 
-    /// <summary>Whether admission waits for room. The writer turns it off for a lone chain, which no evidence shows losing to peaks.</summary>
+    /// <summary>Whether window uploads queue for room. The writer turns it off for a lone chain (no evidence of loss to peaks) and for a plan that cannot fit (so its windows are not starved).</summary>
     internal bool EnforcePeakAir
     {
         get => _enforcePeakAir;
@@ -4067,7 +4067,7 @@ public sealed partial class Slv3Hub : IDisposable
         AirTicket? ticket = null;
         if (priorityLatePasses)
         {
-            lock (_lock) NoteForcedAirLocked(burstCost + lateCost);
+            lock (_lock) _air.NoteForced();
         }
         else
         {
@@ -4085,7 +4085,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 for (var i = 0; i < headerRepeats; i++)
                 {
-                    if (!SendRfPayloadLocked(channel, rxType, packets[0], ticket, window: true))
+                    if (!SendRfPayloadLocked(channel, rxType, packets[0], ticket, upload: true))
                     {
                         outcome.Reason = SendFailReasonLocked();
                         return WindowUploadResult.Failed;
@@ -4095,7 +4095,7 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     for (var p = 1; p < packets.Length; p++)
                     {
-                        if (!SendRfPayloadLocked(channel, rxType, packets[p], ticket, window: true))
+                        if (!SendRfPayloadLocked(channel, rxType, packets[p], ticket, upload: true))
                         {
                             outcome.Reason = SendFailReasonLocked();
                             return WindowUploadResult.Failed;
@@ -4211,7 +4211,7 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     lock (_lock)
                     {
-                        if (_tx is null || !WriteRfPayloadLocked(channel, rxType, packets[p], ticket, window: true))
+                        if (_tx is null || !WriteRfPayloadLocked(channel, rxType, packets[p], ticket, upload: true))
                         {
                             outcome.Reason = SendFailReasonLocked();
                             return WindowUploadResult.Failed;
@@ -4413,7 +4413,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 for (var p = 1; p < packets.Length; p++)
                 {
-                    if (!SendRfPayloadLocked(channel, rxType, packets[p]))
+                    if (!SendRfPayloadLocked(channel, rxType, packets[p], upload: true))
                     {
                         outcome.Reason = SendFailReasonLocked();
                         return false;
@@ -4439,7 +4439,7 @@ public sealed partial class Slv3Hub : IDisposable
                 outcome.Reason = Slv3UploadReason.TxFail;
                 return false;
             }
-            if (SendRfPayloadLocked(channel, rxType, payload))
+            if (SendRfPayloadLocked(channel, rxType, payload, upload: true))
             {
                 return true;
             }
@@ -4449,9 +4449,9 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     // Caller holds _lock.
-    private bool SendRfPayloadLocked(byte channel, byte rxType, byte[] payload, AirTicket? ticket = null, bool window = false)
+    private bool SendRfPayloadLocked(byte channel, byte rxType, byte[] payload, AirTicket? ticket = null, bool upload = false)
     {
-        return WriteRfPayloadLocked(channel, rxType, payload, ticket, window);
+        return WriteRfPayloadLocked(channel, rxType, payload, ticket, upload);
     }
 
     // A TX control frame (GetMac) is air traffic too, so it counts in the ledger. Caller holds _lock and has checked _tx.
@@ -4465,7 +4465,7 @@ public sealed partial class Slv3Hub : IDisposable
     // times out ends the frame and the rest of the poll's sends, so a stalled TX costs one timeout under the lock.
     // The one place a payload reaches the TX and the air ledger: every send counts here, when it is written. A send from an
     // admitted upload also returns one payload of its ticket's reservation.
-    private bool WriteRfPayloadLocked(byte channel, byte rxType, byte[] payload, AirTicket? ticket = null, bool window = false)
+    private bool WriteRfPayloadLocked(byte channel, byte rxType, byte[] payload, AirTicket? ticket = null, bool upload = false)
     {
         if (ticket is { Left: > 0 })
         {
@@ -4476,7 +4476,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return false;
         }
-        _air.Add(_nowMs(), 1, window);
+        _air.Add(_nowMs(), 1, upload);
         _txPayloads.Add(_nowMs());
         var sent = true;
         foreach (var frame in Slv3Protocol.BuildUsbSendRf(channel, rxType, payload))
@@ -4520,8 +4520,7 @@ public sealed partial class Slv3Hub : IDisposable
     {
         if (!EnforcePeakAir)
         {
-            // Not queued (a lone chain, or a plan that cannot fit and keeps its windows alive instead), but counted and reported.
-            lock (_lock) NoteForcedAirLocked(burst + owed);
+            // Not queued: a lone chain, or a plan that cannot fit and keeps its windows alive instead. Its sends still count, and airOver reports any that go over.
             return null;
         }
         var requestedMs = _nowMs();
@@ -4555,10 +4554,6 @@ public sealed partial class Slv3Hub : IDisposable
                         if (timedOut)
                         {
                             _nextOverAdmitMs = now + (long)Math.Ceiling(burst * 1000.0 / PeakAirPerSecond);
-                        }
-                        if (waitMs > 0 || burst > PeakAirPerSecond)
-                        {
-                            _air.NoteOver();
                         }
                         _air.NoteWait(waited);
                         _reservedAir += reserve;
@@ -4606,6 +4601,12 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
+    /// <summary>Returns what an admitted caller still has reserved when it ends without writing it all.</summary>
+    internal void ReleaseAir(AirTicket? ticket)
+    {
+        lock (_lock) ReleaseAirLocked(ticket);
+    }
+
     /// <summary>Caller holds _lock. Returns what the ticket still has reserved: the passes went out, or are dropped.</summary>
     private void ReleaseAirLocked(AirTicket? ticket)
     {
@@ -4622,11 +4623,6 @@ public sealed partial class Slv3Hub : IDisposable
     private bool LatePassesFitLocked(AirTicket? ticket, int lateCost) =>
         RecentAirSendsLocked() + lateCost + _reservedAir - (ticket?.Left ?? 0) <= PeakAirPerSecond;
 
-    /// <summary>A send that went out without admission (a forced resend) still counts; this notes when it did not fit.</summary>
-    private void NoteForcedAirLocked(int cost)
-    {
-        _air.NoteForced(RecentAirSendsLocked() + _reservedAir + cost > PeakAirPerSecond);
-    }
 
     /// <summary>
     /// Reads the RX master clock (0.625 ms ticks, GetMac [7..10]) with the
