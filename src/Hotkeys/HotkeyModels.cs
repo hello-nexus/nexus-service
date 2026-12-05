@@ -6,7 +6,6 @@ namespace Nexus.Service.Hotkeys;
 /// <summary>Machine-wide global hotkeys. Not profile-scoped: a profile switch never touches it.</summary>
 public sealed class HotkeySettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -20,7 +19,6 @@ public sealed class HotkeySettings
 /// <summary>One global hotkey: a combo bound to a target.</summary>
 public class HotkeyBinding
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -36,7 +34,6 @@ public class HotkeyBinding
 /// <summary>What a hotkey runs. Kind "action" carries a DeckAction; kind "deck" names the key or dial event in a deck preset that carries Tag.</summary>
 public sealed class HotkeyTarget
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 

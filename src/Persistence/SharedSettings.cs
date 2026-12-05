@@ -11,14 +11,20 @@ namespace Nexus.Service.Persistence;
 // usually leaves Layouts null because the install-defaults table remains the
 // source of truth for seeding new device records.
 
-public sealed class ThemeSettings
+public sealed class ThemeSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "showAverage");
+
     /// <summary>All members are strings, so a shallow copy is a full copy.</summary>
-    public ThemeSettings Copy() => (ThemeSettings)MemberwiseClone();
+    public ThemeSettings Copy()
+    {
+        var copy = (ThemeSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
 
     public string Language { get; set; } = "en";
     public string ThemeMode { get; set; } = "system";
@@ -43,11 +49,15 @@ public sealed class ThemeSettings
 
 public sealed class MonitoringSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    internal MonitoringSettings ShallowClone() => (MonitoringSettings)MemberwiseClone();
+    internal MonitoringSettings ShallowClone()
+    {
+        var copy = (MonitoringSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
 
     /// <summary>Takes the machine-level fields (tray and status icon toggles, SMART polling, live drive activity) from <paramref name="machine"/>; the rest is per-profile view state.</summary>
     internal MonitoringSettings WithMachineFieldsFrom(MonitoringSettings machine)
@@ -85,7 +95,6 @@ public sealed class MonitoringSettings
 
 public sealed class PanelSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -136,7 +145,6 @@ public sealed class PanelSettings
 /// </summary>
 public sealed class LegacyOverlaySettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -175,7 +183,6 @@ public sealed class LegacyOverlaySettings
 
 public sealed class PanelLayoutsDefaults
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -189,7 +196,6 @@ public sealed class PanelLayoutsDefaults
 
 public sealed class PanelLayoutDefault
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -200,7 +206,6 @@ public sealed class PanelLayoutDefault
 
 public sealed class PanelLayoutWidget
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -250,7 +255,6 @@ public sealed class CoolingPrefs
 /// graph-history episode shading uses; keep them the single source.</summary>
 public sealed class DiagnosticsThresholds
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -275,7 +279,6 @@ public sealed class DiagnosticsThresholdsPatch
 /// both true.</summary>
 public sealed class DiagnosticsNotifications
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -313,7 +316,6 @@ public sealed class DiagnosticsNotificationsPatch
 /// never produces a notification.</summary>
 public sealed class DiagnosticsComponents
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -337,7 +339,6 @@ public sealed class DiagnosticsComponentsPatch
 
 public sealed class DiagnosticsSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 

@@ -6,7 +6,6 @@ namespace Nexus.Service.Models.Panel;
 /// <summary>Accent, font and background mode remembered for one skin.</summary>
 public sealed class PanelSkinOverride
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -21,7 +20,6 @@ public sealed class PanelSkinOverride
 /// <summary>One colour stop of a panel's gauge gradient.</summary>
 public sealed class PanelGaugeGradientStop
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -40,12 +38,11 @@ public sealed class PanelGaugeGradientStop
 /// </summary>
 public sealed class PanelDeviceRecord : IPanelPersonalization, System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     /// <summary>Keys this build retired; a file that still carries one is not kept as unknown.</summary>
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => RetiredKeys.Drop(ExtensionData, "highResolution");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => UnknownFields.Drop(ExtensionData, "highResolution", "backgroundEffectState", "backgroundEnabled", "backgroundFrost", "skinAccent", "skinFont", "skinMode", "skinVariant", "widgetBlur", "maxFps");
 
     public string Id { get; set; } = "";
     public string DisplayName { get; set; } = "";
@@ -377,7 +374,6 @@ public interface IPanelPersonalization
 /// </summary>
 public sealed class PanelPreset : IAppBoundPreset, IPanelPersonalization
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -458,11 +454,12 @@ public sealed class PanelPresetNameBody
 /// from its own viewport on first connect; widget filtering and size
 /// constraints continue to switch on it unchanged.
 /// </summary>
-public sealed class PanelDeviceCapabilities
+public sealed class PanelDeviceCapabilities : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "dock", "supportsRenderScale");
 
     public string? Surface { get; set; }
     public string? Grid { get; set; }
@@ -499,7 +496,6 @@ public sealed class PanelDeviceCapabilities
 /// </summary>
 public sealed class XeneonEdgeSettingsDto
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -611,7 +607,6 @@ public sealed class PanelDevicePatch
 /// <summary>CSS-px size of the kiosk window and its device pixel ratio.</summary>
 public sealed class KioskViewportDto
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -627,7 +622,6 @@ public sealed class KioskViewportDto
 /// </summary>
 public sealed class DesktopImportDto
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 

@@ -9,7 +9,6 @@ namespace Nexus.Service.Persistence;
 /// </summary>
 public sealed class PerfOverlaySettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -51,7 +50,6 @@ public sealed class PerfOverlaySettings
 /// <summary>One shown line item: a label and exactly one source (a catalog metric or a hardware sensor id). Also the wire shape.</summary>
 public sealed class PerfOverlayItem
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -72,7 +70,6 @@ public sealed class PerfOverlayItem
 /// <summary>The fields a preset covers. Never the enable switch, display, capture exclusion, anchor, offsets or scale.</summary>
 public sealed class PerfOverlayLook
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -89,7 +86,6 @@ public sealed class PerfOverlayLook
 
 public sealed class PerfOverlaySavedPreset
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 

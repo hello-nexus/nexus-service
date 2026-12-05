@@ -23,6 +23,9 @@ public static class HotkeyRoutes
                 return Fail(HotkeyErrorCodes.IdMismatch, "id in body does not match path", 400);
             }
             body.Id = id;
+            // A client does not set the fields kept for a newer build; the stored binding's are carried over on save.
+            body.ExtensionData = null;
+            body.Target?.ExtensionData = null;
             if (HotkeyService.Validate(body) is { } error)
             {
                 return Fail(error.Code, error.Msg, 400);

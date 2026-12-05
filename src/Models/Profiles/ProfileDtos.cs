@@ -103,7 +103,6 @@ public class ImportProfileBody
 
 public sealed class ProfileExport
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 

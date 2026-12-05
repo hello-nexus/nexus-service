@@ -4,7 +4,6 @@ namespace Nexus.Service.Persistence;
 
 public sealed class ProfileManifest
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -15,7 +14,6 @@ public sealed class ProfileManifest
 /// <summary>One profile bound to one OS login. <see cref="DisplayName"/> is a cached label for when the account no longer resolves.</summary>
 public sealed class ProfileAssignment
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -26,7 +24,6 @@ public sealed class ProfileAssignment
 
 public sealed class ProfileEntry
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 

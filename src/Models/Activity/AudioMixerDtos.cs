@@ -51,7 +51,6 @@ public sealed class AudioMixerState : ApiResponse
 
 public sealed class AudioMixerPresetDto
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -72,7 +71,6 @@ public sealed class AudioMixerPresetDto
 
 public sealed class AudioMixerPresetEntryDto
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -88,7 +86,6 @@ public sealed class AudioMixerPresetEntryDto
 /// <summary>A remembered level, re-applied the next time that app opens a session.</summary>
 public sealed class AudioMixerLevelDto
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 

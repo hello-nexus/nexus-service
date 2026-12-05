@@ -14,12 +14,11 @@ namespace Nexus.Service.Persistence;
 /// </summary>
 public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
     /// <summary>Keys this build retired; a file that still carries one is not kept as unknown.</summary>
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => RetiredKeys.Drop(ExtensionData, "streamedPanelFpsCap");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => UnknownFields.Drop(ExtensionData, "streamedPanelFpsCap", "lcdUploadHashes", "deck", "gameSyncRemovedNotice");
 
     /// <summary>
     /// Latest persisted-settings schema number. Bump in lockstep when adding
@@ -253,7 +252,6 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
 /// </summary>
 public sealed class AiIntegrationSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -295,7 +293,6 @@ public sealed class AiIntegrationSettings
 /// deserializes every flag to true via these initializers.</summary>
 public sealed class FeaturesSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -314,7 +311,6 @@ public sealed class FeaturesSettings
 /// </summary>
 public sealed class SmartLightsSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -327,7 +323,6 @@ public sealed class SmartLightsSettings
 
 public sealed class SmartLightConfig
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -352,11 +347,12 @@ public sealed class SmartLightConfig
     public bool Enabled { get; set; } = true;
 }
 
-public sealed class TelemetrySettings
+public sealed class TelemetrySettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "fleetInventoryReadAt", "fleetSpecsSentAt");
 
     /// <summary>Default true only for a fresh install (JsonConfigStore.Load's !File.Exists branch); existing/migrated/corrupt-fallback settings keep this false until the user opts in.</summary>
     public bool CollectAnonymousData { get; set; }
@@ -412,7 +408,6 @@ public sealed class TelemetrySettings
 
 public sealed class ScreenTimeSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -420,11 +415,12 @@ public sealed class ScreenTimeSettings
     public bool TrackingEnabled { get; set; } = InstallDefaults.ScreenTime.TrackingEnabled;
 }
 
-public sealed class FpsSettings
+public sealed class FpsSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "holdBackgroundNetwork");
 
     /// <summary>When false, capture stops entirely: no fps history series, no game sessions, no upload. Reads of existing history continue to work.</summary>
     public bool TrackingEnabled { get; set; } = InstallDefaults.Fps.TrackingEnabled;
@@ -438,7 +434,6 @@ public sealed class FpsSettings
 /// </summary>
 public sealed class FocusSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -455,11 +450,12 @@ public static class FocusTriggers
     public static bool IsKnown(string? id) => id is Manual or Game or Obs;
 }
 
-public sealed class FocusModeSettings
+public sealed class FocusModeSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "autoActivate");
 
     public const string GameModeId = "game";
     public const string StreamingModeId = "streaming";
@@ -515,7 +511,6 @@ public sealed class FocusModeSettings
 
 public sealed class ObsSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -524,11 +519,12 @@ public sealed class ObsSettings
     public string Password { get; set; } = "";
 }
 
-public sealed class AudioMixerSettings
+public sealed class AudioMixerSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pinnedInputIds", "pinnedOutputIds");
 
     /// <summary>Re-apply a remembered level when that app next opens a session.
     /// On by default: Windows resets app levels on relaunch and reboot, which is
@@ -550,7 +546,6 @@ public sealed class AudioMixerSettings
 
 public sealed class SteamSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -560,7 +555,6 @@ public sealed class SteamSettings
 
 public sealed class DiscordSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -572,11 +566,12 @@ public sealed class DiscordSettings
     public string RichPresencePreset { get; set; } = "";
 }
 
-public sealed class HomeAssistantSettings
+public sealed class HomeAssistantSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "disableConflictAlerts");
 
     public string Url { get; set; } = "";
     /// <summary>Wrapped via SecretProtector on Windows; plaintext on macOS/Linux.</summary>
@@ -586,7 +581,6 @@ public sealed class HomeAssistantSettings
 
 public sealed class WeatherSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -598,7 +592,6 @@ public sealed class WeatherSettings
 /// <summary>Same field names as the widget's per-instance <c>config.location</c> so one object flows through every surface.</summary>
 public sealed class WeatherSavedLocation
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -614,11 +607,12 @@ public sealed class WeatherSavedLocation
 /// <see cref="ThemeSettings"/>, <see cref="MonitoringSettings"/>,
 /// <see cref="PanelSettings"/>, and <see cref="LegacyOverlaySettings"/>.
 /// </summary>
-public sealed class UiSettings
+public sealed class UiSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "dashboardMode", "showUncontrolledSidebarDevices");
 
     public bool ShowConflictAlerts { get; set; } = true;
     /// <summary>Shut down every catalog conflict app except the opted-out ones at service start and as they launch just after it or a logon. On by default for a fresh install; the sweep itself waits until onboarding has run, where the conflict step shows the user what it will end (see <see cref="Nexus.Service.Conflicts.ConflictStartupShutdown.SweepAllowed"/>).</summary>
@@ -788,7 +782,6 @@ public sealed class UiSettingsPatch
 /// </summary>
 public sealed class UnitsSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -836,7 +829,6 @@ public static class DevicePinKinds
 /// </summary>
 public sealed class DevicePin
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -870,7 +862,7 @@ public sealed class DevicePin
         Params = Params is null ? null : new Dictionary<string, float>(Params),
         Sensors = SensorBinding.CopyMap(Sensors),
         Slot = Slot,
-        ExtensionData = ExtensionData,
+        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData),
     };
 }
 
@@ -879,7 +871,6 @@ public sealed class DevicePin
 /// turns every entry into a static <see cref="DevicePin"/> and clears the field.</summary>
 public sealed class StaticDeviceLook
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -904,7 +895,6 @@ public sealed class StaticDeviceLook
 /// </summary>
 public sealed class DeviceGroup
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -919,11 +909,12 @@ public sealed class DeviceGroup
     public string? Layout { get; set; }
 }
 
-public sealed class LightingSettings
+public sealed class LightingSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "animateDeviceLocks", "deviceLinks");
 
     public string Sync { get; set; } = InstallDefaults.Lighting.Sync;
     public Dictionary<string, float> BrightnessScale { get; set; } = new();
@@ -1048,7 +1039,6 @@ public sealed class LightingSettings
 /// </summary>
 public sealed class BrightnessSchedule
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1078,7 +1068,6 @@ public sealed class BrightnessSchedule
 
 public sealed class IdleDimSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1092,7 +1081,6 @@ public sealed class IdleDimSettings
 
 public sealed class BrightnessSchedulePoint
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1109,7 +1097,6 @@ public sealed class BrightnessSchedulePoint
 /// </summary>
 public sealed class PostProcessSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1130,7 +1117,6 @@ public sealed class PostProcessSettings
 /// <summary>One keyboard's key-reaction look. Ids and bounds live in <see cref="Nexus.Service.Lighting.KeyReactive.KeyReactionCatalog"/>.</summary>
 public sealed class KeyReaction
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1149,7 +1135,6 @@ public sealed class KeyReaction
 
 public sealed class StaticColorSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1160,7 +1145,6 @@ public sealed class StaticColorSettings
 
 public sealed class AnimateSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1183,7 +1167,6 @@ public sealed class AnimateSettings
 
 public sealed class StaticSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1198,7 +1181,6 @@ public sealed class StaticSettings
 
 public sealed class AnimateEffectState
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1215,7 +1197,6 @@ public sealed class AnimateEffectState
 
 public sealed class AnimateEffectTemplates
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1230,7 +1211,6 @@ public sealed class AnimateEffectTemplates
 
 public sealed class DeviceLayout
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1244,7 +1224,6 @@ public sealed class DeviceLayout
 /// <summary>The 3D lighting view: when on, devices placed in the scene sample the canvas where this camera sees them.</summary>
 public sealed class SceneView
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1255,7 +1234,6 @@ public sealed class SceneView
 /// <summary>Perspective camera in scene millimetres; Fov is vertical, in degrees.</summary>
 public sealed class SceneCamera
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1276,11 +1254,12 @@ public interface IAppBoundPreset
     IReadOnlyList<PresetAppBinding>? Apps { get; }
 }
 
-public sealed class LayoutPreset : IAppBoundPreset
+public sealed class LayoutPreset : IAppBoundPreset, System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "animateDeviceLocks");
 
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
@@ -1321,7 +1300,6 @@ public sealed class LayoutPreset : IAppBoundPreset
 /// falls back to comparing normalized display names.</summary>
 public sealed class PresetAppBinding
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1336,7 +1314,6 @@ public sealed class PresetAppBinding
 /// preset is set and a mode starts.</summary>
 public sealed class LightingPresetLook
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1375,11 +1352,12 @@ public sealed class LightingPresetLook
     public PostProcessSettings? MediaEffect { get; set; }
 }
 
-public sealed class KeebSettings
+public sealed class KeebSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "rotaryApps", "rotarySensitivity");
 
     public string RotaryLeft { get; set; } = InstallDefaults.Keeb.RotaryLeft;
     public string RotaryRight { get; set; } = InstallDefaults.Keeb.RotaryRight;
@@ -1399,7 +1377,6 @@ public sealed class KeebSettings
 
 public sealed class KeebKeyOverride
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1414,7 +1391,6 @@ public sealed class KeebKeyOverride
 
 public sealed class KeebGameMode
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1426,7 +1402,6 @@ public sealed class KeebGameMode
 
 public sealed class KeebFirmwareLighting
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1442,7 +1417,6 @@ public sealed class KeebFirmwareLighting
 
 public sealed class KeebMacroDocument
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1452,7 +1426,6 @@ public sealed class KeebMacroDocument
 
 public sealed class KeebMacroKey
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1461,13 +1434,19 @@ public sealed class KeebMacroKey
     public string Type { get; set; } = "KeyDown";
 }
 
-public sealed class CoolingSettings
+public sealed class CoolingSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    internal CoolingSettings ShallowClone() => (CoolingSettings)MemberwiseClone();
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "guardCurveLimitC", "miniHubLayout");
+
+    internal CoolingSettings ShallowClone()
+    {
+        var copy = (CoolingSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
 
     public double GlobalSpeedModifier { get; set; } = InstallDefaults.Cooling.GlobalSpeedModifier;
     public List<CurveDocument> Curves { get; set; } = new();
@@ -1546,7 +1525,6 @@ public sealed class CoolingSettings
 
 public sealed class HealedChannelRecord
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1557,7 +1535,6 @@ public sealed class HealedChannelRecord
 
 public sealed class ThermalGuardTripRecord
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1575,7 +1552,6 @@ public sealed class ThermalGuardTripRecord
 /// <summary>One user-saved cooling configuration. Holds fan-to-curve assignments rather than copies of the curves, so the curve library stays shared and editing a curve is visible to every preset that uses it.</summary>
 public sealed class CoolingPreset
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1592,7 +1568,6 @@ public sealed class CoolingPreset
 
 public sealed class CurveDocument
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1615,7 +1590,6 @@ public sealed class CurveDocument
 
 public sealed class MixedCurveData
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1632,7 +1606,6 @@ public sealed class MixedCurveData
 /// </summary>
 public sealed class TriggerCurveData
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1650,7 +1623,6 @@ public sealed class TriggerCurveData
 /// </summary>
 public sealed class SyncCurveData
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1667,7 +1639,6 @@ public sealed class SyncCurveData
 /// </summary>
 public sealed class AutoCurveData
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1685,7 +1656,6 @@ public sealed class AutoCurveData
 
 public sealed class CurveInputDocument
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1696,7 +1666,6 @@ public sealed class CurveInputDocument
 
 public sealed class CurveOutputDocument
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1706,7 +1675,6 @@ public sealed class CurveOutputDocument
 
 public sealed class FlatCurveData
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1715,7 +1683,6 @@ public sealed class FlatCurveData
 
 public sealed class LinearCurveData
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1728,7 +1695,6 @@ public sealed class LinearCurveData
 
 public sealed class GraphCurveData
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1739,7 +1705,6 @@ public sealed class GraphCurveData
 
 public sealed class GraphPoint
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1747,11 +1712,12 @@ public sealed class GraphPoint
     public double Speed { get; set; }
 }
 
-public sealed class Y70Settings
+public sealed class Y70Settings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "overlayPosX", "overlayPosY", "overlayStats");
 
     /// <summary>"Landscape", "Portrait", "LandscapeFlipped", "PortraitFlipped"</summary>
     public string Orientation { get; set; } = InstallDefaults.Y70.Orientation;
@@ -1773,7 +1739,6 @@ public sealed class Y70Settings
 
 public sealed class QSeriesSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1801,7 +1766,6 @@ public sealed class QSeriesSettings
 /// runtime equivalent.</summary>
 public sealed class TryxOverlaySensorItemSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1814,7 +1778,6 @@ public sealed class TryxOverlaySensorItemSettings
 
 public sealed class TryxSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1866,7 +1829,6 @@ public sealed class TryxSettings
 /// the area clips are 1:1 panel file names and stay stored while the switch is off.</summary>
 public sealed class TryxSplitSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1896,7 +1858,6 @@ public sealed class TryxSplitSettings
 /// align and docked flag).</summary>
 public sealed class TryxSplitOverlaySettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1922,7 +1883,6 @@ public sealed class TryxSplitOverlaySettings
 /// <summary>One split area: its overlay, the badges and the clip cycle.</summary>
 public sealed class TryxSplitAreaSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1959,7 +1919,6 @@ public sealed class TryxSplitAreaSettings
 /// "#rrggbb" entries in the order the animation reads them.</summary>
 public sealed class KrakenFirmwareLighting
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1973,7 +1932,6 @@ public sealed class KrakenFirmwareLighting
 /// <summary>The firmware animation last written to the Galahad II LCD pump ring. An empty <see cref="Effect"/> means none was set from the device page.</summary>
 public sealed class Galahad2LcdRingEffectSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -1983,11 +1941,12 @@ public sealed class Galahad2LcdRingEffectSettings
     public List<string> Colors { get; set; } = new();
 }
 
-public sealed class DevicesSettings
+public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
 
     /// <summary>
     /// Hidden, no UI. Pacing of the Glacial LCD picture upload as a percent of the gaps copied
@@ -2179,7 +2138,6 @@ public sealed class DevicesSettings
 /// </summary>
 public sealed class OpenRgbManualDevices
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2190,7 +2148,6 @@ public sealed class OpenRgbManualDevices
 /// <summary>One QMK-OpenRGB keyboard. Ids are hex strings without a prefix, matching what OpenRGB parses with std::stoi(s, 0, 16).</summary>
 public sealed class QmkOpenRgbDeviceEntry
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2202,7 +2159,6 @@ public sealed class QmkOpenRgbDeviceEntry
 /// <summary>One E1.31 / WLED device. Field names and defaults mirror E131ControllerDetect.cpp.</summary>
 public sealed class E131DeviceEntry
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2218,7 +2174,6 @@ public sealed class E131DeviceEntry
 /// <summary>Identity snapshot of an OpenRGB device taken when its detector was excluded.</summary>
 public sealed class OpenRgbDetectorExclusion
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2239,7 +2194,6 @@ public sealed class OpenRgbDetectorExclusion
 /// <summary>One zone of a detector-excluded device's snapshot.</summary>
 public sealed class OpenRgbExcludedZone
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2255,7 +2209,6 @@ public sealed class OpenRgbExcludedZone
 /// <summary>One user-defined zone of a device partition: an ordered run of segment-local slices. One zone = one lighting card = one engine frame.</summary>
 public sealed class ZoneDef
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2271,7 +2224,6 @@ public sealed class ZoneDef
 /// </summary>
 public sealed class ChainEntry
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2284,7 +2236,6 @@ public sealed class ChainEntry
 /// <summary>A run of LEDs local to one hardware segment of a device.</summary>
 public sealed class ZoneSlice
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2300,7 +2251,6 @@ public sealed class ZoneSlice
 /// </summary>
 public sealed class SegmentLedOverride
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2327,11 +2277,12 @@ public sealed class LedPositionOverride
     public bool Disabled { get; set; }
 }
 
-public sealed class LightingDevicePreference
+public sealed class LightingDevicePreference : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "maxRateHz");
 
     public int Brightness { get; set; } = InstallDefaults.Lighting.DevicePreference.Brightness;
     public float Hue { get; set; }
@@ -2352,7 +2303,6 @@ public sealed class LightingDevicePreference
 
 public sealed class MotherboardLedChannel
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2362,7 +2312,6 @@ public sealed class MotherboardLedChannel
 
 public sealed class CnvsSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2370,11 +2319,12 @@ public sealed class CnvsSettings
     public bool PlayWhenPCOff { get; set; } = InstallDefaults.Cnvs.PlayWhenPCOff;
 }
 
-public sealed class LianLiSettings
+public sealed class LianLiSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "stopConflictingApps");
 
     public int Port0Fans { get; set; } = 4;
     public int Port1Fans { get; set; } = 4;
@@ -2404,7 +2354,6 @@ public sealed class LianLiSettings
 
 public sealed class LianLiHubSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2412,11 +2361,12 @@ public sealed class LianLiHubSettings
     public LianLiLightingSettings Lighting { get; set; } = new();
 }
 
-public sealed class LianLiWirelessSettings
+public sealed class LianLiWirelessSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "strimers");
 
     /// <summary>Per-screen LCD content and display settings, keyed by the SL-LCD Wireless screen's 16-hex serial.</summary>
     public Dictionary<string, LianLiWirelessScreenSettings> Screens { get; set; } = new();
@@ -2443,7 +2393,6 @@ public sealed class LianLiWirelessSettings
 /// <summary>One LCD Flex chain's wireless themes: off leaves the screens to USB content.</summary>
 public sealed class LianLiFlexWirelessLcdSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2458,7 +2407,6 @@ public sealed class LianLiFlexWirelessLcdSettings
 
 public sealed class LianLiFlexWirelessLcdFan
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2473,7 +2421,6 @@ public sealed class LianLiFlexWirelessLcdFan
 /// <summary>What a HydroShift II's screen shows while Nexus drives its pump.</summary>
 public sealed class LianLiAioScreenSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2505,7 +2452,6 @@ public sealed class LianLiAioScreenSettings
 /// </summary>
 public sealed class LianLiWirelessChainLighting
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2537,7 +2483,6 @@ public sealed class LianLiWirelessChainLighting
 /// </summary>
 public sealed class LianLiFlexUnitSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2568,12 +2513,16 @@ public sealed class LianLiFlexUnitSettings
     public bool? MotherboardArgb { get; set; }
 
     /// <summary>Shallow copy; the lists are replaced, never edited, so sharing them is safe.</summary>
-    public LianLiFlexUnitSettings Clone() => (LianLiFlexUnitSettings)MemberwiseClone();
+    public LianLiFlexUnitSettings Clone()
+    {
+        var copy = (LianLiFlexUnitSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
 }
 
 public sealed class LianLiFlexZoneSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2586,7 +2535,6 @@ public sealed class LianLiFlexZoneSettings
 
 public sealed class LianLiWirelessLane
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2597,7 +2545,6 @@ public sealed class LianLiWirelessLane
 
 public sealed class StreamDeckSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2616,7 +2563,6 @@ public sealed class StreamDeckSettings
 /// <summary>One physical Stream Deck's persisted name, brightness and HID prefs. Layout lives on <see cref="StreamDeckSettings.Presets"/>/<see cref="StreamDeckSettings.Instances"/> since schema v18.</summary>
 public sealed class PhysicalDeckSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2653,7 +2599,6 @@ public sealed class PhysicalDeckSettings
 /// <summary>One host-wide deck preset: config-only and grid-independent, shared by any physical deck or widget instance that points at it via <see cref="DeckInstance.ActivePresetId"/>.</summary>
 public sealed class DeckPreset : IAppBoundPreset
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2677,7 +2622,6 @@ public sealed class DeckPreset : IAppBoundPreset
 /// <summary>One deck instance's mode + active preset. Keyed "streamdeck:&lt;serial&gt;" (never GC'd) or "widget:&lt;panelWidgetId&gt;" (GC'd when the widget id no longer appears in any layout).</summary>
 public sealed class DeckInstance
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2690,7 +2634,6 @@ public sealed class DeckInstance
 /// <summary>One entry of the host-wide Recent Apps MRU ring.</summary>
 public sealed class RecentApp
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2705,11 +2648,12 @@ public sealed class RecentApp
 }
 
 /// <summary>One Lian Li fan screen's persisted content selection and display settings (SL wireless and Uni Fan TL).</summary>
-public sealed class LianLiWirelessScreenSettings
+public sealed class LianLiWirelessScreenSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "screenSource");
 
     /// <summary>The screen is a streamed Nexus panel; <see cref="ContentType"/> is what it shows when this is off.</summary>
     public bool NexusPanel { get; set; }
@@ -2744,7 +2688,6 @@ public sealed class LianLiWirelessScreenSettings
 
 public sealed class LianLiLightingSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2781,7 +2724,6 @@ public sealed class LianLiLightingSettings
 /// <summary>A firmware animation and its parameters.</summary>
 public sealed class LianLiEffectSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2798,14 +2740,13 @@ public sealed class LianLiEffectSettings
         Direction = Direction,
         Brightness = Brightness,
         Colors = new List<string>(Colors),
-        ExtensionData = ExtensionData,
+        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData),
     };
 }
 
 /// <summary>A port's own look in place of the hub's.</summary>
 public sealed class LianLiPortLighting
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2817,7 +2758,6 @@ public sealed class LianLiPortLighting
 
 public sealed class TlLightingSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2837,7 +2777,6 @@ public sealed class TlLightingSettings
 
 public sealed class StrimerLightingSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2862,7 +2801,6 @@ public sealed class StrimerLightingSettings
 /// <summary>The effect one cable or port plays in place of the shared one.</summary>
 public sealed class StrimerTargetLook
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2876,7 +2814,6 @@ public sealed class StrimerTargetLook
 /// <summary>The HydroShift II pump ring: "canvas" follows the Lighting page, any other mode is a ring effect the pump head plays on its own.</summary>
 public sealed class HydroShift2LightingSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2896,11 +2833,12 @@ public sealed class HydroShift2LightingSettings
 }
 
 /// <summary>The HydroShift II OLED Curved head position Nexus last drove; the motors have no position readback.</summary>
-public sealed class HydroShift2CurveSettings
+public sealed class HydroShift2CurveSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "offlineClock");
 
     /// <summary>Degrees.</summary>
     public int Tilt { get; set; }
@@ -2931,7 +2869,6 @@ public sealed class HydroShift2CurveSettings
 /// <summary>One hardware-monitor widget: the sensor it shows and the label sent to the panel.</summary>
 public sealed class GlacialLcdSlot
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -2944,7 +2881,7 @@ public sealed class GlacialLcdSlot
     /// <summary>Label text. Empty uses the sensor's own name.</summary>
     public string Label { get; set; } = "";
 
-    public GlacialLcdSlot Copy() => new() { Category = Category, Sensor = Sensor, Label = Label, ExtensionData = ExtensionData };
+    public GlacialLcdSlot Copy() => new() { Category = Category, Sensor = Sensor, Label = Label, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData) };
 }
 
 /// <summary>
@@ -2954,7 +2891,6 @@ public sealed class GlacialLcdSlot
 /// </summary>
 public sealed class GlacialLcdSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3005,6 +2941,7 @@ public sealed class GlacialLcdSettings
     public GlacialLcdSettings Copy()
     {
         var copy = (GlacialLcdSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
         copy.Mode = Mode ?? ModeAnimated;
         copy.Slots = new List<GlacialLcdSlot>();
         var defaults = DefaultSlots();
@@ -3013,7 +2950,7 @@ public sealed class GlacialLcdSettings
             var slot = Slots is not null && i < Slots.Count ? Slots[i] : null;
             copy.Slots.Add(slot is null
                 ? defaults[i]
-                : new GlacialLcdSlot { Category = slot.Category ?? "", Sensor = slot.Sensor ?? "", Label = slot.Label ?? "", ExtensionData = slot.ExtensionData });
+                : new GlacialLcdSlot { Category = slot.Category ?? "", Sensor = slot.Sensor ?? "", Label = slot.Label ?? "", ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(slot.ExtensionData) });
         }
         return copy;
     }
@@ -3022,7 +2959,6 @@ public sealed class GlacialLcdSettings
 /// <summary>What the ROG Ryujin III Extreme's screen is set to, as Nexus last sent it.</summary>
 public sealed class RyujinDisplaySettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3060,7 +2996,6 @@ public sealed class RyujinDisplaySettings
 /// <summary>A picture or GIF uploaded to the Mystique screen from this PC.</summary>
 public sealed class DeepCoolMystiqueMediaItem
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3081,13 +3016,12 @@ public sealed class DeepCoolMystiqueMediaItem
     /// <summary>The crop the item was last encoded with, in <see cref="Nexus.Service.Media.CropRect"/> text form; empty for the whole frame.</summary>
     public string Crop { get; set; } = "";
 
-    public DeepCoolMystiqueMediaItem Copy() => new() { Kind = Kind ?? KindPicture, Id = Id ?? "", Name = Name ?? "", Ext = Ext ?? "", Crop = Crop ?? "", ExtensionData = ExtensionData };
+    public DeepCoolMystiqueMediaItem Copy() => new() { Kind = Kind ?? KindPicture, Id = Id ?? "", Name = Name ?? "", Ext = Ext ?? "", Crop = Crop ?? "", ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData) };
 }
 
 /// <summary>A motherboard or cooler sensor picked to feed one of the Mystique's RPM readouts.</summary>
 public sealed class DeepCoolMystiqueSensorPick
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3096,7 +3030,7 @@ public sealed class DeepCoolMystiqueSensorPick
 
     public string Sensor { get; set; } = "";
 
-    public DeepCoolMystiqueSensorPick Copy() => new() { Category = Category ?? "", Sensor = Sensor ?? "", ExtensionData = ExtensionData };
+    public DeepCoolMystiqueSensorPick Copy() => new() { Category = Category ?? "", Sensor = Sensor ?? "", ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData) };
 }
 
 /// <summary>
@@ -3104,11 +3038,12 @@ public sealed class DeepCoolMystiqueSensorPick
 /// written only after the user has changed something in it; a group the user never touched
 /// keeps whatever the screen already holds.
 /// </summary>
-public sealed class DeepCoolMystiqueSettings
+public sealed class DeepCoolMystiqueSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "pictureIds", "quietSinceFormat");
 
     public const string ModeMonitor = "monitor";
     public const string ModeMedia = "media";
@@ -3224,6 +3159,7 @@ public sealed class DeepCoolMystiqueSettings
     public DeepCoolMystiqueSettings Copy()
     {
         var copy = (DeepCoolMystiqueSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
         copy.Mode = Mode ?? ModeMonitor;
         copy.Readout = Readout ?? ReadoutTemperature;
         copy.ReadoutStyle = ReadoutStyle ?? StyleNormal;
@@ -3249,7 +3185,6 @@ public sealed class DeepCoolMystiqueSettings
 
 public sealed class Galahad2LightingSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3266,7 +3201,6 @@ public sealed class Galahad2LightingSettings
 
 public sealed class AsiahorseUmbraSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3285,7 +3219,6 @@ public sealed class AsiahorseUmbraSettings
 
 public sealed class UmbraEffectGroupSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3296,7 +3229,6 @@ public sealed class UmbraEffectGroupSettings
 
 public sealed class UmbraEffectValues
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3308,7 +3240,6 @@ public sealed class UmbraEffectValues
 
 public sealed class NollieSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3322,7 +3253,6 @@ public sealed class NollieSettings
 /// </summary>
 public sealed class NollieStandaloneSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3337,7 +3267,6 @@ public sealed class NollieStandaloneSettings
 
 public sealed class CorsairSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3363,7 +3292,6 @@ public sealed class CorsairSettings
 /// </summary>
 public sealed class HubCompositionSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3373,7 +3301,6 @@ public sealed class HubCompositionSettings
 
 public sealed class AuthSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3426,7 +3353,6 @@ public sealed class AuthSettings
 /// </summary>
 public sealed class CloudAccountRecord
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3454,7 +3380,6 @@ public sealed class CloudAccountRecord
 /// </summary>
 public sealed class CloudProfileSyncRecord
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3471,7 +3396,6 @@ public sealed class CloudProfileSyncRecord
 
 public sealed class PairBroadcastSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3489,7 +3413,6 @@ public sealed class PairBroadcastSettings
 
 public sealed class SentrySettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3503,7 +3426,6 @@ public sealed class SentrySettings
 /// <summary>See <see cref="NexusSettings.LogitechSpeaker"/>.</summary>
 public sealed class LogitechSpeakerSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3517,7 +3439,6 @@ public sealed class LogitechSpeakerSettings
 /// <summary>A named ten-band EQ, dB per band.</summary>
 public sealed class LogitechEqPreset
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3528,7 +3449,6 @@ public sealed class LogitechEqPreset
 /// <summary>Where a phone's Sentry alerts are pushed, as the phone's panel page registered it. Title and body are already translated; <c>{pc}</c> is filled at send time.</summary>
 public sealed class PanelPhonePushTarget
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3541,7 +3461,6 @@ public sealed class PanelPhonePushTarget
 
 public sealed class PanelPhoneSessionToken
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3601,7 +3520,6 @@ public sealed class PanelPhoneSessionToken
 /// <summary>RGBA color used in firmware lighting + animations. Bytes for RGB, double for A (0..1).</summary>
 public sealed class RgbaColor
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3614,11 +3532,12 @@ public sealed class RgbaColor
 /// <summary>
 /// OTA self-update preferences. Adding fields is schema-safe; no SchemaVersion bump needed.
 /// </summary>
-public sealed class UpdateSettings
+public sealed class UpdateSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "autoUpdateDisabled");
 
     /// <summary>
     /// Auto-update behavior: "notify" (detect only), "download" (stage but don't install),
@@ -3649,7 +3568,6 @@ public sealed class UpdateSettings
 /// <summary>ROG Astral Power Detector settings; also the wire shape of the Astral state's settings. Limits are fixed, a ROG Equalizer cable raises them. Both shutdowns are off until the user turns them on.</summary>
 public sealed class AstralSettings
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -3675,7 +3593,6 @@ public sealed class AstralSettingsPatch
 /// <summary>One card's Level Sense calibration: smoothed X, Y and Z angles in degrees and when it was taken (Unix ms).</summary>
 public sealed class AstralCalibration
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 

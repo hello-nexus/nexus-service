@@ -78,7 +78,7 @@ public static class ProfileSharing
         var extract = new NexusSettings
         {
             PanelDevices = prior?.PanelDevices.ToDictionary(kv => kv.Key, kv => kv.Value) ?? new(),
-            ExtensionData = prior?.ExtensionData,
+            ExtensionData = UnknownFields.Clone(prior?.ExtensionData),
         };
         for (var i = 0; i < All.Count; i++)
         {
@@ -158,7 +158,7 @@ public static class ProfileSharing
                     Instances = source.StreamDeck.Instances,
                     RecentApps = target.StreamDeck.RecentApps,
                     RecentAppsExcluded = target.StreamDeck.RecentAppsExcluded,
-                    ExtensionData = source.StreamDeck.ExtensionData,
+                    ExtensionData = UnknownFields.Merge(target.StreamDeck.ExtensionData, source.StreamDeck.ExtensionData),
                 };
                 target.Keeb = source.Keeb;
                 break;

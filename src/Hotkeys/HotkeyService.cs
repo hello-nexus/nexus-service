@@ -211,6 +211,8 @@ public sealed class HotkeyService : IHostedService, IDisposable
             var index = list.FindIndex(b => b.Id == binding.Id);
             if (index >= 0)
             {
+                binding.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(list[index].ExtensionData);
+                binding.Target?.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(list[index].Target?.ExtensionData);
                 list[index] = binding;
             }
             else if (list.Count >= MaxBindings)

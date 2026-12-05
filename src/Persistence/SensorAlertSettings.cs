@@ -6,7 +6,6 @@ namespace Nexus.Service.Persistence;
 /// <summary>Which sensor a rule watches. Id is tried first; Name, Type and ParentName let the engine find the sensor again when its id changed (hardware swap, driver update).</summary>
 public sealed class SensorRef
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -26,7 +25,6 @@ public sealed class SensorRef
 /// </summary>
 public sealed class BuiltInSource
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -42,7 +40,6 @@ public sealed class BuiltInSource
 /// <summary>One user threshold rule. Low and High are in the sensor's native unit (temperature is always Celsius); a null bound is not checked, and a rule with neither bound only tracks the sensor's history.</summary>
 public sealed class SensorAlertRule
 {
-    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
@@ -78,6 +75,7 @@ public sealed class SensorAlertRule
     public SensorAlertRule Clone()
     {
         var copy = (SensorAlertRule)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
         copy.Sensor = new SensorRef
         {
             Category = Sensor.Category,
@@ -85,7 +83,7 @@ public sealed class SensorAlertRule
             Name = Sensor.Name,
             Type = Sensor.Type,
             ParentName = Sensor.ParentName,
-            ExtensionData = Sensor.ExtensionData,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(Sensor.ExtensionData),
         };
         return copy;
     }

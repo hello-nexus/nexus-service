@@ -1,6 +1,9 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Nexus.Service.Deck;
+using Nexus.Service.Lighting.KeyReactive;
 using Nexus.Service.Persistence;
+using Nexus.Service.Telemetry;
 
 namespace Nexus.Service.Tests.Persistence;
 
@@ -197,6 +200,116 @@ public class UnknownFieldPersistenceTests : IDisposable
         finally
         {
             pm.Dispose();
+            store.Dispose();
+        }
+    }
+
+    private static Dictionary<string, JsonElement> Extras(string key = "future") =>
+        new() { [key] = JsonDocument.Parse("1").RootElement.Clone() };
+
+    [Fact]
+    public void A_copy_does_not_share_the_dictionary_with_its_source()
+    {
+        var theme = new ThemeSettings { ExtensionData = Extras() };
+
+        var copy = theme.Copy();
+        copy.ExtensionData!["added"] = JsonDocument.Parse("2").RootElement.Clone();
+
+        Assert.True(copy.ExtensionData.ContainsKey("future"));
+        Assert.False(theme.ExtensionData.ContainsKey("added"));
+    }
+
+    [Fact]
+    public void Merge_keeps_the_targets_own_fields_and_takes_the_incoming_value_on_a_clash()
+    {
+        var kept = new Dictionary<string, JsonElement>
+        {
+            ["onlyKept"] = JsonDocument.Parse("1").RootElement.Clone(),
+            ["both"] = JsonDocument.Parse("\"old\"").RootElement.Clone(),
+        };
+        var incoming = new Dictionary<string, JsonElement>
+        {
+            ["both"] = JsonDocument.Parse("\"new\"").RootElement.Clone(),
+            ["onlyIncoming"] = JsonDocument.Parse("2").RootElement.Clone(),
+        };
+
+        var merged = UnknownFields.Merge(kept, incoming)!;
+
+        Assert.Equal(3, merged.Count);
+        Assert.Equal("new", merged["both"].GetString());
+        Assert.False(kept["both"].GetString() == "new");
+        Assert.Null(UnknownFields.Merge(null, null));
+    }
+
+    [Fact]
+    public void A_key_the_build_retired_is_not_kept_but_a_newer_key_is()
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        File.WriteAllText(path, $$"""
+        {
+          "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+          "lcdUploadHashes": { "a": "b" },
+          "deck": { "slots": [] },
+          "futureRoot": 1,
+          "devices": { "ledMapOverrides": {}, "futureDevices": 2 },
+          "update": { "autoUpdateDisabled": true, "futureUpdate": 3 }
+        }
+        """);
+
+        var store = new JsonConfigStore(path);
+        try
+        {
+            store.Load();
+            store.Update(s => s.Theme.AccentColor = "#010203");
+            store.FlushNow();
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var written = JsonNode.Parse(File.ReadAllText(path))!;
+        Assert.Null(written["lcdUploadHashes"]);
+        Assert.Null(written["deck"]);
+        Assert.Null(Read(written, "devices.ledMapOverrides"));
+        Assert.Null(Read(written, "update.autoUpdateDisabled"));
+        Assert.Equal("1", Read(written, "futureRoot"));
+        Assert.Equal("2", Read(written, "devices.futureDevices"));
+        Assert.Equal("3", Read(written, "update.futureUpdate"));
+    }
+
+    [Fact]
+    public void The_fleet_wire_types_send_no_kept_fields_to_the_cloud()
+    {
+        var card = new FleetEventGpuCard { Chip = "x", ExtensionData = Extras() };
+        var module = new FleetEventRamModule { ExtensionData = Extras() };
+        var drive = new FleetEventDrive { ExtensionData = Extras() };
+
+        Assert.Null(card.ForUpload().ExtensionData);
+        Assert.Null(module.ForUpload().ExtensionData);
+        Assert.Null(drive.ForUpload().ExtensionData);
+        Assert.Equal("x", card.ForUpload().Chip);
+        Assert.NotNull(card.ExtensionData);
+    }
+
+    [Fact]
+    public void Saving_a_key_reaction_keeps_the_stored_ones_fields_and_not_the_clients()
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        var store = new JsonConfigStore(path);
+        try
+        {
+            store.Update(s => s.Lighting.KeyReactions["kb"] = new KeyReaction { Enabled = true, ExtensionData = Extras("stored") });
+            var overlay = new KeyReactiveOverlay(store);
+
+            // The route clears what the client sent; the overlay carries the stored value over.
+            var saved = overlay.Set("kb", new KeyReaction { Enabled = false, ExtensionData = null });
+
+            Assert.True(saved.ExtensionData!.ContainsKey("stored"));
+            Assert.True(store.Load().Lighting.KeyReactions["kb"].ExtensionData!.ContainsKey("stored"));
+        }
+        finally
+        {
             store.Dispose();
         }
     }
