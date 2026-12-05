@@ -407,47 +407,53 @@ public sealed class CloudProfileSyncService : BackgroundService
         var committed = false;
         string? prevOwner = null;
         string? prevHeldFor = null;
+        string? prevSwapPending = null;
         Dictionary<string, CloudProfileSyncRecord>? prevSync = null;
         var now = _clock.GetUtcNow().ToString("o");
-        _store.Update(st =>
+        // Under the manager's lock, so the flush tick never sees the owner change before it is durable (or after it is undone).
+        _profiles.RunLocked(() =>
         {
-            st.Auth ??= new AuthSettings();
-            prevOwner = st.Auth.LibraryOwnerAccountId;
-            prevHeldFor = st.Auth.LibraryHeldFor;
-            st.Auth.LibraryOwnerAccountId = toAccountId;
-            st.Auth.LibrarySwapPending = ProfileManager.StagingDirName;
-            if (string.Equals(st.Auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))
-            {
-                st.Auth.LibraryHeldFor = null;
-                committed = true;
-            }
-            if (st.Auth.CloudAccounts.FirstOrDefault(a => a.AccountId == toAccountId) is { } rec)
-            {
-                prevSync = rec.ProfileSync;
-                // The account's backup records describe the profiles being swapped in, so they travel with the owner change.
-                rec.ProfileSync = pulled.ToDictionary(m => m.Id, m => new CloudProfileSyncRecord
-                {
-                    Revision = cloudRows.First(r => r.ProfileId == m.Id).Revision,
-                    LastSyncedAt = now,
-                    LastSyncedHash = m.Hash,
-                });
-            }
-        });
-        if (!_store.TryFlushNow())
-        {
-            // Not durable: a crash now would pair the old owner with the new files, so nothing is swapped and the change is undone.
             _store.Update(st =>
             {
-                st.Auth!.LibraryOwnerAccountId = prevOwner;
-                st.Auth.LibraryHeldFor = prevHeldFor;
-                st.Auth.LibrarySwapPending = null;
-                if (prevSync is not null && st.Auth.CloudAccounts.FirstOrDefault(a => a.AccountId == toAccountId) is { } rec)
+                st.Auth ??= new AuthSettings();
+                prevOwner = st.Auth.LibraryOwnerAccountId;
+                prevHeldFor = st.Auth.LibraryHeldFor;
+                prevSwapPending = st.Auth.LibrarySwapPending;
+                st.Auth.LibraryOwnerAccountId = toAccountId;
+                st.Auth.LibrarySwapPending = ProfileManager.StagingDirName;
+                if (string.Equals(st.Auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))
                 {
-                    rec.ProfileSync = prevSync;
+                    st.Auth.LibraryHeldFor = null;
+                    committed = true;
+                }
+                if (st.Auth.CloudAccounts.FirstOrDefault(a => a.AccountId == toAccountId) is { } rec)
+                {
+                    prevSync = rec.ProfileSync;
+                    // The account's backup records describe the profiles being swapped in, so they travel with the owner change.
+                    rec.ProfileSync = pulled.ToDictionary(m => m.Id, m => new CloudProfileSyncRecord
+                    {
+                        Revision = cloudRows.First(r => r.ProfileId == m.Id).Revision,
+                        LastSyncedAt = now,
+                        LastSyncedHash = m.Hash,
+                    });
                 }
             });
-            throw new IOException("the library hand-over could not be saved");
-        }
+            if (!_store.TryFlushNow())
+            {
+                // Not durable: a crash now would pair the old owner with the new files, so nothing is swapped and the change is undone.
+                _store.Update(st =>
+                {
+                    st.Auth!.LibraryOwnerAccountId = prevOwner;
+                    st.Auth.LibraryHeldFor = prevHeldFor;
+                    st.Auth.LibrarySwapPending = prevSwapPending;
+                    if (prevSync is not null && st.Auth.CloudAccounts.FirstOrDefault(a => a.AccountId == toAccountId) is { } rec)
+                    {
+                        rec.ProfileSync = prevSync;
+                    }
+                });
+                throw new IOException("the library hand-over could not be saved");
+            }
+        });
         return !committed;
     }
 
@@ -456,6 +462,10 @@ public sealed class CloudProfileSyncService : BackgroundService
     {
         lock (_holdLock)
         {
+            if (CloudLibraryOwnership.SwapPending(_store))
+            {
+                return "library_restore_pending";
+            }
             // A hold left on another account (its restore failed) still carries that account's edits.
             if (_profiles.HeldFor is { } held && !string.Equals(held, accountId, StringComparison.Ordinal))
             {
@@ -493,6 +503,12 @@ public sealed class CloudProfileSyncService : BackgroundService
         // The swap itself runs to completion: an abandoned HTTP request must not leave the state at "syncing" or the library half replaced, so only the wait for the gate honors ct.
         await RunGuardedAsync(async () =>
         {
+            // A swap that has not finished owns the staging directory and the files, so no other answer may start.
+            if (CloudLibraryOwnership.SwapPending(_store))
+            {
+                outcome = CloudActionResult.Fail("library_restore_pending", RestorePendingMessage, 409);
+                return;
+            }
             if (CloudLibraryOwnership.PendingAccount(_store) is not { } accountId)
             {
                 outcome = CloudActionResult.Fail("not_found", "There is nothing to decide.", 404);
@@ -1071,6 +1087,10 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             // The target is no longer the signed-in account (signed out, or switched back).
             _pendingSwitch = null;
+            return SwitchOutcome.NotDone;
+        }
+        if (CloudLibraryOwnership.SwapPending(_store))
+        {
             return SwitchOutcome.NotDone;
         }
         _state = "syncing";

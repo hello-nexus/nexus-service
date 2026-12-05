@@ -1048,6 +1048,15 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
+    /// <summary>Runs <paramref name="action"/> under the manager's lock, so the flush tick cannot act on a half-made owner change.</summary>
+    internal void RunLocked(Action action)
+    {
+        lock (_lock)
+        {
+            action();
+        }
+    }
+
     /// <summary>Retries an unfinished swap; true once none is pending. Does nothing without the marker, so it cannot swap a library whose owner change was never stored.</summary>
     internal bool TryCompleteStagedSwap()
     {
@@ -1057,7 +1066,7 @@ public sealed partial class ProfileManager : IDisposable
         }
         try
         {
-            ApplyStagedLibrary();
+            ApplyStagedLibrary(onlyWithMarker: true);
             return !SwapMarkerSet;
         }
         catch (Exception ex)
@@ -1183,7 +1192,11 @@ public sealed partial class ProfileManager : IDisposable
         if (_store.Load().Auth?.LibrarySwapPending is not null)
         {
             _store.Update(s => s.Auth!.LibrarySwapPending = null);
-            _store.FlushNow();
+            // Staging stays until the cleared marker is durable: a crash before then redoes the swap, which is safe, instead of hiding the library for good.
+            if (!_store.TryFlushNow())
+            {
+                return;
+            }
         }
         try
         {
@@ -1202,11 +1215,16 @@ public sealed partial class ProfileManager : IDisposable
     /// Swaps the staged library in as the live one: archive first (the caller's job), then files,
     /// live settings and events. A second call after the swap finished does nothing.
     /// </summary>
-    internal void ApplyStagedLibrary()
+    internal void ApplyStagedLibrary(bool onlyWithMarker = false)
     {
         string activeAfter;
         lock (_lock)
         {
+            // A retry must not swap a library whose owner change was never stored or has been undone since it looked.
+            if (onlyWithMarker && !SwapMarkerSet)
+            {
+                return;
+            }
             if (SwapStagedFiles() is not { } manifest)
             {
                 // Marker set with no staging is not a finished swap: stay hidden rather than guess whose files these are.

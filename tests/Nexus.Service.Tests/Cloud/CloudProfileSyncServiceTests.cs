@@ -26,7 +26,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "nexus-cloud-sync-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _store = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
-        _profiles = new ProfileManager(_store);
+        _profiles = new ProfileManager(_store, autosave: false);
         _profiles.Initialize();
 
         _api = new FakeCloudApiClient();

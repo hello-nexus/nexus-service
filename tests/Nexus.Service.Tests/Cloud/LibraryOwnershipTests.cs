@@ -1770,6 +1770,72 @@ public sealed class LibraryOwnershipTests : IDisposable
     }
 
     [Fact]
+    public async Task The_flush_tick_cannot_finish_a_swap_whose_owner_change_is_still_being_made_durable_and_is_then_undone()
+    {
+        await ReplaceSetupAsync(withAppData: false);
+        _store.FailDurableFlush = true;
+        Task<bool>? tick = null;
+        _store.DuringDurableFlush = () =>
+        {
+            // The tick fires while the owner change is in memory only. A correct commit holds the manager's lock, so the tick waits (the bounded wait just lets it try).
+            tick = Task.Run(() => _profiles.TryCompleteStagedSwap());
+            tick.Wait(TimeSpan.FromMilliseconds(300));
+        };
+
+        await AnswerReplaceAsync();
+        _store.DuringDurableFlush = null;
+        await tick!;
+
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+        Assert.Null(_store.Load().Auth!.LibrarySwapPending);
+        Assert.Contains("Richmond", LocalNames());
+        Assert.DoesNotContain("Incoming", LocalNames());
+        Assert.DoesNotContain("profile-cloud-profile-1.json", ProfileFileNames());
+    }
+
+    [Fact]
+    public async Task A_stuck_swap_refuses_every_new_answer_and_leaves_its_staging_and_marker_alone()
+    {
+        await ReplaceThatFailsAfterTheSwapAsync();
+        var staging = Path.Combine(_tempDir, ProfileManager.StagingDirName);
+        var stagedBefore = Directory.GetFiles(staging).Select(Path.GetFileName).OrderBy(n => n).ToList();
+
+        var keep = await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
+        var replace = await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
+        _sync.AnnounceSwitch("acct-a", "acct-c");
+        var switched = await _sync.HandleSwitchAsync("acct-a", "acct-c", CancellationToken.None);
+
+        Assert.Equal("library_restore_pending", keep.ErrorCode);
+        Assert.Equal("library_restore_pending", replace.ErrorCode);
+        Assert.Equal("library_restore_pending", _sync.TryCommitKeep("acct-a", "acct-a"));
+        Assert.Equal(CloudProfileSyncService.SwitchOutcome.NotDone, switched);
+        Assert.Equal(stagedBefore, Directory.GetFiles(staging).Select(Path.GetFileName).OrderBy(n => n).ToList());
+        Assert.Equal(ProfileManager.StagingDirName, _store.Load().Auth!.LibrarySwapPending);
+        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(_store));
+    }
+
+    [Fact]
+    public async Task A_cleared_marker_that_cannot_be_made_durable_keeps_the_staging_so_a_crash_finishes_the_swap_instead_of_hiding_it_forever()
+    {
+        await StageIncomingAsync();
+        CommitSwapIntent();
+        _store.FailDurableFlush = true;
+
+        _profiles.ApplyStagedLibrary();
+
+        Assert.True(Directory.Exists(Path.Combine(_tempDir, ProfileManager.StagingDirName)));
+        // The process dies before the debounced write: the disk still says swap pending.
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.False(CloudLibraryOwnership.IsHidden(store2));
+        Assert.Null(store2.Load().Auth!.LibrarySwapPending);
+        Assert.Equal(new[] { "Incoming" }, profiles2.GetManifest().Profiles.Select(p => p.Name).ToArray());
+    }
+
+    [Fact]
     public async Task A_pending_swap_marker_with_no_staging_keeps_the_library_hidden()
     {
         await StageIncomingAsync();
@@ -1894,12 +1960,19 @@ public sealed class LibraryOwnershipTests : IDisposable
 internal sealed class FlushFailingStore(JsonConfigStore inner) : IConfigStore, IDisposable
 {
     public bool FailDurableFlush { get; set; }
+
+    /// <summary>Runs inside the durable flush, before it reports, so a test can act at exactly that moment.</summary>
+    public Action? DuringDurableFlush { get; set; }
     public NexusSettings Load() => inner.Load();
     public void Update(Action<NexusSettings> mutator) => inner.Update(mutator);
     public bool TryUpdate(Func<NexusSettings, bool> mutator) => inner.TryUpdate(mutator);
     public void Read(Action<NexusSettings> reader) => inner.Read(reader);
     public void FlushNow() => inner.FlushNow();
-    public bool TryFlushNow() => !FailDurableFlush && inner.TryFlushNow();
+    public bool TryFlushNow()
+    {
+        DuringDurableFlush?.Invoke();
+        return !FailDurableFlush && inner.TryFlushNow();
+    }
     public string SettingsPath => inner.SettingsPath;
     public void Reload() => inner.Reload();
     public event Action? OnChanged
