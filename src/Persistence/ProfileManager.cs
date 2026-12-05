@@ -31,19 +31,20 @@ public sealed partial class ProfileManager : IDisposable
     private bool _dirty;
     private bool _flushFailing;
 
-    // Profile-scoped edits are held back from the saved profile while the library belongs to an
-    // account other than the signed-in one. An explicit flag under _lock, not a read of the
-    // store: the store's account fields change before the sync service hears about it, and a
-    // flush landing in that gap must not write held edits into the owner's file.
+    // Set under _lock while another account's library is pending, so a flush between an account
+    // change and the sync service hearing of it cannot write held edits into the owner's file.
     private bool _hold;
-    // The owner's profile-scoped state as it was when the hold began, kept in memory. A discard
-    // restores it, so it never depends on a file read, and an unsaved owner edit (a failed flush)
-    // is not lost.
+    // Deep copy of the owner's profile-scoped state taken when the hold began; null when the
+    // owner's saved profile could not be read at boot.
     private NexusSettings? _heldSnapshot;
-    private string _heldScopedJson = "";
     private string _heldProfileId = "";
-    // The flush before the snapshot failed, so the snapshot is the only copy of the owner's latest edits.
+    // The flush before the snapshot failed, so the snapshot holds the only copy of the owner's latest edits.
     private bool _snapshotUnsaved;
+    // A hold ended with no snapshot: the live state is not written to the owner's file until the profile-scoped content moves off this baseline.
+    private bool _suppressSave;
+    private string _suppressBaseline = "";
+    // Boot seeds that copy live state into other profile files, postponed because a hold was active.
+    private bool _liveSeedsDeferred;
     private JitteredPeriodicTimer? _flushTimer;
 
     public event Action? OnProfileSwitched;
@@ -130,24 +131,18 @@ public sealed partial class ProfileManager : IDisposable
                     .ToList();
             });
 
-            // A restart while another account's library is pending. Held edits were only in memory,
-            // but the live settings file may carry them, so the owner's saved profile is the
-            // reference: read it now, before anything below can write into the owner's files.
-            // If it is missing or unreadable the live state stays the owner's (logged), so a
-            // discard later restores exactly what is live and never blanks the owner's setup.
+            // A restart while pending: only file-only migrations run, then the owner's saved profile is read
+            // as the snapshot; the seeds that copy live state into other files wait for the hold to end.
             if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store))
             {
+                RunSeedStep("file migrations", RunFileMigrations);
                 BeginHoldFromSavedProfile();
+                _liveSeedsDeferred = true;
             }
-
-            // A file that cannot be written must never leave profile persistence unwired.
-            try
+            else
             {
-                RunBootSeeds();
-            }
-            catch (Exception ex)
-            {
-                Nexus.Service.Platform.ServiceLog.Error($"[profiles] boot seeds failed: {ex.GetType().Name}: {ex.Message}");
+                // A file that cannot be written must never leave profile persistence unwired.
+                RunSeedStep("boot seeds", RunBootSeeds);
             }
 
             // Every settings mutation marks the active profile dirty so the
@@ -170,14 +165,13 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>One-time boot seeds and migrations over the profile files. Best effort per step and per file: a failed write is logged, the markers are still set, and the next shared flush fills the file.</summary>
     private void RunBootSeeds()
     {
-        // The seeds write the live Device and Panels state into every profile file, which would
-        // put edits held for another account into the owner's files. They run on a later boot.
-        if (_hold)
-        {
-            ServiceLog.Warn("[profiles] boot seeds deferred: another account's library is pending");
-            return;
-        }
+        RunLiveSeeds();
+        RunFileMigrations();
+    }
 
+    /// <summary>The seeds that copy the live Device and Panels state into every profile file.</summary>
+    private void RunLiveSeeds()
+    {
         // Pre-device profile files carry default StreamDeck+Keeb blocks
         // (Device predates both); this seeds root's live values into
         // every profile file exactly once so the first switch after
@@ -270,6 +264,12 @@ public sealed partial class ProfileManager : IDisposable
             }
         });
 
+    }
+
+    /// <summary>Per-file transforms that read no live state.</summary>
+    private void RunFileMigrations()
+    {
+        var root = _store.Load();
         // Profile files were seeded with the old keeb brightness default, and a profile
         // switch copies the Device category from the primary file over the workstation
         // settings, so the old default would come back after the settings migration.
@@ -361,6 +361,7 @@ public sealed partial class ProfileManager : IDisposable
         ProfileEntry entry;
         lock (_lock)
         {
+            ThrowIfHeld();
             if (_manifest.Profiles.Count >= MaxProfiles)
             {
                 throw new InvalidOperationException("Maximum number of profiles reached.");
@@ -419,6 +420,7 @@ public sealed partial class ProfileManager : IDisposable
         string activeAfter;
         lock (_lock)
         {
+            ThrowIfHeld();
             if (_manifest.Profiles.Count <= 1)
             {
                 throw new InvalidOperationException("Cannot delete the last profile.");
@@ -474,6 +476,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            ThrowIfHeld();
             if (profileId == _manifest.ActiveProfileId)
             {
                 return;
@@ -495,12 +498,7 @@ public sealed partial class ProfileManager : IDisposable
         OnProfileSwitched?.Invoke();
     }
 
-    /// <summary>
-    /// Starts holding profile-scoped edits back from the saved profile. The owner's edits made
-    /// before this call are flushed first (outside the gate); if that flush fails they are not
-    /// lost, because the snapshot taken next is of the live state, so they stay in memory and the
-    /// dirty mark stays. Idempotent.
-    /// </summary>
+    /// <summary>Starts holding profile-scoped edits back from the saved profile; the owner's earlier edits are flushed first, or kept in the snapshot if that fails. Idempotent.</summary>
     public void BeginHold()
     {
         lock (_lock)
@@ -509,73 +507,65 @@ public sealed partial class ProfileManager : IDisposable
             {
                 return;
             }
-            var unsaved = false;
-            if (_dirty)
-            {
-                TryFlushActiveProfile();
-                unsaved = _dirty;
-                if (unsaved)
-                {
-                    ServiceLog.Warn("[profiles] the owner's latest edits could not be saved before the hold; keeping them in memory");
-                }
-            }
+            var unsaved = FlushBeforeSnapshot();
             TakeSnapshot(unsaved);
             _hold = true;
         }
     }
 
-    /// <summary>Boot-time hold: the snapshot is the owner's saved profile; if that cannot be read the live state is kept as the owner's.</summary>
+    /// <summary>Caller holds _lock. True when edits are still unsaved after the attempt.</summary>
+    private bool FlushBeforeSnapshot()
+    {
+        if (!_dirty)
+        {
+            return false;
+        }
+        TryFlushActiveProfile();
+        if (_dirty)
+        {
+            ServiceLog.Warn("[profiles] the owner's latest edits could not be saved before the hold; keeping them in memory");
+        }
+        return _dirty;
+    }
+
+    /// <summary>Boot hold: the snapshot is the owner's saved profile. Live settings may carry edits held before the restart, so they are never adopted as the owner's; without a readable file the hold waits for one.</summary>
     private void BeginHoldFromSavedProfile()
     {
-        var activeId = _manifest.ActiveProfileId;
-        NexusSettings? saved = null;
-        if (!string.IsNullOrEmpty(activeId))
-        {
-            saved = File.Exists(ProfileFilePath(activeId)) ? ReadProfileFile(activeId) : null;
-            if (saved is null)
-            {
-                ServiceLog.Warn("[profiles] the owner's saved profile is missing or unreadable at boot; the live state stays the owner's");
-            }
-        }
-        if (saved is null)
-        {
-            TakeSnapshot(unsaved: true);
-        }
-        else
-        {
-            _heldSnapshot = saved;
-            _heldProfileId = activeId;
-            _snapshotUnsaved = false;
-            // What is live now may include edits held before the restart; the saved profile is
-            // what a discard restores, so the live state differs from it only if edits were held.
-            _heldScopedJson = SnapshotScopedJson(saved);
-        }
+        _heldProfileId = _manifest.ActiveProfileId;
+        _snapshotUnsaved = false;
+        _heldSnapshot = ReadOwnerFileForHold();
         _hold = true;
         _dirty = true;
     }
 
-    /// <summary>The scoped content of a file-shaped profile, in the same form <see cref="ProfileSharing.ScopedJson"/> gives live state.</summary>
-    private static string SnapshotScopedJson(NexusSettings fileShaped) => ProfileSharing.ScopedJson(fileShaped);
+    /// <summary>Caller holds _lock. Null when the file is missing or cannot be read right now.</summary>
+    private NexusSettings? ReadOwnerFileForHold()
+    {
+        if (string.IsNullOrEmpty(_heldProfileId) || !File.Exists(ProfileFilePath(_heldProfileId)))
+        {
+            return null;
+        }
+        var data = ReadProfileFile(_heldProfileId);
+        if (data is null)
+        {
+            ServiceLog.Warn("[profiles] the owner's saved profile could not be read; the hold waits and retries");
+        }
+        return data;
+    }
 
-    /// <summary>Caller holds _lock. Deep copy, taken under the store's lock, of the live profile-scoped state.</summary>
+    /// <summary>Caller holds _lock. Deep copy of the live profile-scoped state, taken under the store's lock.</summary>
     private void TakeSnapshot(bool unsaved)
     {
         NexusSettings? snapshot = null;
-        var scoped = "";
-        _store.Read(s =>
-        {
-            snapshot = JsonSerializer.Deserialize(
-                JsonSerializer.Serialize(ProfileSharing.ExtractShareable(s), PersistenceJsonContext.Default.NexusSettings),
-                PersistenceJsonContext.Default.NexusSettings);
-            scoped = ProfileSharing.ScopedJson(s);
-        });
+        _store.Read(s => snapshot = JsonSerializer.Deserialize(
+            JsonSerializer.Serialize(ProfileSharing.ExtractShareable(s), PersistenceJsonContext.Default.NexusSettings),
+            PersistenceJsonContext.Default.NexusSettings));
         _heldSnapshot = snapshot;
-        _heldScopedJson = scoped;
         _heldProfileId = _manifest.ActiveProfileId;
         _snapshotUnsaved = unsaved;
     }
 
-    /// <summary>Ends the hold without restoring anything: the signed-in account kept the library or it was replaced wholesale. With <paramref name="rehold"/> the library still belongs to someone other than the signed-in account, so a fresh hold starts in the same step.</summary>
+    /// <summary>Ends the hold without restoring anything (the account kept the library, or it was replaced). With <paramref name="rehold"/> a fresh hold starts in the same step.</summary>
     public void ReleaseHold(bool rehold = false)
     {
         lock (_lock)
@@ -585,14 +575,12 @@ public sealed partial class ProfileManager : IDisposable
             _snapshotUnsaved = false;
             if (rehold)
             {
-                var unsaved = false;
-                if (_dirty)
-                {
-                    TryFlushActiveProfile();
-                    unsaved = _dirty;
-                }
-                TakeSnapshot(unsaved);
+                TakeSnapshot(FlushBeforeSnapshot());
                 _hold = true;
+            }
+            else
+            {
+                RunDeferredLiveSeeds();
             }
         }
     }
@@ -603,50 +591,67 @@ public sealed partial class ProfileManager : IDisposable
         get { lock (_lock) { return _hold; } }
     }
 
-    /// <summary>
-    /// Ends the hold by restoring the owner's in-memory snapshot over the live profile-scoped
-    /// state. Nothing is read from disk, so it cannot fail. Returns what the caller must run once
-    /// it holds no locks (the engines and UIs hear the profile changed through
-    /// ActiveProfileChanged and OnProfileSwitched), or null when nothing was held and nothing
-    /// needs reapplying.
-    /// </summary>
+    /// <summary>Ends the hold by always restoring the owner's snapshot (no snapshot: the live state stays, unwritten until it changes). Returns the notification to run after the caller's locks are released.</summary>
     internal Action? DiscardHeldEdits()
     {
-        string activeId;
         lock (_lock)
         {
             if (!_hold)
             {
                 return null;
             }
-            var snapshot = _heldSnapshot;
-            var sameProfile = string.Equals(_heldProfileId, _manifest.ActiveProfileId, StringComparison.Ordinal);
-            var changed = false;
-            if (snapshot is not null && sameProfile)
+            var snapshot = _heldSnapshot ?? ReadOwnerFileForHold();
+            if (snapshot is null)
             {
-                var now = "";
-                _store.Read(s => now = ProfileSharing.ScopedJson(s));
-                changed = !string.Equals(now, _heldScopedJson, StringComparison.Ordinal);
-                if (changed)
-                {
-                    LoadProfileIntoSettings(_manifest.ActiveProfileId, snapshot);
-                }
+                _suppressSave = true;
+                _store.Read(s => _suppressBaseline = ProfileSharing.ScopedJson(s));
+                _hold = false;
+                return null;
             }
-            _dirty = _snapshotUnsaved;
+            var activeId = _manifest.ActiveProfileId;
+            LoadProfileIntoSettings(activeId, snapshot);
+            _dirty |= _snapshotUnsaved;
             _hold = false;
             _heldSnapshot = null;
             _snapshotUnsaved = false;
-            if (!changed)
-            {
-                return null;
-            }
-            activeId = _manifest.ActiveProfileId;
+            RunDeferredLiveSeeds();
+            return () => NotifyProfileChanged(activeId);
         }
-        return () =>
+    }
+
+    /// <summary>Caller holds _lock.</summary>
+    private void RunDeferredLiveSeeds()
+    {
+        if (!_liveSeedsDeferred)
         {
-            ActiveProfileChanged?.Invoke(activeId);
-            OnProfileSwitched?.Invoke();
-        };
+            return;
+        }
+        _liveSeedsDeferred = false;
+        RunSeedStep("deferred boot seeds", RunLiveSeeds);
+    }
+
+    /// <summary>Each handler runs on its own, so one that throws cannot keep the others from hearing of the change.</summary>
+    private void NotifyProfileChanged(string activeId)
+    {
+        foreach (var handler in ActiveProfileChanged?.GetInvocationList() ?? Array.Empty<Delegate>())
+        {
+            try { ((Action<string>)handler)(activeId); }
+            catch (Exception ex) { ServiceLog.Warn($"[profiles] active-profile handler failed: {ex.Message}"); }
+        }
+        foreach (var handler in OnProfileSwitched?.GetInvocationList() ?? Array.Empty<Delegate>())
+        {
+            try { ((Action)handler)(); }
+            catch (Exception ex) { ServiceLog.Warn($"[profiles] switch handler failed: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>Caller holds _lock. Profile switch, create and delete are refused while held, so the snapshot always matches the active profile.</summary>
+    private void ThrowIfHeld()
+    {
+        if (_hold)
+        {
+            throw new InvalidOperationException("library_decision_pending");
+        }
     }
 
     public void SaveActiveProfile()
@@ -1198,12 +1203,20 @@ public sealed partial class ProfileManager : IDisposable
 
     private void FlushActiveProfile()
     {
-        // Held edits stay in the live settings and are not written into the owner's saved profile.
-        // The dirty mark stays, so they persist if the signed-in account keeps the library, and
-        // DiscardHeldEdits drops them when the question ends any other way.
+        // Held edits stay live and unsaved; Keep saves them, DiscardHeldEdits drops them.
         if (_hold)
         {
             return;
+        }
+        if (_suppressSave)
+        {
+            var now = "";
+            _store.Read(s => now = ProfileSharing.ScopedJson(s));
+            if (string.Equals(now, _suppressBaseline, StringComparison.Ordinal))
+            {
+                return;
+            }
+            _suppressSave = false;
         }
         if (string.IsNullOrEmpty(_manifest.ActiveProfileId))
         {
@@ -1242,6 +1255,13 @@ public sealed partial class ProfileManager : IDisposable
 
     internal void FlushIfDirty()
     {
+        if (_hold && _heldSnapshot is null)
+        {
+            lock (_lock)
+            {
+                _heldSnapshot ??= _hold ? ReadOwnerFileForHold() : null;
+            }
+        }
         if (!_dirty)
         {
             return;

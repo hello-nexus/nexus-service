@@ -117,6 +117,10 @@ public static class ProfileRoutes
                 PanelTopics.BroadcastCooling(hub);
                 return Results.Ok(new SwitchProfileResponse { Switched = id, Prefs = prefs });
             }
+            catch (InvalidOperationException ex) when (ex.Message == "library_decision_pending")
+            {
+                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
+            }
             catch (KeyNotFoundException)
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));

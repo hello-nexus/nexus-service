@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Nexus.Service.Models.Profiles;
 using Nexus.Service.Persistence;
@@ -28,7 +29,14 @@ public static class LibraryProfileView
         {
             return false;
         }
-        profiles.SwitchProfile(profileId);
+        try
+        {
+            profiles.SwitchProfile(profileId);
+        }
+        catch (InvalidOperationException ex) when (ex.Message == "library_decision_pending")
+        {
+            return false;
+        }
         return true;
     }
 }
