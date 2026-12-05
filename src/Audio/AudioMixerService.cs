@@ -430,22 +430,40 @@ public sealed class AudioMixerService : IDisposable
         BroadcastSessionChange();
     }
 
-    private string _sessionSignature = "";
+    private (string Id, string Name, double Volume, bool Muted, bool Active)[] _lastStrips = Array.Empty<(string, string, double, bool, bool)>();
 
-    /// <summary>Pings the meter-free topic only when a strip appeared, vanished, or changed level, mute or activity.</summary>
+    /// <summary>
+    /// Pings the meter-free topic only when a strip appeared, vanished, or changed level, mute or activity.
+    /// A snapshot that moves only meters is compared in place and allocates nothing, so the cost at
+    /// meter rate (another surface streaming) is one pass over the strips.
+    /// </summary>
     private void BroadcastSessionChange()
     {
         if (!_hub.TopicHasSubscribers(PanelTopics.AudioSessions)) return;
-        var sb = new System.Text.StringBuilder();
-        foreach (var s in DefaultOutputSessions(_sessions.GetSessions()))
-        {
-            sb.Append(s.Id).Append('|').Append(s.Name).Append('|').Append(Math.Round(s.Volume, 2)).Append('|').Append(s.Muted).Append('|').Append(s.Active).Append(';');
-        }
-        var signature = sb.ToString();
+        var all = _sessions.GetSessions();
         lock (_lock)
         {
-            if (signature == _sessionSignature) return;
-            _sessionSignature = signature;
+            var last = _lastStrips;
+            var index = 0;
+            var changed = false;
+            foreach (var s in all)
+            {
+                if (!s.OnDefault) continue;
+                if (index >= last.Length || last[index].Id != s.Id || last[index].Name != s.Name
+                    || last[index].Volume != Math.Round(s.Volume, 2) || last[index].Muted != s.Muted || last[index].Active != s.Active)
+                {
+                    changed = true;
+                    break;
+                }
+                index++;
+            }
+            if (!changed && index == last.Length) return;
+            var next = new List<(string, string, double, bool, bool)>();
+            foreach (var s in all)
+            {
+                if (s.OnDefault) next.Add((s.Id, s.Name, Math.Round(s.Volume, 2), s.Muted, s.Active));
+            }
+            _lastStrips = next.ToArray();
         }
         PanelTopics.BroadcastAudioSessions(_hub);
     }

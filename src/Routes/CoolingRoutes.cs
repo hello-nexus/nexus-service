@@ -236,7 +236,12 @@ public static class CoolingRoutes
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
             id = Uri.UnescapeDataString(id);
-            var response = FanSpeedWrites.SetManual(id, body.Speed, f, store, engine).Response;
+            var written = FanSpeedWrites.SetManual(id, body.Speed, f, store, engine);
+            if (written.Busy)
+            {
+                return CoolingBusy();
+            }
+            var response = written.Response;
             if (response.Mode == Nexus.Service.Models.Cooling.FanModes.Manual)
             {
                 PanelTopics.BroadcastCooling(hub);
@@ -252,7 +257,10 @@ public static class CoolingRoutes
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
             id = Uri.UnescapeDataString(id);
-            FanSpeedWrites.ReleaseToAuto(id, f, store, engine);
+            if (!FanSpeedWrites.ReleaseToAuto(id, f, store, engine))
+            {
+                return CoolingBusy();
+            }
             PanelTopics.BroadcastCooling(hub);
             return Results.Ok(ApiResponse.Ok());
         });
@@ -587,6 +595,9 @@ public static class CoolingRoutes
             };
         }).AllowPanel();
     }
+
+    private static IResult CoolingBusy() =>
+        Results.Json(ApiResponse.Fail("The fan controller is busy, try again."), Nexus.Service.Serialization.AppJsonContext.Default.ApiResponse, statusCode: 503);
 
     private static CoolingPresetDto ToPresetDto(Nexus.Service.Persistence.CoolingPreset p) => new()
     {

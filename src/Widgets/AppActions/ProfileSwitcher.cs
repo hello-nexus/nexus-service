@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
@@ -9,34 +10,39 @@ namespace Nexus.Service.Widgets.AppActions;
 /// <summary>
 /// Runs the profile switches that apps ask for, one at a time. Requests that arrive while a switch is
 /// running collapse to the newest, so the last request wins and no switch races another. A failure
-/// happens after the app has its reply, so it is kept in <see cref="LastError"/>, which
-/// <c>profiles.list</c> returns; the active id there is always what the service actually switched to.
+/// happens after the app has its reply, so it is kept for the app that asked and announced on the
+/// prefs topic; <c>profiles.list</c> returns it. Any later change of the active profile, from an app or
+/// from the UI, clears it, so it never outlives the state it described.
 /// </summary>
 public sealed class ProfileSwitcher
 {
     private readonly ProfileManager _profiles;
     private readonly MultiplexHub _hub;
     private readonly object _gate = new();
-    private string? _pending;
+    private (string AppId, string Id)? _pending;
     private Task _drain = Task.CompletedTask;
     private bool _running;
-    private string? _lastError;
+    private (string AppId, string Message)? _failure;
 
     public ProfileSwitcher(ProfileManager profiles, MultiplexHub hub)
     {
         _profiles = profiles;
         _hub = hub;
-    }
-
-    /// <summary>Why the most recent app-requested switch failed; null after a switch that worked.</summary>
-    public string? LastError
-    {
-        get
+        _profiles.ActiveProfileChanged += _ =>
         {
             lock (_gate)
             {
-                return _lastError;
+                _failure = null;
             }
+        };
+    }
+
+    /// <summary>Why the last switch <paramref name="appId"/> asked for failed; null when it worked or another change of profile has happened since.</summary>
+    public string? LastErrorFor(string? appId)
+    {
+        lock (_gate)
+        {
+            return _failure is { } f && string.Equals(f.AppId, appId, StringComparison.Ordinal) ? f.Message : null;
         }
     }
 
@@ -52,12 +58,12 @@ public sealed class ProfileSwitcher
         }
     }
 
-    /// <summary>Asks for a switch. Returns the task that completes when the queue is empty.</summary>
-    public Task Request(string id)
+    /// <summary>Asks for a switch on behalf of an app. Returns the task that completes when the queue is empty; callers on a request thread must not await it.</summary>
+    public Task Request(string appId, string id)
     {
         lock (_gate)
         {
-            _pending = id;
+            _pending = (appId, id);
             if (!_running)
             {
                 _running = true;
@@ -71,32 +77,30 @@ public sealed class ProfileSwitcher
     {
         while (true)
         {
-            string id;
+            (string AppId, string Id) request;
             lock (_gate)
             {
-                if (_pending is null)
+                if (_pending is not { } next)
                 {
                     _running = false;
                     return;
                 }
-                id = _pending;
+                request = next;
                 _pending = null;
             }
             try
             {
-                Nexus.Service.Routes.ProfileRoutes.SwitchAndAnnounce(_profiles, _hub, id);
-                lock (_gate)
-                {
-                    _lastError = null;
-                }
+                Nexus.Service.Routes.ProfileRoutes.SwitchAndAnnounce(_profiles, _hub, request.Id);
             }
             catch (Exception ex)
             {
-                ServiceLog.Warn($"[apps] profile switch to {id} failed: {ex.Message}");
+                ServiceLog.Warn($"[apps] profile switch to {request.Id} failed: {ex.Message}");
                 lock (_gate)
                 {
-                    _lastError = ex is System.Collections.Generic.KeyNotFoundException ? "unknown profile" : "the switch failed";
+                    _failure = (request.AppId, ex is KeyNotFoundException ? "unknown profile" : "the switch failed");
                 }
+                // The success path announces from inside the switch; a failure announces here so a topic subscriber refetches and sees it.
+                PanelTopics.BroadcastPrefs(_hub);
             }
         }
     }
