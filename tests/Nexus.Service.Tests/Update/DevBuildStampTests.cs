@@ -12,7 +12,7 @@ namespace Nexus.Service.Tests.Update;
 /// </summary>
 public sealed class DevBuildStampTests
 {
-    private static string DevStamp()
+    internal static string DevStamp()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Nexus.Service.csproj")))
@@ -47,5 +47,23 @@ public sealed class DevBuildStampTests
         var marker = new StagedInstallMarker { Version = staged, ExactVersion = exact };
         var installed = UpdateService.InstallSucceeded(marker, DevStamp());
         Assert.Equal(!exact, installed);
+    }
+
+    [Theory]
+    [InlineData("v3.1.12-beta.1", true)]
+    [InlineData("v3.1.12", true)]
+    public void A_dev_build_drops_a_staged_marker_without_announcing_it(string staged, bool dropped)
+    {
+        var marker = new StagedInstallMarker { Version = staged };
+        Assert.Equal(dropped, UpdateService.DropsMarkerSilently(marker, DevStamp()));
+    }
+
+    [Theory]
+    [InlineData("v3.1.12-beta.1", "v3.1.12-beta.1")]
+    [InlineData("v3.1.12", "v3.2.0")]
+    public void A_release_build_keeps_its_marker_flow(string staged, string running)
+    {
+        var marker = new StagedInstallMarker { Version = staged };
+        Assert.False(UpdateService.DropsMarkerSilently(marker, running));
     }
 }

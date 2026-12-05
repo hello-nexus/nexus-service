@@ -389,6 +389,16 @@ public sealed class UpdateService : BackgroundService
             return;
         }
 
+        // A dev build outranks every release, so a staged marker would read as "installed" and
+        // open the What's New modal for an update that never ran. Drop it without announcing.
+        if (DropsMarkerSilently(marker, BuildInfo.Version))
+        {
+            TryDeleteStagedFile(marker.InstallerPath);
+            StagedInstallMarkerStore.Delete();
+            UnixUpdateApplier.DeleteExtractedPayload();
+            return;
+        }
+
         // Install succeeded: at or beyond the marker's target, or exactly it for a channel switch.
         if (InstallSucceeded(marker, BuildInfo.Version))
         {
@@ -689,6 +699,11 @@ public sealed class UpdateService : BackgroundService
     /// channel switch may target an older version, so it needs the exact version;
     /// a normal update succeeds at or beyond its target.
     /// </summary>
+    /// <summary>True on a dev-stamped build when the marker names a version other than the running one.</summary>
+    internal static bool DropsMarkerSilently(StagedInstallMarker marker, string buildVersion) =>
+        buildVersion.Contains("-dev", StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(marker.Version, buildVersion, StringComparison.OrdinalIgnoreCase);
+
     internal static bool InstallSucceeded(StagedInstallMarker marker, string buildVersion) =>
         marker.ExactVersion
             ? string.Equals(marker.Version, buildVersion, StringComparison.OrdinalIgnoreCase)
