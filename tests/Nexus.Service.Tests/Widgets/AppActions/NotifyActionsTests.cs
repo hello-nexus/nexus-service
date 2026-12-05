@@ -83,6 +83,20 @@ public sealed class NotifyActionsTests : IDisposable
         Assert.True(title.Length <= "App ".Length + NotifyActions.MaxNameLength + "...: Done".Length);
     }
 
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public void A_name_is_cut_on_code_points_so_a_surrogate_pair_is_never_split(int maxLength)
+    {
+        var cut = AppActionHelpers.DisplayName("ab" + string.Concat(Enumerable.Repeat("\U0001F600", 6)), maxLength);
+
+        Assert.EndsWith("...", cut);
+        var body = cut[..^3];
+        Assert.True(body.Length <= maxLength);
+        Assert.All(body.EnumerateRunes(), r => Assert.NotEqual(System.Text.Rune.ReplacementChar, r));
+    }
+
     [Fact]
     public async Task It_is_not_silenced_by_the_diagnostics_notifications_switch_and_is_never_urgent_so_a_focus_mode_holds_it()
     {

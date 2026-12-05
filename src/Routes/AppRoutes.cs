@@ -67,6 +67,13 @@ public static class AppRoutes
 
     public const string ApiPrefix = "/apps-api/";
 
+    /// <summary>How many key presses or typed texts one app may run per window on a standing grant.</summary>
+    internal const int GrantedInputPerWindow = 10;
+
+    internal static readonly TimeSpan GrantedInputWindow = TimeSpan.FromSeconds(10);
+
+    private static readonly Nexus.Service.Widgets.AppActions.OpenUrlActions.LaunchLimiter GrantedInputLimiter = new(GrantedInputPerWindow, GrantedInputWindow);
+
     /// <summary>The refusal for an action that acts on the user's machine and arrived without the user's confirmation of that call.</summary>
     internal const string ConfirmationRequired = "this action needs the user's confirmation";
 
@@ -94,13 +101,10 @@ public static class AppRoutes
         {
             return ($"action '{body.Action}' does not need confirmation", 400);
         }
-        if (!entry.Manifest.Capabilities.Dispatch.Contains(body.Action))
-        {
-            return ($"action '{body.Action}' not in manifest allowlist", 403);
-        }
+        // One gate, worded as dispatch words it: in the manifest and, for a Wingman widget, inside the action ceiling.
         if (!approvals.IsActionAllowed(entry, body.Action))
         {
-            return ($"action '{body.Action}' is waiting for the user's approval", 403);
+            return ($"action '{body.Action}' not in manifest allowlist", 403);
         }
         if (Nexus.Service.Widgets.AppActions.SystemControlActions.Precheck(body.Action, body.Args) is { } invalid)
         {
@@ -480,8 +484,9 @@ public static class AppRoutes
             // A standing grant stands in for the dialog for key presses and typed text of a local app, nothing else. A render
             // capture left above, before this line, so a grant is never spent on one; a phone was refused above for these
             // desktop-only actions, so it never reaches it either.
-            var needsConfirmation = actions.RequiresConfirmation(body.Action)
-                && !(Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible(body.Action) && approvals.InputGranted(entry));
+            var grantCovers = actions.RequiresConfirmation(body.Action)
+                && Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible(body.Action) && approvals.InputGranted(entry);
+            var needsConfirmation = actions.RequiresConfirmation(body.Action) && !grantCovers;
             if (needsConfirmation && string.IsNullOrEmpty(body.ConfirmToken))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = ConfirmationRequired },
@@ -490,6 +495,12 @@ public static class AppRoutes
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.
             if (!limiter.TryAcquire(AppDispatchRateLimiter.BucketFor(body.AppId, actions.SupportsLive(body.Action), body.Args)))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = "rate limit exceeded" },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 429);
+            }
+            // A grant removes the dialog that paced these calls, so a granted app gets its own, tighter cap on key presses and typed text.
+            if (grantCovers && !GrantedInputLimiter.TryAcquire(body.AppId, DateTime.UtcNow))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "rate limit exceeded" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 429);

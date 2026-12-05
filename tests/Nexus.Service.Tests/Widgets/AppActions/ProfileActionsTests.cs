@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles.Sessions;
 using Nexus.Service.Sockets;
 using Nexus.Service.Widgets;
 using Nexus.Service.Widgets.AppActions;
@@ -164,5 +165,45 @@ public sealed class ProfileActionsTests : IDisposable
         await _switcher.Request("app", _first);
 
         Assert.Null(_switcher.LastErrorFor("app"));
+    }
+
+    private sealed class OtherUserSource : IActiveSessionUserSource
+    {
+        public bool Supported => true;
+        public SessionUser? Current { get; } = new("S-1-5-21-1-1002", "other", false);
+        public event Action<SessionUser?>? Changed { add { } remove { } }
+        public void Refresh() { }
+    }
+
+    private ProfileSwitchGuard GuardWithSecondAssignedToSomeoneElse()
+    {
+        _store.Update(s => s.ProfileAssignments.Add(new ProfileAssignment { UserId = "S-1-5-21-1-1001", ProfileId = _second, DisplayName = "std" }));
+        return new ProfileSwitchGuard(_store, new OtherUserSource());
+    }
+
+    [Fact]
+    public async Task Switch_to_a_profile_assigned_to_another_user_is_refused_in_the_reply_and_queues_nothing()
+    {
+        var guard = GuardWithSecondAssignedToSomeoneElse();
+        var services = new ServiceCollection().AddSingleton(_profiles).AddSingleton(_hub)
+            .AddSingleton(new ProfileSwitcher(_profiles, _hub, guard)).AddSingleton(_followUp).AddSingleton(guard).BuildServiceProvider();
+
+        var result = await Call(_registry, services, "profiles.switch", $"{{\"id\":\"{_second}\",\"__appId\":\"app\"}}");
+
+        Assert.False(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal("that profile belongs to another user", result.Value.GetProperty("message").GetString());
+        await _followUp.RunAsync();
+        Assert.Equal(_first, _profiles.GetManifest().ActiveProfileId);
+    }
+
+    [Fact]
+    public async Task A_switch_whose_profile_became_assigned_to_another_user_after_the_reply_fails_for_the_app_that_asked()
+    {
+        var switcher = new ProfileSwitcher(_profiles, _hub, GuardWithSecondAssignedToSomeoneElse());
+
+        await switcher.Request("app", _second);
+
+        Assert.Equal(_first, _profiles.GetManifest().ActiveProfileId);
+        Assert.Equal("that profile belongs to another user", switcher.LastErrorFor("app"));
     }
 }

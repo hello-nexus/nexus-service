@@ -21,6 +21,9 @@ public sealed class AppStandingFactory : NexusAppFactory
     public const string SideLoadId = "com.test.sideload";
     public const string WingmanId = "local.wingman.keys";
     public const string MarketId = "com.test.market";
+    public const string WideWingmanId = "local.wingman.wide";
+    public const string BusySideLoadId = "com.test.busy";
+    public const string OutsideCeilingAction = "test.outsideCeiling";
 
     private const string Dispatch = "\"system.power\",\"system.sendKeys\",\"system.sendText\",\"system.launch\"";
     private readonly string _root = Path.Combine(Path.GetTempPath(), "nexus-standing-" + Guid.NewGuid().ToString("N"));
@@ -32,8 +35,10 @@ public sealed class AppStandingFactory : NexusAppFactory
     public AppStandingFactory()
     {
         Write("local", SideLoadId, Dispatch);
+        Write("local", BusySideLoadId, Dispatch);
         Write("wingman", WingmanId, Dispatch);
         Write("user", MarketId, Dispatch);
+        Write("wingman", WideWingmanId, $"\"{OutsideCeilingAction}\"");
     }
 
     private void Write(string root, string id, string dispatch)
@@ -150,6 +155,27 @@ public sealed class AppStandingInputGrantRouteTests : IClassFixture<AppStandingF
         Assert.True(text.Body.GetProperty("result").GetProperty("ok").GetBoolean());
         Assert.NotNull(_factory.Inputter.Last);
         Assert.Equal("hello", _factory.Clipboard.Last);
+    }
+
+    [Fact]
+    public async Task A_granted_app_is_capped_on_keys_and_text()
+    {
+        var client = Desktop();
+        var registry = _factory.Services.GetRequiredService<AppRegistry>();
+        registry.TryGet(AppStandingFactory.BusySideLoadId, out var busy);
+        Assert.True(_factory.Services.GetRequiredService<AppSideLoadConsent>().Approve(busy, AppSideLoadConsent.Requested(busy)));
+        await AlwaysAllow(client, AppStandingFactory.BusySideLoadId);
+
+        var statuses = new List<HttpStatusCode>();
+        for (var i = 0; i < Nexus.Service.Routes.AppRoutes.GrantedInputPerWindow + 5; i++)
+        {
+            statuses.Add((await Dispatch(client, AppStandingFactory.BusySideLoadId, "system.sendKeys", Keys)).StatusCode);
+        }
+
+        // AlwaysAllow's own call already ran on the grant and used one slot; the cap is below the shared dispatch rate, so it is what answers.
+        var cap = Nexus.Service.Routes.AppRoutes.GrantedInputPerWindow - 1;
+        Assert.All(statuses.Take(cap), s => Assert.Equal(HttpStatusCode.OK, s));
+        Assert.All(statuses.Skip(cap), s => Assert.Equal(HttpStatusCode.TooManyRequests, s));
     }
 
     [Fact]
@@ -312,6 +338,21 @@ public sealed class AppStandingInputGrantRouteTests : IClassFixture<AppStandingF
         Assert.Equal(HttpStatusCode.BadRequest, minted.Status);
         Assert.False(minted.Body.GetProperty("ok").GetBoolean());
         Assert.Equal(HttpStatusCode.BadRequest, check.Status);
+    }
+
+    [Fact]
+    public async Task Confirm_words_an_action_outside_the_wingman_ceiling_the_way_dispatch_does()
+    {
+        var client = Desktop();
+        _factory.Services.GetRequiredService<AppActionRegistry>().Register(
+            AppStandingFactory.OutsideCeilingAction, (_, _, _) => Task.FromResult<JsonElement?>(null), confirm: true);
+
+        var confirmed = await Read(await Confirm(client, AppStandingFactory.WideWingmanId, AppStandingFactory.OutsideCeilingAction, new { }));
+        var dispatched = await Read(await Dispatch(client, AppStandingFactory.WideWingmanId, AppStandingFactory.OutsideCeilingAction, new { }));
+
+        Assert.Equal(HttpStatusCode.Forbidden, confirmed.Status);
+        Assert.Equal($"action '{AppStandingFactory.OutsideCeilingAction}' not in manifest allowlist", confirmed.Body.GetProperty("error").GetString());
+        Assert.Equal(confirmed.Body.GetProperty("error").GetString(), dispatched.Body.GetProperty("error").GetString());
     }
 
     [Fact]

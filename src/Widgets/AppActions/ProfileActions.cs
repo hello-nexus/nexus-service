@@ -47,6 +47,11 @@ public static class ProfileActions
             {
                 return Task.FromResult<JsonElement?>(Ack(false, "unknown profile"));
             }
+            // Refused up front, as the route refuses it, so the app is not told ok for a switch that cannot happen. The switcher checks again when it runs, since assignments can change in between.
+            if (services.GetService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>() is { } guard && !guard.Authorize(id).Allowed)
+            {
+                return Task.FromResult<JsonElement?>(Ack(false, ProfileSwitcher.AssignedToOtherMessage));
+            }
             var switcher = services.GetRequiredService<ProfileSwitcher>();
             var appId = Str(args, "__appId") ?? "";
             // Queued, not awaited: the follow-up runs inside the finished request and must not hold its connection.

@@ -69,7 +69,31 @@ public sealed class WingmanWidgetApprovals
     public bool InputGranted(AppEntry entry)
     {
         if (!IsLocalApp(entry) || !ListsInput(entry)) return false;
-        return _store.Load().WingmanWidgetApprovals.TryGetValue(entry.Id, out var record) && record.StandingInput;
+        // Read under the store's lock: a revoke or a clear mutates this dictionary concurrently with the dispatch hot path.
+        var granted = false;
+        _store.Read(s => granted = s.WingmanWidgetApprovals.TryGetValue(entry.Id, out var record) && record.StandingInput);
+        return granted;
+    }
+
+    /// <summary>
+    /// Ends every standing grant whose app is no longer a loaded local app that lists a key action: deleted, its manifest dropped
+    /// the actions, its origin changed, or Developer mode went off. Run after every registry scan, so a grant never outlives the
+    /// app it was given to.
+    /// </summary>
+    public void ReconcileInput(IEnumerable<AppEntry> loaded)
+    {
+        var eligible = loaded.Where(e => IsLocalApp(e) && ListsInput(e)).Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+        _store.TryUpdate(s =>
+        {
+            var stale = s.WingmanWidgetApprovals.Where(kv => kv.Value.StandingInput && !eligible.Contains(kv.Key)).Select(kv => kv.Key).ToList();
+            foreach (var id in stale)
+            {
+                var record = s.WingmanWidgetApprovals[id];
+                record.StandingInput = false;
+                if (record.Hosts.Count == 0) s.WingmanWidgetApprovals.Remove(id);
+            }
+            return stale.Count > 0;
+        });
     }
 
     /// <summary>Records the grant; false for an app that cannot hold one.</summary>
@@ -102,7 +126,12 @@ public sealed class WingmanWidgetApprovals
     public void Revoke(AppEntry entry, IEnumerable<string>? hosts, bool all)
     {
         var dropHosts = all ? null : Normalized(hosts, NormalizeHost);
-        Mutate(entry.Id, record => record.Hosts.RemoveAll(h => dropHosts is null || dropHosts.Contains(h)));
+        Mutate(entry.Id, record =>
+        {
+            record.Hosts.RemoveAll(h => dropHosts is null || dropHosts.Contains(h));
+            // Revoking everything takes the keys-and-text grant too; revoking named hosts leaves it.
+            if (all) record.StandingInput = false;
+        });
     }
 
     /// <summary>Drops host approvals the manifest no longer requests. Called after an update.</summary>
