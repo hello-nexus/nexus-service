@@ -3644,7 +3644,7 @@
  "progressbar": {
   "selected": 0,
   "slots": [
-      {
+   {
     "speed": 50,
     "intensity": 1,
     "hue": 0,

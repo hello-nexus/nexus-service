@@ -5,10 +5,10 @@ uniform float u_bHue;   // hint_range(0.0, 1.0, 0.01) = 0.0
 uniform float u_bSat;   // hint_range(0.0, 1.0, 0.01) = 1.0
 uniform float u_bVal;   // hint_range(0.0, 1.0, 0.01) = 0.0
 uniform float u_softness;  // hint_range(0.0, 0.5, 0.01) = 0.05  width of the bar's soft edge
-uniform float u_hold;      // hint_range(0.0, 10.0, 0.1) = 1.0  seconds the bar stays full at speed 1
+uniform float u_hold;      // hint_range(0.0, 10.0, 0.1) = 1.0  seconds the bar stays full, at any non-zero speed
 uniform float u_drain;     // hint_range(0.25, 8.0, 0.05) = 3.0  drain speed relative to the fill
 uniform float u_direction; // hint_range(0.0, 1.0, 1.0) = 0.0  0 fills left to right, 1 right to left
-uniform float u_drainSame; // hint_range(0.0, 1.0, 1.0) = 0.0  on drains the way it filled instead of back toward the start
+uniform float u_drainSame; // hint_range(0.0, 1.0, 1.0) = 0.0  when on, drains the way it filled instead of back toward the start
 
 // A loading bar: the fill color sweeps in from one side, holds full, then drains
 // and repeats. The cycle runs in fill-lengths: 1 to fill, the hold, then 1 / drain to empty.
