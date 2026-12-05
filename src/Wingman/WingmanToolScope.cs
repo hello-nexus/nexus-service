@@ -72,7 +72,7 @@ public static class WingmanToolScope
         ["get_widget_errors"] = "Last load and runtime errors a widget reported, newest last. Read after a widget is blank or broken, then fix with update_widget.",
         ["render_widget"] = "Renders a widget at each of its sizes with the real panel renderer and returns one PNG per size plus runtime errors. Call after every create_widget or update_widget and fix what looks wrong.",
         ["delete_widget"] = "Deletes a Wingman widget and removes it from every dashboard. Only on the user's request.",
-        ["place_widget"] = "Adds an existing Wingman widget to the user's dashboard, at one of its sizes.",
+        ["place_widget"] = "Adds an existing Wingman widget to the user's desktop dashboard at its first free spot, at one of its sizes.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",
     };
 

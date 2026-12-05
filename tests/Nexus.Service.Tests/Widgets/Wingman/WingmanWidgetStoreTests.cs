@@ -75,8 +75,12 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     {
         var entry = WriteLegacySingleCell();
         Assert.Contains("1x1", entry.Manifest.Sizes);
-        Assert.Equal("2x2", WingmanWidgetStore.PlacementSize(entry.Manifest, null));
-        Assert.Equal("2x2", WingmanWidgetStore.PlacementSize(entry.Manifest, "1x1"));
+        var placer = new WingmanWidgetPlacer(_config, new MultiplexHub());
+        var refused = placer.Place(entry, "1x1");
+        Assert.False(refused.Placed);
+        var placed = placer.Place(entry, null);
+        Assert.True(placed.Placed);
+        Assert.Equal("2x2", placed.Size);
     }
 
     [Fact]

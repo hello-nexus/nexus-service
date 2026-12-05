@@ -35,7 +35,7 @@ public sealed class WidgetRenderAuthoringJobTests : IDisposable
         _store = new WingmanWidgetStore(registry, new WingmanWidgetApprovals(_config), new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
         var tools = new McpToolRegistry(new IMcpTool[]
         {
-            new CreateWidgetTool(_gate, _store),
+            new CreateWidgetTool(_gate, _store, new WingmanWidgetPlacer(_config, new MultiplexHub())),
             new RenderWidgetTool(_gate, _store, new WidgetRenderService(_capturer, new WidgetCaptureSignals(_limits.LiveActions, _limits.StandIns), _limits)),
         }, _config, new NullAudit());
         _provider = new ScriptedProvider(_store);

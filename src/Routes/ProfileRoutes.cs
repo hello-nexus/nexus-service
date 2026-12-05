@@ -554,7 +554,7 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPost("/preferences", (PreferencesPatch body, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge) =>
+        app.MapPost("/preferences", (PreferencesPatch body, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer? placer = null) =>
         {
             var amdGpuLightingChanged = false;
             // Captured inside the patch, emitted after it: the current mode
@@ -601,6 +601,7 @@ public static class ProfileRoutes
                     if (panel.WidgetLabels.HasValue)             s.Panel.WidgetLabels          = panel.WidgetLabels.Value;
                     if (panel.DashboardLayout is not null)
                     {
+                        placer?.KeepRecent(panel.DashboardLayout);
                         dashboardBefore = s.Panel.DashboardLayout;
                         dashboardAfter = panel.DashboardLayout;
                         s.Panel.DashboardLayout = panel.DashboardLayout;

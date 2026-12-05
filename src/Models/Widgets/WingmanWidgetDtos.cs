@@ -85,13 +85,9 @@ public sealed class WingmanWidgetErrorsResponse
 public sealed class WingmanWidgetsChangedFrame
 {
     public long Revision { get; set; }
-    /// <summary>created, updated, deleted, approval, error or place.</summary>
+    /// <summary>created, updated, deleted, approval or error.</summary>
     public string Kind { get; set; } = "";
     public string AppId { get; set; } = "";
-    /// <summary>Set for <c>place</c>: the widget to add to the dashboard the user is on. One request id per placement so several windows can dedupe.</summary>
-    public string? RequestId { get; set; }
-    /// <summary>Set for <c>place</c>: the size to place it at.</summary>
-    public string? Size { get; set; }
 }
 
 /// <summary>What a widget render page reports once the widget mounted (or failed to), with the tile's rectangle in CSS pixels.</summary>
