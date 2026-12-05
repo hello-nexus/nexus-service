@@ -43,12 +43,10 @@ public static class LoadProblems
 
     private static readonly object Gate = new();
     private static readonly List<LoadProblem> Current = [];
-    // path -> hash of the content last reported, so a file read again every flush is reported once, and the file
-    // this build wrote back (with its unread sections kept) is not mistaken for a new failure.
-    private static readonly Dictionary<string, string> Seen = new(StringComparer.Ordinal);
-
-    /// <summary>Test seam for the copy's stamp.</summary>
-    internal static Func<DateTime> UtcNow { get; set; } = () => DateTime.UtcNow;
+    // path -> hash of the content last reported and the sections it was reported with, so a file read again every
+    // flush is reported once, and the file this build wrote back (with its unread sections kept) is not mistaken for
+    // a new failure. The sections are part of the key: the same text reported again as an unreadable whole is a new fact.
+    private static readonly Dictionary<string, (string Content, string Sections)> Seen = new(StringComparer.Ordinal);
 
     /// <summary>Raised after the list changed; the dashboard refetches.</summary>
     public static event Action? Changed;
@@ -88,9 +86,9 @@ public static class LoadProblems
     {
         lock (Gate)
         {
-            if (Seen.ContainsKey(path))
+            if (Seen.TryGetValue(path, out var known))
             {
-                Seen[path] = Hash(content);
+                Seen[path] = (Hash(content), known.Sections);
             }
         }
     }
@@ -98,20 +96,20 @@ public static class LoadProblems
     /// <summary>Keeps <paramref name="path"/>'s current content aside, logs, and lists the problem. Empty <paramref name="sections"/> means the whole file was unreadable. Returns the copy's path, or null when this content was already reported or the copy failed.</summary>
     internal static string? Report(string path, string content, IReadOnlyList<string> sections)
     {
-        var hash = Hash(content);
+        var seen = (Hash(content), string.Join(",", sections));
         lock (Gate)
         {
-            if (Seen.TryGetValue(path, out var known) && known == hash)
+            if (Seen.TryGetValue(path, out var known) && known == seen)
             {
                 return null;
             }
-            Seen[path] = hash;
+            Seen[path] = seen;
         }
 
         var kept = KeepCopy(path, content);
         var file = Path.GetFileName(path);
         var what = sections.Count == 0 ? "the whole file" : "section(s) " + string.Join(", ", sections);
-        ServiceLog.Warn($"[persistence] {file} could not be read in full; reset {what} to defaults and kept the original at {kept ?? "(no copy could be made)"}");
+        ServiceLog.Warn($"[persistence] {file} could not be read in full ({what}); the original is kept at {kept ?? "(no copy could be made)"}");
 
         lock (Gate)
         {
@@ -131,7 +129,7 @@ public static class LoadProblems
     }
 
     /// <summary>Writes <c>&lt;path&gt;.corrupt-&lt;stamp&gt;</c> without replacing anything, then drops the oldest beyond <see cref="KeepCopies"/>.</summary>
-    internal static string? KeepCopy(string path, string content)
+    internal static string? KeepCopy(string path, string content, DateTime? utcNow = null)
     {
         try
         {
@@ -140,7 +138,7 @@ public static class LoadProblems
             {
                 return newest;
             }
-            var stamp = UtcNow().ToString("yyyyMMdd-HHmmss");
+            var stamp = (utcNow ?? DateTime.UtcNow).ToString("yyyyMMdd-HHmmss");
             var target = path + ".corrupt-" + stamp;
             for (var n = 2; File.Exists(target); n++)
             {

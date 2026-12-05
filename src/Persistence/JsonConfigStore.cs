@@ -131,7 +131,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
     }
 
     /// <summary>Deserializes and migrates <paramref name="json"/> into <c>_cached</c>, persisting when a migration changed it. Throws on unreadable JSON.</summary>
-    private void ParseAndMigrate(string json)
+    private void ParseAndMigrate(string json, bool report = true)
     {
         var parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.NexusSettings)
             ?? throw new UnparseableSettingsException(null);
@@ -142,7 +142,10 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             parsed.Value.Unread = UnreadSections.From(parsed.Failures);
             _freezeBackup = true;
             _freezeEndsWithUnread = parsed.Value.Unread is not null;
-            LoadProblems.Report(SettingsPath, json, parsed.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList());
+            if (report)
+            {
+                LoadProblems.Report(SettingsPath, json, parsed.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList());
+            }
             if (parsed.Failures.Any(f => f.Name == "diagnostics") && StoredNotificationsEnabled(json) is { } enabled)
             {
                 parsed.Value.Diagnostics.Notifications.Enabled = enabled;
@@ -304,7 +307,8 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             }
             // No backup kept here: the Replace would otherwise overwrite the good .bak with the corrupt file.
             WriteAtomic(json, keepBackup: false);
-            ParseAndMigrate(json);
+            // The failure that sent the load here is already reported against settings.json; the backup's own bad sections are not a second one.
+            ParseAndMigrate(json, report: false);
             if (TryReadAuth(primaryJson) is { } auth)
             {
                 _cached!.Auth = auth;

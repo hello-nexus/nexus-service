@@ -92,6 +92,10 @@ public sealed partial class ProfileManager : IDisposable
             else if (manifestDamaged)
             {
                 SaveManifest();
+                if (!File.Exists(ProfileFilePath(_manifest.ActiveProfileId)))
+                {
+                    SaveProfileFile(_manifest.ActiveProfileId);
+                }
             }
 
             // PrimaryProfileId defaults to the active profile so the
@@ -150,13 +154,17 @@ public sealed partial class ProfileManager : IDisposable
     {
         string? json = null;
         TolerantParse<ProfileManifest>? parsed = null;
+        var unreadable = false;
         try
         {
             json = File.ReadAllText(manifestPath);
             parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.ProfileManifest);
         }
-        catch (IOException) { /* treated as unreadable below */ }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A file that cannot be opened is not shown to be bad: the rebuilt list serves this run and the file is left as it is.
+            unreadable = true;
+        }
 
         if (parsed is { Failures.Count: 0 })
         {
@@ -164,7 +172,7 @@ public sealed partial class ProfileManager : IDisposable
             return parsed.Value;
         }
 
-        damaged = true;
+        damaged = !unreadable;
         if (json is not null)
         {
             LoadProblems.Report(manifestPath, json, parsed?.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList() ?? []);
@@ -175,10 +183,14 @@ public sealed partial class ProfileManager : IDisposable
             SalvageEntries(manifest, badList.Raw);
         }
         AddProfilesFoundOnDisk(manifest);
-        if (manifest.Profiles.All(p => p.Id != manifest.ActiveProfileId))
+        if (manifest.Profiles.Count > 0 && manifest.Profiles.All(p => p.Id != manifest.ActiveProfileId))
         {
-            var primary = _store.Load().PrimaryProfileId;
-            manifest.ActiveProfileId = manifest.Profiles.Any(p => p.Id == primary) ? primary! : "";
+            // Which profile was active is not recorded anywhere else, and guessing would flush the live state into
+            // another profile's file. The live state gets a profile of its own and every file found stays as it is.
+            var live = CreateDefaultProfile();
+            live.Name = "Recovered";
+            manifest.Profiles.Add(live);
+            manifest.ActiveProfileId = live.Id;
         }
         return manifest;
     }
@@ -684,6 +696,14 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Same payload ExportProfileJson serializes, returned as an object so callers (CloudProfileSyncService) can hash/transmit it without a round-trip through JSON text.</summary>
     public ProfileExport? ExportProfileForSync(string profileId)
     {
+        // Sections this build could not read hold defaults; pushing them would replace the good copy in the cloud.
+        lock (_lock)
+        {
+            if (_store.Load().Unread is { Count: > 0 } || ReadProfileFile(profileId)?.Unread is { Count: > 0 })
+            {
+                return null;
+            }
+        }
         var data = ExportProfile(profileId);
         if (data is null)
         {

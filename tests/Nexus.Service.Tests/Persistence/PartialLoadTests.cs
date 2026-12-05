@@ -122,7 +122,6 @@ public class PartialLoadTests : IDisposable
     {
         var garbage = "{ this is not json";
         File.WriteAllText(SettingsPath, garbage);
-        var good = """{ "schemaVersion": 1, "theme": { "accentColor": "#abcdef" } }""";
         // A backup that parses would recover the file; one that does not keeps the test on the defaults path.
         var backupPath = AtomicJsonFile.BackupPathFor(SettingsPath);
         File.WriteAllText(backupPath, "also not json");
@@ -138,7 +137,6 @@ public class PartialLoadTests : IDisposable
         Assert.Equal("also not json", File.ReadAllText(backupPath));
         Assert.Equal(9501, Read(SettingsPath)["aiIntegration"]!["port"]!.GetValue<int>());
         Assert.Equal([], Assert.Single(Problems()).Sections);
-        Assert.NotNull(good);
     }
 
     [Fact]
@@ -202,19 +200,11 @@ public class PartialLoadTests : IDisposable
     {
         var path = Path.Combine(_dir, "profile-x.json");
         var now = new DateTime(2026, 12, 5, 10, 0, 0, DateTimeKind.Utc);
-        LoadProblems.UtcNow = () => now;
-        try
+        for (var i = 0; i < 8; i++)
         {
-            for (var i = 0; i < 8; i++)
-            {
-                // Two failures within the same second get distinct names.
-                now = now.AddSeconds(i % 2 == 0 ? 1 : 0);
-                Assert.NotNull(LoadProblems.KeepCopy(path, "content " + i));
-            }
-        }
-        finally
-        {
-            LoadProblems.UtcNow = () => DateTime.UtcNow;
+            // Two failures within the same second get distinct names.
+            now = now.AddSeconds(i % 2 == 0 ? 1 : 0);
+            Assert.NotNull(LoadProblems.KeepCopy(path, "content " + i, now));
         }
 
         var kept = Copies(path);
@@ -361,9 +351,13 @@ public class PartialLoadTests : IDisposable
         using var profiles2 = new ProfileManager(store2);
         profiles2.Initialize();
 
-        var ids = profiles2.GetManifest().Profiles.Select(p => p.Id).ToList();
+        var manifest = profiles2.GetManifest();
+        var ids = manifest.Profiles.Select(p => p.Id).ToList();
         Assert.Contains(first, ids);
         Assert.Contains(second.Id, ids);
+        // Which one was active is lost with the file, so the live state gets its own profile instead of overwriting one of these.
+        Assert.DoesNotContain(manifest.ActiveProfileId, new[] { first, second.Id });
+        Assert.Contains(manifest.Profiles, p => p.Id == manifest.ActiveProfileId);
         Assert.Equal("{ garbage", File.ReadAllText(Assert.Single(Copies(manifestPath))));
         Assert.Equal(secondBefore, File.ReadAllText(ProfileFile(second.Id)));
     }
@@ -394,6 +388,33 @@ public class PartialLoadTests : IDisposable
     }
 
     [Fact]
+    public void The_same_text_reported_again_as_an_unreadable_whole_replaces_the_section_report()
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        File.WriteAllText(path, "{ bad");
+
+        LoadProblems.Report(path, "{ bad", ["theme"]);
+        LoadProblems.Report(path, "{ bad", []);
+
+        Assert.Empty(Assert.Single(Problems()).Sections);
+        Assert.Single(Copies(path));
+    }
+
+    [Fact]
+    public void A_profile_that_is_partly_unread_is_not_offered_to_cloud_sync()
+    {
+        var (store, profiles) = Profiles();
+        using var _ = store;
+        using var __ = profiles;
+        var other = profiles.CreateProfile("Other");
+        profiles.CreateProfile("Active");
+        Assert.NotNull(profiles.ExportProfileForSync(other.Id));
+        File.WriteAllText(ProfileFile(other.Id), """{ "cooling": "oops" }""");
+
+        Assert.Null(profiles.ExportProfileForSync(other.Id));
+    }
+
+    [Fact]
     public void A_load_problem_is_listed_until_dismissed()
     {
         WriteSettings();
@@ -408,7 +429,8 @@ public class PartialLoadTests : IDisposable
             LoadProblems.Dismiss(problem.Id);
 
             Assert.Empty(Problems());
-            Assert.Equal(1, raised);
+            // Other tests raise the same static event, so only that it fired is certain.
+            Assert.True(raised >= 1);
         }
         finally
         {
