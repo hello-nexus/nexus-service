@@ -130,7 +130,7 @@ public class QSeriesRecordMissingGraceTests
     }
 
     [Fact]
-    public async Task A_new_page_socket_within_the_grace_means_no_reboot()
+    public async Task A_new_page_socket_alone_does_not_cancel_the_fallback_reboot()
     {
         var rig = new QSeriesWatcherRig();
         await rig.SightAsync();
@@ -140,7 +140,7 @@ public class QSeriesRecordMissingGraceTests
 
         rig.Clock.Advance(TimeSpan.FromSeconds(30));
         await rig.StaleSessionPassAsync();
-        Assert.Equal(0, rig.Adb.Reboots);
+        Assert.Equal(1, rig.Adb.Reboots);
     }
 
     [Fact]

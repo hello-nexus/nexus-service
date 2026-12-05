@@ -22,7 +22,10 @@ namespace Nexus.Service.Panel;
 /// </summary>
 public sealed class PanelTunnelMonitor
 {
-    private long _lastInboundActivityMs;
+    /// <summary>Stamp value for an event that has not happened; far enough below any reading that elapsed math cannot overflow.</summary>
+    public const long Never = long.MinValue / 4;
+
+    private long _lastInboundActivityMs = Never;
 
     private readonly Func<long> _nowMs;
 
@@ -46,15 +49,15 @@ public sealed class PanelTunnelMonitor
 
     public bool IsActive => Port is not null;
 
-    /// <summary>Monotonic ms of the last inbound byte on the tunnel listener; 0 when
+    /// <summary>Monotonic ms of the last inbound byte on the tunnel listener; <see cref="Never"/> when
     /// nothing has arrived since service start.</summary>
     public long LastInboundActivityMs => Interlocked.Read(ref _lastInboundActivityMs);
 
     public void MarkInboundActivity() =>
         Interlocked.Exchange(ref _lastInboundActivityMs, _nowMs());
 
-    private long _lastPageSocketMs;
-    private long _lastBundleRequestMs;
+    private long _lastPageSocketMs = Never;
+    private long _lastBundleRequestMs = Never;
     private int _authenticatedSockets;
 
     /// <summary>How long after its last bundle request a page that has not opened its socket still counts as loading.</summary>
@@ -64,16 +67,16 @@ public sealed class PanelTunnelMonitor
     public int AuthenticatedSockets => Volatile.Read(ref _authenticatedSockets);
 
     /// <summary>
-    /// Monotonic ms of the last multiplex socket open or close on the tunnel listener; 0 when none
+    /// Monotonic ms of the last multiplex socket open or close on the tunnel listener; <see cref="Never"/> when none
     /// since service start. Only the loaded Nexus page opens <c>/ws</c>: qshell's own calls
     /// and retries never do, and the desktop editor previewing the panel page reaches the main
     /// port, not this listener.
     /// </summary>
     public long LastPageSocketMs => Interlocked.Read(ref _lastPageSocketMs);
 
-    private long _lastPageSocketOpenedMs;
+    private long _lastPageSocketOpenedMs = Never;
 
-    /// <summary>Monotonic ms of the last multiplex socket open; 0 when none since service start. A close is not liveness: killing the page's process closes its old socket after the watcher's anchor.</summary>
+    /// <summary>Monotonic ms of the last multiplex socket open; <see cref="Never"/> when none since service start. A close is not liveness: killing the page's process closes its old socket after the watcher's anchor.</summary>
     public long LastPageSocketOpenedMs => Interlocked.Read(ref _lastPageSocketOpenedMs);
 
     /// <summary>True when the page holds a socket now or opened one at or after <paramref name="sinceMs"/>.</summary>
@@ -140,9 +143,9 @@ public sealed class PanelTunnelMonitor
         && string.Equals(path.Length > 1 ? path.TrimEnd('/') : path, "/ping", StringComparison.OrdinalIgnoreCase)
         && string.Equals(headerValue?.Trim(), QshellRecoveringValue, StringComparison.OrdinalIgnoreCase);
 
-    private long _lastQshellRecoveringMs;
+    private long _lastQshellRecoveringMs = Never;
 
-    /// <summary>Monotonic ms of the last recovering heartbeat on the tunnel listener; 0 when none since service start.</summary>
+    /// <summary>Monotonic ms of the last recovering heartbeat on the tunnel listener; <see cref="Never"/> when none since service start.</summary>
     public long LastQshellRecoveringMs => Interlocked.Read(ref _lastQshellRecoveringMs);
 
     public void MarkQshellRecovering() =>

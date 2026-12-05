@@ -378,7 +378,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (_tunnelMonitor?.IsActive != true) return false;
         if (_tunnelMonitor.AuthenticatedSockets > 0 || _tunnelMonitor.PageLoading(MonotonicMs())) return false;
         var last = _tunnelMonitor.LastPageSocketMs;
-        var referenceMs = last > 0 ? last : Ms(_runStartedAt);
+        var referenceMs = last != PanelTunnelMonitor.Never ? last : Ms(_runStartedAt);
         return MonotonicMs() - referenceMs >= ShutdownRebootSilence.TotalMilliseconds;
     }
 
@@ -2306,8 +2306,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         // Drop a sighting older than the panel sighting, inside the post-reboot margin, or already recovered from.
         if (missing is { } old
             && (old.At < firstSeenAt
-                || (_lastQshellRebootBySerial.TryGetValue(device.Serial, out var rebootedAt) && old.At < rebootedAt + RebootShutdownMargin)
-                || _tunnelMonitor.LastPageSocketOpenedMs >= Ms(old.At)))
+                || (_lastQshellRebootBySerial.TryGetValue(device.Serial, out var rebootedAt) && old.At < rebootedAt + RebootShutdownMargin)))
         {
             DropRecordMissing(old.At);
             missing = null;
@@ -2538,7 +2537,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         var (read, pid) = await ReadQshellPidAsync(device, ct);
         var nowMs = MonotonicMs();
         var socketOpen = (_tunnelMonitor?.AuthenticatedSockets ?? 0) > 0;
-        var lastOpened = _tunnelMonitor?.LastPageSocketOpenedMs ?? 0;
+        var lastOpened = _tunnelMonitor?.LastPageSocketOpenedMs ?? PanelTunnelMonitor.Never;
         if (!read)
         {
             _episodes.Sample(device.Serial, nowMs, socketOpen, lastOpened);

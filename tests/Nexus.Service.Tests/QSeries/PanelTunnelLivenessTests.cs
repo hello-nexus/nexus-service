@@ -27,7 +27,7 @@ public class PanelTunnelMonitorTests
         var monitor = new PanelTunnelMonitor(9401);
         Assert.True(monitor.IsActive);
         Assert.Equal(9401, monitor.Port);
-        Assert.Equal(0, monitor.LastInboundActivityMs);
+        Assert.Equal(PanelTunnelMonitor.Never, monitor.LastInboundActivityMs);
 
         var before = Nexus.Service.Common.HostClock.MonotonicMs(Nexus.Service.Common.HostClock.Instance);
         monitor.MarkInboundActivity();
@@ -341,7 +341,7 @@ public class TunnelActivityPipeReaderTests
 
         var result = await reader.ReadAsync();
         Assert.Equal(3, result.Buffer.Length);
-        Assert.NotEqual(0, monitor.LastInboundActivityMs);
+        Assert.NotEqual(PanelTunnelMonitor.Never, monitor.LastInboundActivityMs);
 
         reader.AdvanceTo(result.Buffer.End);
         await reader.CompleteAsync();
@@ -359,7 +359,7 @@ public class TunnelActivityPipeReaderTests
 
         var result = await reader.ReadAsync();
         Assert.True(result.IsCompleted);
-        Assert.Equal(0, monitor.LastInboundActivityMs);
+        Assert.Equal(PanelTunnelMonitor.Never, monitor.LastInboundActivityMs);
 
         await reader.CompleteAsync();
     }
@@ -375,7 +375,7 @@ public class TunnelActivityPipeReaderTests
 
         Assert.True(reader.TryRead(out var result));
         Assert.Equal(1, result.Buffer.Length);
-        Assert.NotEqual(0, monitor.LastInboundActivityMs);
+        Assert.NotEqual(PanelTunnelMonitor.Never, monitor.LastInboundActivityMs);
 
         reader.AdvanceTo(result.Buffer.End);
         await reader.CompleteAsync();
@@ -655,10 +655,10 @@ public class QshellHeartbeatTests
         var monitor = new PanelTunnelMonitor(9401);
         await TunnelRequestMiddleware.InvokeAsync(Ctx(null), _ => Task.CompletedTask, monitor);
         await TunnelRequestMiddleware.InvokeAsync(Ctx("rendered"), _ => Task.CompletedTask, monitor);
-        Assert.Equal(0, monitor.LastQshellRecoveringMs);
+        Assert.Equal(PanelTunnelMonitor.Never, monitor.LastQshellRecoveringMs);
 
         await TunnelRequestMiddleware.InvokeAsync(Ctx("recovering"), _ => Task.CompletedTask, monitor);
-        Assert.NotEqual(0, monitor.LastQshellRecoveringMs);
+        Assert.NotEqual(PanelTunnelMonitor.Never, monitor.LastQshellRecoveringMs);
     }
 
     [Fact]
@@ -668,7 +668,7 @@ public class QshellHeartbeatTests
         var ctx = Ctx("recovering");
         ctx.Connection.LocalPort = 9400;
         await TunnelRequestMiddleware.InvokeAsync(ctx, _ => Task.CompletedTask, monitor);
-        Assert.Equal(0, monitor.LastQshellRecoveringMs);
+        Assert.Equal(PanelTunnelMonitor.Never, monitor.LastQshellRecoveringMs);
     }
 
     [Theory]
