@@ -109,9 +109,10 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         {
             if (DateTime.UtcNow >= deadline)
             {
+                var devices = _bridge.Devices;
                 Assert.Fail(
-                    $"Timed out after {seconds}s waiting for: {what}. bridge.Devices.Count={_bridge.Devices.Count}, " +
-                    $"bridge.Devices[0]={(_bridge.Devices.Count > 0 ? _bridge.Devices[0].Name : "none")}, " +
+                    $"Timed out after {seconds}s waiting for: {what}. bridge.Devices.Count={devices.Count}, " +
+                    $"bridge.Devices[0]={(devices.Count > 0 ? devices[0].Name : "none")}, " +
                     $"engine.Devices.Length={_engine.Devices.Length}, PhysicalBufferCount={_bridge.PhysicalBufferCount}, " +
                     $"DeviceListIsSettling={_bridge.DeviceListIsSettling}, " +
                     $"pushed={_controller.PushedAddresses.Count}, modeSets={_controller.ModeSetAddresses.Count}");
