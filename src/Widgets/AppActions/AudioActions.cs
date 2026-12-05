@@ -23,7 +23,7 @@ public static class AudioActions
     public static void RegisterAll(AppActionRegistry registry)
     {
         registry.Register("audio.volume", (services, _, _) =>
-            Task.FromResult<JsonElement?>(State(services.GetRequiredService<IVolumeProvider>().GetState())));
+            Task.FromResult<JsonElement?>(State(services.GetRequiredService<IVolumeProvider>().GetState())), AppActionTier.Phone);
 
         registry.Register("audio.setMute", (services, args, _) =>
         {
@@ -35,10 +35,10 @@ public static class AudioActions
             vol.SetMuted(muted);
             BroadcastVolume(services);
             return Task.FromResult<JsonElement?>(State(vol.GetState()));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("audio.mic", (services, _, _) =>
-            Task.FromResult<JsonElement?>(State(services.GetRequiredService<IVolumeProvider>().GetCaptureState())));
+            Task.FromResult<JsonElement?>(State(services.GetRequiredService<IVolumeProvider>().GetCaptureState())), AppActionTier.Phone);
 
         registry.Register("audio.setMicMute", (services, args, _) =>
         {
@@ -49,7 +49,7 @@ public static class AudioActions
             var vol = services.GetRequiredService<IVolumeProvider>();
             vol.SetCaptureMuted(muted);
             return Task.FromResult<JsonElement?>(State(vol.GetCaptureState()));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("audio.mixer", (services, _, _) =>
         {
@@ -60,7 +60,7 @@ public static class AudioActions
                 Sessions = state.Sessions.Select(x => new AppAudioSessionDto { Id = x.Id, Name = x.Name, Volume = x.Volume, Muted = x.Muted, Active = x.Active }).ToList(),
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppAudioMixerDto));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("audio.setAppVolume", (services, args, _) =>
         {
@@ -80,7 +80,7 @@ public static class AudioActions
             }
             mixer.SetVolume(id!, volume, commit: true);
             return Task.FromResult<JsonElement?>(Ack(true, applied: id));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("audio.setAppMute", (services, args, _) =>
         {
@@ -100,7 +100,7 @@ public static class AudioActions
             }
             mixer.SetMuted(id!, muted);
             return Task.FromResult<JsonElement?>(Ack(true, applied: id));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("audio.devices", (services, _, _) =>
         {
@@ -111,10 +111,10 @@ public static class AudioActions
                 Inputs = list.Inputs.Select(Device).ToList(),
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppAudioDevicesDto));
-        });
+        }, AppActionTier.Phone);
 
-        registry.Register("audio.setDefaultOutput", (services, args, _) => Task.FromResult<JsonElement?>(SetDefault(services, args, output: true)));
-        registry.Register("audio.setDefaultInput", (services, args, _) => Task.FromResult<JsonElement?>(SetDefault(services, args, output: false)));
+        registry.Register("audio.setDefaultOutput", (services, args, _) => Task.FromResult<JsonElement?>(SetDefault(services, args, output: true)), AppActionTier.Phone);
+        registry.Register("audio.setDefaultInput", (services, args, _) => Task.FromResult<JsonElement?>(SetDefault(services, args, output: false)), AppActionTier.Phone);
     }
 
     private static AppAudioDeviceDto Device(AudioDevice d) => new() { Id = d.Id, Name = d.Name, IsDefault = d.IsDefault };

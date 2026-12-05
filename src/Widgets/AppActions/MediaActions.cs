@@ -26,7 +26,7 @@ public static class MediaActions
             node["albumArt"] = AlbumArtDataUrl(media, s);
             using var doc = JsonDocument.Parse(node.ToJsonString());
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("media.seek", (services, args, _) =>
         {
@@ -51,7 +51,7 @@ public static class MediaActions
             }
             media.Seek(source!, (long)Math.Round(ms.Value));
             return Task.FromResult<JsonElement?>(Ack(true));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("media.transport", (services, args, _) =>
         {
@@ -65,7 +65,7 @@ public static class MediaActions
                 return Task.FromResult<JsonElement?>(Ack(false, "no active media"));
             media.Control(source!, action!);
             return Task.FromResult<JsonElement?>(Ack(true));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("media.setVolume", (services, args, _) =>
         {
@@ -78,7 +78,7 @@ public static class MediaActions
             var json = JsonSerializer.Serialize(vol.GetState(), AppJsonContext.Default.VolumeState);
             using var doc = JsonDocument.Parse(json);
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
-        });
+        }, AppActionTier.Phone);
     }
 
     // Larger art is left out so one now-playing frame stays small.

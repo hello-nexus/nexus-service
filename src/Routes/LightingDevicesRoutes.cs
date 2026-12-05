@@ -104,6 +104,23 @@ public static partial class DevicesRoutes
         return group.Count > 0 ? group : [cardId];
     }
 
+    /// <summary>The device list with the user's renames layered on, as the list route and the app host action both show it.</summary>
+    internal static GetLightingDevicesResponse NamedLightingDevices(ILightingDeviceProvider ld, Nexus.Service.Persistence.IConfigStore store)
+    {
+        var all = ld.GetAll();
+        Dictionary<string, string> names = new();
+        store.Read(s => names = Nexus.Service.Lighting.LightingDeviceNames.Merge(s.Lighting.DeviceNames, s.Cooling.FanNames));
+        Nexus.Service.Lighting.LightingDeviceNames.Apply(all.Devices, names);
+        return all;
+    }
+
+    /// <summary>The power route's write, shared with the app host action: the provider call, then the active layout preset records it.</summary>
+    internal static void SetDevicePower(ILightingDeviceProvider ld, Nexus.Service.Persistence.IConfigStore store, string id, bool on)
+    {
+        ld.SetPower(id, on);
+        CaptureDeviceStateIntoActive(store);
+    }
+
     internal static void CaptureDeviceStateIntoActive(Nexus.Service.Persistence.IConfigStore store)
     {
         store.Update(s =>
@@ -317,11 +334,8 @@ public static partial class DevicesRoutes
             Nexus.Service.Lighting.Engine.LightingEngine engine,
             Nexus.Service.Lighting.LightingWriteHealth writeHealth) =>
         {
-            var all = ld.GetAll();
-            Dictionary<string, string> names = new();
-            store.Read(s => names = Nexus.Service.Lighting.LightingDeviceNames.Merge(s.Lighting.DeviceNames, s.Cooling.FanNames));
+            var all = NamedLightingDevices(ld, store);
             var lighting = store.Load().Lighting;
-            Nexus.Service.Lighting.LightingDeviceNames.Apply(all.Devices, names);
             Nexus.Service.Lighting.Engine.DeviceFrameIndex.Apply(all.Devices, engine.Devices);
             writeHealth.Apply(all.Devices);
             foreach (var device in all.Devices)
@@ -786,8 +800,7 @@ public static partial class DevicesRoutes
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Lighting });
             }
-            ld.SetPower(body.Id, body.On);
-            CaptureDeviceStateIntoActive(store);
+            SetDevicePower(ld, store, body.Id, body.On);
             return Results.Ok(ApiResponse.Ok());
         }).AllowPanel();
         // Uncontrolled ids are pure persisted state - no provider owns a "not

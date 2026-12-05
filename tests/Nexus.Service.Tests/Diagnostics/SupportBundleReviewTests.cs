@@ -182,6 +182,15 @@ public class SupportBundleReviewTests : IDisposable
     }
 
     [Fact]
+    public void The_key_behind_the_device_ids_apps_see_is_redacted()
+    {
+        var s = new NexusSettings { AppDeviceIdKey = "c2VjcmV0LWtleS1ieXRlcw==" };
+
+        Assert.Equal("<redacted>", SupportBundleBuilder.Redact(s).AppDeviceIdKey);
+        Assert.Equal("", SupportBundleBuilder.Redact(new NexusSettings()).AppDeviceIdKey);
+    }
+
+    [Fact]
     public void Angle_bracket_unescape_leaves_an_escaped_backslash_before_u003C_alone()
     {
         Assert.Equal("a<b>c", SupportBundleBuilder.UnescapeAngleBrackets(@"a\u003Cb\u003Ec"));

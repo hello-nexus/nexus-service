@@ -2859,6 +2859,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Widgets.AppCodeSessionService>();
         services.AddSingleton<Nexus.Service.Widgets.AppActions.ProfileSwitcher>();
         services.AddScoped<Nexus.Service.Widgets.AppDispatchFollowUp>();
+        services.AddSingleton<Nexus.Service.Widgets.AppActions.AppDeviceIds>();
         services.AddSingleton<Nexus.Service.Widgets.AppActionRegistry>(sp =>
         {
             var registry = new Nexus.Service.Widgets.AppActionRegistry();
@@ -2873,6 +2874,12 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.LightingEffectActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.AudioActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.ProfileActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.FocusActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.LightingDeviceActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.FpsActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.PanelPageActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.HomeAssistantActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.ObsActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.AppInstallActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.SystemSpecsActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.DeviceListActions.RegisterAll(registry);

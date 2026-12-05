@@ -26,7 +26,7 @@ public static class LightingActions
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.CurrentSyncResponse);
             using var doc = JsonDocument.Parse(json);
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
-        });
+        }, AppActionTier.Phone);
 
         // Master brightness, 0..100 like displays.setBrightness. The slider only: the time-of-day
         // schedule and idle dim cap it further at the frame writers, and are not reported here.
@@ -42,7 +42,7 @@ public static class LightingActions
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.AppLightingBrightnessDto);
             using var doc = JsonDocument.Parse(json);
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("lighting.setBrightness", (services, args, _) =>
         {
@@ -62,7 +62,7 @@ public static class LightingActions
             // The route's own write: same settings change, preset capture and broadcast.
             MasterBrightnessSettings.Apply(store, services.GetService<Nexus.Service.Sockets.MultiplexHub>(), (float)(percent / 100.0), null);
             return Task.FromResult<JsonElement?>(Ack(true, applied: Math.Round(percent).ToString(CultureInfo.InvariantCulture)));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("lighting.setMode", (services, args, _) =>
         {
@@ -113,7 +113,7 @@ public static class LightingActions
                 Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             }
             return Task.FromResult<JsonElement?>(Ack(true, applied: mode));
-        });
+        }, AppActionTier.Phone);
 
         // Exact flat color through the same start the static headless route and the MCP set_static_color tool use.
         registry.Register("lighting.setColor", (services, args, _) =>
@@ -136,7 +136,7 @@ public static class LightingActions
             services.GetRequiredService<ILightingProvider>().StartStatic(new StaticHeadlessStart { Color = applied, Persist = true });
             BroadcastLighting(services);
             return Task.FromResult<JsonElement?>(Ack(true, applied: applied));
-        });
+        }, AppActionTier.Phone);
     }
 
     public static IReadOnlyList<string> AllActions => new[] { "lighting.state", "lighting.brightness", "lighting.setBrightness", "lighting.setMode", "lighting.setColor" };

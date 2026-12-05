@@ -46,7 +46,7 @@ public static class SystemSpecsActions
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.SystemInfoResponse);
             using var doc = JsonDocument.Parse(json);
             return doc.RootElement.Clone();
-        });
+        }, AppActionTier.Phone);
     }
 
     public static IReadOnlyList<string> AllActions => new[] { "system.specs" };

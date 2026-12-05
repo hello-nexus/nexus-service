@@ -279,8 +279,8 @@ internal static class PathAuthMiddleware
             // socket with MultiplexHub under this phone-session id - that's
             // how KickPhoneSessionsAsync / KickAllPhoneAsync find the right
             // sockets to close.
-            if (!string.IsNullOrEmpty(sessionId))
-                ctx.Items[PhoneSessionIdItem] = sessionId;
+            // Always set, even for an empty id: the key's presence is what marks the caller a phone.
+            ctx.Items[PhoneSessionIdItem] = sessionId;
             await next(ctx);
         });
 }

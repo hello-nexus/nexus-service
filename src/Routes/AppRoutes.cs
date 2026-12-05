@@ -46,6 +46,25 @@ namespace Nexus.Service.Routes;
 /// </summary>
 public static class AppRoutes
 {
+    /// <summary>True when the caller is a phone session and the action is desktop only: the dispatch gate's tier rule.</summary>
+    internal static bool RefusesPhone(AppActionRegistry actions, string action, HttpContext ctx)
+        => actions.TierOf(action) == AppActionTier.DesktopOnly && AuthRequestPolicy.IsPhoneCaller(ctx);
+
+    /// <summary>
+    /// The args a handler receives: the body's own, then <c>__appId</c> after them so an app cannot claim another's. It lets
+    /// self-referential actions (e.g. app.*) find their own manifest block without a second argument channel; AppIds.IsValid
+    /// has already verified the id contains only [a-z0-9.-], so wrapping it in quotes is valid JSON without escaping.
+    /// </summary>
+    internal static Dictionary<string, System.Text.Json.JsonElement> EnrichArgs(
+        Dictionary<string, System.Text.Json.JsonElement>? bodyArgs, string appId)
+    {
+        var enriched = new Dictionary<string, System.Text.Json.JsonElement>(
+            bodyArgs ?? new Dictionary<string, System.Text.Json.JsonElement>(), StringComparer.Ordinal);
+        using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{appId}\"");
+        enriched["__appId"] = appIdDoc.RootElement.Clone();
+        return enriched;
+    }
+
     public const string ApiPrefix = "/apps-api/";
 
     private static readonly HashSet<string> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -374,6 +393,13 @@ public static class AppRoutes
                         }
                 }
             }
+            // A phone session runs only what a phone reaches in Nexus itself: each action carries the tier of the route it
+            // reuses, so an app on a paired phone cannot do through here what the phone cannot do directly.
+            if (RefusesPhone(actions, body.Action, ctx))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' requires the desktop app" },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
             if (!AppIds.IsValid(body.AppId))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "invalid widget id" },
@@ -409,15 +435,7 @@ public static class AppRoutes
 
             try
             {
-                // Inject the caller's app id so self-referential actions (e.g. app.*)
-                // can look up their own manifest block without a second argument channel.
-                // AppIds.IsValid has already verified the id contains only [a-z0-9.-],
-                // so wrapping it in quotes produces valid JSON without escaping.
-                var enrichedArgs = new Dictionary<string, System.Text.Json.JsonElement>(
-                    body.Args ?? new Dictionary<string, System.Text.Json.JsonElement>(),
-                    StringComparer.Ordinal);
-                using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{body.AppId}\"");
-                enrichedArgs["__appId"] = appIdDoc.RootElement.Clone();
+                var enrichedArgs = EnrichArgs(body.Args, body.AppId);
                 // The host's ordering stamp: never taken from the widget's own args.
                 enrichedArgs.Remove("__epoch");
                 enrichedArgs.Remove("__seq");

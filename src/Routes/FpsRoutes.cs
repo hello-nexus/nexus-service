@@ -22,8 +22,8 @@ public static class FpsRoutes
     private const int MinSessionsLimit = 1;
     private const int MaxSessionsLimit = 200;
     private const int DefaultSessionsOverviewLimit = 200;
-    private const int MinSessionsOverviewLimit = 1;
-    private const int MaxSessionsOverviewLimit = 500;
+    internal const int MinSessionsOverviewLimit = 1;
+    internal const int MaxSessionsOverviewLimit = 500;
 
     public static void MapFpsEndpoints(this WebApplication app)
     {
@@ -89,22 +89,7 @@ public static class FpsRoutes
                 return Results.BadRequest(ApiResponse.Fail("from and to are required and to must be >= from"));
             }
 
-            var clampedLimit = Math.Clamp(limit ?? DefaultSessionsOverviewLimit, MinSessionsOverviewLimit, MaxSessionsOverviewLimit);
-            var sessions = store.QuerySessionsByTimeRange(from.Value, to.Value, clampedLimit)
-                .Select(ToSessionOverviewDto)
-                .ToList();
-
-            // The run in progress is not on disk yet, and the overlay masks
-            // fps points to session ranges, so without it a game being played
-            // right now draws nothing. Null off Windows, where no recorder is
-            // registered.
-            var live = sp.GetService<FpsSessionRecorder>()?.SnapshotOpenSession();
-            if (live is not null && live.StartedUtcMs <= to.Value && live.EndedUtcMs >= from.Value)
-            {
-                // Drops the oldest rather than overrunning the caller's limit.
-                if (sessions.Count >= clampedLimit) sessions.RemoveAt(0);
-                sessions.Add(ToSessionOverviewDto(live));
-            }
+            var sessions = QuerySessionsOverview(from.Value, to.Value, limit, store, sp);
             return Results.Ok(new FpsSessionsOverviewResponse { Sessions = sessions });
         }).AllowPanel();
 
@@ -135,6 +120,31 @@ public static class FpsRoutes
 
         app.MapDelete("/api/fps/games/{gameKey}", (string gameKey, BinaryFpsSessionStore store) =>
             new DeleteResponse { Deleted = store.DeleteGame(Uri.UnescapeDataString(gameKey)) });
+    }
+
+    /// <summary>
+    /// The overview behind GET /api/fps/sessions, shared with the app host action: the stored sessions overlapping the
+    /// range, then the run in progress.
+    /// </summary>
+    internal static List<FpsSessionOverviewDto> QuerySessionsOverview(long from, long to, int? limit, BinaryFpsSessionStore store, IServiceProvider sp)
+    {
+        var clampedLimit = Math.Clamp(limit ?? DefaultSessionsOverviewLimit, MinSessionsOverviewLimit, MaxSessionsOverviewLimit);
+        var sessions = store.QuerySessionsByTimeRange(from, to, clampedLimit)
+            .Select(ToSessionOverviewDto)
+            .ToList();
+
+        // The run in progress is not on disk yet, and the overlay masks
+        // fps points to session ranges, so without it a game being played
+        // right now draws nothing. Null off Windows, where no recorder is
+        // registered.
+        var live = sp.GetService<FpsSessionRecorder>()?.SnapshotOpenSession();
+        if (live is not null && live.StartedUtcMs <= to && live.EndedUtcMs >= from)
+        {
+            // Drops the oldest rather than overrunning the caller's limit.
+            if (sessions.Count >= clampedLimit) sessions.RemoveAt(0);
+            sessions.Add(ToSessionOverviewDto(live));
+        }
+        return sessions;
     }
 
     internal static FpsGameDto ToGameDto(FpsGameSummary s) => new()

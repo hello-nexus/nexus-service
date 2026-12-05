@@ -64,7 +64,7 @@ public static class ScreentimeActions
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.ScreentimeTodayDto);
             using var doc = JsonDocument.Parse(json);
             return System.Threading.Tasks.Task.FromResult<JsonElement?>(doc.RootElement.Clone());
-        });
+        }, AppActionTier.Phone);
     }
 
     /// <summary>"3h 12m" / "12m" / "0m" - same formatter the legacy widget used.</summary>

@@ -39,7 +39,7 @@ public static class CoolingActions
                 Sources = new List<TemperatureSource>(f.GetTemperatureSources()),
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppCoolingStateDto));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("cooling.profiles", (services, _, _) =>
         {
@@ -49,7 +49,7 @@ public static class CoolingActions
                 Active = services.GetRequiredService<IConfigStore>().Load().Cooling.ActivePreset,
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppCoolingProfilesDto));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("cooling.applyProfile", (services, args, _) =>
         {
@@ -71,7 +71,7 @@ public static class CoolingActions
             var applied = FanProfiles.Apply(requested, services.GetRequiredService<IFanControlProvider>(), services.GetRequiredService<IConfigStore>());
             BroadcastCooling(services);
             return Task.FromResult<JsonElement?>(Ack(true, applied: applied));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("cooling.presets", (services, _, _) =>
         {
@@ -82,7 +82,7 @@ public static class CoolingActions
                 ActiveId = cooling.ActivePresetId,
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppCoolingPresetsDto));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("cooling.applyPreset", (services, args, _) =>
         {
@@ -102,7 +102,7 @@ public static class CoolingActions
             }
             BroadcastCooling(services);
             return Task.FromResult<JsonElement?>(Ack(true, applied: id));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("cooling.setFanSpeed", async (services, args, _) =>
         {
