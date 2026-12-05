@@ -30,10 +30,10 @@ public sealed class OverlaySupervisor : BackgroundService
     private readonly Func<NexusSettings, bool>? _migrationCanAdvance;
     private readonly SemaphoreSlim _wake = new(0, 1);
     private TimeSpan _backoff = MinBackoff;
-    private DateTime _nextAttempt = DateTime.MinValue;
+    private TimeSpan _nextAttempt = TimeSpan.MinValue;
     private bool _wasDesired;
     private long? _pendingSinceMs;
-    private DateTime? _runningSince;
+    private TimeSpan? _runningSince;
 
     /// <summary>Monotonic, so a wall-clock jump neither shortens nor stretches the migration bound.</summary>
     internal Func<long> MonoMs { get; set; } = () => Environment.TickCount64;
@@ -83,7 +83,7 @@ public sealed class OverlaySupervisor : BackgroundService
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                try { Reconcile(DateTime.UtcNow); }
+                try { Reconcile(Nexus.Service.Common.HostClock.MonotonicNow(Nexus.Service.Common.HostClock.Instance)); }
                 catch (Exception ex) { ServiceLog.Error($"[overlay-supervisor] {ex.GetType().Name}: {ex.Message}"); }
                 try { await _wake.WaitAsync(Tick, stoppingToken).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
@@ -95,7 +95,7 @@ public sealed class OverlaySupervisor : BackgroundService
         }
     }
 
-    internal void Reconcile(DateTime now)
+    internal void Reconcile(TimeSpan now)
     {
         var settings = _store.Load();
         var desired = Desired(settings, _y70Present(), _streamsWanted(), MigrationWantsHost(settings), PerfOverlayWanted(settings));
@@ -154,6 +154,6 @@ public sealed class OverlaySupervisor : BackgroundService
     private void ResetBackoff()
     {
         _backoff = MinBackoff;
-        _nextAttempt = DateTime.MinValue;
+        _nextAttempt = TimeSpan.MinValue;
     }
 }

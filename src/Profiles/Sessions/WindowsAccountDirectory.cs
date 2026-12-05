@@ -14,38 +14,55 @@ namespace Nexus.Service.Profiles.Sessions;
 /// (Microsoft, domain and Entra accounts appear under ProfileList only after first sign-in).
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class WindowsAccountDirectory : IAccountDirectory
+public sealed class WindowsAccountDirectory : IAccountDirectory, IDisposable
 {
     private const string ProfileListPath = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
     private const int FilterNormalAccount = 2;
     private const int AccountDisabled = 0x2;
+    private const int LgIncludeIndirect = 0x1;
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(15);
 
-    private readonly object _gate = new();
-    private IReadOnlyList<AccountInfo>? _cache;
-    private DateTime _cachedAt;
+    // Requests never run LSA or NetAPI calls: a single background thread builds the snapshot, so a hung domain
+    // controller stalls only that thread. A cold start waits briefly; only the picker listing also waits for a
+    // stale rebuild. After the waits whatever exists is served, an empty list when nothing does.
+    private static readonly TimeSpan ColdWait = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan NestedCacheFor = TimeSpan.FromMinutes(5);
 
-    public IReadOnlyList<AccountInfo> List()
+    private readonly NestedAdminResolver _nested = new(NestedAdmin, NestedCacheFor);
+    private readonly BackgroundSnapshot<IReadOnlyList<AccountInfo>> _snapshot;
+
+    public WindowsAccountDirectory()
     {
-        lock (_gate)
-        {
-            if (_cache is not null && DateTime.UtcNow - _cachedAt < CacheFor)
-            {
-                return _cache;
-            }
-            _cache = Enumerate();
-            _cachedAt = DateTime.UtcNow;
-            return _cache;
-        }
+        _snapshot = new BackgroundSnapshot<IReadOnlyList<AccountInfo>>(Build, CacheFor);
     }
 
-    public AccountInfo? Find(string userId) =>
-        List().FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
+    public void Dispose() => _snapshot.Dispose();
 
-    private static IReadOnlyList<AccountInfo> Enumerate()
+    public IReadOnlyList<AccountInfo> List() => _snapshot.Get(ColdWait, ColdWait) ?? Array.Empty<AccountInfo>();
+
+    public IReadOnlyList<AccountInfo> ListCached() => _snapshot.Get(ColdWait) ?? Array.Empty<AccountInfo>();
+
+    public AccountInfo? Find(string userId) =>
+        ListCached().FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
+
+    // Admin flag is display-only: authorization reads the session token, so a missing nested answer only costs a label.
+    // The direct-only list is published first so a cold start does not wait on the nested lookups.
+    private IReadOnlyList<AccountInfo> Build(Action<IReadOnlyList<AccountInfo>> publishInterim)
     {
-        var admins = AdministratorSids();
+        var direct = AdministratorSids();
+        var accounts = Enumerate(direct, _snapshot?.Current ?? Array.Empty<AccountInfo>());
+        var candidates = accounts.Where(a => !a.IsAdmin && AdminGroupMembership.CanResolveIndirect(a.UserId)).ToList();
+        publishInterim(WithNested(accounts, direct, _nested.Known(candidates.Select(a => a.UserId))));
+        return WithNested(accounts, direct, _nested.Resolve(candidates.Select(a => (a.UserId, a.Name))));
+    }
+
+    private static IReadOnlyList<AccountInfo> WithNested(IReadOnlyList<AccountInfo> accounts, HashSet<string> direct, Dictionary<string, bool> nested) =>
+        accounts.Select(a => a with { IsAdmin = AdminGroupMembership.IsAdmin(a.UserId, direct, nested) }).ToList();
+
+    private static IReadOnlyList<AccountInfo> Enumerate(HashSet<string> admins, IReadOnlyList<AccountInfo> previous)
+    {
         var bySid = new Dictionary<string, AccountInfo>(StringComparer.OrdinalIgnoreCase);
+        string? localDomain = null;
 
         var disabledSids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, disabled) in LocalUsers())
@@ -55,6 +72,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
             {
                 continue;
             }
+            localDomain ??= sid.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase) ? AccountFilter.AccountDomainOf(sid) : null;
             if (disabled)
             {
                 disabledSids.Add(sid);
@@ -75,7 +93,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
                 {
                     continue;
                 }
-                var name = TryName(sid);
+                var name = AccountFilter.NameOrPrevious(TryName(sid), sid, previous, localDomain);
                 if (name is not null && AccountFilter.IsListable(sid, name, disabled: false))
                 {
                     bySid[sid] = Make(sid, name, admins);
@@ -131,6 +149,44 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
         return result;
     }
 
+    // Whether the account is in Administrators through nested groups; null when the account or its domain
+    // controller cannot be queried.
+    private static bool? NestedAdmin(string accountSid, string name)
+    {
+        try
+        {
+            var adminGroup = AdministratorsGroupName();
+            if (adminGroup is null)
+            {
+                return null;
+            }
+            if (NetUserGetLocalGroups(null, name, 0, LgIncludeIndirect, out var buf, -1, out var read, out _) != 0)
+            {
+                return null;
+            }
+            try
+            {
+                for (var i = 0; i < read; i++)
+                {
+                    var group = Marshal.PtrToStringUni(Marshal.ReadIntPtr(buf + i * IntPtr.Size));
+                    if (string.Equals(group, adminGroup, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            finally { NetApiBufferFree(buf); }
+        }
+        catch { return null; }
+    }
+
+    private static string? AdministratorsGroupName()
+    {
+        var group = TryName(AdminGroupMembership.AdministratorsSid);
+        return group is null ? null : group[(group.LastIndexOf('\\') + 1)..];
+    }
+
     private static List<(string Name, bool Disabled)> LocalUsers()
     {
         var users = new List<(string, bool)>();
@@ -163,6 +219,9 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
 
     [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int NetLocalGroupGetMembers(string? serverName, string groupName, int level, out IntPtr buffer, int prefMaxLength, out int entriesRead, out int totalEntries, ref IntPtr resumeHandle);
+
+    [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int NetUserGetLocalGroups(string? serverName, string userName, int level, int flags, out IntPtr buffer, int prefMaxLength, out int entriesRead, out int totalEntries);
 
     [DllImport("netapi32.dll")]
     private static extern int NetApiBufferFree(IntPtr buffer);

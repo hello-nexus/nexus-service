@@ -85,6 +85,88 @@ public sealed class AuthMiddlewareIntegrationTests : IClassFixture<NexusAppFacto
         Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
     }
 
+    // ── Credential and pairing-state responses must not be cached by the client ──
+
+    [Theory]
+    [InlineData("GET", "/pair")]
+    [InlineData("GET", "/ping")]
+    [InlineData("GET", "/ready")]
+    [InlineData("GET", "/pair/")]
+    public async Task Pairing_and_liveness_answers_are_always_revalidated(string method, string path)
+    {
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = method;
+            c.Request.Path = path;
+            c.Connection.RemoteIpAddress = IPAddress.Loopback;
+        });
+
+        Assert.Equal("private, no-cache", ctx.Response.Headers.CacheControl.ToString());
+        Assert.False(ctx.Response.Headers.ContainsKey("ETag"));
+        Assert.False(ctx.Response.Headers.ContainsKey("Last-Modified"));
+        Assert.NotEqual(StatusCodes.Status304NotModified, ctx.Response.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("POST", "/panel/devices")]
+    [InlineData("GET", "/panel/devices")]
+    public async Task Panel_device_responses_are_no_store(string method, string path)
+    {
+        // The tunnel port runs this same pipeline (loopback remote via adb reverse), so a loopback request covers it.
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = method;
+            c.Request.Path = path;
+            c.Connection.RemoteIpAddress = IPAddress.Loopback;
+        });
+
+        Assert.Contains("no-store", ctx.Response.Headers.CacheControl.ToString());
+    }
+
+    [Fact]
+    public async Task Pair_from_lan_refusal_is_also_revalidated()
+    {
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = "GET";
+            c.Request.Path = "/pair";
+            c.Connection.RemoteIpAddress = IPAddress.Parse("192.168.1.50");
+        });
+
+        Assert.Equal("private, no-cache", ctx.Response.Headers.CacheControl.ToString());
+    }
+
+    [Fact]
+    public async Task A_conditional_ping_is_answered_in_full_never_304()
+    {
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = "GET";
+            c.Request.Path = "/ping";
+            c.Request.Headers.IfNoneMatch = "*";
+            c.Request.Headers.IfModifiedSince = DateTimeOffset.UtcNow.ToString("R");
+            c.Connection.RemoteIpAddress = IPAddress.Loopback;
+        });
+
+        Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Routes_that_set_their_own_cache_control_are_not_overridden()
+    {
+        // The game art route sets its own Cache-Control and is outside the no-store set; it must keep what the route sends.
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = "GET";
+            c.Request.Path = "/api/fps/games/no-such-game/art";
+            c.Request.QueryString = new QueryString("?iconOnly=true");
+            c.Request.Headers.Authorization = "Bearer " + Token;
+            c.Connection.RemoteIpAddress = IPAddress.Loopback;
+        });
+
+        Assert.Equal("private, max-age=3600", ctx.Response.Headers.CacheControl.ToString());
+    }
+
     // ── LocalhostOnly route: 404 from LAN, token still required on loopback ───
 
     [Fact]

@@ -482,5 +482,6 @@ public static class SimplePatternMigration
         Contrast = s.Contrast,
         Params = s.Params is not null ? new Dictionary<string, float>(s.Params) : new(),
         Sensors = SensorBinding.CopyMap(s.Sensors),
+        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(s.ExtensionData),
     };
 }

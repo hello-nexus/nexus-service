@@ -301,7 +301,7 @@ internal sealed class FleetEventService
         if (!_inventoryRejected)
         {
             AttachInventory(payload.Specs, inventory);
-            payload.Specs.GpuCards = gpuCards.Count > 0 ? gpuCards.ToList() : null;
+            payload.Specs.GpuCards = gpuCards.Count > 0 ? gpuCards.Select(c => c.ForUpload()).ToList() : null;
         }
 
         var result = await _transport.PostAsync(payload, ct).ConfigureAwait(false);
@@ -350,8 +350,8 @@ internal sealed class FleetEventService
     private static void AttachInventory(FleetEventSpecs specs, HardwareInventory inventory)
     {
         specs.RamModuleCount = inventory.PopulatedModules > 0 ? inventory.PopulatedModules : null;
-        specs.RamModules = inventory.RamModules.Count > 0 ? inventory.RamModules.ToList() : null;
-        specs.StorageDrives = inventory.Drives.Count > 0 ? inventory.Drives.ToList() : null;
+        specs.RamModules = inventory.RamModules.Count > 0 ? inventory.RamModules.Select(m => m.ForUpload()).ToList() : null;
+        specs.StorageDrives = inventory.Drives.Count > 0 ? inventory.Drives.Select(d => d.ForUpload()).ToList() : null;
     }
 
     /// <summary>

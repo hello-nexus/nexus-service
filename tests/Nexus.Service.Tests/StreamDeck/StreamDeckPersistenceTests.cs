@@ -418,7 +418,7 @@ public sealed class DeckActionSettingsLoadSurvivalTests : IDisposable
         // The rest of the document survived (proves Load did not treat this
         // as corrupt and reset to defaults).
         Assert.Equal(0.42f, settings.Lighting.GlobalBrightness);
-        Assert.False(File.Exists(_path + ".corrupt"));
+        Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(_path)!, Path.GetFileName(_path) + ".corrupt*"));
 
         var pages = settings.StreamDeck.Decks["SERIAL-1"].LegacyDeck!.Pages;
         Assert.Single(pages);

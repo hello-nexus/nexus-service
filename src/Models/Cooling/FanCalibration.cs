@@ -5,6 +5,9 @@ namespace Nexus.Service.Models.Cooling;
 
 public sealed class FanCalibration
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string FanId { get; set; } = "";
     public string Classification { get; set; } = "";
     public int MinRpm { get; set; }
@@ -16,6 +19,9 @@ public sealed class FanCalibration
 
 public sealed class FanCalibrationPoint
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Duty { get; set; }
     public int Rpm { get; set; }
 }

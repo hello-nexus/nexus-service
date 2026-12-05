@@ -12,6 +12,9 @@ public static class PanelSurfaces
 {
     public const string Y70 = "y70";
     public const string Q60 = "q60";
+
+    /// <summary>Response header naming the asking panel's surface on a 404 served over the Q-series tunnel listener.</summary>
+    public const string SurfaceHeader = "X-Nexus-Panel-Surface";
     public const string Phone = "phone";
     public const string Desktop = "desktop";
     /// <summary>A user-promoted OS monitor hosting a fullscreen panel kiosk.</summary>

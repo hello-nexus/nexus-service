@@ -54,6 +54,17 @@ public sealed class FleetEventSpecs
 /// </summary>
 public sealed class FleetEventGpuCard
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>A copy without the fields kept for a newer build: those are settings.json content and never travel to the cloud.</summary>
+    internal FleetEventGpuCard ForUpload()
+    {
+        var copy = (FleetEventGpuCard)MemberwiseClone();
+        copy.ExtensionData = null;
+        return copy;
+    }
+
     /// <summary>Bounds the specs event; nexus-api cuts a longer list to the same size.</summary>
     internal const int MaxCards = 8;
     internal const int MaxChipLength = 128;
@@ -78,6 +89,17 @@ public sealed class FleetEventGpuCard
 /// </summary>
 public sealed class FleetEventRamModule
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>A copy without the fields kept for a newer build: those are settings.json content and never travel to the cloud.</summary>
+    internal FleetEventRamModule ForUpload()
+    {
+        var copy = (FleetEventRamModule)MemberwiseClone();
+        copy.ExtensionData = null;
+        return copy;
+    }
+
     /// <summary>Decoded JEDEC vendor name, or the SMBIOS string when it was already a name.</summary>
     public string? Manufacturer { get; set; }
 
@@ -102,6 +124,17 @@ public sealed class FleetEventRamModule
 /// </summary>
 public sealed class FleetEventDrive
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>A copy without the fields kept for a newer build: those are settings.json content and never travel to the cloud.</summary>
+    internal FleetEventDrive ForUpload()
+    {
+        var copy = (FleetEventDrive)MemberwiseClone();
+        copy.ExtensionData = null;
+        return copy;
+    }
+
     public string? Model { get; set; }
 
     /// <summary>Only when the platform reports the vendor separately from the model; transport tags such as ATA are dropped.</summary>

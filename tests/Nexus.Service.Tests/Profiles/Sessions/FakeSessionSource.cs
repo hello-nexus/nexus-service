@@ -23,8 +23,13 @@ internal sealed class FakeSessionSource : IActiveSessionUserSource
 internal sealed class FakeAccountDirectory : IAccountDirectory
 {
     public List<AccountInfo> Accounts { get; } = new();
-    public IReadOnlyList<AccountInfo> List() => Accounts;
-    public AccountInfo? Find(string userId) => Accounts.FirstOrDefault(a => string.Equals(a.UserId, userId, StringComparison.OrdinalIgnoreCase));
+    public int ListCalls;
+    public int CachedCalls;
+    public int FindCalls;
+    public IReadOnlyList<AccountInfo> List() { ListCalls++; return Accounts; }
+    public IReadOnlyList<AccountInfo> ListCached() { CachedCalls++; return Accounts; }
+    public AccountInfo? Find(string userId) => FindAccount(userId);
+    private AccountInfo? FindAccount(string userId) { FindCalls++; return Accounts.FirstOrDefault(a => string.Equals(a.UserId, userId, StringComparison.OrdinalIgnoreCase)); }
 }
 
 internal sealed class SessionFixture : IDisposable

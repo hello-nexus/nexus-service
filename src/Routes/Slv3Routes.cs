@@ -213,6 +213,7 @@ public static partial class Slv3Routes
                         ShowGpuLoad = body.ShowGpuLoad ?? old.ShowGpuLoad,
                         ShowFanSpeed = body.ShowFanSpeed ?? old.ShowFanSpeed,
                         LoopInterval = body.LoopInterval ?? old.LoopInterval,
+                        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(old.ExtensionData),
                         NexusWidgets = body.NexusWidgets ?? old.NexusWidgets,
                         SleepWhenLocked = body.SleepWhenLocked ?? old.SleepWhenLocked,
                     },
@@ -337,6 +338,7 @@ public static partial class Slv3Routes
                         Merge = body.Merge ?? old.Merge,
                         Lanes = lanes,
                         MotherboardArgb = body.MotherboardArgb ?? old.MotherboardArgb,
+                        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(old.ExtensionData),
                     },
                 };
                 s.Devices.LianLiWireless.Chains = next;

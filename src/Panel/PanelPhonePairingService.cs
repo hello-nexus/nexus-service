@@ -1458,6 +1458,7 @@ public sealed class PanelPhonePairingService
             LastSeenAt = session.LastSeenAt,
             ClaimedOverHttps = session.ClaimedOverHttps,
             PushTarget = session.PushTarget,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(session.ExtensionData),
         };
     }
 

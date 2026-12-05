@@ -45,6 +45,8 @@ public sealed class ProfileAssignmentService
     public AssignmentOutcome Assign(string profileId, string userId, bool move, out string? holderProfileId)
     {
         holderProfileId = null;
+        // Before any lookup: whether an id exists in a hidden library is not answered.
+        _profiles.EnsureNotHeld();
         var account = _directory.Find(userId);
         if (account is null)
         {
@@ -61,6 +63,7 @@ public sealed class ProfileAssignmentService
 
     public AssignmentOutcome Clear(string profileId)
     {
+        _profiles.EnsureNotHeld();
         if (!_profiles.ClearAssignment(profileId, out var former))
         {
             return AssignmentOutcome.ProfileNotFound;
@@ -85,10 +88,11 @@ public sealed class ProfileAssignmentService
 
     public List<ProfileAssignmentDto> AssignmentDtos()
     {
+        var accounts = _directory.ListCached();
         return _store.Load().ProfileAssignments
             .Select(a =>
             {
-                var account = _directory.Find(a.UserId);
+                var account = accounts.FirstOrDefault(x => ProfileAssignmentRules.SameUser(x.UserId, a.UserId));
                 return new ProfileAssignmentDto
                 {
                     ProfileId = a.ProfileId,
@@ -112,7 +116,10 @@ public sealed class ProfileAssignmentService
             UserId = user.UserId,
             DisplayName = user.DisplayName,
             IsAdmin = user.IsAdmin,
-            AssignedProfileId = ProfileAssignmentRules.ForUser(_store.Load().ProfileAssignments, user.UserId)?.ProfileId,
+            // A hidden library names none of its profiles, so the login's assignment is not reported either.
+            AssignedProfileId = Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store)
+                ? null
+                : ProfileAssignmentRules.ForUser(_store.Load().ProfileAssignments, user.UserId)?.ProfileId,
         };
     }
 

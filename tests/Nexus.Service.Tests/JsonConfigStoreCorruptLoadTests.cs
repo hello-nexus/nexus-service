@@ -5,7 +5,7 @@ namespace Nexus.Service.Tests;
 /// <summary>
 /// Exercises the REAL <see cref="JsonConfigStore"/> (not a hand-written fake):
 /// a corrupt settings.json must load defaults without throwing AND preserve the
-/// unreadable bytes in a <c>.corrupt</c> backup so user config isn't silently
+/// unreadable bytes in a stamped <c>.corrupt-*</c> copy so user config isn't silently
 /// destroyed; and a written setting must survive a reopen.
 /// </summary>
 public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
@@ -25,6 +25,8 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch { /* best effort */ }
     }
 
+    private string Kept() => Assert.Single(Directory.GetFiles(_dir, "settings.json.corrupt-*"));
+
     [Fact]
     public void Corrupt_file_loads_defaults_and_is_backed_up()
     {
@@ -34,9 +36,7 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
         var settings = store.Load();
 
         Assert.NotNull(settings); // defaults, no throw
-        var backup = _path + ".corrupt";
-        Assert.True(File.Exists(backup), "the corrupt file must be preserved");
-        Assert.Contains("not valid json", File.ReadAllText(backup));
+        Assert.Contains("not valid json", File.ReadAllText(Kept()));
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
     }
 
     [Fact]
-    public void Unreadable_field_elsewhere_resets_the_file_but_keeps_sign_ins()
+    public void Unreadable_field_elsewhere_resets_only_its_section_and_keeps_sign_ins()
     {
         File.WriteAllText(_path, """
             {
@@ -99,7 +99,7 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
         var account = Assert.Single(auth.CloudAccounts);
         Assert.Equal("refresh-1", account.RefreshToken);
         Assert.Equal("acct-1", auth.ActiveCloudAccountId);
-        Assert.True(File.Exists(_path + ".corrupt"));
+        Assert.Contains("not a number", File.ReadAllText(Kept()));
         using var reopened = new JsonConfigStore(_path);
         Assert.Equal("refresh-1", Assert.Single(reopened.Load().Auth!.CloudAccounts).RefreshToken);
     }
@@ -142,15 +142,14 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
         var settings = store.Load();
 
         Assert.Equal(0.4f, settings.Lighting.GlobalBrightness);
-        Assert.True(File.Exists(_path + ".corrupt"));
-        Assert.Equal(new byte[256], File.ReadAllBytes(_path + ".corrupt"));
+        Assert.Equal(new byte[256], File.ReadAllBytes(Kept()));
         using var reopened = new JsonConfigStore(_path);
         Assert.Equal(0.4f, reopened.Load().Lighting.GlobalBrightness);
         Assert.Contains("0.4", File.ReadAllText(_path + ".bak"));
     }
 
     [Fact]
-    public void Corrupt_settings_and_corrupt_bak_load_defaults_keep_auth_and_rewrite_bak()
+    public void Corrupt_settings_and_corrupt_bak_reset_the_section_keep_auth_and_leave_the_bak_alone()
     {
         File.WriteAllText(_path, """
             { "lighting": { "globalBrightness": "x" },
@@ -163,8 +162,9 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
 
         Assert.Equal(1f, settings.Lighting.GlobalBrightness);
         Assert.Equal("r1", Assert.Single(settings.Auth!.CloudAccounts).RefreshToken);
-        Assert.Contains("globalBrightness", File.ReadAllText(_path + ".corrupt"));
-        Assert.Contains("globalBrightness", File.ReadAllText(_path + ".bak"));
+        Assert.Contains("globalBrightness", File.ReadAllText(Kept()));
+        // A load that did not read the whole file does not rotate the backup.
+        Assert.Equal(new byte[64], File.ReadAllBytes(_path + ".bak"));
     }
 
     [Fact]
@@ -176,7 +176,7 @@ public sealed class JsonConfigStoreCorruptLoadTests : IDisposable
 
         Assert.Equal(0.4f, store.Load().Lighting.GlobalBrightness);
         Assert.True(File.Exists(_path));
-        Assert.False(File.Exists(_path + ".corrupt"));
+        Assert.Empty(Directory.GetFiles(_dir, "settings.json.corrupt*"));
     }
 
     [Fact]

@@ -256,7 +256,7 @@ public class AnimateTemplateDefaultsTests
             // A throw during Migrate would route through the corrupt-file path
             // and reset user state; OnboardingCompleted surviving proves it didn't.
             Assert.True(loaded.OnboardingCompleted);
-            Assert.False(File.Exists(path + ".corrupt"));
+            Assert.Empty(Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt*"));
         }
         finally
         {

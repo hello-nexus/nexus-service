@@ -92,7 +92,8 @@ internal static class DiagnosticsRoutes
         return $"[client-mem] renderer surface={San(b.Surface)} age={b.AgeMin ?? 0}m "
             + $"jsHeap={heap} dom={b.DomNodes ?? 0} reconnects={b.Reconnects ?? 0} "
             + $"transport={San(b.Transport)} connected={((b.Connected ?? false) ? 1 : 0)} "
-            + $"topics={b.Topics ?? 0} listeners={b.Listeners ?? 0}";
+            + $"topics={b.Topics ?? 0} listeners={b.Listeners ?? 0} "
+            + $"viewport={b.ViewportW?.ToString() ?? "?"}x{b.ViewportH?.ToString() ?? "?"}@{b.Dpr?.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) ?? "?"}";
     }
 
     // Loopback-only, but a log line is still untrusted text: cap length and
@@ -128,6 +129,9 @@ public sealed class ClientMemBody
     public bool? Connected { get; set; }
     public int? Topics { get; set; }
     public int? Listeners { get; set; }
+    public int? ViewportW { get; set; }
+    public int? ViewportH { get; set; }
+    public double? Dpr { get; set; }
     // Overlay host (WebView2 child working sets).
     public int? TotalWsMB { get; set; }
     public int? LargestWsMB { get; set; }

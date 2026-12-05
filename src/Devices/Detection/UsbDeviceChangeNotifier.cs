@@ -99,7 +99,7 @@ internal sealed unsafe class UsbDeviceChangeNotifier : IHostedService
                 ? $"[usb-notify] usb device arrival{device}; enumeration cache invalidated"
                 : $"[usb-notify] usb device removal{device}; enumeration cache invalidated");
             Nexus.Service.QSeries.QSeriesUsbSwitchTracker.Shared.Observe(
-                action == CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, link, DateTimeOffset.UtcNow);
+                action == CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, link, Nexus.Service.Common.HostClock.MonotonicNow(Nexus.Service.Common.HostClock.Instance));
         }
         return 0; // ERROR_SUCCESS
     }

@@ -9,6 +9,9 @@ namespace Nexus.Service.Persistence;
 /// </summary>
 public sealed class PerfOverlaySettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
     /// <summary>Stable display id; empty follows the game's display, else the primary.</summary>
     public string DisplayId { get; set; } = "";
@@ -47,6 +50,9 @@ public sealed class PerfOverlaySettings
 /// <summary>One shown line item: a label and exactly one source (a catalog metric or a hardware sensor id). Also the wire shape.</summary>
 public sealed class PerfOverlayItem
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>A short stable row id, unique within the list.</summary>
     public string Id { get; set; } = "";
     /// <summary>The line label, short and possibly empty for an unlabeled line; consecutive items with the same label share a line.</summary>
@@ -64,6 +70,9 @@ public sealed class PerfOverlayItem
 /// <summary>The fields a preset covers. Never the enable switch, display, capture exclusion, anchor, offsets or scale.</summary>
 public sealed class PerfOverlayLook
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Layout { get; set; } = "stacked";
     public List<PerfOverlayItem> Items { get; set; } = new();
     public string ValueColor { get; set; } = "#FF8A1F";
@@ -77,6 +86,9 @@ public sealed class PerfOverlayLook
 
 public sealed class PerfOverlaySavedPreset
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public PerfOverlayLook Config { get; set; } = new();

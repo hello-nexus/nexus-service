@@ -347,6 +347,31 @@ public class ProfileSessionFollowerTests
         await readers;
     }
 
+    private static void HideLibrary(SessionFixture f) =>
+        f.Store.Update(s =>
+        {
+            s.Auth ??= new AuthSettings();
+            s.Auth.LibraryOwnerAccountId = "acct-b";
+            s.Auth.ActiveCloudAccountId = "acct-a";
+        });
+
+    [Fact]
+    public void A_hidden_library_reports_no_assigned_profile_for_the_session_and_refuses_assignment_edits_before_looking_anything_up()
+    {
+        using var f = new SessionFixture();
+        f.Store.Update(s => s.ProfileAssignments = new List<ProfileAssignment> { new() { UserId = FakeSessionSource.Admin().UserId, ProfileId = f.Active, DisplayName = "x" } });
+        f.Source.SignIn(FakeSessionSource.Admin());
+        Assert.Equal(f.Active, f.Service.SessionDto().AssignedProfileId);
+
+        HideLibrary(f);
+
+        Assert.Null(f.Service.SessionDto().AssignedProfileId);
+        var hiddenList = Nexus.Service.Routes.ProfileRoutes.BuildList(f.Profiles, f.Service, isDesktop: true, f.Store);
+        Assert.Null(hiddenList.Session!.AssignedProfileId);
+        Assert.Throws<Nexus.Service.Persistence.LibraryDecisionPendingException>(() => f.Service.Assign("no-such-profile", "S-9", false, out _));
+        Assert.Throws<Nexus.Service.Persistence.LibraryDecisionPendingException>(() => f.Service.Clear("no-such-profile"));
+    }
+
     [Fact]
     public void The_profile_list_omits_assignments_and_session_for_non_desktop_callers()
     {
@@ -354,8 +379,8 @@ public class ProfileSessionFollowerTests
         f.Store.Update(s => s.ProfileAssignments = new List<ProfileAssignment> { new() { UserId = "S-9", ProfileId = f.Active, DisplayName = "x" } });
         f.Source.SignIn(FakeSessionSource.Admin());
 
-        var relayed = Nexus.Service.Routes.ProfileRoutes.BuildList(f.Profiles, f.Service, isDesktop: false);
-        var desktop = Nexus.Service.Routes.ProfileRoutes.BuildList(f.Profiles, f.Service, isDesktop: true);
+        var relayed = Nexus.Service.Routes.ProfileRoutes.BuildList(f.Profiles, f.Service, isDesktop: false, f.Store);
+        var desktop = Nexus.Service.Routes.ProfileRoutes.BuildList(f.Profiles, f.Service, isDesktop: true, f.Store);
 
         Assert.Null(relayed.Assignments);
         Assert.Null(relayed.Session);

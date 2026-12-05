@@ -62,6 +62,9 @@ public sealed class RawDisplayInfo
 /// </summary>
 public sealed class DisplayFingerprint
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Manufacturer { get; set; } = "";
     public string Product { get; set; } = "";
     /// <summary>Numeric EDID serial; 0 when the monitor reports none.</summary>

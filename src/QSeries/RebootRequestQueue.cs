@@ -18,10 +18,10 @@ internal sealed class RebootRequestQueue
     internal static readonly TimeSpan Window = TimeSpan.FromMinutes(2);
 
     private readonly object _gate = new();
-    private (DateTimeOffset At, string Reason)? _anyPanel;
-    private readonly Dictionary<string, (DateTimeOffset At, string Reason)> _byPanel = new(StringComparer.Ordinal);
+    private (TimeSpan At, string Reason)? _anyPanel;
+    private readonly Dictionary<string, (TimeSpan At, string Reason)> _byPanel = new(StringComparer.Ordinal);
 
-    public void Add(string? serial, string reason, DateTimeOffset now)
+    public void Add(string? serial, string reason, TimeSpan now)
     {
         lock (_gate)
         {
@@ -31,7 +31,7 @@ internal sealed class RebootRequestQueue
     }
 
     /// <summary>Takes the request for <paramref name="deviceSerial"/> (a panel-specific one first), dropping expired ones.</summary>
-    public bool TryTake(string deviceSerial, DateTimeOffset now, Func<string, string, bool> sameTransport, out string reason)
+    public bool TryTake(string deviceSerial, TimeSpan now, Func<string, string, bool> sameTransport, out string reason)
     {
         reason = "";
         lock (_gate)
@@ -65,5 +65,5 @@ internal sealed class RebootRequestQueue
         }
     }
 
-    private static bool Expired(DateTimeOffset at, DateTimeOffset now) => now - at > Window;
+    private static bool Expired(TimeSpan at, TimeSpan now) => now - at > Window;
 }

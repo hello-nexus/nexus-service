@@ -23,6 +23,12 @@ public static class HotkeyRoutes
                 return Fail(HotkeyErrorCodes.IdMismatch, "id in body does not match path", 400);
             }
             body.Id = id;
+            // A client does not set the fields kept for a newer build; the stored binding's are carried over on save. Only the
+            // binding, its target and the target's action are cleared: the deck routes store an action tree as the client sent it,
+            // unknown members included, and a hotkey target's nested steps follow that same policy.
+            body.ExtensionData = null;
+            body.Target?.ExtensionData = null;
+            body.Target?.Action?.ExtensionData = null;
             if (HotkeyService.Validate(body) is { } error)
             {
                 return Fail(error.Code, error.Msg, 400);

@@ -201,7 +201,7 @@ public static class DeckConfigNavigation
             foreach (var chunk in ChunkRoot(trimmed, targetKeyCount, pageNav && pageIndex > 0, pageNav && pageIndex < lastPage))
             {
                 var fitted = chunk.Select(slot => FitSlot(slot, kind, targetKeyCount, depth: 0)).ToList();
-                outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials) });
+                outPages.Add(new DeckPage { Slots = PadTo(fitted, targetKeyCount), Dials = CopyDials(page.Dials), ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(page.ExtensionData) });
             }
         }
         // A goto target is an authored page index; once earlier pages split
@@ -215,7 +215,7 @@ public static class DeckConfigNavigation
         {
             outPages.Add(new DeckPage { Slots = PadTo(new List<DeckSlot>(), targetKeyCount) });
         }
-        return new DeckConfig { Pages = outPages, DefaultTitleStyle = presetDeck.DefaultTitleStyle };
+        return new DeckConfig { Pages = outPages, DefaultTitleStyle = presetDeck.DefaultTitleStyle, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(presetDeck.ExtensionData) };
     }
 
     private static List<DeckDial>? CopyDials(List<DeckDial>? dials) => dials is null ? null : new List<DeckDial>(dials);
@@ -393,7 +393,8 @@ public static class DeckConfigNavigation
             Title = slot.Title,
             Action = slot.Action,
             Auto = slot.Auto,
-            Folder = new DeckFolder { Slots = PadTo(limited, capacity), Dials = CopyDials(slot.Folder.Dials) },
+            Folder = new DeckFolder { Slots = PadTo(limited, capacity), Dials = CopyDials(slot.Folder.Dials), ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(slot.Folder.ExtensionData) },
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(slot.ExtensionData),
         };
     }
 

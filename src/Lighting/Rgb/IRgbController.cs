@@ -30,11 +30,13 @@ public interface IRgbController : IAsyncDisposable
     Task DisconnectAsync();
 
     /// <summary>
-    /// Returns once every frame already sent has been processed by the daemon, or
-    /// <paramref name="budget"/> elapses. Call after pushes stop and before killing
-    /// the daemon, so it is not killed mid-write to a device bus. Never throws.
+    /// Asks the daemon to finish the device writes it holds and exit. <paramref name="drainBudget"/> yields the
+    /// time the daemon itself may spend and is called right before the packet is written; <paramref name="ct"/> bounds
+    /// the wait for its answer. Freezes frame output first; the daemon drains the frames it already holds. A daemon that
+    /// cannot honor it answers <see cref="GracefulExitRequest.Unsupported"/>, after the frames written so far were ACKed.
     /// </summary>
-    Task QuiesceAsync(TimeSpan budget) => Task.CompletedTask;
+    Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default) =>
+        Task.FromResult(GracefulExitRequest.NotSent);
 
     /// <summary>Controller addresses in list order; touches no controller, so a controller stuck on its bus cannot stall it.</summary>
     Task<IReadOnlyList<int>> GetControllerAddressesAsync(CancellationToken ct = default);

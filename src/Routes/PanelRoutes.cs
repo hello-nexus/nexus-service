@@ -325,9 +325,10 @@ public static class PanelRoutes
                 AppJsonContext.Default.PanelDeviceListResponse);
         }).AllowPanel();
 
-        app.MapPost("/panel/devices", (PanelDeviceCreateBody? body, PanelDeviceRegistry registry, MultiplexHub hub) =>
+        app.MapPost("/panel/devices", (PanelDeviceCreateBody? body, HttpContext ctx, IServiceProvider sp, PanelDeviceRegistry registry, MultiplexHub hub) =>
         {
             var record = registry.Allocate(body?.DisplayName, body?.Capabilities);
+            Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordServed(ctx, sp);
             BroadcastDeviceChanged(hub, record.Id);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);
         }).AllowPanel();
@@ -337,7 +338,10 @@ public static class PanelRoutes
             var record = registry.Get(id);
             if (record is null)
             {
-                Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordMissing(ctx, sp, id);
+                if (Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordMissing(ctx, sp, id))
+                {
+                    ctx.Response.Headers[PanelSurfaces.SurfaceHeader] = PanelSurfaces.Q60;
+                }
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             }
             // Persisted layout if present, else the surface-specific
@@ -352,6 +356,7 @@ public static class PanelRoutes
                     record.Id);
             }
             registry.Touch(id);
+            Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordServed(ctx, sp);
             if (streams.SecondaryMonitorStates().TryGetValue(id, out var monitorState))
                 ApplyMonitorState(record, monitorState, streams);
             return Results.Json(record, AppJsonContext.Default.PanelDeviceRecord);

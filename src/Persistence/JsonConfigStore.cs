@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using Nexus.Service.Serialization;
@@ -31,6 +32,10 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
     private Timer? _flushTimer;
     private bool _dirty;
     private bool _disposed;
+    // True after a load that read less than the whole file: the previous version AtomicJsonFile kept is the last good
+    // one, so no write replaces it until a clean load, or until every section that failed to read has been replaced.
+    private volatile bool _freezeBackup;
+    private volatile bool _freezeEndsWithUnread;
 
     public JsonConfigStore()
     {
@@ -56,6 +61,8 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 return _cached;
             }
 
+            _freezeBackup = false;
+            _freezeEndsWithUnread = false;
             if (!File.Exists(SettingsPath))
             {
                 // A failed Replace can leave only the .bak behind; a fresh install has none and a factory reset deletes it before settings.json.
@@ -87,19 +94,20 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[nexus-service] settings.json unreadable: {ex.Message}");
+                // The last good .bak stays as it is while the defaults below are written over the file.
+                _freezeBackup = true;
                 // Preserve the unreadable file before overwriting it with
                 // defaults, so a single bad byte doesn't silently destroy the
                 // user's config with no recovery copy.
-                try
+                if (json is not null)
                 {
-                    var backup = SettingsPath + ".corrupt";
-                    File.Copy(SettingsPath, backup, overwrite: true);
-                    Console.Error.WriteLine($"[nexus-service] preserved corrupt settings at {backup}");
+                    LoadProblems.Report(SettingsPath, json, []);
                 }
-                catch { /* best-effort backup; never block startup on it */ }
                 // Only a document that failed to parse is replaced from the backup; an IO or migration failure may leave a valid newer file.
                 if (ex is UnparseableSettingsException && TryRecoverFromBackup(json))
                 {
+                    // The backup's content is now the file's, so only a section it could not read keeps the freeze.
+                    _freezeBackup = _freezeEndsWithUnread;
                     return _cached!;
                 }
                 Console.Error.WriteLine("[nexus-service] starting fresh");
@@ -123,31 +131,54 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
     }
 
     /// <summary>Deserializes and migrates <paramref name="json"/> into <c>_cached</c>, persisting when a migration changed it. Throws on unreadable JSON.</summary>
-    private void ParseAndMigrate(string json)
+    private void ParseAndMigrate(string json, bool report = true)
     {
+        var parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.NexusSettings)
+            ?? throw new UnparseableSettingsException(null);
+        _cached = parsed.Value;
+        if (parsed.Failures.Count > 0)
+        {
+            // Sections that did not read hold their defaults in memory and stay in the file as written until changed.
+            parsed.Value.Unread = UnreadSections.From(parsed.Failures);
+            _freezeBackup = true;
+            _freezeEndsWithUnread = parsed.Value.Unread is not null;
+            if (report)
+            {
+                LoadProblems.Report(SettingsPath, json, parsed.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList());
+            }
+            if (parsed.Failures.Any(f => f.Name == "diagnostics") && StoredNotificationsEnabled(json) is { } enabled)
+            {
+                parsed.Value.Diagnostics.Notifications.Enabled = enabled;
+            }
+        }
+        var doc = parsed.Value;
         try
         {
-            _cached = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
+            ApplyMigrations(doc, json, parsed.KeptJson);
         }
-        catch (JsonException ex)
+        finally
         {
-            throw new UnparseableSettingsException(ex);
+            doc.Unread?.EnsureBaselines(doc);
         }
-        if (_cached is null)
-        {
-            throw new UnparseableSettingsException(null);
-        }
+    }
+
+    private void ApplyMigrations(NexusSettings doc, string json, string keptJson)
+    {
         // Pre-pin per-device locks and fan locks fold into pins before
         // anything reads the document; a no-op once migrated.
-        var pinsMigrated = Nexus.Service.Lighting.PinMigration.Apply(_cached);
+        var pinsMigrated = Nexus.Service.Lighting.PinMigration.Apply(doc);
         // The master switch defaults on for a new install only; a stored file without the key was written when it defaulted off.
         if (!HasStoredNotificationsEnabled(json))
         {
-            _cached.Diagnostics.Notifications.Enabled = false;
+            doc.Diagnostics.Notifications.Enabled = false;
             pinsMigrated = true;
         }
         // Keyed on the file's own content rather than the schema version, so it runs once on any build.
-        if (Nexus.Service.Lighting.StrimerEffectsMigration.Apply(_cached, json))
+        if (Nexus.Service.Lighting.StrimerEffectsMigration.Apply(doc, keptJson))
+        {
+            pinsMigrated = true;
+        }
+        if (Nexus.Service.PerfOverlay.PerfOverlayNetworkMigration.Apply(doc.PerfOverlay))
         {
             pinsMigrated = true;
         }
@@ -155,19 +186,19 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         // version and would skip Migrate(), yet it is not a fresh install.
         if (!HasTopLevelSchemaVersion(json))
         {
-            _cached.FeaturesOnboardingCompleted = true;
-            Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMiceOn(_cached);
+            doc.FeaturesOnboardingCompleted = true;
+            Nexus.Service.Lighting.Rgb.OpenRgbGamepadDefaults.KeepMiceOn(doc);
             pinsMigrated = true;
         }
-        if (_cached.SchemaVersion < NexusSettings.CurrentSchemaVersion)
+        if (doc.SchemaVersion < NexusSettings.CurrentSchemaVersion)
         {
-            var preUsbMonitor = _cached.SchemaVersion < Nexus.Service.Panel.UsbMonitorPanelMigration.SchemaVersion;
+            var preUsbMonitor = doc.SchemaVersion < Nexus.Service.Panel.UsbMonitorPanelMigration.SchemaVersion;
             // Read before the fold: the rotation takes a stored legacy flag into account too.
-            var movesLayout = _cached.SchemaVersion < Nexus.Service.Panel.PanelLayoutSlotsMigration.SchemaVersion
-                && Nexus.Service.Panel.PanelLayoutSlotsMigration.WouldMove(_cached);
-            Migrate(_cached);
-            Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock(_cached);
-            if (preUsbMonitor && _cached.UsbMonitorPanelPairs is not null)
+            var movesLayout = doc.SchemaVersion < Nexus.Service.Panel.PanelLayoutSlotsMigration.SchemaVersion
+                && Nexus.Service.Panel.PanelLayoutSlotsMigration.WouldMove(doc);
+            Migrate(doc);
+            Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock(doc);
+            if (preUsbMonitor && doc.UsbMonitorPanelPairs is not null)
             {
                 // The v29 copy overwrites a USB device's look; keep the file it was read from, once.
                 try
@@ -199,18 +230,18 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                     Console.Error.WriteLine($"[nexus-service] could not keep the pre-v32 settings: {ex.Message}");
                 }
             }
-            Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.Ensure(_cached.Diagnostics, newInstall: false);
-            Persist(_cached);
+            Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.Ensure(doc.Diagnostics, newInstall: false);
+            Persist(doc);
         }
         else
         {
             var recovered = pinsMigrated;
             // Every load, not only on a version bump: a build without sensor alerts drops the list and keeps the schema version.
-            if (Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.Ensure(_cached.Diagnostics, newInstall: false))
+            if (Nexus.Service.Diagnostics.Alerts.BuiltInSensorRules.Ensure(doc.Diagnostics, newInstall: false))
             {
                 recovered = true;
             }
-            if (NeedsDeckModesRecovery(_cached))
+            if (NeedsDeckModesRecovery(doc))
             {
                 // A downgrade to a pre-deck-modes build (then a re-upgrade)
                 // leaves SchemaVersion already at 18 - the schema-gated
@@ -219,40 +250,40 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 // nothing hoisted into Presets/Instances. Recover
                 // independently of SchemaVersion whenever that exact
                 // stranded shape shows up.
-                Nexus.Service.Deck.DeckModesMigration.Apply(_cached);
+                Nexus.Service.Deck.DeckModesMigration.Apply(doc);
                 recovered = true;
             }
-            if (NormalizeDeckInstanceModes(_cached))
+            if (NormalizeDeckInstanceModes(doc))
             {
                 recovered = true;
             }
             // A downgrade to an older build can write the removed mode back at the current schema version.
-            if (Nexus.Service.Lighting.RemovedSyncModes.Apply(_cached.Lighting))
+            if (Nexus.Service.Lighting.RemovedSyncModes.Apply(doc.Lighting))
             {
                 recovered = true;
             }
             // Same for a retired simple-mode tile key; the slot shift is schema-gated and never repeats.
-            if (Nexus.Service.Lighting.SimplePatternMigration.Apply(_cached, shiftSlots: false))
+            if (Nexus.Service.Lighting.SimplePatternMigration.Apply(doc, shiftSlots: false))
             {
                 recovered = true;
             }
-            if (Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock(_cached))
+            if (Nexus.Service.Conflicts.ConflictWhitelistMigration.ReconcileBetaLock(doc))
             {
                 recovered = true;
             }
             // A downgrade to a pre-rotation build writes the flags back at the current schema version.
-            if (Nexus.Service.Panel.PanelRotationMigration.Apply(_cached))
+            if (Nexus.Service.Panel.PanelRotationMigration.Apply(doc))
             {
                 recovered = true;
             }
             // Same for a build that stored the strip's layout as one and dropped the marker.
-            if (Nexus.Service.Panel.PanelLayoutSlotsMigration.Apply(_cached))
+            if (Nexus.Service.Panel.PanelLayoutSlotsMigration.Apply(doc))
             {
                 recovered = true;
             }
             if (recovered)
             {
-                Persist(_cached);
+                Persist(doc);
             }
         }
     }
@@ -270,13 +301,14 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 return false;
             }
             var json = File.ReadAllText(backup);
-            if (JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings) is null)
+            if (TolerantJson.Parse(json, PersistenceJsonContext.Default.NexusSettings) is null)
             {
                 return false;
             }
             // No backup kept here: the Replace would otherwise overwrite the good .bak with the corrupt file.
             WriteAtomic(json, keepBackup: false);
-            ParseAndMigrate(json);
+            // The failure that sent the load here is already reported against settings.json; the backup's own bad sections are not a second one.
+            ParseAndMigrate(json, report: false);
             if (TryReadAuth(primaryJson) is { } auth)
             {
                 _cached!.Auth = auth;
@@ -291,6 +323,18 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             Console.Error.WriteLine($"[nexus-service] settings backup unusable: {ex.Message}");
             return false;
         }
+    }
+
+    /// <summary>The stored diagnostics.notifications.enabled when it is a boolean, read from the file's own text for a diagnostics section that did not deserialize.</summary>
+    private static bool? StoredNotificationsEnabled(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return TryGetIgnoreCase(doc.RootElement, "diagnostics", out var d)
+            && TryGetIgnoreCase(d, "notifications", out var n)
+            && TryGetIgnoreCase(n, "enabled", out var e)
+            && e.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? e.GetBoolean()
+                : null;
     }
 
     /// <summary>True when the document is not an object, or it stores diagnostics.notifications.enabled.</summary>
@@ -598,11 +642,13 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
     public void Reload()
     {
         lock (_lock)
-        { _cached = null; _dirty = false; }
+        { _cached = null; _dirty = false; _freezeBackup = false; _freezeEndsWithUnread = false; }
     }
 
     /// <summary>Force any pending debounced write to run now. Safe from any thread, but never from inside an Update mutator: it takes the write lock before the doc lock.</summary>
     public void FlushNow() => FlushPending();
+
+    public bool TryFlushNow() => FlushPending();
 
     private void ScheduleFlushLocked()
     {
@@ -614,7 +660,8 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         _flushTimer.Change(FlushDebounceMs, Timeout.Infinite);
     }
 
-    private void FlushPending()
+    /// <summary>True when nothing was left to write or the write landed.</summary>
+    private bool FlushPending()
     {
         // _writeLock admits one flusher at a time (they share settings.json.tmp)
         // and is taken BEFORE serializing, so a slower writer never lands an
@@ -627,9 +674,9 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             {
                 if (!_dirty || _cached is null)
                 {
-                    return;
+                    return true;
                 }
-                json = JsonSerializer.Serialize(_cached, PersistenceJsonContext.Default.NexusSettings);
+                json = Serialize(_cached);
                 _dirty = false;
             }
 
@@ -641,15 +688,28 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
                 // The next Update, FlushNow or Dispose retries the write.
                 lock (_lock)
                 { _dirty = true; }
+                return false;
             }
+            return true;
         }
     }
 
     private void Persist(NexusSettings doc)
     {
         // Synchronous write for Load-time defaults, migrations and recovery; runtime updates go through the debounced flush path.
-        var json = JsonSerializer.Serialize(doc, PersistenceJsonContext.Default.NexusSettings);
-        WriteAtomic(json);
+        WriteAtomic(Serialize(doc));
+    }
+
+    /// <summary>The document as file text, with sections this build could not read kept as they were; once the last one has been replaced the backup is free to rotate again.</summary>
+    private string Serialize(NexusSettings doc)
+    {
+        var json = PersistedJson.Serialize(doc);
+        if (_freezeEndsWithUnread && (doc.Unread?.Count ?? 0) == 0)
+        {
+            _freezeBackup = false;
+            _freezeEndsWithUnread = false;
+        }
+        return json;
     }
 
     private void WriteAtomic(string json, bool keepBackup = true)
@@ -663,7 +723,7 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
             // Restrict the temp file BEFORE the token-bearing JSON goes into it; the
             // rename then carries 0600 onto settings.json every write.
             NexusDataPaths.CreateRestricted(AtomicJsonFile.TempPathFor(SettingsPath));
-            AtomicJsonFile.Write(SettingsPath, json, keepBackup);
+            AtomicJsonFile.Write(SettingsPath, json, keepBackup && !_freezeBackup);
         }
     }
 

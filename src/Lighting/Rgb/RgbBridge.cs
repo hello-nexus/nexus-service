@@ -537,14 +537,44 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
-    internal static readonly TimeSpan LinuxQuiesceBudget = TimeSpan.FromSeconds(1.5);
+    /// <summary>
+    /// Longest the daemon gets, from the start of a stop, to finish its pending device writes and exit
+    /// before it is killed. A caller with a hard cap of its own gets less: <see cref="DaemonStopBudget"/>
+    /// derives that from what a missed deadline still costs.
+    /// </summary>
+    internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(750);
+    // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
+    internal static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
+    // The least budget worth sending; the daemon's own floor is the same.
+    internal static readonly TimeSpan DaemonDrainFloor = TimeSpan.FromMilliseconds(50);
     // Covers the stop task's other steps: waiting for a deferred spawn, the process kill and the socket close.
-    private static readonly TimeSpan LinuxStopTaskSlack = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan StopTaskSlack = TimeSpan.FromSeconds(4);
 
     /// <summary>
-    /// Take the bridge offline: disconnect from the SDK server and hard-kill the
-    /// subprocess. Nothing is written to hardware here - a caller that needs the
-    /// devices dark awaits <see cref="BlackoutAsync"/> first.
+    /// Stops the daemon so the device writes it already holds still reach the hardware: freeze frame
+    /// output and ask it to drain the frames it holds, finish its controller writes and exit; it is killed
+    /// only if it has not exited by <see cref="DaemonExitDeadline"/>. Waiting for the frames' ACKs first would
+    /// spend the budget on a controller whose write blocks the daemon's packet handler. Never throws.
+    /// </summary>
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonAsync(bool graceful = true, TimeSpan? deadline = null)
+    {
+        // A caller with a hard cap of its own passes what is left of it, so the sequence fits whatever the daemon does.
+        var limit = deadline is { } d && d < DaemonExitDeadline ? d : DaemonExitDeadline;
+        var started = Stopwatch.StartNew();
+        return _proc.StopGracefulAsync(!graceful ? null : ct =>
+            _controller.RequestGracefulExitAsync(() =>
+            {
+                // Evaluated right before the packet is written, so the send lock and a busy client thread
+                // have already taken their share of the deadline.
+                var budget = limit - started.Elapsed - DaemonExitMargin;
+                return budget > DaemonDrainFloor ? budget : DaemonDrainFloor;
+            }, ct), limit);
+    }
+
+    /// <summary>
+    /// Take the bridge offline: disconnect from the SDK server and stop the
+    /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware here - a caller
+    /// that needs the devices dark awaits <see cref="BlackoutAsync"/> first.
     /// </summary>
     public void Deactivate()
     {
@@ -610,16 +640,10 @@ public sealed class RgbBridge : IDisposable
                 { await pendingStart.ConfigureAwait(false); }
                 catch { }
             }
-            // OpenRGB drives DIMM RGB over the SMBus shared with SPD hubs and PMICs;
-            // let the last queued frame land before the kill can cut a transaction.
-            if (OperatingSystem.IsLinux())
-            {
-                try
-                { await _controller.QuiesceAsync(LinuxQuiesceBudget).ConfigureAwait(false); }
-                catch { }
-            }
-            // Kill before disconnect: the kill is what frees a request parked on a silent daemon.
-            _proc.Stop();
+            // OpenRGB drives DIMM RGB over the SMBus shared with SPD hubs and PMICs; the last
+            // queued frame must land before the daemon goes, or a kill can cut a transaction.
+            // Stop before disconnect: the exit (or the kill behind its deadline) is what frees a request parked on a silent daemon.
+            await StopDaemonAsync().ConfigureAwait(false);
             try
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
@@ -1460,7 +1484,8 @@ public sealed class RgbBridge : IDisposable
         Interlocked.Exchange(ref _daemonFailures, 0);
         _ = Task.Run(async () =>
         {
-            _proc.Stop();
+            // A daemon that is wedged, or whose devices just re-enumerated after sleep, has no writes worth waiting for.
+            await StopDaemonAsync(graceful: reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume")).ConfigureAwait(false);
             try
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
@@ -3827,11 +3852,8 @@ public sealed class RgbBridge : IDisposable
             _disposed = true;
         }
         Deactivate();
-        // The process exits right after disposal; without the join the quiesce and the kill race it.
-        if (OperatingSystem.IsLinux())
-        {
-            AwaitShutdown(LinuxQuiesceBudget + LinuxStopTaskSlack);
-        }
+        // The process exits right after disposal; without the join the drain and the kill race it.
+        AwaitShutdown(DaemonExitDeadline + StopTaskSlack);
     }
 }
 

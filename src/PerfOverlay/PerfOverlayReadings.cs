@@ -119,12 +119,13 @@ public static class PerfOverlayReadings
         };
     }
 
-    /// <summary>A hardware sensor's reading in its display unit (throughput in MB/s); null when it is not finite.</summary>
+    /// <summary>A hardware sensor's reading in its display unit (Throughput and Rate, both B/s, in MB/s); null when it is not finite.</summary>
     public static double? SensorValue(HardwareSensor sensor)
     {
         var v = Finite(sensor.Value);
         if (v is null) return null;
-        return string.Equals(sensor.Type, "Throughput", StringComparison.OrdinalIgnoreCase) ? v / 1_000_000.0 : v;
+        var bytesPerSecond = string.Equals(sensor.Type, "Throughput", StringComparison.OrdinalIgnoreCase) || string.Equals(sensor.Type, "Rate", StringComparison.OrdinalIgnoreCase);
+        return bytesPerSecond ? v / 1_000_000.0 : v;
     }
 
     /// <summary>Per-core load in percent, one entry per physical core in sensor order; an SMT core's thread loads ("CPU Core #N Thread #M") collapse to the busiest.</summary>
