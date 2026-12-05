@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace Nexus.Service.Panel.Streams;
@@ -42,7 +43,7 @@ public readonly record struct WidgetTileRect(double X, double Y, double Width, d
 /// What one capture learns from the page and the host besides pixels. The page identifies itself with
 /// <see cref="CaptureId"/>, so its readiness, errors and attempted host actions are scoped to this capture.
 /// </summary>
-public sealed class WidgetCaptureSignal
+public sealed partial class WidgetCaptureSignal
 {
     private const int MaxMessageChars = 1000;
     private const int MaxErrors = 5;
@@ -128,6 +129,18 @@ public sealed class WidgetCaptureSignal
             var list = contract ? _contract : _errors;
             var text = message.Length > MaxMessageChars ? message[..MaxMessageChars] : message;
             if (list.Exists(e => e.Kind == kind && e.Message == text && e.Line == line)) return;
+            if (contract)
+            {
+                // The static check names the source line in the text and the host's tree check cannot, so the same issue arrives in
+                // two spellings. One is kept, and it is the one with the line.
+                var bare = WithoutLine(text);
+                var twin = list.FindIndex(e => WithoutLine(e.Message) == bare);
+                if (twin >= 0)
+                {
+                    if (!LineMark().IsMatch(list[twin].Message) && LineMark().IsMatch(text)) list[twin] = new WidgetCaptureError(kind, text, line);
+                    return;
+                }
+            }
             if (contract && text.StartsWith(UnavailablePrefix, StringComparison.Ordinal))
             {
                 if (list.Count(e => e.Message.StartsWith(UnavailablePrefix, StringComparison.Ordinal)) < MaxUnavailableNotes) list.Add(new WidgetCaptureError(kind, text, line));
@@ -142,6 +155,11 @@ public sealed class WidgetCaptureSignal
             list.Add(new WidgetCaptureError(kind, text, line));
         }
     }
+
+    [GeneratedRegex(@" \(line \d+\)")]
+    private static partial Regex LineMark();
+
+    private static string WithoutLine(string text) => LineMark().Replace(text, "");
 
     public void NoteAttempted(string action)
     {
