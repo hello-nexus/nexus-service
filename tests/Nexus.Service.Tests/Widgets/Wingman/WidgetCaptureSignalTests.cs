@@ -161,6 +161,23 @@ public sealed class WidgetCaptureSignalTests
         Assert.DoesNotContain(signal.Errors(), e => e.Kind == "contract-issue");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void One_issue_reported_with_and_without_its_line_is_kept_once_with_the_line(bool lineFirst)
+    {
+        var signal = NewSignals().Start();
+        const string withLine = "Stack basis expects a string, got 0 (line 13) [bad-type]. Fix: write it as a string";
+        const string without = "Stack basis expects a string, got 0 [bad-type]. Fix: write it as a string";
+
+        signal.AddError("contract-issue", lineFirst ? withLine : without, null);
+        signal.AddError("contract-issue", lineFirst ? without : withLine, null);
+
+        var kept = Assert.Single(signal.ContractIssues());
+        Assert.Equal(withLine, kept.Message);
+        Assert.Equal(0, signal.DroppedContractIssues);
+    }
+
     [Fact]
     public void A_note_that_a_check_did_not_run_is_kept_however_many_findings_came_first()
     {
