@@ -1051,7 +1051,25 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     private static readonly string EmptyMediaTag = MediaTag("");
     // The media item pinned devices play, loaded off the engine thread and
     // published by reference swap. Null when no media pin exists.
-    private sealed record PinnedMedia(string Id, string Tag, int Width, int Height, int Fps, byte[]? Frames);
+    private sealed record PinnedMedia(string Id, string Tag, int Width, int Height, int Fps, byte[]? Frames, long AnchorMs = 0);
+    // Start of the item playing now, shared by global Media and every media pin so they stay in step.
+    private sealed record MediaAnchor(string Id, long Ms);
+    private volatile MediaAnchor _mediaAnchor = new("", 0);
+
+    // The anchor of an item already playing is kept; a different item starts now.
+    private long AnchorFor(string id, bool restart)
+    {
+        lock (_mediaLoadLock)
+        {
+            var cur = _mediaAnchor;
+            if (restart || cur.Id != id)
+            {
+                cur = new MediaAnchor(id, System.DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                _mediaAnchor = cur;
+            }
+            return cur.Ms;
+        }
+    }
     private volatile PinnedMedia? _pinnedMedia;
 
     private IScreenFrameSource? ScreenSource() => _sharedSource is null ? _frameSource : _sharedSource.CreateHandle();
@@ -1181,7 +1199,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     }
 
     // The loaded flag changes the tag when a retried load succeeds for the same id.
-    private static string MediaTag(string id, bool loaded = false) => "md|" + id + (loaded ? "|1" : "");
+    private static string MediaTag(string id, bool loaded = false, long anchorMs = 0) => "md|" + id + (loaded ? "|1|" + anchorMs : "");
 
     private readonly object _mediaLoadLock = new();
     private long _mediaSeq;
@@ -1211,7 +1229,8 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
                 _pinnedMedia = null;
                 return;
             }
-            if (_pinnedMedia is { } current && current.Id == id && (current.Frames is not null || id.Length == 0))
+            var anchorMs = AnchorFor(id, restart: false);
+            if (_pinnedMedia is { } current && current.Id == id && (current.Frames is not null ? current.AnchorMs == anchorMs : id.Length == 0))
             {
                 return;
             }
@@ -1234,7 +1253,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
             }
             _pinnedMedia = frames is null || item is null
                 ? new PinnedMedia(id, MediaTag(id), 0, 0, 0, null)
-                : new PinnedMedia(id, MediaTag(id, loaded: true), item.Width, item.Height, item.Fps, frames);
+                : new PinnedMedia(id, MediaTag(id, loaded: true, anchorMs), item.Width, item.Height, item.Fps, frames, anchorMs);
         }
     }
 
@@ -1324,7 +1343,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
         _builtMediaTag = tag;
         if (snapshot?.Frames is { } frames)
         {
-            return new MediaFramesEffect(frames, snapshot.Width, snapshot.Height, snapshot.Fps, _mediaPP);
+            return new MediaFramesEffect(frames, snapshot.Width, snapshot.Height, snapshot.Fps, _mediaPP, snapshot.AnchorMs);
         }
         return new Engine.Effects.BlackEffect();
     }
@@ -1889,7 +1908,8 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
         }
 
         // Reads frames.bin, so it is built before the gate is taken.
-        var effect = new MediaFramesEffect(framesPath, item.Width, item.Height, item.Fps, _mediaPP);
+        var anchorMs = AnchorFor(mediaId, restart: true);
+        var effect = new MediaFramesEffect(framesPath, item.Width, item.Height, item.Fps, _mediaPP, anchorMs);
         lock (_animateGate)
         {
             EnsureRgbActive();

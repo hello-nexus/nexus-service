@@ -194,18 +194,82 @@ public class LightingEngineRenderAheadPinTests
         Assert.False(rig.Can("d-1"));
     }
 
-    [Theory]
-    [InlineData(DevicePinKinds.Mirror)]
-    [InlineData(DevicePinKinds.Media)]
-    public async Task Mirror_and_media_pins_force_live(string kind)
+    [Fact]
+    public async Task A_mirror_pin_forces_live()
     {
         using var rig = new Rig(new RampEffect());
-        rig.Pins.Set("d-0", Pin(kind));
+        rig.Pins.Set("d-0", Pin(DevicePinKinds.Mirror));
         Assert.True(await rig.RollsEventually("d-1"));
         await rig.WaitFrames(40);
         Assert.False(rig.Can("d-0"));
         Assert.False(rig.Can("d-0", "d-1"));
         Assert.True(rig.Can("d-1"));
+    }
+
+    // Frame i is a uniform red of i * 30, so the red channel names the frame a sample came from.
+    private static MediaFramesEffect Clip(PostProcessState? pp = null, int fps = 1000, int frames = 8)
+    {
+        var data = new byte[frames * 12];
+        for (var f = 0; f < frames; f++)
+        {
+            for (var p = 0; p < 4; p++)
+            {
+                data[f * 12 + p * 3] = (byte)(f * 30);
+            }
+        }
+        return new MediaFramesEffect(data, 2, 2, fps, pp, 0);
+    }
+
+    [Fact]
+    public async Task An_animated_media_pin_rolls_and_each_tick_matches_the_live_render()
+    {
+        using var rig = new Rig(new RampEffect());
+        var clip = Clip();
+        rig.Build = key => key == LightingEngine.MediaPinKey ? clip : new TickRedEffect();
+        rig.Pins.Set("d-0", Pin(DevicePinKinds.Media));
+        rig.Pins.Set("d-1", Pin(DevicePinKinds.Media));
+        var ticks = new long[] { 3, 4, 13 };
+        var frames = await rig.Window(ticks, "d-0", "d-1");
+        var live = new CanvasBuffer(2, 2);
+        for (var i = 0; i < ticks.Length; i++)
+        {
+            clip.RenderFrame(live, ticks[i]);
+            Assert.Equal((byte)(clip.FrameIndexAt(ticks[i]) * 30), Led(frames[i][0], 0)[0]);
+            Assert.Equal(Led(frames[i][0], 0), Led(frames[i][1], 0));
+        }
+        Assert.NotEqual(Led(frames[0][0], 0), Led(frames[1][0], 0));
+    }
+
+    [Fact]
+    public async Task A_single_frame_or_zero_fps_media_pin_stays_live()
+    {
+        using var rig = new Rig(new RampEffect(), anchor: false);
+        rig.Build = _ => Clip(frames: 1);
+        rig.Pins.Set("d-0", Pin(DevicePinKinds.Media));
+        await rig.WaitFrames(40);
+        Assert.False(rig.Can("d-0"));
+        rig.Build = _ => Clip(fps: 0);
+        rig.Tag = "zero";
+        await rig.WaitFrames(40);
+        Assert.False(rig.Can("d-0"));
+    }
+
+    [Fact]
+    public async Task A_new_media_item_or_a_post_process_change_settles_before_rolling_again()
+    {
+        using var rig = new Rig(new RampEffect());
+        var pp = new PostProcessState();
+        rig.Build = key => key == LightingEngine.MediaPinKey ? Clip(pp) : new TickRedEffect();
+        rig.Pins.Set("d-0", Pin(DevicePinKinds.Media));
+        Assert.True(await rig.RollsEventually("d-0"));
+
+        pp.Set(10f, 0f, 1f, 1f, false, false);
+        Assert.True(await rig.BecomesFalse("d-0"));
+        Assert.True(await rig.RollsEventually("d-0"));
+
+        rig.Tag = "next-item";
+        Assert.True(await rig.BecomesFalse("d-0"));
+        Assert.True(await rig.RollsEventually("d-0"));
     }
 
     [Fact]

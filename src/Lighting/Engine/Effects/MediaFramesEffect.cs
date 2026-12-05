@@ -67,6 +67,9 @@ public sealed class MediaFramesEffect : IClockOnlyEffect
         canvas.ApplyPostProcess(_postProcess);
     }
 
+    /// <summary>Start of the loop (Unix ms, the engine clock).</summary>
+    public double AnchorMs => _anchorMs;
+
     /// <summary>True when the item loops through more than one frame at a positive rate.</summary>
     public bool IsAnimated => _frameCount > 1 && _frameDurationMs > 0;
 

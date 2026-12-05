@@ -138,9 +138,9 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         TickLoop(settings, id, ids);
     }
 
-    /// <summary>A media clip rarely repeats on the ring's loop grid, so a ring that follows a media global streams it live instead of looping a fitted excerpt.</summary>
+    /// <summary>A media clip rarely repeats on the ring's loop grid, so a ring that shows media, pinned or global, streams it live instead of looping a fitted excerpt.</summary>
     internal static bool RollsAhead(LightingEngine engine, string[] ids) =>
-        (engine.CurrentEffect is not Engine.Effects.MediaFramesEffect || !engine.NeedsGlobal(ids)) && engine.CanRenderAhead(ids);
+        !engine.ShowsMedia(ids) && engine.CanRenderAhead(ids);
 
     private void TickLive(NexusSettings settings, string id)
     {

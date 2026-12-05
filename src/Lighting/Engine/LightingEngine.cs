@@ -1422,8 +1422,23 @@ public sealed partial class LightingEngine : IDisposable
                     usesGlobal = true;
                 }
                 break;
-            case Nexus.Service.Persistence.DevicePinKinds.Mirror:
             case Nexus.Service.Persistence.DevicePinKinds.Media:
+                if (string.Equals(active.Name, MediaEffectName, StringComparison.Ordinal))
+                {
+                    usesGlobal = true;
+                }
+                else if (_pinRenders.TryGetValue(MediaPinKey, out var mediaRender) && PinSourceRendering(mediaRender, out var mediaFx))
+                {
+                    ok = IsTimePure(mediaFx);
+                    animates = ok && mediaFx is Effects.MediaFramesEffect { IsAnimated: true };
+                    renderSig = HashCode.Combine(mediaRender.Tag, ok, (mediaFx as Effects.MediaFramesEffect)?.ParamsSignature);
+                }
+                else
+                {
+                    ok = false;
+                }
+                break;
+            case Nexus.Service.Persistence.DevicePinKinds.Mirror:
                 ok = false;
                 break;
         }
@@ -1547,6 +1562,23 @@ public sealed partial class LightingEngine : IDisposable
             if (s.Sig == 0) n++;
         }
         return n;
+    }
+
+    // True when any requested zone shows a media item: pinned to media, or following a media global.
+    internal bool ShowsMedia(string[] ids)
+    {
+        var pins = Pins?.Snapshot();
+        if (pins is not null)
+        {
+            foreach (var id in ids)
+            {
+                if (pins.TryGetValue(id, out var pin) && pin.Kind == Nexus.Service.Persistence.DevicePinKinds.Media)
+                {
+                    return true;
+                }
+            }
+        }
+        return CurrentEffect is Effects.MediaFramesEffect && NeedsGlobal(ids);
     }
 
     // True when any requested zone follows the global canvas.
@@ -1823,13 +1855,14 @@ public sealed partial class LightingEngine : IDisposable
         key = "";
         fx = null;
         if (!pins.TryGetValue(dev.Id, out var pin)
-            || pin.Kind != Nexus.Service.Persistence.DevicePinKinds.Animate
-            || string.IsNullOrEmpty(pin.Effect))
+            || !(pin.Kind == Nexus.Service.Persistence.DevicePinKinds.Media
+                || (pin.Kind == Nexus.Service.Persistence.DevicePinKinds.Animate && !string.IsNullOrEmpty(pin.Effect))))
         {
             return AheadPinKind.Base;
         }
         key = PinRenderKey(pin)!;
-        if (string.Equals(active.Name, key, StringComparison.Ordinal))
+        var shared = key == MediaPinKey ? MediaEffectName : key;
+        if (string.Equals(active.Name, shared, StringComparison.Ordinal))
         {
             return AheadPinKind.FollowActive;
         }

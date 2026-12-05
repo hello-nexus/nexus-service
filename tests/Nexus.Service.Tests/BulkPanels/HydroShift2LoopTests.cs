@@ -244,4 +244,39 @@ public class HydroShift2LoopTests
         Assert.False(engine.NeedsGlobal(ids));
         Assert.True(HydroShift2LightingFrameWriter.RollsAhead(engine, ids));
     }
+
+    [Fact]
+    public async Task A_ring_pinned_to_media_stays_live_under_a_clock_only_global_and_not_when_pinned_elsewhere()
+    {
+        var id = HydroShift2LightingDeviceProvider.RingZoneId;
+        var pins = new DevicePinTracker();
+        using var engine = new Nexus.Service.Lighting.Engine.LightingEngine
+        {
+            Pins = pins,
+            FrameIntervalMs = 10,
+            PinLookTag = _ => "t",
+            PinEffectFactory = (key, _) => key == Nexus.Service.Lighting.Engine.LightingEngine.MediaPinKey
+                ? new Nexus.Service.Lighting.Engine.Effects.MediaFramesEffect(new byte[5 * 12], 2, 2, 10, null, 0)
+                : new PinnedClock(),
+        };
+        engine.UpdateDevices(new[] { new Nexus.Service.Lighting.Engine.DeviceFrame(0, id, 4, x: 0, y: 100) });
+        engine.SetEffect(new PinnedClock());
+        pins.Set(id, new DevicePin { Kind = DevicePinKinds.Media });
+        var ids = new[] { id };
+        var end = Environment.TickCount64 + 5000;
+        while (!engine.CanRenderAhead(ids) && Environment.TickCount64 < end)
+        {
+            await Task.Delay(10);
+        }
+        Assert.True(engine.CanRenderAhead(ids));
+        Assert.False(HydroShift2LightingFrameWriter.RollsAhead(engine, ids));
+
+        pins.Set(id, new DevicePin { Kind = DevicePinKinds.Animate, Effect = "plasma" });
+        end = Environment.TickCount64 + 5000;
+        while (!HydroShift2LightingFrameWriter.RollsAhead(engine, ids) && Environment.TickCount64 < end)
+        {
+            await Task.Delay(10);
+        }
+        Assert.True(HydroShift2LightingFrameWriter.RollsAhead(engine, ids));
+    }
 }
