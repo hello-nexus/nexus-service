@@ -21,8 +21,8 @@ namespace Nexus.Service.Widgets.AppActions;
 /// </summary>
 public static class FpsActions
 {
-    private const int MinLimit = 1;
-    private const int MaxLimit = 500;
+    private const int MinLimit = FpsRoutes.MinSessionsOverviewLimit;
+    private const int MaxLimit = FpsRoutes.MaxSessionsOverviewLimit;
 
     public static void RegisterAll(AppActionRegistry registry)
     {
@@ -36,7 +36,7 @@ public static class FpsActions
                 dto.Fps = Math.Round(fps, 1);
             }
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppFpsCurrentDto));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("fps.sessions", (services, args, _) =>
         {
@@ -70,7 +70,7 @@ public static class FpsActions
                 }).ToList(),
             };
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppFpsSessionsDto));
-        });
+        }, AppActionTier.Phone);
     }
 
     /// <summary>A JSON number that is finite, whole and not negative, within the range a timestamp or count can hold exactly.</summary>

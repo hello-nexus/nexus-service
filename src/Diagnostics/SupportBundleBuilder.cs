@@ -210,6 +210,11 @@ public static class SupportBundleBuilder
         var json = JsonSerializer.Serialize(settings, PersistenceJsonContext.Default.NexusSettings);
         var copy = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings) ?? new NexusSettings();
         const string blank = "<redacted>";
+        // The key that derives the device ids apps see; with it an id could be matched back to hardware.
+        if (copy.AppDeviceIdKey.Length > 0)
+        {
+            copy.AppDeviceIdKey = blank;
+        }
         if (copy.Auth is not null)
         {
             copy.Auth.Token = blank;

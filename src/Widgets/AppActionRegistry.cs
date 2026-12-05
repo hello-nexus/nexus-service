@@ -18,20 +18,36 @@ namespace Nexus.Service.Widgets;
 ///  2. Decouples host endpoint paths from the SDK contract, so renaming
 ///     a host path (e.g. <c>/displays</c>) doesn't break widgets.
 /// </summary>
+/// <summary>
+/// Which callers may run an action, taken from the tier of the route the action reuses: <see cref="Phone"/> when that
+/// route is reachable by a paired phone (it carries AllowPanel), <see cref="DesktopOnly"/> when it is not (no AllowPanel,
+/// or loopback only). A phone is any caller authenticated as a phone session: LAN, relay or the wired phone tunnel.
+/// </summary>
+public enum AppActionTier { DesktopOnly, Phone }
+
 public sealed class AppActionRegistry
 {
     private readonly Dictionary<string, ActionHandler> _handlers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AppActionTier> _tiers = new(StringComparer.Ordinal);
 
     public delegate Task<JsonElement?> ActionHandler(
         IServiceProvider services,
         Dictionary<string, JsonElement>? args,
         CancellationToken ct);
 
-    public void Register(string action, ActionHandler handler)
+    /// <summary>
+    /// Registers an action. <paramref name="tier"/> says who may run it and defaults to desktop only: an action opts in to
+    /// phone callers by naming the tier of the route it reuses, so a new action never reaches a phone by omission.
+    /// </summary>
+    public void Register(string action, ActionHandler handler, AppActionTier tier = AppActionTier.DesktopOnly)
     {
         if (string.IsNullOrWhiteSpace(action)) return;
         _handlers[action] = handler;
+        _tiers[action] = tier;
     }
+
+    /// <summary>The tier an action was registered with; an unknown action reads as desktop only.</summary>
+    public AppActionTier TierOf(string action) => _tiers.TryGetValue(action, out var tier) ? tier : AppActionTier.DesktopOnly;
 
     public bool TryGet(string action, out ActionHandler handler)
     {

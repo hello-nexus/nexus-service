@@ -24,13 +24,13 @@ public static class ObsActions
     public static void RegisterAll(AppActionRegistry registry)
     {
         registry.Register("obs.status", async (services, _, ct) =>
-            ToElement(Project(await services.GetRequiredService<IObsProvider>().GetStatusAsync(ct)), AppJsonContext.Default.AppObsStatusDto));
+            ToElement(Project(await services.GetRequiredService<IObsProvider>().GetStatusAsync(ct)), AppJsonContext.Default.AppObsStatusDto), AppActionTier.Phone);
 
         registry.Register("obs.toggleRecording", async (services, _, ct) =>
-            Write(await services.GetRequiredService<IObsProvider>().ToggleRecordingAsync(ct)));
+            Write(await services.GetRequiredService<IObsProvider>().ToggleRecordingAsync(ct)), AppActionTier.Phone);
 
         registry.Register("obs.toggleStreaming", async (services, _, ct) =>
-            Write(await services.GetRequiredService<IObsProvider>().ToggleStreamingAsync(ct)));
+            Write(await services.GetRequiredService<IObsProvider>().ToggleStreamingAsync(ct)), AppActionTier.Phone);
 
         registry.Register("obs.setScene", async (services, args, ct) =>
         {
@@ -55,7 +55,7 @@ public static class ObsActions
                 return Write(false, "unknown scene", Project(status));
             }
             return Write(await obs.SetSceneAsync(name, ct));
-        });
+        }, AppActionTier.Phone);
     }
 
     private static AppObsStatusDto Project(ObsStatusResponse r) => new()

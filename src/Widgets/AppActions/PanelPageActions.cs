@@ -24,8 +24,6 @@ namespace Nexus.Service.Widgets.AppActions;
 public static class PanelPageActions
 {
     internal const string DeckIdKind = "streamdeck";
-    internal const string LocalArg = "__local";
-    internal const string LocalOnlyMessage = "Stream Deck pages can only be changed from this PC";
 
     public static void RegisterAll(AppActionRegistry registry)
     {
@@ -74,26 +72,27 @@ public static class PanelPageActions
 
         registry.Register("streamdeck.pages", (services, args, _) =>
         {
-            if (Bool(args, LocalArg) != true)
-            {
-                return Task.FromResult<JsonElement?>(Ack(false, LocalOnlyMessage));
-            }
             var worker = services.GetService<StreamDeckConnectionWorker>();
             var dto = new AppDecksDto();
             if (worker is not null)
             {
                 var ids = services.GetRequiredService<AppDeviceIds>();
                 var decks = services.GetRequiredService<IConfigStore>().Load().StreamDeck.Decks;
-                var connected = worker.Surfaces.Values.ToDictionary(s => s.Serial, s => s, StringComparer.OrdinalIgnoreCase);
+                // The first surface of a serial stands, as KnownSerials and /streamdeck/decks treat a repeat.
+                var connected = new Dictionary<string, IStreamDeckSurface>(StringComparer.OrdinalIgnoreCase);
+                foreach (var surface in worker.Surfaces.Values)
+                {
+                    connected.TryAdd(surface.Serial, surface);
+                }
                 foreach (var serial in KnownSerials(worker, services))
                 {
                     decks.TryGetValue(serial, out var saved);
-                    connected.TryGetValue(serial, out var surface);
+                    connected.TryGetValue(serial, out var live);
                     dto.Decks.Add(new AppDeckDto
                     {
                         Id = ids.ToOpaque(DeckIdKind, serial),
-                        Name = !string.IsNullOrEmpty(saved?.Name) ? saved!.Name : surface?.Model.DisplayName ?? StreamDeckModels.ByProductId(saved?.ProductId ?? 0)?.DisplayName ?? "",
-                        Connected = surface?.IsConnected ?? false,
+                        Name = !string.IsNullOrEmpty(saved?.Name) ? saved!.Name : live?.Model.DisplayName ?? StreamDeckModels.ByProductId(saved?.ProductId ?? 0)?.DisplayName ?? "",
+                        Connected = live?.IsConnected ?? false,
                         Page = worker.GetCurrentPage(serial),
                         PageCount = worker.GetPageCount(serial),
                     });
@@ -104,10 +103,6 @@ public static class PanelPageActions
 
         registry.Register("streamdeck.setPage", (services, args, _) =>
         {
-            if (Bool(args, LocalArg) != true)
-            {
-                return Task.FromResult<JsonElement?>(Ack(false, LocalOnlyMessage));
-            }
             var id = Str(args, "deck");
             if (string.IsNullOrEmpty(id))
             {

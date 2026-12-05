@@ -65,11 +65,7 @@ public sealed class PanelPageActionsTests : IDisposable
 
     public void Dispose() => _worker.Dispose();
 
-    private static string WithLocal(string args, bool local) =>
-        args.TrimEnd('}') + (args.Length > 2 ? "," : "") + $"\"__local\":{(local ? "true" : "false")}}}";
-
-    private Task<System.Text.Json.JsonElement?> AsLocal(string action, string args) =>
-        Call(_registry, _services, action, WithLocal(args, true));
+    private Task<System.Text.Json.JsonElement?> AsLocal(string action, string args) => Call(_registry, _services, action, args);
 
     private async Task<string> DeckId()
     {
@@ -190,21 +186,5 @@ public sealed class PanelPageActionsTests : IDisposable
         var result = await AsLocal("streamdeck.setPage", $"{{\"deck\":\"{Serial}\",\"page\":1}}");
 
         Assert.Equal("unknown deck", result!.Value.GetProperty("message").GetString());
-    }
-
-    [Theory]
-    [InlineData("streamdeck.pages", "{}")]
-    [InlineData("streamdeck.setPage", "{\"deck\":\"x\",\"page\":1}")]
-    public async Task Deck_actions_answer_only_a_caller_on_this_pc_like_the_routes_they_mirror(string action, string args)
-    {
-        var withoutFlag = await Call(_registry, _services, action, args);
-        var notLocal = await Call(_registry, _services, action, WithLocal(args, false));
-
-        foreach (var result in new[] { withoutFlag, notLocal })
-        {
-            Assert.False(result!.Value.GetProperty("ok").GetBoolean());
-            Assert.Equal("Stream Deck pages can only be changed from this PC", result.Value.GetProperty("message").GetString());
-        }
-        Assert.Equal(0, _worker.GetCurrentPage(Serial));
     }
 }

@@ -53,7 +53,7 @@ public static class LightingEffectActions
             var json = JsonSerializer.Serialize(new AppLightingEffectsDto { Effects = all }, AppJsonContext.Default.AppLightingEffectsDto);
             using var doc = JsonDocument.Parse(json);
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("lighting.setEffect", (services, args, _) =>
         {
@@ -115,7 +115,7 @@ public static class LightingEffectActions
             l.StartAnimate(start);
             BroadcastLighting(services);
             return Task.FromResult<JsonElement?>(Ack(true, applied: key));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("lighting.presets", (services, _, _) =>
         {
@@ -128,7 +128,7 @@ public static class LightingEffectActions
             var json = JsonSerializer.Serialize(dto, AppJsonContext.Default.AppLightingPresetsDto);
             using var doc = JsonDocument.Parse(json);
             return Task.FromResult<JsonElement?>(doc.RootElement.Clone());
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("lighting.applyPreset", (services, args, _) =>
         {
@@ -159,7 +159,7 @@ public static class LightingEffectActions
                 services.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
                 services.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>());
             return Task.FromResult<JsonElement?>(activated ? Ack(true, applied: id) : Ack(false, "unknown preset"));
-        });
+        }, AppActionTier.Phone);
     }
 
     /// <summary>Built-in effect keys are lowercase; a custom key matches exactly as stored. Same

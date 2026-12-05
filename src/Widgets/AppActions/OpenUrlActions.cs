@@ -68,7 +68,7 @@ public static partial class OpenUrlActions
             return opened.Error
                 ? AppActionHelpers.Ack(false, "failed to open url")
                 : AppActionHelpers.Ack(true);
-        });
+        }, AppActionTier.Phone);
     }
 
     public static IReadOnlyList<string> AllActions => new[] { "system.openUrl" };

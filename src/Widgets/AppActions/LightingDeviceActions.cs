@@ -50,7 +50,7 @@ public static class LightingDeviceActions
                 }
             }
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppLightingDevicesDto));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("lighting.setDevicePower", (services, args, _) =>
         {
@@ -64,7 +64,7 @@ public static class LightingDeviceActions
                 DevicesRoutes.SetDevicePower(ld, store, raw, on.Value);
                 return on.Value ? "on" : "off";
             }));
-        });
+        }, AppActionTier.Phone);
 
         registry.Register("lighting.setDeviceBrightness", (services, args, _) =>
         {
@@ -83,7 +83,7 @@ public static class LightingDeviceActions
                 ld.SetBrightness(raw, level);
                 return level.ToString(CultureInfo.InvariantCulture);
             }));
-        });
+        }, AppActionTier.Phone);
     }
 
     /// <summary>The checks both writes share, in the order the routes meet them: the Lighting gate, then the card, then Nexus control of it.</summary>

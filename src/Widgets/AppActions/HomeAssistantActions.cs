@@ -25,6 +25,11 @@ public static class HomeAssistantActions
         registry.Register("homeAssistant.entities", (services, _, _) =>
         {
             var response = services.GetRequiredService<HomeAssistantHub>().GetEntitiesResponse();
+            // The hub's error is the exception text of a failed connection, which can carry the user's Home Assistant address.
+            if (response.Error.Length > 0)
+            {
+                response.Error = "Home Assistant could not be reached";
+            }
             return Task.FromResult<JsonElement?>(ToElement(response, AppJsonContext.Default.HaEntitiesResponse));
         });
 
@@ -41,15 +46,14 @@ public static class HomeAssistantActions
             {
                 return Result(false, "Home Assistant is not set up in Nexus");
             }
-            if (!snapshot.Connected)
-            {
-                return Result(false, "Home Assistant is not connected");
-            }
-            var entity = snapshot.Entities.FirstOrDefault(e => string.Equals(e.Id, body.EntityId, StringComparison.Ordinal));
+            // Matched the way the hub's own cache is, ignoring case, and not gated on the live socket: the command and its
+            // read-back go over REST, so it works whenever Home Assistant answers, as the route's does.
+            var entity = snapshot.Entities.FirstOrDefault(e => string.Equals(e.Id, body.EntityId, StringComparison.OrdinalIgnoreCase));
             if (entity is null)
             {
                 return Result(false, "unknown entity");
             }
+            body.EntityId = entity.Id;
             if (!HomeAssistantHub.ResolveService(entity.Domain, body, entity.CodeRequired).Ok)
             {
                 return Result(false, entity.CodeRequired

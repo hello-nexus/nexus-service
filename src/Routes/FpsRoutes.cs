@@ -22,8 +22,8 @@ public static class FpsRoutes
     private const int MinSessionsLimit = 1;
     private const int MaxSessionsLimit = 200;
     private const int DefaultSessionsOverviewLimit = 200;
-    private const int MinSessionsOverviewLimit = 1;
-    private const int MaxSessionsOverviewLimit = 500;
+    internal const int MinSessionsOverviewLimit = 1;
+    internal const int MaxSessionsOverviewLimit = 500;
 
     public static void MapFpsEndpoints(this WebApplication app)
     {

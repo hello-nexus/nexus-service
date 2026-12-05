@@ -23,6 +23,7 @@ public sealed class HomeAssistantHub : BackgroundService
     private static readonly TimeSpan BroadcastWindow = TimeSpan.FromMilliseconds(300);
     // Bound for the short-lived dashboard sockets.
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
+    private readonly TimeSpan _commandTimeout;
     private const int MaxDashboardIdLength = 128;
 
     private static readonly HashSet<string> SupportedDomains = new(StringComparer.Ordinal)
@@ -74,8 +75,10 @@ public sealed class HomeAssistantHub : BackgroundService
         IConfigStore store,
         HomeAssistantClient client,
         MultiplexHub hub,
-        ILogger<HomeAssistantHub> logger)
+        ILogger<HomeAssistantHub> logger,
+        TimeSpan? commandTimeout = null)
     {
+        _commandTimeout = commandTimeout ?? CommandTimeout;
         _store = store;
         _client = client;
         _hub = hub;
@@ -145,20 +148,6 @@ public sealed class HomeAssistantHub : BackgroundService
     }
 
     private static bool IsRoomDomain(string domain) => domain == "light" || domain == "switch";
-
-    /// <summary>Sets the connection state and the entity cache as a live connection would leave them.</summary>
-    internal void SeedForTests(bool connected, IEnumerable<HaEntityDto> entities)
-    {
-        lock (_lock)
-        {
-            _connected = connected;
-            _cache.Clear();
-            foreach (var entity in entities)
-            {
-                _cache[entity.Id] = entity;
-            }
-        }
-    }
 
     public HaConfigResponse GetConfigResponse()
     {
@@ -293,11 +282,15 @@ public sealed class HomeAssistantHub : BackgroundService
             ? BuildServiceBody(entityId, brightnessPct, rgb, colorTempK)
             : BuildServiceBody(entityId, null, null, null);
 
+        // One deadline over the call and the read-back, for the route and the app action alike: a hung Home Assistant must
+        // not hold the request for the HTTP client's own much longer default.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(_commandTimeout);
         try
         {
-            await _client.CallServiceAsync(cfg.Url, cfg.Token, domain, service, bodyJson, ct);
+            await _client.CallServiceAsync(cfg.Url, cfg.Token, domain, service, bodyJson, timeout.Token);
 
-            var stateEl = await _client.GetStateAsync(cfg.Url, cfg.Token, entityId, ct);
+            var stateEl = await _client.GetStateAsync(cfg.Url, cfg.Token, entityId, timeout.Token);
             if (stateEl is null)
             {
                 return null;
@@ -317,7 +310,7 @@ public sealed class HomeAssistantHub : BackgroundService
             Broadcast(IsRoomDomain(domain));
             return updated;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
         }

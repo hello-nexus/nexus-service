@@ -47,22 +47,17 @@ namespace Nexus.Service.Routes;
 public static class AppRoutes
 {
     /// <summary>
-    /// The args a handler receives: the body's own, then the two the host adds after them so an app cannot claim either.
-    /// <c>__appId</c> lets self-referential actions (e.g. app.*) find their own manifest block without a second argument
-    /// channel; AppIds.IsValid has already verified the id contains only [a-z0-9.-], so wrapping it in quotes is valid
-    /// JSON without escaping. <c>__local</c> says whether the caller is on this PC: the Stream Deck routes answer loopback
-    /// callers only, and the actions that mirror them ask the same.
+    /// The args a handler receives: the body's own, then <c>__appId</c> after them so an app cannot claim another's. It lets
+    /// self-referential actions (e.g. app.*) find their own manifest block without a second argument channel; AppIds.IsValid
+    /// has already verified the id contains only [a-z0-9.-], so wrapping it in quotes is valid JSON without escaping.
     /// </summary>
     internal static Dictionary<string, System.Text.Json.JsonElement> EnrichArgs(
-        Dictionary<string, System.Text.Json.JsonElement>? bodyArgs, string appId, HttpContext ctx)
+        Dictionary<string, System.Text.Json.JsonElement>? bodyArgs, string appId)
     {
         var enriched = new Dictionary<string, System.Text.Json.JsonElement>(
             bodyArgs ?? new Dictionary<string, System.Text.Json.JsonElement>(), StringComparer.Ordinal);
         using var appIdDoc = System.Text.Json.JsonDocument.Parse($"\"{appId}\"");
         enriched["__appId"] = appIdDoc.RootElement.Clone();
-        var local = ctx.Connection.RemoteIpAddress is { } remote && System.Net.IPAddress.IsLoopback(remote);
-        using var localDoc = System.Text.Json.JsonDocument.Parse(local ? "true" : "false");
-        enriched["__local"] = localDoc.RootElement.Clone();
         return enriched;
     }
 
@@ -394,6 +389,13 @@ public static class AppRoutes
                         }
                 }
             }
+            // A phone session runs only what a phone reaches in Nexus itself: each action carries the tier of the route it
+            // reuses, so an app on a paired phone cannot do through here what the phone cannot do directly.
+            if (actions.TierOf(body.Action) == AppActionTier.DesktopOnly && AuthRequestPolicy.IsPhoneCaller(ctx))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' requires the desktop app" },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
             if (!AppIds.IsValid(body.AppId))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "invalid widget id" },
@@ -434,7 +436,7 @@ public static class AppRoutes
 
             try
             {
-                var enrichedArgs = EnrichArgs(body.Args, body.AppId, ctx);
+                var enrichedArgs = EnrichArgs(body.Args, body.AppId);
                 var result = await handler(services, enrichedArgs, ctx.RequestAborted);
                 // Work an action deferred until the app has its reply (a profile switch restarts the app).
                 var followUp = services.GetService<AppDispatchFollowUp>();
