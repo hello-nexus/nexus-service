@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Deck;
+using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
 using Nexus.Service.Panel;
@@ -178,6 +180,36 @@ public sealed class PanelPageActionsTests : IDisposable
         Assert.False(result!.Value.GetProperty("ok").GetBoolean());
         Assert.Equal(message, result.Value.GetProperty("message").GetString());
         Assert.Equal(0, _worker.GetCurrentPage(Serial));
+    }
+
+    [Fact]
+    public async Task Two_surfaces_with_one_serial_list_one_deck_instead_of_failing()
+    {
+        // Surfaces are keyed by path, so a plugged-in deck and a simulated one of another model can report one serial.
+        var hid = new FakeWorkerHidEnumerator();
+        hid.ByProductId[Mini.ProductId] = new List<HidDeviceInfo>
+        {
+            new() { VendorId = StreamDeckModels.VendorId, ProductId = Mini.ProductId, Path = "path-1", Serial = Serial },
+        };
+        hid.DevicesByPath["path-1"] = new MockStreamDeckHidDevice { Serial = Serial, ProductId = Mini.ProductId, Path = "path-1" };
+        // The worker ignores a second collection of the same model and serial, but a simulated deck of another model can share it.
+        var other = StreamDeckModels.All.First(m => m.ProductId != Mini.ProductId);
+        var presence = new HardwarePresence(new FixedUsbEnumerator(new UsbDeviceEntry { VendorId = StreamDeckModels.VendorId, ProductId = Mini.ProductId }));
+        var gate = new DeviceControlGate(_store);
+        gate.SetEnabled("streamdeck", true);
+        using var worker = new StreamDeckConnectionWorker(
+            hid, presence, gate, _store, new FakeDeckActionExecutor(), NewTestKeyRenderer(), _hub, new FakeSensorProvider(), new SimulatedStreamDeckSurface(other, Serial));
+        worker.Tick();
+        Assert.Equal(2, worker.Surfaces.Count);
+        Assert.Equal(2, worker.Surfaces.Values.Count(x => x.Serial == Serial));
+        var services = new ServiceCollection()
+            .AddSingleton(worker).AddSingleton<IConfigStore>(_store)
+            .AddSingleton(sp => new AppDeviceIds(sp.GetRequiredService<IConfigStore>()))
+            .BuildServiceProvider();
+
+        var result = await Call(_registry, services, "streamdeck.pages");
+
+        Assert.Single(result!.Value.GetProperty("decks").EnumerateArray());
     }
 
     [Fact]

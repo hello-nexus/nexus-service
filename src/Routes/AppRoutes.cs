@@ -46,6 +46,10 @@ namespace Nexus.Service.Routes;
 /// </summary>
 public static class AppRoutes
 {
+    /// <summary>True when the caller is a phone session and the action is desktop only: the dispatch gate's tier rule.</summary>
+    internal static bool RefusesPhone(AppActionRegistry actions, string action, HttpContext ctx)
+        => actions.TierOf(action) == AppActionTier.DesktopOnly && AuthRequestPolicy.IsPhoneCaller(ctx);
+
     /// <summary>
     /// The args a handler receives: the body's own, then <c>__appId</c> after them so an app cannot claim another's. It lets
     /// self-referential actions (e.g. app.*) find their own manifest block without a second argument channel; AppIds.IsValid
@@ -391,7 +395,7 @@ public static class AppRoutes
             }
             // A phone session runs only what a phone reaches in Nexus itself: each action carries the tier of the route it
             // reuses, so an app on a paired phone cannot do through here what the phone cannot do directly.
-            if (actions.TierOf(body.Action) == AppActionTier.DesktopOnly && AuthRequestPolicy.IsPhoneCaller(ctx))
+            if (RefusesPhone(actions, body.Action, ctx))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' requires the desktop app" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 403);

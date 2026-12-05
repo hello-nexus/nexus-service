@@ -21,7 +21,8 @@ public sealed class HomeAssistantHub : BackgroundService
 
     // Trailing throttle window for state_changed-driven broadcasts.
     private static readonly TimeSpan BroadcastWindow = TimeSpan.FromMilliseconds(300);
-    // Bound for the short-lived dashboard sockets.
+    // Default bound for each short-lived call to Home Assistant (a dashboard socket, a command, its read-back); an instance
+    // can be given another through the constructor, and every use below reads that instance value.
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(10);
     private readonly TimeSpan _commandTimeout;
     private const int MaxDashboardIdLength = 128;
@@ -77,6 +78,20 @@ public sealed class HomeAssistantHub : BackgroundService
         MultiplexHub hub,
         ILogger<HomeAssistantHub> logger,
         TimeSpan? commandTimeout = null)
+        : this(store, client, hub, logger, commandTimeout, initial: null)
+    {
+    }
+
+    /// <summary>The state a live connection leaves the hub in, for a hub built to start from it (tests) without one.</summary>
+    internal sealed record InitialState(bool Connected, string Error, IReadOnlyList<HaEntityDto> Entities);
+
+    internal HomeAssistantHub(
+        IConfigStore store,
+        HomeAssistantClient client,
+        MultiplexHub hub,
+        ILogger<HomeAssistantHub> logger,
+        TimeSpan? commandTimeout,
+        InitialState? initial)
     {
         _commandTimeout = commandTimeout ?? CommandTimeout;
         _store = store;
@@ -84,6 +99,15 @@ public sealed class HomeAssistantHub : BackgroundService
         _hub = hub;
         _logger = logger;
         _bcTimer = new Timer(_ => FlushBroadcast(), null, Timeout.Infinite, Timeout.Infinite);
+        if (initial is not null)
+        {
+            _connected = initial.Connected;
+            _error = initial.Error;
+            foreach (var entity in initial.Entities)
+            {
+                _cache[entity.Id] = entity;
+            }
+        }
     }
 
     public override void Dispose()
@@ -233,7 +257,8 @@ public sealed class HomeAssistantHub : BackgroundService
     /// <summary>
     /// Calls the HA service, reads back the updated state, refreshes the cache,
     /// and broadcasts. Returns null when the hub is not configured, the entity is
-    /// unknown, or the HA call fails.
+    /// unknown, or the HA call fails; once the call has succeeded it returns the
+    /// state read back, or the last known state when the read-back fails.
     /// </summary>
     public async Task<HaEntityDto?> SetEntityAsync(HaSetEntityBody body, CancellationToken ct)
     {
@@ -282,33 +307,13 @@ public sealed class HomeAssistantHub : BackgroundService
             ? BuildServiceBody(entityId, brightnessPct, rgb, colorTempK)
             : BuildServiceBody(entityId, null, null, null);
 
-        // One deadline over the call and the read-back, for the route and the app action alike: a hung Home Assistant must
-        // not hold the request for the HTTP client's own much longer default.
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(_commandTimeout);
+        // The call and its read-back each get the command deadline, for the route and the app action alike: a hung Home
+        // Assistant must not hold the request for the HTTP client's own much longer default.
         try
         {
-            await _client.CallServiceAsync(cfg.Url, cfg.Token, domain, service, bodyJson, timeout.Token);
-
-            var stateEl = await _client.GetStateAsync(cfg.Url, cfg.Token, entityId, timeout.Token);
-            if (stateEl is null)
-            {
-                return null;
-            }
-
-            var updated = NormalizeEntity(stateEl.Value);
-            if (updated is null)
-            {
-                return null;
-            }
-
-            lock (_lock)
-            {
-                ApplyRegistry(updated);
-                _cache[entityId] = updated;
-            }
-            Broadcast(IsRoomDomain(domain));
-            return updated;
+            using var call = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            call.CancelAfter(_commandTimeout);
+            await _client.CallServiceAsync(cfg.Url, cfg.Token, domain, service, bodyJson, call.Token);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -319,6 +324,36 @@ public sealed class HomeAssistantHub : BackgroundService
             _logger.LogWarning("Home Assistant SetEntity {Id} failed: {Msg}", entityId, ex.Message);
             return null;
         }
+
+        // The command went through. Reading the new state back is only for the caller's benefit, so a failed read-back
+        // leaves the entity as last known, and the socket or the next read brings the state up to date.
+        HaEntityDto? updated = null;
+        try
+        {
+            using var readBack = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            readBack.CancelAfter(_commandTimeout);
+            var stateEl = await _client.GetStateAsync(cfg.Url, cfg.Token, entityId, readBack.Token);
+            updated = stateEl is null ? null : NormalizeEntity(stateEl.Value);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning("Home Assistant SetEntity {Id} read-back failed: {Msg}", entityId, ex.Message);
+        }
+
+        if (updated is not null)
+        {
+            lock (_lock)
+            {
+                ApplyRegistry(updated);
+                _cache[entityId] = updated;
+            }
+        }
+        Broadcast(IsRoomDomain(domain));
+        return updated ?? entity;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -680,7 +715,7 @@ public sealed class HomeAssistantHub : BackgroundService
         {
             try
             {
-                using var cts = new CancellationTokenSource(CommandTimeout);
+                using var cts = new CancellationTokenSource(_commandTimeout);
                 var config = await RunEphemeralCommandAsync(
                     cfg, "lovelace/config", id == "lovelace" ? null : id, cts.Token);
                 lock (_lock)
@@ -738,7 +773,7 @@ public sealed class HomeAssistantHub : BackgroundService
             JsonElement[] states;
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                timeout.CancelAfter(CommandTimeout);
+                timeout.CancelAfter(_commandTimeout);
                 states = await _client.GetStatesAsync(cfg.Url, cfg.Token, timeout.Token);
             }
             var wanted = new HashSet<string>(added, StringComparer.OrdinalIgnoreCase);
@@ -781,11 +816,11 @@ public sealed class HomeAssistantHub : BackgroundService
         Broadcast(false);
     }
 
-    private static async Task<JsonElement> RunEphemeralCommandAsync(
+    private async Task<JsonElement> RunEphemeralCommandAsync(
         RuntimeConfig cfg, string commandType, string? urlPath, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(CommandTimeout);
+        timeout.CancelAfter(_commandTimeout);
         await using var ws = new HomeAssistantWebSocket();
         await ws.AuthenticateAsync(DeriveWsUrl(cfg.Url), cfg.Token, timeout.Token);
         return await ws.RunCommandAsync(commandType, urlPath, timeout.Token);

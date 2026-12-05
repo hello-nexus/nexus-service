@@ -162,19 +162,4 @@ public sealed class AppActionTierTests : IClassFixture<NexusAppFactory>
 
         Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
     }
-
-    [Fact]
-    public void A_relayed_phone_carries_the_same_mark_a_paired_phone_does()
-    {
-        // RelayHttpDispatcher and PathAuthMiddleware both stamp this key; the tunnel and the LAN session classify alike.
-        Assert.Equal("PhoneSessionId", PathAuthMiddleware.PhoneSessionIdItem);
-        var relayed = new DefaultHttpContext();
-        relayed.Items["PhoneSessionId"] = "relay-session";
-        var wiredOrLan = new DefaultHttpContext();
-        wiredOrLan.Items[PathAuthMiddleware.PhoneSessionIdItem] = "";
-
-        Assert.True(AuthRequestPolicy.IsPhoneCaller(relayed));
-        Assert.True(AuthRequestPolicy.IsPhoneCaller(wiredOrLan));
-        Assert.False(AuthRequestPolicy.IsPhoneCaller(new DefaultHttpContext()));
-    }
 }

@@ -25,6 +25,8 @@ public sealed class HomeAssistantActionsTests : IDisposable
     {
         public readonly List<(string Method, string Path, string Body)> Calls = new();
         public volatile bool Hang;
+        public volatile bool FailReadBack;
+        public volatile bool HangReadBack;
 
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false);
 
@@ -33,6 +35,14 @@ public sealed class HomeAssistantActionsTests : IDisposable
             if (Hang)
             {
                 await Task.Delay(Timeout.Infinite, ct);
+            }
+            if (request.Method == HttpMethod.Get && HangReadBack)
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            if (request.Method == HttpMethod.Get && FailReadBack)
+            {
+                return new HttpResponseMessage(HttpStatusCode.InternalServerError);
             }
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
             Calls.Add((request.Method.Method, request.RequestUri!.AbsolutePath, body));
@@ -46,14 +56,22 @@ public sealed class HomeAssistantActionsTests : IDisposable
     private readonly InMemoryConfigStore _store = new();
     private readonly MultiplexHub _mux = new();
     private readonly Ha _ha = new();
-    private readonly HomeAssistantHub _hub;
+    private HomeAssistantHub _hub = null!;
     private readonly AppActionRegistry _registry = new();
-    private readonly IServiceProvider _services;
+    private IServiceProvider _services = null!;
 
     public HomeAssistantActionsTests()
     {
-        _hub = new HomeAssistantHub(_store, new HomeAssistantClient(_ha), _mux, NullLogger<HomeAssistantHub>.Instance, commandTimeout: TimeSpan.FromMilliseconds(300));
         HomeAssistantActions.RegisterAll(_registry);
+        Use(connected: false);
+    }
+
+    // The hub starts in the state a live connection would leave it in, through the constructor seam beside commandTimeout.
+    private void Use(bool connected, string error = "", params HaEntityDto[] entities)
+    {
+        _hub?.Dispose();
+        _hub = new HomeAssistantHub(_store, new HomeAssistantClient(_ha), _mux, NullLogger<HomeAssistantHub>.Instance,
+            TimeSpan.FromMilliseconds(300), new HomeAssistantHub.InitialState(connected, error, entities));
         _services = new ServiceCollection().AddSingleton(_hub).BuildServiceProvider();
     }
 
@@ -64,16 +82,6 @@ public sealed class HomeAssistantActionsTests : IDisposable
         s.HomeAssistant.Url = "http://ha.test:8123";
         s.HomeAssistant.Token = "token";
     });
-
-    // A live connection fills the hub's cache and connected flag from its socket; the tests set them directly.
-    private static void Seed(HomeAssistantHub hub, bool connected, params HaEntityDto[] entities)
-    {
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        var cache = (Dictionary<string, HaEntityDto>)typeof(HomeAssistantHub).GetField("_cache", flags)!.GetValue(hub)!;
-        cache.Clear();
-        foreach (var e in entities) cache[e.Id] = e;
-        typeof(HomeAssistantHub).GetField("_connected", flags)!.SetValue(hub, connected);
-    }
 
     private static HaEntityDto Entity(string id, string domain, bool codeRequired = false) =>
         new() { Id = id, Name = id, Domain = domain, State = "off", Reachable = true, CodeRequired = codeRequired };
@@ -88,7 +96,7 @@ public sealed class HomeAssistantActionsTests : IDisposable
     public async Task Entities_is_the_route_answer_with_the_connection_state()
     {
         Configure();
-        Seed(_hub, true, Entity("light.desk", "light"));
+        Use(true, "", Entity("light.desk", "light"));
 
         var result = await Call(_registry, _services, "homeAssistant.entities");
 
@@ -101,8 +109,7 @@ public sealed class HomeAssistantActionsTests : IDisposable
     public async Task Entities_never_passes_the_connection_error_text_on_to_an_app()
     {
         Configure();
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
-        typeof(HomeAssistantHub).GetField("_error", flags)!.SetValue(_hub, "No connection could be made to http://192.168.1.40:8123");
+        Use(false, "No connection could be made to http://192.168.1.40:8123");
 
         var result = await Call(_registry, _services, "homeAssistant.entities");
 
@@ -133,7 +140,7 @@ public sealed class HomeAssistantActionsTests : IDisposable
     public async Task SetEntity_works_while_the_socket_is_down_because_the_command_goes_over_rest()
     {
         Configure();
-        Seed(_hub, false, Entity("light.desk", "light"));
+        Use(false, "", Entity("light.desk", "light"));
 
         var (ok, message) = await Set("{\"id\":\"light.desk\",\"on\":true}");
 
@@ -145,7 +152,7 @@ public sealed class HomeAssistantActionsTests : IDisposable
     public async Task SetEntity_matches_the_id_ignoring_case_like_the_hub_cache()
     {
         Configure();
-        Seed(_hub, true, Entity("light.desk", "light"));
+        Use(true, "", Entity("light.desk", "light"));
 
         var (ok, message) = await Set("{\"id\":\"Light.DESK\",\"on\":true}");
 
@@ -157,7 +164,7 @@ public sealed class HomeAssistantActionsTests : IDisposable
     public async Task A_hung_home_assistant_is_cut_off_at_the_command_timeout_for_the_action_and_the_hub_alike()
     {
         Configure();
-        Seed(_hub, true, Entity("light.desk", "light"));
+        Use(true, "", Entity("light.desk", "light"));
         _ha.Hang = true;
 
         var (ok, message) = await Set("{\"id\":\"light.desk\",\"on\":true}");
@@ -169,10 +176,37 @@ public sealed class HomeAssistantActionsTests : IDisposable
     }
 
     [Fact]
+    public async Task A_command_that_went_through_is_reported_applied_even_when_the_read_back_fails()
+    {
+        Configure();
+        Use(true, "", Entity("light.desk", "light"));
+        _ha.FailReadBack = true;
+
+        var result = await Call(_registry, _services, "homeAssistant.setEntity", "{\"id\":\"light.desk\",\"on\":true}");
+
+        Assert.True(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Equal("light.desk", result.Value.GetProperty("entity").GetProperty("id").GetString());
+        Assert.Contains(_ha.Calls, c => c.Method == "POST");
+    }
+
+    [Fact]
+    public async Task A_read_back_that_hangs_does_not_turn_an_applied_command_into_a_failure()
+    {
+        Configure();
+        Use(true, "", Entity("light.desk", "light"));
+        _ha.HangReadBack = true;
+
+        var direct = await _hub.SetEntityAsync(new HaSetEntityBody { EntityId = "light.desk", On = true }, CancellationToken.None);
+
+        Assert.NotNull(direct);
+        Assert.Contains(_ha.Calls, c => c.Method == "POST");
+    }
+
+    [Fact]
     public async Task A_caller_that_cancels_still_sees_the_cancellation_not_a_timeout_answer()
     {
         Configure();
-        Seed(_hub, true, Entity("light.desk", "light"));
+        Use(true, "", Entity("light.desk", "light"));
         _ha.Hang = true;
         using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(30));
 
@@ -184,7 +218,7 @@ public sealed class HomeAssistantActionsTests : IDisposable
     public async Task SetEntity_turns_a_light_on_through_the_hub_and_returns_the_state_it_read_back()
     {
         Configure();
-        Seed(_hub, true, Entity("light.desk", "light"));
+        Use(true, "", Entity("light.desk", "light"));
         using var topic = _mux.AddTestSubscription(PanelTopics.HomeAssistant);
 
         var result = await Call(_registry, _services, "homeAssistant.setEntity", "{\"id\":\"light.desk\",\"on\":true,\"brightnessPct\":50.4,\"rgb\":[255,0,10]}");
@@ -205,7 +239,7 @@ public sealed class HomeAssistantActionsTests : IDisposable
     public async Task SetEntity_names_why_a_command_cannot_run(string args, string message)
     {
         Configure();
-        Seed(_hub, true, Entity("light.desk", "light"), Entity("scene.movie", "scene"), Entity("cover.blind", "cover"), Entity("lock.front", "lock", codeRequired: true));
+        Use(true, "", Entity("light.desk", "light"), Entity("scene.movie", "scene"), Entity("cover.blind", "cover"), Entity("lock.front", "lock", codeRequired: true));
 
         var (ok, text) = await Set(args);
 
@@ -231,7 +265,7 @@ public sealed class HomeAssistantActionsTests : IDisposable
     public async Task SetEntity_rejects_wrong_types_and_out_of_range_values_before_touching_home_assistant(string args, string message)
     {
         Configure();
-        Seed(_hub, true, Entity("light.desk", "light"));
+        Use(true, "", Entity("light.desk", "light"));
 
         var (ok, text) = await Set(args);
 

@@ -7,6 +7,13 @@ using System.Threading.Tasks;
 namespace Nexus.Service.Widgets;
 
 /// <summary>
+/// Which callers may run an action, taken from the tier of the route the action reuses: <see cref="Phone"/> when that
+/// route is reachable by a paired phone (it carries AllowPanel), <see cref="DesktopOnly"/> when it is not (no AllowPanel,
+/// or loopback only). A phone is any caller authenticated as a phone session: LAN, relay or the wired phone tunnel.
+/// </summary>
+public enum AppActionTier { DesktopOnly, Phone }
+
+/// <summary>
 /// Host-action registry. Tier 1 / Tier 2 widgets call into the host's
 /// internal services by POSTing to <c>/apps-api/dispatch</c> with
 /// <c>{ widgetId, action, args }</c>; this registry maps action names
@@ -18,13 +25,6 @@ namespace Nexus.Service.Widgets;
 ///  2. Decouples host endpoint paths from the SDK contract, so renaming
 ///     a host path (e.g. <c>/displays</c>) doesn't break widgets.
 /// </summary>
-/// <summary>
-/// Which callers may run an action, taken from the tier of the route the action reuses: <see cref="Phone"/> when that
-/// route is reachable by a paired phone (it carries AllowPanel), <see cref="DesktopOnly"/> when it is not (no AllowPanel,
-/// or loopback only). A phone is any caller authenticated as a phone session: LAN, relay or the wired phone tunnel.
-/// </summary>
-public enum AppActionTier { DesktopOnly, Phone }
-
 public sealed class AppActionRegistry
 {
     private readonly Dictionary<string, ActionHandler> _handlers = new(StringComparer.Ordinal);
