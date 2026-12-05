@@ -21,6 +21,7 @@ public sealed class BackgroundSnapshot<T> : IDisposable where T : class
     private readonly TaskCompletionSource _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private TaskCompletionSource? _pending;
     private TaskCompletionSource? _current;
+    private TaskCompletionSource? _idleWaiters;
     private volatile T? _snapshot;
     private volatile bool _disposed;
     private bool _attempted;
@@ -96,6 +97,19 @@ public sealed class BackgroundSnapshot<T> : IDisposable where T : class
         }
     }
 
+    /// <summary>Completes when no build is running or queued.</summary>
+    public Task WhenIdle()
+    {
+        lock (_gate)
+        {
+            if (_current is null && _pending is null)
+            {
+                return Task.CompletedTask;
+            }
+            return (_idleWaiters ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }
+    }
+
     public void Dispose()
     {
         _disposed = true;
@@ -141,14 +155,21 @@ public sealed class BackgroundSnapshot<T> : IDisposable where T : class
             catch { /* the previous snapshot stays; the attempt time paces the next first-build retry */ }
             finally
             {
+                TaskCompletionSource? idle = null;
                 lock (_gate)
                 {
                     _attempted = true;
                     try { Interlocked.Exchange(ref _lastAttemptMs, _nowMs()); }
                     catch { /* a failing clock must not strand the waiters */ }
                     _current = null;
+                    if (_pending is null)
+                    {
+                        idle = _idleWaiters;
+                        _idleWaiters = null;
+                    }
                 }
                 run?.SetResult();
+                idle?.SetResult();
             }
         }
     }

@@ -23,8 +23,8 @@ public sealed class WindowsAccountDirectory : IAccountDirectory, IDisposable
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(15);
 
     // Requests never run LSA or NetAPI calls: a single background thread builds the snapshot, so a hung domain
-    // controller stalls only that thread. The waits cover a cold start and a stale picker listing; after them
-    // whatever exists is served, an empty list when nothing does.
+    // controller stalls only that thread. A cold start waits briefly; only the picker listing also waits for a
+    // stale rebuild. After the waits whatever exists is served, an empty list when nothing does.
     private static readonly TimeSpan ColdWait = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan NestedCacheFor = TimeSpan.FromMinutes(5);
 
@@ -38,11 +38,12 @@ public sealed class WindowsAccountDirectory : IAccountDirectory, IDisposable
 
     public void Dispose() => _snapshot.Dispose();
 
-    // The picker listing also waits for a stale rebuild it starts; Find and the assignment paths never do.
     public IReadOnlyList<AccountInfo> List() => _snapshot.Get(ColdWait, ColdWait) ?? Array.Empty<AccountInfo>();
 
+    public IReadOnlyList<AccountInfo> ListCached() => _snapshot.Get(ColdWait) ?? Array.Empty<AccountInfo>();
+
     public AccountInfo? Find(string userId) =>
-        (_snapshot.Get(ColdWait) ?? Array.Empty<AccountInfo>()).FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
+        ListCached().FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
 
     // Admin flag is display-only: authorization reads the session token, so a missing nested answer only costs a label.
     // The direct-only list is published first so a cold start does not wait on the nested lookups.
@@ -61,6 +62,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory, IDisposable
     private static IReadOnlyList<AccountInfo> Enumerate(HashSet<string> admins, IReadOnlyList<AccountInfo> previous)
     {
         var bySid = new Dictionary<string, AccountInfo>(StringComparer.OrdinalIgnoreCase);
+        string? localDomain = null;
 
         var disabledSids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, disabled) in LocalUsers())
@@ -70,6 +72,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory, IDisposable
             {
                 continue;
             }
+            localDomain ??= sid.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase) ? AccountFilter.AccountDomainOf(sid) : null;
             if (disabled)
             {
                 disabledSids.Add(sid);
@@ -90,7 +93,7 @@ public sealed class WindowsAccountDirectory : IAccountDirectory, IDisposable
                 {
                     continue;
                 }
-                var name = AccountFilter.NameOrPrevious(TryName(sid), sid, previous);
+                var name = AccountFilter.NameOrPrevious(TryName(sid), sid, previous, localDomain);
                 if (name is not null && AccountFilter.IsListable(sid, name, disabled: false))
                 {
                     bySid[sid] = Make(sid, name, admins);

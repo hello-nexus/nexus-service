@@ -33,11 +33,14 @@ public sealed record AccountInfo(string UserId, string Name, string DisplayName,
 public interface IAccountDirectory
 {
     IReadOnlyList<AccountInfo> List();
+    /// <summary>The latest known list, never waiting on a rebuild beyond a cold start.</summary>
+    IReadOnlyList<AccountInfo> ListCached();
     AccountInfo? Find(string userId);
 }
 
 public sealed class NullAccountDirectory : IAccountDirectory
 {
     public IReadOnlyList<AccountInfo> List() => Array.Empty<AccountInfo>();
+    public IReadOnlyList<AccountInfo> ListCached() => Array.Empty<AccountInfo>();
     public AccountInfo? Find(string userId) => null;
 }

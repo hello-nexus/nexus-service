@@ -85,7 +85,7 @@ public sealed class ProfileAssignmentService
 
     public List<ProfileAssignmentDto> AssignmentDtos()
     {
-        var accounts = _directory.List();
+        var accounts = _directory.ListCached();
         return _store.Load().ProfileAssignments
             .Select(a =>
             {

@@ -129,24 +129,44 @@ public class NestedAdminResolverTests
 
 public class AccountNameCarryOverTests
 {
-    private static readonly AccountInfo[] Previous = { new("S-1-5-21-1-2-3-1001", "CORP\\ann", "ann", false) };
+    private const string Local = "S-1-5-21-1-1-1";
+    private const string DomainSid = "S-1-5-21-7-7-7-1001";
+    private static readonly AccountInfo[] Previous =
+    {
+        new(DomainSid, "CORP\\ann", "ann", false),
+        new(Local + "-1002", "PC\\gone", "gone", false),
+        new("S-1-12-1-1-2-3-4", "AzureAD\\bob", "bob", false),
+    };
 
     [Fact]
     public void Fresh_name_wins()
     {
-        Assert.Equal("CORP\\ann2", AccountFilter.NameOrPrevious("CORP\\ann2", "S-1-5-21-1-2-3-1001", Previous));
+        Assert.Equal("CORP\\ann2", AccountFilter.NameOrPrevious("CORP\\ann2", DomainSid, Previous, Local));
     }
 
     [Fact]
-    public void Failed_lookup_keeps_the_previous_name()
+    public void Failed_domain_lookup_keeps_the_previous_name()
     {
-        Assert.Equal("CORP\\ann", AccountFilter.NameOrPrevious(null, "s-1-5-21-1-2-3-1001", Previous));
+        Assert.Equal("CORP\\ann", AccountFilter.NameOrPrevious(null, DomainSid.ToLowerInvariant(), Previous, Local));
+    }
+
+    [Fact]
+    public void Failed_local_lookup_is_not_carried_over()
+    {
+        Assert.Null(AccountFilter.NameOrPrevious(null, Local + "-1002", Previous, Local));
+    }
+
+    [Fact]
+    public void Unknown_local_domain_carries_nothing_and_other_sid_kinds_never_carry()
+    {
+        Assert.Null(AccountFilter.NameOrPrevious(null, DomainSid, Previous, null));
+        Assert.Null(AccountFilter.NameOrPrevious(null, "S-1-12-1-1-2-3-4", Previous, Local));
     }
 
     [Fact]
     public void Failed_lookup_without_history_stays_unresolved()
     {
-        Assert.Null(AccountFilter.NameOrPrevious(null, "S-1-5-21-9-9-9-1", Previous));
+        Assert.Null(AccountFilter.NameOrPrevious(null, "S-1-5-21-9-9-9-1", Previous, Local));
     }
 }
 
@@ -202,8 +222,9 @@ public class BackgroundSnapshotTests
 
         release.Set();
         Assert.Equal("v1", snap.Get(Generous));
-        await snap.RequestRefresh().WaitAsync(Limit);
-        Assert.Equal(2, Volatile.Read(ref builds));
+        // Idle means nothing is running or queued, so an extra build queued by the cold gets would have run by now.
+        await snap.WhenIdle().WaitAsync(Limit);
+        Assert.Equal(1, Volatile.Read(ref builds));
     }
 
     [Fact]
@@ -211,10 +232,13 @@ public class BackgroundSnapshotTests
     {
         using var started = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
+        using var parked = new ManualResetEventSlim();
         using var snap = new BackgroundSnapshot<string>(_ => { started.Set(); release.Wait(); throw new InvalidOperationException(); }, Stale, () => 0);
 
         Assert.True(started.Wait(Generous));
-        var waiter = Task.Run(() => snap.Get(Generous));
+        // The waiter's own limit is far above the outer limit's slack: only a wake-up on build end can finish it in time.
+        var waiter = Task.Run(() => { parked.Set(); return snap.Get(TimeSpan.FromMinutes(5)); });
+        Assert.True(parked.Wait(Generous));
         release.Set();
         Assert.Null(await waiter.WaitAsync(Limit));
     }
@@ -344,7 +368,8 @@ public class AssignmentDtosListOnceTests
 
         Assert.Equal(3, dtos.Count);
         Assert.Equal(new[] { true, false, false }, dtos.Select(d => d.AccountAvailable).ToArray());
-        Assert.Equal(1, f.Directory2.ListCalls);
+        Assert.Equal(1, f.Directory2.CachedCalls);
+        Assert.Equal(0, f.Directory2.ListCalls);
         Assert.Equal(0, f.Directory2.FindCalls);
     }
 }
