@@ -661,6 +661,22 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void Infeasibility_is_logged_once_per_transition_whatever_the_stretch_does()
+    {
+        var feasible = true;
+        Assert.Null(Slv3LightingFrameWriter.FeasibilityTransition(ref feasible, true, 8, 798, 9480));
+        // 8 chains already at the stretch cap grow past what the air allows: same stretch and frames, still a transition.
+        var entering = Slv3LightingFrameWriter.FeasibilityTransition(ref feasible, false, 8, 1100, 10129);
+        Assert.NotNull(entering);
+        Assert.Contains("infeasible", entering);
+        Assert.Null(Slv3LightingFrameWriter.FeasibilityTransition(ref feasible, false, 8, 1200, 10129));
+        var leaving = Slv3LightingFrameWriter.FeasibilityTransition(ref feasible, true, 8, 798, 9480);
+        Assert.NotNull(leaving);
+        Assert.Contains("again", leaving);
+        Assert.Null(Slv3LightingFrameWriter.FeasibilityTransition(ref feasible, true, 8, 798, 9480));
+    }
+
+    [Fact]
     public void WindowPlan_for_the_long_setup_is_the_first_long_plan_again()
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(8, 798);

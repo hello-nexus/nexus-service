@@ -20,6 +20,18 @@ public class Slv3AirLedgerTests
     }
 
     [Fact]
+    public void Splits_window_payloads_from_the_rest_for_the_health_line()
+    {
+        var ledger = new Slv3AirLedger();
+        ledger.Add(0, 30, window: true);
+        ledger.Add(10, 5);
+        var stats = ledger.TakeStats(10);
+        Assert.Equal(35, stats.Total);
+        Assert.Equal(30, stats.Window);
+        Assert.Equal(0, ledger.TakeStats(20).Total);
+    }
+
+    [Fact]
     public void Wait_is_the_time_until_enough_old_entries_age_out()
     {
         var ledger = new Slv3AirLedger();
@@ -271,5 +283,55 @@ public partial class Slv3HubTests
         var before = hub.RecentAirSends();
         hub.TryReadRfClock(out _, out _);
         Assert.True(hub.RecentAirSends() > before);
+    }
+    [Fact]
+    public async Task A_lone_chain_is_not_queued_but_its_late_passes_still_wait_for_the_air_to_drain()
+    {
+        var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        hub.EnforcePeakAir = false;
+        hub.DelayAsync = async ms =>
+        {
+            lock (clock) clock.AdvanceMs(ms);
+            await Task.Yield();
+        };
+        var mac = Convert.ToHexString(FanMac);
+        // A burst that fits the limit next to late passes that do not.
+        var frames = new byte[30 * 120 * 3];
+        new Random(7).NextBytes(frames);
+        hub.TakeAirStats();
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 120, 30, 53, 100));
+        var stats = hub.TakeAirStats();
+        Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
+        Assert.True(stats.Peak <= Slv3Hub.PeakAirPerSecond, $"peak {stats.Peak}");
+        // Reported, not queued.
+        Assert.Equal(1, stats.Forced);
+    }
+
+    [Fact]
+    public async Task Timed_out_admissions_leave_one_at_a_time_not_as_a_burst()
+    {
+        var (hub, _, _, _, _, clock) = CreateClockedHubCountingRxOpens();
+        hub.DelayAsync = async ms =>
+        {
+            lock (clock) clock.AdvanceMs(ms);
+            await Task.Yield();
+        };
+        var startMs = clock.NowMs();
+        var tasks = new List<Task>();
+        for (var i = 0; i < 5; i++)
+        {
+            tasks.Add(Task.Run(async () =>
+            {
+                // Tickets are never written, so each holds its reservation and the next can only time out.
+                await hub.AwaitAirAsync(150, 0);
+            }));
+            await Task.Delay(20);
+        }
+        await Task.WhenAll(tasks);
+        // The first goes at once, the second after the 1.5 s wait, and each of the other three one carried burst later; a released queue would take 1.5 s in all.
+        var spacing = (long)Math.Ceiling(150 * 1000.0 / Slv3Hub.PeakAirPerSecond);
+        Assert.True(clock.NowMs() - startMs >= 1500 + 3 * spacing, $"queue cleared in {clock.NowMs() - startMs} ms");
     }
 }

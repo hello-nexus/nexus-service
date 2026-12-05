@@ -14,11 +14,14 @@ internal sealed class Slv3AirLedger
     private int _peak;
     private int _over;
     private int _forced;
+    private long _total;
+    private long _window;
     private long _waitMaxMs;
 
-    public readonly record struct Stats(int Peak, int Over, long WaitMaxMs, int Forced);
+    /// <summary>Payloads since the previous take: all of them, and those sent by window uploads (the rest is the non-window traffic the plan leaves headroom for).</summary>
+    public readonly record struct Stats(int Peak, int Over, long WaitMaxMs, int Forced, long Total, long Window);
 
-    public void Add(long nowMs, int count)
+    public void Add(long nowMs, int count, bool window = false)
     {
         if (count <= 0)
         {
@@ -27,6 +30,11 @@ internal sealed class Slv3AirLedger
         Expire(nowMs);
         _entries.Enqueue((nowMs, count));
         _sum += count;
+        _total += count;
+        if (window)
+        {
+            _window += count;
+        }
         _peak = Math.Max(_peak, _sum);
     }
 
@@ -63,7 +71,7 @@ internal sealed class Slv3AirLedger
     /// <summary>Notes an upload that went out above the limit (a burst larger than the limit, or a wait that ran out).</summary>
     public void NoteOver() => _over++;
 
-    /// <summary>A forced upload skips admission; counts it, and as over the limit when it did not fit.</summary>
+    /// <summary>An upload that skipped admission (forced resend, lone chain, infeasible plan); counts it, and as over the limit when it did not fit.</summary>
     public void NoteForced(bool overLimit)
     {
         _forced++;
@@ -79,10 +87,12 @@ internal sealed class Slv3AirLedger
     public Stats TakeStats(long nowMs)
     {
         Expire(nowMs);
-        var stats = new Stats(_peak, _over, _waitMaxMs, _forced);
+        var stats = new Stats(_peak, _over, _waitMaxMs, _forced, _total, _window);
         _peak = _sum;
         _over = 0;
         _forced = 0;
+        _total = 0;
+        _window = 0;
         _waitMaxMs = 0;
         return stats;
     }
