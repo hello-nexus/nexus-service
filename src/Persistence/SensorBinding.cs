@@ -11,6 +11,10 @@ namespace Nexus.Service.Persistence;
 /// </summary>
 public sealed class SensorBinding
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Category { get; set; } = "";
     public string Sensor { get; set; } = "";
     public float Min { get; set; }
@@ -31,7 +35,7 @@ public sealed class SensorBinding
         return Math.Clamp((value - Min) / (Max - Min), 0f, 1f);
     }
 
-    public SensorBinding Copy() => new() { Category = Category, Sensor = Sensor, Min = Min, Max = Max };
+    public SensorBinding Copy() => new() { Category = Category, Sensor = Sensor, Min = Min, Max = Max, ExtensionData = ExtensionData };
 
     /// <summary>Identity of the reading alone, so bindings that differ only in range share one poll.</summary>
     internal string FeedKey => Category + "\n" + Sensor;

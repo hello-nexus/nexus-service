@@ -13,6 +13,10 @@ namespace Nexus.Service.Persistence;
 
 public sealed class ThemeSettings
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>All members are strings, so a shallow copy is a full copy.</summary>
     public ThemeSettings Copy() => (ThemeSettings)MemberwiseClone();
 
@@ -39,6 +43,10 @@ public sealed class ThemeSettings
 
 public sealed class MonitoringSettings
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     internal MonitoringSettings ShallowClone() => (MonitoringSettings)MemberwiseClone();
 
     /// <summary>Takes the machine-level fields (tray and status icon toggles, SMART polling, live drive activity) from <paramref name="machine"/>; the rest is per-profile view state.</summary>
@@ -77,6 +85,10 @@ public sealed class MonitoringSettings
 
 public sealed class PanelSettings
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Runtime visibility of the Y70 panel kiosk. When true, the
     /// nexus-overlay sidecar opens the kiosk window (and auto-relaunches when
     /// the Y70 reconnects). Default on. Surfaced as "Show Panel" in the UI.</summary>
@@ -124,6 +136,10 @@ public sealed class PanelSettings
 /// </summary>
 public sealed class LegacyOverlaySettings
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool? Enabled { get; set; }
     public bool? AlwaysOnTop { get; set; }
     public int? Scale { get; set; }
@@ -159,6 +175,10 @@ public sealed class LegacyOverlaySettings
 
 public sealed class PanelLayoutsDefaults
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public PanelLayoutDefault Desktop { get; set; } = new();
     public PanelLayoutDefault Y70 { get; set; } = new();
     public PanelLayoutDefault Phone { get; set; } = new();
@@ -169,6 +189,10 @@ public sealed class PanelLayoutsDefaults
 
 public sealed class PanelLayoutDefault
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int LayoutSchemaVersion { get; set; } = 2;
     public string Surface { get; set; } = "";
     public List<PanelLayoutWidget> Widgets { get; set; } = new();
@@ -176,6 +200,10 @@ public sealed class PanelLayoutDefault
 
 public sealed class PanelLayoutWidget
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Type { get; set; } = "";
     public string Size { get; set; } = "";
     public int Col { get; set; }
@@ -222,6 +250,10 @@ public sealed class CoolingPrefs
 /// graph-history episode shading uses; keep them the single source.</summary>
 public sealed class DiagnosticsThresholds
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public double CpuC { get; set; } = TemperatureInsights.CpuThresholdC;
     public double GpuC { get; set; } = TemperatureInsights.GpuThresholdC;
     public double StorageC { get; set; } = TemperatureInsights.StorageThresholdC;
@@ -243,6 +275,10 @@ public sealed class DiagnosticsThresholdsPatch
 /// both true.</summary>
 public sealed class DiagnosticsNotifications
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     // On for a new install. JsonConfigStore forces it off for any stored file that lacks the key (older builds defaulted it off).
     public bool Enabled { get; set; } = true;
     public bool HighTemp { get; set; } = true;
@@ -277,6 +313,10 @@ public sealed class DiagnosticsNotificationsPatch
 /// never produces a notification.</summary>
 public sealed class DiagnosticsComponents
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Cpu { get; set; } = true;
     public bool Gpu { get; set; } = true;
     public bool Storage { get; set; } = true;
@@ -297,6 +337,10 @@ public sealed class DiagnosticsComponentsPatch
 
 public sealed class DiagnosticsSettings
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public DiagnosticsThresholds Thresholds { get; set; } = new();
     /// <summary>Retired: the built-in sensor rules replaced it. Kept, frozen, so a downgrade
     /// still finds the value the user had.</summary>

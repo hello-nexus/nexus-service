@@ -75,7 +75,11 @@ public static class ProfileSharing
     public static NexusSettings ExtractShareable(NexusSettings source, NexusSettings? prior = null)
     {
         // Panel records the profile file holds for panels absent from this PC ride along.
-        var extract = new NexusSettings { PanelDevices = prior?.PanelDevices.ToDictionary(kv => kv.Key, kv => kv.Value) ?? new() };
+        var extract = new NexusSettings
+        {
+            PanelDevices = prior?.PanelDevices.ToDictionary(kv => kv.Key, kv => kv.Value) ?? new(),
+            ExtensionData = prior?.ExtensionData,
+        };
         for (var i = 0; i < All.Count; i++)
         {
             WriteCategory(extract, source, All[i]);
@@ -154,6 +158,7 @@ public static class ProfileSharing
                     Instances = source.StreamDeck.Instances,
                     RecentApps = target.StreamDeck.RecentApps,
                     RecentAppsExcluded = target.StreamDeck.RecentAppsExcluded,
+                    ExtensionData = source.StreamDeck.ExtensionData,
                 };
                 target.Keeb = source.Keeb;
                 break;

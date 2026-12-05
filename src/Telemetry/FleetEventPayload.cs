@@ -54,6 +54,10 @@ public sealed class FleetEventSpecs
 /// </summary>
 public sealed class FleetEventGpuCard
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Bounds the specs event; nexus-api cuts a longer list to the same size.</summary>
     internal const int MaxCards = 8;
     internal const int MaxChipLength = 128;
@@ -78,6 +82,10 @@ public sealed class FleetEventGpuCard
 /// </summary>
 public sealed class FleetEventRamModule
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Decoded JEDEC vendor name, or the SMBIOS string when it was already a name.</summary>
     public string? Manufacturer { get; set; }
 
@@ -102,6 +110,10 @@ public sealed class FleetEventRamModule
 /// </summary>
 public sealed class FleetEventDrive
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string? Model { get; set; }
 
     /// <summary>Only when the platform reports the vendor separately from the model; transport tags such as ATA are dropped.</summary>

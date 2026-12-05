@@ -381,7 +381,8 @@ public static class PanelProfileData
         {
             Id = p.Id,
             Name = p.Name,
-            Apps = p.Apps?.Select(a => new PresetAppBinding { Id = a.Id, Name = a.Name, ProcessName = a.ProcessName }).ToList(),
+            Apps = p.Apps?.Select(a => new PresetAppBinding { Id = a.Id, Name = a.Name, ProcessName = a.ProcessName, ExtensionData = a.ExtensionData }).ToList(),
+            ExtensionData = p.ExtensionData,
         };
         PanelPresets.Copy(p, clone);
         return clone;

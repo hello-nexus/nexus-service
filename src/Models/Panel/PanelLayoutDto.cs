@@ -10,6 +10,10 @@ namespace Nexus.Service.Models.Panel;
 /// </summary>
 public sealed class PanelLayoutDto
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Schema version. v2 stores explicit (Col, Row) per
     /// widget instead of a flat Position index. No client migrates v1
     /// coordinates: the web ignores Position and repacks v1 widgets in
@@ -52,6 +56,10 @@ public sealed class PanelLayoutDto
 
 public sealed class PanelWidgetPlaylistDto
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Enabled { get; set; }
 
     /// <summary>Seconds each widget holds.</summary>
@@ -71,6 +79,10 @@ public sealed class PanelWidgetPlaylistDto
 
 public sealed class PanelWidgetPlaylistCursorDto
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Type { get; set; } = "";
 
     /// <summary>Unix ms; a new value re-fires a jump to the same type.</summary>
@@ -79,6 +91,10 @@ public sealed class PanelWidgetPlaylistCursorDto
 
 public sealed class PanelPageDto
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string? Label { get; set; }
     public List<PanelWidgetDto> Widgets { get; set; } = new();
@@ -86,6 +102,10 @@ public sealed class PanelPageDto
 
 public sealed class PanelWidgetDto
 {
+    /// <summary>Fields written by a newer build that this one does not know; kept so a save does not drop them.</summary>
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
 
     /// <summary>Widget kind key ("clock", "performance", "media", ...). String so older
