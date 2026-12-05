@@ -71,6 +71,7 @@ public sealed class CloudProfileSyncService : BackgroundService
         // library stays hidden and untouched until the new account answers keep or replace.
         _accounts.OnAccountLoggedOut += ClearLocalState;
         _accounts.OnAccountActivated += HandleActivation;
+        _heldFor = CloudLibraryOwnership.PendingAccount(_store);
         // A library that predates ownership belongs to the account already signed in on it. Done
         // at construction so it holds before any route can be served or any account can change.
         if (_accounts.ActiveAccountId is { } active)
@@ -310,7 +311,26 @@ public sealed class CloudProfileSyncService : BackgroundService
     internal void HandleActivation(string accountId)
     {
         CloudLibraryOwnership.AdoptIfUnowned(_store, accountId);
+        DiscardHeldEditsIfPendingEndedWithoutKeep();
         OnLibraryDecisionChanged?.Invoke();
+    }
+
+    /// <summary>The account whose pending question profile-scoped edits are currently being held for; seeded at boot so a restart while pending still discards them later.</summary>
+    private string? _heldFor;
+
+    /// <summary>
+    /// Edits made while another account's library is pending are held back from the owner's saved
+    /// profile. If the question ends any way but "keep" (the account logs out, the owner signs back
+    /// in, another account takes over), the owner's saved profile is reloaded over them.
+    /// </summary>
+    private void DiscardHeldEditsIfPendingEndedWithoutKeep()
+    {
+        var now = CloudLibraryOwnership.PendingAccount(_store);
+        var before = Interlocked.Exchange(ref _heldFor, now);
+        if (before is not null && !string.Equals(before, now, StringComparison.Ordinal))
+        {
+            _profiles.DiscardHeldEdits();
+        }
     }
 
     /// <summary>
@@ -347,6 +367,7 @@ public sealed class CloudProfileSyncService : BackgroundService
                 _pendingSwitch = null;
                 ForgetPreviousOwnersSyncState(accountId);
                 CloudLibraryOwnership.Set(_store, accountId);
+                Interlocked.Exchange(ref _heldFor, null);
                 _store.FlushNow();
                 return;
             }
@@ -385,6 +406,7 @@ public sealed class CloudProfileSyncService : BackgroundService
 
     private void ClearLocalState(string accountId)
     {
+        DiscardHeldEditsIfPendingEndedWithoutKeep();
         OnLibraryDecisionChanged?.Invoke();
         if (accountId == _pendingSwitch?.To)
         {
@@ -891,6 +913,7 @@ public sealed class CloudProfileSyncService : BackgroundService
             // locally, never uploaded.
             ReplaceLocalLibrary(toAccountId, cloudRows, pulled);
             CloudLibraryOwnership.Set(_store, toAccountId);
+            Interlocked.Exchange(ref _heldFor, null);
 
             _pendingSwitch = null;
             _state = "idle";

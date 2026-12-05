@@ -392,7 +392,14 @@ internal static class AppBootstrap
         cloudAccounts.OnAccountLoggedOut += _ => PanelTopics.BroadcastCloudAccounts(muxHub);
         if (app.Services.GetService<Nexus.Service.Cloud.CloudProfileSyncService>() is { } profileSync)
         {
-            profileSync.OnLibraryDecisionChanged += () => PanelTopics.BroadcastCloudAccounts(muxHub);
+            // A discarded hold or a replaced library changes the running profile under connected UIs, so everything refetches.
+            profileSync.OnLibraryDecisionChanged += () =>
+            {
+                PanelTopics.BroadcastCloudAccounts(muxHub);
+                PanelTopics.BroadcastPrefs(muxHub);
+                PanelTopics.BroadcastLighting(muxHub);
+                PanelTopics.BroadcastCooling(muxHub);
+            };
         }
         // Graceful stops; an SCM stop skips ApplicationStopping, so FastServiceShutdown calls it directly.
         app.Lifetime.ApplicationStopping.Register(cloudAccounts.QuiesceForShutdown);

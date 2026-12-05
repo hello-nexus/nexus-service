@@ -48,13 +48,6 @@ public sealed class McpToolRegistry
             return McpToolExecutionResult.Error(message);
         }
 
-        if (!tool.ReadOnly && Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store))
-        {
-            const string pending = "The profiles on this PC belong to another account, so settings cannot be changed until the signed-in account decides what to do with them in the app.";
-            _audit.Record(new McpAuditEntry(tool.Name, ArgsToJson(args), false, pending, DateTimeOffset.UtcNow));
-            return McpToolExecutionResult.Error(pending);
-        }
-
         McpToolExecutionResult result;
         try
         {

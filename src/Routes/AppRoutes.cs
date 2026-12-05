@@ -421,13 +421,17 @@ public static class AppRoutes
         // Generic per-(app,key) persistent JSON document store. Gated by the
         // manifest's capabilities.appData flag, same shape check as dispatch's
         // capabilities.dispatch allowlist.
-        app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore) =>
+        app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore, Nexus.Service.Persistence.IConfigStore settings) =>
         {
             var gate = CheckAppDataAccess(appId, key, registry);
             if (gate is not null) return gate;
 
             var profileId = appDataStore.ActiveProfileId;
-            var (revision, updatedAt, data) = appDataStore.Get(profileId, appId, key);
+            // While the library belongs to another account its app data (notes, reminders) is not
+            // served: the widget gets what a fresh profile would give it, an empty document.
+            var (revision, updatedAt, data) = Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings)
+                ? (0, "", (System.Text.Json.JsonElement?)null)
+                : appDataStore.Get(profileId, appId, key);
             return Results.Json(new AppDataDocumentDto { ProfileId = profileId, Revision = revision, UpdatedAt = updatedAt, Data = data },
                 AppJsonContext.Default.AppDataDocumentDto);
         }).AllowPanel();

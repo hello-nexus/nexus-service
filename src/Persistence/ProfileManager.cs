@@ -456,6 +456,28 @@ public sealed partial class ProfileManager : IDisposable
         OnProfileSwitched?.Invoke();
     }
 
+    /// <summary>
+    /// Drops profile-scoped edits that were held back from the saved profile: reloads the active
+    /// profile from its file over the live settings and tells the engines and UIs the profile
+    /// changed. Install-scoped settings are untouched. Safe to call with nothing held.
+    /// </summary>
+    public void DiscardHeldEdits()
+    {
+        string activeId;
+        lock (_lock)
+        {
+            activeId = _manifest.ActiveProfileId;
+            if (string.IsNullOrEmpty(activeId))
+            {
+                return;
+            }
+            LoadProfileIntoSettings(activeId);
+            _dirty = false;
+        }
+        ActiveProfileChanged?.Invoke(activeId);
+        OnProfileSwitched?.Invoke();
+    }
+
     public void SaveActiveProfile()
     {
         lock (_lock)
@@ -1007,7 +1029,8 @@ public sealed partial class ProfileManager : IDisposable
     {
         // While the library belongs to another account than the signed-in one, edits made in the
         // meantime stay in the live settings and are not written into the owner's saved profile.
-        // The dirty mark stays, so they persist once the signed-in account keeps the library.
+        // The dirty mark stays, so they persist if the signed-in account keeps the library, and
+        // DiscardHeldEdits drops them when the question ends any other way.
         if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store))
         {
             return;

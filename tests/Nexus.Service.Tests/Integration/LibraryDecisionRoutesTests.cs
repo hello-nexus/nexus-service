@@ -97,7 +97,7 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
     }
 
     [Fact]
-    public async Task Writes_into_the_hidden_running_profile_are_refused_but_reads_still_work()
+    public async Task App_data_writes_are_refused_while_pending_but_preferences_still_save()
     {
         var client = AuthedClient();
         SetOwnerAndActive("acct-b", "acct-a");
@@ -107,7 +107,7 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
         var appWrite = await client.PutAsJsonAsync("/apps-api/data/some.app/key", new { data = new { a = 1 } });
 
         Assert.Equal(HttpStatusCode.OK, read.StatusCode);
-        Assert.Equal(HttpStatusCode.Conflict, write.StatusCode);
+        Assert.NotEqual(HttpStatusCode.Conflict, write.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, appWrite.StatusCode);
     }
 
@@ -151,7 +151,7 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
     }
 
     [Fact]
-    public async Task Mcp_write_tools_are_refused_by_the_registry_while_pending()
+    public async Task Mcp_tools_that_touch_machine_data_still_run_while_pending()
     {
         SetOwnerAndActive("acct-b", "acct-a");
         var store = _factory.Services.GetRequiredService<IConfigStore>();
@@ -160,8 +160,8 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
 
         var result = await registry.CallAsync(tool, null, CancellationToken.None);
 
-        Assert.True(result.IsError);
-        Assert.False(tool.Ran);
+        Assert.False(result.IsError);
+        Assert.True(tool.Ran);
     }
 
     private sealed class WriteTool : Nexus.Service.Mcp.IMcpTool

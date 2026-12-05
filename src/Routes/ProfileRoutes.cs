@@ -27,11 +27,11 @@ public static class ProfileRoutes
         {
             var path = context.Request.Path;
             var isRead = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method);
-            // Writes into the hidden running profile are refused too: preferences and SDK app data
-            // belong to the profile, and every other settings write is kept out of the owner's
-            // saved profile by ProfileManager while the question is open.
+            // SDK app data writes are refused too (it belongs to the profile). Lighting, cooling,
+            // device and preference edits stay live; ProfileManager keeps the profile-scoped part
+            // out of the owner's saved profile and discards it when the question ends without a keep.
             var guarded = (path.StartsWithSegments("/profiles") && !(isRead && path.Value is "/profiles" or "/profiles/"))
-                || (!isRead && (path.StartsWithSegments("/preferences") || path.StartsWithSegments("/apps-api/data")));
+                || (!isRead && path.StartsWithSegments("/apps-api/data"));
             if (guarded
                 && CloudLibraryOwnership.IsHidden(context.RequestServices.GetRequiredService<IConfigStore>()))
             {

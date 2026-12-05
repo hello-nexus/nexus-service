@@ -462,4 +462,111 @@ public sealed class LibraryOwnershipTests : IDisposable
 
         Assert.Contains("0.123", File.ReadAllText(file));
     }
+
+    private string ActiveProfileFile() =>
+        Directory.GetFiles(_tempDir, $"profile-{_profiles.GetManifest().ActiveProfileId}.json", SearchOption.AllDirectories).Single();
+
+    [Fact]
+    public async Task Held_edits_are_discarded_when_the_pending_account_logs_out_and_install_settings_persist_meanwhile()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var saved = _store.Load().Lighting.GlobalBrightness;
+        var file = ActiveProfileFile();
+        var before = File.ReadAllText(file);
+        await LoginAsync("acct-a");
+
+        _store.Update(s =>
+        {
+            s.Lighting.GlobalBrightness = 0.123f;
+            s.Update.UpdateChannel = "beta";
+        });
+        _profiles.SaveActiveProfile();
+        _store.FlushNow();
+
+        Assert.Equal(before, File.ReadAllText(file));
+        Assert.Contains("beta", File.ReadAllText(Path.Combine(_tempDir, "settings.json")));
+
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+        _profiles.SaveActiveProfile();
+
+        Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
+        Assert.Equal("beta", _store.Load().Update.UpdateChannel);
+        Assert.Equal(before, File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task Held_edits_are_discarded_when_the_owner_signs_back_in()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.SaveActiveProfile();
+        var saved = _store.Load().Lighting.GlobalBrightness;
+        var before = File.ReadAllText(ActiveProfileFile());
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        _profiles.SaveActiveProfile();
+
+        Assert.True(_accounts.Activate("acct-b").Success);
+        _profiles.SaveActiveProfile();
+
+        Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
+        Assert.Equal(before, File.ReadAllText(ActiveProfileFile()));
+    }
+
+    [Fact]
+    public async Task Held_edits_are_discarded_when_another_account_takes_over()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var saved = _store.Load().Lighting.GlobalBrightness;
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+
+        await LoginAsync("acct-c");
+
+        Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
+        Assert.Equal("acct-c", _sync.GetStatus().LibraryDecisionAccountId);
+    }
+
+    [Fact]
+    public async Task Held_edits_survive_a_keep()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+
+        await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
+        _profiles.SaveActiveProfile();
+
+        Assert.Equal(0.123f, _store.Load().Lighting.GlobalBrightness);
+        Assert.Contains("0.123", File.ReadAllText(ActiveProfileFile()));
+    }
+
+    [Fact]
+    public async Task Held_edits_are_discarded_when_the_pending_account_logs_out_after_a_restart()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var saved = _store.Load().Lighting.GlobalBrightness;
+        var before = File.ReadAllText(ActiveProfileFile());
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        _store.FlushNow();
+
+        using var store2 = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
+        using var profiles2 = new ProfileManager(store2);
+        profiles2.Initialize();
+        var accounts2 = new CloudAccountService(_api, store2);
+        using var restarted = new CloudProfileSyncService(_api, accounts2, profiles2, store2, new StubCoolingProvider(store2),
+            new Nexus.Service.Widgets.AppDataStore(() => Path.Combine(_tempDir, "app-data"), () => profiles2.ActiveProfileId));
+        Assert.Equal("acct-a", restarted.GetStatus().LibraryDecisionAccountId);
+
+        await accounts2.LogoutAsync("acct-a", CancellationToken.None);
+        profiles2.SaveActiveProfile();
+
+        Assert.Equal(saved, store2.Load().Lighting.GlobalBrightness);
+        Assert.Equal(before, File.ReadAllText(ActiveProfileFile()));
+    }
 }
