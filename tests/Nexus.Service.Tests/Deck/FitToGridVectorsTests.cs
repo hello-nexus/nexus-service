@@ -25,6 +25,7 @@ public sealed class FitToGridVectorsTests
         public int TargetCols { get; set; }
         public int TargetRows { get; set; }
         public string TargetKind { get; set; } = "";
+        public bool PageNav { get; set; } = true;
         public JsonElement Preset { get; set; }
         public JsonElement Expected { get; set; }
     }
@@ -54,7 +55,7 @@ public sealed class FitToGridVectorsTests
         var preset = JsonSerializer.Deserialize(testCase.Preset.GetRawText(), AppJsonContext.Default.DeckConfig)!;
         var kind = testCase.TargetKind == "widget" ? DeckTargetKind.Widget : DeckTargetKind.Physical;
 
-        var actual = DeckConfigNavigation.FitToGrid(testCase.PresetCols, testCase.PresetRows, preset, testCase.TargetCols, testCase.TargetRows, kind);
+        var actual = DeckConfigNavigation.FitToGrid(testCase.PresetCols, testCase.PresetRows, preset, testCase.TargetCols, testCase.TargetRows, kind, testCase.PageNav);
 
         var actualJson = JsonSerializer.Serialize(actual, AppJsonContext.Default.DeckConfig);
         var expectedJson = Normalize(testCase.Expected.GetRawText());

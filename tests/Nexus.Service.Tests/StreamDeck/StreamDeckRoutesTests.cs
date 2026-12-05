@@ -408,12 +408,12 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
                     Pages =
                     {
                         new DeckPage(),
-                        new DeckPage { Slots = { new DeckSlot { Folder = new DeckFolder { Slots = { new DeckSlot() } } } } },
+                        new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "page", Op = "prev" } }, new DeckSlot { Folder = new DeckFolder { Slots = { new DeckSlot() } } } } },
                     },
                 },
             });
             store.Update(s => ActivateLegacyDeck(s, serial));
-            Assert.True(worker.SetNav(serial, 1, new[] { 0 }));
+            Assert.True(worker.SetNav(serial, 1, new[] { 1 }));
 
             var res = await client.GetAsync("/streamdeck/decks");
             Assert.True(res.IsSuccessStatusCode);
@@ -422,7 +422,7 @@ public sealed class StreamDeckRoutesTests : IClassFixture<StreamDeckRouteHostFac
 
             Assert.Equal(1, entry.GetProperty("currentPage").GetInt32());
             var folderPath = entry.GetProperty("folderPath").EnumerateArray().Select(e => e.GetInt32()).ToArray();
-            Assert.Equal(new[] { 0 }, folderPath);
+            Assert.Equal(new[] { 1 }, folderPath);
         }
     }
 

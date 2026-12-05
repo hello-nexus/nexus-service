@@ -168,6 +168,9 @@ public sealed class MediaPusher : IDisposable
         return positionMs;
     }
 
+    /// <summary>Pushes the current sessions now, for a service that dropped them while another helper was routed.</summary>
+    public void PushNow() => SchedulePush();
+
     /// <summary>
     /// Coalesces bursts of GSMTC events (a single track change fires
     /// several) into one outbound push. Atomic CAS gate; the first event

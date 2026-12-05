@@ -128,19 +128,26 @@ internal static class TrayBootstrap
         var hub = app.Services.GetRequiredService<MultiplexHub>();
 
         var pm = app.Services.GetRequiredService<ProfileManager>();
+        var switchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         TrayIcon.ConfigureProfiles(
             getProfiles: () =>
             {
                 var manifest = pm.GetManifest();
+                var locked = switchGuard.LockedProfiles();
                 var items = manifest.Profiles
-                    .Select(p => (p.Id, p.Name))
+                    .Select(p => (p.Id, locked.TryGetValue(p.Id, out var owner) ? $"{p.Name} ({owner})" : p.Name))
                     .ToList();
                 return (items, manifest.ActiveProfileId);
             },
+            isLocked: id => !switchGuard.Authorize(id).Allowed,
             onSwitchProfile: id =>
             {
                 try
                 {
+                    if (!switchGuard.Authorize(id).Allowed)
+                    {
+                        return;
+                    }
                     pm.SwitchProfile(id);
                     PanelTopics.BroadcastPrefs(hub);
                     PanelTopics.BroadcastLighting(hub);
@@ -216,12 +223,22 @@ internal static class TrayBootstrap
         var helperRegistry = app.Services.GetRequiredService<HelperRegistry>();
         var pm = app.Services.GetRequiredService<ProfileManager>();
         var hub = app.Services.GetRequiredService<MultiplexHub>();
+        var profileSwitchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         var lastVisible = trayStore.Load().Monitoring.ShowWindowsTrayIcon;
+
+        // Watches and change-only pushes follow the console user's helper.
+        ConsoleHelperHandoff.Wire(helperRegistry);
+
+        // Each helper is its own session's user, so locks are computed per helper and a tray switch is
+        // judged as that user, not as whoever holds the console.
+        var sessionUsers = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.SessionUserDirectory>();
+        helperRegistry.Disconnected += conn => sessionUsers.Invalidate(conn.SessionId);
 
         void PushProfiles()
         {
             var m = pm.GetManifest();
-            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId).ObserveFaults();
+            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId,
+                lockedFor: conn => profileSwitchGuard.LockedProfiles(sessionUsers.ForSession(conn.SessionId))).ObserveFaults();
         }
 
         // Surface a native tray balloon when a phone pair request arrives and
@@ -431,8 +448,9 @@ internal static class TrayBootstrap
         helperRegistry.InboundEnvelope += (_, env) => EndConflictFromNotice(env, noticeWatcher, noticeEnder);
 
         // Theme.ResolvedThemeMode is the Windows light/dark theme and this is its
-        // only writer. The helper reports it on every connect and on change.
-        helperRegistry.InboundEnvelope += (_, env) =>
+        // only writer. The helper reports it on every connect and on change; each user's theme can
+        // differ, so only the console user's helper counts.
+        helperRegistry.ConsoleInboundEnvelope += (_, env) =>
         {
             if (env.Type != SystemCommands.ThemeChangedType || env.Payload is null) return;
             try
@@ -557,8 +575,14 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] toggle failed: {ex.Message}"); }
         };
 
-        helperRegistry.Connected += _ =>
+        helperRegistry.Connected += conn =>
         {
+            // A helper connecting is the other sign a session's token became available. The list push below
+            // does not wait for this: each helper's lock is resolved from its own session, and the console
+            // source announces a change through Changed, which pushes again.
+            sessionUsers.Invalidate(conn.SessionId);
+            try { app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Refresh(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on connect failed: {ex.Message}"); }
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on connect failed: {ex.Message}"); }
         };
@@ -568,6 +592,14 @@ internal static class TrayBootstrap
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on switch failed: {ex.Message}"); }
         };
+
+        void PushProfilesQuietly()
+        {
+            try { PushProfiles(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on assignment change failed: {ex.Message}"); }
+        }
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>().Changed += PushProfilesQuietly;
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += _ => PushProfilesQuietly();
 
         trayStore.OnChanged += () =>
         {
@@ -636,7 +668,7 @@ internal static class TrayBootstrap
             {
                 Nexus.Service.Helper.Domains.LockLightingCommands.SetLockInputWatchAsync(helperRegistry, demand.Armed).ObserveFaults();
             };
-            helperRegistry.InboundEnvelope += (conn, env) =>
+            helperRegistry.ConsoleInboundEnvelope += (conn, env) =>
             {
                 if (env.Type != Nexus.Service.Helper.Domains.LockLightingCommands.InputSeenType) return;
                 lockBlackout?.OnLockScreenInput();
@@ -685,7 +717,14 @@ internal static class TrayBootstrap
                 idleDim.OnDisplayOff(false);
                 if (helperRegistry.IsAnyConnected && idleWatch.Armed) idleWatch.Push();
             };
-            helperRegistry.InboundEnvelope += (_, env) =>
+            // The previous console user's idle and display state is not the new one's.
+            helperRegistry.ConsoleHelperChanged += (previous, current) =>
+            {
+                if (!ConsolePreference.IsHandoff(previous?.SessionId, current?.SessionId)) return;
+                idleDim.OnInputIdle(false);
+                idleDim.OnDisplayOff(false);
+            };
+            helperRegistry.ConsoleInboundEnvelope += (_, env) =>
             {
                 try
                 {
@@ -724,7 +763,7 @@ internal static class TrayBootstrap
             {
                 Nexus.Service.Helper.Domains.KeyReactiveCommands.SetKeyWatchAsync(helperRegistry, keyReactive.Armed).ObserveFaults();
             };
-            helperRegistry.InboundEnvelope += (_, env) =>
+            helperRegistry.ConsoleInboundEnvelope += (_, env) =>
             {
                 if (env.Type != Nexus.Service.Helper.Domains.KeyReactiveCommands.KeyPressedType) return;
                 foreach (var key in Nexus.Service.Helper.Domains.KeyReactiveCommands.ParsePressed(env))
@@ -734,7 +773,7 @@ internal static class TrayBootstrap
             };
         }
 
-        helperRegistry.InboundEnvelope += (_, env) =>
+        helperRegistry.InboundEnvelope += (conn, env) =>
         {
             if (env.Type != "profiles.switch") return;
             if (env.Payload is null) return;
@@ -744,6 +783,11 @@ internal static class TrayBootstrap
                     env.Payload.Value,
                     AppJsonContext.Default.ProfileSwitchPayload);
                 if (p is null) return;
+                if (!profileSwitchGuard.Authorize(p.Id, sessionUsers.ForSession(conn.SessionId)).Allowed)
+                {
+                    Console.Error.WriteLine($"[profiles-switch] refused: profile {p.Id} is assigned to another user");
+                    return;
+                }
                 pm.SwitchProfile(p.Id);
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);

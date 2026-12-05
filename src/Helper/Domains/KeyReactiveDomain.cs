@@ -33,7 +33,11 @@ public static class KeyReactiveCommands
     public static Task SetKeyWatchAsync(HelperRegistry registry, bool enabled, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
+        return conn is null ? Task.CompletedTask : SetKeyWatchAsync(conn, enabled, ct);
+    }
+
+    public static Task SetKeyWatchAsync(HelperConnection conn, bool enabled, CancellationToken ct = default)
+    {
         return conn.SendAsync(
             type: WatchType,
             payload: new KeyWatchPayload { Enabled = enabled },

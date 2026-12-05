@@ -21,8 +21,8 @@ internal static class LinuxKWinPanelPlacement
 {
     private const string PluginName = "nexus-panel-y70";
 
-    /// <summary>X11 WM_CLASS and Wayland app_id the Firefox Y70 kiosk is launched with.</summary>
-    internal const string FirefoxClass = "nexus-panel-y70";
+    /// <summary>X11 WM_CLASS and Wayland app_id the Y70 kiosk is launched with (Firefox family via --name/--class, Chromium family via --class).</summary>
+    internal const string PanelClass = "nexus-panel-y70";
 
     private const string ReportName = "org.nexus.PanelPlacement";
     private const string ReportPath = "/PanelPlacement";
@@ -38,15 +38,17 @@ internal static class LinuxKWinPanelPlacement
     private static readonly SemaphoreSlim LoadLock = new(1, 1);
     private static readonly BusChangeGate BusChanges = new();
     private static readonly object SetupGate = new();
+    private static Func<int?> _kioskPid = static () => null;
     private static string? _wantedConnector;
     private static string? _loadedConnector;
     private static bool _loaded;
     private static bool _started;
 
     /// <summary>Reloads the script whenever the Y70's connector changes, and after a failed load; "" leaves only the portrait fallback.</summary>
-    public static Task EnsureLoadedAsync(DBusConnection dbus, string connector)
+    public static Task EnsureLoadedAsync(DBusConnection dbus, string connector, Func<int?> kioskPid)
     {
         _wantedConnector = connector;
+        _kioskPid = kioskPid;
         Start(dbus);
         // A watcher parked on a bus that never came up gets another go at each kiosk spawn.
         BusChanges.Signal(busChanged: false);
@@ -112,11 +114,34 @@ internal static class LinuxKWinPanelPlacement
         catch (Exception ex) { Console.Error.WriteLine($"[panel-kiosk] placement report name not owned: {ex.Message}"); }
     }
 
+    private static readonly KioskWindowLatch Latch = new();
+
+    /// <summary>Called right after the Y70 kiosk process starts; its windows are claimed against this spawn.</summary>
+    internal static void KioskStarted(int kioskPid) => Latch.Begin(kioskPid);
+
+    /// <summary>The service's answer to the script's Claim ("pid|window id"): whether this window is the one the kiosk process owns.</summary>
+    internal static KioskPidOwnership.Verdict ClaimVerdict(string claimText, KioskWindowLatch latch, int? kioskPid, Func<int, int?> parentOf)
+        => KioskPidOwnership.ParseClaim(claimText) is { } claim
+            ? latch.Claim(claim.WindowId, claim.Pid, kioskPid, parentOf)
+            : KioskPidOwnership.Verdict.NotOurs;
+
     private static DBusMessage? HandleReport(DBusConnection dbus, DBusMessage msg)
     {
         if (msg.Interface == ReportName && msg.Member == "Report" && ReadReport(msg.Body) is { } text)
         {
             Console.Error.WriteLine($"[panel-kiosk] placement: {SanitizeReport(text)}");
+            return dbus.MakeReply(msg, "", null);
+        }
+        if (msg.Interface == ReportName && msg.Member == "Claim" && ReadReport(msg.Body) is { } claimText)
+        {
+            var verdict = ClaimVerdict(claimText, Latch, _kioskPid(), KioskPidOwnership.ReadParentPid);
+            if (verdict == KioskPidOwnership.Verdict.Ours)
+                Console.Error.WriteLine($"[panel-kiosk] placement: claimed the kiosk window ({SanitizeReport(claimText)})");
+            return dbus.MakeReply(msg, "s", w => w.WriteString(KioskPidOwnership.Wire(verdict)));
+        }
+        if (msg.Interface == ReportName && msg.Member == "Adopt" && KioskPidOwnership.ParseClaim(ReadReport(msg.Body) ?? "") is { } adopted)
+        {
+            Latch.Adopt(adopted.WindowId, adopted.Pid, _kioskPid(), KioskPidOwnership.ReadParentPid);
             return dbus.MakeReply(msg, "", null);
         }
         return dbus.MakeErrorReply(msg, "org.freedesktop.DBus.Error.UnknownMethod", $"{msg.Interface}.{msg.Member}");
@@ -366,20 +391,27 @@ internal static class LinuxKWinPanelPlacement
         var safe = new string(connector.Where(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.').ToArray());
         return ScriptTemplate
             .Replace("__TARGET_OUTPUT__", safe, StringComparison.Ordinal)
-            .Replace("__FIREFOX_CLASS__", FirefoxClass, StringComparison.Ordinal);
+            .Replace("__PANEL_CLASS__", PanelClass, StringComparison.Ordinal);
     }
 
-    // Chromium ignores --class on Wayland and prefixes its app_id with the
-    // executable name (chrome-, brave-, msedge-), so only the suffix is stable.
+    // A native Chromium app window carries an app_id ending in the kiosk URL's
+    // suffix, behind a browser-specific prefix. A Flatpak browser reports its
+    // Flatpak app id for every window, the user's own included, so one window per
+    // kiosk process is claimed by process ancestry instead: the service answers
+    // Claim for the first window whose client pid descends from the kiosk it spawned.
     private const string ScriptTemplate = """
 const TARGET_OUTPUT = "__TARGET_OUTPUT__";
 const CHROMIUM_SUFFIX = "-localhost__panel-Default";
-const FIREFOX_CLASS = "__FIREFOX_CLASS__";
+const PANEL_CLASS = "__PANEL_CLASS__";
 const MIN_ASPECT = 3;
+const MAX_ASKS = 3;
+const SERVICE = "org.nexus.PanelPlacement";
+const PATH = "/PanelPlacement";
+const IFACE = "org.nexus.PanelPlacement";
 
 function isPanel(w) {
   const c = String(w.resourceClass || "");
-  return c === FIREFOX_CLASS || c.endsWith(CHROMIUM_SUFFIX);
+  return c === PANEL_CLASS || c.endsWith(CHROMIUM_SUFFIX);
 }
 
 function targetOutput() {
@@ -392,6 +424,22 @@ function targetOutput() {
     if (s.geometry.height > s.geometry.width && s.geometry.height / s.geometry.width >= MIN_ASPECT) return s;
   }
   return null;
+}
+
+// callDBus never runs its callback when the call errors, so no state waits on
+// it: a failed ask just leaves the window unowned, and the per-window budget
+// bounds how often the service is asked.
+function claim(w, state, again) {
+  if (state.owned || state.asks >= MAX_ASKS || !w.normalWindow) return;
+  const pid = Number(w.pid);
+  if (!(pid > 1)) return;
+  state.asks++;
+  callDBus(SERVICE, PATH, IFACE, "Claim", pid + "|" + String(w.internalId), function (reply) {
+    if (String(reply) === "1") {
+      state.owned = true;
+      again(false);
+    }
+  });
 }
 
 function report(text) {
@@ -410,8 +458,14 @@ function describe(w) {
 }
 
 // Returns what it did so track() can report each distinct outcome once per window.
-function place(w) {
-  if (!isPanel(w)) {
+function place(w, state, again, mayClaim) {
+  if (isPanel(w) && !state.adopted) {
+    // A class match is the kiosk's own window: it takes the service's one-window latch so no later descendant can.
+    state.adopted = true;
+    callDBus(SERVICE, PATH, IFACE, "Adopt", Number(w.pid) + "|" + String(w.internalId));
+  }
+  if (!isPanel(w) && !state.owned) {
+    if (mayClaim) claim(w, state, again);
     return String(w.caption || "").indexOf("Nexus") === 0 ? "unmatched " + describe(w) : "";
   }
   const target = targetOutput();
@@ -429,17 +483,20 @@ function place(w) {
 function track(w) {
   if (!w) return;
   let last = "";
-  const again = function () {
-    const text = place(w);
+  const state = { owned: false, adopted: false, asks: 0 };
+  const again = function (mayClaim) {
+    const text = place(w, state, again, mayClaim);
     if (text && text !== last) {
       last = text;
       report(text);
     }
   };
-  again();
-  for (const name of ["windowClassChanged", "captionChanged", "frameGeometryChanged"]) {
+  again(true);
+  // Geometry fires per frame while a window is dragged, so it never asks the service.
+  const triggers = [["windowClassChanged", true], ["captionChanged", true], ["frameGeometryChanged", false]];
+  for (const [name, mayClaim] of triggers) {
     const sig = w[name];
-    if (sig && typeof sig.connect === "function") sig.connect(again);
+    if (sig && typeof sig.connect === "function") sig.connect(function () { again(mayClaim); });
   }
 }
 

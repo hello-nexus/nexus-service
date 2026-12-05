@@ -75,6 +75,11 @@ public class RelayHttpAllowlistTests
     [InlineData("POST", "/system/pick-path/")]
     [InlineData("POST", "/devices\\firmware\\flash")]  // backslash separator must not slip the deny
     [InlineData("POST", "/devices/firmware/flash\\")]  // trailing backslash
+    [InlineData("PUT", "/profiles/p1/assignment")]   // admin-only edit, no per-request identity over the relay
+    [InlineData("DELETE", "/profiles/p1/assignment")]
+    [InlineData("PUT", "/Profiles/p1/Assignment/")]
+    [InlineData("GET", "/session/user")]             // not on the allowlist
+    [InlineData("GET", "/session/accounts")]
     [InlineData("GET", "/onboarding")]                // dashboard-only first-run flags
     [InlineData("POST", "/onboarding/reset")]
     [InlineData("GET", "/onboarding/panel-swipeX")]  // not a segment boundary
@@ -84,6 +89,7 @@ public class RelayHttpAllowlistTests
     [Theory]
     [InlineData("GET", "/devices/firmware/status")] // firmware READ stays tunnelable (only the flash is denied)
     [InlineData("GET", "/devices/all")]
+    [InlineData("POST", "/profiles/p1/switch")]
     public void Allows_DeviceReadsAlongsideFirmwareFlashDeny(string method, string path)
         => Assert.True(RelayHttpAllowlist.IsAllowed(method, path));
 

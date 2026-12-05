@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
+using Nexus.Service.Profiles.Sessions;
 using Nexus.Service.Sockets;
 
 namespace Nexus.Service.Widgets.AppActions;
@@ -18,16 +19,18 @@ public sealed class ProfileSwitcher
 {
     private readonly ProfileManager _profiles;
     private readonly MultiplexHub _hub;
+    private readonly ProfileSwitchGuard? _guard;
     private readonly object _gate = new();
     private (string AppId, string Id)? _pending;
     private Task _drain = Task.CompletedTask;
     private bool _running;
     private (string AppId, string Message)? _failure;
 
-    public ProfileSwitcher(ProfileManager profiles, MultiplexHub hub)
+    public ProfileSwitcher(ProfileManager profiles, MultiplexHub hub, ProfileSwitchGuard? guard = null)
     {
         _profiles = profiles;
         _hub = hub;
+        _guard = guard;
         _profiles.ActiveProfileChanged += _ =>
         {
             lock (_gate)
@@ -100,6 +103,16 @@ public sealed class ProfileSwitcher
             }
             try
             {
+                // A profile assigned to another login is theirs to switch to, the same rule the route and the MCP tool apply.
+                if (_guard is { } guard && !guard.Authorize(request.Id).Allowed)
+                {
+                    lock (_gate)
+                    {
+                        _failure = (request.AppId, "that profile belongs to another user");
+                    }
+                    PanelTopics.BroadcastPrefs(_hub);
+                    continue;
+                }
                 Nexus.Service.Routes.ProfileRoutes.SwitchAndAnnounce(_profiles, _hub, request.Id);
             }
             catch (Exception ex)

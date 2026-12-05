@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles.Sessions;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
 
@@ -15,11 +16,13 @@ public sealed class ApplyProfileTool : IMcpTool
 {
     private readonly ProfileManager _profiles;
     private readonly MultiplexHub _hub;
+    private readonly ProfileSwitchGuard? _guard;
 
-    public ApplyProfileTool(ProfileManager profiles, MultiplexHub hub)
+    public ApplyProfileTool(ProfileManager profiles, MultiplexHub hub, ProfileSwitchGuard? guard = null)
     {
         _profiles = profiles;
         _hub = hub;
+        _guard = guard;
     }
 
     public string Name => "apply_profile";
@@ -56,6 +59,12 @@ public sealed class ApplyProfileTool : IMcpTool
                 ? "(none)"
                 : string.Join(", ", manifest.Profiles.Select(p => $"{p.Name} ({p.Id})"));
             return Task.FromResult(McpToolExecutionResult.Error($"Unknown profile '{requested}'. Known profiles: {known}."));
+        }
+
+        if (_guard?.Authorize(entry.Id) is { Allowed: false, Owner: { } owner })
+        {
+            return Task.FromResult(McpToolExecutionResult.Error(
+                $"Profile '{entry.Name}' is assigned to {owner.DisplayName}; only that user or an administrator can switch to it."));
         }
 
         _profiles.SwitchProfile(entry.Id);

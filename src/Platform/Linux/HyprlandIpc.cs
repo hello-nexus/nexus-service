@@ -21,7 +21,7 @@ internal static class HyprlandIpc
         int Id, string Name, int Width, int Height, int Transform, int? WorkspaceId, string WorkspaceName);
 
     internal readonly record struct Client(
-        string Address, string Class, string InitialClass, int MonitorId, bool Mapped, int Fullscreen, int FullscreenClient);
+        string Address, string Class, string InitialClass, int MonitorId, bool Mapped, int Fullscreen, int FullscreenClient, int Pid = 0);
 
     private static string? _socketPath;
 
@@ -210,7 +210,8 @@ internal static class HyprlandIpc
             var mapped = !c.TryGetProperty("mapped", out var m) || m.ValueKind != JsonValueKind.False;
             var fullscreen = FullscreenLevel(c);
             TryInt(c, "fullscreenClient", out var fullscreenClient);
-            result.Add(new Client(address, cls, initialClass, monitor, mapped, fullscreen, fullscreenClient));
+            TryInt(c, "pid", out var pid);
+            result.Add(new Client(address, cls, initialClass, monitor, mapped, fullscreen, fullscreenClient, pid));
         }
         return result;
     }

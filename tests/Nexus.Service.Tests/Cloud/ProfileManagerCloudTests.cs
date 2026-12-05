@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Nexus.Service.Serialization;
 using Nexus.Service.Persistence;
 using Xunit;
 
@@ -250,11 +252,10 @@ public sealed class ProfileManagerCloudTests : IDisposable
     }
 
     [Fact]
-    public void ReplaceLibrary_swaps_in_the_given_profiles_and_resets_primary_and_shared_categories()
+    public void ReplaceLibrary_swaps_in_the_given_profiles_and_resets_primary()
     {
         var oldActive = _profiles.GetActiveEntry()!.Id;
         _profiles.SetPrimary(oldActive);
-        _store.Update(s => s.SharedCategories = new List<string> { "lighting" });
 
         var incoming = new NexusSettings();
         incoming.Lighting.GlobalBrightness = 99;
@@ -269,10 +270,55 @@ public sealed class ProfileManagerCloudTests : IDisposable
         Assert.Equal("cloud-1", manifest.ActiveProfileId);
         Assert.Equal(99f, _store.Load().Lighting.GlobalBrightness);
         Assert.Equal("cloud-1", _store.Load().PrimaryProfileId);
-        Assert.Empty(_store.Load().SharedCategories);
 
         // The old profile's file is gone.
         Assert.DoesNotContain(manifest.Profiles, p => p.Id == oldActive);
+    }
+
+    [Fact]
+    public void ReplaceLibrary_keeps_a_shared_category_only_when_every_incoming_profile_already_matches()
+    {
+        _store.Update(s => s.SharedCategories = new List<string> { "device", "lighting" });
+
+        var a = new NexusSettings();
+        a.Lighting.GlobalBrightness = 10;
+        var b = new NexusSettings();
+        b.Lighting.GlobalBrightness = 20;
+        _profiles.ReplaceLibrary(new List<(string, string, NexusSettings)>
+        {
+            ("cloud-1", "A", a),
+            ("cloud-2", "B", b),
+        });
+
+        // Devices is identical across both incoming profiles; Lighting differs.
+        Assert.Equal(new[] { "device" }, _store.Load().SharedCategories);
+        var fileB = JsonSerializer.Deserialize(
+            File.ReadAllText(Path.Combine(_tempDir, "profile-cloud-2.json")),
+            PersistenceJsonContext.Default.NexusSettings)!;
+        Assert.Equal(20f, fileB.Lighting.GlobalBrightness);
+    }
+
+    [Fact]
+    public void ReplaceLibrary_unshares_devices_when_the_incoming_devices_differ_and_keeps_every_profiles_own()
+    {
+        _store.Update(s => s.SharedCategories = new List<string> { "device" });
+
+        var a = new NexusSettings();
+        a.StreamDeck.Decks["SN-A"] = new PhysicalDeckSettings { Name = "A" };
+        var b = new NexusSettings();
+        b.StreamDeck.Decks["SN-B"] = new PhysicalDeckSettings { Name = "B" };
+        _profiles.ReplaceLibrary(new List<(string, string, NexusSettings)>
+        {
+            ("cloud-1", "A", a),
+            ("cloud-2", "B", b),
+        });
+
+        Assert.DoesNotContain("device", _store.Load().SharedCategories);
+        var fileB = JsonSerializer.Deserialize(
+            File.ReadAllText(Path.Combine(_tempDir, "profile-cloud-2.json")),
+            PersistenceJsonContext.Default.NexusSettings)!;
+        Assert.True(fileB.StreamDeck.Decks.ContainsKey("SN-B"));
+        Assert.False(fileB.StreamDeck.Decks.ContainsKey("SN-A"));
     }
 
     [Fact]
