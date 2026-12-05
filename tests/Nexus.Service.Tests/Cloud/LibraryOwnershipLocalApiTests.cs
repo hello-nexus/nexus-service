@@ -159,4 +159,35 @@ public sealed class LibraryOwnershipLocalApiTests : IDisposable
         Assert.Empty(_sync.GetStatus().Conflicts);
         Assert.Equal("not_found", (await _sync.ResolveConflictAsync(profileId, "local", CancellationToken.None)).ErrorCode);
     }
+
+    [LocalApiFact]
+    public async Task Pending_then_logout_leaves_the_owners_saved_profile_and_the_new_accounts_cloud_unchanged()
+    {
+        var (bId, aId, marker) = await BacksUpThenLogsOutThenAsASignsInAsync();
+        var file = Directory.GetFiles(_tempDir, $"profile-{_profiles.GetManifest().ActiveProfileId}.json", SearchOption.AllDirectories).Single();
+        var savedBefore = File.ReadAllText(file);
+        var brightnessBefore = _store.Load().Lighting.GlobalBrightness;
+        var cloudBefore = await CloudNamesAsync(aId);
+
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        _profiles.SaveActiveProfile();
+        await _accounts.LogoutAsync(aId, CancellationToken.None);
+        _profiles.SaveActiveProfile();
+
+        Assert.Equal(savedBefore, File.ReadAllText(file));
+        Assert.Equal(brightnessBefore, _store.Load().Lighting.GlobalBrightness);
+        // The session is gone after the logout, so read both clouds with a fresh sign-in each.
+        Assert.Equal(cloudBefore, await CloudNamesByFreshLoginAsync(_accountA));
+        Assert.DoesNotContain(marker, await CloudNamesByFreshLoginAsync(_accountA));
+        Assert.Contains(marker, await CloudNamesByFreshLoginAsync(_accountB));
+    }
+
+    private async Task<List<string>> CloudNamesByFreshLoginAsync(string identifier)
+    {
+        var login = await _api.LoginAsync(new CloudLoginRequest { Identifier = identifier, Password = _password, DeviceName = "probe", InstallId = "probe-" + Guid.NewGuid().ToString("N")[..8] }, CancellationToken.None);
+        Assert.True(login.Success);
+        var rows = await _api.ListProfilesAsync(login.Value!.AccessToken, CancellationToken.None);
+        Assert.True(rows.Success);
+        return rows.Value!.Select(r => r.Name).ToList();
+    }
 }
