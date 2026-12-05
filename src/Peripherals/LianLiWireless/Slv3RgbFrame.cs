@@ -87,18 +87,26 @@ public static class Slv3RgbFrame
     /// <summary>
     /// Builds the RF_RgbSync payload set. Index 0 is the header packet: common
     /// fields, then [20..23] compressed length BE32, [24] 0, [25..26] total
-    /// frames BE16, [27] LED count, [32..33] whole ms of the frame interval
-    /// BE16, [34] its hundredths of a ms, [35..36] sub-ring interval,
-    /// [37] isOuterMatchMax 0, [38..39] sub-ring frame count. L-Connect derives
+    /// frames BE16, [27] LED count, [32..33] frame interval BE16 in RX master clock
+    /// ticks (the GetMac [7..10] unit, not milliseconds), [34] 0, [35..36] sub-ring interval, [37] isOuterMatchMax
+    /// 0, [38..39] sub-ring frame count. L-Connect derives
     /// the sub-ring pair from its inner/outer renders; a frame set rendered as
     /// one buffer runs both rings on the same clock, so they mirror the main
     /// interval and frame count. Indices 1..N carry <see cref="DataPacketChunk"/>
     /// bytes each at <see cref="DataPacketOffset"/>. Every array is exactly
     /// <see cref="Slv3Protocol.RfPayloadSize"/> bytes.
     /// </summary>
+    /// <remarks>
+    /// The interval is a whole tick count by type, and [34] is always 0. Camera
+    /// measurement on a Y70 Strimer showed the chain plays a whole
+    /// interval at exactly the tick clock divided by the count, while any non-zero
+    /// [34] (the old centi-fraction) corrupted playback to a wrong rate and
+    /// spectrum. The firmware does not read [34] as a fraction of the interval, so
+    /// a fractional interval cannot be expressed; producers must emit whole ticks.
+    /// </remarks>
     public static byte[][] BuildPackets(
         ReadOnlySpan<byte> fanMac, ReadOnlySpan<byte> masterMac, ReadOnlySpan<byte> effectIndex,
-        ReadOnlySpan<byte> compressed, int ledCount, int totalFrames, double intervalMs)
+        ReadOnlySpan<byte> compressed, int ledCount, int totalFrames, int intervalTicks)
     {
         var dataPackets = (compressed.Length + DataPacketChunk - 1) / DataPacketChunk;
         var totalPackets = dataPackets + 1;
@@ -107,9 +115,7 @@ public static class Slv3RgbFrame
             throw new InvalidOperationException("RGB payload is too large to transmit");
         }
 
-        var totalCentiMs = (int)Math.Round(Math.Clamp(intervalMs, 0, ushort.MaxValue) * 100);
-        var wholeMs = totalCentiMs / 100;
-        var centiMs = totalCentiMs % 100;
+        var ticks = Math.Clamp(intervalTicks, 0, ushort.MaxValue);
 
         var packets = new byte[totalPackets][];
         var dataOffset = 0;
@@ -134,11 +140,11 @@ public static class Slv3RgbFrame
                 payload[25] = (byte)(totalFrames >> 8);
                 payload[26] = (byte)totalFrames;
                 payload[27] = (byte)ledCount;
-                payload[32] = (byte)(wholeMs >> 8);
-                payload[33] = (byte)wholeMs;
-                payload[34] = (byte)centiMs;
-                payload[35] = (byte)(wholeMs >> 8);
-                payload[36] = (byte)wholeMs;
+                payload[32] = (byte)(ticks >> 8);
+                payload[33] = (byte)ticks;
+                payload[34] = 0;
+                payload[35] = (byte)(ticks >> 8);
+                payload[36] = (byte)ticks;
                 payload[37] = 0;
                 payload[38] = (byte)(totalFrames >> 8);
                 payload[39] = (byte)totalFrames;
