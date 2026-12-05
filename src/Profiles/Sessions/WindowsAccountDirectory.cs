@@ -22,45 +22,32 @@ public sealed class WindowsAccountDirectory : IAccountDirectory
     private const int LgIncludeIndirect = 0x1;
     private static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(15);
 
-    // Display-only flag: authorization reads the session token, so a late or failed lookup only costs a label.
-    private static readonly TimeSpan NestedBudget = TimeSpan.FromSeconds(1);
+    // Requests never run LSA or NetAPI calls: a single background thread builds the snapshot, so a hung domain
+    // controller stalls only that thread. The wait covers a cold start; after it an empty list is served.
+    private static readonly TimeSpan ColdWait = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan NestedCacheFor = TimeSpan.FromMinutes(5);
 
-    private readonly object _gate = new();
-    private readonly NestedAdminLookup _nested = new(NestedAdmin, NestedCacheFor);
-    private IReadOnlyList<AccountInfo>? _cache;
-    private HashSet<string> _directAdmins = new(StringComparer.OrdinalIgnoreCase);
-    private DateTime _cachedAt;
+    private readonly NestedAdminResolver _nested = new(NestedAdmin, NestedCacheFor);
+    private readonly BackgroundSnapshot<IReadOnlyList<AccountInfo>> _snapshot;
 
-    public IReadOnlyList<AccountInfo> List()
+    public WindowsAccountDirectory()
     {
-        var accounts = Base(out var direct);
-        var candidates = accounts.Where(a => !a.IsAdmin && AdminGroupMembership.CanResolveIndirect(a.UserId)).Select(a => a.UserId).ToList();
-        if (candidates.Count == 0)
-        {
-            return accounts;
-        }
-        var nested = _nested.Resolve(candidates, NestedBudget);
-        return accounts.Select(a => a with { IsAdmin = AdminGroupMembership.IsAdmin(a.UserId, direct, nested) }).ToList();
+        _snapshot = new BackgroundSnapshot<IReadOnlyList<AccountInfo>>(Build, CacheFor);
     }
 
-    // Find needs only the identity, so it never waits on a nested lookup.
-    public AccountInfo? Find(string userId) =>
-        Base(out _).FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
+    public IReadOnlyList<AccountInfo> List() => _snapshot.Get(ColdWait) ?? Array.Empty<AccountInfo>();
 
-    private IReadOnlyList<AccountInfo> Base(out HashSet<string> direct)
+    public AccountInfo? Find(string userId) =>
+        List().FirstOrDefault(a => ProfileAssignmentRules.SameUser(a.UserId, userId));
+
+    // Admin flag is display-only: authorization reads the session token, so a missing nested answer only costs a label.
+    private IReadOnlyList<AccountInfo> Build()
     {
-        lock (_gate)
-        {
-            if (_cache is null || DateTime.UtcNow - _cachedAt >= CacheFor)
-            {
-                _directAdmins = AdministratorSids();
-                _cache = Enumerate(_directAdmins);
-                _cachedAt = DateTime.UtcNow;
-            }
-            direct = _directAdmins;
-            return _cache;
-        }
+        var direct = AdministratorSids();
+        var accounts = Enumerate(direct);
+        var candidates = accounts.Where(a => !a.IsAdmin && AdminGroupMembership.CanResolveIndirect(a.UserId)).Select(a => a.UserId).ToList();
+        var nested = _nested.Resolve(candidates);
+        return accounts.Select(a => a with { IsAdmin = AdminGroupMembership.IsAdmin(a.UserId, direct, nested) }).ToList();
     }
 
     private static IReadOnlyList<AccountInfo> Enumerate(HashSet<string> admins)

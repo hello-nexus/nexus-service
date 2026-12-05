@@ -1,3 +1,4 @@
+using System.Threading.Tasks;
 using System.Threading;
 using Nexus.Service.Profiles.Sessions;
 
@@ -59,72 +60,139 @@ public class AccountPickerAdminTests
     }
 }
 
-public class NestedAdminLookupTests
+public class NestedAdminResolverTests
 {
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(5);
 
     [Fact]
-    public void Resolved_answers_are_returned_and_cached()
+    public void Answers_are_cached_within_the_ttl()
     {
+        long now = 0;
         var calls = 0;
-        var lookup = new NestedAdminLookup(_ => { Interlocked.Increment(ref calls); return true; }, Ttl);
-        Assert.True(lookup.Resolve(new[] { "a" }, TimeSpan.FromSeconds(5))["a"]);
-        Assert.True(lookup.Resolve(new[] { "a" }, TimeSpan.FromSeconds(5))["a"]);
+        var resolver = new NestedAdminResolver(_ => { calls++; return true; }, Ttl, () => now);
+        Assert.True(resolver.Resolve(new[] { "a" })["a"]);
+        now += 1000;
+        Assert.True(resolver.Resolve(new[] { "a" })["a"]);
         Assert.Equal(1, calls);
     }
 
     [Fact]
-    public void Failure_and_exception_are_absent_and_not_retried_within_ttl()
+    public void Failure_and_exception_are_absent_and_not_retried_within_the_ttl()
     {
+        long now = 0;
         var calls = 0;
-        var lookup = new NestedAdminLookup(sid => { Interlocked.Increment(ref calls); return sid == "x" ? throw new InvalidOperationException() : null; }, Ttl);
-        Assert.Empty(lookup.Resolve(new[] { "x", "y" }, TimeSpan.FromSeconds(5)));
-        Assert.Empty(lookup.Resolve(new[] { "x", "y" }, TimeSpan.FromSeconds(5)));
+        var resolver = new NestedAdminResolver(sid => { calls++; return sid == "x" ? throw new InvalidOperationException() : null; }, Ttl, () => now);
+        Assert.Empty(resolver.Resolve(new[] { "x", "y" }));
+        now += 1000;
+        Assert.Empty(resolver.Resolve(new[] { "x", "y" }));
         Assert.Equal(2, calls);
     }
 
     [Fact]
-    public void Failure_is_retried_after_ttl()
+    public void Expired_answer_is_served_stale_when_the_refresh_fails()
     {
-        var now = DateTime.UtcNow;
-        var calls = 0;
-        var lookup = new NestedAdminLookup(_ => { Interlocked.Increment(ref calls); return null; }, Ttl, () => now);
-        lookup.Resolve(new[] { "a" }, TimeSpan.FromSeconds(5));
-        now += Ttl + TimeSpan.FromSeconds(1);
-        lookup.Resolve(new[] { "a" }, TimeSpan.FromSeconds(5));
-        Assert.Equal(2, calls);
+        long now = 0;
+        var fail = false;
+        var resolver = new NestedAdminResolver(_ => fail ? null : true, Ttl, () => now);
+        Assert.True(resolver.Resolve(new[] { "a" })["a"]);
+        fail = true;
+        now += (long)Ttl.TotalMilliseconds + 1;
+        Assert.True(resolver.Resolve(new[] { "a" })["a"]);
     }
 
     [Fact]
-    public void A_slow_lookup_is_cut_off_and_fills_the_cache_in_the_background()
+    public void Expired_answer_is_replaced_when_the_refresh_succeeds()
+    {
+        long now = 0;
+        var answer = true;
+        var resolver = new NestedAdminResolver(_ => answer, Ttl, () => now);
+        Assert.True(resolver.Resolve(new[] { "a" })["a"]);
+        answer = false;
+        now += (long)Ttl.TotalMilliseconds + 1;
+        Assert.False(resolver.Resolve(new[] { "a" })["a"]);
+    }
+}
+
+public class BackgroundSnapshotTests
+{
+    private static readonly TimeSpan Stale = TimeSpan.FromSeconds(15);
+
+    [Fact]
+    public async Task Cold_get_returns_null_while_the_build_is_blocked_then_the_snapshot_once_done()
     {
         using var release = new ManualResetEventSlim();
-        var lookup = new NestedAdminLookup(sid => { if (sid == "slow") { release.Wait(TimeSpan.FromSeconds(10)); } return true; }, Ttl);
+        var snap = new BackgroundSnapshot<string>(() => { release.Wait(); return "v1"; }, Stale, () => 0);
 
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var first = lookup.Resolve(new[] { "fast", "slow" }, TimeSpan.FromMilliseconds(200));
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5));
-        Assert.True(first["fast"]);
-        Assert.False(first.ContainsKey("slow"));
+        Assert.Null(snap.Get(TimeSpan.Zero));
 
         release.Set();
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        IReadOnlyDictionary<string, bool> second;
-        do
-        {
-            second = lookup.Resolve(new[] { "slow" }, TimeSpan.FromMilliseconds(50));
-        }
-        while (!second.ContainsKey("slow") && DateTime.UtcNow < deadline);
-        Assert.True(second["slow"]);
+        await snap.RequestRefresh();
+        Assert.Equal("v1", snap.Get(TimeSpan.Zero));
     }
 
     [Fact]
-    public void Accounts_run_in_parallel_under_one_budget()
+    public async Task Stale_snapshot_is_served_while_a_rebuild_runs()
     {
-        using var gate = new Barrier(3);
-        var lookup = new NestedAdminLookup(_ => gate.SignalAndWait(TimeSpan.FromSeconds(5)), Ttl);
-        var result = lookup.Resolve(new[] { "a", "b", "c" }, TimeSpan.FromSeconds(5));
-        Assert.Equal(3, result.Count);
+        long now = 0;
+        var builds = 0;
+        var armed = false;
+        using var release = new ManualResetEventSlim();
+        var snap = new BackgroundSnapshot<string>(() =>
+        {
+            var n = Interlocked.Increment(ref builds);
+            if (Volatile.Read(ref armed)) { release.Wait(); }
+            return "v" + n;
+        }, Stale, () => Interlocked.Read(ref now));
+
+        await snap.RequestRefresh();
+        var before = snap.Get(TimeSpan.Zero);
+        Assert.NotNull(before);
+
+        Volatile.Write(ref armed, true);
+        Interlocked.Add(ref now, (long)Stale.TotalMilliseconds + 1);
+        Assert.Equal(before, snap.Get(TimeSpan.Zero));
+        Assert.Equal(before, snap.Get(TimeSpan.Zero));
+
+        release.Set();
+        await snap.RequestRefresh();
+        Assert.NotEqual(before, snap.Get(TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task Fresh_snapshot_does_not_trigger_a_rebuild()
+    {
+        var builds = 0;
+        var snap = new BackgroundSnapshot<string>(() => "v" + Interlocked.Increment(ref builds), Stale, () => 0);
+        await snap.RequestRefresh();
+        var settled = Volatile.Read(ref builds);
+        for (var i = 0; i < 5; i++)
+        {
+            snap.Get(TimeSpan.Zero);
+        }
+        Assert.Equal(settled, Volatile.Read(ref builds));
+    }
+
+    [Fact]
+    public async Task A_failing_build_keeps_the_previous_snapshot()
+    {
+        var fail = false;
+        var snap = new BackgroundSnapshot<string>(() => Volatile.Read(ref fail) ? throw new InvalidOperationException() : "ok", Stale, () => 0);
+        await snap.RequestRefresh();
+        Volatile.Write(ref fail, true);
+        await snap.RequestRefresh();
+        Assert.Equal("ok", snap.Get(TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task A_hung_build_blocks_only_its_own_thread()
+    {
+        using var hang = new ManualResetEventSlim();
+        var snap = new BackgroundSnapshot<string>(() => { hang.Wait(); return "never"; }, Stale, () => 0);
+        Assert.Null(snap.Get(TimeSpan.Zero));
+        // Unrelated pool work still runs while the snapshot thread is stuck.
+        Assert.Equal(3, await Task.Run(() => 1 + 2));
+        hang.Set();
+        await snap.RequestRefresh();
     }
 }
 
