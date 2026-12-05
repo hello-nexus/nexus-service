@@ -51,6 +51,9 @@ public sealed class StreamSession
             : Math.Max(30, info.Profile.Fps * 2);
     }
 
+    /// <summary>The clock frame arrivals are stamped with; a widget capture sets it to its own so tests can drive time.</summary>
+    internal TimeProvider Time { get; set; } = TimeProvider.System;
+
     public string SessionId { get; }
     public StreamedPanelDeviceInfo Info { get; }
     public string PanelDeviceId { get; }
@@ -131,6 +134,7 @@ public sealed class StreamSession
         lock (_lock)
         {
             if (_closed) { frame.Release(); return; }
+            frame.ArrivedAt = Time.GetTimestamp();
             _enqueued++;
             _queue.Enqueue(frame);
             if (_queue.Count > _maxQueuedFrames)
