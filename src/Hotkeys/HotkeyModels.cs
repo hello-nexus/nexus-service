@@ -6,6 +6,9 @@ namespace Nexus.Service.Hotkeys;
 /// <summary>Machine-wide global hotkeys. Not profile-scoped: a profile switch never touches it.</summary>
 public sealed class HotkeySettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public List<HotkeyBinding> Bindings { get; set; } = new();
     /// <summary>Set once the built-in bindings have been seeded, so a deleted built-in stays deleted until reset-defaults.</summary>
     public bool DefaultsSeeded { get; set; }
@@ -16,6 +19,9 @@ public sealed class HotkeySettings
 /// <summary>One global hotkey: a combo bound to a target.</summary>
 public class HotkeyBinding
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     /// <summary>Canonical combo text (see <see cref="HotkeyCombo"/>); null when unbound.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.Never)]
@@ -28,6 +34,9 @@ public class HotkeyBinding
 /// <summary>What a hotkey runs. Kind "action" carries a DeckAction; kind "deck" names the key or dial event in a deck preset that carries Tag.</summary>
 public sealed class HotkeyTarget
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public const string KindAction = "action";
     public const string KindDeck = "deck";
 

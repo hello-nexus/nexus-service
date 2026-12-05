@@ -39,6 +39,8 @@ public static class KeyReactiveRoutes
         app.MapPut("/lighting/key-reactive/{id}", (string id, KeyReaction body, KeyReactiveOverlay overlay, LightingEngine engine) =>
         {
             if (FindKeyboard(engine, id) is not { } frame) return NotAKeyboard();
+            // A client does not set the fields kept for a newer build; the stored reaction's are carried over on save.
+            body.ExtensionData = null;
             return Results.Json(overlay.Set(KeyReactiveOverlay.ConfigKey(frame), body), AppJsonContext.Default.KeyReaction);
         });
 

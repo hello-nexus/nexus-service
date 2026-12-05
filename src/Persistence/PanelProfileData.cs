@@ -198,6 +198,9 @@ public static class PanelProfileData
         copy.Layout = null;
         copy.PortraitLayout = null;
         copy.LayoutSlots = null;
+        // Unknown fields say nothing about whether two looks are the same.
+        copy.ExtensionData = null;
+        copy.GaugeGradient?.ForEach(stop => stop.ExtensionData = null);
         return Json(copy) + (layout is null ? "" : Shape(layout)) + "|" + (portrait is null ? "" : Shape(portrait));
     }
 
@@ -257,6 +260,8 @@ public static class PanelProfileData
         copy.Layout = null;
         copy.PortraitLayout = null;
         copy.LayoutSlots = null;
+        copy.ExtensionData = null;
+        copy.GaugeGradient?.ForEach(stop => stop.ExtensionData = null);
         if (Json(copy) != Json(new PanelPreset()))
         {
             return false;
@@ -381,7 +386,8 @@ public static class PanelProfileData
         {
             Id = p.Id,
             Name = p.Name,
-            Apps = p.Apps?.Select(a => new PresetAppBinding { Id = a.Id, Name = a.Name, ProcessName = a.ProcessName }).ToList(),
+            Apps = p.Apps?.Select(a => new PresetAppBinding { Id = a.Id, Name = a.Name, ProcessName = a.ProcessName, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(a.ExtensionData) }).ToList(),
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(p.ExtensionData),
         };
         PanelPresets.Copy(p, clone);
         return clone;

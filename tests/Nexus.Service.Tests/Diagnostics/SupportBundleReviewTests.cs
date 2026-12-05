@@ -357,6 +357,20 @@ public class SupportBundleReviewTests : IDisposable
         Assert.Equal("Alice's rig", s.HostDisplayName);
     }
 
+    [Fact]
+    public void Settings_copy_never_carries_the_raw_library_owner_account_id()
+    {
+        var s = new NexusSettings();
+        s.Auth!.CloudAccounts.Add(new CloudAccountRecord { AccountId = "uuid-1" });
+        s.Auth!.ActiveCloudAccountId = "uuid-1";
+        s.Auth!.LibraryOwnerAccountId = "uuid-1";
+        var aliased = SupportBundleBuilder.Redact(s);
+        Assert.Equal("account-1", aliased.Auth!.LibraryOwnerAccountId);
+
+        s.Auth!.LibraryOwnerAccountId = "uuid-gone";
+        Assert.Equal("<redacted>", SupportBundleBuilder.Redact(s).Auth!.LibraryOwnerAccountId);
+    }
+
     private DeviceIncidentLog NewLog(Func<long> now) => new(() => _root, now);
 
     private string IncidentText(DeviceIncidentLog log)

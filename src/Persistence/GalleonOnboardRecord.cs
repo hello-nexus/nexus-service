@@ -6,6 +6,9 @@ namespace Nexus.Service.Persistence;
 /// <summary>One onboard layer Nexus created on the Galleon 100 SD, with the exact body it last wrote so a later run can tell it from a layer someone else edited.</summary>
 public sealed class GalleonOwnedLayer
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Id { get; set; }
     /// <summary>The body last confirmed written; empty for a layer created but not yet written.</summary>
     public string BodyB64 { get; set; } = "";
@@ -20,6 +23,9 @@ public sealed class GalleonOwnedLayer
 /// </summary>
 public sealed class GalleonOnboardRecord
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int ProfileRes { get; set; }
     public string ProfileB64 { get; set; } = "";
     public int ListRes { get; set; }
@@ -37,8 +43,9 @@ public sealed class GalleonOnboardRecord
     public GalleonOnboardRecord Clone()
     {
         var copy = (GalleonOnboardRecord)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
         copy.Owned = new List<GalleonOwnedLayer>(Owned.Count);
-        foreach (var o in Owned) copy.Owned.Add(new GalleonOwnedLayer { Id = o.Id, BodyB64 = o.BodyB64, PendingB64 = o.PendingB64 });
+        foreach (var o in Owned) copy.Owned.Add(new GalleonOwnedLayer { Id = o.Id, BodyB64 = o.BodyB64, PendingB64 = o.PendingB64, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(o.ExtensionData) });
         return copy;
     }
 }

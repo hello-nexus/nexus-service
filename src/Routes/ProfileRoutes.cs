@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Text;
 using Nexus.Service.Auth;
+using Nexus.Service.Cloud;
 using Nexus.Service.Cooling;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting;
@@ -19,13 +20,28 @@ namespace Nexus.Service.Routes;
 public static class ProfileRoutes
 {
     /// <summary>Logins (SIDs, account names) are for the desktop app only; relayed and panel or phone sessions never see them.</summary>
-    internal static ListProfilesResponse BuildList(ProfileManager pm, ProfileAssignmentService assignments, bool isDesktop)
+    internal static ListProfilesResponse BuildList(ProfileManager pm, ProfileAssignmentService assignments, bool isDesktop, IConfigStore store)
     {
+        // One snapshot, so the pending marker and the account it names always agree.
+        var auth = store.Load().Auth;
+        var pending = CloudLibraryOwnership.PendingAccount(auth);
+        var swapPending = CloudLibraryOwnership.SwapPending(store);
+        if (pending is not null || swapPending)
+        {
+            // Nothing of the library is listed while it is hidden: no profiles, and no assignments naming their ids.
+            var hidden = new ListProfilesResponse { LibraryDecisionAccountId = pending, LibraryRestorePending = swapPending, ForAccountId = auth?.ActiveCloudAccountId };
+            if (isDesktop)
+            {
+                hidden.Session = assignments.SessionDto();
+            }
+            return hidden;
+        }
         var manifest = pm.GetManifest();
         var list = new ListProfilesResponse
         {
             Profiles = manifest.Profiles,
             ActiveId = manifest.ActiveProfileId,
+            ForAccountId = auth?.ActiveCloudAccountId,
         };
         if (isDesktop)
         {
@@ -37,10 +53,10 @@ public static class ProfileRoutes
 
     public static void MapProfileEndpoints(this WebApplication app)
     {
-        app.MapGet("/profiles", (HttpContext ctx, ProfileManager pm, ProfileAssignmentService assignments) =>
+        app.MapGet("/profiles", (HttpContext ctx, ProfileManager pm, ProfileAssignmentService assignments, IConfigStore store) =>
         {
             var isDesktop = ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var desktop) && desktop is true;
-            return BuildList(pm, assignments, isDesktop);
+            return BuildList(pm, assignments, isDesktop, store);
         });
 
         app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto());
@@ -125,6 +141,8 @@ public static class ProfileRoutes
         {
             try
             {
+                // Before the guard: a hidden library must not even say whose profile an id is.
+                pm.EnsureNotHeld();
                 var decision = guard.Authorize(id);
                 if (!decision.Allowed)
                 {
@@ -171,6 +189,10 @@ public static class ProfileRoutes
             catch (KeyNotFoundException)
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
+            }
+            catch (ProfileUnreadableException)
+            {
+                return Results.Conflict(ApiResponse.Fail("profile_unreadable"));
             }
         });
 
@@ -362,6 +384,10 @@ public static class ProfileRoutes
         // can render.
         app.MapGet("/profiles/sharing", (IConfigStore store) =>
         {
+            if (CloudLibraryOwnership.IsHidden(store))
+            {
+                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
+            }
             var s = store.Load();
             var counts = new Dictionary<string, int>();
             foreach (var category in ProfileSharing.All)
@@ -373,13 +399,13 @@ public static class ProfileRoutes
                     _ => 0,
                 };
             }
-            return new SharingResponse
+            return Results.Ok(new SharingResponse
             {
                 PrimaryProfileId = s.PrimaryProfileId,
                 SharedCategories = new List<string>(s.SharedCategories),
                 AllCategories = new List<string>(ProfileSharing.All),
                 Counts = counts,
-            };
+            });
 
             // Presets are host-wide since schema v18 (StreamDeckSettings.Presets),
             // a plain List no longer touched by the per-deck hotplug path that
@@ -443,6 +469,8 @@ public static class ProfileRoutes
         {
             try
             {
+                // A refused reset must not stop the engine first.
+                pm.EnsureNotHeld();
                 // Halt the live lighting engine when the reset clears in-memory
                 // lighting state: the named profile is the active one (reset
                 // touches ALL categories on active), or the named profile is
@@ -496,6 +524,7 @@ public static class ProfileRoutes
         {
             try
             {
+                pm.EnsureNotHeld();
                 var normalized = ProfileSharing.Normalize(category);
                 var settings = store.Load();
                 var isActive = id == pm.GetManifest().ActiveProfileId;

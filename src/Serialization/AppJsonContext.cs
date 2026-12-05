@@ -567,6 +567,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudSyncProfileDto))]
 [JsonSerializable(typeof(List<Nexus.Service.Models.Cloud.CloudSyncProfileDto>))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudSyncStatusResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudLibraryDecisionBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudSyncNowBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudSyncResolveBody))]
 
@@ -952,6 +953,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Focus.ReorderFocusModesBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Focus.FocusChangedFrame))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudAccountsChangedFrame))]
+[JsonSerializable(typeof(Nexus.Service.Persistence.LoadProblemsResponse))]
+[JsonSerializable(typeof(Nexus.Service.Persistence.LoadProblemsChangedFrame))]
 [JsonSerializable(typeof(TrackingStatus))]
 [JsonSerializable(typeof(SetTrackingBody))]
 [JsonSerializable(typeof(NetworkProcessInfo))]

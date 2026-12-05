@@ -7,6 +7,16 @@ public class ListProfilesResponse : ApiResponse
 {
     public List<ProfileEntry> Profiles { get; set; } = new();
     public string ActiveId { get; set; } = "";
+
+    /// <summary>Set, with an empty list, while the signed-in account has not yet decided about a library that belongs to another account.</summary>
+    public string? LibraryDecisionAccountId { get; set; }
+
+    /// <summary>True, with an empty list, while a library swap has not finished (a hand-over that is still being applied or is stuck); the list returns on its own once it does.</summary>
+    public bool LibraryRestorePending { get; set; }
+
+    /// <summary>The account this answer was computed for, so a client can tell a list fetched before a sign-in from one fetched after.</summary>
+    public string? ForAccountId { get; set; }
+
     /// <summary>Omitted for non-desktop callers.</summary>
     public List<ProfileAssignmentDto>? Assignments { get; set; }
     /// <summary>Omitted for non-desktop callers.</summary>
@@ -103,6 +113,9 @@ public class ImportProfileBody
 
 public sealed class ProfileExport
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string? Name { get; set; }
     public NexusSettings? Settings { get; set; }
 

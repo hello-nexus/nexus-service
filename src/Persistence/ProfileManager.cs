@@ -11,6 +11,15 @@ using Nexus.Service.Serialization;
 
 namespace Nexus.Service.Persistence;
 
+/// <summary>Thrown by SwitchProfile when the target's file cannot be read at all; nothing is changed, so the file stays as it is.</summary>
+public sealed class ProfileUnreadableException : InvalidOperationException
+{
+    public ProfileUnreadableException(string profileId)
+        : base($"The file of profile '{profileId}' could not be read.")
+    {
+    }
+}
+
 /// <summary>Thrown by CreateProfile/RenameProfile/ImportProfile when the target name (trimmed, case-insensitive) collides with a different profile.</summary>
 public sealed class ProfileNameConflictException : Exception
 {
@@ -30,6 +39,20 @@ public sealed partial class ProfileManager : IDisposable
     private ProfileManifest _manifest = new();
     private bool _dirty;
     private bool _flushFailing;
+
+    // The account whose edits are held back from the owner's saved profile; set under _lock.
+    private string? _heldFor;
+    // The owner's profile-scoped state when the hold began; also in a sidecar file next to its profile.
+    private NexusSettings? _ownerSnapshot;
+    // The sidecar write failed; the flush tick retries it.
+    private bool _sidecarUnwritten;
+    // A restore has not reached the owner's file yet, so the sidecar stays until a flush does.
+    private bool _sidecarCleanupPending;
+    private DateTimeOffset _lastSidecarErrorAt = DateTimeOffset.MinValue;
+    // Boot seeds that copy live state into other profile files, postponed because a hold was active.
+    private bool _bootSeedsDeferred;
+    // True when profiles.json could not be opened: the list in memory is a rebuild, and writing it would replace a file never seen.
+    private bool _manifestUnreadable;
     private JitteredPeriodicTimer? _flushTimer;
 
     public event Action? OnProfileSwitched;
@@ -49,8 +72,12 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Fires after a profile file was applied over the live settings, still under the manager's lock: subscribers must not block.</summary>
     public event Action? ProfileLoaded;
 
-    public ProfileManager(IConfigStore store)
+    // False only in tests that drive the flush tick by hand, so a real tick cannot mask what they assert.
+    private readonly bool _autosave;
+
+    public ProfileManager(IConfigStore store, bool autosave = true)
     {
+        _autosave = autosave;
         _store = store;
         _dataDir = Path.GetDirectoryName(store.SettingsPath)!;
     }
@@ -59,18 +86,33 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
-            var manifestPath = ManifestPath();
-            if (File.Exists(manifestPath))
+            // A swap whose intent was recorded finishes before anything reads the library: the owner already changed, so the files must follow.
+            var redoneSwap = false;
+            if (SwapMarkerSet)
             {
+                // A failure leaves the marker set: the library stays hidden and the flush tick retries, instead of running on the previous owner's files.
                 try
                 {
-                    var json = File.ReadAllText(manifestPath);
-                    _manifest = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.ProfileManifest) ?? new ProfileManifest();
+                    redoneSwap = SwapStagedFiles() is not null;
+                    if (!redoneSwap)
+                    {
+                        ServiceLog.Error("[profiles] a library swap is pending but its staging directory is missing; the library stays hidden");
+                    }
+                    else if (!StagedAppDataPresent())
+                    {
+                        FinishSwap();
+                    }
                 }
-                catch
+                catch (Exception ex)
                 {
-                    _manifest = new ProfileManifest();
+                    ServiceLog.Error($"[profiles] could not finish the pending library swap at boot, will retry: {ex.GetType().Name}: {ex.Message}");
                 }
+            }
+            var manifestPath = ManifestPath();
+            var manifestDamaged = false;
+            if (File.Exists(manifestPath))
+            {
+                _manifest = LoadManifest(manifestPath, out manifestDamaged);
             }
 
             if (_manifest.Profiles.Count == 0)
@@ -86,6 +128,14 @@ public sealed partial class ProfileManager : IDisposable
             {
                 _manifest.ActiveProfileId = _manifest.Profiles[0].Id;
                 SaveManifest();
+            }
+            else if (manifestDamaged)
+            {
+                SaveManifest();
+                if (!File.Exists(ProfileFilePath(_manifest.ActiveProfileId)))
+                {
+                    SaveProfileFile(_manifest.ActiveProfileId);
+                }
             }
 
             // PrimaryProfileId defaults to the active profile so the
@@ -112,14 +162,28 @@ public sealed partial class ProfileManager : IDisposable
                     .ToList();
             });
 
-            // A file that cannot be written must never leave profile persistence unwired.
-            try
+            if (redoneSwap)
             {
-                RunBootSeeds();
+                LoadProfileIntoSettings(_manifest.ActiveProfileId);
+                var surviving = SurvivingSharedCategories(_store.Load().SharedCategories.ToList(), ReadLibraryFiles(_manifest));
+                _store.Update(s =>
+                {
+                    s.PrimaryProfileId = _manifest.ActiveProfileId;
+                    s.SharedCategories = surviving;
+                    s.ProfileAssignments = new List<ProfileAssignment>();
+                    s.LastUnassignedProfileId = null;
+                });
             }
-            catch (Exception ex)
+            SettleHoldAtBoot();
+            if (_heldFor is not null || SwapMarkerSet)
             {
-                Nexus.Service.Platform.ServiceLog.Error($"[profiles] boot seeds failed: {ex.GetType().Name}: {ex.Message}");
+                // Migrations rewrite profile files, and the owner's are not touched during a hold or an unfinished swap.
+                _bootSeedsDeferred = true;
+            }
+            else
+            {
+                // A file that cannot be written must never leave profile persistence unwired.
+                RunSeedStep("boot seeds", RunBootSeeds);
             }
 
             // Every settings mutation marks the active profile dirty so the
@@ -129,15 +193,130 @@ public sealed partial class ProfileManager : IDisposable
             // state and clobbers in-memory mutations the user thought were saved.
             _store.OnChanged += MarkDirty;
 
-            _flushTimer = new JitteredPeriodicTimer(
-                periodMs: ProfileFlushIntervalMs,
-                jitterMs: ProfileFlushJitterMs,
-                FlushIfDirty);
+            if (_autosave)
+            {
+                _flushTimer = new JitteredPeriodicTimer(
+                    periodMs: ProfileFlushIntervalMs,
+                    jitterMs: ProfileFlushJitterMs,
+                    FlushIfDirty);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads profiles.json. A file that does not read in full keeps its original aside, and the manifest is rebuilt from
+    /// the entries that did read plus every profile file found on disk, so a bad manifest never orphans a profile.
+    /// </summary>
+    private ProfileManifest LoadManifest(string manifestPath, out bool damaged)
+    {
+        string? json = null;
+        TolerantParse<ProfileManifest>? parsed = null;
+        var unreadable = false;
+        try
+        {
+            json = File.ReadAllText(manifestPath);
+            parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.ProfileManifest);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A file that cannot be opened is not shown to be bad: the rebuilt list serves this run and the file is left as it is.
+            unreadable = true;
+            _manifestUnreadable = true;
+        }
+
+        if (parsed is { Failures.Count: 0 })
+        {
+            damaged = false;
+            return parsed.Value;
+        }
+
+        damaged = !unreadable;
+        if (json is not null)
+        {
+            LoadProblems.Report(manifestPath, json, parsed?.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList() ?? []);
+        }
+        var manifest = parsed?.Value ?? new ProfileManifest();
+        if (parsed?.Failures.FirstOrDefault(f => f.Name == "profiles") is { } badList)
+        {
+            SalvageEntries(manifest, badList.Raw);
+        }
+        AddProfilesFoundOnDisk(manifest);
+        if (manifest.Profiles.Count > 0 && manifest.Profiles.All(p => p.Id != manifest.ActiveProfileId))
+        {
+            // Which profile was active is not recorded anywhere else, and guessing would flush the live state into
+            // another profile's file. The live state gets a profile of its own and every file found stays as it is.
+            if (manifest.Profiles.Count >= MaxProfiles)
+            {
+                // No room for another entry: the profile whose file was written last carries the live state.
+                manifest.ActiveProfileId = manifest.Profiles
+                    .OrderByDescending(p => File.GetLastWriteTimeUtc(ProfileFilePath(p.Id))).First().Id;
+            }
+            else
+            {
+                var live = CreateDefaultProfile();
+                live.Name = "Recovered";
+                manifest.Profiles.Add(live);
+                manifest.ActiveProfileId = live.Id;
+            }
+        }
+        return manifest;
+    }
+
+    /// <summary>Adds the entries of a profile list that did not deserialize as a whole, each read on its own.</summary>
+    private static void SalvageEntries(ProfileManifest manifest, string rawList)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(rawList);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+            foreach (var element in doc.RootElement.EnumerateArray())
+            {
+                try
+                {
+                    if (element.Deserialize(PersistenceJsonContext.Default.ProfileEntry) is { Id.Length: > 0 } entry
+                        && manifest.Profiles.All(p => p.Id != entry.Id))
+                    {
+                        manifest.Profiles.Add(entry);
+                    }
+                }
+                catch (Exception)
+                {
+                    // An entry that does not read is found again from its file below.
+                }
+            }
+        }
+        catch (JsonException) { }
+    }
+
+    private void AddProfilesFoundOnDisk(ProfileManifest manifest)
+    {
+        const string Prefix = "profile-";
+        const string Suffix = ".json";
+        foreach (var file in Directory.GetFiles(_dataDir, Prefix + "*" + Suffix).OrderBy(File.GetLastWriteTimeUtc))
+        {
+            var name = Path.GetFileName(file);
+            var id = name[Prefix.Length..^Suffix.Length];
+            if (id.Length == 0 || manifest.Profiles.Any(p => p.Id == id))
+            {
+                continue;
+            }
+            var stamp = File.GetLastWriteTimeUtc(file).ToString("o");
+            manifest.Profiles.Add(new ProfileEntry { Id = id, Name = "Recovered " + id, CreatedAt = stamp, UpdatedAt = stamp });
         }
     }
 
     /// <summary>One-time boot seeds and migrations over the profile files. Best effort per step and per file: a failed write is logged, the markers are still set, and the next shared flush fills the file.</summary>
     private void RunBootSeeds()
+    {
+        RunLiveSeeds();
+        RunFileMigrations();
+    }
+
+    /// <summary>The seeds that copy the live Device and Panels state into every profile file.</summary>
+    private void RunLiveSeeds()
     {
         // Pre-device profile files carry default StreamDeck+Keeb blocks
         // (Device predates both); this seeds root's live values into
@@ -186,7 +365,7 @@ public sealed partial class ProfileManager : IDisposable
                             // Presets saved before WidgetSize joined them take the record's, so loading one
                             // keeps the size its layout was built for.
                             PanelProfileData.BackfillPresetWidgetSize(file);
-                            WriteAtomic(ProfileFilePath(p.Id), JsonSerializer.Serialize(file, PersistenceJsonContext.Default.NexusSettings));
+                            WriteProfile(ProfileFilePath(p.Id), file);
                         }
                     });
                 }
@@ -224,6 +403,12 @@ public sealed partial class ProfileManager : IDisposable
             }
         });
 
+    }
+
+    /// <summary>Per-file transforms that read no live state.</summary>
+    private void RunFileMigrations()
+    {
+        var root = _store.Load();
         // Profile files were seeded with the old keeb brightness default, and a profile
         // switch copies the Device category from the primary file over the workstation
         // settings, so the old default would come back after the settings migration.
@@ -315,6 +500,7 @@ public sealed partial class ProfileManager : IDisposable
         ProfileEntry entry;
         lock (_lock)
         {
+            ThrowIfHeld();
             if (_manifest.Profiles.Count >= MaxProfiles)
             {
                 throw new InvalidOperationException("Maximum number of profiles reached.");
@@ -349,6 +535,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            ThrowIfHeld();
             var entry = _manifest.Profiles.FirstOrDefault(p => p.Id == profileId)
                         ?? throw new KeyNotFoundException("Profile not found.");
 
@@ -373,6 +560,7 @@ public sealed partial class ProfileManager : IDisposable
         string activeAfter;
         lock (_lock)
         {
+            ThrowIfHeld();
             if (_manifest.Profiles.Count <= 1)
             {
                 throw new InvalidOperationException("Cannot delete the last profile.");
@@ -459,6 +647,7 @@ public sealed partial class ProfileManager : IDisposable
         affectedUserIds = new List<string>();
         lock (_lock)
         {
+            ThrowIfHeld();
             if (_manifest.Profiles.All(p => p.Id != profileId))
             {
                 return Nexus.Service.Profiles.Sessions.AssignmentOutcome.ProfileNotFound;
@@ -485,6 +674,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            ThrowIfHeld();
             var existing = Nexus.Service.Profiles.Sessions.ProfileAssignmentRules.ForProfile(_store.Load().ProfileAssignments, profileId);
             formerUserId = existing?.UserId;
             if (existing is not null)
@@ -499,6 +689,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            ThrowIfHeld();
             if (profileId == _manifest.ActiveProfileId)
             {
                 return;
@@ -506,6 +697,12 @@ public sealed partial class ProfileManager : IDisposable
 
             var entry = _manifest.Profiles.FirstOrDefault(p => p.Id == profileId)
                         ?? throw new KeyNotFoundException("Profile not found.");
+
+            // A file that cannot be read at all is left as it is and the active profile stays, instead of being replaced by defaults.
+            if (TryReadProfile(ProfileFilePath(profileId), out _) == ProfileRead.Unreadable)
+            {
+                throw new ProfileUnreadableException(profileId);
+            }
 
             FlushActiveProfile();
             LoadProfileIntoSettings(profileId);
@@ -518,6 +715,327 @@ public sealed partial class ProfileManager : IDisposable
 
         ActiveProfileChanged?.Invoke(profileId);
         OnProfileSwitched?.Invoke();
+    }
+
+    /// <summary>The account whose edits are being held back from the saved profile; null when none are.</summary>
+    internal string? HeldFor
+    {
+        get { lock (_lock) { return _heldFor; } }
+    }
+
+    /// <summary>Starts holding edits made for <paramref name="accountId"/> out of the owner's saved profile. The owner's earlier edits are flushed first, or parked in memory if that fails; the marker in settings.json is set only after that. No-op while a hold is active.</summary>
+    internal void BeginHold(string accountId)
+    {
+        lock (_lock)
+        {
+            if (_heldFor is not null)
+            {
+                return;
+            }
+            // Best effort: the sidecar, not this flush, is what the hold relies on.
+            if (_dirty)
+            {
+                TryFlushActiveProfile();
+            }
+            _store.Read(s => _ownerSnapshot = JsonSerializer.Deserialize(
+                JsonSerializer.Serialize(ProfileSharing.ExtractShareable(s), PersistenceJsonContext.Default.NexusSettings),
+                PersistenceJsonContext.Default.NexusSettings));
+            _lastSidecarErrorAt = DateTimeOffset.MinValue;
+            TryWriteSidecar();
+            SetHeldMarker(accountId);
+            _heldFor = accountId;
+        }
+    }
+
+    /// <summary>The marker rides in settings.json with the live edits it covers, so no write can carry a held edit without it.</summary>
+    private void SetHeldMarker(string? accountId)
+    {
+        // A commit that handed the library over already cleared it; only the flush is left.
+        if (!string.Equals(_store.Load().Auth?.LibraryHeldFor, accountId, StringComparison.Ordinal))
+        {
+            _store.Update(s =>
+            {
+                s.Auth ??= new AuthSettings();
+                s.Auth.LibraryHeldFor = accountId;
+            });
+        }
+        _store.FlushNow();
+    }
+
+    /// <summary>Ends the hold because the account kept the library or it was replaced. Clears the marker (a commit may already have), persists the store, then drops the snapshot.</summary>
+    internal void ReleaseHold()
+    {
+        lock (_lock)
+        {
+            if (_heldFor is null)
+            {
+                return;
+            }
+            SetHeldMarker(null);
+            _heldFor = null;
+            _ownerSnapshot = null;
+            DeleteSidecars();
+            RunDeferredBootSeeds();
+        }
+    }
+
+    /// <summary>Ends the hold by restoring the owner's snapshot over the live settings and writing it back to the owner's file. A failed write-back does not keep the hold: the flush tick retries it. Returns the notification to run after the caller's locks are released.</summary>
+    internal Action? DiscardHeldEdits()
+    {
+        lock (_lock)
+        {
+            if (_heldFor is null)
+            {
+                return null;
+            }
+            var activeId = DiscardLocked();
+            return () => NotifyProfileChanged(activeId);
+        }
+    }
+
+    /// <summary>Caller holds _lock.</summary>
+    private string DiscardLocked()
+    {
+        var activeId = _manifest.ActiveProfileId;
+        var data = _ownerSnapshot ?? ReadSidecar(activeId) ?? ReadOwnerFileOrQuarantine(activeId);
+        try
+        {
+            LoadProfileIntoSettings(activeId, data);
+        }
+        catch (Exception ex)
+        {
+            // The store update ran; applying it again would only repeat the partial effect.
+            ServiceLog.Error($"[profiles] restoring the owner's profile hit an error after applying it: {ex.GetType().Name}: {ex.Message}");
+        }
+        _heldFor = null;
+        _ownerSnapshot = null;
+        SetAsideCorruptOwnerFile(activeId);
+        // Restored live state and the cleared marker reach settings.json together.
+        SetHeldMarker(null);
+        // The next flush writes the restored state into the owner's file and then drops the sidecar.
+        _dirty = true;
+        _sidecarCleanupPending = true;
+        TryFlushActiveProfile();
+        RunDeferredBootSeeds();
+        return activeId;
+    }
+
+    /// <summary>Caller holds _lock. The restore knows the owner's whole state, so a file that is not a JSON object is moved aside (kept as .corrupt) and rewritten instead of being skipped; a file that merely cannot be opened stays where it is.</summary>
+    private void SetAsideCorruptOwnerFile(string profileId)
+    {
+        var path = ProfileFilePath(profileId);
+        try
+        {
+            if (File.Exists(path))
+            {
+                var text = File.ReadAllText(path);
+                if (TolerantJson.Parse(text, PersistenceJsonContext.Default.NexusSettings) is null)
+                {
+                    SetAsideUnreadable(path, text);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>Caller holds _lock. Fallback when neither the memory copy nor the sidecar is usable, which a marker should make practically unreachable. A transient read failure (IO, access) throws so the hold is retried; a file that cannot be parsed or migrated is moved aside and read as missing, as the settings store does.</summary>
+    private NexusSettings ReadOwnerFileOrQuarantine(string profileId)
+    {
+        ServiceLog.Error("[profiles] no usable hold snapshot, restoring the owner's profile from its file");
+        var path = ProfileFilePath(profileId);
+        // A file that cannot be opened throws, so the hold is retried; a file with some bad sections keeps what did read.
+        var text = File.Exists(path) ? File.ReadAllText(path) : null;
+        if (text is null)
+        {
+            return new NexusSettings();
+        }
+        // Decided from the text already read: only a file that is not a JSON object is set aside. A well-formed file whose migration fails throws, so the hold retries and the file stays.
+        if (ParseProfileText(path, text, out var data) != ProfileRead.Ok)
+        {
+            SetAsideUnreadable(path, text);
+            return new NexusSettings();
+        }
+        ApplyProfileMigrations(data);
+        return data!;
+    }
+
+    /// <summary>Keeps a stamped copy of a file that is not a JSON object (never replacing an earlier copy) and only then removes it, so a rewrite can take its place.</summary>
+    private static void SetAsideUnreadable(string path, string text)
+    {
+        if (LoadProblems.KeepCopy(path, text) is { } kept)
+        {
+            File.Delete(path);
+            ServiceLog.Warn($"[profiles] {Path.GetFileName(path)} was not readable; kept at {kept} and restoring from the hold snapshot or defaults");
+        }
+    }
+
+    private string SidecarPath(string profileId) => Path.Combine(_dataDir, $"profile-{profileId}.json.parked");
+
+    /// <summary>Caller holds _lock. A failed write is retried by the flush tick; the memory copy covers meanwhile.</summary>
+    private void TryWriteSidecar()
+    {
+        if (_ownerSnapshot is null)
+        {
+            return;
+        }
+        var profileId = _manifest.ActiveProfileId;
+        try
+        {
+            var record = new HeldOwnerSnapshot
+            {
+                OwnerAccountId = Nexus.Service.Cloud.CloudLibraryOwnership.Owner(_store) ?? "",
+                ProfileId = profileId,
+                Snapshot = _ownerSnapshot,
+            };
+            WriteAtomic(SidecarPath(profileId), JsonSerializer.Serialize(record, PersistenceJsonContext.Default.HeldOwnerSnapshot));
+            _sidecarUnwritten = false;
+        }
+        catch (Exception ex)
+        {
+            _sidecarUnwritten = true;
+            var now = DateTimeOffset.UtcNow;
+            if (now - _lastSidecarErrorAt >= TimeSpan.FromMinutes(1))
+            {
+                _lastSidecarErrorAt = now;
+                ServiceLog.Error($"[profiles] the hold snapshot could not be written, keeping it in memory and retrying: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    /// <summary>Caller holds _lock. The sidecar for the active profile, only if it names the persisted owner and this profile; null (logged) otherwise.</summary>
+    private NexusSettings? ReadSidecar(string profileId)
+    {
+        try
+        {
+            var path = SidecarPath(profileId);
+            if (!File.Exists(path))
+            {
+                ServiceLog.Error("[profiles] a hold is marked but its snapshot file is missing");
+                return null;
+            }
+            var record = JsonSerializer.Deserialize(File.ReadAllText(path), PersistenceJsonContext.Default.HeldOwnerSnapshot);
+            if (record is null
+                || !string.Equals(record.ProfileId, profileId, StringComparison.Ordinal)
+                || !string.Equals(record.OwnerAccountId, Nexus.Service.Cloud.CloudLibraryOwnership.Owner(_store), StringComparison.Ordinal))
+            {
+                ServiceLog.Error("[profiles] the hold snapshot does not belong to this owner and profile, ignoring it");
+                return null;
+            }
+            return record.Snapshot;
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Error($"[profiles] the hold snapshot could not be read: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    /// <summary>Caller holds _lock.</summary>
+    private void DeleteSidecars()
+    {
+        _sidecarUnwritten = false;
+        _sidecarCleanupPending = false;
+        try
+        {
+            foreach (var sidecar in Directory.GetFiles(_dataDir, "profile-*.json.parked"))
+            {
+                File.Delete(sidecar);
+            }
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[profiles] the hold snapshot file could not be removed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>Caller holds _lock, at boot before anything can flush. A marker means live settings are untrusted and the snapshot file is the owner's state: a marker that is not the pending account is discarded from it. A pending account with no marker never got its hold started, so live is still the owner's and is saved first.</summary>
+    private void SettleHoldAtBoot()
+    {
+        var auth = _store.Load().Auth;
+        var pending = Nexus.Service.Cloud.CloudLibraryOwnership.PendingAccount(auth);
+        var marker = auth?.LibraryHeldFor;
+        if (marker is not null)
+        {
+            _ownerSnapshot = ReadSidecar(_manifest.ActiveProfileId);
+            _heldFor = marker;
+            if (!string.Equals(marker, pending, StringComparison.Ordinal))
+            {
+                try
+                {
+                    DiscardLocked();
+                }
+                catch (Exception ex)
+                {
+                    ServiceLog.Error($"[profiles] could not restore the owner's profile at boot, will retry: {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+        }
+        else if (File.Exists(SidecarPath(_manifest.ActiveProfileId)))
+        {
+            // An earlier restore finished in settings.json but may not have reached the owner's file.
+            _dirty = true;
+            _sidecarCleanupPending = true;
+        }
+        if (_heldFor is null && pending is not null)
+        {
+            _dirty = true;
+            BeginHold(pending);
+        }
+    }
+
+    /// <summary>Caller holds _lock.</summary>
+    private void RunDeferredBootSeeds()
+    {
+        if (!_bootSeedsDeferred || SwapMarkerSet)
+        {
+            return;
+        }
+        _bootSeedsDeferred = false;
+        RunSeedStep("deferred boot seeds", RunBootSeeds);
+    }
+
+    /// <summary>Each handler runs on its own, so one that throws cannot keep the others from hearing of the change.</summary>
+    private void NotifyProfileChanged(string activeId)
+    {
+        foreach (var handler in ActiveProfileChanged?.GetInvocationList() ?? Array.Empty<Delegate>())
+        {
+            try { ((Action<string>)handler)(activeId); }
+            catch (Exception ex) { ServiceLog.Warn($"[profiles] active-profile handler failed: {ex.Message}"); }
+        }
+        foreach (var handler in OnProfileSwitched?.GetInvocationList() ?? Array.Empty<Delegate>())
+        {
+            try { ((Action)handler)(); }
+            catch (Exception ex) { ServiceLog.Warn($"[profiles] switch handler failed: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>Caller holds _lock.</summary>
+    private void ThrowIfHeld()
+    {
+        // The files and live settings may still be the previous owner's until the swap finishes.
+        if (SwapMarkerSet)
+        {
+            throw new LibraryDecisionPendingException("library_restore_pending");
+        }
+        // The derived check closes the window between an account change and the sync service starting the hold.
+        if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(_store))
+        {
+            throw new LibraryDecisionPendingException();
+        }
+        // Held with nothing pending: a restore of the owner's profile has not finished yet.
+        if (_heldFor is not null)
+        {
+            throw new LibraryDecisionPendingException("library_restore_pending");
+        }
+    }
+
+    /// <summary>Throws the library-hold exception when a library change would be refused; for routes that act before they reach a mutator.</summary>
+    internal void EnsureNotHeld()
+    {
+        lock (_lock)
+        { ThrowIfHeld(); }
     }
 
     public void SaveActiveProfile()
@@ -535,6 +1053,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            ThrowIfHeld();
             var entry = _manifest.Profiles.FirstOrDefault(p => p.Id == profileId);
             if (entry is null)
             {
@@ -547,15 +1066,13 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             var filePath = ProfileFilePath(profileId);
-            if (!File.Exists(filePath))
+            if (TryReadProfile(filePath, out var settings) != ProfileRead.Ok)
             {
                 return null;
             }
 
             try
             {
-                var json = File.ReadAllText(filePath);
-                var settings = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
                 Nexus.Service.Lighting.PinMigration.Apply(settings);
                 Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(settings);
                 Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(settings, _store.Load().UsbMonitorPanelPairs);
@@ -587,6 +1104,16 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Same payload ExportProfileJson serializes, returned as an object so callers (CloudProfileSyncService) can hash/transmit it without a round-trip through JSON text.</summary>
     public ProfileExport? ExportProfileForSync(string profileId)
     {
+        // Sections this build could not read hold defaults; pushing them would replace the good copy in the cloud.
+        lock (_lock)
+        {
+            // A non-active profile's payload is its own file; only the active one also reads the live settings.
+            if ((profileId == _manifest.ActiveProfileId && _store.Load().Unread is { Count: > 0 })
+                || ReadProfileFile(profileId)?.Unread is { Count: > 0 })
+            {
+                return null;
+            }
+        }
         var data = ExportProfile(profileId);
         if (data is null)
         {
@@ -628,6 +1155,7 @@ public sealed partial class ProfileManager : IDisposable
         ProfileEntry entry;
         lock (_lock)
         {
+            ThrowIfHeld();
             data.Auth = null;
             data.PrimaryProfileId = null;
             data.SharedCategories = new List<string>();
@@ -709,6 +1237,13 @@ public sealed partial class ProfileManager : IDisposable
                     File.Copy(src, Path.Combine(archiveDir, Path.GetFileName(src)), overwrite: true);
                 }
             }
+            // The owner's edits that only a hold parked are newer than its file: archive them as that profile.
+            if (_heldFor is not null && _ownerSnapshot is { } parked)
+            {
+                File.WriteAllText(
+                    Path.Combine(archiveDir, Path.GetFileName(ProfileFilePath(_manifest.ActiveProfileId))),
+                    JsonSerializer.Serialize(parked, PersistenceJsonContext.Default.NexusSettings));
+            }
             return archiveDir;
         }
     }
@@ -728,43 +1263,90 @@ public sealed partial class ProfileManager : IDisposable
     /// </summary>
     internal void ReplaceLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles)
     {
-        string activeAfter;
+        StageLibrary(profiles);
+        ApplyStagedLibrary();
+    }
+
+    /// <summary>Applies one staged profile's app data; set by the sync service, so a swap that staged app data cannot finish without it.</summary>
+    internal Action<string, Dictionary<string, Dictionary<string, JsonElement>>>? StagedAppDataApplier { get; set; }
+
+    private bool SwapMarkerSet => _store.Load().Auth?.LibrarySwapPending is not null;
+
+    private bool StagedAppDataPresent() => File.Exists(Path.Combine(StagingDir(), "app-data.json"));
+
+    private DateTimeOffset _lastSwapErrorAt = DateTimeOffset.MinValue;
+
+    private void LogSwapError(string message)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastSwapErrorAt >= TimeSpan.FromMinutes(1))
+        {
+            _lastSwapErrorAt = now;
+            ServiceLog.Error(message);
+        }
+    }
+
+    internal bool LockHeldByCurrentThread => Monitor.IsEntered(_lock);
+
+    /// <summary>Runs <paramref name="action"/> under the manager's lock, so the flush tick cannot act on a half-made owner change.</summary>
+    internal void RunLocked(Action action)
+    {
         lock (_lock)
         {
-            var sharedBefore = _store.Load().SharedCategories.ToList();
-            foreach (var entry in _manifest.Profiles)
+            action();
+        }
+    }
+
+    /// <summary>Retries an unfinished swap; true once none is pending. Does nothing without the marker, so it cannot swap a library whose owner change was never stored.</summary>
+    internal bool TryCompleteStagedSwap()
+    {
+        if (!SwapMarkerSet)
+        {
+            return true;
+        }
+        try
+        {
+            ApplyStagedLibrary(onlyWithMarker: true);
+            return !SwapMarkerSet;
+        }
+        catch (Exception ex)
+        {
+            LogSwapError($"[profiles] the pending library swap could not finish, will retry: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    internal const string StagingDirName = "profiles-staging";
+
+    private string StagingDir() => Path.Combine(_dataDir, StagingDirName);
+
+    /// <summary>
+    /// Writes the incoming library, fully normalized, into the staging directory (atomic, fsynced
+    /// files plus its manifest) without touching the live library, so a caller can record its
+    /// intent before <see cref="ApplyStagedLibrary"/> swaps the files in. An empty set stages a
+    /// fresh Default profile; names are deduped in ascending profileId order so the lower id keeps
+    /// the plain name.
+    /// </summary>
+    internal void StageLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles, IReadOnlyDictionary<string, Dictionary<string, Dictionary<string, JsonElement>>>? appData = null)
+    {
+        lock (_lock)
+        {
+            var dir = StagingDir();
+            if (Directory.Exists(dir))
             {
-                var path = ProfileFilePath(entry.Id);
-                try
-                {
-                    if (File.Exists(path))
-                    {
-                        File.Delete(path);
-                    }
-                }
-                catch { }
+                Directory.Delete(dir, recursive: true);
             }
-
-            _manifest = new ProfileManifest();
-
+            Directory.CreateDirectory(dir);
+            var manifest = new ProfileManifest();
             if (profiles.Count == 0)
             {
                 var def = CreateDefaultProfile();
-                _manifest.Profiles.Add(def);
-                _manifest.ActiveProfileId = def.Id;
-                SaveManifest();
-                SaveProfileFile(def.Id);
+                manifest.Profiles.Add(def);
+                WriteAtomic(Path.Combine(dir, $"profile-{def.Id}.json"), JsonSerializer.Serialize(new NexusSettings(), PersistenceJsonContext.Default.NexusSettings));
             }
             else
             {
                 var limited = profiles.Take(MaxProfiles).ToList();
-
-                // Dedupe names within the incoming set itself: a cloud
-                // library can already contain two rows with the same name.
-                // Names are assigned in ascending profileId (ordinal) order
-                // so the lower id always keeps the plain name and higher ids
-                // get " (2)", " (3)", ... - deterministic regardless of the
-                // caller's list order.
                 var uniqueNames = new Dictionary<string, string>();
                 var takenNames = new List<string>();
                 foreach (var p in limited.OrderBy(p => p.Id, StringComparer.Ordinal))
@@ -787,16 +1369,122 @@ public sealed partial class ProfileManager : IDisposable
                     data.SharedCategories = new List<string>();
                     data.AiIntegration = new AiIntegrationSettings();
                     var now = DateTimeOffset.UtcNow.ToString("o");
-                    _manifest.Profiles.Add(new ProfileEntry { Id = id, Name = uniqueNames[id], CreatedAt = now, UpdatedAt = now });
-                    var json = JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings);
-                    WriteAtomic(ProfileFilePath(id), json);
+                    manifest.Profiles.Add(new ProfileEntry { Id = id, Name = uniqueNames[id], CreatedAt = now, UpdatedAt = now });
+                    WriteAtomic(Path.Combine(dir, $"profile-{id}.json"), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
                 }
-                _manifest.ActiveProfileId = _manifest.Profiles[0].Id;
-                SaveManifest();
-                LoadProfileIntoSettings(_manifest.ActiveProfileId);
             }
+            manifest.ActiveProfileId = manifest.Profiles[0].Id;
+            if (appData is { Count: > 0 })
+            {
+                WriteAtomic(Path.Combine(dir, "app-data.json"), JsonSerializer.Serialize(
+                    new Dictionary<string, Dictionary<string, Dictionary<string, JsonElement>>>(appData),
+                    PersistenceJsonContext.Default.DictionaryStringDictionaryStringDictionaryStringJsonElement));
+            }
+            WriteAtomic(Path.Combine(dir, "profiles.json"), JsonSerializer.Serialize(manifest, PersistenceJsonContext.Default.ProfileManifest));
+        }
+    }
 
-            var surviving = SurvivingSharedCategories(sharedBefore, profiles.Take(MaxProfiles).Select(p => p.Data).ToList());
+    private static void WriteStagedText(string path, string text)
+    {
+        WriteAtomic(path, text);
+        LoadProblems.NoteWritten(path, text);
+    }
+
+    /// <summary>Caller holds _lock. Replaces the library files with the staged ones; safe to run again after a crash at any point. Null when nothing is staged.</summary>
+    private ProfileManifest? SwapStagedFiles()
+    {
+        var dir = StagingDir();
+        var stagedManifest = Path.Combine(dir, "profiles.json");
+        if (!File.Exists(stagedManifest))
+        {
+            return null;
+        }
+        var manifest = JsonSerializer.Deserialize(File.ReadAllText(stagedManifest), PersistenceJsonContext.Default.ProfileManifest) ?? new ProfileManifest();
+        foreach (var old in Directory.GetFiles(_dataDir, "profile-*.json"))
+        {
+            File.Delete(old);
+        }
+        foreach (var staged in Directory.GetFiles(dir, "profile-*.json"))
+        {
+            WriteStagedText(Path.Combine(_dataDir, Path.GetFileName(staged)), File.ReadAllText(staged));
+        }
+        WriteStagedText(ManifestPath(), File.ReadAllText(stagedManifest));
+        // The manifest on disk is the staged one now, so it is known and safe to write again.
+        _manifestUnreadable = false;
+        return manifest;
+    }
+
+    /// <summary>Caller holds _lock. True when the staged app data (if any) is applied; false while no applier is set yet. A throw leaves the marker for the retry.</summary>
+    private bool ApplyStagedAppData()
+    {
+        var path = Path.Combine(StagingDir(), "app-data.json");
+        if (!File.Exists(path))
+        {
+            return true;
+        }
+        if (StagedAppDataApplier is not { } applier)
+        {
+            return false;
+        }
+        var staged = JsonSerializer.Deserialize(File.ReadAllText(path), PersistenceJsonContext.Default.DictionaryStringDictionaryStringDictionaryStringJsonElement) ?? new();
+        foreach (var (profileId, bundle) in staged)
+        {
+            applier(profileId, bundle);
+        }
+        return true;
+    }
+
+    /// <summary>Caller holds _lock. The swap is done: the intent marker goes first, then the staging directory.</summary>
+    private void FinishSwap()
+    {
+        if (_store.Load().Auth?.LibrarySwapPending is not null)
+        {
+            _store.Update(s => s.Auth!.LibrarySwapPending = null);
+        }
+        // Staging stays until the cleared marker is durable, even if another path cleared it in memory first: a crash before then redoes the swap, which is safe, instead of hiding the library for good.
+        if (!_store.TryFlushNow())
+        {
+            return;
+        }
+        try
+        {
+            if (Directory.Exists(StagingDir()))
+            {
+                Directory.Delete(StagingDir(), recursive: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[profiles] the staging directory could not be removed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Swaps the staged library in as the live one: archive first (the caller's job), then files,
+    /// live settings and events. A second call after the swap finished does nothing.
+    /// </summary>
+    internal void ApplyStagedLibrary(bool onlyWithMarker = false)
+    {
+        string activeAfter;
+        lock (_lock)
+        {
+            // A retry must not swap a library whose owner change was never stored or has been undone since it looked.
+            if (onlyWithMarker && !SwapMarkerSet)
+            {
+                return;
+            }
+            if (SwapStagedFiles() is not { } manifest)
+            {
+                // Marker set with no staging is not a finished swap: stay hidden rather than guess whose files these are.
+                if (SwapMarkerSet)
+                {
+                    LogSwapError("[profiles] a library swap is pending but its staging directory is missing; the library stays hidden");
+                }
+                return;
+            }
+            _manifest = manifest;
+            LoadProfileIntoSettings(_manifest.ActiveProfileId);
+            var surviving = SurvivingSharedCategories(_store.Load().SharedCategories.ToList(), ReadLibraryFiles(_manifest));
             _store.Update(s =>
             {
                 s.PrimaryProfileId = _manifest.ActiveProfileId;
@@ -805,6 +1493,14 @@ public sealed partial class ProfileManager : IDisposable
                 s.LastUnassignedProfileId = null;
             });
             _dirty = false;
+            // The snapshot was archived with the old library; the marker stays until the answer commits.
+            _ownerSnapshot = null;
+            DeleteSidecars();
+            if (ApplyStagedAppData())
+            {
+                FinishSwap();
+                RunDeferredBootSeeds();
+            }
             activeAfter = _manifest.ActiveProfileId;
         }
 
@@ -813,6 +1509,10 @@ public sealed partial class ProfileManager : IDisposable
         ActiveProfileChanged?.Invoke(activeAfter);
         OnProfileSwitched?.Invoke();
     }
+
+    /// <summary>Caller holds _lock. The profile files now on disk for <paramref name="manifest"/>, as the incoming library the shared-category check compares.</summary>
+    private IReadOnlyList<NexusSettings> ReadLibraryFiles(ProfileManifest manifest) =>
+        manifest.Profiles.Select(p => ReadProfileFile(p.Id)).OfType<NexusSettings>().ToList();
 
     /// <summary>
     /// The categories of <paramref name="wanted"/> that every incoming profile already holds an
@@ -893,6 +1593,7 @@ public sealed partial class ProfileManager : IDisposable
         ProfileEntry entry;
         lock (_lock)
         {
+            ThrowIfHeld();
             data.Auth = null;
             data.PrimaryProfileId = null;
             data.SharedCategories = new List<string>();
@@ -1107,6 +1808,11 @@ public sealed partial class ProfileManager : IDisposable
 
     private void FlushActiveProfile()
     {
+        // Held edits stay live and unsaved; Keep saves them, DiscardHeldEdits drops them. While a swap is unfinished live settings may be the previous owner's and reach no profile file.
+        if (_heldFor is not null || SwapMarkerSet)
+        {
+            return;
+        }
         if (string.IsNullOrEmpty(_manifest.ActiveProfileId))
         {
             return;
@@ -1140,17 +1846,31 @@ public sealed partial class ProfileManager : IDisposable
         }
 
         _dirty = false;
+        if (_sidecarCleanupPending)
+        {
+            DeleteSidecars();
+        }
     }
 
     internal void FlushIfDirty()
     {
-        if (!_dirty)
+        if (SwapMarkerSet)
+        {
+            TryCompleteStagedSwap();
+        }
+        if (!_dirty && !_sidecarUnwritten)
         {
             return;
         }
 
         lock (_lock)
-        { TryFlushActiveProfile(); }
+        {
+            if (_sidecarUnwritten && _heldFor is not null)
+            {
+                TryWriteSidecar();
+            }
+            TryFlushActiveProfile();
+        }
     }
 
     // A profile file held open without delete sharing past AtomicJsonFile's
@@ -1179,7 +1899,7 @@ public sealed partial class ProfileManager : IDisposable
         UpdateProfileFile(profileId, ProfileSharing.All, _store.Load());
     }
 
-    private void LoadProfileIntoSettings(string profileId)
+    private void LoadProfileIntoSettings(string profileId, NexusSettings? preRead = null)
     {
         // Profile JSONs only carry per-profile data (Lighting, Cooling,
         // Device, Theme, Dashboard and Panels). Hardware-bound state (Y70,
@@ -1189,7 +1909,7 @@ public sealed partial class ProfileManager : IDisposable
         // device, not the active profile - so we do not copy those sections
         // from the profile file. They keep whatever the canonical
         // settings.json already loaded into in-memory.
-        var data = ReadProfileFile(profileId);
+        var data = preRead ?? ReadProfileFile(profileId);
         if (data == null)
         {
             return;
@@ -1257,6 +1977,11 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            // The owner's profile files are not written during a hold or an unfinished swap.
+            if (_heldFor is not null || SwapMarkerSet)
+            {
+                return;
+            }
             var live = _store.Load().PanelDevices;
             foreach (var entry in _manifest.Profiles)
             {
@@ -1279,7 +2004,7 @@ public sealed partial class ProfileManager : IDisposable
                 }
                 if (changed)
                 {
-                    WriteAtomic(ProfileFilePath(entry.Id), JsonSerializer.Serialize(file, PersistenceJsonContext.Default.NexusSettings));
+                    WriteProfile(ProfileFilePath(entry.Id), file);
                 }
             }
         }
@@ -1336,27 +2061,102 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Returns the raw deserialized contents of a profile file, or null if missing/corrupt. Used by sharing-aware load and copy paths.</summary>
     private NexusSettings? ReadProfileFile(string profileId)
     {
-        var path = ProfileFilePath(profileId);
-        if (!File.Exists(path))
+        if (TryReadProfile(ProfileFilePath(profileId), out var data) != ProfileRead.Ok)
         {
             return null;
         }
         try
         {
-            var json = File.ReadAllText(path);
-            var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
-            // Profile files never pass through JsonConfigStore.Load, so a
-            // pre-pin file is folded into pins here (a no-op once migrated).
-            Nexus.Service.Lighting.PinMigration.Apply(data);
-            Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
-            Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(data, _store.Load().UsbMonitorPanelPairs);
-            Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(data, _store.Load().Ui.LightingDashboardMode);
+            ApplyProfileMigrations(data);
             return data;
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>Profile files never pass through JsonConfigStore.Load, so a pre-pin file is folded into pins here (a no-op once migrated). Throws when a migration cannot run.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void ApplyProfileMigrations(NexusSettings? data)
+    {
+        Nexus.Service.Lighting.PinMigration.Apply(data);
+        Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
+        Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(data, _store.Load().UsbMonitorPanelPairs);
+        Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(data, _store.Load().Ui.LightingDashboardMode);
+        data!.Unread?.EnsureBaselines(data);
+    }
+
+    /// <summary>Null only when the file does not exist; any read or parse failure throws.</summary>
+    private NexusSettings? ReadProfileFileOrThrow(string profileId)
+    {
+        var path = ProfileFilePath(profileId);
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+        var json = File.ReadAllText(path);
+        var data = JsonSerializer.Deserialize(json, PersistenceJsonContext.Default.NexusSettings);
+        // Profile files never pass through JsonConfigStore.Load, so a
+        // pre-pin file is folded into pins here (a no-op once migrated).
+        Nexus.Service.Lighting.PinMigration.Apply(data);
+        Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
+        Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(data, _store.Load().UsbMonitorPanelPairs);
+        Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(data, _store.Load().Ui.LightingDashboardMode);
+        return data;
+    }
+
+    private enum ProfileRead { Missing, Unreadable, Ok }
+
+    /// <summary>
+    /// Reads a profile file section by section. <see cref="ProfileRead.Unreadable"/> is a file that exists but is not a
+    /// JSON object (or cannot be opened): callers must not write it, since the write would replace what is there. A file
+    /// with some bad sections is <see cref="ProfileRead.Ok"/> with those sections kept in <see cref="NexusSettings.Unread"/>.
+    /// </summary>
+    private static ProfileRead TryReadProfile(string path, out NexusSettings? data)
+    {
+        data = null;
+        if (!File.Exists(path))
+        {
+            return ProfileRead.Missing;
+        }
+        string json;
+        try
+        {
+            json = File.ReadAllText(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return ProfileRead.Unreadable;
+        }
+        return ParseProfileText(path, json, out data);
+    }
+
+    /// <summary>The parse half of <see cref="TryReadProfile"/>, for a caller that already holds the text.</summary>
+    private static ProfileRead ParseProfileText(string path, string json, out NexusSettings? data)
+    {
+        data = null;
+        var parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.NexusSettings);
+        if (parsed is null)
+        {
+            LoadProblems.Report(path, json, []);
+            return ProfileRead.Unreadable;
+        }
+        data = parsed.Value;
+        if (parsed.Failures.Count > 0)
+        {
+            data.Unread = UnreadSections.From(parsed.Failures);
+            LoadProblems.Report(path, json, parsed.Failures.Select(f => f.Name).Order(StringComparer.Ordinal).ToList());
+        }
+        return ProfileRead.Ok;
+    }
+
+    /// <summary>Writes a profile document, keeping the sections of it that could not be read exactly as the file had them.</summary>
+    private static void WriteProfile(string path, NexusSettings data)
+    {
+        var json = PersistedJson.Serialize(data);
+        WriteAtomic(path, json);
+        LoadProblems.NoteWritten(path, json);
     }
 
     /// <summary>Moves a profile file's stored keeb brightness from the old default to the new one, rewriting the file only when it changed.</summary>
@@ -1367,18 +2167,18 @@ public sealed partial class ProfileManager : IDisposable
         {
             return;
         }
-        WriteAtomic(ProfileFilePath(profileId), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
+        WriteProfile(ProfileFilePath(profileId), data);
     }
 
     /// <summary>Folds the workstation's recorded keys zone factor into a profile file's keeb firmware level, rewriting the file only when it changed.</summary>
     private void MigrateProfileKeebSharedBrightness(string profileId, int factorPercent)
     {
         var data = ReadProfileFile(profileId);
-        if (!KeebSharedBrightness.ApplyProfile(data, factorPercent))
+        if (data is null || !KeebSharedBrightness.ApplyProfile(data, factorPercent))
         {
             return;
         }
-        WriteAtomic(ProfileFilePath(profileId), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
+        WriteProfile(ProfileFilePath(profileId), data);
     }
 
     /// <summary>Reads the on-disk profile file, applies the named categories from <paramref name="source"/> via <see cref="ProfileSharing.ApplyCategory"/>, and writes it back atomically. Used to mirror shared-category writes to the Primary, and to propagate values when sharing is turned off.</summary>
@@ -1386,28 +2186,24 @@ public sealed partial class ProfileManager : IDisposable
     {
         var path = ProfileFilePath(profileId);
         NexusSettings target;
-        if (File.Exists(path))
+        switch (TryReadProfile(path, out var existing))
         {
-            try
-            {
-                var migrated = File.ReadAllText(path);
-                target = JsonSerializer.Deserialize(migrated, PersistenceJsonContext.Default.NexusSettings)
-                         ?? new NexusSettings();
-            }
-            catch
-            {
+            // A file that cannot be read is never replaced by defaults plus the categories.
+            case ProfileRead.Unreadable:
+                return;
+            case ProfileRead.Ok:
+                target = existing!;
+                break;
+            default:
                 target = new NexusSettings();
-            }
-        }
-        else
-        {
-            target = new NexusSettings();
+                break;
         }
         // The file is rewritten stamped current, so its untouched categories must be shifted first.
         Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(target);
         Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(target, _store.Load().UsbMonitorPanelPairs);
         Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(target, _store.Load().Ui.LightingDashboardMode);
         KeebSharedBrightness.ApplyProfile(target, _store.Load().KeebSharedBrightnessFoldPercent);
+        target.Unread?.EnsureBaselines(target);
 
         foreach (var cat in ProfileSharing.InAllOrder(categories))
         {
@@ -1422,8 +2218,7 @@ public sealed partial class ProfileManager : IDisposable
         target.SharedCategories = new List<string>();
         target.AiIntegration = new AiIntegrationSettings();
 
-        var json = JsonSerializer.Serialize(target, PersistenceJsonContext.Default.NexusSettings);
-        WriteAtomic(path, json);
+        WriteProfile(path, target);
     }
 
 
@@ -1444,13 +2239,19 @@ public sealed partial class ProfileManager : IDisposable
             PanelDevices = source.PanelDevices,
             PrimaryProfileId = source.PrimaryProfileId,
             SharedCategories = source.SharedCategories,
+            ExtensionData = UnknownFields.Clone(source.ExtensionData),
         };
     }
 
     private void SaveManifest()
     {
+        if (_manifestUnreadable)
+        {
+            return;
+        }
         var json = JsonSerializer.Serialize(_manifest, PersistenceJsonContext.Default.ProfileManifest);
         WriteAtomic(ManifestPath(), json);
+        LoadProblems.NoteWritten(ManifestPath(), json);
     }
 
     private static void WriteAtomic(string path, string content)
@@ -1472,6 +2273,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            ThrowIfHeld();
             if (_manifest.Profiles.All(p => p.Id != profileId))
             {
                 throw new KeyNotFoundException("Profile not found.");
@@ -1487,6 +2289,7 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            ThrowIfHeld();
             var normalized = ProfileSharing.Normalize(category)
                 ?? throw new ArgumentException($"Unknown category '{category}'.");
 
@@ -1581,6 +2384,7 @@ public sealed partial class ProfileManager : IDisposable
         var panelsReset = false;
         lock (_lock)
         {
+            ThrowIfHeld();
             if (_manifest.Profiles.All(p => p.Id != profileId))
             {
                 throw new KeyNotFoundException("Profile not found.");
@@ -1631,6 +2435,7 @@ public sealed partial class ProfileManager : IDisposable
         var panelsReset = false;
         lock (_lock)
         {
+            ThrowIfHeld();
             if (_manifest.Profiles.All(p => p.Id != profileId))
             {
                 throw new KeyNotFoundException("Profile not found.");

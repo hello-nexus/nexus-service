@@ -727,6 +727,7 @@ public sealed class PanelDeviceRegistry
             SupportsBrightness = patch.SupportsBrightness ?? existing?.SupportsBrightness,
             SupportsSecondaryMonitor = patch.SupportsSecondaryMonitor ?? existing?.SupportsSecondaryMonitor,
             SupportsPortrait = patch.SupportsPortrait ?? existing?.SupportsPortrait,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(existing?.ExtensionData),
         };
     }
 

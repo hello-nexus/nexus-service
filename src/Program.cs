@@ -651,6 +651,7 @@ app.Use(async (ctx, next) =>
 
 // Unhandled request exceptions never reach ILogger under every host, so observe them here (report, then rethrow).
 Nexus.Service.Telemetry.ErrorCaptureMiddleware.UseErrorCapture(app, app.Services.GetRequiredService<Nexus.Service.Telemetry.ErrorReporter>());
+Nexus.Service.Cloud.LibraryDecisionMiddleware.UseLibraryDecisionMapping(app);
 
 var wsOptions = new WebSocketOptions();
 // Real PING/PONG keepalive. KeepAliveTimeout must be set: without it the
@@ -788,6 +789,7 @@ app.MapPanelBgEndpoints();
 app.MapGalleryEndpoints();
 app.MapTransferEndpoints();
 app.MapProfileEndpoints();
+app.MapLoadProblemEndpoints();
 app.MapDashboardPresetEndpoints();
 app.MapPanelEndpoints();
 app.MapSentryEndpoints();
@@ -1027,8 +1029,9 @@ return 0;
 // driver tools (plain Process.Start children, so no kill-job holds them), and
 // reap the cross-session UI the kill-job can't hold (overlay host + tray
 // helper). A wedged hub, deck, or disconnected helper can't push the exit past
-// the cap; everything else - the sockets, serial, remaining HID, GPU, OpenRGB -
-// dies with the process.
+// the cap, and OpenRGB is asked to finish its pending device writes and exit
+// (the kill-job is the backstop); everything else - the sockets, serial,
+// remaining HID, GPU - dies with the process.
 static void FastServiceShutdown(WebApplication app)
 {
     var sp = app.Services;
@@ -1052,6 +1055,28 @@ static void FastServiceShutdown(WebApplication app)
     var cloudQuiesce = Task.Run(() =>
     {
         try { sp.GetService<Nexus.Service.Cloud.CloudAccountService>()?.QuiesceForShutdown(); } catch { }
+    });
+    // The Commander Core hand-back is a queued duty write: flushed here, before the daemon is asked to exit and refuses it.
+    var fanRelease = Task.Run(async () =>
+    {
+        try
+        {
+            // Cooling off (or undecided) forbids any fan write, shutdown included, except the one release a switch-off queued.
+            if (sp.GetService<Nexus.Service.Lifecycle.FeatureGates>()?.Cooling ?? true)
+            {
+                sp.GetService<IFanControlProvider>()?.ReleaseAllKeepingDrivenPorts();
+            }
+            else
+            {
+                sp.GetService<Nexus.Service.Cooling.CurveEngine>()?.DrainPendingRelease();
+            }
+            // Either release only queues the Commander Core hand-back; send it before the daemon refuses it.
+            if (sp.GetService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>() is { } commanderCore)
+            {
+                await commanderCore.FlushPendingAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
+            }
+        }
+        catch { }
     });
     var done = Task.WaitAll(new[]
     {
@@ -1085,26 +1110,35 @@ static void FastServiceShutdown(WebApplication app)
             try { sp.GetService<IConfigStore>()?.FlushNow(); } catch { }
             try { sp.GetService<ProfileManager>()?.SaveActiveProfile(); } catch { }
         }),
-        Task.Run(() =>
+        fanRelease,
+        lightsOff,
+        // Every stop, not only a real OS shutdown: the daemon finishes the device writes it holds
+        // and exits, with a kill behind its deadline. After the lights-off, whose black frames it must let land, and the fan hand-back, which it would refuse.
+        Task.Run(async () =>
         {
             try
             {
-                // Cooling off (or undecided) forbids any fan write, shutdown included, except the one release a switch-off queued.
-                if (sp.GetService<Nexus.Service.Lifecycle.FeatureGates>()?.Cooling ?? true)
+                await lightsOff.ConfigureAwait(false);
+                await fanRelease.ConfigureAwait(false);
+                var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
+                if (rgb is not null)
                 {
-                    sp.GetService<IFanControlProvider>()?.ReleaseAllKeepingDrivenPorts();
-                }
-                else
-                {
-                    sp.GetService<Nexus.Service.Cooling.CurveEngine>()?.DrainPendingRelease();
+                    // What is left of the teardown cap, less the kill tail of a missed deadline; too little left
+                    // for a graceful stop means a plain kill, so the cap holds.
+                    var cap = osShutdown
+                        ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
+                        : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
+                    var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
+                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline).ConfigureAwait(false);
                 }
             }
             catch { }
         }),
-        lightsOff,
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()?.ResetConnectedSurfacesForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.Nollie.NollieConnectionWorker>()?.ReleaseAllForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurvePlayer>()?.ReleaseForShutdown(); } catch { } }),
+        // Parallel with the daemon stop on purpose: the SMBus mutex is taken per transaction, not across pages, so the
+        // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
         Task.Run(() => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200)); } catch { } }),
         Task.Run(() => { try { ReleaseUniversalScreen88(sp); } catch { } }),
         Task.Run(() => { try { ReleaseCorsairLinkLcd(sp); } catch { } }),

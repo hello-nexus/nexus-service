@@ -241,6 +241,14 @@ public static class SupportBundleBuilder
             {
                 copy.Auth.ActiveCloudAccountId = accountAliases.GetValueOrDefault(active, blank);
             }
+            if (copy.Auth.LibraryOwnerAccountId is { } owner)
+            {
+                copy.Auth.LibraryOwnerAccountId = accountAliases.GetValueOrDefault(owner, blank);
+            }
+            if (copy.Auth.LibraryHeldFor is { } heldFor)
+            {
+                copy.Auth.LibraryHeldFor = accountAliases.GetValueOrDefault(heldFor, blank);
+            }
         }
         foreach (var assignment in copy.ProfileAssignments)
         {

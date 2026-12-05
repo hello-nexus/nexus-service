@@ -815,6 +815,7 @@ public class PerfOverlayRulesTests
     [InlineData("Data", "GB", false)]
     [InlineData("SmallData", "MB", false)]
     [InlineData("Throughput", "MB/s", false)]
+    [InlineData("Rate", "MB/s", false)]
     [InlineData("Flow", "L/h", false)]
     [InlineData("Frequency", "Hz", false)]
     [InlineData("Factor", "", false)]
