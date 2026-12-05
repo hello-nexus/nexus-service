@@ -146,6 +146,10 @@ public sealed class BulkPanelHub : IDisposable
     /// <summary>Pushes a frame rendered at the given size; false once the panel runs another geometry.</summary>
     public bool SendFrame(ReadOnlySpan<byte> bgra, int width, int height)
     {
+        if (_attached)
+        {
+            _driver.BeforeFrame();
+        }
         lock (_lock)
         {
             if (!_attached || _pipe is null || _width != width || _height != height)
@@ -158,6 +162,10 @@ public sealed class BulkPanelHub : IDisposable
 
     public bool SendFrame(ReadOnlySpan<byte> bgra)
     {
+        if (_attached)
+        {
+            _driver.BeforeFrame();
+        }
         lock (_lock)
         {
             if (!_attached || _pipe is null)
@@ -167,6 +175,9 @@ public sealed class BulkPanelHub : IDisposable
             return _driver.SendFrame(_pipe, _hid, bgra);
         }
     }
+
+    /// <summary>Milliseconds the driver held frames before the hub's lock since the last call.</summary>
+    internal long TakePacedMs() => _driver.TakePacedMs();
 
     /// <summary>Reads the panel's IN pipe without holding up frame pushes. -1 when nothing is attached.</summary>
     public int ReadInput(Span<byte> buffer, int timeoutMs)

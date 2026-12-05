@@ -127,6 +127,9 @@ public interface IStreamedPanelTransport : IDisposable
     /// any throw as transport loss.
     /// </summary>
     void Write(ReadOnlySpan<byte> annexBPayload);
+
+    /// <summary>Milliseconds the transport waited on purpose inside <see cref="Write"/> since the last call; the writer leaves them out of its stall check.</summary>
+    long TakePacedMs() => 0;
 }
 
 /// <summary>Transport that re-sends its last frame while idle and must stop when the coordinator takes the panel off the render.</summary>

@@ -401,6 +401,8 @@ public sealed class BulkPanelStreamTransport : IStreamedPanelTransport, IOrienta
     {
     }
 
+    public long TakePacedMs() => _hub.TakePacedMs();
+
     public void Write(ReadOnlySpan<byte> payload)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

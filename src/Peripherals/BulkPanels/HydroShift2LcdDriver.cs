@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.JpegPanels;
 using Nexus.Service.Platform;
@@ -30,6 +31,38 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     private bool _handBack;
 
     private volatile bool _round;
+
+    /// <summary>The switches in force, read per operation; tests replace it.</summary>
+    internal Func<HydroShift2Switches> SwitchSource { get; set; } = () => HydroShift2Switches.Current;
+
+    /// <summary>Waits for switch E; tests replace it.</summary>
+    internal Action<int> Sleep { get; set; } = ms => Thread.Sleep(ms);
+
+    /// <summary>Tracks the LCD traffic for switch E and for the upload log line; tests give it a clock.</summary>
+    internal HydroShift2LcdPacer Pacer { get; set; } = new(() => Stopwatch.GetTimestamp() * 1000 / Stopwatch.Frequency);
+
+    private long _pacedMs;
+
+    /// <summary>Milliseconds the pacing has made frames wait since the last call, so the writer's stall check can leave them out.</summary>
+    public long TakePacedMs() => Interlocked.Exchange(ref _pacedMs, 0);
+
+    private void Wait(long ms)
+    {
+        if (ms > 0)
+        {
+            Sleep((int)ms);
+            Interlocked.Add(ref _pacedMs, ms);
+        }
+    }
+
+    /// <summary>Outside the hub's lock, so a frame that waits for the frame spacing or a ring upload's trail never holds up an exchange.</summary>
+    public void BeforeFrame()
+    {
+        if (SwitchSource().LcdPacing)
+        {
+            Wait(Pacer.FrameWaitMs(includeRate: true));
+        }
+    }
 
     /// <summary>Set by the first connect; until then the device row cannot tell the heads apart.</summary>
     private volatile bool _identified;
@@ -100,14 +133,21 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
         {
             return false;
         }
+        if (SwitchSource().LcdPacing)
+        {
+            // A ring upload may have run between BeforeFrame and the lock; only its short trail is waited out here.
+            Wait(Pacer.FrameWaitMs(includeRate: false));
+        }
         var packet = HydroShift2Protocol.EncodeImage(
             HydroShift2Protocol.CommandPushJpeg, _jpeg.Encode(bgra), NextTimestamp());
-        if (!pipe.Write(packet))
+        var start = Pacer.Now;
+        var written = pipe.Write(packet);
+        if (written)
         {
-            return false;
+            ReadReply(pipe, HydroShift2Protocol.CommandPushJpeg);
         }
-        ReadReply(pipe, HydroShift2Protocol.CommandPushJpeg);
-        return true;
+        Pacer.NoteFrame(start, Pacer.Now);
+        return written;
     }
 
     public bool SetBrightness(IBulkUsbPipe pipe, IHidDevice? hid, int percent) =>
@@ -153,9 +193,13 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     /// coolant readout, or its own wireless screen after a switch to RF control. Call only
     /// under the hub's lock.
     /// </summary>
-    public bool ClearOverlay(IBulkUsbPipe pipe) =>
-        Exchange(pipe, HydroShift2Protocol.CommandPushPng, HydroShift2Protocol.EncodeImage(
+    public bool ClearOverlay(IBulkUsbPipe pipe)
+    {
+        var answered = Exchange(pipe, HydroShift2Protocol.CommandPushPng, HydroShift2Protocol.EncodeImage(
             HydroShift2Protocol.CommandPushPng, HydroShift2Protocol.EmptyOverlayPng(), NextTimestamp())) is not null;
+        Pacer.NoteLcdCommand(Pacer.Now);
+        return answered;
+    }
 
     /// <summary>
     /// Uploads a ring animation (packed RGB frames) for the firmware to loop. True only for a reply carrying the vendor's
@@ -167,7 +211,19 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
         LastRingCompressedBytes = upload.Compressed.Length;
         LastRingUpload = upload;
         LastRingReplyStatus = null;
+        var paced = SwitchSource().LcdPacing;
+        var waited = paced ? Pacer.RingWaitMs() : 0;
+        if (waited > 0)
+        {
+            Sleep((int)waited);
+        }
+        LastRingLcdWaitedMs = waited;
+        LastRingLcdIdleMs = Pacer.LcdIdleMs();
         var reply = Exchange(pipe, HydroShift2Protocol.CommandPushRgb, packet);
+        if (paced)
+        {
+            Pacer.NoteRingEnd();
+        }
         if (reply is null)
         {
             return false;
@@ -177,6 +233,12 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     }
 
     private const int RingReplyStatusBytes = 5;
+
+    /// <summary>How long the last ring upload had waited since the last LCD command when it was written, or null when none had been sent.</summary>
+    public long? LastRingLcdIdleMs { get; private set; }
+
+    /// <summary>How long switch E made the last ring upload wait for its lead after the LCD.</summary>
+    public long LastRingLcdWaitedMs { get; private set; }
 
     /// <summary>Compressed colour bytes of the last ring upload built, for the upload log line.</summary>
     public int LastRingCompressedBytes { get; private set; }

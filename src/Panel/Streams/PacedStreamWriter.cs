@@ -235,7 +235,7 @@ public sealed class PacedStreamWriter : IDisposable
             // A blocked write is downstream backpressure (socket buffer, adb
             // forwarding, device fifo); on a render-on-arrival device every
             // stall shows on glass as a time snap when the backlog flushes.
-            var writeMs = (Stopwatch.GetTimestamp() - writeStart) * 1000 / Stopwatch.Frequency;
+            var writeMs = (Stopwatch.GetTimestamp() - writeStart) * 1000 / Stopwatch.Frequency - transport.TakePacedMs();
             if (writeMs > 50 && Stopwatch.GetTimestamp() - _lastWriteStallLogTicks > Stopwatch.Frequency)
             {
                 _lastWriteStallLogTicks = Stopwatch.GetTimestamp();

@@ -88,6 +88,14 @@ public interface IBulkPanelDriver
     /// <summary>The handshake can be rerun on the open pipe to recover a panel that keeps refusing frames.</summary>
     bool RenegotiateOnRejectedFrames => false;
 
+    /// <summary>Called before <see cref="SendFrame"/> and outside the hub's lock; a driver that has to space its frames waits here.</summary>
+    void BeforeFrame()
+    {
+    }
+
+    /// <summary>Milliseconds <see cref="BeforeFrame"/> held frames since the last call.</summary>
+    long TakePacedMs() => 0;
+
     /// <summary>Re-sends the last frame <see cref="SendFrame"/> pushed. False means the link is gone.</summary>
     bool Resend(IBulkUsbPipe pipe, IHidDevice? hid) => true;
 

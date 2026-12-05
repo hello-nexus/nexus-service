@@ -1722,6 +1722,183 @@ public class HydroShift2Tests : IDisposable
         Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushPng));
     }
 
+    // ── switch E: LCD pacing around ring uploads ──
+
+    private sealed class LcdRig
+    {
+        public long Now = 1_000;
+        public readonly List<(long At, byte Command)> Events = new();
+        public readonly List<long> Sleeps = new();
+        public readonly HydroShift2LcdDriver Driver = new();
+        public readonly BulkPanelHub Hub;
+        public readonly FirmwarePipe Pipe = new();
+        public readonly HydroShift2Aio Aio;
+
+        public LcdRig(bool pacing)
+        {
+            Hub = new BulkPanelHub(Driver);
+            Assert.True(Hub.Attach(Pipe, null));
+            Pipe.Writes.Clear();
+            Driver.Pacer = new HydroShift2LcdPacer(() => Now);
+            Driver.SwitchSource = () => new HydroShift2Switches(false, false, false, false, pacing);
+            Driver.Sleep = ms =>
+            {
+                Sleeps.Add(ms);
+                Now += ms;
+            };
+            // A frame takes 12 ms to answer and a ring upload 155 ms, as the vendor's capture shows.
+            Pipe.OnWrite = command =>
+            {
+                Events.Add((Now, command));
+                Now += command == HydroShift2Protocol.CommandPushRgb ? 155 : command == HydroShift2Protocol.CommandPushJpeg ? 12 : 0;
+            };
+            Aio = new HydroShift2Aio(Hub, Driver, _ => false) { Switches = default, TickClock = () => Now };
+            Aio.RepeatLog = _ => { };
+            Aio.UploadLog = _ => { };
+        }
+
+        public void Frame() => Assert.True(Hub.SendFrame(new byte[480 * 480 * 4]));
+    }
+
+    [Fact]
+    public void With_E_off_frames_and_ring_uploads_go_out_exactly_when_asked_with_no_waits()
+    {
+        var rig = new LcdRig(false);
+        rig.Frame();
+        rig.Frame();
+        rig.Aio.SetRing(Solid(255, 0, 0));
+        rig.Aio.Tick(rig.Now);
+        rig.Frame();
+
+        Assert.Empty(rig.Sleeps);
+        Assert.Equal(0, rig.Driver.TakePacedMs());
+        Assert.Equal(new (long, byte)[]
+        {
+            (1_000, HydroShift2Protocol.CommandPushJpeg),
+            (1_012, HydroShift2Protocol.CommandPushJpeg),
+            (1_024, HydroShift2Protocol.CommandGetParams),
+            (1_024, HydroShift2Protocol.CommandPushRgb),
+            (1_179, HydroShift2Protocol.CommandPushJpeg),
+        }, rig.Events.ToArray());
+    }
+
+    [Fact]
+    public void With_E_the_frame_rate_is_capped_at_the_vendors_spacing()
+    {
+        var rig = new LcdRig(true);
+        for (var i = 0; i < 4; i++)
+        {
+            rig.Frame();
+        }
+
+        var starts = rig.Events.Select(e => e.At).ToArray();
+        Assert.Equal(new long[] { 1_000, 1_063, 1_126, 1_189 }, starts);
+        Assert.Equal(new long[] { 51, 51, 51 }, rig.Sleeps.ToArray());
+        Assert.Equal(153, rig.Driver.TakePacedMs());
+        Assert.Equal(0, rig.Driver.TakePacedMs());
+    }
+
+    [Fact]
+    public void With_E_a_ring_upload_leaves_a_lead_after_the_last_frame_and_the_next_frame_waits_out_the_trail()
+    {
+        var rig = new LcdRig(true);
+        rig.Frame();
+        rig.Aio.SetRing(Solid(255, 0, 0));
+        rig.Aio.Tick(rig.Now);
+        var ring = rig.Events.Single(e => e.Command == HydroShift2Protocol.CommandPushRgb);
+        // The frame ended at 1012 and the upload starts 16 ms later.
+        Assert.Equal(1_028, ring.At);
+        Assert.Equal(HydroShift2LcdPacer.RingLeadMs, rig.Sleeps.Single());
+
+        rig.Frame();
+
+        var next = rig.Events[^1];
+        Assert.Equal(HydroShift2Protocol.CommandPushJpeg, next.Command);
+        // The upload was answered at 1183; the frame goes out 10 ms after.
+        Assert.Equal(1_193, next.At);
+        Assert.Equal(HydroShift2LcdPacer.RingTrailMs, rig.Sleeps[^1]);
+    }
+
+    [Fact]
+    public void With_E_a_ring_upload_that_follows_a_quiet_stream_does_not_wait_at_all()
+    {
+        var rig = new LcdRig(true);
+        rig.Frame();
+        rig.Now += 500;
+        rig.Aio.SetRing(Solid(0, 255, 0));
+        rig.Aio.Tick(rig.Now);
+
+        Assert.Empty(rig.Sleeps);
+    }
+
+    [Fact]
+    public void With_E_a_repeat_and_a_loop_upload_get_the_same_lead_and_trail_as_a_still()
+    {
+        var rig = new LcdRig(true);
+        rig.Frame();
+        rig.Aio.SetRing(Solid(255, 0, 0));
+        rig.Aio.Tick(rig.Now);
+        rig.Sleeps.Clear();
+
+        // The repeat of the still, with a frame right before it.
+        rig.Now += 600;
+        rig.Frame();
+        rig.Aio.Tick(rig.Now);
+        Assert.Equal(2, rig.Events.Count(e => e.Command == HydroShift2Protocol.CommandPushRgb));
+        Assert.Equal(new long[] { HydroShift2LcdPacer.RingLeadMs }, rig.Sleeps.ToArray());
+
+        // A loop right after a frame.
+        rig.Now += 800;
+        rig.Frame();
+        rig.Aio.SetRingAnimation(Frames(4, 7), 4, 8);
+        rig.Aio.Tick(rig.Now);
+        var loop = rig.Events.Last(e => e.Command == HydroShift2Protocol.CommandPushRgb);
+        var frame = rig.Events.Last(e => e.Command == HydroShift2Protocol.CommandPushJpeg);
+        Assert.Equal(HydroShift2LcdPacer.RingLeadMs + 12, loop.At - frame.At);
+    }
+
+    [Fact]
+    public void With_E_a_frame_waits_for_the_spacing_outside_the_hub_lock_so_exchanges_are_not_held_up()
+    {
+        var rig = new LcdRig(true);
+        rig.Frame();
+        var exchangeRan = false;
+        rig.Driver.Sleep = ms =>
+        {
+            rig.Now += ms;
+            exchangeRan = Task.Run(() => rig.Hub.Exchange(_ => true, false)).Wait(TimeSpan.FromSeconds(5));
+        };
+
+        rig.Frame();
+
+        Assert.True(exchangeRan);
+    }
+
+    [Fact]
+    public void The_ring_upload_bytes_are_the_same_with_E_on_and_off()
+    {
+        byte[] Body(bool pacing)
+        {
+            var rig = new LcdRig(pacing);
+            rig.Frame();
+            rig.Aio.SetRing(Solid(12, 34, 56));
+            rig.Aio.Tick(rig.Now);
+            return Uploads(rig.Pipe)[0][512..];
+        }
+
+        Assert.Equal(Body(false), Body(true));
+    }
+
+    private static byte[] Frames(int count, byte seed)
+    {
+        var rgb = new byte[count * HydroShift2Protocol.RingLedCount * 3];
+        for (var i = 0; i < rgb.Length; i++)
+        {
+            rgb[i] = (byte)(seed + (i / (HydroShift2Protocol.RingLedCount * 3) * 40) + (i % 7));
+        }
+        return rgb;
+    }
+
     private static (HydroShift2Aio Aio, FirmwarePipe Pipe) Attached(
         Func<string?, bool>? wirelessOwns = null, Func<string, bool>? nexusWidgets = null,
         int productId = HydroShift2Protocol.ProductIdSquare)
@@ -2623,6 +2800,9 @@ public class HydroShift2Tests : IDisposable
         public ManualResetEventSlim? HoldWrites { get; set; }
         public ManualResetEventSlim? WriteHeld { get; set; }
 
+        /// <summary>Called with the command byte once a write has been taken, so a test can advance its clock by what the command would cost.</summary>
+        public Action<byte>? OnWrite { get; set; }
+
         public byte[] Commands => Writes.Select(w => Decrypt(w)[0]).ToArray();
 
         public List<(int Timer, byte[] Fans)> SyncPumpFans => Writes
@@ -2640,6 +2820,7 @@ public class HydroShift2Tests : IDisposable
                 hold.Wait(TimeSpan.FromSeconds(30));
             }
             Writes.Add(packet);
+            OnWrite?.Invoke(Decrypt(packet)[0]);
             if (!Silent)
             {
                 var command = Decrypt(packet)[0];
