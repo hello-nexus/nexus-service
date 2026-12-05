@@ -296,11 +296,21 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         return (result, ringDisabled || result.Length == 0 || !canRenderAhead(result));
     }
 
+    /// <summary>Leaving live mode forgets the live config and any brightness level still waiting to settle.</summary>
+    private void ResetLiveConfig()
+    {
+        if (_liveConfig is not null)
+        {
+            _liveConfig = null;
+            _brightnessPending = null;
+        }
+    }
+
     private void Tick()
     {
         if (!_gates.Lighting || !_aio.IsAvailable)
         {
-            _liveConfig = null;
+            ResetLiveConfig();
             _effectSignature = null;
             DropLoop();
             return;
@@ -311,7 +321,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         // Uncontrolled: stop writing so the zones keep whatever they last showed.
         if (hold.Count == blocks.Length)
         {
-            _liveConfig = null;
+            ResetLiveConfig();
             _effectSignature = null;
             DropLoop();
             return;
@@ -330,7 +340,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
         if (identifying)
         {
-            _liveConfig = null;
+            ResetLiveConfig();
             _effectSignature = null;
             DropLoop();
             Send(identify, 1, 1, total, blocks, hold);
@@ -339,7 +349,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         var ls = settings.Devices.HydroShift2Lighting;
         if (ls.Mode != HydroShift2LightingSettings.CanvasMode)
         {
-            _liveConfig = null;
+            ResetLiveConfig();
             DropLoop();
             TickEffect(settings, ls, blocks, total, hold);
             return;
@@ -353,7 +363,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             TickLive(settings, blocks, total, hold);
             return;
         }
-        _liveConfig = null;
+        ResetLiveConfig();
         TickLoop(settings, blocks, total, ids, hold);
     }
 
@@ -588,7 +598,12 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             return;
         }
         var master = QuantizedMaster(settings);
-        if (master == _loopMaster || !BrightnessUploadDue(_loopMaster, master, Clock()))
+        if (master == _loopMaster)
+        {
+            _brightnessPending = null;
+            return;
+        }
+        if (!BrightnessUploadDue(_loopMaster, master, Clock()))
         {
             return;
         }
@@ -801,6 +816,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     private void DropLoop()
     {
+        if (_loopBlocks is not null)
+        {
+            _brightnessPending = null;
+        }
         _loopLive = null;
         _loopLivePlain = null;
         _loopBlocks = null;

@@ -2125,6 +2125,57 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public async Task With_brightness_settle_returning_to_the_uploaded_level_forgets_the_pending_one()
+    {
+        using var rig = new LiveRig(this, rolling: true);
+        rig.Writer.Switches = new HydroShift2Switches(false, true, false);
+        await rig.Until(() => rig.Engine.CanRenderAhead(rig.Ids));
+        rig.Writer.RunTick();
+        rig.ClockMs += Nexus.Service.Lighting.HydroShift2LightingFrameWriter.LoopSettleMs + 1;
+        await rig.PumpUntil(() => Pushes(rig.Pipe) > 0);
+        var before = Pushes(rig.Pipe);
+
+        rig.Settings.Lighting.GlobalBrightness = 0.5f;
+        rig.Writer.RunTick();
+        rig.ClockMs += 600;
+        rig.Settings.Lighting.GlobalBrightness = 1f;
+        rig.Writer.RunTick();
+        rig.ClockMs += 5_000;
+        rig.Settings.Lighting.GlobalBrightness = 0.5f;
+        rig.Writer.RunTick();
+        rig.Now += 5_000;
+        rig.Aio.Tick(rig.Now);
+
+        Assert.Equal(before, Pushes(rig.Pipe));
+    }
+
+    [Fact]
+    public void An_upload_the_unit_was_never_asked_for_is_not_fingerprinted_or_kept()
+    {
+        var driver = new HydroShift2LcdDriver();
+        var hub = new BulkPanelHub(driver);
+        Assert.True(hub.Attach(new FirmwarePipe(), null));
+        var aio = new HydroShift2Aio(hub, driver, _ => false) { Switches = default };
+        var warnings = new List<string>();
+        aio.WarnLog = warnings.Add;
+        var calls = 0;
+        // The unit goes away after the tick's connected check and before the exchange.
+        aio.TickClock = () =>
+        {
+            if (++calls == 2)
+            {
+                hub.Detach();
+            }
+            return 0;
+        };
+        aio.SetRing(Solid(10, 20, 30));
+
+        aio.Tick(1_000);
+
+        Assert.Contains(warnings, w => w.Contains("unanswered"));
+    }
+
+    [Fact]
     public async Task With_brightness_settle_a_still_follows_the_level_only_once_it_has_held_for_a_second()
     {
         using var rig = new LiveRig(this);

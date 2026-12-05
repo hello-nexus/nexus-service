@@ -143,6 +143,7 @@ public sealed class HydroShift2Aio : BackgroundService
     private byte _ringInterval;
     private bool _ringDirty;
     private bool _ringRefusedLogged;
+    private bool _diagnosticFailureLogged;
 
     private long _lastParamsAt;
     private long _lastPumpFanAt;
@@ -366,7 +367,7 @@ public sealed class HydroShift2Aio : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] upload experiments: {Switches}");
+        ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] upload experiments: {Switches} (file: {HydroShift2Switches.CurrentSource ?? "none"})");
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(TickMs));
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -730,8 +731,7 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         _ringRefusedLogged = false;
         var latency = TickClock() - started;
-        var fingerprint = Fingerprint(_driver.LastRingUpload, frames, interval, Switches);
-        Keeper.Keep($"{DateTimeOffset.UtcNow:O} {(repeating ? "repeat " : string.Empty)}{(sent ? "answered" : "unanswered")} {fingerprint}", _driver.LastRingUpload.Compressed);
+        var fingerprint = attempted ? SafeFingerprint(frames, interval) : string.Empty;
         if (sent)
         {
             lock (_lock)
@@ -783,6 +783,7 @@ public sealed class HydroShift2Aio : BackgroundService
             }
             _ringRetryMs = 0;
             _ringBackoffUntil = 0;
+            KeepUpload(attempted, sent, fingerprint);
             return;
         }
         // A refused reply is held to the same backoff as silence: retrying while the firmware is not taking uploads keeps the glass stalled.
@@ -803,6 +804,46 @@ public sealed class HydroShift2Aio : BackgroundService
             _ringBypassLeft = !bypassed;
             // A ring effect is set once, so an unanswered upload would never be tried again.
             _ringDirty |= ReferenceEquals(_ring, source);
+        }
+        KeepUpload(attempted, sent, fingerprint);
+    }
+
+    private string SafeFingerprint(int frames, byte interval)
+    {
+        try
+        {
+            return Fingerprint(_driver.LastRingUpload, frames, interval, Switches);
+        }
+        catch (Exception ex)
+        {
+            NoteDiagnosticFailure(ex);
+            return string.Empty;
+        }
+    }
+
+    /// <summary>Keeps the stream of an upload that was actually attempted; a repeat only appears in its log line. Diagnostics never affect the tick.</summary>
+    private void KeepUpload(bool attempted, bool sent, string fingerprint)
+    {
+        if (!attempted)
+        {
+            return;
+        }
+        try
+        {
+            Keeper.Keep($"{DateTimeOffset.UtcNow:O} {(sent ? "answered" : "unanswered")} {fingerprint}", _driver.LastRingUpload.Compressed);
+        }
+        catch (Exception ex)
+        {
+            NoteDiagnosticFailure(ex);
+        }
+    }
+
+    private void NoteDiagnosticFailure(Exception ex)
+    {
+        if (!_diagnosticFailureLogged)
+        {
+            _diagnosticFailureLogged = true;
+            UploadLog($"[{HydroShift2LcdDriver.Id}] upload diagnostics failed: {ex.Message}");
         }
     }
 

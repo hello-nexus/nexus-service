@@ -37,7 +37,7 @@ public class HydroShift2TuzSwitchTests
     [InlineData("b,c", false, true, true)]
     [InlineData(" a ; B ,C", true, true, true)]
     [InlineData("x,1", false, false, false)]
-    public void The_environment_value_selects_switches(string? value, bool a, bool b, bool c)
+    public void The_switch_text_selects_switches(string? value, bool a, bool b, bool c)
     {
         Assert.Equal(new HydroShift2Switches(a, b, c), HydroShift2Switches.Parse(value));
     }
@@ -57,6 +57,50 @@ public class HydroShift2TuzSwitchTests
         }
         Assert.Equal(default, HydroShift2Switches.Load(path));
         Assert.Equal(default, HydroShift2Switches.Load(System.IO.Path.GetTempPath()));
+    }
+
+    [Fact]
+    public void A_file_with_a_doubled_extension_is_found_and_ambiguity_or_absence_leaves_every_switch_off()
+    {
+        var dir = System.IO.Directory.CreateTempSubdirectory().FullName;
+        try
+        {
+            Assert.Equal(default, HydroShift2Switches.LoadFromDirectory(dir, out var none));
+            Assert.Null(none);
+
+            var doubled = System.IO.Path.Combine(dir, HydroShift2Switches.FileName + ".txt");
+            System.IO.File.WriteAllText(doubled, "A");
+            Assert.Equal(new HydroShift2Switches(true, false, false), HydroShift2Switches.LoadFromDirectory(dir, out var found));
+            Assert.Equal(doubled, found);
+
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, HydroShift2Switches.FileName), "B");
+            Assert.Equal(default, HydroShift2Switches.LoadFromDirectory(dir, out var ambiguous));
+            Assert.Null(ambiguous);
+        }
+        finally
+        {
+            System.IO.Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void The_test_decoder_rejects_a_distance_larger_than_the_stream_header_and_accepts_one_equal_to_it()
+    {
+        var data = new byte[1000];
+        new Random(7).NextBytes(data.AsSpan(0, 500));
+        data.AsSpan(0, 500).CopyTo(data.AsSpan(500));
+        var compressed = HydroShift2Protocol.Compress(data, new HydroShift2Switches(true, false, false), out var stats);
+        Assert.True(stats.MaxDistance > 1);
+        Assert.Equal(stats.MaxDistance, stats.HeaderDictSize);
+        Assert.Equal(data, TinyUz.Decompress(compressed).Data);
+
+        var short_ = (byte[])compressed.Clone();
+        var header = stats.HeaderDictSize - 1;
+        for (var i = 0; i < 4; i++)
+        {
+            short_[i] = (byte)(header >> (8 * i));
+        }
+        Assert.Throws<InvalidOperationException>(() => TinyUz.Decompress(short_));
     }
 
     [Fact]

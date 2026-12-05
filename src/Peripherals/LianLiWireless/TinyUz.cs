@@ -50,7 +50,7 @@ public static class TinyUz
 
     /// <summary>
     /// Longest back-reference distance whose length code needs no borrow: past <see cref="BigPosForLen"/> the decoder adds one to the
-    /// length, a step L-Connect's streams (largest distance seen 2376) never exercise.
+    /// length, a step the captured L-Connect streams never exercise.
     /// </summary>
     public const int PlainLengthMaxDistance = BigPosForLen;
 
@@ -103,8 +103,8 @@ public static class TinyUz
         // yuz.dll writes 01 00 00 00 here instead (Y70 USBPcap 2026-09-04); its
         // code bytes after the header match this encoder exactly, but the only
         // L-Connect streams captured were all-black (distance-1 matches only),
-        // and the reference decoder rejects any match distance >= the header's
-        // dictSize, so a 1 here would break every real frame. 4096 is the value
+        // and the reference decoder rejects any match distance larger than the
+        // header's dictSize, so a 1 here would break every real frame. 4096 is the value
         // the fans have rendered from since 2026-07-03.
         for (var shift = 0; shift < 4; shift++)
         {
@@ -337,8 +337,8 @@ public static class TinyUz
         // Local functions below share mutable state across closures, which the
         // compiler cannot do over a ref-like Span; copy to an array first.
         var encoded = encodedSpan.ToArray();
-        // The header is returned raw for the caller to check; decoding always
-        // runs over the fixed DictSize window the firmware uses.
+        // The header is returned raw for the caller to check. Decoding keeps the
+        // reference decoder's rule that a distance larger than the header is corrupt.
         var streamHeader = encoded[0] | (encoded[1] << 8) | (encoded[2] << 16) | (encoded[3] << 24);
         var pos = 4;
         var typeBits = 0;
@@ -424,6 +424,10 @@ public static class TinyUz
             {
                 var matchLen = savedLen + MinDictMatchLen;
                 dictPosBack = savedDictPos;
+                if (savedDictPos > streamHeader)
+                {
+                    throw new InvalidOperationException("TinyUZ dict position exceeds the stream header");
+                }
                 if (savedDictPos > output.Count)
                 {
                     throw new InvalidOperationException("TinyUZ dict position out of range");
