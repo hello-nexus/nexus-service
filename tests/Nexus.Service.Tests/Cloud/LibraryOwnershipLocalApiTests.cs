@@ -133,4 +133,30 @@ public sealed class LibraryOwnershipLocalApiTests : IDisposable
         Assert.DoesNotContain(marker, _profiles.GetManifest().Profiles.Select(p => p.Name));
         Assert.DoesNotContain(marker, await CloudNamesAsync(aId));
     }
+
+    [LocalApiFact]
+    public async Task Keeping_the_library_carries_no_conflict_from_the_previous_account()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        var bId = await SignInAsync(_accountB);
+        var profileId = _profiles.GetActiveEntry()!.Id;
+        Assert.True((await _sync.TriggerNowAsync(null)).Success);
+
+        // Another writer moves B's cloud copy, then this machine edits it: a real conflict on B's side.
+        var export = _profiles.ExportProfileForSync(profileId)!;
+        var moved = await _accounts.WithAuthAsync(bId, t => _api.PutProfileAsync(t, _accounts.ResolveStableInstallId(), profileId,
+            new CloudPutProfileRequest { Name = "Default", BaseRevision = 1, Payload = export }, CancellationToken.None), CancellationToken.None);
+        Assert.True(moved.Success);
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.2f);
+        await _sync.TriggerNowAsync(null);
+        Assert.Single(_sync.GetStatus().Conflicts);
+
+        await _accounts.LogoutAsync(bId, CancellationToken.None);
+        var aId = await SignInAsync(_accountA);
+        Assert.Empty(_sync.GetStatus().Conflicts);
+        Assert.True((await _sync.ResolveLibraryDecisionAsync(keep: true, aId, CancellationToken.None)).Success);
+
+        Assert.Empty(_sync.GetStatus().Conflicts);
+        Assert.Equal("not_found", (await _sync.ResolveConflictAsync(profileId, "local", CancellationToken.None)).ErrorCode);
+    }
 }
