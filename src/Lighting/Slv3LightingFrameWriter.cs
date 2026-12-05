@@ -405,10 +405,6 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal const int WindowIntervalTicks = 53;
     private const int WindowPeriodMs = 450;
     private int PendingTimeoutMs => 3 * WindowPeriodMs * Frames / WindowFrames;
-    // RF payloads per second a round of uploads may average; see LatePassAirBudgetPerSecond for the measured loss point.
-    private const double WindowAirPerSecond = 200;
-    // Share of the air budget a round of uploads may fill; the rest is left for chains to report in, or the receiver stops hearing them.
-    private const double WindowAirUtilization = 0.5;
     // Air cost of one upload: header repeats plus two data passes, parts per LED measured on neonrain.
     private const double WindowHeaderCost = 8;
     private const double WindowPartsPerLed = 0.47;
@@ -420,7 +416,6 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private const double PlanUploadMs = 200;
     private const double MinPlanMarginMs = 1000;
     private const int HealthLogPeriodMs = 60_000;
-    private const int HealthAirSampleMs = 250;
     // A lower plan must hold this long, so a chain missing from one poll does not reset every chain.
     private const int StretchDownHoldMs = 10_000;
     // Live frames until a chain's brightness, prefs or power have settled, so a
@@ -727,9 +722,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private int _healthUploadsFailed;
     private int _healthRenders;
     private int _healthUntaken;
-    private double _healthNextAirMs;
     private double _stretchDownSinceMs;
-    private int _healthAirMax;
     private long _healthTickMaxMs;
     private readonly HashSet<string> _rollingIds = new();
 
@@ -770,7 +763,9 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private static (int Stretch, double CycleMs, int Frames) WindowPlanFor(int chains, int leds, int frames)
     {
         var scale = frames / (double)WindowFrames;
-        var airMs = (WindowHeaderCost * chains + WindowPartsPerLed * scale * leds) * 1000 / WindowAirPerSecond / WindowAirUtilization;
+        // A round must fit under the hub's peak air limit on average, late data passes included, or uploads queue behind it and land after their window ends.
+        var dataFactor = 1 + (double)Slv3Hub.WindowLatePasses / Slv3Hub.WindowDataPasses;
+        var airMs = (WindowHeaderCost * chains + WindowPartsPerLed * scale * leds * dataFactor) * 1000 / Slv3Hub.PeakAirPerSecond;
         var cycleMs = Math.Max(Math.Max(WindowPeriodMs, airMs), MinRenderPeriodMs * chains);
         var stretch = Math.Clamp((int)Math.Ceiling(cycleMs / (WindowCycleMs * scale)), 1, MaxWindowStretch);
         // A long window must keep playing a while after its replacement lands, or one slow upload lets it run out.
@@ -834,20 +829,16 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     {
         if (_planChains == 0) return;
         LogChainDiag(nowMs);
-        if (nowMs >= _healthNextAirMs)
-        {
-            _healthNextAirMs = nowMs + HealthAirSampleMs;
-            _healthAirMax = Math.Max(_healthAirMax, _hub.RecentAirSends());
-        }
         if (nowMs < _healthNextLogMs) return;
         var rx = _hub.TakeReception();
+        var air = _hub.TakeAirStats();
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {
-            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={_healthAirMax} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
+            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={air.Peak} airLimit={Slv3Hub.PeakAirPerSecond} airOver={air.Over} airWaitMs={air.WaitMaxMs} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
         }
         _healthNextLogMs = nowMs + HealthLogPeriodMs;
-        _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = _healthAirMax = 0;
+        _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = 0;
         _healthTickMaxMs = 0;
     }
 

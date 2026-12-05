@@ -594,17 +594,17 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Theory]
-    [InlineData(1, 132, 1, 700, 30)]
-    [InlineData(1, 142, 1, 747, 30)]
-    [InlineData(1, 143, 2, 1424, 60)]
-    [InlineData(1, 174, 2, 1716, 60)]
-    [InlineData(2, 264, 3, 2642, 60)]
-    [InlineData(4, 528, 4, 5283, 60)]
-    [InlineData(5, 702, 5, 6999, 60)]
-    [InlineData(6, 600, 5, 6120, 60)]
-    [InlineData(7, 720, 5, 7328, 60)]
-    [InlineData(8, 798, 6, 8141, 60)]
-    public void WindowPlan_sizes_the_round_to_half_the_air_budget(int chains, int leds, int stretch, int cycleMs, int frames)
+    [InlineData(1, 132, 1, 734, 30)]
+    [InlineData(1, 142, 2, 1528, 60)]
+    [InlineData(1, 143, 2, 1538, 60)]
+    [InlineData(1, 174, 2, 1862, 60)]
+    [InlineData(2, 264, 3, 2846, 60)]
+    [InlineData(4, 528, 4, 5692, 60)]
+    [InlineData(5, 702, 6, 7554, 60)]
+    [InlineData(6, 600, 5, 6533, 60)]
+    [InlineData(7, 720, 6, 7831, 60)]
+    [InlineData(8, 798, 6, 8690, 60)]
+    public void WindowPlan_sizes_the_round_to_the_peak_air_limit_late_passes_included(int chains, int leds, int stretch, int cycleMs, int frames)
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
         Assert.Equal(stretch, plan.Stretch);
@@ -630,7 +630,7 @@ public class Slv3LightingFrameWriterTests
     [InlineData(1, 174)]
     public void WindowPlan_long_windows_halve_uploads_without_a_longer_frame_interval(int chains, int leds)
     {
-        var shortStretch = (int)Math.Ceiling(Math.Max(Math.Max(450, (8 * chains + 0.47 * leds) * 10), 150 * chains) / 750);
+        var shortStretch = (int)Math.Ceiling(Math.Max(Math.Max(450, (8 * chains + 0.47 * 2 * leds) * 1000.0 / 180), 150 * chains) / 750);
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
         Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
         // The margin guard may add one step over the short plan.
@@ -649,14 +649,14 @@ public class Slv3LightingFrameWriterTests
     [InlineData(6, 600)]
     [InlineData(7, 720)]
     [InlineData(8, 798)]
-    public void WindowPlan_long_windows_pick_the_smallest_stretch_that_keeps_average_air_at_half_the_budget_and_a_margin(int chains, int leds)
+    public void WindowPlan_long_windows_pick_the_smallest_stretch_that_keeps_average_air_under_the_peak_limit_and_a_margin(int chains, int leds)
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
         Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
-        // Payloads per round (headers plus both data passes) over the round: half the per-second budget.
-        var payloads = 8 * chains + 0.47 * 2 * leds;
+        // Payloads per round (headers, both first data passes and both late passes) over the round: within the peak limit.
+        var payloads = 8 * chains + 0.47 * 2 * leds * 2;
         var averageAir = payloads / (plan.CycleMs / 1000);
-        Assert.True(averageAir <= 100.5, $"average air {averageAir:F0}/s");
+        Assert.True(averageAir <= Slv3Hub.PeakAirPerSecond + 0.5, $"average air {averageAir:F0}/s");
         // The margin a window keeps after its replacement lands.
         Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
         // One step lower would not fit the round into 75 percent of the window, or would leave less margin.
