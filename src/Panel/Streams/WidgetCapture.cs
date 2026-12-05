@@ -46,9 +46,22 @@ public sealed class WidgetCaptureSignal
 {
     private const int MaxMessageChars = 1000;
     private const int MaxErrors = 5;
+    /// <summary>Contract and static-check findings keep their own list, so a long run of them never crowds out a runtime error and a runtime error never hides one.</summary>
+    private const int MaxContractIssues = 12;
+    public const string ContractKind = "contract-issue";
+    /// <summary>
+    /// A contract finding that starts with this says a check could not run (nexus-web staticCheck.ts UNAVAILABLE_PREFIX). It is
+    /// kept outside the bound on findings, so a long list of real ones never hides that a check did not look.
+    /// </summary>
+    public const string UnavailablePrefix = "static check unavailable";
+    private const int MaxUnavailableNotes = 4;
+    private const int MaxPageDropped = 1000;
 
     private readonly object _gate = new();
     private readonly List<WidgetCaptureError> _errors = new();
+    private readonly List<WidgetCaptureError> _contract = new();
+    private int _contractDropped;
+    private int _pageDropped;
     private readonly List<string> _attempted = new();
     private readonly List<string> _standIns = new();
     private WidgetReadyKind _ready;
@@ -111,10 +124,22 @@ public sealed class WidgetCaptureSignal
     {
         lock (_gate)
         {
-            if (_errors.Count >= MaxErrors) return;
+            var contract = kind == ContractKind;
+            var list = contract ? _contract : _errors;
             var text = message.Length > MaxMessageChars ? message[..MaxMessageChars] : message;
-            if (_errors.Exists(e => e.Kind == kind && e.Message == text && e.Line == line)) return;
-            _errors.Add(new WidgetCaptureError(kind, text, line));
+            if (list.Exists(e => e.Kind == kind && e.Message == text && e.Line == line)) return;
+            if (contract && text.StartsWith(UnavailablePrefix, StringComparison.Ordinal))
+            {
+                if (list.Count(e => e.Message.StartsWith(UnavailablePrefix, StringComparison.Ordinal)) < MaxUnavailableNotes) list.Add(new WidgetCaptureError(kind, text, line));
+                return;
+            }
+            var bounded = contract ? list.Count(e => !e.Message.StartsWith(UnavailablePrefix, StringComparison.Ordinal)) : list.Count;
+            if (bounded >= (contract ? MaxContractIssues : MaxErrors))
+            {
+                if (contract) _contractDropped++;
+                return;
+            }
+            list.Add(new WidgetCaptureError(kind, text, line));
         }
     }
 
@@ -137,6 +162,27 @@ public sealed class WidgetCaptureSignal
     public IReadOnlyList<WidgetCaptureError> Errors()
     {
         lock (_gate) return _errors.ToArray();
+    }
+
+    /// <summary>The contract and static-check findings of this capture, apart from its runtime errors.</summary>
+    public IReadOnlyList<WidgetCaptureError> ContractIssues()
+    {
+        lock (_gate) return _contract.ToArray();
+    }
+
+    /// <summary>
+    /// Findings the model was not shown, counted so it knows there were more: those past this list's bound, plus those the page
+    /// withheld before posting them (its own caps and report budget), which only the page can count.
+    /// </summary>
+    public int DroppedContractIssues
+    {
+        get { lock (_gate) return _contractDropped + _pageDropped; }
+    }
+
+    /// <summary>Records how many findings the page withheld; a hostile or broken page cannot push the count past a fixed ceiling.</summary>
+    public void NotePageDropped(int count)
+    {
+        lock (_gate) _pageDropped = Math.Clamp(count, 0, MaxPageDropped);
     }
 
     public IReadOnlyList<string> AttemptedActions()
@@ -198,8 +244,8 @@ public sealed class WidgetCaptureSignals
 
     public void End(WidgetCaptureSignal signal) => _byId.TryRemove(signal.CaptureId, out _);
 
-    /// <summary>Applies a render page's ready report: <paramref name="state"/> is ready, mount-error or not-found, the tile its rectangle in CSS pixels.</summary>
-    public WidgetReadyOutcome Report(string captureId, string state, string? detail, double? x, double? y, double? width, double? height)
+    /// <summary>Applies a render page's ready report: <paramref name="state"/> is ready, mount-error or not-found, the tile its rectangle in CSS pixels, <paramref name="contractDropped"/> the findings the page withheld.</summary>
+    public WidgetReadyOutcome Report(string captureId, string state, string? detail, double? x, double? y, double? width, double? height, int? contractDropped = null)
     {
         if (!TryGet(captureId, out var signal)) return WidgetReadyOutcome.UnknownCapture;
         var kind = state switch
@@ -215,6 +261,7 @@ public sealed class WidgetCaptureSignals
             ? new WidgetTileRect(tx, ty, tw, th)
             : null;
         signal.MarkReady(kind, detail, tile);
+        if (contractDropped is { } dropped) signal.NotePageDropped(dropped);
         return WidgetReadyOutcome.Applied;
     }
 

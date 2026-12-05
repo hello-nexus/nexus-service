@@ -20,6 +20,7 @@
     "cellPx": 90,
     "gapPx": 8.1,
     "viewportMarginPx": 16,
+    "paintMarkerPx": 2,
     "dpr": 2,
     "maxRendersPerJob": 12,
     "bindTimeoutSeconds": 30,
