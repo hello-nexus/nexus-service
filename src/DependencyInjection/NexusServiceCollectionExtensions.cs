@@ -2833,6 +2833,7 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
             sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals>();
+        services.AddSingleton<Nexus.Service.Widgets.AppActionConfirmations>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetErrors>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetStore>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanAuthoringGate>();
@@ -2884,6 +2885,8 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.SystemSpecsActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.DeviceListActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.OpenUrlActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.SystemControlActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.NotifyActions.RegisterAll(registry);
             return registry;
         });
 #if WINDOWS

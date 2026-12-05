@@ -245,10 +245,13 @@ public sealed class NexusSettings
     public AiIntegrationSettings AiIntegration { get; set; } = new();
 }
 
-/// <summary>Hosts (net.fetch entries) the user approved for one Wingman-authored widget.</summary>
+/// <summary>Hosts (net.fetch entries) the user approved for one Wingman-authored widget, and the standing key grant of any local app.</summary>
 public sealed class WingmanWidgetApprovalRecord
 {
     public List<string> Hosts { get; set; } = new();
+
+    /// <summary>The user chose "always allow" for this local app's key presses and typed text, so they run without a dialog until revoked.</summary>
+    public bool StandingInput { get; set; }
 }
 
 /// <summary>

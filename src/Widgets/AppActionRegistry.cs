@@ -29,6 +29,7 @@ public sealed class AppActionRegistry
 {
     private readonly Dictionary<string, ActionHandler> _handlers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AppActionTier> _tiers = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _confirm = new(StringComparer.Ordinal);
 
     public delegate Task<JsonElement?> ActionHandler(
         IServiceProvider services,
@@ -38,13 +39,20 @@ public sealed class AppActionRegistry
     /// <summary>
     /// Registers an action. <paramref name="tier"/> says who may run it and defaults to desktop only: an action opts in to
     /// phone callers by naming the tier of the route it reuses, so a new action never reaches a phone by omission.
+    /// <paramref name="confirm"/> marks an action that acts on the user's machine (power, launching, key presses): dispatch
+    /// runs it only with a one-time <see cref="AppActionConfirmations"/> token the Nexus window issues after the user says yes.
     /// </summary>
-    public void Register(string action, ActionHandler handler, AppActionTier tier = AppActionTier.DesktopOnly)
+    public void Register(string action, ActionHandler handler, AppActionTier tier = AppActionTier.DesktopOnly, bool confirm = false)
     {
         if (string.IsNullOrWhiteSpace(action)) return;
         _handlers[action] = handler;
         _tiers[action] = tier;
+        if (confirm) _confirm.Add(action);
+        else _confirm.Remove(action);
     }
+
+    /// <summary>Whether dispatch refuses the action unless the user confirmed that exact call.</summary>
+    public bool RequiresConfirmation(string action) => _confirm.Contains(action);
 
     /// <summary>The tier an action was registered with; an unknown action reads as desktop only.</summary>
     public AppActionTier TierOf(string action) => _tiers.TryGetValue(action, out var tier) ? tier : AppActionTier.DesktopOnly;

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Models.Widgets;
@@ -25,6 +27,40 @@ internal static class AppActionHelpers
         var json = JsonSerializer.Serialize(value, typeInfo);
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.Clone();
+    }
+
+    /// <summary>
+    /// True when the text holds a character a reader cannot see or that reorders what they see: Unicode format characters
+    /// (bidi controls, zero width joiners and spaces) and line or paragraph separators. A dialog or toast showing such a
+    /// string would not show what it holds, so the actions that put app text in front of the user refuse it.
+    /// </summary>
+    public static bool HasInvisibleFormat(string text)
+    {
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>An app-controlled name made safe to show beside text the app does not control: invisible and control characters dropped, runs of space collapsed, capped.</summary>
+    public static string DisplayName(string name, int maxLength)
+    {
+        var kept = new StringBuilder();
+        foreach (var rune in name.EnumerateRunes())
+        {
+            var category = Rune.GetUnicodeCategory(rune);
+            if (category is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator or UnicodeCategory.Control)
+            {
+                continue;
+            }
+            kept.Append(category == UnicodeCategory.SpaceSeparator ? ' ' : rune.ToString());
+        }
+        var clean = string.Join(' ', kept.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return clean.Length <= maxLength ? clean : clean[..maxLength].TrimEnd() + "...";
     }
 
     public static string? Str(Dictionary<string, JsonElement>? args, string key)

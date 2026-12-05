@@ -435,6 +435,45 @@ public sealed class SystemActions
     public bool Restart() => _power.Restart();
     public bool Logout() => _power.Logout();
 
+    /// <summary>The power actions by name, as the deck power key and the SDK power action name them. Null for a name that is not one.</summary>
+    public bool? RunPower(string? action) => action switch
+    {
+        "lock" => Lock(),
+        "sleep" => Sleep(),
+        "shutdown" => Shutdown(),
+        "restart" => Restart(),
+        "logout" => Logout(),
+        _ => null,
+    };
+
+    /// <summary>
+    /// The direct-target half of the deck launchApp key: a local file, folder or program path, or an http, https or
+    /// steam game URI, opened with the OS default handler. The rule is the key's own: a URI outside that allowlist and a
+    /// path off a local drive are refused.
+    /// </summary>
+    public async Task<ApiResponse> LaunchDirectTargetAsync(string target)
+    {
+        if (!Nexus.Service.Activity.ShortcutTargets.IsDirectTarget(target))
+        {
+            return ApiResponse.Fail("target must be a local path or an http, https or steam game URI");
+        }
+        var normalized = Nexus.Service.Activity.ShortcutTargets.Normalize(target);
+        if (Nexus.Service.Activity.ShortcutTargets.IsLaunchUri(normalized))
+        {
+            if (!Nexus.Service.Activity.ShortcutTargets.IsAllowedLaunchScheme(normalized))
+            {
+                return ApiResponse.Fail("uri scheme outside http, https and steam game ids");
+            }
+            return await LaunchUrlAsync(normalized).ConfigureAwait(false);
+        }
+        // Local drive only on Windows: File.Exists on a UNC path starts outbound SMB auth.
+        if (!Nexus.Service.Activity.ShortcutTargets.IsLocalPath(normalized))
+        {
+            return ApiResponse.Fail("path is not local");
+        }
+        return await OpenPathAsync(normalized).ConfigureAwait(false);
+    }
+
     public bool SetDefaultOutput(string deviceId) => _audio.SetDefaultOutput(deviceId);
     public bool SetDefaultInput(string deviceId) => _audio.SetDefaultInput(deviceId);
 

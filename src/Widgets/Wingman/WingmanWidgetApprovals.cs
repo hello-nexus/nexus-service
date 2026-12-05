@@ -58,6 +58,38 @@ public sealed class WingmanWidgetApprovals
     /// <summary>Actions that hand the PC's identity to the widget (serial number, Windows product key), which an approved internet host could then receive.</summary>
     public static readonly IReadOnlyList<string> IdentityActions = new[] { "system.specs" };
 
+    /// <summary>An app the user's own machine supplied (side-loaded, or written by Wingman), as against one the Marketplace delivered or the bundle shipped.</summary>
+    public static bool IsLocalApp(AppEntry entry) => entry.SideLoaded || entry.Origin == AppOrigin.Wingman;
+
+    /// <summary>
+    /// Whether the user chose "always allow" for this app's key presses and typed text. Only a local app can hold the grant,
+    /// only while its manifest still lists a key action, and it lives in the same record as a Wingman widget's approvals
+    /// so removing the record removes it.
+    /// </summary>
+    public bool InputGranted(AppEntry entry)
+    {
+        if (!IsLocalApp(entry) || !ListsInput(entry)) return false;
+        return _store.Load().WingmanWidgetApprovals.TryGetValue(entry.Id, out var record) && record.StandingInput;
+    }
+
+    /// <summary>Records the grant; false for an app that cannot hold one.</summary>
+    public bool GrantInput(AppEntry entry)
+    {
+        if (!IsLocalApp(entry) || !ListsInput(entry)) return false;
+        if (InputGranted(entry)) return true;
+        Mutate(entry.Id, record => record.StandingInput = true);
+        return true;
+    }
+
+    public void RevokeInput(string appId)
+    {
+        if (!_store.Load().WingmanWidgetApprovals.TryGetValue(appId, out var record) || !record.StandingInput) return;
+        Mutate(appId, r => r.StandingInput = false);
+    }
+
+    private static bool ListsInput(AppEntry entry) =>
+        entry.Manifest.Capabilities.Dispatch.Any(Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible);
+
     /// <summary>Approves the named hosts, or every pending one when <paramref name="all"/>. Names the widget does not request are ignored; actions need no approval.</summary>
     public void Approve(AppEntry entry, IEnumerable<string>? hosts, bool all)
     {
@@ -78,7 +110,12 @@ public sealed class WingmanWidgetApprovals
     {
         var requestedHosts = Distinct(entry.Manifest.Capabilities.NetFetch, NormalizeHost);
         if (!_store.Load().WingmanWidgetApprovals.ContainsKey(entry.Id)) return;
-        Mutate(entry.Id, record => record.Hosts.RemoveAll(h => !requestedHosts.Contains(h, StringComparer.Ordinal)));
+        Mutate(entry.Id, record =>
+        {
+            record.Hosts.RemoveAll(h => !requestedHosts.Contains(h, StringComparer.Ordinal));
+            var requestedActions = entry.Manifest.Capabilities.Dispatch;
+            if (!requestedActions.Any(Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible)) record.StandingInput = false;
+        });
     }
 
     public void Remove(string id)
@@ -96,7 +133,7 @@ public sealed class WingmanWidgetApprovals
                 s.WingmanWidgetApprovals[id] = record;
             }
             change(record);
-            if (record.Hosts.Count == 0) s.WingmanWidgetApprovals.Remove(id);
+            if (record.Hosts.Count == 0 && !record.StandingInput) s.WingmanWidgetApprovals.Remove(id);
         });
 
     private static List<string> Distinct(IEnumerable<string> source, Func<string, string> normalize) =>

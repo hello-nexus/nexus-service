@@ -76,7 +76,18 @@ public sealed class AppActionTierTests : IClassFixture<NexusAppFactory>
         ["obs.toggleRecording"] = ("POST", "/api/obs/recording/toggle"),
         ["obs.toggleStreaming"] = ("POST", "/api/obs/streaming/toggle"),
         ["obs.setScene"] = ("POST", "/api/obs/scene"),
+        ["system.power"] = ("POST", "/system/power/lock"),
+        ["system.shortcuts"] = ("GET", "/shortcuts"),
+        ["system.launchShortcut"] = ("POST", "/shortcuts/launch"),
+        ["system.launch"] = ("POST", "/system/open-path"),
+        ["system.sendKeys"] = ("POST", "/system/input/keys"),
+        ["system.sendText"] = ("POST", "/system/input/text"),
+        ["notify.show"] = null,
     };
+
+    // Raises a native notification through the diagnostics notice path, which has no route and no topic. A new capability
+    // never reaches a phone by omission, so it is desktop only by design.
+    private static readonly HashSet<string> DesktopOnlyNoRoute = new() { "notify.show" };
 
     private readonly NexusAppFactory _factory;
 
@@ -93,6 +104,11 @@ public sealed class AppActionTierTests : IClassFixture<NexusAppFactory>
         foreach (var (action, backing) in Backing)
         {
             var tier = actions.TierOf(action);
+            if (backing is null && DesktopOnlyNoRoute.Contains(action))
+            {
+                if (tier != AppActionTier.DesktopOnly) wrong.Add($"{action}: no route, declared {tier}");
+                continue;
+            }
             if (backing is null)
             {
                 // A socket topic: phones subscribe to it, so the action is phone-reachable.

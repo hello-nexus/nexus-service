@@ -342,3 +342,15 @@ public sealed class AppObsWriteDto
     [JsonPropertyName("message")] public string? Message { get; set; }
     [JsonPropertyName("status")] public AppObsStatusDto? Status { get; set; }
 }
+
+/// <summary>One of the user's launcher shortcuts: the id <c>system.launchShortcut</c> takes and the name it shows. The target path stays out.</summary>
+public sealed class AppShortcutDto
+{
+    [JsonPropertyName("id")] public string Id { get; set; } = "";
+    [JsonPropertyName("name")] public string Name { get; set; } = "";
+}
+
+public sealed class AppShortcutsDto
+{
+    [JsonPropertyName("shortcuts")] public List<AppShortcutDto> Shortcuts { get; set; } = new();
+}
