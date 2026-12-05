@@ -3,15 +3,7 @@ using System.IO;
 
 namespace Nexus.Service.Lighting.Engine.Effects;
 
-/// <summary>
-/// Renders a media item imported through MediaLibrary: a raw RGB24 byte
-/// sequence stored at {itemDir}/frames.bin, with per-frame size known from
-/// the item's Width/Height and playback rate from its Fps. Static items
-/// (1 frame) display the single frame forever. The frame shown is a pure
-/// function of the render tick, the immutable frame data and the loop anchor
-/// fixed when the effect is built, so a future tick renders the same frame the
-/// live loop shows at that tick and playback speed is independent of engine fps.
-/// </summary>
+/// <summary>Plays a MediaLibrary frames.bin; the frame shown is a pure function of the tick and the construction-time anchor.</summary>
 public sealed class MediaFramesEffect : IClockOnlyEffect
 {
     public string Name => "media";

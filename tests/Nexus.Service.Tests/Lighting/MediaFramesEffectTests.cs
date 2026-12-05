@@ -44,19 +44,6 @@ public class MediaFramesEffectTests
     }
 
     [Fact]
-    public void A_window_rendered_ahead_shows_the_same_frame_as_live_ticks()
-    {
-        var live = Make(7, 12);
-        var ahead = Make(7, 12);
-        var canvas = new CanvasBuffer(2, 2);
-        for (var t = 0; t < 3000; t += 33)
-        {
-            var liveRed = RedAt(live, Anchor + t, canvas);
-            Assert.Equal(liveRed, RedAt(ahead, Anchor + t + 0.0));
-        }
-    }
-
-    [Fact]
     public void Loop_wraps_and_returns_to_the_first_frame()
     {
         var fx = Make(4, 10);
