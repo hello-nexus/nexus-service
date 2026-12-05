@@ -13,7 +13,6 @@ public sealed record WingmanWidgetCapabilityState(
     IReadOnlyList<string> ApprovedActions)
 {
     public IReadOnlyList<string> PendingHosts => RequestedHosts.Except(ApprovedHosts, StringComparer.Ordinal).ToList();
-    public IReadOnlyList<string> PendingActions => RequestedActions.Except(ApprovedActions, StringComparer.Ordinal).ToList();
 }
 
 /// <summary>

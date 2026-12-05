@@ -177,7 +177,6 @@ public sealed class WingmanWidgetStoreTests : IDisposable
 
         var state = _approvals.State(entry);
         Assert.Equal(new[] { "displays.setBrightness" }, state.ApprovedActions);
-        Assert.Empty(state.PendingActions);
         Assert.Empty(_approvals.EffectiveHosts(entry));
         Assert.Equal(new[] { "www.example.com" }, state.PendingHosts);
 
