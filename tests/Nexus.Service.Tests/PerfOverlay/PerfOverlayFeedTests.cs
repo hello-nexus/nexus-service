@@ -365,6 +365,50 @@ public class PerfOverlayFeedTests
         Assert.Contains(sources.Hardware, h => h.Id == "mem" && h.Group == "RAM");
     }
 
+    /// <summary>nexus-web keeps a byte-identical copy of this fixture and builds its picker test from it; update both together.</summary>
+    [Fact]
+    public void The_sources_response_matches_the_fixture_the_web_picker_is_tested_against()
+    {
+        static HardwareSensor S(string id, string name, string type, float value) => new() { Id = id, Name = name, Type = type, Value = value };
+        static HardwareComponent C(string id, string name, params HardwareSensor[] sensors) => new() { Id = id, Name = name, Sensors = sensors.ToList() };
+        var sensors = new StubSensorProvider
+        {
+            CpuSensors = new[]
+            {
+                S("/amdcpu/0/load/0", "CPU Total", "Load", 23), S("/amdcpu/0/temperature/2", "Core (Tctl/Tdie)", "Temperature", 61),
+                S("/amdcpu/0/clock/1", "Core #1", "Clock", 4800), S("/amdcpu/0/power/0", "Package", "Power", 88),
+            },
+            Gpus =
+            {
+                new GpuReadout { Id = "gpu-nvidia-0", Name = "NVIDIA GeForce RTX 4080", Sensors = { S("/gpu-nvidia/0/load/0", "GPU Core", "Load", 97), S("/gpu-nvidia/0/temperature/0", "GPU Core", "Temperature", 66), S("/gpu-nvidia/0/fan/1", "GPU Fan 1", "Fan", 1450) } },
+                new GpuReadout { Id = "gpu-nvidia-1", Name = "NVIDIA GeForce RTX 3060", Sensors = { S("/gpu-nvidia/1/load/0", "GPU Core", "Load", 4) } },
+                new GpuReadout { Id = "gpu-amd-0", Name = "AMD Radeon(TM) Graphics", Integrated = true, Sensors = { S("/gpu-amd/0/load/0", "GPU Core", "Load", 2) } },
+            },
+            MotherboardSensors = { S("/lpc/nct6799d/0/temperature/1", "System", "Temperature", 33) },
+            StorageComponents =
+            {
+                ["C:"] = new StorageComponent { Id = "C:", Name = "Windows (C:)", Sensors = { S("storage/C:/used", "Used Space", "Load", 41) } },
+                ["smart/nvme/0"] = new StorageComponent { Id = "smart/nvme/0", Name = "Samsung SSD 990 PRO 2TB", Sensors = { S("/nvme/0/temperature/0", "Composite Temperature", "Temperature", 44) } },
+            },
+            Extras = new SensorExtras
+            {
+                Batteries = { C("/battery/0", "UPS", S("/battery/0/level/0", "Charge Level", "Level", 100)) },
+                Nics = { C("/nic/0", "Ethernet", S("/nic/0/throughput/7", "Download Speed", "Throughput", 1_250_000)) },
+                Coolers = { C("/nzxt/kraken/0", "NZXT Kraken Elite", S("/nzxt/kraken/0/temperature/0", "Liquid", "Temperature", 31), S("/nzxt/kraken/0/fan/0", "Pump", "Fan", 2400)) },
+                FanSensors = { C("/corsair/qx/0", "iCUE LINK QX120", S("/corsair/qx/0/temperature/0", "Fan Probe", "Temperature", 29)) },
+                Psus = { C("/psu/corsair/0", "Corsair HX1000i", S("/psu/corsair/0/power/0", "Total", "Power", 412)) },
+                NvmeStorage = { C("/nvme/0", "Samsung SSD 990 PRO 2TB", S("/nvme/0/temperature/0", "Composite Temperature", "Temperature", 44)) },
+                EmbeddedControllers = { C("/lpc/ec/0", "ASUS EC", S("/lpc/ec/0/temperature/0", "T_Sensor", "Temperature", 27)) },
+                MemoryModules = { C("/memory/dimm/0", "DIMM #1", S("/memory/dimm/0/temperature/0", "Temperature", "Temperature", 38)) },
+            },
+        };
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), new Store());
+        var indented = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+        var actual = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(feed.ReadSources(), Nexus.Service.Serialization.AppJsonContext.Default.PerfOverlaySourcesResponse))!.ToJsonString(indented) + "\n";
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "perf-overlay-sources.json");
+        Assert.Equal(File.ReadAllText(path).ReplaceLineEndings("\n"), actual.ReplaceLineEndings("\n"));
+    }
+
     [Fact]
     public void The_sensor_type_lookup_builds_the_index_once_when_a_sensor_item_exists()
     {

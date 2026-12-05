@@ -1,0 +1,534 @@
+{
+  "frame": [
+    {
+      "metric": "fps",
+      "name": "FPS",
+      "group": "fps",
+      "unit": "",
+      "modes": [
+        "number"
+      ],
+      "available": true
+    },
+    {
+      "metric": "fps.low1",
+      "name": "1% low",
+      "group": "fps",
+      "unit": "1%",
+      "modes": [
+        "number"
+      ],
+      "available": true
+    },
+    {
+      "metric": "fps.avg",
+      "name": "Average FPS",
+      "group": "fps",
+      "unit": "AVG",
+      "modes": [
+        "number"
+      ],
+      "available": true
+    },
+    {
+      "metric": "frametime",
+      "name": "Frame time",
+      "group": "fps",
+      "unit": "ms",
+      "modes": [
+        "graph",
+        "number"
+      ],
+      "available": true
+    }
+  ],
+  "metrics": [
+    {
+      "metric": "gpu.load",
+      "name": "GPU load",
+      "group": "gpu",
+      "unit": "%",
+      "modes": [
+        "number",
+        "bar",
+        "graph"
+      ],
+      "available": true,
+      "resolvedName": "GPU Core"
+    },
+    {
+      "metric": "gpu.temp",
+      "name": "GPU temperature",
+      "group": "gpu",
+      "unit": "\u00B0C",
+      "modes": [
+        "number",
+        "graph"
+      ],
+      "available": true,
+      "resolvedName": "GPU Core"
+    },
+    {
+      "metric": "gpu.hotspot",
+      "name": "GPU hotspot",
+      "group": "gpu",
+      "unit": "\u00B0C",
+      "modes": [
+        "number"
+      ],
+      "available": false
+    },
+    {
+      "metric": "gpu.memtemp",
+      "name": "GPU memory temperature",
+      "group": "gpu",
+      "unit": "\u00B0C",
+      "modes": [
+        "number"
+      ],
+      "available": false
+    },
+    {
+      "metric": "gpu.clock",
+      "name": "GPU clock",
+      "group": "gpu",
+      "unit": "MHz",
+      "modes": [
+        "number"
+      ],
+      "available": false
+    },
+    {
+      "metric": "gpu.power",
+      "name": "GPU power",
+      "group": "gpu",
+      "unit": "W",
+      "modes": [
+        "number",
+        "graph"
+      ],
+      "available": false
+    },
+    {
+      "metric": "gpu.vram",
+      "name": "GPU memory used",
+      "group": "gpu",
+      "unit": "MB",
+      "modes": [
+        "number",
+        "bar"
+      ],
+      "available": false
+    },
+    {
+      "metric": "gpu.fan",
+      "name": "GPU fan",
+      "group": "gpu",
+      "unit": "RPM",
+      "modes": [
+        "number"
+      ],
+      "available": true,
+      "resolvedName": "GPU Fan 1"
+    },
+    {
+      "metric": "cpu.load",
+      "name": "CPU load",
+      "group": "cpu",
+      "unit": "%",
+      "modes": [
+        "number",
+        "bar",
+        "graph"
+      ],
+      "available": true,
+      "resolvedName": "CPU Total"
+    },
+    {
+      "metric": "cpu.temp",
+      "name": "CPU temperature",
+      "group": "cpu",
+      "unit": "\u00B0C",
+      "modes": [
+        "number",
+        "graph"
+      ],
+      "available": true,
+      "resolvedName": "Core (Tctl/Tdie)"
+    },
+    {
+      "metric": "cpu.clock",
+      "name": "CPU clock",
+      "group": "cpu",
+      "unit": "MHz",
+      "modes": [
+        "number"
+      ],
+      "available": false
+    },
+    {
+      "metric": "cpu.power",
+      "name": "CPU power",
+      "group": "cpu",
+      "unit": "W",
+      "modes": [
+        "number",
+        "graph"
+      ],
+      "available": true,
+      "resolvedName": "Package"
+    },
+    {
+      "metric": "cpu.cores",
+      "name": "CPU cores",
+      "group": "cpu",
+      "unit": "",
+      "modes": [
+        "bar"
+      ],
+      "available": false
+    },
+    {
+      "metric": "ram.used",
+      "name": "Memory used",
+      "group": "memory",
+      "unit": "MB",
+      "modes": [
+        "number",
+        "bar"
+      ],
+      "available": false
+    },
+    {
+      "metric": "system.time",
+      "name": "Clock",
+      "group": "system",
+      "unit": "",
+      "modes": [
+        "number"
+      ],
+      "available": true
+    }
+  ],
+  "hardware": [
+    {
+      "id": "cpu",
+      "name": "test-cpu",
+      "kind": "cpu",
+      "group": "CPU",
+      "sensors": [
+        {
+          "id": "/amdcpu/0/load/0",
+          "name": "CPU Total",
+          "type": "Load",
+          "unit": "%",
+          "modes": [
+            "number",
+            "bar",
+            "graph"
+          ]
+        },
+        {
+          "id": "/amdcpu/0/temperature/2",
+          "name": "Core (Tctl/Tdie)",
+          "type": "Temperature",
+          "unit": "\u00B0C",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        },
+        {
+          "id": "/amdcpu/0/clock/1",
+          "name": "Core #1",
+          "type": "Clock",
+          "unit": "MHz",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        },
+        {
+          "id": "/amdcpu/0/power/0",
+          "name": "Package",
+          "type": "Power",
+          "unit": "W",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gpu:gpu-nvidia-0",
+      "name": "NVIDIA GeForce RTX 4080",
+      "kind": "gpu",
+      "group": "GPU",
+      "sensors": [
+        {
+          "id": "/gpu-nvidia/0/load/0",
+          "name": "GPU Core",
+          "type": "Load",
+          "unit": "%",
+          "modes": [
+            "number",
+            "bar",
+            "graph"
+          ]
+        },
+        {
+          "id": "/gpu-nvidia/0/temperature/0",
+          "name": "GPU Core",
+          "type": "Temperature",
+          "unit": "\u00B0C",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        },
+        {
+          "id": "/gpu-nvidia/0/fan/1",
+          "name": "GPU Fan 1",
+          "type": "Fan",
+          "unit": "RPM",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gpu:gpu-nvidia-1",
+      "name": "NVIDIA GeForce RTX 3060",
+      "kind": "gpu2",
+      "group": "GPU",
+      "sensors": [
+        {
+          "id": "/gpu-nvidia/1/load/0",
+          "name": "GPU Core",
+          "type": "Load",
+          "unit": "%",
+          "modes": [
+            "number",
+            "bar",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "gpu:gpu-amd-0",
+      "name": "AMD Radeon(TM) Graphics",
+      "kind": "igpu",
+      "group": "GPU",
+      "sensors": [
+        {
+          "id": "/gpu-amd/0/load/0",
+          "name": "GPU Core",
+          "type": "Load",
+          "unit": "%",
+          "modes": [
+            "number",
+            "bar",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mem",
+      "name": "Memory",
+      "kind": "memory",
+      "group": "RAM",
+      "sensors": [
+        {
+          "id": "mem/usage",
+          "name": "Memory Usage",
+          "type": "Load",
+          "unit": "%",
+          "modes": [
+            "number",
+            "bar",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mobo",
+      "name": "test-mobo",
+      "kind": "motherboard",
+      "group": "MB",
+      "sensors": [
+        {
+          "id": "/lpc/nct6799d/0/temperature/1",
+          "name": "System",
+          "type": "Temperature",
+          "unit": "\u00B0C",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "storage:C:",
+      "name": "Windows (C:)",
+      "kind": "storage",
+      "group": "DISK",
+      "sensors": [
+        {
+          "id": "storage/C:/used",
+          "name": "Used Space",
+          "type": "Load",
+          "unit": "%",
+          "modes": [
+            "number",
+            "bar",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "extra:battery:/battery/0",
+      "name": "UPS",
+      "kind": "battery",
+      "group": "UPS",
+      "sensors": [
+        {
+          "id": "/battery/0/level/0",
+          "name": "Charge Level",
+          "type": "Level",
+          "unit": "%",
+          "modes": [
+            "number",
+            "bar",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "extra:nic:/nic/0",
+      "name": "Ethernet",
+      "kind": "network",
+      "group": "NET",
+      "sensors": [
+        {
+          "id": "/nic/0/throughput/7",
+          "name": "Download Speed",
+          "type": "Throughput",
+          "unit": "MB/s",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "extra:cooler:/nzxt/kraken/0",
+      "name": "NZXT Kraken Elite",
+      "kind": "cooler",
+      "group": "NZXT K",
+      "sensors": [
+        {
+          "id": "/nzxt/kraken/0/temperature/0",
+          "name": "Liquid",
+          "type": "Temperature",
+          "unit": "\u00B0C",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        },
+        {
+          "id": "/nzxt/kraken/0/fan/0",
+          "name": "Pump",
+          "type": "Fan",
+          "unit": "RPM",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "extra:fan:/corsair/qx/0",
+      "name": "iCUE LINK QX120",
+      "kind": "fanSensors",
+      "group": "ICUE L",
+      "sensors": [
+        {
+          "id": "/corsair/qx/0/temperature/0",
+          "name": "Fan Probe",
+          "type": "Temperature",
+          "unit": "\u00B0C",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "extra:psu:/psu/corsair/0",
+      "name": "Corsair HX1000i",
+      "kind": "psu",
+      "group": "CORSAI",
+      "sensors": [
+        {
+          "id": "/psu/corsair/0/power/0",
+          "name": "Total",
+          "type": "Power",
+          "unit": "W",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "extra:ec:/lpc/ec/0",
+      "name": "ASUS EC",
+      "kind": "embeddedController",
+      "group": "ASUS E",
+      "sensors": [
+        {
+          "id": "/lpc/ec/0/temperature/0",
+          "name": "T_Sensor",
+          "type": "Temperature",
+          "unit": "\u00B0C",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "extra:dimm:/memory/dimm/0",
+      "name": "DIMM #1",
+      "kind": "memoryModule",
+      "group": "DIMM #",
+      "sensors": [
+        {
+          "id": "/memory/dimm/0/temperature/0",
+          "name": "Temperature",
+          "type": "Temperature",
+          "unit": "\u00B0C",
+          "modes": [
+            "number",
+            "graph"
+          ]
+        }
+      ]
+    }
+  ]
+}

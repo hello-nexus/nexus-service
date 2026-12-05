@@ -278,7 +278,7 @@ public sealed class PerfOverlayFeed
 
     private static string HardwareGroup(PerfOverlayHardware h)
     {
-        var group = h.Kind switch { "cpu" => "CPU", "gpu" => "GPU", "memory" => "RAM", "motherboard" => "MB", "storage" => "DISK", "network" => "NET", _ => "" };
+        var group = h.Kind switch { "cpu" => "CPU", "gpu" or "gpu2" or "igpu" => "GPU", "memory" => "RAM", "motherboard" => "MB", "storage" => "DISK", "network" => "NET", _ => "" };
         if (group.Length > 0) return group;
         var name = (h.Name ?? "").Trim().ToUpperInvariant();
         return name.Length > PerfOverlayRules.MaxLabelLength ? name[..PerfOverlayRules.MaxLabelLength].TrimEnd() : name;
