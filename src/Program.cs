@@ -1063,14 +1063,15 @@ static void FastServiceShutdown(WebApplication app)
             if (sp.GetService<Nexus.Service.Lifecycle.FeatureGates>()?.Cooling ?? true)
             {
                 sp.GetService<IFanControlProvider>()?.ReleaseAllKeepingDrivenPorts();
-                if (sp.GetService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>() is { } commanderCore)
-                {
-                    await commanderCore.FlushPendingAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
-                }
             }
             else
             {
                 sp.GetService<Nexus.Service.Cooling.CurveEngine>()?.DrainPendingRelease();
+            }
+            // Either release only queues the Commander Core hand-back; send it before the daemon refuses it.
+            if (sp.GetService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>() is { } commanderCore)
+            {
+                await commanderCore.FlushPendingAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
             }
         }
         catch { }
@@ -1120,11 +1121,13 @@ static void FastServiceShutdown(WebApplication app)
                 var rgb = sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>();
                 if (rgb is not null)
                 {
-                    // What is left of the teardown cap, less the kill and mutex reclaim that follow a missed deadline.
+                    // What is left of the teardown cap, less the kill tail of a missed deadline; too little left
+                    // for a graceful stop means a plain kill, so the cap holds.
                     var cap = osShutdown
                         ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
                         : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
-                    await rgb.StopDaemonAsync(deadline: cap - sw.Elapsed - Nexus.Service.Lighting.Rgb.RgbBridge.DaemonKillAllowance).ConfigureAwait(false);
+                    var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
+                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline).ConfigureAwait(false);
                 }
             }
             catch { }
@@ -1132,6 +1135,8 @@ static void FastServiceShutdown(WebApplication app)
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()?.ResetConnectedSurfacesForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.Nollie.NollieConnectionWorker>()?.ReleaseAllForShutdown(); } catch { } }),
         Task.Run(() => { try { sp.GetService<Nexus.Service.Peripherals.BulkPanels.HydroShift2CurvePlayer>()?.ReleaseForShutdown(); } catch { } }),
+        // Parallel with the daemon stop on purpose: the SMBus mutex is taken per transaction, not across pages, so the
+        // reset does not starve the daemon's last DIMM writes (measured: nothing pending on T1 while it ran).
         Task.Run(() => { try { sp.GetService<Nexus.Service.Sensors.ISpdPageReset>()?.ResetSpdPages(TimeSpan.FromMilliseconds(osShutdown ? 4000 : 1200)); } catch { } }),
         Task.Run(() => { try { ReleaseUniversalScreen88(sp); } catch { } }),
         Task.Run(() => { try { ReleaseCorsairLinkLcd(sp); } catch { } }),

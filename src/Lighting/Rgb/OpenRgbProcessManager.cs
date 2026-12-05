@@ -21,6 +21,9 @@ public sealed class OpenRgbProcessManager : IDisposable
 {
     public const int DefaultPort = 6742;
 
+    /// <summary>How long a kill waits for the process to be gone.</summary>
+    internal static readonly TimeSpan PostKillWait = TimeSpan.FromMilliseconds(500);
+
     private static readonly TimeSpan StableUptime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan InitialBackoff = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
@@ -874,7 +877,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             return;
         }
         try
-        { if (!proc.HasExited) { proc.Kill(entireProcessTree: true); proc.WaitForExit(500); } }
+        { if (!proc.HasExited) { proc.Kill(entireProcessTree: true); proc.WaitForExit((int)PostKillWait.TotalMilliseconds); } }
         catch { }
         try
         { proc.Dispose(); }
@@ -927,7 +930,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             {
                 var pid = _proc.Id;
                 _proc.Kill(entireProcessTree: true);
-                if (_proc.WaitForExit(500))
+                if (_proc.WaitForExit((int)PostKillWait.TotalMilliseconds))
                 {
                     ServiceLog.Info($"[openrgb-proc] killed pid={pid}");
                     SmbusMutexReclaimer.Reclaim("after OpenRGB kill");

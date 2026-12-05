@@ -57,6 +57,9 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     /// <summary>Pushes that failed since the last success; a frame dropped by a freeze is not one.</summary>
     internal int PushFailureBurst => Volatile.Read(ref _pushFailureBurst);
 
+    /// <summary>Frames written, or being written, whose ACK has not arrived; zero without a session.</summary>
+    internal int UnackedFrameCount => Volatile.Read(ref _session) is { } session ? Volatile.Read(ref session.UnackedFrames) : 0;
+
     private sealed class Session
     {
         public required TcpClient Tcp { get; init; }
@@ -249,9 +252,8 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                 session.ExitRequested = true;
                 var body = new byte[4];
                 BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)Math.Clamp(drainBudget().TotalMilliseconds, 0, uint.MaxValue));
-                sent = true;
                 var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusGracefulExit, 0,
-                    body, null, replyOnly: false, ct).ConfigureAwait(false);
+                    body, null, replyOnly: false, ct, onWritten: () => sent = true).ConfigureAwait(false);
                 if (status == OpenRgbProtocol.StatusUnsupported)
                 {
                     await WaitForFrameAcksAsync(session, ct).ConfigureAwait(false);
@@ -665,7 +667,7 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
 
     /// <summary>Send one request and wait for its completion (caller holds <see cref="_requestLock"/>). A timeout drops the connection.</summary>
     private async Task<(byte[]? body, uint status)> RequestLockedAsync(Session session, OpenRgbProtocol.PacketId request, uint address,
-        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct)
+        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct, Action? onWritten = null)
     {
         if (session.ExitRequested && request != OpenRgbProtocol.PacketId.NexusGracefulExit)
         {
@@ -676,6 +678,7 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         try
         {
             await SendOnSessionAsync(session, address, request, body, ct).ConfigureAwait(false);
+            onWritten?.Invoke();
             try
             {
                 return await pending.Done.Task.WaitAsync(IoTimeout, ct).ConfigureAwait(false);

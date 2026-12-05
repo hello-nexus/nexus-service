@@ -397,7 +397,14 @@ public class OpenRgbControllerTimeoutTests
         // Large enough that the socket buffers cannot take it while the daemon reads nothing: the write parks mid-frame.
         var frame = new RgbColor[6_000_000];
         var push = controller.PushFrameAsync(0, frame);
-        await Task.Delay(300);
+        // The frame is counted inside the send lock, so once it is counted the write holds the lock and, with the
+        // daemon reading nothing, cannot finish.
+        var counted = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (controller.UnackedFrameCount == 0 && DateTime.UtcNow < counted)
+        {
+            await Task.Yield();
+        }
+        Assert.Equal(1, controller.UnackedFrameCount);
         Assert.False(push.IsCompleted, "the frame write should be parked mid-write");
 
         var budgetTakenAfterTheWait = false;
@@ -407,7 +414,6 @@ public class OpenRgbControllerTimeoutTests
             budgetTakenAfterTheWait = daemon.ReadGate!.Task.IsCompleted;
             return TimeSpan.FromSeconds(1);
         }, new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
-        await Task.Delay(300);
         Assert.False(exit.IsCompleted, "the request must not pass a frame that is half written");
 
         daemon.ReadGate!.SetResult();
