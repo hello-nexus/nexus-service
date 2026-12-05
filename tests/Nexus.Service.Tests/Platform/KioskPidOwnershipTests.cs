@@ -131,17 +131,31 @@ public class KioskPidOwnershipTests
     public void Latch_AClassMatchedWindowTakesTheLatchBeforeAnyDescendant()
     {
         var latch = Started();
-        latch.Adopt("app", 100);
+        latch.Adopt("app", 400, 100, ParentOf);
         Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("popup", 500, 100, ParentOf));
         Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
     }
 
     [Fact]
-    public void Latch_AdoptIgnoresAnotherKioskOrNone()
+    public void Latch_AdoptNeverReplacesAHeldLatch()
     {
         var latch = Started();
-        latch.Adopt("stray", 999);
-        latch.Adopt("stray", null);
+        latch.Claim("app", 400, 100, ParentOf);
+        latch.Adopt("other", 500, 100, ParentOf);
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("other", 500, 100, ParentOf));
+        // The same window adopting again is fine.
+        latch.Adopt("app", 400, 100, ParentOf);
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
+    }
+
+    [Fact]
+    public void Latch_AdoptNeedsAPidOfTheCurrentSpawn()
+    {
+        var latch = Started();
+        latch.Adopt("user", 900, 100, ParentOf);
+        latch.Adopt("stale", 400, 300, ParentOf);
+        latch.Adopt("none", 400, null, ParentOf);
         Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
     }
 

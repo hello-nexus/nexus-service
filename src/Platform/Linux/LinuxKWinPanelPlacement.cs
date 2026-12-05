@@ -139,9 +139,9 @@ internal static class LinuxKWinPanelPlacement
                 Console.Error.WriteLine($"[panel-kiosk] placement: claimed the kiosk window ({SanitizeReport(claimText)})");
             return dbus.MakeReply(msg, "s", w => w.WriteString(KioskPidOwnership.Wire(verdict)));
         }
-        if (msg.Interface == ReportName && msg.Member == "Adopt" && ReadReport(msg.Body) is { } adopted)
+        if (msg.Interface == ReportName && msg.Member == "Adopt" && KioskPidOwnership.ParseClaim(ReadReport(msg.Body) ?? "") is { } adopted)
         {
-            Latch.Adopt(adopted, _kioskPid());
+            Latch.Adopt(adopted.WindowId, adopted.Pid, _kioskPid(), KioskPidOwnership.ReadParentPid);
             return dbus.MakeReply(msg, "", null);
         }
         return dbus.MakeErrorReply(msg, "org.freedesktop.DBus.Error.UnknownMethod", $"{msg.Interface}.{msg.Member}");
@@ -462,7 +462,7 @@ function place(w, state, again, mayClaim) {
   if (isPanel(w) && !state.adopted) {
     // A class match is the kiosk's own window: it takes the service's one-window latch so no later descendant can.
     state.adopted = true;
-    callDBus(SERVICE, PATH, IFACE, "Adopt", String(w.internalId));
+    callDBus(SERVICE, PATH, IFACE, "Adopt", Number(w.pid) + "|" + String(w.internalId));
   }
   if (!isPanel(w) && !state.owned) {
     if (mayClaim) claim(w, state, again);

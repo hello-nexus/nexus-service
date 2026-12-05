@@ -88,8 +88,9 @@ internal static class KioskPidOwnership
 /// those onto the Y70 would cover the panel. The kiosk's own app window is created at launch,
 /// before any page interaction, so the first window of a spawn to be claimed by ancestry, or to
 /// match by class (<see cref="Adopt"/>), holds the latch. It is never handed on, not even when
-/// that window closes: a window recreated in the same process stays unplaced, which is better
-/// than covering the panel. <see cref="Begin"/> on each spawn starts over, so a reused pid cannot
+/// that window closes. Only ancestry-placed windows are affected: one recreated in the same
+/// process stays unplaced, which is better than covering the panel. A class-matched window is
+/// always placed, latch or not. <see cref="Begin"/> on each spawn starts over, so a reused pid cannot
 /// inherit a previous kiosk's state. Limitation: a window that maps before the app window and is
 /// not class-matched would take the latch.
 /// </summary>
@@ -130,12 +131,14 @@ internal sealed class KioskWindowLatch
         }
     }
 
-    /// <summary>A window that matched by class is the kiosk's own; it takes the latch so a later descendant cannot.</summary>
-    internal void Adopt(string windowId, int? kioskPid)
+    /// <summary>A class-matched window of the current spawn takes the latch if it is free, so a later descendant cannot. A latch held by another window is never replaced.</summary>
+    internal void Adopt(string windowId, int pid, int? kioskPid, Func<int, int?> parentOf)
     {
+        if (KioskPidOwnership.Decide(pid, kioskPid, parentOf) != KioskPidOwnership.Verdict.Ours || kioskPid is not { } root)
+            return;
         lock (_lock)
         {
-            if (kioskPid is not { } root || root != _kioskPid)
+            if (_kioskPid != root || (_taken && _window != windowId))
                 return;
             _taken = true;
             _window = windowId;
