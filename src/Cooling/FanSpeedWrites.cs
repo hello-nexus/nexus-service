@@ -82,7 +82,7 @@ public static class FanSpeedWrites
         int stored;
         var hold = FanHold.None;
         var driverHeld = false;
-        // A cooler's own pump minimum: a guard duty at or below it changes nothing the write would not have produced.
+        // A cooler's own pump minimum: a guard duty at or below it is not driven separately, but the write still carries it.
         var ownFloor = channel is { Kind: FanKinds.Pump, MinDuty: { } pumpFloor } ? pumpFloor : 0;
         if (allowed is not { } duty)
         {
@@ -104,7 +104,8 @@ public static class FanSpeedWrites
         }
         else
         {
-            landed = fans.SetFanSpeed(id, speed);
+            // The guard's floor is applied here, not left to a provider that may clamp only to the range.
+            landed = fans.SetFanSpeed(id, System.Math.Max(speed, duty));
             stored = landed;
             engine?.NoteExternalWrite(id);
         }

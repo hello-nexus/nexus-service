@@ -37,6 +37,7 @@ public class CoolingControlActionsTests
             new FanChannel { Id = "f2", Name = "Fan 2" },
         };
         public float CpuTemp = 40f;
+        public bool ClampsToPumpFloor;
         public readonly List<(string Id, int Duty)> Driven = new();
         public readonly List<(string Id, int Duty)> Set = new();
         public readonly List<string> Released = new();
@@ -47,8 +48,8 @@ public class CoolingControlActionsTests
         public float? ReadTemperature(string sensorId) => CpuTemp;
         public int SetFanSpeed(string channelId, int dutyPercent)
         {
-            // A cooler's own pump minimum, as the real providers apply it.
-            var floor = Channels.FirstOrDefault(c => c.Id == channelId) is { Kind: FanKinds.Pump, MinDuty: { } m } ? m : 0;
+            // Clamps to the range only, like the board provider; a cooler's own pump minimum applies only where a test opts in.
+            var floor = ClampsToPumpFloor && Channels.FirstOrDefault(c => c.Id == channelId) is { Kind: FanKinds.Pump, MinDuty: { } m } ? m : 0;
             var landed = System.Math.Max(dutyPercent, floor);
             Set.Add((channelId, dutyPercent));
             return landed;
@@ -546,6 +547,7 @@ public class CoolingControlActionsTests
     public async Task A_held_pump_write_stores_the_duty_the_normal_path_would_have_stored()
     {
         var rig = new Rig();
+        rig.Fans.ClampsToPumpFloor = true;
         rig.Fans.Channels.Add(new FanChannel { Id = "pump", Name = "Pump", Kind = FanKinds.Pump, MinDuty = 50 });
         await rig.Run("cooling.setFanSpeed", "{\"channel\":\"pump\",\"percent\":60}");
         rig.Tick();
@@ -631,7 +633,8 @@ public class CoolingControlActionsTests
             return release.Wait(TimeSpan.FromSeconds(30));
         }));
         Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
-        rig.Guard.WatchdogCheck(rig.Clock[0] + 121_000);
+        rig.Clock[0] += 121_000;
+        rig.Guard.WatchdogCheck(rig.Clock[0]);
         Assert.True(rig.Guard.EngineStalled);
 
         try
@@ -688,6 +691,7 @@ public class CoolingControlActionsTests
     public async Task A_pump_whose_own_minimum_is_above_the_guards_floor_reports_the_device_not_the_guard()
     {
         var rig = new Rig();
+        rig.Fans.ClampsToPumpFloor = true;
         rig.Fans.Channels.Add(new FanChannel { Id = "pump", Name = "Pump", Kind = FanKinds.Pump, MinDuty = 80 });
         rig.Engine.SetLivePlanForTest(new GuardPlan
         {
@@ -699,8 +703,53 @@ public class CoolingControlActionsTests
 
         Assert.Equal(80, result!.Value.GetProperty("percent").GetInt32());
         Assert.Equal("the device adjusted this speed", Message(result));
-        Assert.Equal(("pump", 10), rig.Fans.Set.Last());
+        Assert.Equal(("pump", 60), rig.Fans.Set.Last());
         Assert.Empty(rig.Fans.Driven);
+    }
+
+    [Fact]
+    public async Task A_guard_floor_is_applied_even_when_the_provider_clamps_only_to_the_range()
+    {
+        var rig = new Rig();
+        rig.Fans.Channels.Add(new FanChannel { Id = "pump", Name = "Pump", Kind = FanKinds.Pump, MinDuty = 80 });
+        rig.Engine.SetLivePlanForTest(new GuardPlan
+        {
+            Output = new ThermalGuardOutput(ThermalGuardStates.Floor, 60, false, false, false, false, null),
+            Eligible = { "pump" },
+        });
+
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"pump\",\"percent\":10}");
+
+        Assert.Equal(("pump", 60), rig.Fans.Set.Last());
+    }
+
+    [Fact]
+    public async Task A_write_waits_for_a_normal_tick_even_while_the_watchdog_flag_is_up()
+    {
+        var rig = new Rig(waitMs: 60_000);
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Fans.CpuTemp = 50f;
+        rig.Tick();
+        rig.Guard.TickCompleted();
+        rig.Guard.WatchdogCheck(rig.Clock[0] + 121_000);
+        Assert.True(rig.Guard.EngineStalled);
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        // A tick that has only just taken the gate, with the flag already up from an earlier stall.
+        var tick = Task.Run(() => rig.Engine.TryRunExclusiveAsync(() =>
+        {
+            entered.Set();
+            return release.Wait(TimeSpan.FromSeconds(30));
+        }));
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
+
+        var write = rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}");
+        await Task.Delay(300);
+        Assert.False(write.IsCompleted);
+        release.Set();
+        await tick;
+
+        Assert.True(Ok(await write.WaitAsync(TimeSpan.FromSeconds(10))));
     }
 
     [Fact]

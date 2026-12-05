@@ -279,6 +279,7 @@ public sealed class CurveEngine : BackgroundService
         // plan of the previous tick or this one, never a plan being built, and its stored duty is in
         // place before the guard pass reads it.
         _externalGate.Wait();
+        Volatile.Write(ref _gateHeldSince, Clock());
         try
         {
             try
@@ -292,6 +293,7 @@ public sealed class CurveEngine : BackgroundService
         }
         finally
         {
+            Volatile.Write(ref _gateHeldSince, NotHeld);
             _externalGate.Release();
         }
     }
@@ -300,6 +302,9 @@ public sealed class CurveEngine : BackgroundService
     private GuardPlan _livePlan = GuardPlan.None;
     // A semaphore, not a monitor: an outside write waits for it with await, so a stalled tick holds no thread of the web server.
     private readonly SemaphoreSlim _externalGate = new(1, 1);
+    private const long NotHeld = long.MinValue;
+    // When the current holder took the gate; a stall is a holder past the stall limit, not a watchdog flag that outlives it.
+    private long _gateHeldSince = NotHeld;
 
     /// <summary>How long an outside manual write waits for a tick in progress before it gives up: the longest a healthy tick can run, since the watchdog treats a longer one as a stall.</summary>
     public int ExternalWriteWaitMs { get; init; } = (int)ThermalGuardController.EngineStallLimitMs;
@@ -308,23 +313,27 @@ public sealed class CurveEngine : BackgroundService
     /// Runs a manual fan write from outside the engine with the tick paused, so the write, the stored
     /// duty it leaves and the guard's next pass cannot interleave. It waits asynchronously for a tick in
     /// progress, at most <see cref="ExternalWriteWaitMs"/>, and not at all while the watchdog reports the
-    /// engine stalled: a stalled tick keeps the gate, so waiting would gain nothing.
+    /// engine stalled and a holder has kept the gate past the stall limit: waiting on it would gain nothing.
     /// Returns false, with nothing run, when the gate was not obtained.
     /// </summary>
     public async Task<(bool Entered, T Result)> TryRunExclusiveAsync<T>(Func<T> body)
     {
-        // A stalled tick keeps the gate, so once the watchdog says the engine stalled the gate is tried but never waited for.
-        var wait = _guard.EngineStalled ? 0 : ExternalWriteWaitMs;
+        // The watchdog flag stays up while latched or on stale readings with ticks running normally, so it alone never skips the wait.
+        var heldSince = Volatile.Read(ref _gateHeldSince);
+        var stuck = heldSince != NotHeld && Clock() - heldSince >= ThermalGuardController.EngineStallLimitMs && _guard.EngineStalled;
+        var wait = stuck ? 0 : ExternalWriteWaitMs;
         if (!await _externalGate.WaitAsync(wait).ConfigureAwait(false))
         {
             return (false, default!);
         }
+        Volatile.Write(ref _gateHeldSince, Clock());
         try
         {
             return (true, body());
         }
         finally
         {
+            Volatile.Write(ref _gateHeldSince, NotHeld);
             _externalGate.Release();
         }
     }
