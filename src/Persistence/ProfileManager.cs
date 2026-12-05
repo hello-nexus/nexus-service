@@ -845,18 +845,20 @@ public sealed partial class ProfileManager : IDisposable
     {
         ServiceLog.Error("[profiles] no usable hold snapshot, restoring the owner's profile from its file");
         var path = ProfileFilePath(profileId);
-        // A file that cannot be opened throws, so the hold is retried; a file with some bad sections is readable and keeps what did read.
+        // A file that cannot be opened throws, so the hold is retried; a file with some bad sections keeps what did read.
         var text = File.Exists(path) ? File.ReadAllText(path) : null;
         if (text is null)
         {
             return new NexusSettings();
         }
-        if (TryReadProfile(path, out _) == ProfileRead.Ok && ReadProfileFile(profileId) is { } data)
+        // Decided from the text already read: only a file that is not a JSON object is set aside. A well-formed file whose migration fails throws, so the hold retries and the file stays.
+        if (ParseProfileText(path, text, out var data) != ProfileRead.Ok)
         {
-            return data;
+            SetAsideUnreadable(path, text);
+            return new NexusSettings();
         }
-        SetAsideUnreadable(path, text);
-        return new NexusSettings();
+        ApplyProfileMigrations(data);
+        return data!;
     }
 
     /// <summary>Keeps a stamped copy of a file that is not a JSON object (never replacing an earlier copy) and only then removes it, so a rewrite can take its place.</summary>
@@ -2065,19 +2067,24 @@ public sealed partial class ProfileManager : IDisposable
         }
         try
         {
-            // Profile files never pass through JsonConfigStore.Load, so a
-            // pre-pin file is folded into pins here (a no-op once migrated).
-            Nexus.Service.Lighting.PinMigration.Apply(data);
-            Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
-            Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(data, _store.Load().UsbMonitorPanelPairs);
-            Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(data, _store.Load().Ui.LightingDashboardMode);
-            data!.Unread?.EnsureBaselines(data);
+            ApplyProfileMigrations(data);
             return data;
         }
         catch
         {
             return null;
         }
+    }
+
+    /// <summary>Profile files never pass through JsonConfigStore.Load, so a pre-pin file is folded into pins here (a no-op once migrated). Throws when a migration cannot run.</summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void ApplyProfileMigrations(NexusSettings? data)
+    {
+        Nexus.Service.Lighting.PinMigration.Apply(data);
+        Nexus.Service.Lighting.SimplePatternMigration.ApplyProfile(data);
+        Nexus.Service.Panel.UsbMonitorPanelMigration.ApplyProfile(data, _store.Load().UsbMonitorPanelPairs);
+        Nexus.Service.Lighting.AnimateSimpleMigration.ApplyProfile(data, _store.Load().Ui.LightingDashboardMode);
+        data!.Unread?.EnsureBaselines(data);
     }
 
     /// <summary>Null only when the file does not exist; any read or parse failure throws.</summary>
@@ -2122,6 +2129,13 @@ public sealed partial class ProfileManager : IDisposable
         {
             return ProfileRead.Unreadable;
         }
+        return ParseProfileText(path, json, out data);
+    }
+
+    /// <summary>The parse half of <see cref="TryReadProfile"/>, for a caller that already holds the text.</summary>
+    private static ProfileRead ParseProfileText(string path, string json, out NexusSettings? data)
+    {
+        data = null;
         var parsed = TolerantJson.Parse(json, PersistenceJsonContext.Default.NexusSettings);
         if (parsed is null)
         {

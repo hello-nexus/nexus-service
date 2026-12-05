@@ -1463,6 +1463,41 @@ public sealed class LibraryOwnershipTests : IDisposable
     }
 
     [Fact]
+    public async Task A_well_formed_owner_file_whose_migration_or_second_read_fails_stays_in_place_and_the_hold_keeps_retrying()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        await LoginAsync("acct-a");
+        _store.FlushNow();
+        foreach (var sidecar in Sidecars(_tempDir))
+        {
+            File.Delete(sidecar);
+        }
+        var before = File.ReadAllText(file);
+        using var inner = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
+        using var store2 = new FlushFailingStore(inner);
+        using var profiles2 = new ProfileManager(store2, autosave: false);
+        profiles2.Initialize();
+        var accounts2Holder = new Nexus.Service.Cloud.CloudAccountService(_api, store2);
+        using var sync2 = new CloudProfileSyncService(_api, accounts2Holder, profiles2, store2, new StubCoolingProvider(store2),
+            new Nexus.Service.Widgets.AppDataStore(() => Path.Combine(_tempDir, "app-data"), () => profiles2.ActiveProfileId));
+        Assert.NotNull(profiles2.HeldFor);
+
+        // The migration step of the owner's file read fails (a locked file, a migration that cannot run); the file itself is well formed.
+        store2.ThrowOnLoadFrom = "ApplyProfileMigrations";
+        await accounts2Holder.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.NotNull(profiles2.HeldFor);
+        Assert.Equal(before, File.ReadAllText(file));
+        Assert.DoesNotContain(Directory.GetFiles(_tempDir), f => f.Contains(Path.GetFileName(file) + ".corrupt", StringComparison.Ordinal));
+
+        store2.ThrowOnLoadFrom = null;
+        sync2.ReconcileTick();
+        Assert.Null(profiles2.HeldFor);
+    }
+
+    [Fact]
     public async Task A_second_unreadable_owner_file_never_replaces_the_copy_kept_of_the_first()
     {
         await SignInAsOwnerOfRichmondThenLogOutAsync();
@@ -2051,7 +2086,17 @@ internal sealed class FlushFailingStore(JsonConfigStore inner) : IConfigStore, I
 
     /// <summary>Runs inside the durable flush, before it reports, so a test can act at exactly that moment.</summary>
     public Action? DuringDurableFlush { get; set; }
-    public NexusSettings Load() => inner.Load();
+    /// <summary>When set, a Load made from inside a method whose name contains this text throws, so a test can fail one step deterministically.</summary>
+    public string? ThrowOnLoadFrom { get; set; }
+
+    public NexusSettings Load()
+    {
+        if (ThrowOnLoadFrom is { } from && new System.Diagnostics.StackTrace().ToString().Contains(from, StringComparison.Ordinal))
+        {
+            throw new IOException("injected failure while reading the owner's profile");
+        }
+        return inner.Load();
+    }
     public void Update(Action<NexusSettings> mutator) => inner.Update(mutator);
     public bool TryUpdate(Func<NexusSettings, bool> mutator) => inner.TryUpdate(mutator);
     public void Read(Action<NexusSettings> reader) => inner.Read(reader);
