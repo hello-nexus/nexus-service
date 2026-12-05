@@ -31,6 +31,9 @@ public static class HydroShift2Protocol
     public const byte CommandSyncPumpFan = 0xFB;
     public const byte CommandPushRgb = 0xFC;
 
+    /// <summary>Byte 1 of every reply L-Connect gets, on every command type in the vendor capture: the vendor's acknowledgement.</summary>
+    public const byte ReplyStatusOk = 0xC8;
+
     public const int RingLedCount = 24;
 
     /// <summary>LEDs L-Connect sends per radiator fan slot, after the ring's in the same upload.</summary>

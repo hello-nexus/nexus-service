@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Lighting.Engine;
+using Nexus.Service.Lighting.Engine.Gpu;
 using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Peripherals.LianLiWireless;
 using Nexus.Service.Persistence;
@@ -38,9 +40,11 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private const double LoopMatchTolerance = 3.0;
     /// <summary>A repeat is a period only if the frames half that length away differ this many times more, which rules out slow drift.</summary>
     private const double LoopHalfPeriodContrast = 4.0;
-    /// <summary>Master brightness steps a loop is rendered at, so a brightness schedule re-renders at most once per step rather than once a minute; finer below a tenth, where a coarse step would round a dim ring to off.</summary>
-    private const double LoopBrightnessSteps = 20;
-    private const double LoopDimBrightnessSteps = 100;
+    /// <summary>
+    /// Steps master brightness is applied in, for stills and loops alike. Uploads leave at most every half second, so a drag is tracked
+    /// as closely as it can be sent, and a nonzero level never rounds to off.
+    /// </summary>
+    private const double MasterBrightnessSteps = 100;
     /// <summary>The ring applies an upload a few hundred ms after the request, so rendering starts past that.</summary>
     private const int LoopLeadMs = 300;
     private const long LoopPreviewWarnIntervalMs = 60_000;
@@ -63,14 +67,20 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private string? _effectSignature;
     private string? _liveConfig;
 
-    // After a configuration change the engine, or a cold shader compile, may take a while to render the new look. Uploads stay user changes until the rendered content moves, or this cap passes if it never does.
+    /// <summary>
+    /// After a configuration change the engine, or a cold shader compile, may take a while to render the new look. Uploads stay user
+    /// changes until the rendered content moves once the effect has compiled, or until the cap passes if it never does.
+    /// </summary>
     private bool _liveLatched;
     private byte[]? _liveLatchBaseline;
     private long _liveLatchedAtMs;
-    private const long LiveLatchCapMs = 30_000;
+    internal const long LiveLatchCapMs = 30_000;
 
     /// <summary>Milliseconds clock for the latch cap; tests replace it.</summary>
     internal Func<long> Clock { get; set; } = () => Environment.TickCount64;
+    /// <summary>How many render-ahead windows this writer has asked the engine for; a brightness change must not add one.</summary>
+    internal int LoopRenderRequests { get; private set; }
+
     private AheadRequest? _loopRequest;
     private string? _loopRequestContext;
     private string? _loopContext;
@@ -210,7 +220,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     }
 
     /// <param name="userChange">False only for a live canvas frame whose lighting configuration is unchanged, so the ring upload log can fold it into a stream.</param>
-    private bool Send(byte[] upload, int count, byte interval, int total, Block[] blocks, IReadOnlySet<string> hold, bool userChange = true)
+    /// <param name="keepPhase">True for the loop already playing at a different brightness, which the upload then continues rather than restarts.</param>
+    private bool Send(byte[] upload, int count, byte interval, int total, Block[] blocks, IReadOnlySet<string> hold, bool userChange = true, bool keepPhase = false)
     {
         if (NothingRemembered(blocks, hold, _sent))
         {
@@ -224,7 +235,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         _heldWarned = false;
         FillHeld(upload, count, total, blocks, hold, _sent);
         Record(upload, count, total, blocks, hold, _sent);
-        return _aio.SetRingAnimation(upload, count, interval, userChange);
+        return _aio.SetRingAnimation(upload, count, interval, userChange, keepPhase);
     }
 
     /// <summary>
@@ -327,6 +338,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             return;
         }
         var upload = new byte[total * 3];
+        var master = QuantizedMaster(settings);
         foreach (var block in blocks)
         {
             var (id, offset, leds) = block;
@@ -352,12 +364,13 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             _missingLogged.Remove(id);
             if (!settings.Devices.DisabledLightingDevices.Contains(id))
             {
-                ToRing(settings, id, source.LedBytes, slice);
+                ToRing(settings, id, source.LedBytes, slice, FullBrightness(master));
+                ScaleBytes(slice, MasterFactor(settings, id, master));
                 if (_engine.Live.Enabled)
                 {
                     settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
                     _engine.Live.Report(id, source.LedBytes, leds,
-                        MasterBrightness.Resolve(settings).Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0), DeviceColorAdjust.For(pref), LiveScale.Adjust);
+                        master.Combine(Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0), DeviceColorAdjust.For(pref), LiveScale.Adjust);
                 }
             }
             else if (_engine.Live.Enabled)
@@ -366,7 +379,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             }
         }
         // A change of effect, pins, params, layout or card settings is the user's; a frame that only moved the rendered colors is the live animation.
-        var config = LoopContext(settings, blocks, hold, total, Array.ConvertAll(blocks, b => b.Id));
+        var config = LoopContext(settings, blocks, hold, total, Array.ConvertAll(blocks, b => b.Id)) + "|" + master.Level.ToString(CultureInfo.InvariantCulture);
         var changed = config != _liveConfig;
         _liveConfig = config;
         var now = Clock();
@@ -377,7 +390,9 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             _liveLatchBaseline = (byte[])upload.Clone();
         }
         var userChange = _liveLatched;
-        if (_liveLatched && !changed && (now - _liveLatchedAtMs >= LiveLatchCapMs || !upload.AsSpan().SequenceEqual(_liveLatchBaseline)))
+        // Until the new shader has compiled the canvas still shows the look it replaced, and that look moving is not the new one rendering.
+        var compiling = _engine.CurrentEffect is ShaderEffect { IsCompiled: false };
+        if (_liveLatched && !changed && LatchReleases(now - _liveLatchedAtMs, compiling, !upload.AsSpan().SequenceEqual(_liveLatchBaseline)))
         {
             // This upload still carries the change; the next one is live content again.
             _liveLatched = false;
@@ -385,6 +400,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
         Send(upload, 1, 1, total, blocks, hold, userChange);
     }
+
+    /// <summary>True when the user-change latch lets go: the cap has passed, or the content moved and the effect showing it has compiled.</summary>
+    internal static bool LatchReleases(long latchedForMs, bool effectCompiling, bool contentMoved) =>
+        latchedForMs >= LiveLatchCapMs || (!effectCompiling && contentMoved);
 
     /// <summary>The zones a render-ahead covers, in upload order: <paramref name="blocks"/> narrowed to <paramref name="ids"/>.</summary>
     internal static List<Block> LoopBlocks(IReadOnlyList<Block> blocks, string[] ids)
@@ -456,25 +475,29 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             {
                 loopSources[b] = new LoopSource(loopBlocks[b].Id, loopBlocks[b].Offset, loopBlocks[b].Leds, raws[b]);
             }
-            var built = BuildLoop(settings, loopSources, total, LoopMasterBrightness(settings), blocks, hold, _sent);
-            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {built.Count} frames from {raws[0].Count} rendered over {loopBlocks.Count} zone(s)");
-            var queued = Send(built.Upload, built.Count, built.Interval, total, blocks, hold);
+            var master = QuantizedMaster(settings);
+            _loopFull = BuildLoop(settings, loopSources, total, FullBrightness(master), blocks, hold, _sent);
+            ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {_loopFull.Count} frames from {raws[0].Count} rendered over {loopBlocks.Count} zone(s)");
+            var scaled = ApplyMaster(settings, _loopFull, total, loopBlocks, master);
+            var queued = Send(scaled.Upload, scaled.Count, scaled.Interval, total, blocks, hold);
             var hadLoop = _loopLive is not null;
-            _loopLive = built.Driven;
-            _loopLivePlain = built.Plain;
-            _loopLiveCount = built.Count;
-            _loopLiveFrameMs = built.Interval * HydroShift2Protocol.RingTickMs;
+            _loopLive = scaled.Driven;
+            _loopLivePlain = scaled.Plain;
+            _loopLiveCount = scaled.Count;
+            _loopLiveFrameMs = scaled.Interval * HydroShift2Protocol.RingTickMs;
             _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
             _loopBlocks = loopBlocks.ToArray();
             _loopContext = context;
+            _loopMaster = master;
             return;
         }
         if (_loopContext == context)
         {
             _settlingContext = null;
+            RescaleLoop(settings, blocks, hold, total);
             return;
         }
-        if (!HasSettled(ref _settlingContext, ref _settlingSince, context, Environment.TickCount64))
+        if (!HasSettled(ref _settlingContext, ref _settlingSince, context, Clock()))
         {
             return;
         }
@@ -494,6 +517,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             ticks[k] = start + (long)(k * LoopFrameMs);
         }
         _loopRequest = _engine.RequestAhead(ids, ticks);
+        LoopRenderRequests++;
         _loopRequestContext = context;
     }
 
@@ -511,6 +535,81 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     /// <summary>An identical upload is not re-sent, so the loop already running keeps its phase; a new loop starts now.</summary>
     internal static long LoopPhaseStart(bool queued, bool hadLoop, long current, long now) => queued || !hadLoop ? now : current;
+
+    private (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) _loopFull;
+    private MasterLevel _loopMaster;
+
+    /// <summary>
+    /// A change of master brightness (slider, schedule, idle dim) re-scales the loop already rendered and uploads it, continuing from the
+    /// frame the unit has reached; nothing is rendered again and nothing settles.
+    /// </summary>
+    private void RescaleLoop(NexusSettings settings, Block[] blocks, IReadOnlySet<string> hold, int total)
+    {
+        if (_loopBlocks is not { } playing || _loopFull.Upload is null)
+        {
+            return;
+        }
+        var master = QuantizedMaster(settings);
+        if (master == _loopMaster)
+        {
+            return;
+        }
+        var scaled = ApplyMaster(settings, _loopFull, total, playing, master);
+        Send(scaled.Upload, scaled.Count, scaled.Interval, total, blocks, hold, keepPhase: true);
+        _loopMaster = master;
+        _loopLive = scaled.Driven;
+        _loopLivePlain = scaled.Plain;
+        _loopLiveCount = scaled.Count;
+        _loopLiveFrameMs = scaled.Interval * HydroShift2Protocol.RingTickMs;
+    }
+
+    /// <summary>
+    /// The rendered loop, built at full brightness, carrying <paramref name="master"/>: each zone of the loop scaled by its
+    /// <see cref="MasterFactor"/>, then fitted to the ring's decompressor again. Zones outside the loop (held ones) are untouched.
+    /// </summary>
+    internal static (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) ApplyMaster(
+        NexusSettings settings, (byte[] Upload, int Count, byte Interval, byte[] Driven, byte[] Plain) full, int total, IReadOnlyList<Block> loopBlocks, MasterLevel master)
+    {
+        var factors = new double[loopBlocks.Count];
+        var unscaled = true;
+        for (int b = 0; b < factors.Length; b++)
+        {
+            factors[b] = MasterFactor(settings, loopBlocks[b].Id, master);
+            unscaled &= factors[b] >= 1.0;
+        }
+        if (unscaled)
+        {
+            return full;
+        }
+        var frameBytes = total * 3;
+        var upload = (byte[])full.Upload.Clone();
+        for (int f = 0; f < full.Count; f++)
+        {
+            for (int b = 0; b < loopBlocks.Count; b++)
+            {
+                ScaleBytes(upload.AsSpan((f * frameBytes) + (loopBlocks[b].Offset * 3), loopBlocks[b].Leds * 3), factors[b]);
+            }
+        }
+        // The plain copy is the loop without brightness, except that a zone the master turns off stays off.
+        var plain = ReferenceEquals(full.Plain, full.Driven) ? null : (byte[])full.Plain.Clone();
+        if (plain is not null)
+        {
+            for (int f = 0; f < full.Count; f++)
+            {
+                for (int b = 0; b < loopBlocks.Count; b++)
+                {
+                    if (factors[b] <= 0.0)
+                    {
+                        plain.AsSpan((f * frameBytes) + (loopBlocks[b].Offset * 3), loopBlocks[b].Leds * 3).Clear();
+                    }
+                }
+            }
+        }
+        var (fitted, count, interval) = FitUpload(upload, full.Count, full.Interval, ref plain);
+        var driven = (byte[])fitted.Clone();
+        UnorderBlocks(settings, loopBlocks, frameBytes, driven);
+        return (fitted, count, interval, driven, plain ?? driven);
+    }
 
     private byte[]? _loopLive;
     private byte[]? _loopLivePlain;
@@ -562,17 +661,18 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         byte[]? plainUpload = FitLoop(raws, plainFrames).Frames;
         var (upload, uploadCount, interval) = FitUpload(packed, count, LoopIntervalTicks, ref plainUpload);
         var driven = (byte[])upload.Clone();
-        UnorderBlocks(settings, sources, frameBytes, driven);
+        var zones = sources.Select(source => new Block(source.Id, source.Offset, source.Leds)).ToArray();
+        UnorderBlocks(settings, zones, frameBytes, driven);
         // A follower that did not survive decimation leaves the preview on the driven bytes.
         var plain = plainUpload is null ? driven : (byte[])plainUpload.Clone();
         if (plainUpload is not null)
         {
-            UnorderBlocks(settings, sources, frameBytes, plain);
+            UnorderBlocks(settings, zones, frameBytes, plain);
         }
         return (upload, uploadCount, interval, driven, plain);
     }
 
-    private static void UnorderBlocks(NexusSettings settings, IReadOnlyList<LoopSource> sources, int frameBytes, byte[] frames)
+    private static void UnorderBlocks(NexusSettings settings, IReadOnlyList<Block> sources, int frameBytes, byte[] frames)
     {
         for (int f = 0; f * frameBytes < frames.Length; f++)
         {
@@ -651,6 +751,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         _loopLive = null;
         _loopLivePlain = null;
         _loopBlocks = null;
+        _loopFull = default;
         _settlingContext = null;
         _loopRequest?.Abandon();
         _loopRequest = null;
@@ -664,7 +765,6 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         hc.Add(System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_engine.CurrentEffect));
         // A pin or the effect's own settings change what a zone shows without replacing the effect object.
         hc.Add(_engine.AheadSignature(ids));
-        hc.Add(LoopMasterBrightness(settings));
         hc.Add(total);
         foreach (var block in blocks)
         {
@@ -710,7 +810,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         return hc.ToHashCode().ToString(CultureInfo.InvariantCulture);
     }
 
-    private static MasterLevel LoopMasterBrightness(NexusSettings settings)
+    /// <summary>The master level in <see cref="MasterBrightnessSteps"/>, the one value every upload, still or loop, is scaled by.</summary>
+    internal static MasterLevel QuantizedMaster(NexusSettings settings)
     {
         var resolved = MasterBrightness.Resolve(settings);
         var master = resolved.Level;
@@ -718,8 +819,34 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         {
             return resolved with { Level = 0 };
         }
-        var steps = master < 0.1 ? LoopDimBrightnessSteps : LoopBrightnessSteps;
-        return resolved with { Level = (float)(Math.Max(1, Math.Round(master * steps)) / steps) };
+        return resolved with { Level = (float)(Math.Max(1, Math.Round(master * MasterBrightnessSteps)) / MasterBrightnessSteps) };
+    }
+
+    /// <summary>The level colors are built at before the master is applied, so one build serves every master level.</summary>
+    private static MasterLevel FullBrightness(MasterLevel master) => master with { Level = 1f };
+
+    /// <summary>
+    /// What a zone's full-brightness bytes are multiplied by to carry <paramref name="master"/>: the zone's level after the master
+    /// joins it, over its level before. The one rule stills and loops share.
+    /// </summary>
+    internal static double MasterFactor(NexusSettings settings, string id, MasterLevel master)
+    {
+        settings.Devices.LightingDevicePrefs.TryGetValue(id, out var pref);
+        var device = Math.Clamp(pref?.Brightness ?? 100, 0, 100) / 100.0;
+        return device <= 0 ? 0 : Math.Min(1.0, master.Combine(device) / device);
+    }
+
+    /// <summary>Scales packed RGB by <paramref name="factor"/>, rounding to the nearest byte.</summary>
+    internal static void ScaleBytes(Span<byte> rgb, double factor)
+    {
+        if (factor >= 1.0)
+        {
+            return;
+        }
+        for (int i = 0; i < rgb.Length; i++)
+        {
+            rgb[i] = (byte)((rgb[i] * factor) + 0.5);
+        }
     }
 
     private static void ToRing(NexusSettings settings, string id, ReadOnlySpan<byte> src, Span<byte> ring) =>

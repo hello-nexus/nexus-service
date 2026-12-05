@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
@@ -471,7 +472,7 @@ public class HydroShift2Tests : IDisposable
         aio.Tick(20_000);
 
         var line = Assert.Single(lines);
-        Assert.Matches(@"ring upload answered: 30 frames x 96 LEDs, interval 100, \d+ B, \d+ ms, first LED ring #FE0000 fan1 #FE0000 fan2 #FE0000 fan3 #FE0000", line);
+        Assert.Matches(@"ring upload answered: 30 frames x 96 LEDs, interval 100, \d+ B, \d+ ms, reply C8 00 00 00 00, first LED ring #FE0000 fan1 #FE0000 fan2 #FE0000 fan3 #FE0000", line);
     }
 
     // Drives a live source: the content changes at its own pace and the lighting configuration never does.
@@ -508,7 +509,7 @@ public class HydroShift2Tests : IDisposable
     [InlineData(30_000)]
     public void A_live_stream_of_stills_stays_bounded_whatever_its_pace(long changeEveryMs)
     {
-        var (aio, _) = Attached();
+        var (aio, pipe) = Attached();
         var lines = new List<string>();
         aio.UploadLog = lines.Add;
         aio.Tick(10_000);
@@ -516,12 +517,14 @@ public class HydroShift2Tests : IDisposable
         var now = Stream(aio, 10_000, 15 * 60_000, changeEveryMs);
 
         Assert.InRange(lines.Count, 1, 20);
-        Assert.Contains(lines.Skip(1), l => l.Contains("earlier stream uploads not logged") || changeEveryMs >= 11_000);
+        Assert.Contains(lines.Skip(1), l => l.Contains("earlier stream uploads not logged"));
 
-        // The last stream upload is logged once the source goes quiet.
+        // The last stream upload is logged once the source goes quiet, unless it was logged when it went out.
+        var last = FirstFrame(Uploads(pipe)[^1]);
+        var held = !lines[^1].Contains($"first LED ring #{last[0]:X2}{last[1]:X2}{last[2]:X2}");
         var before = lines.Count;
         Run(aio, now, 75_000);
-        Assert.InRange(lines.Count, before, before + 1);
+        Assert.Equal(held ? before + 1 : before, lines.Count);
     }
 
     [Theory]
@@ -545,7 +548,7 @@ public class HydroShift2Tests : IDisposable
         now = Run(aio, now, 3_000);
 
         // The gate may merge picks closer than it into one upload, but every upload that goes out is logged with its colour.
-        var uploads = Uploads(pipe).Select(u => FirstFrame(u)).ToList();
+        var uploads = Uploads(pipe).Where((u, i) => i == 0 || !u.AsSpan(512).SequenceEqual(Uploads(pipe)[i - 1].AsSpan(512))).Select(u => FirstFrame(u)).ToList();
         Assert.Equal(uploads.Count, lines.Count);
         Assert.DoesNotContain(lines, l => l.Contains("not logged"));
         for (int i = 0; i < uploads.Count; i++)
@@ -691,6 +694,14 @@ public class HydroShift2Tests : IDisposable
         public void Dispose() { }
     }
 
+    // Red follows the render time, so a loop rendered ahead has frames that differ and a phase that can be told.
+    private sealed class RollingEffect : Nexus.Service.Lighting.Engine.Effects.IClockOnlyEffect
+    {
+        public string Name => "rolling";
+        public void RenderFrame(Nexus.Service.Lighting.Engine.CanvasBuffer canvas, double tickMs) => canvas.Fill((byte)(40 + (tickMs / 50 % 100)), 0, 0);
+        public void Dispose() { }
+    }
+
     private sealed class LiveRig : IDisposable
     {
         public readonly Nexus.Service.Lighting.Engine.LightingEngine Engine;
@@ -701,13 +712,16 @@ public class HydroShift2Tests : IDisposable
         public readonly SetColourEffect Effect = new();
         public readonly string[] Ids;
         public readonly Nexus.Service.Lighting.DevicePinTracker Pins = new();
+        public readonly FirmwarePipe Pipe;
         public long Now = 10_000;
         public long ClockMs = 1_000_000;
 
-        public LiveRig(HydroShift2Tests owner)
+        /// <param name="rolling">Every zone follows a clock-only animation of its own, so the writer renders loops ahead instead of streaming.</param>
+        public LiveRig(HydroShift2Tests owner, bool rolling = false)
         {
             var (aio, pipe) = Attached();
             pipe.ParamsHex = ThreeFanParamsHex;
+            Pipe = pipe;
             Aio = aio;
             Aio.Tick(Now);
             Aio.UploadLog = Lines.Add;
@@ -717,6 +731,11 @@ public class HydroShift2Tests : IDisposable
             Settings = store.Load();
             Settings.Devices.HydroShift2Lighting = new HydroShift2LightingSettings { Mode = HydroShift2LightingSettings.CanvasMode };
             Engine = new Nexus.Service.Lighting.Engine.LightingEngine { Pins = Pins, FrameIntervalMs = 10 };
+            if (rolling)
+            {
+                Engine.PinLookTag = _ => "a";
+                Engine.PinEffectFactory = (_, _) => new RollingEffect();
+            }
             Ids = new[]
             {
                 Nexus.Service.Lighting.HydroShift2LightingDeviceProvider.RingZoneId,
@@ -726,6 +745,13 @@ public class HydroShift2Tests : IDisposable
             };
             Engine.UpdateDevices(Ids.Select((id, i) => new Nexus.Service.Lighting.Engine.DeviceFrame(i, id, 24, i * 100, 100, 90, 90, 0)).ToArray());
             Engine.SetEffect(Effect);
+            if (rolling)
+            {
+                foreach (var id in Ids)
+                {
+                    Pins.Set(id, new DevicePin { Kind = DevicePinKinds.Animate, Effect = "rolling" });
+                }
+            }
             Writer = new Nexus.Service.Lighting.HydroShift2LightingFrameWriter(Engine, Aio, store, new Nexus.Service.Lighting.Np50IdentifyTracker())
             {
                 Clock = () => ClockMs,
@@ -761,6 +787,31 @@ public class HydroShift2Tests : IDisposable
         {
             Effect.Shade = shade;
             await Until(() => RingFirstByte() == shade);
+        }
+
+        // Runs the writer and the AIO loop once per engine frame until the condition holds, with the AIO clock held where a test put it.
+        public async Task PumpUntil(Func<bool> done)
+        {
+            for (var i = 0; i < 10_000 && !done(); i++)
+            {
+                Writer.RunTick();
+                Aio.Tick(Now);
+                if (done())
+                {
+                    return;
+                }
+                var frame = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void OnFrame() => frame.TrySetResult();
+                Engine.FramePublished += OnFrame;
+                try
+                {
+                    await frame.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                }
+                finally
+                {
+                    Engine.FramePublished -= OnFrame;
+                }
+            }
         }
 
         public void Tick()
@@ -868,7 +919,10 @@ public class HydroShift2Tests : IDisposable
         aio.Tick(40_000 + HydroShift2Aio.ResumeRewipeMs);
         aio.Tick(100_000);
 
-        var (frames, count, interval, _, _) = DecodeUpload(Assert.Single(Uploads(pipe)));
+        // The resumed upload and its repeat.
+        var both = Uploads(pipe);
+        Assert.Equal(2, both.Count);
+        var (frames, count, interval, _, _) = DecodeUpload(both[0]);
         Assert.Equal((HydroShift2Protocol.StillFrames, HydroShift2Protocol.StillIntervalTicks), (count, interval));
         Assert.Equal(255, frames[0]);
     }
@@ -1138,7 +1192,7 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
-    public void Ring_uploads_only_changes_and_no_faster_than_every_two_seconds()
+    public void Ring_uploads_only_changes_and_no_faster_than_the_vendor_half_second()
     {
         var (aio, pipe) = Attached();
         var red = Solid(255, 0, 0);
@@ -1148,15 +1202,32 @@ public class HydroShift2Tests : IDisposable
         aio.SetRing(red);
         aio.Tick(10_250);
         aio.SetRing(Solid(0, 255, 0));
-        aio.Tick(10_500);
-        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        aio.Tick(10_499);
+        Assert.Equal(1, Pushes(pipe));
 
-        aio.Tick(11_900);
-        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        aio.Tick(10_500);
+        Assert.Equal(2, Pushes(pipe));
+        Assert.Equal(new[] { (byte)255, (byte)0 }, new[] { FirstFrame(Uploads(pipe)[0])[0], FirstFrame(Uploads(pipe)[0])[1] });
+        Assert.Equal(new[] { (byte)0, (byte)255 }, new[] { FirstFrame(Uploads(pipe)[1])[0], FirstFrame(Uploads(pipe)[1])[1] });
+    }
+
+    [Fact]
+    public void An_upload_that_follows_a_live_source_keeps_the_two_second_gap()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+
+        aio.SetRingAnimation(Solid(1, 0, 0), 1, 1, userChange: false);
+        aio.Tick(10_000);
+        aio.SetRingAnimation(Solid(2, 0, 0), 1, 1, userChange: false);
+        aio.Tick(11_999);
+        Assert.Equal(1, Pushes(pipe));
 
         aio.Tick(12_000);
-        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        Assert.Equal(2, Pushes(pipe));
     }
+
+    private static int Pushes(FirmwarePipe pipe) => pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb);
 
     [Fact]
     public void Only_this_units_wireless_binding_takes_it_over()
@@ -1497,17 +1568,18 @@ public class HydroShift2Tests : IDisposable
         aio.SetRing(Solid(255, 0, 0));
         aio.Tick(1_000);
         aio.Tick(30_000);
-        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        // The upload and its repeat.
+        Assert.Equal(2, Pushes(pipe));
 
         aio.OnSystemResumed();
         aio.SetRing(Solid(255, 0, 0));
         aio.Tick(40_000);
         aio.Tick(40_000 + HydroShift2Aio.ResumeRewipeMs - 1);
-        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        Assert.Equal(2, Pushes(pipe));
 
         aio.Tick(40_000 + HydroShift2Aio.ResumeRewipeMs);
         aio.Tick(100_000);
-        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        Assert.Equal(4, Pushes(pipe));
     }
 
     [Fact]
@@ -1524,11 +1596,11 @@ public class HydroShift2Tests : IDisposable
         var t = 40_000 + HydroShift2Aio.ResumeRewipeMs;
         aio.Tick(t);
         aio.Tick(t + HydroShift2Aio.RewipeRetryMs);
-        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        Assert.Equal(2, Pushes(pipe));
 
         pipe.Silent = false;
         aio.Tick(t + 2 * HydroShift2Aio.RewipeRetryMs);
-        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        Assert.Equal(3, Pushes(pipe));
     }
 
     [Fact]
@@ -1548,10 +1620,10 @@ public class HydroShift2Tests : IDisposable
             aio.Tick(t);
             t += HydroShift2Aio.RewipeRetryMs;
         }
-        Assert.Equal(1, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        Assert.Equal(2, Pushes(pipe));
 
         aio.Tick(t);
-        Assert.Equal(2, pipe.Commands.Count(c => c == HydroShift2Protocol.CommandPushRgb));
+        Assert.Equal(3, Pushes(pipe));
     }
 
     [Fact]
@@ -1693,6 +1765,413 @@ public class HydroShift2Tests : IDisposable
     }
 
     /// <summary>Stands in for the panel: answers every command with a reply echoing it.</summary>
+    // ── reply status, repeat, brightness (alpha 5) ──
+
+    private static byte[] LoopOf(int frames, int shift = 0) =>
+        Enumerable.Range(0, frames).SelectMany(f => Solid((byte)(((f + shift) * 10) + 10), 0, 0)).ToArray();
+
+    private static List<byte[]> Payloads(FirmwarePipe pipe) => Uploads(pipe).Select(u => u.AsSpan(512).ToArray()).ToList();
+
+    [Fact]
+    public void A_reply_without_the_vendor_acknowledgement_is_refused_logged_with_its_bytes_and_backed_off()
+    {
+        var (aio, pipe) = Attached();
+        var warns = new List<string>();
+        var lines = new List<string>();
+        aio.WarnLog = warns.Add;
+        aio.UploadLog = lines.Add;
+        pipe.RingStatusHex = "00AABBCCDD";
+        aio.Tick(10_000);
+
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+
+        Assert.Equal(1, Pushes(pipe));
+        Assert.Empty(lines);
+        var warn = Assert.Single(warns);
+        Assert.Contains("refused with reply status 00 AA BB CC DD", warn);
+
+        // The retry is the same upload, spaced by the backoff and not before it.
+        aio.Tick(10_100 + 4_900);
+        Assert.Equal(1, Pushes(pipe));
+        aio.Tick(10_100 + 5_000);
+        Assert.Equal(2, Pushes(pipe));
+        Assert.Equal(warns.Count, 2);
+        Assert.Equal(Payloads(pipe)[0], Payloads(pipe)[1]);
+    }
+
+    [Fact]
+    public void A_unit_that_keeps_refusing_is_retried_on_a_growing_backoff_that_stops_growing_at_the_cap()
+    {
+        var (aio, pipe) = Attached();
+        aio.WarnLog = _ => { };
+        pipe.RingStatusHex = "00";
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+
+        var times = new List<long>();
+        var seen = 0;
+        for (var t = 10_100L; t < 10_100 + 600_000; t += 100)
+        {
+            aio.Tick(t);
+            if (Pushes(pipe) != seen)
+            {
+                seen = Pushes(pipe);
+                times.Add(t);
+            }
+        }
+
+        var gaps = times.Zip(times.Skip(1), (a, b) => b - a).ToList();
+        Assert.Equal(new long[] { 5_000, 10_000, 20_000, 40_000 }, gaps.Take(4));
+        Assert.All(gaps.Skip(4), g => Assert.Equal(40_000, g));
+        Assert.InRange(times.Count, 10, 20);
+    }
+
+    [Fact]
+    public void An_upload_that_is_acknowledged_again_after_a_refusal_is_logged_with_the_acknowledgement()
+    {
+        var (aio, pipe) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.WarnLog = _ => { };
+        pipe.RingStatusHex = "00";
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+
+        pipe.RingStatusHex = "C8";
+        aio.Tick(15_100);
+
+        var line = Assert.Single(lines);
+        Assert.Contains("reply C8 00 00 00 00, first LED ring #FF0000", line);
+    }
+
+    [Fact]
+    public void The_upload_line_names_the_reply_bytes_only_when_there_was_a_reply()
+    {
+        var frame = new byte[24 * 3];
+        Assert.Contains("12 ms, reply C8 38 2D 5B 09, first LED", HydroShift2Aio.DescribeUpload(frame, 1, 24, 100, 12, 7, new byte[] { 0xC8, 0x38, 0x2D, 0x5B, 0x09 }));
+        Assert.DoesNotContain("reply", HydroShift2Aio.DescribeUpload(frame, 1, 24, 100, 12, 7));
+        Assert.StartsWith("ring upload repeated and answered:", HydroShift2Aio.DescribeUpload(frame, 1, 24, 100, 12, 7, null, repeat: true));
+    }
+
+    [Fact]
+    public void A_changed_upload_is_sent_once_more_identically_half_a_second_later_and_never_again()
+    {
+        var (aio, pipe) = Attached();
+        var lines = new List<string>();
+        var repeats = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.RepeatLog = repeats.Add;
+        aio.Tick(10_000);
+
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        aio.Tick(10_599);
+        Assert.Equal(1, Pushes(pipe));
+        aio.Tick(10_600);
+
+        Assert.Equal(2, Pushes(pipe));
+        Assert.Equal(Payloads(pipe)[0], Payloads(pipe)[1]);
+        Assert.Single(lines);
+        Assert.Contains("repeated and answered", Assert.Single(repeats));
+
+        // Dedupe still holds, and nothing else is sent however long it runs.
+        Assert.False(aio.SetRingAnimation(Solid(255, 0, 0), 1, 1));
+        Run(aio, 10_700, 120_000);
+        Assert.Equal(2, Pushes(pipe));
+    }
+
+    [Fact]
+    public void A_repeat_is_not_a_new_change_and_does_not_enter_a_stream_count()
+    {
+        var (aio, pipe) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.RepeatLog = _ => { };
+        aio.Tick(10_000);
+        var now = Stream(aio, 10_000, 60_000, 700);
+        var before = lines.Count;
+
+        aio.SetRing(Solid(0, 200, 0));
+        now = Run(aio, now, 3_000);
+
+        Assert.Equal(before + 1, lines.Count);
+        Assert.Contains("first LED ring #00C800", lines[^1]);
+        // Every push is a logged line or counted as skipped, plus the one repeat of the pick: the repeat is in neither.
+        var skipped = lines.Sum(l => System.Text.RegularExpressions.Regex.Match(l, @"(\d+) earlier stream uploads not logged") is { Success: true } m ? int.Parse(m.Groups[1].Value) : 0);
+        Assert.Equal(Pushes(pipe), lines.Count + skipped + 1);
+        Assert.Equal(2, Payloads(pipe).Count(p => p.AsSpan().SequenceEqual(Payloads(pipe)[^1])));
+    }
+
+    [Fact]
+    public void A_newer_change_goes_out_in_place_of_a_repeat_that_is_due()
+    {
+        var (aio, pipe) = Attached();
+        var repeats = new List<string>();
+        aio.RepeatLog = repeats.Add;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(10_600);
+
+        Assert.Equal(2, Pushes(pipe));
+        Assert.Equal(0, FirstFrame(Uploads(pipe)[1])[0]);
+        Assert.Empty(repeats);
+        // The newer one is repeated in its turn.
+        aio.Tick(11_100);
+        Assert.Equal(3, Pushes(pipe));
+        Assert.Equal(Payloads(pipe)[1], Payloads(pipe)[2]);
+    }
+
+    [Fact]
+    public void A_repeat_nobody_answers_holds_later_uploads_to_the_backoff()
+    {
+        var (aio, pipe) = Attached();
+        var warns = new List<string>();
+        aio.WarnLog = warns.Add;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+
+        pipe.Silent = true;
+        aio.Tick(10_600);
+        Assert.Equal(2, Pushes(pipe));
+        Assert.Contains("repeated ring upload unanswered", Assert.Single(warns));
+
+        pipe.Silent = false;
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(15_599);
+        Assert.Equal(2, Pushes(pipe));
+        aio.Tick(15_600);
+        Assert.Equal(3, Pushes(pipe));
+        // A failed repeat is not retried itself.
+        Run(aio, 15_700, 3_000);
+        Assert.Equal(4, Pushes(pipe));
+    }
+
+    [Fact]
+    public void An_upload_that_follows_a_live_source_is_not_repeated()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+
+        aio.SetRingAnimation(Solid(1, 0, 0), 1, 1, userChange: false);
+        Run(aio, 10_000, 30_000);
+
+        Assert.Equal(1, Pushes(pipe));
+    }
+
+    [Fact]
+    public void A_wireless_takeover_cancels_the_repeat_and_the_handback_uploads_and_repeats_again()
+    {
+        var owned = false;
+        var (aio, pipe) = Attached(_ => owned);
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        Assert.Equal(1, Pushes(pipe));
+
+        owned = true;
+        aio.Tick(10_300);
+        aio.Tick(10_700);
+        Assert.Equal(1, Pushes(pipe));
+
+        owned = false;
+        Run(aio, 11_000, 60_000);
+
+        Assert.Equal(3, Pushes(pipe));
+    }
+
+    [Fact]
+    public void A_loop_marked_to_keep_its_phase_starts_at_the_frame_the_previous_one_has_reached()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        aio.SetRingAnimation(LoopOf(4), 4, 80);
+        aio.Tick(10_100);
+
+        // 925 ms into a loop of 50 ms frames is mid frame 18, which is frame 2 of a four frame loop.
+        aio.SetRingAnimation(LoopOf(4, shift: 1), 4, 80, keepPhase: true);
+        aio.Tick(10_100 + 925);
+
+        var next = DecodeUpload(Uploads(pipe)[1]);
+        Assert.Equal(LoopOf(4, shift: 1).Skip(2 * 72).Concat(LoopOf(4, shift: 1).Take(2 * 72)).ToArray(), next.Frames);
+    }
+
+    [Fact]
+    public void A_new_loop_not_marked_to_keep_its_phase_starts_at_its_first_frame()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        aio.SetRingAnimation(LoopOf(4), 4, 80);
+        aio.Tick(10_100);
+
+        aio.SetRingAnimation(LoopOf(4, shift: 1), 4, 80);
+        aio.Tick(10_100 + 925);
+
+        Assert.Equal(LoopOf(4, shift: 1), DecodeUpload(Uploads(pipe)[1]).Frames);
+    }
+
+    [Fact]
+    public void A_loop_of_another_shape_is_never_rotated_against_the_previous_one()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        aio.SetRingAnimation(LoopOf(4), 4, 80);
+        aio.Tick(10_100);
+
+        aio.SetRingAnimation(LoopOf(5), 5, 80, keepPhase: true);
+        aio.Tick(10_100 + 925);
+
+        Assert.Equal(LoopOf(5), DecodeUpload(Uploads(pipe)[1]).Frames);
+    }
+
+    [Theory]
+    [InlineData(0, 80, 4, 0)]
+    [InlineData(49, 80, 4, 0)]
+    [InlineData(50, 80, 4, 1)]
+    [InlineData(925, 80, 4, 2)]
+    [InlineData(200, 80, 4, 0)]
+    [InlineData(-5, 80, 4, 0)]
+    public void The_frame_a_loop_has_reached_follows_the_elapsed_time_modulo_its_period(long elapsed, byte interval, int count, int expected)
+    {
+        Assert.Equal(expected, HydroShift2Aio.LoopFrameAt(elapsed, interval, count));
+    }
+
+    [Fact]
+    public void Rotating_a_loop_moves_whole_frames_and_keeps_their_order()
+    {
+        var rotated = HydroShift2Aio.RotateLoop(new byte[] { 1, 1, 2, 2, 3, 3 }, 3, 2, 1);
+
+        Assert.Equal(new byte[] { 2, 2, 3, 3, 1, 1 }, rotated);
+    }
+
+    [Fact]
+    public async Task A_brightness_change_rescales_the_loop_it_rendered_without_rendering_again_and_continues_from_its_phase()
+    {
+        using var rig = new LiveRig(this, rolling: true);
+        await rig.Until(() => rig.Engine.CanRenderAhead(rig.Ids));
+        rig.Writer.RunTick();
+        rig.ClockMs += Nexus.Service.Lighting.HydroShift2LightingFrameWriter.LoopSettleMs + 1;
+        await rig.PumpUntil(() => Pushes(rig.Pipe) > 0);
+        var sentAt = rig.Now;
+        var first = DecodeUpload(Uploads(rig.Pipe)[0]);
+        Assert.True(first.Count > 1);
+        Assert.Equal(1, rig.Writer.LoopRenderRequests);
+
+        rig.Settings.Lighting.GlobalBrightness = 0.5f;
+        rig.Writer.RunTick();
+        rig.Now = sentAt + 925;
+        rig.Aio.Tick(rig.Now);
+
+        Assert.Equal(1, rig.Writer.LoopRenderRequests);
+        Assert.Equal(2, Pushes(rig.Pipe));
+        var next = DecodeUpload(Uploads(rig.Pipe)[1]);
+        Assert.Equal((first.Count, first.Interval, first.Leds), (next.Count, next.Interval, next.Leds));
+        var frameBytes = first.Leds * 3;
+        var reached = HydroShift2Aio.LoopFrameAt(925, (byte)first.Interval, first.Count);
+        Assert.NotEqual(0, reached);
+        for (int f = 0; f < next.Count; f++)
+        {
+            var source = first.Frames.AsSpan(((f + reached) % first.Count) * frameBytes, frameBytes);
+            var expected = new byte[frameBytes];
+            for (int i = 0; i < frameBytes; i++)
+            {
+                expected[i] = (byte)((source[i] * 0.5) + 0.5);
+            }
+            Assert.True(expected.AsSpan().SequenceEqual(next.Frames.AsSpan(f * frameBytes, frameBytes)), $"frame {f}");
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_still_and_a_loop_carry_the_same_colour_at_the_same_brightness(bool masterScalesDevices)
+    {
+        using var rig = new LiveRig(this);
+        rig.Settings.Lighting.GlobalBrightness = 0.37f;
+        rig.Settings.MasterScalesDevices = masterScalesDevices;
+        rig.Settings.Devices.LightingDevicePrefs[rig.Ids[0]] = new LightingDevicePreference { Brightness = 80 };
+        await rig.ShowShade(200);
+        rig.Tick();
+
+        var still = FirstFrame(Assert.Single(Uploads(rig.Pipe)));
+
+        var blocks = Nexus.Service.Lighting.HydroShift2LightingFrameWriter.BlocksFor(_ => true, out var total);
+        var devices = rig.Engine.Devices;
+        var sources = blocks.Select(b => new Nexus.Service.Lighting.HydroShift2LightingFrameWriter.LoopSource(
+            b.Id, b.Offset, b.Leds, new List<byte[]> { devices.First(d => d.Id == b.Id).LedBytes.ToArray() })).ToArray();
+        var built = Nexus.Service.Lighting.HydroShift2LightingFrameWriter.BuildLoop(rig.Settings, sources, total, new Nexus.Service.Lighting.MasterLevel(1f, masterScalesDevices));
+        var loop = Nexus.Service.Lighting.HydroShift2LightingFrameWriter.ApplyMaster(
+            rig.Settings, built, total, blocks, Nexus.Service.Lighting.HydroShift2LightingFrameWriter.QuantizedMaster(rig.Settings));
+
+        Assert.Equal(still, loop.Upload.AsSpan(0, still.Length).ToArray());
+        Assert.NotEqual(200, still[0]);
+    }
+
+    [Theory]
+    [InlineData(0f, 0f)]
+    [InlineData(0.004f, 0.01f)]
+    [InlineData(0.504f, 0.5f)]
+    [InlineData(1f, 1f)]
+    public void Master_brightness_is_applied_in_one_percent_steps_and_never_rounds_a_lit_ring_to_off(float level, float expected)
+    {
+        var settings = new NexusSettings();
+        settings.Lighting.GlobalBrightness = level;
+
+        Assert.Equal(expected, Nexus.Service.Lighting.HydroShift2LightingFrameWriter.QuantizedMaster(settings).Level, 4);
+    }
+
+    [Theory]
+    [InlineData(1_000, false, true, false)]
+    [InlineData(1_000, true, true, false)]
+    [InlineData(1_000, false, false, false)]
+    [InlineData(1_000, true, false, true)]
+    [InlineData(29_999, true, true, false)]
+    [InlineData(30_000, true, true, true)]
+    [InlineData(30_000, false, false, true)]
+    public void The_user_change_latch_holds_while_the_new_shader_has_not_compiled(long latchedForMs, bool contentMoved, bool compiling, bool releases)
+    {
+        Assert.Equal(releases, Nexus.Service.Lighting.HydroShift2LightingFrameWriter.LatchReleases(latchedForMs, compiling, contentMoved));
+    }
+
+    [Fact]
+    public async Task A_host_timeout_with_a_tick_still_in_flight_leaves_the_held_line_to_the_loop_as_it_exits()
+    {
+        var (aio, pipe) = Attached();
+        var lines = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        aio.SetRingAnimation(Solid(0, 255, 0), 1, 1, userChange: false);
+        aio.Tick(12_200);
+        Assert.Single(lines);
+
+        using var hold = new ManualResetEventSlim();
+        using var held = new ManualResetEventSlim();
+        pipe.HoldWrites = hold;
+        pipe.WriteHeld = held;
+        await aio.StartAsync(default);
+        Assert.True(held.Wait(TimeSpan.FromSeconds(30)));
+
+        using var timeout = new CancellationTokenSource();
+        timeout.Cancel();
+        await aio.StopAsync(timeout.Token);
+
+        // StopAsync gave up on the loop, so it must not write the line while the tick still runs.
+        Assert.Single(lines);
+
+        hold.Set();
+        await aio.ExecuteTask!.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.Equal(2, lines.Count);
+        Assert.Contains("first LED ring #00FF00", lines[1]);
+    }
+
     private sealed class FirmwarePipe : IBulkUsbPipe
     {
         public List<byte[]> Writes { get; } = new();
@@ -1702,6 +2181,13 @@ public class HydroShift2Tests : IDisposable
         public bool ThrowOnFirstRead { get; set; }
         public string ParamsHex { get; set; } = ParamsReplyHex;
         public int ReadsBeforeFirstWrite { get; private set; }
+
+        /// <summary>Reply bytes after the command byte for a ring upload; the vendor's acknowledgement is C8.</summary>
+        public string RingStatusHex { get; set; } = "C8";
+
+        /// <summary>While set, a write waits here, so a test can hold a tick in flight.</summary>
+        public ManualResetEventSlim? HoldWrites { get; set; }
+        public ManualResetEventSlim? WriteHeld { get; set; }
 
         public byte[] Commands => Writes.Select(w => Decrypt(w)[0]).ToArray();
 
@@ -1714,6 +2200,11 @@ public class HydroShift2Tests : IDisposable
         public bool Write(ReadOnlySpan<byte> data)
         {
             var packet = data.ToArray();
+            if (HoldWrites is { } hold)
+            {
+                WriteHeld?.Set();
+                hold.Wait(TimeSpan.FromSeconds(30));
+            }
             Writes.Add(packet);
             if (!Silent)
             {
@@ -1722,6 +2213,7 @@ public class HydroShift2Tests : IDisposable
                 {
                     HydroShift2Protocol.CommandGetVersion => Reply(VersionReplyHex),
                     HydroShift2Protocol.CommandGetParams => Reply(ParamsHex),
+                    HydroShift2Protocol.CommandPushRgb => Reply("FC" + RingStatusHex),
                     _ => Reply(command.ToString("X2") + "C8"),
                 });
             }

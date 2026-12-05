@@ -157,16 +157,31 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
         Exchange(pipe, HydroShift2Protocol.CommandPushPng, HydroShift2Protocol.EncodeImage(
             HydroShift2Protocol.CommandPushPng, HydroShift2Protocol.EmptyOverlayPng(), NextTimestamp())) is not null;
 
-    /// <summary>Uploads a ring animation (packed RGB frames) for the firmware to loop. Call only under the hub's lock.</summary>
+    /// <summary>
+    /// Uploads a ring animation (packed RGB frames) for the firmware to loop. True only for a reply carrying the vendor's
+    /// acknowledgement status; <see cref="LastRingReplyStatus"/> tells an unanswered upload from a refused one. Call only under the hub's lock.
+    /// </summary>
     public bool PushRing(IBulkUsbPipe pipe, ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, int ledCount = HydroShift2Protocol.RingLedCount)
     {
         var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), out var compressedBytes, ledCount);
         LastRingCompressedBytes = compressedBytes;
-        return Exchange(pipe, HydroShift2Protocol.CommandPushRgb, packet) is not null;
+        LastRingReplyStatus = null;
+        var reply = Exchange(pipe, HydroShift2Protocol.CommandPushRgb, packet);
+        if (reply is null)
+        {
+            return false;
+        }
+        LastRingReplyStatus = reply.AsSpan(1, Math.Min(RingReplyStatusBytes, Math.Max(0, reply.Length - 1))).ToArray();
+        return LastRingReplyStatus.Length > 0 && LastRingReplyStatus[0] == HydroShift2Protocol.ReplyStatusOk;
     }
+
+    private const int RingReplyStatusBytes = 5;
 
     /// <summary>Compressed colour bytes of the last ring upload built, for the upload log line.</summary>
     public int LastRingCompressedBytes { get; private set; }
+
+    /// <summary>Reply bytes 1 to 5 of the last ring upload, or null when nothing answered it.</summary>
+    public byte[]? LastRingReplyStatus { get; private set; }
 
     private bool Command(IBulkUsbPipe pipe, byte command, ReadOnlySpan<byte> parameters) =>
         Exchange(pipe, command, HydroShift2Protocol.EncodeCommand(command, parameters, NextTimestamp())) is not null;

@@ -22,8 +22,20 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>L-Connect resends pump/fan on this cadence; a single low pump target drifted back up within seconds (measured).</summary>
     private const int PumpFanResendMs = 3600;
 
-    /// <summary>The firmware acks nothing else while it applies a ring upload, so each upload hitches the glass (measured).</summary>
-    private const int RingMinIntervalMs = 2000;
+    /// <summary>
+    /// Gap between a user's or a loop's changed ring uploads: L-Connect sends changed uploads as little as this far apart (captured).
+    /// Each upload still stalls the glass's frame acks for its own answer time, which the vendor accepts at this pace.
+    /// </summary>
+    private const int RingMinIntervalMs = 500;
+
+    /// <summary>
+    /// Gap between uploads that follow a live source with no configuration change. Nothing captured from the vendor sustains an
+    /// upload this often for more than a few seconds, so a continuous stream keeps the gap that bounded its glass stalls.
+    /// </summary>
+    private const int RingStreamMinIntervalMs = 2000;
+
+    /// <summary>L-Connect sends each upload a second time this long after the first, identical (captured); one copy was seen not to show.</summary>
+    private const int RingRepeatMs = 500;
 
     /// <summary>
     /// The firmware leaves ring uploads unanswered while bound to a dongle and for ~13 s after
@@ -68,9 +80,16 @@ public sealed class HydroShift2Aio : BackgroundService
     private byte[]? _ring;
     private int _ringFrames;
     private bool _ringStill;
+    private bool _ringKeepPhase;
 
     /// <summary>Where answered ring uploads are logged; tests own it.</summary>
     internal Action<string> UploadLog { get; set; } = message => ServiceLog.Info(message);
+
+    /// <summary>Where the second copy of an upload is logged; tests own it.</summary>
+    internal Action<string> RepeatLog { get; set; } = message => ServiceLog.Info(message);
+
+    /// <summary>Where unanswered and refused ring uploads are reported; tests own it.</summary>
+    internal Action<string> WarnLog { get; set; } = message => ServiceLog.Warn(message);
 
     /// <summary>A stream logs at most one upload per this interval, with a count of those it skipped.</summary>
     private const long StreamLogIntervalMs = 60_000;
@@ -108,6 +127,15 @@ public sealed class HydroShift2Aio : BackgroundService
     private int _rewipeRetriesLeft;
     private volatile bool _resumed;
     private long _ringResendAt;
+    private long _repeatAt;
+    private byte[]? _repeatBuffer;
+    private int _repeatFrames;
+    private int _repeatLeds;
+    private byte _repeatInterval;
+    private long _answeredAt;
+    private int _answeredFrames;
+    private int _answeredLeds;
+    private byte _answeredInterval;
     private long _attachedAt;
     private long _attachMark;
 
@@ -222,11 +250,16 @@ public sealed class HydroShift2Aio : BackgroundService
     }
 
     /// <summary>One compact line for an answered ring upload: shape, latency and the first LED of the ring and of each fan.</summary>
-    internal static string DescribeUpload(ReadOnlySpan<byte> frames, int frameCount, int leds, byte interval, long latencyMs, int compressedBytes)
+    internal static string DescribeUpload(ReadOnlySpan<byte> frames, int frameCount, int leds, byte interval, long latencyMs, int compressedBytes, byte[]? replyStatus = null, bool repeat = false)
     {
         var line = new System.Text.StringBuilder()
-            .Append("ring upload answered: ").Append(frameCount).Append(" frames x ").Append(leds).Append(" LEDs, interval ").Append(interval)
-            .Append(", ").Append(compressedBytes).Append(" B, ").Append(latencyMs).Append(" ms, first LED ring ");
+            .Append(repeat ? "ring upload repeated and answered: " : "ring upload answered: ").Append(frameCount).Append(" frames x ").Append(leds).Append(" LEDs, interval ").Append(interval)
+            .Append(", ").Append(compressedBytes).Append(" B, ").Append(latencyMs).Append(" ms, ");
+        if (replyStatus is not null)
+        {
+            line.Append("reply ").Append(DescribeStatus(replyStatus)).Append(", ");
+        }
+        line.Append("first LED ring ");
         AppendColor(line, frames, 0);
         for (int fan = 0; fan < HydroShift2Protocol.FanSlots && leds > HydroShift2Protocol.RingLedCount; fan++)
         {
@@ -235,6 +268,8 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         return line.ToString();
     }
+
+    private static string DescribeStatus(byte[] status) => string.Join(' ', Array.ConvertAll(status, b => b.ToString("X2")));
 
     private static void AppendColor(System.Text.StringBuilder line, ReadOnlySpan<byte> frames, int led)
     {
@@ -247,8 +282,10 @@ public sealed class HydroShift2Aio : BackgroundService
     /// of the ring's LEDs, then every fan slot's when any fan is known; interval in firmware
     /// ticks); an unchanged one is not re-sent. Returns true when a new animation was queued.
     /// <paramref name="userChange"/> is false only for a still that follows a live source without any lighting configuration change.
+    /// <paramref name="keepPhase"/> marks a loop that is the one already playing at a different brightness: it is sent rotated to
+    /// the frame the unit has reached, so it does not restart.
     /// </summary>
-    public bool SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, bool userChange = true)
+    public bool SetRingAnimation(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, bool userChange = true, bool keepPhase = false)
     {
         var ledCount = frameCount > 0 ? frames.Length / frameCount / 3 : HydroShift2Protocol.RingLedCount;
         var still = frameCount == 1;
@@ -267,6 +304,7 @@ public sealed class HydroShift2Aio : BackgroundService
             _ringLeds = ledCount;
             _ringFrames = frameCount;
             _ringInterval = intervalTicks;
+            _ringKeepPhase = keepPhase;
             _ringDirty = true;
             _ringFresh = true;
             return true;
@@ -295,12 +333,20 @@ public sealed class HydroShift2Aio : BackgroundService
                 break;
             }
         }
+        ReleaseUploadLog(Environment.TickCount64);
     }
 
+    /// <summary>
+    /// The held upload line is written once no tick can still be running. When the host's shutdown timeout passes with a tick still
+    /// in flight, the loop writes it itself as it exits, instead of this thread racing the tick.
+    /// </summary>
     public override async Task StopAsync(CancellationToken cancellationToken)
     {
         await base.StopAsync(cancellationToken).ConfigureAwait(false);
-        ReleaseUploadLog(Environment.TickCount64);
+        if (ExecuteTask is null || ExecuteTask.IsCompleted)
+        {
+            ReleaseUploadLog(Environment.TickCount64);
+        }
     }
 
     internal void Tick(long now)
@@ -319,6 +365,8 @@ public sealed class HydroShift2Aio : BackgroundService
             _rewipeRetriesLeft = 0;
             _resumed = false;
             _ringResendAt = 0;
+            _repeatAt = 0;
+            _answeredAt = 0;
             _ownScreen = null;
             _attachedAt = 0;
             // A reconnect reads the unit again, even while the dongle owns it and OnDisconnected is skipped.
@@ -327,6 +375,7 @@ public sealed class HydroShift2Aio : BackgroundService
                 _params = null;
                 // Fans are found again on the next connection, also when the dongle owned the unit at unplug.
                 Array.Clear(_fanSeen);
+                _ringKeepPhase = false;
             }
             _lastParamsAt = 0;
             ReleaseUploadLog(now);
@@ -432,6 +481,7 @@ public sealed class HydroShift2Aio : BackgroundService
                 lock (_lock)
                 {
                     _ringDirty = _ring is not null;
+                    _ringKeepPhase = false;
                 }
             }
         }
@@ -446,6 +496,7 @@ public sealed class HydroShift2Aio : BackgroundService
                 lock (_lock)
                 {
                     _ringDirty = _ring is not null;
+                    _ringKeepPhase = false;
                 }
                 if (_wirelessHeld)
                 {
@@ -458,6 +509,8 @@ public sealed class HydroShift2Aio : BackgroundService
         if (!available)
         {
             ReleaseUploadLog(now);
+            _repeatAt = 0;
+            _answeredAt = 0;
             _wirelessHeld = true;
             return;
         }
@@ -508,9 +561,11 @@ public sealed class HydroShift2Aio : BackgroundService
         int frames;
         int leds;
         byte interval;
-        bool bypassed;
-        bool streaming;
-        bool still;
+        bool bypassed = false;
+        bool streaming = false;
+        bool still = false;
+        bool keepPhase = false;
+        bool repeating = false;
         string? settled = null;
         lock (_lock)
         {
@@ -529,39 +584,70 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         lock (_lock)
         {
-            if (!_ringDirty || _ring is null || now - _lastRingAt < RingMinIntervalMs || now < _ringHoldUntil
-                || (now < _ringBackoffUntil && !(_ringFresh && _ringBypassLeft)))
+            if (!_ringDirty)
             {
-                return;
+                // Nothing newer is waiting, so the copy of the last upload that is due goes out instead.
+                if (_repeatBuffer is null || _repeatAt == 0 || now < _repeatAt || now - _lastRingAt < RingMinIntervalMs
+                    || now < _ringHoldUntil || now < _ringBackoffUntil)
+                {
+                    return;
+                }
+                repeating = true;
             }
-            // A ring upload sent before the dongle's chain list names this unit wedges a bound
-            // unit for the session. Only the ring waits; pump and fan writes are never held.
-            if (now - _attachedAt < OwnershipWaitMaxMs && !_ownershipSettledSince(_attachMark))
+            else
             {
-                return;
+                var gate = _ringStill && _ringFresh && !_ringUserChange ? RingStreamMinIntervalMs : RingMinIntervalMs;
+                if (_ring is null || now - _lastRingAt < gate || now < _ringHoldUntil
+                    || (now < _ringBackoffUntil && !(_ringFresh && _ringBypassLeft)))
+                {
+                    return;
+                }
             }
-            source = _ring;
-            frames = _ringStill ? HydroShift2Protocol.StillFrames : _ringFrames;
-            leds = _ringLeds;
-            interval = _ringStill ? HydroShift2Protocol.StillIntervalTicks : _ringInterval;
-            still = _ringStill;
-            streaming = still && _ringFresh && !_ringUserChange;
-            _ringUserChange = false;
-            _ringDirty = false;
-            bypassed = now < _ringBackoffUntil;
-            if (bypassed)
+            if (!repeating)
             {
-                _ringBypassLeft = false;
+                // A ring upload sent before the dongle's chain list names this unit wedges a bound
+                // unit for the session. Only the ring waits; pump and fan writes are never held.
+                if (now - _attachedAt < OwnershipWaitMaxMs && !_ownershipSettledSince(_attachMark))
+                {
+                    return;
+                }
+                source = _ring!;
+                frames = _ringStill ? HydroShift2Protocol.StillFrames : _ringFrames;
+                leds = _ringLeds;
+                interval = _ringStill ? HydroShift2Protocol.StillIntervalTicks : _ringInterval;
+                still = _ringStill;
+                keepPhase = _ringKeepPhase;
+                streaming = still && _ringFresh && !_ringUserChange;
+                _ringUserChange = false;
+                _ringDirty = false;
+                bypassed = now < _ringBackoffUntil;
+                if (bypassed)
+                {
+                    _ringBypassLeft = false;
+                }
+                _ringFresh = false;
             }
-            _ringFresh = false;
+            else
+            {
+                source = _repeatBuffer!;
+                frames = _repeatFrames;
+                leds = _repeatLeds;
+                interval = _repeatInterval;
+            }
+            _repeatAt = 0;
         }
         _lastRingAt = now;
-        var ring = still ? ExpandStill(source) : source;
+        var ring = repeating ? source : still ? ExpandStill(source) : source;
+        if (keepPhase && frames > 1 && _answeredAt != 0 && _answeredFrames == frames && _answeredLeds == leds && _answeredInterval == interval)
+        {
+            ring = RotateLoop(ring, frames, leds * 3, LoopFrameAt(now - _answeredAt, interval, frames));
+        }
         var sent = false;
+        var attempted = false;
         var started = Environment.TickCount64;
         try
         {
-            sent = _hub.Exchange(pipe => _driver.PushRing(pipe, ring, frames, interval, leds), false);
+            sent = _hub.Exchange(pipe => { attempted = true; return _driver.PushRing(pipe, ring, frames, interval, leds); }, false);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
@@ -569,15 +655,36 @@ public sealed class HydroShift2Aio : BackgroundService
             if (!_ringRefusedLogged)
             {
                 _ringRefusedLogged = true;
-                ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] ring upload dropped: {ex.Message}");
+                WarnLog($"[{HydroShift2LcdDriver.Id}] ring upload dropped: {ex.Message}");
             }
             return;
         }
         _ringRefusedLogged = false;
+        var latency = Environment.TickCount64 - started;
         if (sent)
         {
+            _answeredAt = now + latency;
+            _answeredFrames = frames;
+            _answeredLeds = leds;
+            _answeredInterval = interval;
+            if (repeating)
+            {
+                RepeatLog($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus, repeat: true));
+                _ringRetryMs = 0;
+                _ringBackoffUntil = 0;
+                return;
+            }
             _lastStillUploadAt = still ? now : 0;
-            var line = DescribeUpload(ring, frames, leds, interval, Environment.TickCount64 - started, _driver.LastRingCompressedBytes);
+            // A live source replaces its own frame within moments, so only an upload that has to stay on the glass is sent twice.
+            if (!streaming)
+            {
+                _repeatBuffer = ring;
+                _repeatFrames = frames;
+                _repeatLeds = leds;
+                _repeatInterval = interval;
+                _repeatAt = now + RingRepeatMs;
+            }
+            var line = DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus);
             if (!streaming || now - _lastUploadLogAt >= StreamLogIntervalMs)
             {
                 LogUpload(line, now);
@@ -594,11 +701,18 @@ public sealed class HydroShift2Aio : BackgroundService
             _ringBackoffUntil = 0;
             return;
         }
-        // Retrying while the firmware still ignores uploads keeps the glass stalled, so back off.
+        // A refused reply is held to the same backoff as silence: retrying while the firmware is not taking uploads keeps the glass stalled.
+        var refused = attempted && _driver.LastRingReplyStatus is not null;
         _ringRetryMs = _ringRetryMs == 0 ? RingRetryMs : Math.Min(_ringRetryMs * 2, RingRetryMaxMs);
         _ringBackoffUntil = now + _ringRetryMs;
         var nextAt = Math.Max(Math.Max(_ringBackoffUntil, _ringHoldUntil), now + RingMinIntervalMs);
-        ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] ring write unanswered ({frames} frames x {leds} LEDs, {Environment.TickCount64 - started} ms); retrying in {(nextAt - now) / 1000} s");
+        var what = repeating ? "repeated ring upload" : "ring write";
+        var detail = refused ? $"refused with reply status {DescribeStatus(_driver.LastRingReplyStatus!)}" : "unanswered";
+        WarnLog($"[{HydroShift2LcdDriver.Id}] {what} {detail} ({frames} frames x {leds} LEDs, {latency} ms); retrying in {(nextAt - now) / 1000} s");
+        if (repeating)
+        {
+            return;
+        }
         lock (_lock)
         {
             // Only the first changed upload after a failure skips the backoff; a stream of changes still backs off.
@@ -606,6 +720,21 @@ public sealed class HydroShift2Aio : BackgroundService
             // A ring effect is set once, so an unanswered upload would never be tried again.
             _ringDirty |= ReferenceEquals(_ring, source);
         }
+    }
+
+    /// <summary>Loop frame the unit has reached <paramref name="elapsedMs"/> after a loop started playing.</summary>
+    internal static int LoopFrameAt(long elapsedMs, byte intervalTicks, int frameCount) =>
+        (int)(Math.Max(0, elapsedMs) / (intervalTicks * HydroShift2Protocol.RingTickMs) % frameCount);
+
+    /// <summary>The loop starting at <paramref name="first"/>: frame <paramref name="first"/> becomes frame 0 and the earlier ones follow the last.</summary>
+    internal static byte[] RotateLoop(byte[] frames, int frameCount, int frameBytes, int first)
+    {
+        var rotated = new byte[frames.Length];
+        for (int i = 0; i < frameCount; i++)
+        {
+            Array.Copy(frames, ((i + first) % frameCount) * frameBytes, rotated, i * frameBytes, frameBytes);
+        }
+        return rotated;
     }
 
     /// <summary>The unit went away or the wireless link took it: the held line describes an upload that did happen, so it is logged now and a later session starts a fresh stream.</summary>
@@ -672,7 +801,10 @@ public sealed class HydroShift2Aio : BackgroundService
             Array.Clear(_fanSeen);
             _pumpFanDirty = true;
             _ringDirty = _ring is not null;
+            _ringKeepPhase = false;
         }
+        _repeatAt = 0;
+        _answeredAt = 0;
         _lastParamsAt = 0;
         _lastPumpFanAt = 0;
         _lastRingAt = 0;

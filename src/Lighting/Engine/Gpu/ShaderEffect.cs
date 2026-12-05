@@ -83,6 +83,8 @@ public sealed partial class ShaderEffect : IEffect
     /// <summary>The canvas shows this effect, or the outgoing one it is standing in for; false while a first compile leaves it empty.</summary>
     internal bool CanPaint => !_failed && (!_renderPending || _predecessor is not null);
     internal int DisposeCount;
+    /// <summary>True once this effect's own program has been built; before that the canvas shows its predecessor or nothing.</summary>
+    internal bool IsCompiled => _compiled;
     internal void MarkCompiledForTest() => _compiled = true;
     /// <summary>Test seam: replaces the GL render. Returns true once the program has landed.</summary>
     internal Func<CanvasBuffer, double, bool>? TestRender;
