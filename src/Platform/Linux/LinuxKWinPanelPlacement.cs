@@ -38,15 +38,17 @@ internal static class LinuxKWinPanelPlacement
     private static readonly SemaphoreSlim LoadLock = new(1, 1);
     private static readonly BusChangeGate BusChanges = new();
     private static readonly object SetupGate = new();
+    private static Func<int?> _kioskPid = static () => null;
     private static string? _wantedConnector;
     private static string? _loadedConnector;
     private static bool _loaded;
     private static bool _started;
 
     /// <summary>Reloads the script whenever the Y70's connector changes, and after a failed load; "" leaves only the portrait fallback.</summary>
-    public static Task EnsureLoadedAsync(DBusConnection dbus, string connector)
+    public static Task EnsureLoadedAsync(DBusConnection dbus, string connector, Func<int?> kioskPid)
     {
         _wantedConnector = connector;
+        _kioskPid = kioskPid;
         Start(dbus);
         // A watcher parked on a bus that never came up gets another go at each kiosk spawn.
         BusChanges.Signal(busChanged: false);
@@ -112,12 +114,25 @@ internal static class LinuxKWinPanelPlacement
         catch (Exception ex) { Console.Error.WriteLine($"[panel-kiosk] placement report name not owned: {ex.Message}"); }
     }
 
+    /// <summary>The service's answer to the script's Claim: whether the window's client pid belongs to the kiosk it spawned.</summary>
+    internal static KioskPidOwnership.Verdict ClaimVerdict(string pidText, int? kioskPid, Func<int, int?> parentOf)
+        => int.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture, out var pid)
+            ? KioskPidOwnership.Decide(pid, kioskPid, parentOf)
+            : KioskPidOwnership.Verdict.NotOurs;
+
     private static DBusMessage? HandleReport(DBusConnection dbus, DBusMessage msg)
     {
         if (msg.Interface == ReportName && msg.Member == "Report" && ReadReport(msg.Body) is { } text)
         {
             Console.Error.WriteLine($"[panel-kiosk] placement: {SanitizeReport(text)}");
             return dbus.MakeReply(msg, "", null);
+        }
+        if (msg.Interface == ReportName && msg.Member == "Claim" && ReadReport(msg.Body) is { } pidText)
+        {
+            var verdict = ClaimVerdict(pidText, _kioskPid(), KioskPidOwnership.ReadParentPid);
+            if (verdict == KioskPidOwnership.Verdict.Ours)
+                Console.Error.WriteLine($"[panel-kiosk] placement: claimed a window of pid {SanitizeReport(pidText)}");
+            return dbus.MakeReply(msg, "s", w => w.WriteString(KioskPidOwnership.Wire(verdict)));
         }
         return dbus.MakeErrorReply(msg, "org.freedesktop.DBus.Error.UnknownMethod", $"{msg.Interface}.{msg.Member}");
     }
@@ -369,8 +384,12 @@ internal static class LinuxKWinPanelPlacement
             .Replace("__PANEL_CLASS__", PanelClass, StringComparison.Ordinal);
     }
 
-    // Chromium ignores --class on Wayland and prefixes its app_id with the
-    // executable name (chrome-, brave-, msedge-), so only the suffix is stable.
+    // A native Chromium app window prefixes its app_id with the executable name
+    // (chrome-, brave-, msedge-), so only the suffix is stable. A Flatpak
+    // browser reports its Flatpak app id for every window, the user's own
+    // included, so those windows are claimed by process ancestry instead: the
+    // service answers Claim with whether the client pid descends from the kiosk
+    // it spawned.
     private const string ScriptTemplate = """
 const TARGET_OUTPUT = "__TARGET_OUTPUT__";
 const CHROMIUM_SUFFIX = "-localhost__panel-Default";
@@ -394,6 +413,23 @@ function targetOutput() {
   return null;
 }
 
+function claim(w, state, again) {
+  if (state.owned || state.pending || !w.normalWindow) return;
+  const pid = Number(w.pid);
+  if (!(pid > 1) || state.deniedPid === pid) return;
+  state.pending = true;
+  callDBus("org.nexus.PanelPlacement", "/PanelPlacement", "org.nexus.PanelPlacement", "Claim", String(pid), function (reply) {
+    state.pending = false;
+    const verdict = String(reply);
+    if (verdict === "1") {
+      state.owned = true;
+      again();
+    } else if (verdict === "0") {
+      state.deniedPid = pid;
+    }
+  });
+}
+
 function report(text) {
   callDBus("org.nexus.PanelPlacement", "/PanelPlacement", "org.nexus.PanelPlacement", "Report", text);
 }
@@ -410,8 +446,9 @@ function describe(w) {
 }
 
 // Returns what it did so track() can report each distinct outcome once per window.
-function place(w) {
-  if (!isPanel(w)) {
+function place(w, state, again) {
+  if (!isPanel(w) && !state.owned) {
+    claim(w, state, again);
     return String(w.caption || "").indexOf("Nexus") === 0 ? "unmatched " + describe(w) : "";
   }
   const target = targetOutput();
@@ -429,8 +466,9 @@ function place(w) {
 function track(w) {
   if (!w) return;
   let last = "";
+  const state = { owned: false, pending: false, deniedPid: 0 };
   const again = function () {
-    const text = place(w);
+    const text = place(w, state, again);
     if (text && text !== last) {
       last = text;
       report(text);

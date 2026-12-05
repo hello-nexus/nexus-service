@@ -17,7 +17,7 @@ namespace Nexus.Service.Platform.Linux;
 /// </summary>
 internal static class LinuxHyprlandPanelPlacement
 {
-    /// <summary>Wayland app_id Chromium gets from the kiosk URL; Chromium ignores --class there.</summary>
+    /// <summary>Wayland app_id a native Chromium app window gets from the kiosk URL. A Flatpak browser reports its Flatpak app id instead, so it is matched by process ancestry.</summary>
     internal const string ChromiumClassSuffix = "-localhost__panel-Default";
 
     private const int PollAttempts = 40;
@@ -31,11 +31,11 @@ internal static class LinuxHyprlandPanelPlacement
 
     internal readonly record struct Step(StepKind Kind, HyprlandIpc.Client Window = default, HyprlandIpc.Monitor Target = default);
 
-    internal static bool IsPanelWindow(HyprlandIpc.Client c)
+    internal static bool IsPanelWindow(HyprlandIpc.Client c, Func<int, bool>? ownsPid = null)
     {
         if (!c.Mapped)
             return false;
-        return IsPanelClass(c.Class) || IsPanelClass(c.InitialClass);
+        return IsPanelClass(c.Class) || IsPanelClass(c.InitialClass) || (ownsPid is not null && ownsPid(c.Pid));
     }
 
     private static bool IsPanelClass(string cls)
@@ -67,9 +67,9 @@ internal static class LinuxHyprlandPanelPlacement
         return h > w && h / (double)w >= MinStripAspect;
     }
 
-    internal static Step Plan(IReadOnlyList<HyprlandIpc.Client> clients, IReadOnlyList<HyprlandIpc.Monitor> monitors, string connector, bool skipFullscreen = false)
+    internal static Step Plan(IReadOnlyList<HyprlandIpc.Client> clients, IReadOnlyList<HyprlandIpc.Monitor> monitors, string connector, bool skipFullscreen = false, Func<int, bool>? ownsPid = null)
     {
-        var window = clients.Where(IsPanelWindow).Cast<HyprlandIpc.Client?>().FirstOrDefault();
+        var window = clients.Where(c => IsPanelWindow(c, ownsPid)).Cast<HyprlandIpc.Client?>().FirstOrDefault();
         if (window is null)
             return new Step(StepKind.NoWindow);
         if (FindTargetMonitor(monitors, connector) is not { } target)
@@ -111,7 +111,7 @@ internal static class LinuxHyprlandPanelPlacement
         => $"/dispatch focuswindow address:{address}";
 
     /// <summary>Starts placement, touch binding and reload re-binding; null unless a Hyprland instance answers. Dispose to stop.</summary>
-    internal static IDisposable? Start(string connector)
+    internal static IDisposable? Start(string connector, int kioskPid)
     {
         if (HyprlandIpc.FindSocket() is not { } socketPath)
             return null;
@@ -123,7 +123,7 @@ internal static class LinuxHyprlandPanelPlacement
             {
                 Func<string, string?> send = request => HyprlandIpc.Send(socketPath, request);
                 Console.Error.WriteLine("[panel-kiosk] Hyprland session; placing the kiosk on the Y70 output");
-                await PlaceAsync(send, connector, ms => Task.Delay(ms, token)).ConfigureAwait(false);
+                await PlaceAsync(send, connector, ms => Task.Delay(ms, token), kioskPid).ConfigureAwait(false);
                 MapTouch(send, connector);
                 await WatchConfigReloadsAsync(socketPath, () => MapTouch(send, connector), token).ConfigureAwait(false);
             }
@@ -185,7 +185,7 @@ internal static class LinuxHyprlandPanelPlacement
         }
     }
 
-    internal static async Task<bool> PlaceAsync(Func<string, string?> send, string connector, Func<int, Task> delay)
+    internal static async Task<bool> PlaceAsync(Func<string, string?> send, string connector, Func<int, Task> delay, int kioskPid = 0)
     {
         // Captured before the kiosk maps: a new window takes focus and the move is silent.
         var previousFocus = HyprlandIpc.ParseActiveAddress(send("j/activewindow"));
@@ -195,7 +195,8 @@ internal static class LinuxHyprlandPanelPlacement
         for (var attempt = 0; attempt < PollAttempts; attempt++)
         {
             var step = Plan(HyprlandIpc.ParseClients(send("j/clients")), HyprlandIpc.ParseMonitors(send("j/monitors")), connector,
-                skipFullscreen: fullscreenTries >= MaxFullscreenTries);
+                skipFullscreen: fullscreenTries >= MaxFullscreenTries,
+                ownsPid: kioskPid > 1 ? pid => KioskPidOwnership.Decide(pid, kioskPid, KioskPidOwnership.ReadParentPid) == KioskPidOwnership.Verdict.Ours : null);
             switch (step.Kind)
             {
                 case StepKind.Done:

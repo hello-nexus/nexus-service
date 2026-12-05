@@ -282,6 +282,18 @@ public sealed class LinuxPanelKioskHost : IDisposable
             return DeferIfClosing(displayId);
     }
 
+    /// <summary>The pid the service started for this slot's kiosk, or null while none runs.</summary>
+    private int? KioskPid(string displayId)
+    {
+        lock (_lock)
+        {
+            if (!_running.TryGetValue(displayId, out var kiosk))
+                return null;
+            try { return kiosk.Process.HasExited ? null : kiosk.Process.Id; }
+            catch (InvalidOperationException) { return null; }
+        }
+    }
+
     internal int RunningCount { get { lock (_lock) return _running.Count; } }
     internal bool IsRunning(string displayId) { lock (_lock) return _running.ContainsKey(displayId); }
     internal bool IsClosing(string displayId) { lock (_lock) return _closing.Contains(displayId); }
@@ -442,7 +454,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
         var isY70 = string.Equals(displayId, Y70Slot, StringComparison.Ordinal);
         var y70Connector = isY70 ? LinuxX11Outputs.ConnectorFromDisplayId(_topology.Y70DisplayId()) : "";
         if (isY70)
-            _ = LinuxKWinPanelPlacement.EnsureLoadedAsync(_dbus, y70Connector);
+            _ = LinuxKWinPanelPlacement.EnsureLoadedAsync(_dbus, y70Connector, () => KioskPid(Y70Slot));
 
         var url = KioskUrl(_servicePort, deviceId, _tokens.Token);
         var flatpakApp = LinuxBrowsers.FlatpakAppId(browser);
@@ -474,7 +486,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
                 return;
             }
             AttachExited(proc, () => OnKioskExited(displayId, proc));
-            var placement = isY70 ? LinuxHyprlandPanelPlacement.Start(y70Connector) : null;
+            var placement = isY70 ? LinuxHyprlandPanelPlacement.Start(y70Connector, proc.Id) : null;
             _running[displayId] = new Kiosk(proc, deviceId, DateTime.UtcNow, flatpakApp, placement);
             if (isY70)
             {
@@ -508,10 +520,9 @@ public sealed class LinuxPanelKioskHost : IDisposable
         if (ozone is not null)
             args.Add($"--ozone-platform={ozone}");
         args.Add($"--app={url}");
-        // Chromium derives its window class from the executable or flatpak desktop id, so
-        // every Chromium window of one install shares it and the placement script cannot
-        // tell the kiosk from the user's own windows. --class overrides the Wayland app_id
-        // and the X11 class of every window of this process only.
+        // Names the kiosk for the placement script wherever the browser honors it (X11, and
+        // native Chromium on Wayland). A Flatpak browser keeps reporting its Flatpak app id,
+        // so the script also claims the window by process ancestry.
         if (isY70)
             args.Add($"--class={LinuxKWinPanelPlacement.PanelClass}");
         // Place before --kiosk: the window manager fullscreens onto the monitor the
