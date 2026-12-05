@@ -127,7 +127,7 @@ public static partial class WingmanWidgetValidator
         }
         foreach (var size in sizes.Where(s => !AllowedSizes.Contains(s)))
         {
-            v.Errors.Add($"Size '{size}' is not allowed. Use only {string.Join(", ", AllowedSizes)}.");
+            v.Errors.Add($"Size '{size}' is not allowed for a Wingman widget. Use only {string.Join(", ", AllowedSizes)} in 'sizes' and 'default_size'. A widget made when more sizes were allowed must resend both fields without '{size}'.");
         }
         if (sizes.Distinct(StringComparer.Ordinal).Count() != sizes.Count) v.Errors.Add("'sizes' must not repeat a size.");
         if (spec.DefaultSize is { Length: > 0 } def && !sizes.Contains(def)) v.Errors.Add($"'default_size' '{def}' must be one of 'sizes'.");

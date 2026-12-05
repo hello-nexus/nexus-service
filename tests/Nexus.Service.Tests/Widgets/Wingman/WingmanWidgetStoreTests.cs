@@ -56,6 +56,40 @@ public sealed class WingmanWidgetStoreTests : IDisposable
         Assert.True(File.Exists(Path.Combine(entry.RootPath, "widget.mjs")));
     }
 
+    private AppEntry WriteLegacySingleCell()
+    {
+        Assert.True(_store.Create(null, Spec()).Ok);
+        Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
+        var path = Path.Combine(entry.RootPath, "manifest.json");
+        var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        node["sizes"] = new System.Text.Json.Nodes.JsonArray("1x1", "2x2");
+        node["defaultSize"] = "1x1";
+        File.WriteAllText(path, node.ToJsonString());
+        _registry.Refresh();
+        Assert.True(_registry.TryGet("local.wingman.cpu", out entry));
+        return entry;
+    }
+
+    [Fact]
+    public void A_widget_that_declares_a_withdrawn_size_is_placed_at_an_allowed_one()
+    {
+        var entry = WriteLegacySingleCell();
+        Assert.Contains("1x1", entry.Manifest.Sizes);
+        Assert.Equal("2x2", WingmanWidgetStore.PlacementSize(entry.Manifest, null));
+        Assert.Equal("2x2", WingmanWidgetStore.PlacementSize(entry.Manifest, "1x1"));
+    }
+
+    [Fact]
+    public void A_code_only_update_of_a_widget_with_a_withdrawn_size_says_how_to_migrate_it()
+    {
+        WriteLegacySingleCell();
+        var result = _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Code = WingmanWidgetValidatorTests.GoodCode });
+        Assert.False(result.Ok);
+        Assert.Contains(result.Errors, e => e.Contains("1x1") && e.Contains("without"));
+        var fixedUp = _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Sizes = new List<string> { "2x2" } });
+        Assert.True(fixedUp.Ok, string.Join("; ", fixedUp.Errors));
+    }
+
     [Fact]
     public void Create_refuses_a_duplicate_and_points_at_update()
     {

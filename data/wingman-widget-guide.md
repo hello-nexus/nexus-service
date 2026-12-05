@@ -122,7 +122,7 @@ activity alert-circle app-window arrow-down arrow-down-right arrow-left arrow-ri
 
 create_widget / update_widget FIELDS
 - name (max 40 characters), description (max 200), id (optional slug; default from name; the final id is local.wingman.<slug>).
-- sizes: any of 1x1, 2x2, 4x2, 4x4 (columns x rows of the dashboard grid). default_size must be one of them. Design for every size you list; read useSize().
+- sizes: any of 2x2, 4x2, 4x4 (columns x rows of the dashboard grid); no other size is accepted, so a single-cell tile is not available and compact content belongs in the smallest size listed. default_size must be one of them. Design for every size you list; read useSize().
 - page: true adds an expanded page view (mount({ cell, page })).
 - capabilities (object, only these keys):
   "sensors.read": glob patterns, e.g. ["cpu.*"]. Families: cpu, gpu, memory, motherboard, storage. Ids differ per machine, so grant and read by glob and show what arrives.

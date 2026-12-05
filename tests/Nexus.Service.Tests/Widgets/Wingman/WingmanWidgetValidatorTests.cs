@@ -85,11 +85,22 @@ public partial class WingmanWidgetValidatorTests
     [Theory]
     [InlineData("3x3")]
     [InlineData("8x8")]
+    [InlineData("1x1")]
     public void Rejects_sizes_outside_the_alphabet(string size)
     {
         var spec = Good();
         spec.Sizes = new List<string> { size };
         Assert.Contains(WingmanWidgetValidator.Validate(spec).Errors, e => e.Contains(size));
+    }
+
+    [Fact]
+    public void The_size_policy_offers_no_single_cell_and_the_refusal_lists_what_is_allowed()
+    {
+        Assert.DoesNotContain("1x1", WingmanWidgetValidator.AllowedSizes);
+        var spec = Good();
+        spec.Sizes = new List<string> { "1x1", "2x2" };
+        var errors = WingmanWidgetValidator.Validate(spec).Errors;
+        Assert.Contains(errors, e => e.Contains("1x1") && e.Contains(string.Join(", ", WingmanWidgetValidator.AllowedSizes)));
     }
 
     [Theory]

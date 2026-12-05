@@ -16,6 +16,7 @@ public sealed class WidgetRenderToolTests : IDisposable
 
     private readonly TempDir _dir = new();
     private readonly WingmanAuthoringGate _gate = new();
+    private readonly AppRegistry _registry;
     private readonly WingmanWidgetStore _store;
     private readonly WingmanWidgetApprovals _approvals;
     private readonly FakeCapturer _capturer = new();
@@ -29,9 +30,9 @@ public sealed class WidgetRenderToolTests : IDisposable
         _gate.Open();
         var wingmanRoot = _dir.Dir("apps-wingman");
         var config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
-        var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(wingmanRoot, AppInstallPaths.Source.Wingman) });
+        _registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(wingmanRoot, AppInstallPaths.Source.Wingman) });
         _approvals = new WingmanWidgetApprovals(config);
-        _store = new WingmanWidgetStore(registry, _approvals, new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
+        _store = new WingmanWidgetStore(_registry, _approvals, new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
         _create = new CreateWidgetTool(_gate, _store);
         _update = new UpdateWidgetTool(_gate, _store);
         _tool = NewTool(_limits);
@@ -126,6 +127,28 @@ public sealed class WidgetRenderToolTests : IDisposable
         Assert.Equal("2x2", renders[0].GetProperty("size").GetString());
         Assert.Equal("4x2", renders[1].GetProperty("size").GetString());
         Assert.Equal(2, doc.RootElement.GetProperty("renderBudget").GetProperty("used").GetInt32());
+    }
+
+    [Fact]
+    public async Task A_widget_that_still_declares_a_withdrawn_size_renders_only_the_allowed_ones_and_refuses_the_withdrawn_one()
+    {
+        await CreateWidget("2x2", "4x2");
+        Assert.True(_store.TryGet(Id, out var entry));
+        var path = Path.Combine(entry.RootPath, "manifest.json");
+        var node = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        node["sizes"] = new System.Text.Json.Nodes.JsonArray("1x1", "2x2", "4x2");
+        File.WriteAllText(path, node.ToJsonString());
+        _registry.Refresh();
+        Assert.True(_store.TryGet(Id, out entry));
+        Assert.Contains("1x1", entry.Manifest.Sizes);
+
+        var all = await Render(new { id = Id });
+        Assert.False(all.IsError, all.Text);
+        Assert.Equal(2, all.Images!.Count);
+
+        var asked = await Render(new { id = Id, sizes = new[] { "1x1" } });
+        Assert.True(asked.IsError);
+        Assert.Contains("2x2, 4x2", asked.Text);
     }
 
     [Fact]
