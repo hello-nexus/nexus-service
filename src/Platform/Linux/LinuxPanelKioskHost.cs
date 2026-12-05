@@ -490,6 +490,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
             _running[displayId] = new Kiosk(proc, deviceId, DateTime.UtcNow, flatpakApp, placement);
             if (isY70)
             {
+                LinuxKWinPanelPlacement.KioskStarted(proc.Id);
                 _y70Running = true;
                 _ = LinuxScreenInhibit.AcquireAsync(_dbus);
             }

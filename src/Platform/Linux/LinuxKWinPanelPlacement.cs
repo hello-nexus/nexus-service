@@ -116,6 +116,9 @@ internal static class LinuxKWinPanelPlacement
 
     private static readonly KioskWindowLatch Latch = new();
 
+    /// <summary>Called right after the Y70 kiosk process starts; its windows are claimed against this spawn.</summary>
+    internal static void KioskStarted(int kioskPid) => Latch.Begin(kioskPid);
+
     /// <summary>The service's answer to the script's Claim ("pid|window id"): whether this window is the one the kiosk process owns.</summary>
     internal static KioskPidOwnership.Verdict ClaimVerdict(string claimText, KioskWindowLatch latch, int? kioskPid, Func<int, int?> parentOf)
         => KioskPidOwnership.ParseClaim(claimText) is { } claim
@@ -136,9 +139,9 @@ internal static class LinuxKWinPanelPlacement
                 Console.Error.WriteLine($"[panel-kiosk] placement: claimed the kiosk window ({SanitizeReport(claimText)})");
             return dbus.MakeReply(msg, "s", w => w.WriteString(KioskPidOwnership.Wire(verdict)));
         }
-        if (msg.Interface == ReportName && msg.Member == "Release" && ReadReport(msg.Body) is { } released)
+        if (msg.Interface == ReportName && msg.Member == "Adopt" && ReadReport(msg.Body) is { } adopted)
         {
-            Latch.Release(released);
+            Latch.Adopt(adopted, _kioskPid());
             return dbus.MakeReply(msg, "", null);
         }
         return dbus.MakeErrorReply(msg, "org.freedesktop.DBus.Error.UnknownMethod", $"{msg.Interface}.{msg.Member}");
@@ -456,6 +459,11 @@ function describe(w) {
 
 // Returns what it did so track() can report each distinct outcome once per window.
 function place(w, state, again, mayClaim) {
+  if (isPanel(w) && !state.adopted) {
+    // A class match is the kiosk's own window: it takes the service's one-window latch so no later descendant can.
+    state.adopted = true;
+    callDBus(SERVICE, PATH, IFACE, "Adopt", String(w.internalId));
+  }
   if (!isPanel(w) && !state.owned) {
     if (mayClaim) claim(w, state, again);
     return String(w.caption || "").indexOf("Nexus") === 0 ? "unmatched " + describe(w) : "";
@@ -475,7 +483,7 @@ function place(w, state, again, mayClaim) {
 function track(w) {
   if (!w) return;
   let last = "";
-  const state = { owned: false, asks: 0 };
+  const state = { owned: false, adopted: false, asks: 0 };
   const again = function (mayClaim) {
     const text = place(w, state, again, mayClaim);
     if (text && text !== last) {
@@ -489,12 +497,6 @@ function track(w) {
   for (const [name, mayClaim] of triggers) {
     const sig = w[name];
     if (sig && typeof sig.connect === "function") sig.connect(function () { again(mayClaim); });
-  }
-  // Frees the service's one-window latch so the kiosk's next window can be claimed.
-  if (w.closed && typeof w.closed.connect === "function") {
-    w.closed.connect(function () {
-      if (state.owned) callDBus(SERVICE, PATH, IFACE, "Release", String(w.internalId));
-    });
   }
 }
 

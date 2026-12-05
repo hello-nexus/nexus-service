@@ -81,12 +81,19 @@ public class KioskPidOwnershipTests
     [InlineData("400|", 100, "0")]
     [InlineData("", 100, "0")]
     public void ClaimReply_MapsTheScriptsClaimToTheWireVerdict(string claim, int? kiosk, string wire)
-        => Assert.Equal(wire, KioskPidOwnership.Wire(LinuxKWinPanelPlacement.ClaimVerdict(claim, new KioskWindowLatch(), kiosk, ParentOf)));
+        => Assert.Equal(wire, KioskPidOwnership.Wire(LinuxKWinPanelPlacement.ClaimVerdict(claim, Started(), kiosk, ParentOf)));
 
-    [Fact]
-    public void Latch_OnlyTheFirstWindowOfAKioskProcessIsClaimed()
+    private static KioskWindowLatch Started(int kiosk = 100)
     {
         var latch = new KioskWindowLatch();
+        latch.Begin(kiosk);
+        return latch;
+    }
+
+    [Fact]
+    public void Latch_OnlyTheFirstWindowOfASpawnIsClaimed()
+    {
+        var latch = Started();
         Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
         // A link the page opened in a new window, and a browser xdg-open started under the kiosk.
         Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("popup", 400, 100, ParentOf));
@@ -94,42 +101,65 @@ public class KioskPidOwnershipTests
     }
 
     [Fact]
-    public void Latch_TheOwnedWindowKeepsItsClaimWhenTheScriptReloads()
+    public void Latch_TheOwnedWindowKeepsItsClaimAcrossAskAndScriptReload()
     {
-        var latch = new KioskWindowLatch();
+        var latch = Started();
         latch.Claim("app", 400, 100, ParentOf);
         Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
     }
 
+    // Deterministic and conservative: the latch is never handed on, so a surviving popup cannot cover the panel.
     [Fact]
-    public void Latch_ClosingTheOwnedWindowFreesTheNextOne()
+    public void Latch_IsNeverHandedOnAfterTheOwnerGoes()
     {
-        var latch = new KioskWindowLatch();
+        var latch = Started();
         latch.Claim("app", 400, 100, ParentOf);
-        latch.Release("popup");
-        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("popup", 400, 100, ParentOf));
-        latch.Release("app");
-        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("popup", 400, 100, ParentOf));
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("popup", 500, 100, ParentOf));
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("popup", 500, 100, ParentOf));
     }
 
     [Fact]
-    public void Latch_ARespawnedKioskStartsOver()
+    public void Latch_ASpawnStartsOverEvenWithTheSamePid()
     {
-        var latch = new KioskWindowLatch();
+        var latch = Started();
         latch.Claim("app", 400, 100, ParentOf);
-        var parents = new Dictionary<int, int> { [700] = 600 };
-        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app2", 700, 600, p => parents.TryGetValue(p, out var q) ? q : null));
+        latch.Begin(100);
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app2", 400, 100, ParentOf));
     }
 
     [Fact]
-    public void Latch_NeverClaimsForeignWindowsOrWhenNoKioskRuns()
+    public void Latch_AClassMatchedWindowTakesTheLatchBeforeAnyDescendant()
     {
-        var latch = new KioskWindowLatch();
+        var latch = Started();
+        latch.Adopt("app", 100);
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("popup", 500, 100, ParentOf));
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
+    }
+
+    [Fact]
+    public void Latch_AdoptIgnoresAnotherKioskOrNone()
+    {
+        var latch = Started();
+        latch.Adopt("stray", 999);
+        latch.Adopt("stray", null);
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
+    }
+
+    [Fact]
+    public void Latch_NeverClaimsForeignWindowsStaleKiosksOrNoKiosk()
+    {
+        var latch = Started();
         Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("user", 900, 100, ParentOf));
         Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("app", 400, null, ParentOf));
-        // A refused window must not hold the latch.
+        // A claim against a kiosk that is not the current spawn.
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("app", 400, 300, ParentOf));
+        // Refused windows must not hold the latch.
         Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
     }
+
+    [Fact]
+    public void ClaimBeforeAnySpawnIsRefused()
+        => Assert.Equal(KioskPidOwnership.Verdict.NotOurs, new KioskWindowLatch().Claim("app", 400, 100, ParentOf));
 
     [Theory]
     [InlineData("400|{abc-1}", 400, "{abc-1}")]
@@ -144,7 +174,8 @@ public class KioskPidOwnershipTests
     {
         var script = LinuxKWinPanelPlacement.Script("DP-1");
         Assert.Contains("\"Claim\"", script);
-        Assert.Contains("\"Release\"", script);
+        Assert.Contains("\"Adopt\"", script);
+        Assert.DoesNotContain("Release", script);
         Assert.Contains("const MAX_ASKS = 3;", script);
         Assert.Contains("state.asks >= MAX_ASKS", script);
         Assert.DoesNotContain("pending", script);

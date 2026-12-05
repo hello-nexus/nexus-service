@@ -83,19 +83,35 @@ internal static class KioskPidOwnership
 }
 
 /// <summary>
-/// Lets one window per kiosk process be claimed. The kiosk's page opens further browser
+/// Lets one window per kiosk spawn be placed. The kiosk's page opens further browser
 /// windows (links with a new-tab target, a default browser started by xdg-open), and moving
 /// those onto the Y70 would cover the panel. The kiosk's own app window is created at launch,
-/// before any page interaction, so the first claimant of a kiosk process wins and a respawn
-/// (a new kiosk pid) starts over.
+/// before any page interaction, so the first window of a spawn to be claimed by ancestry, or to
+/// match by class (<see cref="Adopt"/>), holds the latch. It is never handed on, not even when
+/// that window closes: a window recreated in the same process stays unplaced, which is better
+/// than covering the panel. <see cref="Begin"/> on each spawn starts over, so a reused pid cannot
+/// inherit a previous kiosk's state. Limitation: a window that maps before the app window and is
+/// not class-matched would take the latch.
 /// </summary>
 internal sealed class KioskWindowLatch
 {
     private readonly object _lock = new();
     private int _kioskPid;
+    private bool _taken;
     private string? _window;
 
-    /// <summary>Ours only when the pid descends from the kiosk and this window is the one holding the latch (or the latch is free).</summary>
+    /// <summary>Starts over for a freshly spawned kiosk process.</summary>
+    internal void Begin(int kioskPid)
+    {
+        lock (_lock)
+        {
+            _kioskPid = kioskPid;
+            _taken = false;
+            _window = null;
+        }
+    }
+
+    /// <summary>Ours only when the pid descends from the current spawn and this window holds the latch (or the latch is free).</summary>
     internal KioskPidOwnership.Verdict Claim(string windowId, int pid, int? kioskPid, Func<int, int?> parentOf)
     {
         var verdict = KioskPidOwnership.Decide(pid, kioskPid, parentOf);
@@ -104,22 +120,25 @@ internal sealed class KioskWindowLatch
         lock (_lock)
         {
             if (_kioskPid != root)
+                return KioskPidOwnership.Verdict.NotOurs;
+            if (!_taken)
             {
-                _kioskPid = root;
-                _window = null;
+                _taken = true;
+                _window = windowId;
             }
-            _window ??= windowId;
             return _window == windowId ? KioskPidOwnership.Verdict.Ours : KioskPidOwnership.Verdict.NotOurs;
         }
     }
 
-    /// <summary>Frees the latch when its window closes, so the kiosk's next window can be claimed.</summary>
-    internal void Release(string windowId)
+    /// <summary>A window that matched by class is the kiosk's own; it takes the latch so a later descendant cannot.</summary>
+    internal void Adopt(string windowId, int? kioskPid)
     {
         lock (_lock)
         {
-            if (_window == windowId)
-                _window = null;
+            if (kioskPid is not { } root || root != _kioskPid)
+                return;
+            _taken = true;
+            _window = windowId;
         }
     }
 }
