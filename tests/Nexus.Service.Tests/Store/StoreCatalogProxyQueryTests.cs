@@ -43,6 +43,7 @@ public sealed class StoreCatalogProxyQueryTests
     [Theory]
     [InlineData("v3.0.0-dev")]
     [InlineData("v3.1.10-dev.4")]
+    [InlineData("v99.0.0-dev")]
     public void A_dev_build_reports_no_version(string buildVersion)
     {
         Assert.Equal("", StoreCatalogProxy.ClientVersion(null, buildVersion));

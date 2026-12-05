@@ -1158,7 +1158,7 @@
   <PropertyGroup>
     <_NexusIsCiBuild>false</_NexusIsCiBuild>
     <_NexusIsCiBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</_NexusIsCiBuild>
-    <_NexusDevVersion>3.0.0-dev</_NexusDevVersion>
+    <_NexusDevVersion>99.0.0-dev</_NexusDevVersion>
   </PropertyGroup>
 
   <!-- Drive the exe's Win32 file/product version from VERSION; without this the
@@ -1181,9 +1181,10 @@
   </PropertyGroup>
 
   <!-- Bake VERSION file contents as the build version. Local (non-CI) builds
-       report 3.0.0-dev instead, so a dev build is never mistaken for the
-       committed release version; falls back to 3.0.0-beta.0 only if -dev
-       ever breaks VersionCompare/UpdateService (see VersionCompareTests). -->
+       report 99.0.0-dev instead, which outranks every public release so the
+       updater never applies a staged one over a dev build (see
+       VersionCompareTests); the -dev suffix keeps StoreCatalogProxy.ClientVersion
+       treating it as a placeholder. -->
   <Target Name="SetGitVersion" BeforeTargets="CoreCompile">
     <PropertyGroup>
       <VersionFilePath>$(MSBuildThisFileDirectory)VERSION</VersionFilePath>
