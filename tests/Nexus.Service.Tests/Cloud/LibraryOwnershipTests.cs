@@ -1402,7 +1402,8 @@ public sealed class LibraryOwnershipTests : IDisposable
         Assert.Null(_profiles.HeldFor);
         Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
         Assert.Equal(saved, SavedBrightness(file));
-        Assert.False(File.Exists(file + ".corrupt"));
+        // The unreadable original is kept aside; the restored state replaces it.
+        Assert.True(File.Exists(file + ".corrupt"));
         Assert.Equal(otherBefore, File.ReadAllText(other));
         Assert.Empty(Sidecars(_tempDir));
     }
@@ -1622,6 +1623,18 @@ public sealed class LibraryOwnershipTests : IDisposable
         await ReplaceSetupAsync();
         BlockAppData();
         await AnswerReplaceAsync();
+    }
+
+    [Fact]
+    public async Task The_tray_sends_no_locked_profile_ids_or_owner_names_while_the_library_is_hidden()
+    {
+        var locked = () => new Dictionary<string, string> { ["p1"] = "std" };
+        Assert.Equal("std", LibraryProfileView.LockedProfiles(_store, locked)["p1"]);
+
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        await LoginAsync("acct-a");
+
+        Assert.Empty(LibraryProfileView.LockedProfiles(_store, locked));
     }
 
     private IEnumerable<string> ProfileFileNames() => Directory.GetFiles(_tempDir, "profile-*.json").Select(f => Path.GetFileName(f));

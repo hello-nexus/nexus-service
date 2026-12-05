@@ -4,7 +4,7 @@ using RgbColor = Nexus.Service.Peripherals.Hyte.Np50.RgbColor;
 namespace Nexus.Service.Peripherals.LianLiWireless;
 
 /// <summary>Raw rendered frames before the wire-budget downsample pass.</summary>
-internal readonly record struct RawAnimation(byte[] Frames, int FrameCount, double IntervalMs);
+internal readonly record struct RawAnimation(byte[] Frames, int FrameCount, int IntervalTicks);
 
 /// <summary>
 /// Frame math shared by every pre-rendered wireless animation (Strimer cables
@@ -91,28 +91,29 @@ internal static class Slv3WirelessEffectMath
         }
     }
 
-    internal static RawAnimation Loop(int frameCount, int lanes, int ledsPerLane, double intervalMs, Action<byte[], int> paint)
+    internal static RawAnimation Loop(int frameCount, int lanes, int ledsPerLane, int intervalTicks, Action<byte[], int> paint)
     {
         var buf = AllocateFrames(frameCount, lanes, ledsPerLane);
         for (var f = 0; f < frameCount; f++)
         {
             paint(buf, f);
         }
-        return new RawAnimation(buf, frameCount, intervalMs);
+        return new RawAnimation(buf, frameCount, intervalTicks);
     }
 
     /// <summary>
     /// Downsamples a frame set (evenly resampled, never truncated) until it
     /// compresses within the wire's <see cref="TinyUz.MaxCompressedLength"/>,
-    /// scaling <see cref="RawAnimation.IntervalMs"/> up in step so total loop
-    /// duration is unchanged.
+    /// stretching <see cref="RawAnimation.IntervalTicks"/> in step so the loop
+    /// duration is preserved while the interval stays a whole tick count (see
+    /// <see cref="NextFrameCount"/>).
     /// </summary>
     internal static Slv3StrimerAnimation Finalize(RawAnimation raw, int lanes, int ledsPerLane)
     {
         var stride = lanes * ledsPerLane * 3;
         var frames = raw.Frames;
         var frameCount = raw.FrameCount;
-        var intervalMs = raw.IntervalMs;
+        var intervalTicks = raw.IntervalTicks;
 
         while (true)
         {
@@ -124,21 +125,34 @@ internal static class Slv3WirelessEffectMath
                 {
                     Frames = used.ToArray(),
                     FrameCount = frameCount,
-                    IntervalMs = intervalMs,
+                    IntervalTicks = intervalTicks,
                 };
             }
 
-            var nextCount = Math.Max(1, frameCount * 3 / 4);
+            var (nextCount, nextTicks) = NextFrameCount(frameCount, intervalTicks);
             var resampled = new byte[nextCount * stride];
             for (var i = 0; i < nextCount; i++)
             {
                 var srcIndex = (int)((long)i * frameCount / nextCount);
                 Array.Copy(frames, srcIndex * stride, resampled, i * stride, stride);
             }
-            intervalMs *= (double)frameCount / nextCount;
+            intervalTicks = nextTicks;
             frames = resampled;
             frameCount = nextCount;
         }
+    }
+
+    /// <summary>
+    /// Next smaller frame count (three quarters of the current one) with the
+    /// whole-tick interval closest to the same loop duration. The wire carries
+    /// only whole ticks, so the plain frameCount/nextCount stretch is rounded;
+    /// the loop duration error is at most half a tick per frame.
+    /// </summary>
+    internal static (int FrameCount, int IntervalTicks) NextFrameCount(int frameCount, int intervalTicks)
+    {
+        var count = Math.Max(1, frameCount * 3 / 4);
+        var ticks = Math.Max(1, (int)(((long)frameCount * intervalTicks + count / 2) / count));
+        return (count, ticks);
     }
 
     /// <summary>TinyUz throws rather than returning an oversized stream; that case reads here as "does not fit".</summary>

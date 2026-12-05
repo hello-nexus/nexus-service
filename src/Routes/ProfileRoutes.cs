@@ -9,6 +9,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Profiles;
 using Nexus.Service.Persistence;
 using Nexus.Service.Profiles;
+using Nexus.Service.Profiles.Sessions;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sensors;
 using Nexus.Service.Sockets;
@@ -18,26 +19,103 @@ namespace Nexus.Service.Routes;
 
 public static class ProfileRoutes
 {
-    public static void MapProfileEndpoints(this WebApplication app)
+    /// <summary>Logins (SIDs, account names) are for the desktop app only; relayed and panel or phone sessions never see them.</summary>
+    internal static ListProfilesResponse BuildList(ProfileManager pm, ProfileAssignmentService assignments, bool isDesktop, IConfigStore? store = null)
     {
-        app.MapGet("/profiles", (ProfileManager pm, IConfigStore store) =>
+        if (store is not null)
         {
             // One snapshot, so the pending marker and the account it names always agree.
             var auth = store.Load().Auth;
             var pending = CloudLibraryOwnership.PendingAccount(auth);
-            var forAccount = auth?.ActiveCloudAccountId;
             var swapPending = CloudLibraryOwnership.SwapPending(store);
             if (pending is not null || swapPending)
             {
-                return new ListProfilesResponse { LibraryDecisionAccountId = pending, LibraryRestorePending = swapPending, ForAccountId = forAccount };
+                // Nothing of the library is listed while it is hidden: no profiles, and no assignments naming their ids.
+                var hidden = new ListProfilesResponse { LibraryDecisionAccountId = pending, LibraryRestorePending = swapPending, ForAccountId = auth?.ActiveCloudAccountId };
+                if (isDesktop)
+                {
+                    hidden.Session = assignments.SessionDto();
+                }
+                return hidden;
             }
-            var manifest = pm.GetManifest();
-            return new ListProfilesResponse
+        }
+        var manifest = pm.GetManifest();
+        var list = new ListProfilesResponse
+        {
+            Profiles = manifest.Profiles,
+            ActiveId = manifest.ActiveProfileId,
+            ForAccountId = store?.Load().Auth?.ActiveCloudAccountId,
+        };
+        if (isDesktop)
+        {
+            list.Assignments = assignments.AssignmentDtos();
+            list.Session = assignments.SessionDto();
+        }
+        return list;
+    }
+
+    public static void MapProfileEndpoints(this WebApplication app)
+    {
+        app.MapGet("/profiles", (HttpContext ctx, ProfileManager pm, ProfileAssignmentService assignments, IConfigStore store) =>
+        {
+            var isDesktop = ctx.Items.TryGetValue(PathAuthMiddleware.DesktopCallerItem, out var desktop) && desktop is true;
+            return BuildList(pm, assignments, isDesktop, store);
+        });
+
+        app.MapGet("/session/user", (ProfileAssignmentService assignments) => assignments.SessionDto());
+
+        app.MapGet("/session/accounts", (ProfileAssignmentService assignments) =>
+        {
+            if (!assignments.Supported)
             {
-                Profiles = manifest.Profiles,
-                ActiveId = manifest.ActiveProfileId,
-                ForAccountId = forAccount,
-            };
+                return Results.Json(ApiResponse.Fail("session_unsupported"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status501NotImplemented);
+            }
+            if (assignments.Current is not { IsAdmin: true })
+            {
+                return Results.Json(ApiResponse.Fail("admin_required"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
+            }
+            return Results.Json(new SessionAccountsResponse { Accounts = assignments.AccountDtos() }, AppJsonContext.Default.SessionAccountsResponse);
+        });
+
+        app.MapPut("/profiles/{id}/assignment", (string id, SetAssignmentBody body, ProfileAssignmentService assignments) =>
+        {
+            if (!assignments.Supported)
+            {
+                return Results.Json(ApiResponse.Fail("session_unsupported"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status501NotImplemented);
+            }
+            if (assignments.Current is not { IsAdmin: true })
+            {
+                return Results.Json(ApiResponse.Fail("admin_required"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
+            }
+            switch (assignments.Assign(id, body.UserId, body.Move, out var holder))
+            {
+                case AssignmentOutcome.ProfileNotFound:
+                    return Results.NotFound(ApiResponse.Fail("Profile not found."));
+                case AssignmentOutcome.AccountNotFound:
+                    return Results.Json(ApiResponse.Fail("account_not_found"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status404NotFound);
+                case AssignmentOutcome.UserAlreadyAssigned:
+                    return Results.Json(
+                        new UserAlreadyAssignedResponse { Error = true, Msg = "user_already_assigned", ProfileId = holder ?? "" },
+                        AppJsonContext.Default.UserAlreadyAssignedResponse,
+                        statusCode: StatusCodes.Status409Conflict);
+                default:
+                    return Results.Ok(ApiResponse.Ok());
+            }
+        });
+
+        app.MapDelete("/profiles/{id}/assignment", (string id, ProfileAssignmentService assignments) =>
+        {
+            if (!assignments.Supported)
+            {
+                return Results.Json(ApiResponse.Fail("session_unsupported"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status501NotImplemented);
+            }
+            if (assignments.Current is not { IsAdmin: true })
+            {
+                return Results.Json(ApiResponse.Fail("admin_required"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status403Forbidden);
+            }
+            return assignments.Clear(id) == AssignmentOutcome.ProfileNotFound
+                ? Results.NotFound(ApiResponse.Fail("Profile not found."))
+                : Results.Ok(ApiResponse.Ok());
         });
 
         app.MapPost("/profiles/create", (CreateProfileBody body, ProfileManager pm) =>
@@ -62,10 +140,23 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPost("/profiles/{id}/switch", (string id, ProfileManager pm, IConfigStore store, MultiplexHub hub) =>
+        app.MapPost("/profiles/{id}/switch", (string id, ProfileManager pm, IConfigStore store, MultiplexHub hub, ProfileSwitchGuard guard) =>
         {
             try
             {
+                var decision = guard.Authorize(id);
+                if (!decision.Allowed)
+                {
+                    return Results.Json(
+                        new ProfileAssignedToOtherResponse
+                        {
+                            Error = true,
+                            Msg = "profile_assigned_to_other",
+                            AssignedTo = new AssignedToDto { UserId = decision.Owner!.UserId, DisplayName = decision.Owner.DisplayName },
+                        },
+                        AppJsonContext.Default.ProfileAssignedToOtherResponse,
+                        statusCode: StatusCodes.Status403Forbidden);
+                }
                 pm.SwitchProfile(id);
                 var s = store.Load();
                 var prefs = new Preferences
@@ -99,6 +190,10 @@ public static class ProfileRoutes
             catch (KeyNotFoundException)
             {
                 return Results.NotFound(ApiResponse.Fail("Profile not found."));
+            }
+            catch (ProfileUnreadableException)
+            {
+                return Results.Conflict(ApiResponse.Fail("profile_unreadable"));
             }
         });
 

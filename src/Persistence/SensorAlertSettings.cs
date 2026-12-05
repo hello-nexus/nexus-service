@@ -6,6 +6,9 @@ namespace Nexus.Service.Persistence;
 /// <summary>Which sensor a rule watches. Id is tried first; Name, Type and ParentName let the engine find the sensor again when its id changed (hardware swap, driver update).</summary>
 public sealed class SensorRef
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Resolver category: cpu, gpu, memory, motherboard, storage, psu, cooler, ...</summary>
     public string Category { get; set; } = "";
     public string Id { get; set; } = "";
@@ -22,6 +25,9 @@ public sealed class SensorRef
 /// </summary>
 public sealed class BuiltInSource
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Kind { get; set; } = "sensor";
     public SensorRef? Sensor { get; set; }
     public List<SensorRef> Sensors { get; set; } = new();
@@ -34,6 +40,9 @@ public sealed class BuiltInSource
 /// <summary>One user threshold rule. Low and High are in the sensor's native unit (temperature is always Celsius); a null bound is not checked, and a rule with neither bound only tracks the sensor's history.</summary>
 public sealed class SensorAlertRule
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public bool Enabled { get; set; } = true;
     public SensorRef Sensor { get; set; } = new();
@@ -66,6 +75,7 @@ public sealed class SensorAlertRule
     public SensorAlertRule Clone()
     {
         var copy = (SensorAlertRule)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
         copy.Sensor = new SensorRef
         {
             Category = Sensor.Category,
@@ -73,6 +83,7 @@ public sealed class SensorAlertRule
             Name = Sensor.Name,
             Type = Sensor.Type,
             ParentName = Sensor.ParentName,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(Sensor.ExtensionData),
         };
         return copy;
     }

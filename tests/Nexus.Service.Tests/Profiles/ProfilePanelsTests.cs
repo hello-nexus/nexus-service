@@ -56,6 +56,12 @@ public class ProfilePanelsTests : IDisposable
         _pm.SetCategoryShared(ProfileSharing.Panels, false);
     }
 
+    private void InitializeShared()
+    {
+        _pm.Initialize();
+        _pm.SetCategoryShared(ProfileSharing.Panels, true);
+    }
+
     private PanelDeviceRecord Live(string id) => _store.Load().PanelDevices[id];
 
     [Fact]
@@ -123,7 +129,7 @@ public class ProfilePanelsTests : IDisposable
     public void Import_with_panels_shared_adds_the_imported_look_and_presets_without_touching_the_live_look()
     {
         _store.Update(s => s.PanelDevices["y70-a"] = Y70());
-        _pm.Initialize();
+        InitializeShared();
         _store.Update(s => s.PanelDevices["y70-a"].AccentColor = "#111111");
         var changed = 0;
         _pm.PanelsChanged += () => changed++;
@@ -197,7 +203,7 @@ public class ProfilePanelsTests : IDisposable
     public void Replacing_the_active_profile_by_import_flushes_the_new_presets_to_the_other_files_and_redraws_once()
     {
         _store.Update(s => s.PanelDevices["y70-a"] = Y70());
-        _pm.Initialize();
+        InitializeShared();
         var first = _pm.GetActiveEntry()!;
         var other = _pm.CreateProfile("Other").Id;
         _pm.SwitchProfile(first.Id);
@@ -241,7 +247,7 @@ public class ProfilePanelsTests : IDisposable
     public void ImportProfileWithId_replacing_the_active_profile_merges_flushes_and_redraws_once()
     {
         _store.Update(s => s.PanelDevices["y70-a"] = Y70());
-        _pm.Initialize();
+        InitializeShared();
         var first = _pm.GetActiveEntry()!;
         var other = _pm.CreateProfile("Other").Id;
         _pm.SwitchProfile(first.Id);
@@ -281,7 +287,7 @@ public class ProfilePanelsTests : IDisposable
     public void An_imported_loaded_preset_is_named_after_itself_and_its_stale_copy_is_skipped()
     {
         _store.Update(s => s.PanelDevices["y70-a"] = Y70());
-        _pm.Initialize();
+        InitializeShared();
         var src = Y70("y70-x");
         src.AccentColor = "#aaaaaa";
         src.Presets = new() { new PanelPreset { Id = "t", Name = "Theirs", AccentColor = "#stale1" } };

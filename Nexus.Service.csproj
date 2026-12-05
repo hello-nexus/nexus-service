@@ -1022,6 +1022,8 @@
     <Compile Remove="src/Platform/Linux/DBus/DBusTypes.cs" />
     <Compile Remove="src/Platform/Linux/LinuxBrowsers.cs" />
     <Compile Remove="src/Platform/Linux/LinuxKWinPanelPlacement.cs" />
+    <Compile Remove="src/Platform/Linux/KWinScriptInstall.cs" />
+    <Compile Remove="src/Platform/Linux/KWinLegacyRepair.cs" />
     <Compile Remove="src/Platform/Linux/LinuxNotify.cs" />
     <Compile Remove="src/Platform/Linux/LinuxOverlayHost.cs" />
     <Compile Remove="src/Platform/Linux/LinuxScreenInhibit.cs" />
@@ -1156,7 +1158,7 @@
   <PropertyGroup>
     <_NexusIsCiBuild>false</_NexusIsCiBuild>
     <_NexusIsCiBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</_NexusIsCiBuild>
-    <_NexusDevVersion>3.0.0-dev</_NexusDevVersion>
+    <_NexusDevVersion>99.0.0-dev</_NexusDevVersion>
   </PropertyGroup>
 
   <!-- Drive the exe's Win32 file/product version from VERSION; without this the
@@ -1179,9 +1181,10 @@
   </PropertyGroup>
 
   <!-- Bake VERSION file contents as the build version. Local (non-CI) builds
-       report 3.0.0-dev instead, so a dev build is never mistaken for the
-       committed release version; falls back to 3.0.0-beta.0 only if -dev
-       ever breaks VersionCompare/UpdateService (see VersionCompareTests). -->
+       report the _NexusDevVersion stamp instead, which outranks every public
+       release so the updater never applies a staged one over a dev build
+       (DevBuildStampTests pins this); the -dev suffix keeps
+       StoreCatalogProxy.ClientVersion treating it as a placeholder. -->
   <Target Name="SetGitVersion" BeforeTargets="CoreCompile">
     <PropertyGroup>
       <VersionFilePath>$(MSBuildThisFileDirectory)VERSION</VersionFilePath>

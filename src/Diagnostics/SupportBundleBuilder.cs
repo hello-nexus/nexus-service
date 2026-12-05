@@ -250,6 +250,12 @@ public static class SupportBundleBuilder
                 copy.Auth.LibraryHeldFor = accountAliases.GetValueOrDefault(heldFor, blank);
             }
         }
+        foreach (var assignment in copy.ProfileAssignments)
+        {
+            // A Windows SID and account name identify a person.
+            assignment.UserId = blank;
+            assignment.DisplayName = blank;
+        }
         copy.HostDisplayName = string.IsNullOrEmpty(copy.HostDisplayName) ? "" : blank;
         copy.Steam.SteamId = string.IsNullOrEmpty(copy.Steam.SteamId) ? "" : blank;
         foreach (var location in copy.Weather.Locations)

@@ -91,7 +91,11 @@ public sealed class KeyReactiveOverlay
             }
             return clean;
         }
-        _store.Update(s => s.Lighting.KeyReactions[deviceId] = clean);
+        _store.Update(s =>
+        {
+            clean.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(s.Lighting.KeyReactions.GetValueOrDefault(deviceId)?.ExtensionData);
+            s.Lighting.KeyReactions[deviceId] = clean;
+        });
         Hydrate();
         return clean;
     }

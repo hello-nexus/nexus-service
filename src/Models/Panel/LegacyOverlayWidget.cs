@@ -9,6 +9,9 @@ namespace Nexus.Service.Models.Panel;
 /// </summary>
 public sealed class LegacyOverlayWidget
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
 
     /// <summary>Widget kind key ("clock", "performance", ...). Mirrors PanelWidgetDto.Type.</summary>

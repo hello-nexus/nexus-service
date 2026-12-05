@@ -179,6 +179,24 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_hidden_library_lists_no_assignment_naming_its_profiles()
+    {
+        var client = AuthedClient();
+        var id = (await client.GetFromJsonAsync<JsonElement>("/profiles")).GetProperty("profiles")[0].GetProperty("id").GetString()!;
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        store.Update(s => s.ProfileAssignments.Add(new ProfileAssignment { UserId = "S-1-5-21-1-1001", ProfileId = id, DisplayName = "std" }));
+        var visible = await client.GetFromJsonAsync<JsonElement>("/profiles");
+        SetOwnerAndActive("acct-b", "acct-a");
+
+        var hidden = await client.GetFromJsonAsync<JsonElement>("/profiles");
+
+        Assert.Equal(1, visible.GetProperty("assignments").GetArrayLength());
+        Assert.False(hidden.TryGetProperty("assignments", out var a) && a.ValueKind == JsonValueKind.Array && a.GetArrayLength() > 0);
+        Assert.Equal(0, hidden.GetProperty("profiles").GetArrayLength());
+        Assert.DoesNotContain(id, hidden.ToString());
+    }
+
+    [Fact]
     public async Task The_library_is_listed_again_once_the_active_account_owns_it()
     {
         var client = AuthedClient();

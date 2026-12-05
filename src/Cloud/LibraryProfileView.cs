@@ -19,6 +19,10 @@ public static class LibraryProfileView
         return (manifest.Profiles, manifest.ActiveProfileId);
     }
 
+    /// <summary>The profile ids locked to another login, empty while the library is hidden so no ids or owner names leave with it.</summary>
+    public static Dictionary<string, string> LockedProfiles(IConfigStore store, Func<Dictionary<string, string>> locked) =>
+        CloudLibraryOwnership.IsHidden(store) ? new Dictionary<string, string>() : locked();
+
     /// <summary>Switches profile; false means the library is pending a decision.</summary>
     public static bool TrySwitch(ProfileManager profiles, IConfigStore store, string profileId)
     {
