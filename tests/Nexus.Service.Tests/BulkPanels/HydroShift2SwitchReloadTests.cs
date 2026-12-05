@@ -67,9 +67,11 @@ public class HydroShift2SwitchReloadTests : IDisposable
 
     [Theory]
     [InlineData("F", false, true)]
-    [InlineData("DF", true, true)]
-    [InlineData("FD", true, true)]
+    [InlineData("DF", false, false)]
+    [InlineData("FD", false, false)]
     [InlineData("D,F", true, true)]
+    [InlineData("D F", true, true)]
+    [InlineData("face", false, false)]
     [InlineData("f", false, true)]
     [InlineData("D", true, false)]
     [InlineData("Dog", false, false)]

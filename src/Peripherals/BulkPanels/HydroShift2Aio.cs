@@ -219,6 +219,7 @@ public sealed class HydroShift2Aio : BackgroundService
         _driver = driver;
         _wirelessOwns = wirelessOwns;
         _nexusWidgets = nexusWidgets ?? (_ => true);
+        driver.StreamResumed += ClearScreenOverlay;
     }
 
     /// <summary>The wireless link owns this unit and the user chose its own screen over Nexus widgets, so the glass is not streamed.</summary>

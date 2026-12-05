@@ -68,6 +68,9 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
 
     private bool _streamOff;
 
+    /// <summary>Raised from the frame path when switch F turns off and frames flow again.</summary>
+    internal event Action? StreamResumed;
+
     /// <summary>Tests replace it to capture the switch F transition lines.</summary>
     internal Action<string> Log { get; set; } = message => ServiceLog.Info(message);
 
@@ -76,6 +79,11 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
         if (off != _streamOff)
         {
             _streamOff = off;
+            if (!off)
+            {
+                // After a long frame gap the firmware may have put its own screen back, so the owner wipes it as after a reconnect.
+                StreamResumed?.Invoke();
+            }
             Log($"[{Id}] LCD stream {(off ? "stopped" : "resumed")} by switch F");
         }
         return off;
@@ -154,7 +162,7 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
         var switches = SwitchSource();
         if (NoteStreamOff(switches.LcdStreamOff))
         {
-            // Reported as taken so the stream treats the pause as healthy: no rejected-frame warning, no handshake rerun.
+            // Reported as taken so the stream does not log a rejected-frame warning and keeps applying brightness after each frame.
             return true;
         }
         if (switches.LcdPacing)

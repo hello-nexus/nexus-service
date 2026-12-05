@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Linq;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 
@@ -108,23 +107,14 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
         bool a = false, b = false, c = false, d = false, e = false, f = false;
         foreach (var token in (value ?? string.Empty).Split(new[] { ',', ';', ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries))
         {
-            // A run of letters such as DF sets each of them; a token with any other character sets none.
-            var letters = token.Trim().ToUpperInvariant();
-            if (letters.Length == 0 || letters.Any(ch => ch is < 'A' or > 'F'))
+            switch (token.Trim().ToUpperInvariant())
             {
-                continue;
-            }
-            foreach (var letter in letters)
-            {
-                switch (letter)
-                {
-                    case 'A': a = true; break;
-                    case 'B': b = true; break;
-                    case 'C': c = true; break;
-                    case 'D': d = true; break;
-                    case 'E': e = true; break;
-                    case 'F': f = true; break;
-                }
+                case "A": a = true; break;
+                case "B": b = true; break;
+                case "C": c = true; break;
+                case "D": d = true; break;
+                case "E": e = true; break;
+                case "F": f = true; break;
             }
         }
         return new HydroShift2Switches(a, b, c, d, e, f);

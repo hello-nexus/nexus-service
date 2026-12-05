@@ -1787,6 +1787,27 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public void Turning_F_off_arms_the_overlay_wipe_once()
+    {
+        var rig = new LcdRig(false);
+        rig.Driver.Log = _ => { };
+        rig.Aio.Tick(rig.Now);
+        rig.Driver.SwitchSource = () => new HydroShift2Switches(false, false, false, false, false, true);
+        rig.Frame();
+        rig.Aio.Tick(rig.Now + 100);
+        Assert.DoesNotContain(rig.Events, e => e.Command == HydroShift2Protocol.CommandPushPng);
+
+        rig.Driver.SwitchSource = () => default;
+        rig.Frame();
+        rig.Aio.Tick(rig.Now + 200);
+        Assert.Equal(1, rig.Events.Count(e => e.Command == HydroShift2Protocol.CommandPushPng));
+
+        rig.Frame();
+        rig.Aio.Tick(rig.Now + 300);
+        Assert.Equal(1, rig.Events.Count(e => e.Command == HydroShift2Protocol.CommandPushPng));
+    }
+
+    [Fact]
     public void Switch_F_skips_the_pacing_wait_even_with_E_on()
     {
         var rig = new LcdRig(true);
