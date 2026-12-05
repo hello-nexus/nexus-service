@@ -1363,8 +1363,8 @@ public sealed partial class LightingEngine : IDisposable
             }
             settledAfter = Math.Max(settledAfter, Volatile.Read(ref _aheadParamsChangedMs));
         }
-        // Without a shader or an animating pin the content is constant, and the live path sends nothing for it.
-        if (!animates && !(needsGlobal && current is Gpu.ShaderEffect))
+        // Without a shader, a looping media item or an animating pin the content is constant, and the live path sends nothing for it.
+        if (!animates && !(needsGlobal && current is Gpu.ShaderEffect or Effects.MediaFramesEffect { IsAnimated: true }))
         {
             return false;
         }
@@ -1586,6 +1586,11 @@ public sealed partial class LightingEngine : IDisposable
 
     private void TrackAheadParams(IEffect effect)
     {
+        if (effect is Effects.MediaFramesEffect media)
+        {
+            SetAheadSig(HashCode.Combine(media, media.ParamsSignature));
+            return;
+        }
         if (effect is not Gpu.ShaderEffect shader)
         {
             SetAheadSig(HashCode.Combine(effect));

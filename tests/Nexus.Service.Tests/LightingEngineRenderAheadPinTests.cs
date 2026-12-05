@@ -484,4 +484,53 @@ public class LightingEngineRenderAheadPinTests
         await rig.WaitFrames(60);
         Assert.False(rig.Can("d-1"));
     }
+
+    [Fact]
+    public async Task A_looping_media_global_rolls_and_its_window_matches_the_live_frame_at_each_tick()
+    {
+        const double anchor = 1_000_000;
+        var media = new MediaFramesEffect(Lighting.MediaFramesEffectTests.Frames(5), 2, 2, 10, null, anchor);
+        using var rig = new Rig(media, anchor: false);
+        var ticks = new long[] { 1_000_000, 1_000_100, 1_000_250, 1_000_500, 1_000_999 };
+        var frames = await rig.Window(ticks, "d-0", "d-1");
+        var canvas = new CanvasBuffer(2, 2);
+        for (var i = 0; i < ticks.Length; i++)
+        {
+            media.RenderFrame(canvas, ticks[i]);
+            var live = canvas.GetPixel(0, 0).r;
+            Assert.Equal(live, Led(frames[i][0], 0)[0]);
+            Assert.Equal(live, Led(frames[i][1], 0)[0]);
+        }
+    }
+
+    [Fact]
+    public async Task A_single_frame_media_global_has_nothing_to_roll()
+    {
+        var media = new MediaFramesEffect(Lighting.MediaFramesEffectTests.Frames(1), 2, 2, 10, null, 0);
+        using var rig = new Rig(media, anchor: false);
+        await rig.WaitFrames(20);
+        Assert.False(rig.Can("d-0", "d-1"));
+    }
+
+    [Fact]
+    public async Task Changing_the_media_post_process_settles_before_the_window_rolls_again()
+    {
+        var pp = new PostProcessState();
+        var media = new MediaFramesEffect(Lighting.MediaFramesEffectTests.Frames(5), 2, 2, 10, pp, 0);
+        using var rig = new Rig(media, anchor: false);
+        Assert.True(await rig.RollsEventually("d-0"));
+        pp.Set(0.4f, 0f, 1f, 1f);
+        Assert.True(await rig.BecomesFalse("d-0"));
+        Assert.True(await rig.RollsEventually("d-0"));
+    }
+
+    [Fact]
+    public async Task A_live_input_global_still_forces_live_with_media_eligible()
+    {
+        using var rig = new Rig(new LiveInputEffect(), anchor: false);
+        await rig.WaitFrames(20);
+        Assert.False(rig.Can("d-0", "d-1"));
+        rig.Engine.SetEffect(new MediaFramesEffect(Lighting.MediaFramesEffectTests.Frames(5), 2, 2, 10, null, 0));
+        Assert.True(await rig.RollsEventually("d-0", "d-1"));
+    }
 }

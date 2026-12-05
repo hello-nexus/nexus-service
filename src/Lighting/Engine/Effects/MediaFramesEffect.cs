@@ -7,10 +7,12 @@ namespace Nexus.Service.Lighting.Engine.Effects;
 /// Renders a media item imported through MediaLibrary: a raw RGB24 byte
 /// sequence stored at {itemDir}/frames.bin, with per-frame size known from
 /// the item's Width/Height and playback rate from its Fps. Static items
-/// (1 frame) display the single frame forever; animated items advance based
-/// on wall-clock deltas so playback speed is independent of engine fps.
+/// (1 frame) display the single frame forever. The frame shown is a pure
+/// function of the render tick, the immutable frame data and the loop anchor
+/// fixed when the effect is built, so a future tick renders the same frame the
+/// live loop shows at that tick and playback speed is independent of engine fps.
 /// </summary>
-public sealed class MediaFramesEffect : IEffect
+public sealed class MediaFramesEffect : IClockOnlyEffect
 {
     public string Name => "media";
     private readonly byte[] _frames;
@@ -19,18 +21,20 @@ public sealed class MediaFramesEffect : IEffect
     private readonly int _frameCount;
     private readonly double _frameDurationMs;
     private readonly PostProcessState _postProcess;
-    private int _currentFrame;
-    private double _lastAdvanceMs;
-    private bool _started;
+    private readonly double _anchorMs;
 
-    public MediaFramesEffect(string framesBinPath, int width, int height, int fps, PostProcessState? postProcess = null)
-        : this(File.Exists(framesBinPath) ? File.ReadAllBytes(framesBinPath) : Array.Empty<byte>(), width, height, fps, postProcess)
+    public MediaFramesEffect(string framesBinPath, int width, int height, int fps, PostProcessState? postProcess = null, double? anchorMs = null)
+        : this(File.Exists(framesBinPath) ? File.ReadAllBytes(framesBinPath) : Array.Empty<byte>(), width, height, fps, postProcess, anchorMs)
     {
     }
 
-    /// <summary>Plays frames already loaded by the caller (not copied).</summary>
-    public MediaFramesEffect(byte[] frames, int width, int height, int fps, PostProcessState? postProcess = null)
+    /// <summary>
+    /// Plays frames already loaded by the caller (not copied). The loop starts at frame zero at
+    /// <paramref name="anchorMs"/> (Unix ms, the engine clock), by default the moment of construction.
+    /// </summary>
+    public MediaFramesEffect(byte[] frames, int width, int height, int fps, PostProcessState? postProcess = null, double? anchorMs = null)
     {
+        _anchorMs = anchorMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         _frameWidth = Math.Max(1, width);
         _frameHeight = Math.Max(1, height);
         _frames = frames;
@@ -45,28 +49,8 @@ public sealed class MediaFramesEffect : IEffect
         if (_frameCount == 0)
         { canvas.Fill(30, 30, 40); return; }
 
-        // Anchor the clock on the first frame. The engine passes wall-clock
-        // Unix ms as tickMs, so without this anchor the initial delta would
-        // be ~1.8 trillion and the (int) cast on `steps` overflows, yielding
-        // a garbage start frame that makes the first loop look like it plays
-        // from the middle (user-reported as "plays in reverse the first second").
-        if (!_started)
-        {
-            _lastAdvanceMs = tickMs;
-            _started = true;
-        }
-
-        if (_frameCount > 1 && _frameDurationMs > 0 && tickMs - _lastAdvanceMs >= _frameDurationMs)
-        {
-            // Clamp to one full loop per render call. Handles clock jumps
-            // (suspend/resume) without skipping the whole sequence in one tick.
-            var steps = Math.Min(_frameCount, (int)((tickMs - _lastAdvanceMs) / _frameDurationMs));
-            _currentFrame = (_currentFrame + steps) % _frameCount;
-            _lastAdvanceMs += steps * _frameDurationMs;
-        }
-
+        var offset = FrameIndexAt(tickMs) * _frameWidth * _frameHeight * 3;
         var perFrame = _frameWidth * _frameHeight * 3;
-        var offset = _currentFrame * perFrame;
         if (_frameWidth == canvas.Width && _frameHeight == canvas.Height)
         {
             canvas.WriteFromRgb(new ReadOnlySpan<byte>(_frames, offset, perFrame));
@@ -90,6 +74,23 @@ public sealed class MediaFramesEffect : IEffect
         canvas.ApplyFlip(_postProcess.FlipX, _postProcess.FlipY);
         canvas.ApplyPostProcess(_postProcess);
     }
+
+    /// <summary>True when the item loops through more than one frame at a positive rate.</summary>
+    public bool IsAnimated => _frameCount > 1 && _frameDurationMs > 0;
+
+    /// <summary>Loop position at <paramref name="tickMs"/>; a tick before the anchor shows the first frame.</summary>
+    public int FrameIndexAt(double tickMs)
+    {
+        if (_frameCount <= 1 || _frameDurationMs <= 0 || tickMs <= _anchorMs)
+        {
+            return 0;
+        }
+        return (int)((long)Math.Floor((tickMs - _anchorMs) / _frameDurationMs) % _frameCount);
+    }
+
+    /// <summary>Hash of the live post-process settings, which the engine folds into the look-ahead signature because the state is mutated in place.</summary>
+    public int ParamsSignature => HashCode.Combine(
+        _postProcess.Hue, _postProcess.Colorize, _postProcess.Saturation, _postProcess.Contrast, _postProcess.FlipX, _postProcess.FlipY);
 
     public void Dispose() { }
 }
