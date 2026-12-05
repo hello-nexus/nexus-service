@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Nexus.Service.Peripherals.BulkPanels;
@@ -44,24 +45,24 @@ public class HydroShift2UploadFingerprintTests
     }
 
     [Fact]
-    public void The_keeper_holds_the_last_eight_uploads_in_a_file()
+    public void The_keeper_holds_the_last_thirty_two_uploads_in_a_file()
     {
         var dir = Path.Combine(Path.GetTempPath(), "hs2-keeper-" + Guid.NewGuid().ToString("N"));
         try
         {
-            var keeper = new HydroShift2UploadKeeper(() => dir);
-            for (var i = 0; i < 11; i++)
+            var keeper = new HydroShift2UploadKeeper(() => dir) { Schedule = work => work() };
+            for (var i = 0; i < 35; i++)
             {
                 keeper.Keep("upload " + i, new byte[] { (byte)i, 0xAB });
             }
 
             var lines = File.ReadAllLines(Path.Combine(dir, HydroShift2UploadKeeper.FileName));
 
-            Assert.Equal(16, lines.Length);
+            Assert.Equal(64, lines.Length);
             Assert.Equal("upload 3", lines[0]);
             Assert.Equal("03AB", lines[1]);
-            Assert.Equal("upload 10", lines[^2]);
-            Assert.Equal("0AAB", lines[^1]);
+            Assert.Equal("upload 34", lines[^2]);
+            Assert.Equal("22AB", lines[^1]);
             Assert.False(File.Exists(Path.Combine(dir, HydroShift2UploadKeeper.FileName + ".tmp")));
         }
         finally
@@ -79,12 +80,47 @@ public class HydroShift2UploadFingerprintTests
         var file = Path.GetTempFileName();
         try
         {
-            new HydroShift2UploadKeeper(() => file).Keep("x", new byte[] { 1 });
-            new HydroShift2UploadKeeper(() => null).Keep("x", new byte[] { 1 });
+            new HydroShift2UploadKeeper(() => file) { Schedule = work => work() }.Keep("x", new byte[] { 1 });
+            new HydroShift2UploadKeeper(() => null) { Schedule = work => work() }.Keep("x", new byte[] { 1 });
+            new HydroShift2UploadKeeper(() => throw new InvalidOperationException()) { Schedule = work => work() }.Keep("x", new byte[] { 1 });
         }
         finally
         {
             File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public void Keeping_an_upload_only_queues_the_write_and_the_worker_writes_the_newest_state_once_at_a_time()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "hs2-keeper-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var queued = new List<Action>();
+            var keeper = new HydroShift2UploadKeeper(() => dir) { Schedule = queued.Add };
+
+            keeper.Keep("first", new byte[] { 1 });
+            keeper.Keep("second", new byte[] { 2 });
+            keeper.Keep("third", new byte[] { 3 });
+
+            Assert.False(Directory.Exists(dir));
+            Assert.Single(queued);
+            Assert.Equal(3, keeper.Count);
+
+            queued[0]();
+
+            Assert.Equal(new[] { "first", "01", "second", "02", "third", "03" }, File.ReadAllLines(Path.Combine(dir, HydroShift2UploadKeeper.FileName)));
+
+            keeper.Keep("fourth", new byte[] { 4 });
+
+            Assert.Equal(2, queued.Count);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, true);
+            }
         }
     }
 }
