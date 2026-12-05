@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using Nexus.Service.Widgets;
 using Xunit;
@@ -115,5 +116,20 @@ public sealed class AppActionConfirmationsTests
     public void Tokens_are_distinct()
     {
         Assert.NotEqual(_confirmations.Issue("a", "b", null), _confirmations.Issue("a", "b", null));
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task Concurrent_issuers_never_exceed_the_cap()
+    {
+        var granted = 0;
+        await System.Threading.Tasks.Task.WhenAll(Enumerable.Range(0, 8).Select(_ => System.Threading.Tasks.Task.Run(() =>
+        {
+            for (var i = 0; i < AppActionConfirmations.MaxOutstanding; i++)
+            {
+                if (_confirmations.Issue("com.test.app", "system.power", null) is not null) System.Threading.Interlocked.Increment(ref granted);
+            }
+        })));
+
+        Assert.Equal(AppActionConfirmations.MaxOutstanding, granted);
     }
 }

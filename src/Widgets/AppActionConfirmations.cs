@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -25,7 +24,9 @@ public sealed class AppActionConfirmations
 
     private sealed record Pending(string AppId, string Action, string ArgsKey, DateTimeOffset Expires);
 
-    private readonly ConcurrentDictionary<string, Pending> _pending = new(StringComparer.Ordinal);
+    // One lock over the whole table: the cap is a count, so the sweep, the count and the add must be one step.
+    private readonly object _gate = new();
+    private readonly Dictionary<string, Pending> _pending = new(StringComparer.Ordinal);
     private readonly TimeProvider _time;
 
     public AppActionConfirmations(TimeProvider? time = null)
@@ -37,13 +38,17 @@ public sealed class AppActionConfirmations
     public string? Issue(string appId, string action, Dictionary<string, JsonElement>? args)
     {
         var now = _time.GetUtcNow();
-        foreach (var (key, pending) in _pending)
-        {
-            if (pending.Expires <= now) _pending.TryRemove(key, out _);
-        }
-        if (_pending.Count >= MaxOutstanding) return null;
+        var argsKey = ArgsKey(args);
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(24)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
-        _pending[token] = new Pending(appId, action, ArgsKey(args), now + Lifetime);
+        lock (_gate)
+        {
+            foreach (var key in _pending.Where(p => p.Value.Expires <= now).Select(p => p.Key).ToList())
+            {
+                _pending.Remove(key);
+            }
+            if (_pending.Count >= MaxOutstanding) return null;
+            _pending[token] = new Pending(appId, action, argsKey, now + Lifetime);
+        }
         return token;
     }
 
@@ -53,7 +58,12 @@ public sealed class AppActionConfirmations
     /// </summary>
     public bool TryConsume(string? token, string appId, string action, Dictionary<string, JsonElement>? args)
     {
-        if (string.IsNullOrEmpty(token) || !_pending.TryRemove(token, out var pending)) return false;
+        if (string.IsNullOrEmpty(token)) return false;
+        Pending? pending;
+        lock (_gate)
+        {
+            if (!_pending.Remove(token, out pending)) return false;
+        }
         return pending.Expires > _time.GetUtcNow()
             && string.Equals(pending.AppId, appId, StringComparison.Ordinal)
             && string.Equals(pending.Action, action, StringComparison.Ordinal)

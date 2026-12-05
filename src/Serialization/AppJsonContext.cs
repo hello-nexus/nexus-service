@@ -1253,6 +1253,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(AppDispatchResponse))]
 [JsonSerializable(typeof(AppConfirmRequest))]
 [JsonSerializable(typeof(AppConfirmResponse))]
+[JsonSerializable(typeof(AppConfirmCheckResponse))]
 [JsonSerializable(typeof(AppShortcutDto))]
 [JsonSerializable(typeof(AppShortcutsDto))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetDto))]

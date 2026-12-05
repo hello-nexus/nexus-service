@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
 using Nexus.Service.Actions;
 using Nexus.Service.Activity;
+using Nexus.Service.Deck;
 using Nexus.Service.Models.Activity;
 using Nexus.Service.Tests.StreamDeck;
 using Nexus.Service.Widgets;
@@ -245,5 +246,85 @@ public sealed class SystemControlActionsTests
 
         Assert.False(result!.Value.GetProperty("ok").GetBoolean());
         Assert.Null(_clipboard.Last);
+    }
+
+    [Theory]
+    [InlineData("{\"keys\":\"Ctrl+A+B\"}")]
+    [InlineData("{\"keys\":\"A+B\"}")]
+    [InlineData("{\"keys\":\"Ctrl+Shift\"}")]
+    [InlineData("{\"keys\":\"A\\u200B\"}")]
+    [InlineData("{\"keys\":\"\\u202EA\"}")]
+    public async Task SendKeys_refuses_a_combination_of_several_keys_and_invisible_characters(string args)
+    {
+        var result = await Call(_registry, _services, "system.sendKeys", args);
+
+        Assert.False(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Null(_inputter.Last);
+    }
+
+    [Fact]
+    public void Every_token_read_as_a_modifier_parses_as_one_and_names_no_key()
+    {
+        foreach (var token in DeckActionExecutor.ModifierTokens)
+        {
+            Assert.Equal(0, DeckActionExecutor.KeyTokenCount(token));
+            Assert.Null(DeckActionExecutor.ParseHotkey(token));
+        }
+        Assert.Equal(1, DeckActionExecutor.KeyTokenCount("Ctrl+Shift+K"));
+        Assert.Equal(2, DeckActionExecutor.KeyTokenCount("K+L"));
+    }
+
+    [Theory]
+    [InlineData("a\\u200Bb")]
+    [InlineData("a\\u202Eb")]
+    [InlineData("a\\u2028b")]
+    [InlineData("a\\u2029b")]
+    [InlineData("bell\\u0007")]
+    public async Task SendText_refuses_invisible_formatting_and_control_characters(string text)
+    {
+        var result = await Call(_registry, _services, "system.sendText", $"{{\"text\":\"{text}\"}}");
+
+        Assert.False(result!.Value.GetProperty("ok").GetBoolean());
+        Assert.Null(_clipboard.Last);
+    }
+
+    [Theory]
+    [InlineData("%SystemRoot%\\\\notepad.exe")]
+    [InlineData("\\\"C:\\\\x.exe\\\"")]
+    [InlineData(" C:\\\\x.exe")]
+    [InlineData("{905E63B6-C1BF-494E-B29C-65B732D3D21A}\\\\x.exe")]
+    [InlineData("https://exa\\u200Bmple.com")]
+    public async Task Launch_refuses_a_target_the_resolver_would_change_so_the_dialog_shows_what_runs(string target)
+    {
+        var result = await Call(_registry, _services, "system.launch", $"{{\"target\":\"{target}\"}}");
+
+        Assert.False(result!.Value.GetProperty("ok").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("system.sendKeys", "{\"keys\":\"Ctrl+K\"}", true)]
+    [InlineData("system.sendKeys", "{\"keys\":\"Ctrl+K+L\"}", false)]
+    [InlineData("system.sendText", "{\"text\":\"ok\\nok\"}", true)]
+    [InlineData("system.launch", "{\"target\":\"https://example.com/a\"}", true)]
+    [InlineData("system.launch", "{\"target\":\"%TEMP%\\\\a\"}", false)]
+    [InlineData("system.power", "{\"action\":\"lock\"}", true)]
+    [InlineData("system.power", "{\"action\":\"x\"}", false)]
+    public void Precheck_gives_the_refusal_the_handler_would(string action, string args, bool accepted)
+    {
+        var parsed = new Dictionary<string, System.Text.Json.JsonElement>();
+        foreach (var p in System.Text.Json.JsonDocument.Parse(args).RootElement.EnumerateObject()) parsed[p.Name] = p.Value.Clone();
+
+        Assert.Equal(accepted, SystemControlActions.Precheck(action, parsed) is null);
+    }
+
+    [Theory]
+    [InlineData("system.sendKeys", true)]
+    [InlineData("system.sendText", true)]
+    [InlineData("system.power", false)]
+    [InlineData("system.launch", false)]
+    [InlineData("system.launchShortcut", false)]
+    public void Only_key_presses_and_typed_text_can_be_allowed_for_good(string action, bool eligible)
+    {
+        Assert.Equal(eligible, SystemControlActions.IsStandingEligible(action));
     }
 }

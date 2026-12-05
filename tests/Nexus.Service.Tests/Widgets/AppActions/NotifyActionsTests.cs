@@ -57,10 +57,30 @@ public sealed class NotifyActionsTests : IDisposable
 
         Assert.True(result!.Value.GetProperty("ok").GetBoolean());
         var notice = Assert.Single(_shown);
-        Assert.Equal("Notifier: Done", notice.Title);
+        Assert.Equal("App Notifier: Done", notice.Title);
         Assert.Equal("Render finished", notice.Text);
         Assert.False(notice.Urgent);
         Assert.Null(DiagnosticsAlertService.AlertPath(notice.Kind));
+    }
+
+    [Fact]
+    public async Task A_hostile_app_name_is_cleaned_and_capped_and_the_toast_still_starts_with_the_fixed_word()
+    {
+        var id = "com.test.named." + Guid.NewGuid().ToString("N")[..8];
+        var dir = Path.Combine(_root, id);
+        Directory.CreateDirectory(dir);
+        var name = "Nexus\\u202E  Sys\\u200Btem " + new string('x', 200);
+        File.WriteAllText(Path.Combine(dir, "manifest.json"),
+            $$"""{"schema":"nexus.app/1","id":"{{id}}","name":"{{name}}","version":"1.0.0","runtime":"sdk","surfaces":["dashboard"],"sizes":["2x2"]}""");
+        File.WriteAllText(Path.Combine(dir, "widget.mjs"), "export const mount = () => {};");
+
+        await Call(_registry, _services, "notify.show", $"{{\"__appId\":\"{id}\",\"title\":\"Done\"}}");
+
+        var title = Assert.Single(_shown).Title;
+        Assert.StartsWith("App Nexus System ", title);
+        Assert.DoesNotContain('\u202E', title);
+        Assert.DoesNotContain('\u200B', title);
+        Assert.True(title.Length <= "App ".Length + NotifyActions.MaxNameLength + "...: Done".Length);
     }
 
     [Fact]
@@ -88,6 +108,9 @@ public sealed class NotifyActionsTests : IDisposable
     [InlineData("\"title\":\"two\\nlines\"")]
     [InlineData("\"title\":\"ok\",\"body\":7")]
     [InlineData("\"title\":\"ok\",\"body\":\"bell\\u0007\"")]
+    [InlineData("\"title\":\"Nexus\\u200B update\"")]
+    [InlineData("\"title\":\"abc\\u202Edef\"")]
+    [InlineData("\"title\":\"ok\",\"body\":\"a\\u2028b\"")]
     public async Task A_bad_title_or_body_shows_nothing(string args)
     {
         var result = await Call(_registry, _services, "notify.show", $"{{\"__appId\":\"{_appId}\"{(args.Length > 0 ? "," + args : "")}}}");

@@ -706,6 +706,17 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         }
     }
 
+    /// <summary>The tokens <see cref="ParseHotkey"/> reads as a modifier; every other token is a key.</summary>
+    internal static readonly HashSet<string> ModifierTokens = new(StringComparer.Ordinal)
+    {
+        "ctrl", "control", "shift", "alt", "option", "opt", "meta", "cmd", "command", "win", "super",
+    };
+
+    /// <summary>How many tokens of a hotkey string name a key rather than a modifier. <see cref="ParseHotkey"/> keeps the last one, so a caller that must not drop one checks for exactly one.</summary>
+    internal static int KeyTokenCount(string keys) => keys.Split('+')
+        .Select(t => t.Trim().ToLowerInvariant())
+        .Count(t => t.Length > 0 && !ModifierTokens.Contains(t));
+
     /// <summary>Ports deckExecutor.ts's parseHotkey: "ctrl+shift+m" -> a modifier set + a canonical key code.</summary>
     internal static (string Key, bool Ctrl, bool Shift, bool Alt, bool Meta)? ParseHotkey(string keys)
     {

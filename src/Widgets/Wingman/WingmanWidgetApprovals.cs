@@ -56,6 +56,38 @@ public sealed class WingmanWidgetApprovals
             ? State(entry).ApprovedActions.Contains(action, StringComparer.Ordinal)
             : entry.Manifest.Capabilities.Dispatch.Contains(action);
 
+    /// <summary>An app the user's own machine supplied (side-loaded, or written by Wingman), as against one the Marketplace delivered or the bundle shipped.</summary>
+    public static bool IsLocalApp(AppEntry entry) => entry.SideLoaded || entry.Origin == AppOrigin.Wingman;
+
+    /// <summary>
+    /// Whether the user chose "always allow" for this app's key presses and typed text. Only a local app can hold the grant,
+    /// only while its manifest still lists a key action, and it lives in the same record as a Wingman widget's approvals
+    /// so removing the record removes it.
+    /// </summary>
+    public bool InputGranted(AppEntry entry)
+    {
+        if (!IsLocalApp(entry) || !ListsInput(entry)) return false;
+        return _store.Load().WingmanWidgetApprovals.TryGetValue(entry.Id, out var record) && record.StandingInput;
+    }
+
+    /// <summary>Records the grant; false for an app that cannot hold one.</summary>
+    public bool GrantInput(AppEntry entry)
+    {
+        if (!IsLocalApp(entry) || !ListsInput(entry)) return false;
+        if (InputGranted(entry)) return true;
+        Mutate(entry.Id, record => record.StandingInput = true);
+        return true;
+    }
+
+    public void RevokeInput(string appId)
+    {
+        if (!_store.Load().WingmanWidgetApprovals.TryGetValue(appId, out var record) || !record.StandingInput) return;
+        Mutate(appId, r => r.StandingInput = false);
+    }
+
+    private static bool ListsInput(AppEntry entry) =>
+        entry.Manifest.Capabilities.Dispatch.Any(Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible);
+
     /// <summary>Approves the named entries, or every pending one when <paramref name="all"/>. Names the widget does not request are ignored.</summary>
     public void Approve(AppEntry entry, IEnumerable<string>? hosts, IEnumerable<string>? actions, bool all)
     {
@@ -91,6 +123,7 @@ public sealed class WingmanWidgetApprovals
         {
             record.Hosts.RemoveAll(h => !requestedHosts.Contains(h, StringComparer.Ordinal));
             record.Actions.RemoveAll(a => !requestedActions.Contains(a, StringComparer.Ordinal));
+            if (!requestedActions.Any(Nexus.Service.Widgets.AppActions.SystemControlActions.IsStandingEligible)) record.StandingInput = false;
         });
     }
 
@@ -109,7 +142,7 @@ public sealed class WingmanWidgetApprovals
                 s.WingmanWidgetApprovals[id] = record;
             }
             change(record);
-            if (record.Hosts.Count == 0 && record.Actions.Count == 0) s.WingmanWidgetApprovals.Remove(id);
+            if (record.Hosts.Count == 0 && record.Actions.Count == 0 && !record.StandingInput) s.WingmanWidgetApprovals.Remove(id);
         });
 
     private static List<string> Distinct(IEnumerable<string> source, Func<string, string> normalize) =>

@@ -27,6 +27,19 @@ public sealed class AppConfirmRequest
     public string AppId { get; set; } = "";
     public string Action { get; set; } = "";
     public Dictionary<string, JsonElement>? Args { get; set; }
+    /// <summary>The user ticked "always allow" in the dialog. Honored only for key presses and typed text of a local app.</summary>
+    public bool Remember { get; set; }
+}
+
+/// <summary>What the host learns before it asks the user: whether the call would be refused, and whether a standing grant already covers it.</summary>
+public sealed class AppConfirmCheckResponse
+{
+    public bool Ok { get; set; }
+    public string? Error { get; set; }
+    /// <summary>The user already allowed this app's key presses and typed text for good: dispatch needs no token and no dialog.</summary>
+    public bool Standing { get; set; }
+    /// <summary>The dialog may offer "always allow": a local app, and an action that can be allowed once.</summary>
+    public bool CanRemember { get; set; }
 }
 
 public sealed class AppConfirmResponse

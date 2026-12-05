@@ -28,6 +28,65 @@ public static class SystemControlActions
 
     public static readonly IReadOnlyList<string> PowerActions = new[] { "lock", "sleep", "shutdown", "restart", "logout" };
 
+    /// <summary>
+    /// The actions a local app may be allowed once instead of on every call (see <see cref="Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals.InputGranted"/>).
+    /// Power and launching are not on it: each of those asks every time, for every app.
+    /// </summary>
+    public static bool IsStandingEligible(string action) => action is "system.sendKeys" or "system.sendText";
+
+    private const string KeysRefusal = "keys must name one key with optional Ctrl, Shift, Alt or Meta, joined by +, such as Ctrl+Shift+K";
+    private const string TargetRefusal = "target must be a local path or an http, https or steam game URI";
+
+    public static string? CheckLaunchTarget(string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target) || target.Length > MaxTargetLength || target.Any(char.IsControl) || HasInvisibleFormat(target))
+        {
+            return TargetRefusal;
+        }
+        // The dialog shows the target as written and the launch resolves it, so a target the resolver would change is refused
+        // rather than shown as something other than what runs.
+        if (target.Contains('%') || target.StartsWith('{') || !string.Equals(Nexus.Service.Activity.ShortcutTargets.Normalize(target), target, StringComparison.Ordinal))
+        {
+            return "target must be written out in full: no environment variables, known-folder prefixes, quotes or surrounding spaces";
+        }
+        return null;
+    }
+
+    public static string? CheckShortcutId(string? id) =>
+        string.IsNullOrWhiteSpace(id) || id.Length > MaxTargetLength || id.Any(char.IsControl) || HasInvisibleFormat(id)
+            ? "id must be a shortcut id from system.shortcuts"
+            : null;
+
+    /// <summary>Exactly one key, with any modifiers: a combination of several keys would run as only the last of them.</summary>
+    public static string? CheckKeys(string? keys) =>
+        string.IsNullOrWhiteSpace(keys) || keys.Length > MaxKeysLength || HasInvisibleFormat(keys)
+            || DeckActionExecutor.KeyTokenCount(keys) != 1 || DeckActionExecutor.ParseHotkey(keys) is null
+            ? KeysRefusal
+            : null;
+
+    public static string? CheckText(string? text)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length > MaxTextLength)
+        {
+            return $"text must be 1 to {MaxTextLength} characters";
+        }
+        // Line breaks and tabs are typed text; any other control character, and any character a dialog could not show, is not.
+        return text.Any(c => char.IsControl(c) && c is not ('\n' or '\r' or '\t')) || HasInvisibleFormat(text)
+            ? "text must not hold control characters or invisible formatting characters"
+            : null;
+    }
+
+    /// <summary>The refusal the handler of a confirm-gated action would give for these arguments, or null. The confirm routes ask it first, so the user is never asked about a call that would be refused.</summary>
+    public static string? Precheck(string action, Dictionary<string, JsonElement>? args) => action switch
+    {
+        "system.power" => Str(args, "action") is { } kind && PowerActions.Contains(kind) ? null : "action must be lock, sleep, shutdown, restart or logout",
+        "system.launchShortcut" => CheckShortcutId(Str(args, "id")),
+        "system.launch" => CheckLaunchTarget(Str(args, "target")),
+        "system.sendKeys" => CheckKeys(Str(args, "keys")),
+        "system.sendText" => CheckText(Str(args, "text")),
+        _ => null,
+    };
+
     public static void RegisterAll(AppActionRegistry registry)
     {
         // Power is reachable from a paired phone's own deck keys, so it carries the phone tier of /system/power/*.
@@ -58,11 +117,11 @@ public static class SystemControlActions
         {
             ct.ThrowIfCancellationRequested();
             var id = Str(args, "id");
-            if (string.IsNullOrWhiteSpace(id) || id.Length > MaxTargetLength)
+            if (CheckShortcutId(id) is { } idError)
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "id must be a shortcut id from system.shortcuts"));
+                return Task.FromResult<JsonElement?>(Ack(false, idError));
             }
-            var launched = services.GetRequiredService<SystemActions>().LaunchShortcut(id);
+            var launched = services.GetRequiredService<SystemActions>().LaunchShortcut(id!);
             return Task.FromResult<JsonElement?>(launched ? Ack(true, applied: id) : Ack(false, "shortcut not found"));
         }, AppActionTier.Phone, confirm: true);
 
@@ -71,11 +130,11 @@ public static class SystemControlActions
         {
             ct.ThrowIfCancellationRequested();
             var target = Str(args, "target");
-            if (string.IsNullOrWhiteSpace(target) || target.Length > MaxTargetLength || target.Any(char.IsControl))
+            if (CheckLaunchTarget(target) is { } targetError)
             {
-                return Ack(false, "target must be a local path or an http, https or steam game URI");
+                return Ack(false, targetError);
             }
-            var response = await services.GetRequiredService<SystemActions>().LaunchDirectTargetAsync(target).ConfigureAwait(false);
+            var response = await services.GetRequiredService<SystemActions>().LaunchDirectTargetAsync(target!).ConfigureAwait(false);
             return response.Error ? Ack(false, response.Msg) : Ack(true);
         }, AppActionTier.DesktopOnly, confirm: true);
 
@@ -83,10 +142,11 @@ public static class SystemControlActions
         {
             ct.ThrowIfCancellationRequested();
             var keys = Str(args, "keys");
-            if (string.IsNullOrWhiteSpace(keys) || keys.Length > MaxKeysLength || DeckActionExecutor.ParseHotkey(keys) is not { } parsed)
+            if (CheckKeys(keys) is { } keysError)
             {
-                return Ack(false, "keys must name one key with optional Ctrl, Shift, Alt or Meta, joined by +, such as Ctrl+Shift+K");
+                return Ack(false, keysError);
             }
+            var parsed = DeckActionExecutor.ParseHotkey(keys!)!.Value;
             var response = await services.GetRequiredService<SystemActions>().SendKeysAsync(new SendKeysBody
             {
                 Key = parsed.Key,
@@ -102,11 +162,11 @@ public static class SystemControlActions
         {
             ct.ThrowIfCancellationRequested();
             var text = Str(args, "text");
-            if (string.IsNullOrEmpty(text) || text.Length > MaxTextLength)
+            if (CheckText(text) is { } textError)
             {
-                return Ack(false, $"text must be 1 to {MaxTextLength} characters");
+                return Ack(false, textError);
             }
-            var response = await services.GetRequiredService<SystemActions>().SendTextAsync(text).ConfigureAwait(false);
+            var response = await services.GetRequiredService<SystemActions>().SendTextAsync(text!).ConfigureAwait(false);
             return response.Error ? Ack(false, response.Msg) : Ack(true);
         }, AppActionTier.DesktopOnly, confirm: true);
     }
