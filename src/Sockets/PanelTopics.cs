@@ -297,6 +297,18 @@ public static class PanelTopics
         _ = hub.BroadcastTopicAsync(WingmanWidgets, env);
     }
 
+    public const string WingmanConfirm = "wingman/confirm";
+
+    /// <summary>A Wingman confirm prompt opened or closed; subscribers refetch GET /wingman/confirm.</summary>
+    public static void BroadcastWingmanConfirm(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(WingmanConfirm))
+            return;
+        var frame = new Nexus.Service.Wingman.WingmanConfirmChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(WingmanConfirm, frame, AppJsonContext.Default.WingmanConfirmChangedFrame);
+        _ = hub.BroadcastTopicAsync(WingmanConfirm, env);
+    }
+
     public static void BroadcastCooling(MultiplexHub hub)
     {
         if (!hub.TopicHasSubscribers(Cooling))

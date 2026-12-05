@@ -96,6 +96,14 @@ public sealed class McpStopLightingResult
     public bool Stopped { get; set; }
 }
 
+/// <summary>Payload for the end_process MCP tool.</summary>
+public sealed class McpEndProcessResult
+{
+    public string Name { get; set; } = "";
+    public int Ended { get; set; }
+    public int Failed { get; set; }
+}
+
 /// <summary>Payload for the list_profiles MCP tool.</summary>
 public sealed class McpProfileListResult
 {

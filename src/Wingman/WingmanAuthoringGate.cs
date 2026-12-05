@@ -64,6 +64,13 @@ public sealed class WingmanAuthoringGate
     }
 }
 
+/// <summary>Marks an MCP tool that only Wingman's own scope may list or call, never an external MCP client.</summary>
+public interface IWingmanOnlyTool : IMcpTool
+{
+    /// <summary>Whether an HTTP caller presenting <paramref name="jobToken"/> may see and call the tool.</summary>
+    bool AcceptsToken(string? jobToken);
+}
+
 /// <summary>Marks an MCP tool that exists only for a provider with authoring support, and only on the Wingman scope.</summary>
 public interface IWingmanAuthoringTool : IMcpTool
 {
