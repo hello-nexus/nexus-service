@@ -425,8 +425,7 @@ public partial class Slv3HubTests
         AssertWindowRestartsAfterStall(hub, tx, clock);
     }
 
-    [Fact]
-    public void A_bind_resend_goes_out_only_while_the_chain_still_reports_the_record_that_passed_the_gate()
+    private static (Slv3Hub Hub, FakeTxTransport Tx, SimulatedFan Fan, ManualClock Clock) MidBurst()
     {
         var (hub, _, tx, fan, _, clock) = Stranded(Ours, 1, Slv3Protocol.DefaultChannel);
         fan.IgnoresBind = true;
@@ -436,17 +435,63 @@ public partial class Slv3HubTests
         ElapseWindowHeard(hub, clock);
         Ticks(hub, 1);
         Assert.Single(AllBindFrames(tx));
+        tx.SentFrames.Clear();
+        return (hub, tx, fan, clock);
+    }
+
+    [Fact]
+    public void One_odd_poll_mid_burst_pauses_the_resend_and_the_burst_resumes_on_the_gated_record()
+    {
+        var (hub, tx, fan, _) = MidBurst();
 
         fan.RxType = 9;
-        fan.Channel = 208;
-        tx.SentFrames.Clear();
-        Ticks(hub, 2);
-        Assert.Empty(AllBindFrames(tx));
-
-        fan.RxType = 7;
-        fan.Channel = Slv3Protocol.DefaultChannel;
         Ticks(hub, 1);
         Assert.Empty(AllBindFrames(tx));
+        fan.RxType = 7;
+        Ticks(hub, 1);
+
+        Assert.Single(AllBindFrames(tx));
+        Assert.All(AllBindFrames(tx), f => Assert.Equal(7, f[3]));
+    }
+
+    [Fact]
+    public void A_run_of_differing_polls_mid_burst_sends_the_chain_back_through_the_full_gate()
+    {
+        var (hub, tx, fan, clock) = MidBurst();
+
+        fan.RxType = 9;
+        Ticks(hub, Slv3Hub.BindMismatchPollsBeforeSend);
+        Assert.Empty(AllBindFrames(tx));
+        Ticks(hub, 2);
+        Assert.Empty(AllBindFrames(tx));
+        ElapseWindowHeard(hub, clock);
+        Assert.Empty(AllBindFrames(tx));
+        Ticks(hub, 1);
+
+        Assert.NotEmpty(AllBindFrames(tx));
+        Assert.All(AllBindFrames(tx), f => Assert.Equal(9, f[3]));
+    }
+
+    [Fact]
+    public void A_chain_heard_every_three_point_two_seconds_with_a_steady_mismatch_is_bound_once_the_window_is_satisfied()
+    {
+        var (hub, _, tx, fan, _, clock) = Stranded(Ours, 1, Slv3Protocol.DefaultChannel);
+        fan.IgnoresBind = true;
+        Ticks(hub, 3);
+        tx.SentFrames.Clear();
+
+        fan.RxType = 7;
+        long elapsed = 0;
+        Ticks(hub, 1);
+        while (elapsed < Slv3Hub.BindMismatchWindowMs)
+        {
+            Assert.Empty(AllBindFrames(tx));
+            clock.AdvanceMs(3_200);
+            elapsed += 3_200;
+            Ticks(hub, 1);
+        }
+
+        Assert.NotEmpty(AllBindFrames(tx));
     }
 
     [Fact]

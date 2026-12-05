@@ -517,8 +517,8 @@ public sealed partial class Slv3Hub : IDisposable
     internal const int BindMismatchPollsBeforeSend = 3;
     // The polls must also span this long: poll cadence is a few per second, so the poll count alone is under a second and a flip that lasts a few polls after a stall still got bound.
     internal const long BindMismatchWindowMs = 10_000;
-    // The window measures time the chain was heard, so a stretch with no heard poll for longer than this (a busy spell, a failure run, an RX reopen) restarts it instead of counting as persistence.
-    internal const long BindMismatchMaxGapMs = 3_000;
+    // Bumped when a stall starts or ends (busy spell, GetDev failure, RX reopen). A mismatch window that spans a bump is not persistence, so it restarts.
+    private long _stallEpoch;
     private const long ImplausibleRecordLogIntervalMs = 60_000;
     private long _nextImplausibleRecordLogMs;
     // Bind frames sent at poll cadence before resends back off, so a record the chain never corrects cannot be spammed.
@@ -1903,7 +1903,7 @@ public sealed partial class Slv3Hub : IDisposable
 
     private static string ReportedRecord(Slv3DeviceRecord record) => $"{Convert.ToHexString(record.MasterMac)}/{record.RxType}/{record.Channel}";
 
-    private void NoteHeardLocked(BindIntent intent) => intent.LastHeardMs = _nowMs();
+    private void NoteHeardLocked(BindIntent intent) => intent.LastHeardEpoch = _stallEpoch;
 
     private static void ResetMismatchLocked(BindIntent intent)
     {
@@ -1959,7 +1959,7 @@ public sealed partial class Slv3Hub : IDisposable
             intent.Sends = 0;
             intent.NextSendMs = 0;
             intent.Confirmed = true;
-            intent.GatedRecord = null;
+            intent.GatedReported = null;
             intent.Manual = false;
             if (!_lockBound)
             {
@@ -1969,21 +1969,25 @@ public sealed partial class Slv3Hub : IDisposable
         }
         if (!intent.Manual)
         {
-            if (!intent.Confirmed && intent.GatedRecord is { } gated)
+            if (!intent.Confirmed && intent.GatedReported is not null)
             {
-                // A resend repeats the bind that passed the gate, and only from a poll that heard the chain still reporting that record. A different record sends the chain back through the gate.
-                if (!_knownChains.TryGetValue(key, out var resendHeard) || resendHeard.Poll != _devicePolls)
+                // A resend goes out only from a poll that heard the chain still reporting the record that passed the gate. A differing poll pauses it; a run of them as long as the gate's own sends the chain back through the gate.
+                if (!_knownChains.TryGetValue(key, out var resendHeard) || resendHeard.Poll != _devicePolls || intent.CountedPoll == _devicePolls)
                 {
                     return;
                 }
+                intent.CountedPoll = _devicePolls;
                 if (ReportedRecord(record) != intent.GatedReported)
                 {
-                    intent.Confirmed = true;
-                    intent.GatedRecord = null;
-                    ResetMismatchLocked(intent);
+                    if (++intent.DifferingStreak >= BindMismatchPollsBeforeSend)
+                    {
+                        intent.Confirmed = true;
+                        intent.GatedReported = null;
+                        ResetMismatchLocked(intent);
+                    }
                     return;
                 }
-                record = gated;
+                intent.DifferingStreak = 0;
             }
             if (intent.Confirmed)
             {
@@ -1998,7 +2002,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 intent.CountedPoll = _devicePolls;
                 intent.MatchStreak = 0;
-                if (intent.MismatchRecord is not null && _nowMs() - intent.LastHeardMs > BindMismatchMaxGapMs)
+                if (intent.MismatchRecord is not null && intent.LastHeardEpoch != _stallEpoch)
                 {
                     ResetMismatchLocked(intent);
                 }
@@ -2078,10 +2082,9 @@ public sealed partial class Slv3Hub : IDisposable
         intent.NoSlotLogged = false;
         SendBindFrameLocked(record, intent.TargetRx, unbind: false);
         NoteSendLocked(key, intent, "bind", record);
-        if (!intent.Manual && intent.GatedRecord is null)
+        if (!intent.Manual)
         {
-            intent.GatedRecord = record;
-            intent.GatedReported = ReportedRecord(record);
+            intent.GatedReported ??= ReportedRecord(record);
         }
         intent.Confirmed = false;
         intent.MismatchPolls = 0;
@@ -3163,6 +3166,7 @@ public sealed partial class Slv3Hub : IDisposable
 
     private void BeginRxBusySpellLocked(long nowMs, byte[] reply)
     {
+        _stallEpoch++;
         _firstBusyReply = reply;
         Volatile.Write(ref _rxBusySinceMs, nowMs);
         _rxBusySpellLogged = false;
@@ -3200,6 +3204,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return;
         }
+        _stallEpoch++;
         var nowMs = _nowMs();
         // Reverts during a spell are invisible, so a spell long enough to ease the TX ends with every window re-uploaded.
         if (replay && nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
@@ -3221,6 +3226,7 @@ public sealed partial class Slv3Hub : IDisposable
     private bool HandleGetDevFailureLocked()
     {
         AgeChainsLocked(_nowMs());
+        _stallEpoch++;
         _rxFailStreak++;
         if (_rxFailStreak < RxFailStreakForReset)
         {
@@ -4720,9 +4726,8 @@ public sealed partial class Slv3Hub : IDisposable
         public int DifferingStreak;
         public int MatchStreak;
         public long MatchCountedPoll = -1;
-        public long LastHeardMs;
-        // The record that passed the gate for a bind in flight, and its reported form; resends use it and only from a poll that still reports it.
-        public Slv3DeviceRecord? GatedRecord;
+        public long LastHeardEpoch;
+        // The reported record that passed the gate for a bind in flight; resends go out only from a poll that still reports it.
         public string? GatedReported;
         public long NextSendMs;
         public long StartedMs;
