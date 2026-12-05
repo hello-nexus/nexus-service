@@ -85,6 +85,68 @@ public sealed class AuthMiddlewareIntegrationTests : IClassFixture<NexusAppFacto
         Assert.Equal(StatusCodes.Status200OK, ctx.Response.StatusCode);
     }
 
+    // ── Credential and pairing-state responses must not be cached by the client ──
+
+    [Theory]
+    [InlineData("GET", "/pair")]
+    [InlineData("GET", "/ping")]
+    [InlineData("GET", "/ready")]
+    [InlineData("GET", "/pair/")]
+    [InlineData("POST", "/panel/devices")]
+    [InlineData("GET", "/panel/devices")]
+    public async Task Credential_and_pairing_state_responses_are_no_store(string method, string path)
+    {
+        // The tunnel port runs this same pipeline (loopback remote via adb reverse), so a loopback request covers it.
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = method;
+            c.Request.Path = path;
+            c.Connection.RemoteIpAddress = IPAddress.Loopback;
+        });
+
+        Assert.Contains("no-store", ctx.Response.Headers.CacheControl.ToString());
+    }
+
+    [Fact]
+    public async Task Pair_from_lan_refusal_is_no_store()
+    {
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = "GET";
+            c.Request.Path = "/pair";
+            c.Connection.RemoteIpAddress = IPAddress.Parse("192.168.1.50");
+        });
+
+        Assert.Contains("no-store", ctx.Response.Headers.CacheControl.ToString());
+    }
+
+    [Fact]
+    public async Task Pair_response_sends_pragma_no_cache()
+    {
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = "GET";
+            c.Request.Path = "/pair";
+            c.Connection.RemoteIpAddress = IPAddress.Loopback;
+        });
+
+        Assert.Equal("no-cache", ctx.Response.Headers.Pragma.ToString());
+    }
+
+    [Fact]
+    public async Task Routes_that_set_their_own_cache_control_are_not_overridden()
+    {
+        // /hardware/profile is public and outside the no-store set; it must keep whatever the route sends.
+        var ctx = await _factory.Server.SendAsync(c =>
+        {
+            c.Request.Method = "GET";
+            c.Request.Path = "/hardware/profile";
+            c.Connection.RemoteIpAddress = IPAddress.Loopback;
+        });
+
+        Assert.DoesNotContain("no-store", ctx.Response.Headers.CacheControl.ToString());
+    }
+
     // ── LocalhostOnly route: 404 from LAN, token still required on loopback ───
 
     [Fact]

@@ -10,6 +10,10 @@ internal static class SecurityHeadersMiddleware
     private static readonly HashSet<string> NoCacheShellPaths =
         new(StringComparer.OrdinalIgnoreCase) { "/", "/index.html", "/sw.js", "/manifest.webmanifest", "/panel-phone.webmanifest" };
 
+    // Pairing and liveness answers (token, pairing state): a client HTTP cache (OkHttp in the Q60 WebView host) must never replay them.
+    private static readonly HashSet<string> NoStoreApiPaths =
+        new(StringComparer.OrdinalIgnoreCase) { "/pair", "/ping", "/ready" };
+
     // CSP: applied to HTML responses (the panel SPA + any /panel/* shell).
     // Module workers inherit their creator document's CSP, so a policy here
     // also gates `import()` calls inside Tier 2 widget workers - blocking
@@ -91,6 +95,12 @@ internal static class SecurityHeadersMiddleware
                     ctx.Response.Headers.CacheControl = "no-store, no-cache, max-age=0, must-revalidate";
                     ctx.Response.Headers.Pragma = "no-cache";
                     ctx.Response.Headers.Expires = "0";
+                }
+
+                if (!noCacheShell && NoStoreApiPaths.Contains(path.Length > 1 ? path.TrimEnd('/') : path))
+                {
+                    ctx.Response.Headers.CacheControl = "no-store";
+                    ctx.Response.Headers.Pragma = "no-cache";
                 }
 
                 var contentType = ctx.Response.ContentType ?? string.Empty;
