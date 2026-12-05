@@ -2857,6 +2857,8 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService<Nexus.Service.Store.StoreAppUpdater>();
         services.AddHostedService<Nexus.Service.Store.StoreRevocationWatcher>();
         services.AddSingleton<Nexus.Service.Widgets.AppCodeSessionService>();
+        services.AddSingleton<Nexus.Service.Widgets.AppActions.ProfileSwitcher>();
+        services.AddScoped<Nexus.Service.Widgets.AppDispatchFollowUp>();
         services.AddSingleton<Nexus.Service.Widgets.AppActionRegistry>(sp =>
         {
             var registry = new Nexus.Service.Widgets.AppActionRegistry();
@@ -2870,6 +2872,7 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.LightingActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.LightingEffectActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.AudioActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.ProfileActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.AppInstallActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.SystemSpecsActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.DeviceListActions.RegisterAll(registry);

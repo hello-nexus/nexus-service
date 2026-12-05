@@ -66,6 +66,15 @@ public sealed class WidgetRenderRoutesIntegrationTests : IClassFixture<NexusAppF
     [InlineData("lighting.setEffect")]
     [InlineData("lighting.applyPreset")]
     [InlineData("displays.setBrightness")]
+    [InlineData("cooling.setFanSpeed")]
+    [InlineData("cooling.releaseFan")]
+    [InlineData("cooling.applyProfile")]
+    [InlineData("cooling.applyPreset")]
+    [InlineData("profiles.switch")]
+    [InlineData("audio.setAppVolume")]
+    [InlineData("audio.setAppMute")]
+    [InlineData("audio.setDefaultOutput")]
+    [InlineData("audio.setDefaultInput")]
     [InlineData("some.future.write")]
     public async Task A_tagged_write_never_runs_even_when_its_capture_is_no_longer_registered(string action)
     {
@@ -80,10 +89,18 @@ public sealed class WidgetRenderRoutesIntegrationTests : IClassFixture<NexusAppF
     {
         var media = await Dispatch("media.nowPlaying", "a-capture-that-ended");
         var specs = await Dispatch("system.specs", "a-capture-that-ended");
+        var mixer = await Dispatch("audio.mixer", "a-capture-that-ended");
+        var presets = await Dispatch("cooling.presets", "a-capture-that-ended");
+        var profiles = await Dispatch("profiles.list", "a-capture-that-ended");
+        var devices = await Dispatch("audio.devices", "a-capture-that-ended");
 
         Assert.Equal("Sample Song", media.GetProperty("result").GetProperty("song").GetProperty("title").GetString());
         Assert.StartsWith("data:image/png;base64,", media.GetProperty("result").GetProperty("albumArt").GetString());
         Assert.Equal("SAMPLE-0000", specs.GetProperty("result").GetProperty("serial").GetString());
+        Assert.Equal("Sample Music", mixer.GetProperty("result").GetProperty("sessions")[0].GetProperty("name").GetString());
+        Assert.Equal("Sample Quiet", presets.GetProperty("result").GetProperty("presets")[0].GetProperty("name").GetString());
+        Assert.Equal("Sample Main", profiles.GetProperty("result").GetProperty("profiles")[0].GetProperty("name").GetString());
+        Assert.Equal("Sample Speakers", devices.GetProperty("result").GetProperty("outputs")[0].GetProperty("name").GetString());
     }
 
     [Theory]
@@ -92,6 +109,7 @@ public sealed class WidgetRenderRoutesIntegrationTests : IClassFixture<NexusAppF
     [InlineData("audio.mic")]
     [InlineData("lighting.effects")]
     [InlineData("lighting.presets")]
+    [InlineData("cooling.profiles")]
     public async Task A_tagged_harmless_read_goes_on_to_the_normal_checks(string action)
     {
         var body = await Dispatch(action, "a-capture-that-ended");

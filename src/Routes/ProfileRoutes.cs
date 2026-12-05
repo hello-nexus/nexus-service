@@ -17,6 +17,18 @@ namespace Nexus.Service.Routes;
 
 public static class ProfileRoutes
 {
+    /// <summary>
+    /// Switches the active profile and tells every open view. A switch swaps the entire prefs block,
+    /// so everyone refetches via the broadcasts. The switch route and the app action share this.
+    /// </summary>
+    public static void SwitchAndAnnounce(ProfileManager pm, MultiplexHub hub, string id)
+    {
+        pm.SwitchProfile(id);
+        PanelTopics.BroadcastPrefs(hub);
+        PanelTopics.BroadcastLighting(hub);
+        PanelTopics.BroadcastCooling(hub);
+    }
+
     public static void MapProfileEndpoints(this WebApplication app)
     {
         app.MapGet("/profiles", (ProfileManager pm) =>
@@ -55,7 +67,7 @@ public static class ProfileRoutes
         {
             try
             {
-                pm.SwitchProfile(id);
+                SwitchAndAnnounce(pm, hub, id);
                 var s = store.Load();
                 var prefs = new Preferences
                 {
@@ -79,10 +91,6 @@ public static class ProfileRoutes
                     },
                     Diagnostics = s.Diagnostics,
                 };
-                // Profile switches swap the entire prefs block - everyone refetches via the broadcast.
-                PanelTopics.BroadcastPrefs(hub);
-                PanelTopics.BroadcastLighting(hub);
-                PanelTopics.BroadcastCooling(hub);
                 return Results.Ok(new SwitchProfileResponse { Switched = id, Prefs = prefs });
             }
             catch (KeyNotFoundException)

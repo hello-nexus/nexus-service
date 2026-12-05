@@ -145,6 +145,14 @@ public sealed class CurveEngine : BackgroundService
     public int GetInterval() => _intervalMs;
     public void SetInterval(int ms) => _intervalMs = Math.Max(500, ms);
 
+    /// <summary>
+    /// A caller wrote this channel's duty outside the engine (the manual speed route, an app).
+    /// The engine's own record of what it last wrote is stale, and a guard override that equals
+    /// that record would be skipped as already applied, leaving the caller's duty on the fan
+    /// for the whole trip. Forgetting it makes the next tick assert the guard's duty again.
+    /// </summary>
+    public void NoteExternalWrite(string channelId) => ForgetWrite(channelId);
+
     /// <summary>Makes the next tick replay the stored manual duty of each id
     /// through the normal path (feature gate, thermal guard, clamps), for a
     /// caller that just rewrote those duties.</summary>
@@ -267,14 +275,103 @@ public sealed class CurveEngine : BackgroundService
 
     internal void Tick()
     {
+        // Held for the whole tick, so a manual write from outside (see TryRunExclusiveAsync) sees either the
+        // plan of the previous tick or this one, never a plan being built, and its stored duty is in
+        // place before the guard pass reads it.
+        _externalGate.Wait();
+        Volatile.Write(ref _gateHeldSince, Clock());
         try
         {
-            TickCore();
+            try
+            {
+                TickCore();
+            }
+            finally
+            {
+                _guard.CommitFloorApplied();
+            }
         }
         finally
         {
-            _guard.CommitFloorApplied();
+            Volatile.Write(ref _gateHeldSince, NotHeld);
+            _externalGate.Release();
         }
+    }
+
+    // The plan the current tick built; None while a tick has not reached the guard or the guard is off.
+    private GuardPlan _livePlan = GuardPlan.None;
+    // A semaphore, not a monitor: an outside write waits for it with await, so a stalled tick holds no thread of the web server.
+    private readonly SemaphoreSlim _externalGate = new(1, 1);
+    private const long NotHeld = long.MinValue;
+    // When the current holder took the gate; a stall is a holder past the stall limit, not a watchdog flag that outlives it.
+    private long _gateHeldSince = NotHeld;
+
+    /// <summary>How long an outside manual write waits for a tick in progress before it gives up: the longest a healthy tick can run, since the watchdog treats a longer one as a stall.</summary>
+    public int ExternalWriteWaitMs { get; init; } = (int)ThermalGuardController.EngineStallLimitMs;
+
+    /// <summary>
+    /// Runs a manual fan write from outside the engine with the tick paused, so the write, the stored
+    /// duty it leaves and the guard's next pass cannot interleave. It waits asynchronously for a tick in
+    /// progress, at most <see cref="ExternalWriteWaitMs"/>, and not at all while the watchdog reports the
+    /// engine stalled and a holder has kept the gate past the stall limit: waiting on it would gain nothing.
+    /// Returns false, with nothing run, when the gate was not obtained.
+    /// </summary>
+    public async Task<(bool Entered, T Result)> TryRunExclusiveAsync<T>(Func<T> body)
+    {
+        // The watchdog flag stays up while latched or on stale readings with ticks running normally, so it alone never skips the wait.
+        var heldSince = Volatile.Read(ref _gateHeldSince);
+        var stuck = heldSince != NotHeld && Clock() - heldSince >= ThermalGuardController.EngineStallLimitMs && _guard.EngineStalled;
+        var wait = stuck ? 0 : ExternalWriteWaitMs;
+        if (!await _externalGate.WaitAsync(wait).ConfigureAwait(false))
+        {
+            return (false, default!);
+        }
+        Volatile.Write(ref _gateHeldSince, Clock());
+        try
+        {
+            return (true, body());
+        }
+        finally
+        {
+            Volatile.Write(ref _gateHeldSince, NotHeld);
+            _externalGate.Release();
+        }
+    }
+
+    /// <summary>The duty the guard allows a manual write to this channel (null: it forbids writing it); call inside the exclusive gate.</summary>
+    public int? GuardedDuty(string channelId, int duty, FanChannel? channel)
+    {
+        if (!_store.Load().Cooling.ThermalGuardEnabled)
+        {
+            return duty;
+        }
+        var plan = _livePlan;
+        if (channel?.IsGpu == true || plan.GpuBlocked.Contains(channelId) || plan.GpuForced.Contains(channelId))
+        {
+            return plan.Apply(channelId, duty);
+        }
+        if (_guard.CoolingModeHolds(channelId))
+        {
+            return CoolingSafety.MaxDuty;
+        }
+        if (channel is null)
+        {
+            return duty;
+        }
+        return plan.Eligible.Contains(channelId) ? plan.Apply(channelId, duty) : Math.Max(duty, plan.Output.FloorDuty);
+    }
+
+    internal void SetLivePlanForTest(GuardPlan plan) => _livePlan = plan;
+
+    /// <summary>
+    /// Records that the guard's duty, not the user's, is on this channel: the write is not repeated
+    /// next tick, and the stored manual duty is put back once the guard stops overriding.
+    /// Call inside the exclusive gate.
+    /// </summary>
+    public void NoteGuardHolding(string channelId, int duty)
+    {
+        _guardOverriddenManual.Add(channelId);
+        lock (_lastWrite) { _lastWrite[channelId] = (duty, Clock()); }
     }
 
     private void TickCore()
@@ -289,6 +386,7 @@ public sealed class CurveEngine : BackgroundService
             _guardDrivenOrphans.Clear();
             _guardDrivenHardware.Clear();
             _guardPendingRelease.Clear();
+            _livePlan = GuardPlan.None;
             return;
         }
 
@@ -350,6 +448,7 @@ public sealed class CurveEngine : BackgroundService
             ReleaseWatchdogHardware();
             _guard.NotifyIdle();
             ForgetWritesNotOwned(null);
+            _livePlan = GuardPlan.None;
             return;
         }
 
@@ -402,6 +501,9 @@ public sealed class CurveEngine : BackgroundService
             ReleaseWatchdogHardware();
         }
         var activePlan = plan;
+        // What this tick runs with, a failed evaluation included. Ticks that return before here leave the
+        // previous plan in force: it is what the guard is still doing while readings are stale.
+        _livePlan = activePlan;
         Isolated("guard side effects", () => ApplyPlanSideEffects(activePlan));
 
         Isolated("uncontrolled release", () => ReleaseUncontrolledOnAppearance(settings, present));

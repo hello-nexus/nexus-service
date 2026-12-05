@@ -33,6 +33,12 @@ public static class PanelTopics
     /// frame would turn every peak sample into an HTTP GET.
     /// </summary>
     public const string AudioMixer = "audio/mixer";
+    /// <summary>
+    /// A ping when the per-app mixer's strips, levels or mute states change, with no meter peaks. Unlike
+    /// <see cref="AudioMixer"/>, subscribing does not raise the helper's sampling rate, so a subscriber
+    /// that is not looking at a meter costs nothing while nothing changes.
+    /// </summary>
+    public const string AudioSessions = "audio/sessions";
     /// <summary>Spectrum / beat snapshots for client-rendered audio shaders; subscribing also demands capture (LightingProvider.SetAudioCaptureDemand).</summary>
     public const string Audio = "audio";
     /// <summary>
@@ -286,6 +292,15 @@ public static class PanelTopics
         var frame = new CoolingChangedFrame { Revision = Now() };
         var env = WsEnvelope.Build(Cooling, frame, AppJsonContext.Default.CoolingChangedFrame);
         _ = hub.BroadcastTopicAsync(Cooling, env);
+    }
+
+    public static void BroadcastAudioSessions(MultiplexHub hub)
+    {
+        if (!hub.TopicHasSubscribers(AudioSessions))
+            return;
+        var frame = new VolumeChangedFrame { Revision = Now() };
+        var env = WsEnvelope.Build(AudioSessions, frame, AppJsonContext.Default.VolumeChangedFrame);
+        _ = hub.BroadcastTopicAsync(AudioSessions, env);
     }
 
     public static void BroadcastVolume(MultiplexHub hub)

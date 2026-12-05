@@ -35,6 +35,7 @@
       "displays.panelVariant",
       "devices.list",
       "cooling.state",
+      "cooling.profiles",
       "lighting.state",
       "lighting.brightness",
       "lighting.effects",
@@ -43,6 +44,81 @@
       "audio.mic"
     ],
     "standIns": {
+      "cooling.presets": {
+        "presets": [
+          {
+            "id": "sample-quiet",
+            "name": "Sample Quiet",
+            "mode": "silent"
+          },
+          {
+            "id": "sample-fast",
+            "name": "Sample Fast",
+            "mode": "turbo"
+          }
+        ],
+        "activeId": "sample-quiet"
+      },
+      "profiles.list": {
+        "profiles": [
+          {
+            "id": "sample-main",
+            "name": "Sample Main"
+          },
+          {
+            "id": "sample-work",
+            "name": "Sample Work"
+          }
+        ],
+        "activeId": "sample-main"
+      },
+      "audio.devices": {
+        "outputs": [
+          {
+            "id": "sample-speakers",
+            "name": "Sample Speakers",
+            "isDefault": true
+          },
+          {
+            "id": "sample-headset",
+            "name": "Sample Headset",
+            "isDefault": false
+          }
+        ],
+        "inputs": [
+          {
+            "id": "sample-mic",
+            "name": "Sample Microphone",
+            "isDefault": true
+          }
+        ]
+      },
+      "audio.mixer": {
+        "supported": true,
+        "sessions": [
+          {
+            "id": "sample-music",
+            "name": "Sample Music",
+            "volume": 0.8,
+            "muted": false,
+            "active": true
+          },
+          {
+            "id": "sample-chat",
+            "name": "Sample Chat",
+            "volume": 0.5,
+            "muted": false,
+            "active": true
+          },
+          {
+            "id": "sample-game",
+            "name": "Sample Game",
+            "volume": 0.3,
+            "muted": true,
+            "active": false
+          }
+        ]
+      },
       "system.specs": {
         "manufacturer": "Sample Co",
         "model": "Sample PC",
@@ -168,6 +244,14 @@
     "displays.setBrightness",
     "devices.list",
     "cooling.state",
+    "cooling.profiles",
+    "cooling.applyProfile",
+    "cooling.presets",
+    "cooling.applyPreset",
+    "cooling.setFanSpeed",
+    "cooling.releaseFan",
+    "profiles.list",
+    "profiles.switch",
     "lighting.state",
     "lighting.brightness",
     "lighting.setBrightness",
@@ -185,6 +269,12 @@
     "audio.setMute",
     "audio.mic",
     "audio.setMicMute",
+    "audio.mixer",
+    "audio.setAppVolume",
+    "audio.setAppMute",
+    "audio.devices",
+    "audio.setDefaultOutput",
+    "audio.setDefaultInput",
     "system.specs"
   ],
   "components": [

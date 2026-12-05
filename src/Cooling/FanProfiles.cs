@@ -121,6 +121,20 @@ public static class FanProfiles
     };
 
     /// <summary>
+    /// The canonical built-in profile name for a caller-supplied one, case-insensitive, with "auto"
+    /// read as "off"; null when no built-in profile carries it. The cooling route and the app
+    /// action both resolve through here, so they accept the same names.
+    /// </summary>
+    public static string? ResolveBuiltInName(string? name)
+    {
+        if (string.Equals(name, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return "off";
+        }
+        return GetBuiltInProfiles().Find(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))?.Name;
+    }
+
+    /// <summary>
     /// Apply the named preset. Returns the canonical preset name actually applied.
     /// "auto" is treated as a synonym for "off" for backward compatibility.
     /// </summary>
