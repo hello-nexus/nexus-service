@@ -17,7 +17,7 @@ namespace Nexus.Service.Platform.Linux;
 /// </summary>
 internal static class LinuxHyprlandPanelPlacement
 {
-    /// <summary>Wayland app_id a native Chromium app window gets from the kiosk URL. A Flatpak browser reports its Flatpak app id instead, so it is matched by process ancestry.</summary>
+    /// <summary>Class suffix matched for native Chromium app windows. A Flatpak browser reports its Flatpak app id instead, so it is matched by process ancestry.</summary>
     internal const string ChromiumClassSuffix = "-localhost__panel-Default";
 
     private const int PollAttempts = 40;
@@ -111,7 +111,7 @@ internal static class LinuxHyprlandPanelPlacement
         => $"/dispatch focuswindow address:{address}";
 
     /// <summary>Starts placement, touch binding and reload re-binding; null unless a Hyprland instance answers. Dispose to stop.</summary>
-    internal static IDisposable? Start(string connector, int kioskPid)
+    internal static IDisposable? Start(string connector, Func<int?> kioskPid)
     {
         if (HyprlandIpc.FindSocket() is not { } socketPath)
             return null;
@@ -185,7 +185,7 @@ internal static class LinuxHyprlandPanelPlacement
         }
     }
 
-    internal static async Task<bool> PlaceAsync(Func<string, string?> send, string connector, Func<int, Task> delay, int kioskPid = 0)
+    internal static async Task<bool> PlaceAsync(Func<string, string?> send, string connector, Func<int, Task> delay, Func<int?>? kioskPid = null)
     {
         // Captured before the kiosk maps: a new window takes focus and the move is silent.
         var previousFocus = HyprlandIpc.ParseActiveAddress(send("j/activewindow"));
@@ -196,7 +196,7 @@ internal static class LinuxHyprlandPanelPlacement
         {
             var step = Plan(HyprlandIpc.ParseClients(send("j/clients")), HyprlandIpc.ParseMonitors(send("j/monitors")), connector,
                 skipFullscreen: fullscreenTries >= MaxFullscreenTries,
-                ownsPid: kioskPid > 1 ? pid => KioskPidOwnership.Decide(pid, kioskPid, KioskPidOwnership.ReadParentPid) == KioskPidOwnership.Verdict.Ours : null);
+                ownsPid: kioskPid is null ? null : pid => KioskPidOwnership.Decide(pid, kioskPid(), KioskPidOwnership.ReadParentPid) == KioskPidOwnership.Verdict.Ours);
             switch (step.Kind)
             {
                 case StepKind.Done:

@@ -72,21 +72,83 @@ public class KioskPidOwnershipTests
         => Assert.Null(KioskPidOwnership.ParseParentPid(stat));
 
     [Theory]
-    [InlineData("400", 100, "1")]
-    [InlineData("900", 100, "0")]
-    [InlineData("400", null, "2")]
-    [InlineData("abc", 100, "0")]
-    [InlineData("-5", 100, "0")]
+    [InlineData("400|{w1}", 100, "1")]
+    [InlineData("900|{w1}", 100, "0")]
+    [InlineData("400|{w1}", null, "0")]
+    [InlineData("abc|{w1}", 100, "0")]
+    [InlineData("-5|{w1}", 100, "0")]
+    [InlineData("400", 100, "0")]
+    [InlineData("400|", 100, "0")]
     [InlineData("", 100, "0")]
-    public void ClaimReply_MapsTheScriptsPidToTheWireVerdict(string pidText, int? kiosk, string wire)
-        => Assert.Equal(wire, KioskPidOwnership.Wire(LinuxKWinPanelPlacement.ClaimVerdict(pidText, kiosk, ParentOf)));
+    public void ClaimReply_MapsTheScriptsClaimToTheWireVerdict(string claim, int? kiosk, string wire)
+        => Assert.Equal(wire, KioskPidOwnership.Wire(LinuxKWinPanelPlacement.ClaimVerdict(claim, new KioskWindowLatch(), kiosk, ParentOf)));
 
     [Fact]
-    public void Script_AsksTheServiceBeforeMovingAWindowItDoesNotMatchByClass()
+    public void Latch_OnlyTheFirstWindowOfAKioskProcessIsClaimed()
+    {
+        var latch = new KioskWindowLatch();
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
+        // A link the page opened in a new window, and a browser xdg-open started under the kiosk.
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("popup", 400, 100, ParentOf));
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("other", 500, 100, ParentOf));
+    }
+
+    [Fact]
+    public void Latch_TheOwnedWindowKeepsItsClaimWhenTheScriptReloads()
+    {
+        var latch = new KioskWindowLatch();
+        latch.Claim("app", 400, 100, ParentOf);
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
+    }
+
+    [Fact]
+    public void Latch_ClosingTheOwnedWindowFreesTheNextOne()
+    {
+        var latch = new KioskWindowLatch();
+        latch.Claim("app", 400, 100, ParentOf);
+        latch.Release("popup");
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("popup", 400, 100, ParentOf));
+        latch.Release("app");
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("popup", 400, 100, ParentOf));
+    }
+
+    [Fact]
+    public void Latch_ARespawnedKioskStartsOver()
+    {
+        var latch = new KioskWindowLatch();
+        latch.Claim("app", 400, 100, ParentOf);
+        var parents = new Dictionary<int, int> { [700] = 600 };
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app2", 700, 600, p => parents.TryGetValue(p, out var q) ? q : null));
+    }
+
+    [Fact]
+    public void Latch_NeverClaimsForeignWindowsOrWhenNoKioskRuns()
+    {
+        var latch = new KioskWindowLatch();
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("user", 900, 100, ParentOf));
+        Assert.Equal(KioskPidOwnership.Verdict.NotOurs, latch.Claim("app", 400, null, ParentOf));
+        // A refused window must not hold the latch.
+        Assert.Equal(KioskPidOwnership.Verdict.Ours, latch.Claim("app", 400, 100, ParentOf));
+    }
+
+    [Theory]
+    [InlineData("400|{abc-1}", 400, "{abc-1}")]
+    [InlineData("12|x|y", 12, "x|y")]
+    public void ParseClaim_SplitsPidAndWindow(string text, int pid, string window)
+        => Assert.Equal((pid, window), KioskPidOwnership.ParseClaim(text));
+
+    // The retry and error-recovery rules live in the script: no state waits on a callback
+    // (callDBus skips it on an error reply) and asks per window are bounded.
+    [Fact]
+    public void Script_HoldsNoStateOnTheCallbackAndBoundsAsks()
     {
         var script = LinuxKWinPanelPlacement.Script("DP-1");
         Assert.Contains("\"Claim\"", script);
-        Assert.Contains("state.owned", script);
+        Assert.Contains("\"Release\"", script);
+        Assert.Contains("const MAX_ASKS = 3;", script);
+        Assert.Contains("state.asks >= MAX_ASKS", script);
+        Assert.DoesNotContain("pending", script);
+        Assert.Contains("[\"frameGeometryChanged\", false]", script);
     }
 
     [Fact]

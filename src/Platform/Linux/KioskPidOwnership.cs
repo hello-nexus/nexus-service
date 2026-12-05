@@ -18,7 +18,7 @@ internal static class KioskPidOwnership
         NotOurs,
         /// <summary>The pid is the kiosk process or one of its descendants.</summary>
         Ours,
-        /// <summary>No kiosk is known yet; the caller asks again on its next signal.</summary>
+        /// <summary>No kiosk is running, so nothing can be claimed.</summary>
         Unknown,
     }
 
@@ -43,13 +43,8 @@ internal static class KioskPidOwnership
         return Verdict.NotOurs;
     }
 
-    /// <summary>The wire form of a verdict in the script's Claim reply.</summary>
-    internal static string Wire(Verdict verdict) => verdict switch
-    {
-        Verdict.Ours => "1",
-        Verdict.Unknown => "2",
-        _ => "0",
-    };
+    /// <summary>The wire form of a verdict in the script's Claim reply: only an owned window is "1".</summary>
+    internal static string Wire(Verdict verdict) => verdict == Verdict.Ours ? "1" : "0";
 
     /// <summary>Parent pid from a <c>/proc/&lt;pid&gt;/stat</c> line. The command name is parenthesised and may itself hold spaces and parentheses, so fields are read after the last one.</summary>
     internal static int? ParseParentPid(string stat)
@@ -72,6 +67,59 @@ internal static class KioskPidOwnership
         catch (Exception)
         {
             return null;
+        }
+    }
+
+    /// <summary>Splits the script's "pid|window id" claim text; null when it is not that shape.</summary>
+    internal static (int Pid, string WindowId)? ParseClaim(string text)
+    {
+        var bar = text.IndexOf('|');
+        if (bar <= 0 || bar == text.Length - 1 || text.Length - bar > 80)
+            return null;
+        return int.TryParse(text.AsSpan(0, bar), NumberStyles.None, CultureInfo.InvariantCulture, out var pid)
+            ? (pid, text[(bar + 1)..])
+            : null;
+    }
+}
+
+/// <summary>
+/// Lets one window per kiosk process be claimed. The kiosk's page opens further browser
+/// windows (links with a new-tab target, a default browser started by xdg-open), and moving
+/// those onto the Y70 would cover the panel. The kiosk's own app window is created at launch,
+/// before any page interaction, so the first claimant of a kiosk process wins and a respawn
+/// (a new kiosk pid) starts over.
+/// </summary>
+internal sealed class KioskWindowLatch
+{
+    private readonly object _lock = new();
+    private int _kioskPid;
+    private string? _window;
+
+    /// <summary>Ours only when the pid descends from the kiosk and this window is the one holding the latch (or the latch is free).</summary>
+    internal KioskPidOwnership.Verdict Claim(string windowId, int pid, int? kioskPid, Func<int, int?> parentOf)
+    {
+        var verdict = KioskPidOwnership.Decide(pid, kioskPid, parentOf);
+        if (verdict != KioskPidOwnership.Verdict.Ours || kioskPid is not { } root)
+            return KioskPidOwnership.Verdict.NotOurs;
+        lock (_lock)
+        {
+            if (_kioskPid != root)
+            {
+                _kioskPid = root;
+                _window = null;
+            }
+            _window ??= windowId;
+            return _window == windowId ? KioskPidOwnership.Verdict.Ours : KioskPidOwnership.Verdict.NotOurs;
+        }
+    }
+
+    /// <summary>Frees the latch when its window closes, so the kiosk's next window can be claimed.</summary>
+    internal void Release(string windowId)
+    {
+        lock (_lock)
+        {
+            if (_window == windowId)
+                _window = null;
         }
     }
 }

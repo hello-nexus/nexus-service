@@ -486,7 +486,7 @@ public sealed class LinuxPanelKioskHost : IDisposable
                 return;
             }
             AttachExited(proc, () => OnKioskExited(displayId, proc));
-            var placement = isY70 ? LinuxHyprlandPanelPlacement.Start(y70Connector, proc.Id) : null;
+            var placement = isY70 ? LinuxHyprlandPanelPlacement.Start(y70Connector, () => KioskPid(Y70Slot)) : null;
             _running[displayId] = new Kiosk(proc, deviceId, DateTime.UtcNow, flatpakApp, placement);
             if (isY70)
             {
@@ -520,9 +520,9 @@ public sealed class LinuxPanelKioskHost : IDisposable
         if (ozone is not null)
             args.Add($"--ozone-platform={ozone}");
         args.Add($"--app={url}");
-        // Names the kiosk for the placement script wherever the browser honors it (X11, and
-        // native Chromium on Wayland). A Flatpak browser keeps reporting its Flatpak app id,
-        // so the script also claims the window by process ancestry.
+        // Names the kiosk for the placement script where the browser honors it. A Flatpak
+        // browser reports its Flatpak app id for an --app window regardless, so the script
+        // also claims the window by process ancestry.
         if (isY70)
             args.Add($"--class={LinuxKWinPanelPlacement.PanelClass}");
         // Place before --kiosk: the window manager fullscreens onto the monitor the
