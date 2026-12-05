@@ -2868,7 +2868,15 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
             sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>(),
             sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>()));
-        services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals>();
+        services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals>(sp =>
+        {
+            var approvals = new Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals(sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>());
+            var registry = sp.GetRequiredService<Nexus.Service.Widgets.AppRegistry>();
+            // A standing key grant ends with the app that held it, however the app went away.
+            registry.Scanned += approvals.ReconcileInput;
+            approvals.ReconcileInput(registry.All());
+            return approvals;
+        });
         services.AddSingleton<Nexus.Service.Widgets.AppActionConfirmations>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetErrors>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetStore>();

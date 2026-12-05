@@ -61,14 +61,23 @@ public sealed class AppRegistry
     /// <summary>Rescans every root and swaps the result in atomically. True when the visible set or any app's content changed.</summary>
     public bool Refresh()
     {
+        bool changed;
+        IReadOnlyCollection<AppEntry> loaded;
         lock (_scanLock)
         {
             var before = _snapshot?.Signature;
             var next = Scan();
             _snapshot = next;
-            return before is null || before != next.Signature;
+            changed = before is null || before != next.Signature;
+            loaded = next.Entries.Values;
         }
+        // Outside the lock: a subscriber may call back into the registry.
+        Scanned?.Invoke(loaded);
+        return changed;
     }
+
+    /// <summary>Raised after every <see cref="Refresh"/> with the apps now loaded.</summary>
+    public event Action<IReadOnlyCollection<AppEntry>>? Scanned;
 
     private Snapshot Current()
     {

@@ -60,7 +60,17 @@ internal static class AppActionHelpers
             kept.Append(category == UnicodeCategory.SpaceSeparator ? ' ' : rune.ToString());
         }
         var clean = string.Join(' ', kept.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
-        return clean.Length <= maxLength ? clean : clean[..maxLength].TrimEnd() + "...";
+        if (clean.Length <= maxLength) return clean;
+        // Cut on whole code points: a UTF-16 cut would split a surrogate pair and leave a lone half.
+        var cut = new StringBuilder();
+        var units = 0;
+        foreach (var rune in clean.EnumerateRunes())
+        {
+            if (units + rune.Utf16SequenceLength > maxLength) break;
+            cut.Append(rune.ToString());
+            units += rune.Utf16SequenceLength;
+        }
+        return cut.ToString().TrimEnd() + "...";
     }
 
     public static string? Str(Dictionary<string, JsonElement>? args, string key)

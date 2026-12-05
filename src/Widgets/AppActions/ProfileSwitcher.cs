@@ -17,6 +17,8 @@ namespace Nexus.Service.Widgets.AppActions;
 /// </summary>
 public sealed class ProfileSwitcher
 {
+    internal const string AssignedToOtherMessage = "that profile belongs to another user";
+
     private readonly ProfileManager _profiles;
     private readonly MultiplexHub _hub;
     private readonly ProfileSwitchGuard? _guard;
@@ -108,7 +110,7 @@ public sealed class ProfileSwitcher
                 {
                     lock (_gate)
                     {
-                        _failure = (request.AppId, "that profile belongs to another user");
+                        _failure = (request.AppId, AssignedToOtherMessage);
                     }
                     PanelTopics.BroadcastPrefs(_hub);
                     continue;

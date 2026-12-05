@@ -730,6 +730,11 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             {
                 continue;
             }
+            if (!ModifierTokens.Contains(tok))
+            {
+                key = CanonicalKey(tok);
+                continue;
+            }
             switch (tok)
             {
                 case "ctrl":
@@ -744,15 +749,8 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 case "opt":
                     alt = true;
                     break;
-                case "meta":
-                case "cmd":
-                case "command":
-                case "win":
-                case "super":
-                    meta = true;
-                    break;
                 default:
-                    key = CanonicalKey(tok);
+                    meta = true;
                     break;
             }
         }
