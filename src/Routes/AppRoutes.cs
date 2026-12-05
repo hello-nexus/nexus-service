@@ -427,8 +427,7 @@ public static class AppRoutes
             if (gate is not null) return gate;
 
             var profileId = appDataStore.ActiveProfileId;
-            // While the library belongs to another account its app data (notes, reminders) is not
-            // served: the widget gets what a fresh profile would give it, an empty document.
+            // Another account's app data is not served: the widget gets an empty document.
             var (revision, updatedAt, data) = Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings)
                 ? (0, "", (System.Text.Json.JsonElement?)null)
                 : appDataStore.Get(profileId, appId, key);
@@ -438,8 +437,14 @@ public static class AppRoutes
 
         app.MapPut("/apps-api/data/{appId}/{key}",
             (string appId, string key, AppDataPutRequest body, AppRegistry registry, AppDataStore appDataStore,
-             AppDataWriteRateLimiter limiter) =>
+             AppDataWriteRateLimiter limiter, Nexus.Service.Persistence.IConfigStore settings) =>
         {
+            // App data belongs to the profile, so it takes no writes while the library awaits its owner's decision.
+            if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings))
+            {
+                return Results.Json(ApiResponse.Fail("library_decision_pending"), AppJsonContext.Default.ApiResponse, statusCode: 409);
+            }
+
             var gate = CheckAppDataAccess(appId, key, registry);
             if (gate is not null) return gate;
 

@@ -574,8 +574,7 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on switch failed: {ex.Message}"); }
         };
 
-        // The tray menu follows the library decision: a different account signing in, a logout,
-        // and the keep-or-replace answer all change which profiles may be listed.
+        // The listed profiles change with sign-in, logout and the keep-or-replace answer.
         if (app.Services.GetService<Nexus.Service.Cloud.CloudProfileSyncService>() is { } librarySync)
         {
             librarySync.OnLibraryDecisionChanged += () =>

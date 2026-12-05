@@ -20,26 +20,18 @@ public static class ProfileRoutes
 {
     public static void MapProfileEndpoints(this WebApplication app)
     {
-        // The library belongs to the account that last owned it. While a different account is
-        // signed in and has not decided what to do with it, nothing here may list, switch, edit,
-        // export or import local profiles, whichever client asks.
+        // ProfileManager refuses every library change and export while another account's library awaits its decision.
         app.Use(async (context, next) =>
         {
-            var path = context.Request.Path;
-            var isRead = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method);
-            // SDK app data writes are refused too (it belongs to the profile). Lighting, cooling,
-            // device and preference edits stay live; ProfileManager keeps the profile-scoped part
-            // out of the owner's saved profile and discards it when the question ends without a keep.
-            var guarded = (path.StartsWithSegments("/profiles") && !(isRead && path.Value is "/profiles" or "/profiles/"))
-                || (!isRead && path.StartsWithSegments("/apps-api/data"));
-            if (guarded
-                && CloudLibraryOwnership.IsHidden(context.RequestServices.GetRequiredService<IConfigStore>()))
+            try
+            {
+                await next(context).ConfigureAwait(false);
+            }
+            catch (LibraryDecisionPendingException) when (!context.Response.HasStarted)
             {
                 context.Response.StatusCode = StatusCodes.Status409Conflict;
                 await context.Response.WriteAsJsonAsync(ApiResponse.Fail("library_decision_pending"), AppJsonContext.Default.ApiResponse).ConfigureAwait(false);
-                return;
             }
-            await next(context).ConfigureAwait(false);
         });
 
         app.MapGet("/profiles", (ProfileManager pm, IConfigStore store) =>
@@ -76,10 +68,6 @@ public static class ProfileRoutes
             catch (ProfileNameConflictException)
             {
                 return Results.Conflict(ApiResponse.Fail("profile_name_taken"));
-            }
-            catch (LibraryDecisionPendingException)
-            {
-                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
             }
             catch (InvalidOperationException ex)
             {
@@ -120,10 +108,6 @@ public static class ProfileRoutes
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);
                 return Results.Ok(new SwitchProfileResponse { Switched = id, Prefs = prefs });
-            }
-            catch (LibraryDecisionPendingException)
-            {
-                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
             }
             catch (KeyNotFoundException)
             {
@@ -171,10 +155,6 @@ public static class ProfileRoutes
             {
                 pm.DeleteProfile(id);
                 return Results.Ok(ApiResponse.Ok());
-            }
-            catch (LibraryDecisionPendingException)
-            {
-                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
             }
             catch (InvalidOperationException ex)
             {
@@ -323,6 +303,10 @@ public static class ProfileRoutes
         // can render.
         app.MapGet("/profiles/sharing", (IConfigStore store) =>
         {
+            if (CloudLibraryOwnership.IsHidden(store))
+            {
+                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
+            }
             var s = store.Load();
             var counts = new Dictionary<string, int>();
             foreach (var category in ProfileSharing.All)
@@ -334,13 +318,13 @@ public static class ProfileRoutes
                     _ => 0,
                 };
             }
-            return new SharingResponse
+            return Results.Ok(new SharingResponse
             {
                 PrimaryProfileId = s.PrimaryProfileId,
                 SharedCategories = new List<string>(s.SharedCategories),
                 AllCategories = new List<string>(ProfileSharing.All),
                 Counts = counts,
-            };
+            });
 
             // Presets are host-wide since schema v18 (StreamDeckSettings.Presets),
             // a plain List no longer touched by the per-deck hotplug path that

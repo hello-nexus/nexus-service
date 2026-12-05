@@ -68,6 +68,9 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
             await client.GetAsync($"/profiles/{id}/export"),
             await client.PostAsync($"/profiles/{id}/reset", null),
             await client.GetAsync("/profiles/sharing"),
+            await client.PutAsJsonAsync("/profiles/sharing/primary", new { profileId = id }),
+            await client.PutAsJsonAsync("/profiles/sharing/categories", new { category = "lighting", shared = true }),
+            await client.PostAsync($"/profiles/{id}/reset/lighting", null),
         };
 
         Assert.All(responses, r => Assert.Equal(HttpStatusCode.Conflict, r.StatusCode));
@@ -184,7 +187,7 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
         var client = AuthedClient();
         var id = (await client.GetFromJsonAsync<JsonElement>("/profiles")).GetProperty("profiles")[0].GetProperty("id").GetString()!;
         // The store is not pending (the middleware lets the call through) but the manager's hold is still set: the race the manager guards.
-        _factory.Services.GetRequiredService<ProfileManager>().BeginHold();
+        _factory.Services.GetRequiredService<ProfileManager>().BeginHold("acct-held");
 
         var responses = new[]
         {

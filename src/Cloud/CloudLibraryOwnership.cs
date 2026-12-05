@@ -2,15 +2,7 @@ using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Cloud;
 
-/// <summary>
-/// Whose profiles the local library holds. The library is one per machine, so when a different
-/// account becomes active the previous account's profiles are still on disk. One invariant
-/// covers every case (sign-in after a logout, a switch between signed-in accounts, a restart, a
-/// failed switch): whenever the library has an owner and the active account is someone else, the
-/// library is pending for the active account. Pending is derived from those two values, never
-/// stored, so no code path can leave it unset. While pending, every surface that lists or
-/// changes local profiles refuses, and nothing uploads.
-/// </summary>
+/// <summary>Whose profiles the local library holds. Pending is derived from the owner and the active account, never stored.</summary>
 public static class CloudLibraryOwnership
 {
     public static string? Owner(IConfigStore store) => store.Load().Auth?.LibraryOwnerAccountId;
@@ -37,18 +29,20 @@ public static class CloudLibraryOwnership
     internal static bool IsForeign(IConfigStore store, string accountId) =>
         Owner(store) is { Length: > 0 } owner && !string.Equals(owner, accountId, System.StringComparison.Ordinal);
 
-    /// <summary>Gives an ownerless library to <paramref name="accountId"/>. Returns false, changing nothing, when another account owns it.</summary>
+    /// <summary>Gives an ownerless library to <paramref name="accountId"/> in one compare-and-set. Returns false, changing nothing, when another account owns it.</summary>
     internal static bool AdoptIfUnowned(IConfigStore store, string accountId)
     {
-        if (IsForeign(store, accountId))
+        store.TryUpdate(s =>
         {
-            return false;
-        }
-        if (string.IsNullOrEmpty(Owner(store)))
-        {
-            Set(store, accountId);
-        }
-        return true;
+            if (!string.IsNullOrEmpty(s.Auth?.LibraryOwnerAccountId))
+            {
+                return false;
+            }
+            s.Auth ??= new AuthSettings();
+            s.Auth.LibraryOwnerAccountId = accountId;
+            return true;
+        });
+        return !IsForeign(store, accountId);
     }
 
     internal static void Set(IConfigStore store, string accountId) =>

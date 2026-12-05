@@ -77,29 +77,6 @@ public static class ProfileSharing
     }
 
     /// <summary>
-    /// Every profile-scoped category of <paramref name="settings"/>, serialized, so two states compare
-    /// by what a profile actually carries. Auto-allocated records and cooler content present before the
-    /// user customizes anything do not count as edits, and hardware-bound blocks are left out. Serializes
-    /// a live document, so callers pass it from inside <see cref="IConfigStore.Read"/>.
-    /// </summary>
-    public static string ScopedJson(NexusSettings settings)
-    {
-        var projection = new NexusSettings();
-        foreach (var category in All)
-        {
-            WriteCategory(projection, settings, category);
-        }
-        var defaultLooks = settings.PanelDevices.Values.Where(PanelProfileData.IsDefaultLook).Select(r => r.Id).ToHashSet();
-        projection.PanelDevices = projection.PanelDevices
-            .Where(kv => !defaultLooks.Contains(kv.Key))
-            .ToDictionary(kv => kv.Key, kv => kv.Value);
-        projection.HasPanelsData = false;
-        projection.Tryx = new TryxSettings();
-        projection.Devices = new DevicesSettings();
-        return System.Text.Json.JsonSerializer.Serialize(projection, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings);
-    }
-
-    /// <summary>
     /// Writes a category into a profile file or export payload. Identical to
     /// <see cref="ApplyCategory"/> except Panels, which a file stores as
     /// stripped records instead of matching onto live ones.
