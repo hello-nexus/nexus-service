@@ -15,6 +15,7 @@ public sealed class HydroShift2Aio : BackgroundService
 {
     private const int TickMs = 250;
     private const int ParamsPollMs = 1000;
+    private const int SwitchPollMs = 2000;
 
     /// <summary>Settle before the overlay wipe after an unlock, so the push does not race the link coming back.</summary>
     public const int WakeOverlaySettleMs = 1500;
@@ -150,8 +151,14 @@ public sealed class HydroShift2Aio : BackgroundService
     private long _lastRingAt;
     private long _lastDistinctStillAt = long.MinValue;
 
-    /// <summary>The upload switches in force; tests replace it.</summary>
-    internal HydroShift2Switches Switches { get; set; } = HydroShift2Switches.Current;
+    private HydroShift2Switches? _switchesOverride;
+
+    /// <summary>The upload switches in force, read fresh each time so a reloaded file applies from the next upload; tests pin them.</summary>
+    internal HydroShift2Switches Switches
+    {
+        get => _switchesOverride ?? HydroShift2Switches.Current;
+        set => _switchesOverride = value;
+    }
     private long _ringHoldUntil;
     private long _ringBackoffUntil;
     private bool _ringFresh;
@@ -368,6 +375,7 @@ public sealed class HydroShift2Aio : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] upload experiments: {Switches} (file: {HydroShift2Switches.CurrentSource ?? "none"})");
+        _ = WatchSwitchesAsync(stoppingToken);
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(TickMs));
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -389,6 +397,22 @@ public sealed class HydroShift2Aio : BackgroundService
             }
         }
         ReleaseUploadLog(Environment.TickCount64);
+    }
+
+    /// <summary>Polls the switch file on its own timer so the device tick never touches the disk for it.</summary>
+    private static async Task WatchSwitchesAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(SwitchPollMs));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+            {
+                HydroShift2Switches.Watcher.Poll();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
     }
 
     /// <summary>

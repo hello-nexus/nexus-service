@@ -1,32 +1,53 @@
 using System;
 using System.IO;
 using Nexus.Service.Persistence;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>
-/// Opt-in behaviors of the HydroShift II upload path, each off by default. They are read once at startup from
+/// Opt-in behaviors of the HydroShift II upload path, each off by default. They are read from
 /// <see cref="FileName"/> in the Nexus data root (%ProgramData%\Nexus on Windows): a comma separated list of the letters below.
 /// A file with a doubled extension (a hidden-extension rename) is read too. A missing or unreadable file leaves every switch off.
+/// <see cref="Watcher"/> re-reads the file when it changes, so a switch can be flipped without restarting.
 /// </summary>
 /// <param name="TuzLConnect">A: TinyUZ streams declare the largest distance used and never use the length-borrow distance range.</param>
 /// <param name="BrightnessSettle">B: a brightness change is uploaded once the value has held still for the settle time.</param>
 /// <param name="StillSpacing">C: distinct still uploads are held apart by the still spacing.</param>
-public readonly record struct HydroShift2Switches(bool TuzLConnect, bool BrightnessSettle, bool StillSpacing)
+/// <param name="StillRepeatSpacing">D: a still is sent again about one and two seconds after its first send started, instead of once soon after.</param>
+/// <param name="LcdPacing">E: the LCD stream is paced and held off around ring uploads the way the vendor app does.</param>
+public readonly record struct HydroShift2Switches(bool TuzLConnect, bool BrightnessSettle, bool StillSpacing, bool StillRepeatSpacing = false, bool LcdPacing = false)
 {
     public const string FileName = "hs2-experiments.txt";
 
-    /// <summary>The switches this process runs with; tests replace it.</summary>
-    public static HydroShift2Switches Current { get; internal set; } = LoadCurrent();
+    private sealed class Box(HydroShift2Switches value, string? source)
+    {
+        public readonly HydroShift2Switches Value = value;
+        public readonly string? Source = source;
+    }
+
+    private static volatile Box _current = LoadCurrent();
+
+    /// <summary>The switches in force right now; every reader takes it per operation so a reload applies from the next one. Tests replace it.</summary>
+    public static HydroShift2Switches Current
+    {
+        get => _current.Value;
+        internal set => _current = new Box(value, null);
+    }
 
     /// <summary>The file <see cref="Current"/> was read from, or null when there was none.</summary>
-    public static string? CurrentSource { get; private set; }
+    public static string? CurrentSource => _current.Source;
 
-    private static HydroShift2Switches LoadCurrent()
+    /// <summary>Re-reads the switch file in the Nexus data root when it appears, disappears or is rewritten; polled off the device path.</summary>
+    internal static HydroShift2SwitchWatcher Watcher { get; } = new(
+        NexusDataPaths.NexusRoot,
+        (switches, source) => _current = new Box(switches, source),
+        message => ServiceLog.Info(message));
+
+    private static Box LoadCurrent()
     {
         var loaded = LoadFromDirectory(NexusDataPaths.NexusRoot(), out var source);
-        CurrentSource = source;
-        return loaded;
+        return new Box(loaded, source);
     }
 
     /// <summary>Reads <see cref="FileName"/> or its doubled-extension form from <paramref name="directory"/>; both present, neither, or any other name (a renamed backup) leaves every switch off.</summary>
@@ -67,7 +88,7 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
 
     public static HydroShift2Switches Parse(string? value)
     {
-        bool a = false, b = false, c = false;
+        bool a = false, b = false, c = false, d = false, e = false;
         foreach (var token in (value ?? string.Empty).Split(new[] { ',', ';', ' ', '\r', '\n', '\t' }, StringSplitOptions.RemoveEmptyEntries))
         {
             switch (token.Trim().ToUpperInvariant())
@@ -75,10 +96,65 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
                 case "A": a = true; break;
                 case "B": b = true; break;
                 case "C": c = true; break;
+                case "D": d = true; break;
+                case "E": e = true; break;
             }
         }
-        return new HydroShift2Switches(a, b, c);
+        return new HydroShift2Switches(a, b, c, d, e);
     }
 
-    public override string ToString() => $"A={(TuzLConnect ? "on" : "off")} B={(BrightnessSettle ? "on" : "off")} C={(StillSpacing ? "on" : "off")}";
+    public override string ToString() => $"A={(TuzLConnect ? "on" : "off")} B={(BrightnessSettle ? "on" : "off")} C={(StillSpacing ? "on" : "off")} D={(StillRepeatSpacing ? "on" : "off")} E={(LcdPacing ? "on" : "off")}";
+}
+
+/// <summary>
+/// Notices a changed switch file. <see cref="Poll"/> is cheap (a few file stats) and runs on its own timer, never on the device path;
+/// a change is applied to <see cref="HydroShift2Switches.Current"/> and logged in the startup line's format.
+/// </summary>
+internal sealed class HydroShift2SwitchWatcher
+{
+    private readonly Func<string> _directory;
+    private readonly Action<HydroShift2Switches, string?> _apply;
+    private readonly Action<string> _log;
+    private (bool Plain, long PlainStamp, bool Doubled, long DoubledStamp)? _seen;
+
+    /// <summary>The file state at construction is the one the startup read applied.</summary>
+    public HydroShift2SwitchWatcher(Func<string> directory, Action<HydroShift2Switches, string?> apply, Action<string> log)
+    {
+        _directory = directory;
+        _apply = apply;
+        _log = log;
+        TryStamp(out _, out _seen);
+    }
+
+    public void Poll()
+    {
+        if (!TryStamp(out var directory, out var stamp) || _seen == stamp)
+        {
+            return;
+        }
+        _seen = stamp;
+        var switches = HydroShift2Switches.LoadFromDirectory(directory, out var source);
+        _apply(switches, source);
+        _log($"[{HydroShift2LcdDriver.Id}] upload experiments: {switches} (file: {source ?? "none"})");
+    }
+
+    private bool TryStamp(out string directory, out (bool Plain, long PlainStamp, bool Doubled, long DoubledStamp)? stamp)
+    {
+        directory = string.Empty;
+        stamp = null;
+        try
+        {
+            directory = _directory();
+            var plain = Path.Combine(directory, HydroShift2Switches.FileName);
+            var doubled = plain + ".txt";
+            var hasPlain = File.Exists(plain);
+            var hasDoubled = File.Exists(doubled);
+            stamp = (hasPlain, hasPlain ? File.GetLastWriteTimeUtc(plain).Ticks : 0, hasDoubled, hasDoubled ? File.GetLastWriteTimeUtc(doubled).Ticks : 0);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 }

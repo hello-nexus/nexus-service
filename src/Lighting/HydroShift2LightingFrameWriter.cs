@@ -81,8 +81,14 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     /// <summary>Switch B: how long a changed master brightness must hold still before it is uploaded.</summary>
     internal const long BrightnessSettleMs = 1000;
 
-    /// <summary>The upload switches in force; tests replace it.</summary>
-    internal HydroShift2Switches Switches { get; set; } = HydroShift2Switches.Current;
+    private HydroShift2Switches? _switchesOverride;
+
+    /// <summary>The upload switches in force, read fresh each time so a reloaded file applies from the next upload; tests pin them.</summary>
+    internal HydroShift2Switches Switches
+    {
+        get => _switchesOverride ?? HydroShift2Switches.Current;
+        set => _switchesOverride = value;
+    }
 
     private MasterLevel? _brightnessPending;
     private long _brightnessSince;

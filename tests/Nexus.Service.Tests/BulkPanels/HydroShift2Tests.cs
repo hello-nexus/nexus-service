@@ -1944,8 +1944,8 @@ public class HydroShift2Tests : IDisposable
         Assert.Contains(", uz ", line);
         Assert.Contains("hdr 4096 maxdist ", line);
         Assert.Contains("frames 30 interval 100 raw ", line);
-        Assert.EndsWith("switches A=off B=off C=off", line);
-        Assert.EndsWith("switches A=off B=off C=off", Assert.Single(repeats));
+        Assert.EndsWith("switches A=off B=off C=off D=off E=off", line);
+        Assert.EndsWith("switches A=off B=off C=off D=off E=off", Assert.Single(repeats));
     }
 
     [Fact]

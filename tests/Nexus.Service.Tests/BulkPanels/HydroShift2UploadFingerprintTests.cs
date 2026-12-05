@@ -39,7 +39,7 @@ public class HydroShift2UploadFingerprintTests
         var upload = new HydroShift2Protocol.RingUpload(new byte[300], new TinyUz.Stats(288, 288), "aaaaaaaa", "bbbbbbbb");
 
         Assert.Equal(
-            "uz 300 B hdr 288 maxdist 288 frames 80 interval 160 raw aaaaaaaa stream bbbbbbbb switches A=on B=off C=on",
+            "uz 300 B hdr 288 maxdist 288 frames 80 interval 160 raw aaaaaaaa stream bbbbbbbb switches A=on B=off C=on D=off E=off",
             HydroShift2Aio.Fingerprint(upload, 80, 160, new HydroShift2Switches(true, false, true)));
     }
 

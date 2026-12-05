@@ -1,0 +1,110 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Nexus.Service.Peripherals.BulkPanels;
+using Xunit;
+
+namespace Nexus.Service.Tests.BulkPanels;
+
+public class HydroShift2SwitchReloadTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "hs2-switches-" + Guid.NewGuid().ToString("N"));
+    private readonly List<string> _log = new();
+    private HydroShift2Switches _applied;
+    private string? _source;
+
+    public HydroShift2SwitchReloadTests() => Directory.CreateDirectory(_dir);
+
+    public void Dispose() => Directory.Delete(_dir, true);
+
+    private HydroShift2SwitchWatcher Watch() => new(() => _dir, (switches, source) => { _applied = switches; _source = source; }, _log.Add);
+
+    private string Write(string name, string text, int stamp)
+    {
+        var path = Path.Combine(_dir, name);
+        File.WriteAllText(path, text);
+        File.SetLastWriteTimeUtc(path, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(stamp));
+        return path;
+    }
+
+    [Fact]
+    public void An_unchanged_or_absent_file_applies_and_logs_nothing()
+    {
+        var watcher = Watch();
+        watcher.Poll();
+        watcher.Poll();
+
+        Assert.Empty(_log);
+        Assert.Equal(default, _applied);
+    }
+
+    [Fact]
+    public void A_created_rewritten_and_removed_file_is_applied_and_logged_each_time()
+    {
+        var watcher = Watch();
+
+        var path = Write(HydroShift2Switches.FileName, "E", 1);
+        watcher.Poll();
+        Assert.Equal(new HydroShift2Switches(false, false, false, false, true), _applied);
+        Assert.Equal(path, _source);
+
+        watcher.Poll();
+        Assert.Single(_log);
+
+        Write(HydroShift2Switches.FileName, "D", 2);
+        watcher.Poll();
+        Assert.Equal(new HydroShift2Switches(false, false, false, true, false), _applied);
+
+        File.Delete(path);
+        watcher.Poll();
+        Assert.Equal(default, _applied);
+        Assert.Null(_source);
+
+        Assert.Equal(3, _log.Count);
+        Assert.Contains($"upload experiments: A=off B=off C=off D=on E=off (file: {path})", _log[1]);
+        Assert.Contains("(file: none)", _log[2]);
+    }
+
+    [Fact]
+    public void The_file_present_when_the_watcher_starts_is_the_baseline_and_a_doubled_name_is_followed()
+    {
+        Write(HydroShift2Switches.FileName, "E", 1);
+        var watcher = Watch();
+        watcher.Poll();
+        Assert.Empty(_log);
+
+        File.Delete(Path.Combine(_dir, HydroShift2Switches.FileName));
+        var doubled = Write(HydroShift2Switches.FileName + ".txt", "d, e", 2);
+        watcher.Poll();
+
+        Assert.Equal(new HydroShift2Switches(false, false, false, true, true), _applied);
+        Assert.Equal(doubled, _source);
+
+        Write(HydroShift2Switches.FileName, "A", 3);
+        watcher.Poll();
+        Assert.Equal(default, _applied);
+        Assert.Null(_source);
+    }
+
+    [Fact]
+    public void Aio_and_writer_read_the_current_switches_each_time_unless_pinned()
+    {
+        var driver = new HydroShift2LcdDriver();
+        var aio = new HydroShift2Aio(new BulkPanelHub(driver), driver, _ => false);
+        try
+        {
+            HydroShift2Switches.Current = new HydroShift2Switches(false, false, false, true, false);
+            Assert.True(aio.Switches.StillRepeatSpacing);
+            HydroShift2Switches.Current = new HydroShift2Switches(false, false, false, false, true);
+            Assert.True(aio.Switches.LcdPacing);
+            Assert.False(aio.Switches.StillRepeatSpacing);
+            aio.Switches = default;
+            HydroShift2Switches.Current = new HydroShift2Switches(true, true, true);
+            Assert.Equal(default, aio.Switches);
+        }
+        finally
+        {
+            HydroShift2TestSwitches.AllOff();
+        }
+    }
+}
