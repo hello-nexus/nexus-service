@@ -75,6 +75,13 @@ public sealed partial class ProfileManager : IDisposable
     {
         lock (_lock)
         {
+            // A swap whose intent was recorded finishes before anything reads the library: the owner already changed, so the files must follow.
+            var redoneSwap = false;
+            if (_store.Load().Auth?.LibrarySwapPending is not null)
+            {
+                redoneSwap = SwapStagedFiles() is not null;
+                FinishSwap();
+            }
             var manifestPath = ManifestPath();
             if (File.Exists(manifestPath))
             {
@@ -128,6 +135,15 @@ public sealed partial class ProfileManager : IDisposable
                     .ToList();
             });
 
+            if (redoneSwap)
+            {
+                LoadProfileIntoSettings(_manifest.ActiveProfileId);
+                _store.Update(s =>
+                {
+                    s.PrimaryProfileId = _manifest.ActiveProfileId;
+                    s.SharedCategories = new List<string>();
+                });
+            }
             SettleHoldAtBoot();
             if (_heldFor is not null)
             {
@@ -989,42 +1005,41 @@ public sealed partial class ProfileManager : IDisposable
     /// </summary>
     internal void ReplaceLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles)
     {
-        string activeAfter;
+        StageLibrary(profiles);
+        ApplyStagedLibrary();
+    }
+
+    internal const string StagingDirName = "profiles-staging";
+
+    private string StagingDir() => Path.Combine(_dataDir, StagingDirName);
+
+    /// <summary>
+    /// Writes the incoming library, fully normalized, into the staging directory (atomic, fsynced
+    /// files plus its manifest) without touching the live library, so a caller can record its
+    /// intent before <see cref="ApplyStagedLibrary"/> swaps the files in. An empty set stages a
+    /// fresh Default profile; names are deduped in ascending profileId order so the lower id keeps
+    /// the plain name.
+    /// </summary>
+    internal void StageLibrary(IReadOnlyList<(string Id, string Name, NexusSettings Data)> profiles)
+    {
         lock (_lock)
         {
-            foreach (var entry in _manifest.Profiles)
+            var dir = StagingDir();
+            if (Directory.Exists(dir))
             {
-                var path = ProfileFilePath(entry.Id);
-                try
-                {
-                    if (File.Exists(path))
-                    {
-                        File.Delete(path);
-                    }
-                }
-                catch { }
+                Directory.Delete(dir, recursive: true);
             }
-
-            _manifest = new ProfileManifest();
-
+            Directory.CreateDirectory(dir);
+            var manifest = new ProfileManifest();
             if (profiles.Count == 0)
             {
                 var def = CreateDefaultProfile();
-                _manifest.Profiles.Add(def);
-                _manifest.ActiveProfileId = def.Id;
-                SaveManifest();
-                SaveProfileFile(def.Id);
+                manifest.Profiles.Add(def);
+                WriteAtomic(Path.Combine(dir, $"profile-{def.Id}.json"), JsonSerializer.Serialize(new NexusSettings(), PersistenceJsonContext.Default.NexusSettings));
             }
             else
             {
                 var limited = profiles.Take(MaxProfiles).ToList();
-
-                // Dedupe names within the incoming set itself: a cloud
-                // library can already contain two rows with the same name.
-                // Names are assigned in ascending profileId (ordinal) order
-                // so the lower id always keeps the plain name and higher ids
-                // get " (2)", " (3)", ... - deterministic regardless of the
-                // caller's list order.
                 var uniqueNames = new Dictionary<string, string>();
                 var takenNames = new List<string>();
                 foreach (var p in limited.OrderBy(p => p.Id, StringComparer.Ordinal))
@@ -1047,15 +1062,74 @@ public sealed partial class ProfileManager : IDisposable
                     data.SharedCategories = new List<string>();
                     data.AiIntegration = new AiIntegrationSettings();
                     var now = DateTimeOffset.UtcNow.ToString("o");
-                    _manifest.Profiles.Add(new ProfileEntry { Id = id, Name = uniqueNames[id], CreatedAt = now, UpdatedAt = now });
-                    var json = JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings);
-                    WriteAtomic(ProfileFilePath(id), json);
+                    manifest.Profiles.Add(new ProfileEntry { Id = id, Name = uniqueNames[id], CreatedAt = now, UpdatedAt = now });
+                    WriteAtomic(Path.Combine(dir, $"profile-{id}.json"), JsonSerializer.Serialize(data, PersistenceJsonContext.Default.NexusSettings));
                 }
-                _manifest.ActiveProfileId = _manifest.Profiles[0].Id;
-                SaveManifest();
-                LoadProfileIntoSettings(_manifest.ActiveProfileId);
             }
+            manifest.ActiveProfileId = manifest.Profiles[0].Id;
+            WriteAtomic(Path.Combine(dir, "profiles.json"), JsonSerializer.Serialize(manifest, PersistenceJsonContext.Default.ProfileManifest));
+        }
+    }
 
+    /// <summary>Caller holds _lock. Replaces the library files with the staged ones; safe to run again after a crash at any point. Null when nothing is staged.</summary>
+    private ProfileManifest? SwapStagedFiles()
+    {
+        var dir = StagingDir();
+        var stagedManifest = Path.Combine(dir, "profiles.json");
+        if (!File.Exists(stagedManifest))
+        {
+            return null;
+        }
+        var manifest = JsonSerializer.Deserialize(File.ReadAllText(stagedManifest), PersistenceJsonContext.Default.ProfileManifest) ?? new ProfileManifest();
+        foreach (var old in Directory.GetFiles(_dataDir, "profile-*.json"))
+        {
+            File.Delete(old);
+        }
+        foreach (var staged in Directory.GetFiles(dir, "profile-*.json"))
+        {
+            WriteAtomic(Path.Combine(_dataDir, Path.GetFileName(staged)), File.ReadAllText(staged));
+        }
+        WriteAtomic(ManifestPath(), File.ReadAllText(stagedManifest));
+        return manifest;
+    }
+
+    /// <summary>Caller holds _lock. The swap is done: the intent marker goes first, then the staging directory.</summary>
+    private void FinishSwap()
+    {
+        if (_store.Load().Auth?.LibrarySwapPending is not null)
+        {
+            _store.Update(s => s.Auth!.LibrarySwapPending = null);
+            _store.FlushNow();
+        }
+        try
+        {
+            if (Directory.Exists(StagingDir()))
+            {
+                Directory.Delete(StagingDir(), recursive: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Warn($"[profiles] the staging directory could not be removed: {ex.GetType().Name}");
+        }
+    }
+
+    /// <summary>
+    /// Swaps the staged library in as the live one: archive first (the caller's job), then files,
+    /// live settings and events. A second call after the swap finished does nothing.
+    /// </summary>
+    internal void ApplyStagedLibrary()
+    {
+        string activeAfter;
+        lock (_lock)
+        {
+            if (SwapStagedFiles() is not { } manifest)
+            {
+                FinishSwap();
+                return;
+            }
+            _manifest = manifest;
+            LoadProfileIntoSettings(_manifest.ActiveProfileId);
             _store.Update(s =>
             {
                 s.PrimaryProfileId = _manifest.ActiveProfileId;
@@ -1065,6 +1139,7 @@ public sealed partial class ProfileManager : IDisposable
             // The snapshot was archived with the old library; the marker stays until the answer commits.
             _ownerSnapshot = null;
             DeleteSidecars();
+            FinishSwap();
             activeAfter = _manifest.ActiveProfileId;
         }
 

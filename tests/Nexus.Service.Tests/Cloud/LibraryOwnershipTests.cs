@@ -1649,6 +1649,104 @@ public sealed class LibraryOwnershipTests : IDisposable
         Assert.Contains("Incoming", profiles2.GetManifest().Profiles.Select(p => p.Name));
     }
 
+    /// <summary>B's library holds Richmond, A is pending, and A's incoming library is archived-over and staged; returns after the staging step only.</summary>
+    private async Task StageIncomingAsync()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.CreateProfile("Richmond");
+        _profiles.SaveActiveProfile();
+        await LoginAsync("acct-a");
+        _profiles.ArchiveLibrary();
+        _profiles.StageLibrary(new List<(string, string, NexusSettings)> { ("cloud-profile-1", "Incoming", new NexusSettings()) });
+    }
+
+    private void CommitSwapIntent()
+    {
+        _store.Update(s =>
+        {
+            s.Auth!.LibraryOwnerAccountId = "acct-a";
+            s.Auth.LibraryHeldFor = null;
+            s.Auth.LibrarySwapPending = ProfileManager.StagingDirName;
+        });
+        _store.FlushNow();
+    }
+
+    [Fact]
+    public async Task A_crash_after_staging_and_before_the_intent_boots_with_the_old_owner_and_its_own_files()
+    {
+        await StageIncomingAsync();
+        _store.FlushNow();
+
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(store2));
+        Assert.Contains("Richmond", profiles2.GetManifest().Profiles.Select(p => p.Name));
+        Assert.DoesNotContain("Incoming", profiles2.GetManifest().Profiles.Select(p => p.Name));
+    }
+
+    [Fact]
+    public async Task A_crash_after_the_intent_and_before_the_swap_finishes_the_swap_at_boot_for_the_new_owner()
+    {
+        await StageIncomingAsync();
+        CommitSwapIntent();
+
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(store2));
+        Assert.Null(profiles2.HeldFor);
+        Assert.Null(store2.Load().Auth!.LibrarySwapPending);
+        var names = profiles2.GetManifest().Profiles.Select(p => p.Name).ToList();
+        Assert.Contains("Incoming", names);
+        Assert.DoesNotContain("Richmond", names);
+        Assert.False(Directory.Exists(Path.Combine(_tempDir, ProfileManager.StagingDirName)));
+        var archived = Assert.Single(Directory.GetDirectories(Path.Combine(_tempDir, "profiles-archive")));
+        Assert.True(Directory.GetFiles(archived, "profile-*.json").Length >= 2);
+    }
+
+    [Fact]
+    public async Task A_crash_in_the_middle_of_the_swap_is_redone_at_boot()
+    {
+        await StageIncomingAsync();
+        CommitSwapIntent();
+        // The old files were already deleted; the staged ones were not copied in yet.
+        foreach (var file in Directory.GetFiles(_tempDir, "profile-*.json"))
+        {
+            File.Delete(file);
+        }
+
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.Equal("acct-a", CloudLibraryOwnership.Owner(store2));
+        Assert.Equal(new[] { "Incoming" }, profiles2.GetManifest().Profiles.Select(p => p.Name).ToArray());
+        Assert.NotEmpty(Directory.GetFiles(_tempDir, "profile-cloud-profile-1.json"));
+    }
+
+    [Fact]
+    public async Task A_swap_marker_whose_staging_is_gone_just_clears()
+    {
+        await StageIncomingAsync();
+        CommitSwapIntent();
+        Directory.Delete(Path.Combine(_tempDir, ProfileManager.StagingDirName), recursive: true);
+
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.Null(store2.Load().Auth!.LibrarySwapPending);
+        Assert.Contains("Richmond", profiles2.GetManifest().Profiles.Select(p => p.Name));
+    }
+
     /// <summary>The lighting brightness a saved profile file carries, parsed rather than matched as text.</summary>
     private static float SavedBrightness(string file)
     {

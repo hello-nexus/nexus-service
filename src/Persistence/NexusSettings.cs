@@ -2923,6 +2923,9 @@ public sealed class AuthSettings
 
     /// <summary>The account whose edits are held out of the owner's profile; lives in settings.json so it travels with the held edits.</summary>
     public string? LibraryHeldFor { get; set; }
+
+    /// <summary>Names the staging directory of a library swap whose owner change is already stored; boot finishes the swap, then clears it.</summary>
+    public string? LibrarySwapPending { get; set; }
 }
 
 /// <summary>

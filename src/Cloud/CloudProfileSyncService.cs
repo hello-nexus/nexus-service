@@ -396,20 +396,18 @@ public sealed class CloudProfileSyncService : BackgroundService
     /// <summary>Caller holds _holdLock. The library already holds (or is about to hold) this account's cloud profiles, so it becomes theirs even if the account moved on, and the store reaches disk now. True when the answer is stale.</summary>
     private bool CommitReplacedOwnerLocked(string toAccountId)
     {
-        var committed = _store.TryUpdate(st =>
+        var committed = false;
+        _store.Update(st =>
         {
-            if (st.Auth is { } auth && string.Equals(auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))
+            st.Auth ??= new AuthSettings();
+            st.Auth.LibraryOwnerAccountId = toAccountId;
+            st.Auth.LibrarySwapPending = ProfileManager.StagingDirName;
+            if (string.Equals(st.Auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))
             {
-                auth.LibraryOwnerAccountId = toAccountId;
-                auth.LibraryHeldFor = null;
-                return true;
+                st.Auth.LibraryHeldFor = null;
+                committed = true;
             }
-            return false;
         });
-        if (!committed)
-        {
-            CloudLibraryOwnership.Set(_store, toAccountId);
-        }
         _store.FlushNow();
         return !committed;
     }
@@ -1077,7 +1075,8 @@ public sealed class CloudProfileSyncService : BackgroundService
             // to touch local state now. The outgoing library is archived
             // locally, never uploaded.
             _profiles.ArchiveLibrary();
-            // Ownership moves before the old files go, so no stored state pairs the previous owner with the new account's profiles.
+            // The incoming library is staged first, then ownership and the swap intent are stored together, so a crash at any point either keeps the old pairing or finishes the swap at boot.
+            _profiles.StageLibrary(pulled.Select(p => (p.Id, p.Name, p.Data)).ToList());
             bool stale;
             lock (_holdLock)
             {
@@ -1139,7 +1138,7 @@ public sealed class CloudProfileSyncService : BackgroundService
     private void SwapLocalLibrary(
         string accountId, List<CloudProfileSummaryDto> cloudRows, List<(string Id, string Name, NexusSettings Data, Dictionary<string, Dictionary<string, JsonElement>> AppData, string Hash)> pulled)
     {
-        _profiles.ReplaceLibrary(pulled.Select(p => (p.Id, p.Name, p.Data)).ToList());
+        _profiles.ApplyStagedLibrary();
         foreach (var match in pulled)
         {
             _appData.ReplaceProfile(match.Id, match.AppData);
