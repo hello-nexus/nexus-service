@@ -364,6 +364,24 @@ public class PerfOverlayFeedTests
     }
 
     [Fact]
+    public void The_motherboard_group_leaves_out_the_linux_interface_rates_the_network_totals_cover()
+    {
+        var sensors = new StubSensorProvider
+        {
+            MotherboardSensors =
+            {
+                new HardwareSensor { Id = "mobo/temp/0", Name = "System", Type = "Temperature", Value = 33 },
+                new HardwareSensor { Id = "mobo/nic/enp5s0/rx", Name = "enp5s0 RX", Type = "Throughput", Value = 1_000_000 },
+                new HardwareSensor { Id = "mobo/nic/enp5s0/tx", Name = "enp5s0 TX", Type = "Throughput", Value = 200_000 },
+            },
+        };
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), new Store());
+
+        var mobo = Assert.Single(feed.ReadSources().Hardware, h => h.Kind == "motherboard");
+        Assert.Equal("mobo/temp/0", Assert.Single(mobo.Sensors).Id);
+    }
+
+    [Fact]
     public void Sensor_items_and_fps_demand_do_not_interfere()
     {
         var (feed, fps, store, _) = Build();

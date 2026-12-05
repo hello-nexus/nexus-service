@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Sensors;
 
@@ -59,7 +60,9 @@ public sealed class PerfOverlaySensorIndex
                 Add(new PerfSourceRef(PerfSourceKind.Gpu, gpu.Id), "gpu:" + gpu.Id, gpu.Name, category, gpu.Sensors);
         }
         Add(new PerfSourceRef(PerfSourceKind.Memory), "mem", "Memory", "memory", Safe(_sensors.GetMemorySensors));
-        Add(new PerfSourceRef(PerfSourceKind.Motherboard), "mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", Safe(_sensors.GetMotherboardSensorsCached));
+        var mobo = Safe(_sensors.GetMotherboardSensorsCached);
+        if (mobo is not null) mobo = mobo.Where(x => !PerfOverlayExclusions.IsMotherboardNic(x.Id)).ToList();
+        Add(new PerfSourceRef(PerfSourceKind.Motherboard), "mobo", Safe(_sensors.GetMotherboardModel, "Motherboard") ?? "Motherboard", "motherboard", mobo);
         var storage = Safe(() => _sensors.GetStorageComponents(true));
         if (storage is not null)
         {
@@ -73,6 +76,7 @@ public sealed class PerfOverlaySensorIndex
         if (extras is not null)
         {
             AddExtras(hardware, "battery", "battery", extras.Batteries);
+            // The dashboard's three totals, not each adapter: Windows reports every filter and scheduler pseudo-adapter as its own NIC.
             Add(new PerfSourceRef(PerfSourceKind.Network), "network", "Network", "network", SensorSnapshotResolver.BuildNicNetworkSensors(extras.Nics));
             AddExtras(hardware, "cooler", "cooler", extras.Coolers);
             AddExtras(hardware, "fan", "fanSensors", extras.FanSensors);
@@ -175,11 +179,14 @@ public static class PerfOverlayGpu
     }
 }
 
-/// <summary>Sources the overlay never offers, each with its reason; the index skips them so neither the picker nor a tick sees them. Network adapters are listed only as the dashboard's three totals (SensorSnapshotResolver.BuildNicNetworkSensors): Windows reports every filter and scheduler pseudo-adapter as its own NIC.</summary>
+/// <summary>Sources the overlay never offers, each with its reason; the index skips them so neither the picker nor a tick sees them.</summary>
 public static class PerfOverlayExclusions
 {
     /// <summary>SMART drives (the smart/* storage components; the same LHM drives as the extras NVMe/SATA list, which the index does not walk): their values refresh only on the SMART poll schedule, so an overlay line would sit on a stale number.</summary>
     public static bool IsSmartDrive(string storageKey) => LhmComponentIdentifiers.IsSmartStorageComponent(storageKey);
+
+    /// <summary>LinuxSensorProvider's per-interface rates on the motherboard ("mobo/nic/&lt;iface&gt;/rx|tx"): the Network group's totals already sum every adapter.</summary>
+    public static bool IsMotherboardNic(string sensorId) => sensorId.StartsWith("mobo/nic/", StringComparison.Ordinal);
 }
 
 /// <summary>The hardware lists one overlay tick reads, each fetched at most once per tick and shared by metrics and sensors; the motherboard comes from the cached reader.</summary>

@@ -119,7 +119,7 @@ public static class PerfOverlayReadings
         };
     }
 
-    /// <summary>A hardware sensor's reading in its display unit (an adapter's Throughput and the network totals' Rate, both B/s, in MB/s); null when it is not finite.</summary>
+    /// <summary>A hardware sensor's reading in its display unit (Throughput and Rate, both B/s, in MB/s); null when it is not finite.</summary>
     public static double? SensorValue(HardwareSensor sensor)
     {
         var v = Finite(sensor.Value);

@@ -93,6 +93,53 @@ public sealed class PerfOverlaySettingsLoadTests : IDisposable
         Assert.DoesNotContain("nic/enp5s0", File.ReadAllText(path));
     }
 
+    [Theory]
+    [InlineData("""{ "savedPresets": null, "presetOverrides": null }""")]
+    [InlineData("""{ "savedPresets": [ null, { "id": "u-1", "name": "A", "config": null }, { "id": "u-2", "name": "B", "config": { "items": null } } ], "presetOverrides": { "standard": null, "compact": { "items": null } } }""")]
+    public void Null_preset_lists_and_entries_do_not_stop_the_network_move_or_lose_the_rest_of_the_settings(string presets)
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        var perfOverlay = System.Text.Json.Nodes.JsonNode.Parse(presets)!.AsObject();
+        perfOverlay["corner"] = "bottom-right";
+        perfOverlay["items"] = System.Text.Json.Nodes.JsonNode.Parse("""[ { "id": "a", "label": "DL", "sensor": "/nic/{7C1A2B3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}/throughput/8", "show": "graph" } ]""");
+        File.WriteAllText(path, $$"""
+            {
+              "schemaVersion": {{NexusSettings.CurrentSchemaVersion}},
+              "cooling": { "preferredGpuId": "NVIDIA GeForce RTX 4080" },
+              "perfOverlay": {{perfOverlay.ToJsonString()}}
+            }
+            """);
+
+        using var store = new JsonConfigStore(path);
+        var settings = store.Load();
+
+        Assert.False(File.Exists(path + ".corrupt"));
+        Assert.Equal("NVIDIA GeForce RTX 4080", settings.Cooling.PreferredGpuId);
+        Assert.Equal("bottom-right", settings.PerfOverlay.Corner);
+        Assert.Equal("network-in", Assert.Single(settings.PerfOverlay.Items!).Sensor);
+    }
+
+    [Fact]
+    public void Two_adapters_moving_onto_the_same_total_under_the_same_label_keep_one_line()
+    {
+        var items = new List<PerfOverlayItem>
+        {
+            new() { Id = "a", Label = "DL", Sensor = "/nic/{7C1A2B3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}/throughput/8", Show = "graph" },
+            new() { Id = "b", Label = "DL", Sensor = "/nic/{0F3E2D1C-5B4A-4987-A6B5-C4D3E2F1A0B9}/throughput/8", Show = "graph" },
+            new() { Id = "c", Label = "WIFI", Sensor = "/nic/{0F3E2D1C-5B4A-4987-A6B5-C4D3E2F1A0B9}/throughput/8", Show = "number" },
+            new() { Id = "d", Label = "TX", Sensor = "mobo/nic/enp5s0/tx", Show = "number" },
+            new() { Id = "e", Label = "TX", Sensor = "nic/enp5s0/tx", Show = "number" },
+            new() { Id = "f", Label = "RX", Sensor = "mobo/nic/enp5s0/rx", Show = "number" },
+        };
+        var settings = new PerfOverlaySettings { Items = items };
+
+        Assert.True(Nexus.Service.PerfOverlay.PerfOverlayNetworkMigration.Apply(settings));
+
+        Assert.Equal(new[] { "a", "c", "d", "f" }, settings.Items!.Select(i => i.Id));
+        Assert.Equal(new[] { "network-in", "network-in", "network-out", "network-in" }, settings.Items!.Select(i => i.Sensor));
+        Assert.False(Nexus.Service.PerfOverlay.PerfOverlayNetworkMigration.Apply(settings));
+    }
+
     [Fact]
     public void A_config_with_an_item_list_and_saved_presets_round_trips()
     {
