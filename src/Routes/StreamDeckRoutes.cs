@@ -179,10 +179,11 @@ public static class StreamDeckRoutes
             {
                 return ApiResponse.Fail("deck not found");
             }
-            // A disconnected deck with no resolvable model still test-presses
-            // against its own authored grid (FitToGrid is then an identity copy).
-            var grid = ResolvePhysicalGrid(serial, worker, store) ?? (preset.Cols, preset.Rows);
-            var config = DeckConfigNavigation.FitToGrid(preset.Cols, preset.Rows, preset.Deck, grid.Cols, grid.Rows, DeckTargetKind.Physical);
+            // A disconnected deck with no resolvable model test-presses against
+            // the preset's own grid, with page nav as for any screened deck.
+            var model = ResolvePhysicalModel(serial, worker, store);
+            var (gridCols, gridRows) = model is null ? (preset.Cols, preset.Rows) : (model.Columns, model.Rows);
+            var config = DeckConfigNavigation.FitToGrid(preset.Cols, preset.Rows, preset.Deck, gridCols, gridRows, DeckTargetKind.Physical, model?.HasKeyDisplays ?? true);
 
             // Routes through the same nav-or-dispatch decision a real key
             // press makes (HandleSlotAction), so testing a page or folder
@@ -526,15 +527,15 @@ public static class StreamDeckRoutes
     internal static string? ResolveConflictAppId(string? warning) =>
         warning is not null ? StreamDeckHandler.ElgatoConflictAppId : null;
 
-    /// <summary>The persisted or live grid dimensions for a serial, or null when neither a live surface nor a persisted ProductId resolves a model.</summary>
-    private static (int Cols, int Rows)? ResolvePhysicalGrid(string serial, StreamDeckConnectionWorker worker, IConfigStore store)
+    /// <summary>The live or persisted model for a serial, or null when neither a live surface nor a persisted ProductId resolves one.</summary>
+    private static StreamDeckModel? ResolvePhysicalModel(string serial, StreamDeckConnectionWorker worker, IConfigStore store)
     {
         var model = worker.FindBySerial(serial)?.Model;
         if (model is null && store.Load().StreamDeck.Decks.TryGetValue(serial, out var deck))
         {
             model = StreamDeckModels.ByProductId(deck.ProductId);
         }
-        return model is null ? null : (model.Columns, model.Rows);
+        return model;
     }
 
     // Fixed, visually distinct hues so each key is identifiable on the bench.
