@@ -48,12 +48,8 @@ public sealed class WidgetCaptureTests : IDisposable
         }
     }
 
-    // The capture, its frames and the ready report all read the hand-moved clock.
-    private void UseManualTime()
-    {
-        _coordinator.CaptureTime = _time;
-        _signal = new WidgetCaptureSignal("cap1", _time);
-    }
+    // The signal carries the capture's clock; the capture, its frames and the ready report all read the hand-moved one.
+    private void UseManualTime() => _signal = new WidgetCaptureSignal("cap1", _time);
 
     private WidgetCaptureRequest Request => new("widget-render~local.wingman.a~2x2~cap1", 189, 189, 2, _signal);
 
@@ -203,6 +199,37 @@ public sealed class WidgetCaptureTests : IDisposable
     }
 
     [Fact]
+    public async Task A_frame_that_arrives_after_the_ready_report_is_taken_even_when_the_loops_own_read_of_the_report_predates_it()
+    {
+        UseManualTime();
+        var atGate = new SemaphoreSlim(0);
+        var proceed = new SemaphoreSlim(0);
+        var gated = 0;
+        // Hold the loop after it read "not ready yet" and before it takes a frame.
+        _coordinator.CapturePassed = () =>
+        {
+            if (Interlocked.Exchange(ref gated, 1) == 0)
+            {
+                atGate.Release();
+                proceed.Wait(TimeSpan.FromSeconds(30));
+            }
+        };
+        var capture = _coordinator.CaptureAsync(Request, Timing(quietMs: 150, mountMs: 600_000, frameMs: 600_000, maxSettleMs: 600_000, totalMs: 600_000), CancellationToken.None);
+        var session = await BindHost(capture);
+        Assert.True(await atGate.WaitAsync(TimeSpan.FromSeconds(10)), "the loop never reached the gate");
+
+        _signal.MarkReady(WidgetReadyKind.Ready, null, new WidgetTileRect(16, 16, 188.1, 188.1));
+        _time.AdvanceMs(1);
+        session.AcceptFrame(Frame(FrameBytes(), 0x55));
+        _time.AdvanceMs(500);
+        proceed.Release();
+
+        var result = await capture.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(WidgetCaptureStatus.Captured, result.Status);
+        Assert.All(result.Bgra.Take(64), b => Assert.Equal(0x55, b));
+    }
+
+    [Fact]
     public async Task A_widget_that_is_ready_but_never_followed_by_a_frame_times_out_instead_of_returning_the_old_one()
     {
         UseManualTime();
@@ -218,6 +245,7 @@ public sealed class WidgetCaptureTests : IDisposable
 
         var result = await capture.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(WidgetCaptureStatus.TimedOut, result.Status);
+        Assert.Contains("no frame after that", result.Reason);
         Assert.Empty(result.Bgra);
     }
 
@@ -273,7 +301,8 @@ public sealed class WidgetCaptureTests : IDisposable
     [Fact]
     public async Task A_second_ingest_connection_supersedes_the_first_and_the_first_closing_does_not_drop_the_capture()
     {
-        var capture = _coordinator.CaptureAsync(Request, Timing(), CancellationToken.None);
+        UseManualTime();
+        var capture = _coordinator.CaptureAsync(Request, Timing(quietMs: 100, mountMs: 600_000, frameMs: 600_000, maxSettleMs: 600_000, totalMs: 600_000), CancellationToken.None);
         var assignment = await PublishedAssignment();
         var first = new DefaultHttpContext();
         var second = new DefaultHttpContext();
@@ -285,7 +314,9 @@ public sealed class WidgetCaptureTests : IDisposable
         Assert.Equal(StreamSessionState.Live, session.State);
         // The frame the capture takes is one that arrived after the widget was ready.
         _signal.MarkReady(WidgetReadyKind.Ready, null, null);
+        _time.AdvanceMs(1);
         session.AcceptFrame(Frame(FrameBytes(), 0x44));
+        _time.AdvanceMs(200);
         Assert.Equal(WidgetCaptureStatus.Captured, (await capture.WaitAsync(TimeSpan.FromSeconds(10))).Status);
     }
 

@@ -60,14 +60,18 @@ public sealed class WidgetCaptureSignal
     private readonly TimeProvider _time;
 
     /// <summary>
-    /// <paramref name="time"/> stamps the ready report. It must be the clock the capture's frames are stamped
-    /// with, so "arrived after the widget was ready" compares two readings of one clock.
+    /// <paramref name="time"/> is the capture's one clock: the ready report, every frame's arrival and every wait
+    /// of the capture read it (the coordinator takes it from here), so "arrived after the widget was ready"
+    /// always compares two readings of the same clock.
     /// </summary>
     public WidgetCaptureSignal(string captureId, TimeProvider? time = null)
     {
         CaptureId = captureId;
         _time = time ?? TimeProvider.System;
     }
+
+    /// <summary>The clock this capture is measured on.</summary>
+    public TimeProvider Time => _time;
 
     public string CaptureId { get; }
 
