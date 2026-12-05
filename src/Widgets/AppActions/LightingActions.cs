@@ -115,54 +115,28 @@ public static class LightingActions
             return Task.FromResult<JsonElement?>(Ack(true, applied: mode));
         });
 
-        // Set the lights to a solid colour from a hex string. Lighting is
-        // shader-driven (no per-zone RGB write), so this drives the same
-        // solid-fill "simple" effect the built-in simple<colour> presets use,
-        // tinted to the chosen colour's HUE (simplered=0.00, simplegreen=0.33,
-        // simpleblue=0.62 -> Hue is degrees/360). NOTE: only hue is reproduced;
-        // the simple presets are full-saturation/brightness, so a pastel or dark
-        // pick lands at its hue, not its exact RGB. Exact RGB needs a dedicated
-        // colour shader (follow-up). This is the ui-color counterpart.
+        // Exact flat color through the same start the static headless route and the MCP set_static_color tool use.
         registry.Register("lighting.setColor", (services, args, _) =>
         {
             var hex = Str(args, "hex") ?? Str(args, "color");
             if (string.IsNullOrEmpty(hex))
-                return Task.FromResult<JsonElement?>(Ack(false, "missing hex"));
-            var clean = hex!.TrimStart('#');
-            if (clean.Length != 6 || !int.TryParse(clean, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var rgb))
-                return Task.FromResult<JsonElement?>(Ack(false, "hex must be #RRGGBB"));
-
-            float r = ((rgb >> 16) & 0xFF) / 255f, g = ((rgb >> 8) & 0xFF) / 255f, b = (rgb & 0xFF) / 255f;
-            var l = services.GetRequiredService<ILightingProvider>();
-            // The flat "simple" fill is one HSV swatch, so only hue + saturation
-            // reach the shader; colorize / speed / contrast / intensity are unused
-            // for it and left at their defaults. Full saturation renders the
-            // picked hue at its most vivid.
-            l.StartAnimate(new AnimateHeadlessStart
             {
-                Effect = "simple",
-                Hue = HueOf(r, g, b), // 0..1, matches the simple<colour> preset signatures
-                Saturation = 1f,
-                Persist = true,
-            });
-            return Task.FromResult<JsonElement?>(Ack(true, applied: $"hue {HueOf(r, g, b):0.00} (#{clean})"));
+                return Task.FromResult<JsonElement?>(Ack(false, "missing hex"));
+            }
+            if (!Nexus.Service.Lighting.StaticColorHex.TryParse(hex, out var r, out var g, out var b))
+            {
+                return Task.FromResult<JsonElement?>(Ack(false, "hex must be #RRGGBB"));
+            }
+            var gates = services.GetService<Nexus.Service.Lifecycle.FeatureGates>();
+            if (gates is not null && !gates.Lighting)
+            {
+                return Task.FromResult<JsonElement?>(Ack(false, "lighting disabled"));
+            }
+            var applied = $"#{r:x2}{g:x2}{b:x2}";
+            services.GetRequiredService<ILightingProvider>().StartStatic(new StaticHeadlessStart { Color = applied, Persist = true });
+            BroadcastLighting(services);
+            return Task.FromResult<JsonElement?>(Ack(true, applied: applied));
         });
-    }
-
-    /// <summary>RGB (0..1 components) -> hue normalised to 0..1, matching the
-    /// engine's Hue convention (degrees/360).</summary>
-    private static float HueOf(float r, float g, float b)
-    {
-        float max = MathF.Max(r, MathF.Max(g, b)), min = MathF.Min(r, MathF.Min(g, b));
-        float d = max - min;
-        if (d < 1e-6f) return 0f;
-        float h;
-        if (max == r) h = (g - b) / d % 6f;
-        else if (max == g) h = (b - r) / d + 2f;
-        else h = (r - g) / d + 4f;
-        h *= 60f;
-        if (h < 0f) h += 360f;
-        return h / 360f;
     }
 
     public static IReadOnlyList<string> AllActions => new[] { "lighting.state", "lighting.brightness", "lighting.setBrightness", "lighting.setMode", "lighting.setColor" };

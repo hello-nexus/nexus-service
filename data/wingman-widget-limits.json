@@ -36,7 +36,11 @@
       "devices.list",
       "cooling.state",
       "lighting.state",
-      "lighting.brightness"
+      "lighting.brightness",
+      "lighting.effects",
+      "lighting.presets",
+      "audio.volume",
+      "audio.mic"
     ],
     "standIns": {
       "system.specs": {
@@ -136,7 +140,8 @@
           "isPlayEnabled": true,
           "isPauseEnabled": true,
           "isSeekEnabled": true
-        }
+        },
+        "albumArt": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAYCAIAAABvFaqvAAAFmUlEQVR42gXBoRJDAAAA0P2XIAgLCwJnbnY4HM4cbhxuHM7CgiAsuBOEhYUFQRAEQVgQBEFYEARhYUGQ994GCFcwXKFw3YbrLlzhcEXCdR+uRLhS4cqGqxCup3BVw1UPVytcnXD1w/UarrdwjcI1Dtd7uCbhugGCBQwWKFi2wbILFjhYkGDZBwsRLFSwsMEiBMspWNRg0YPFChYnWPxguQbLLViiYImD5R4sSbBsAO8Hej/I+2293877wd4P8X5770d4P8r7sd5P8H4n76d6P937Wd7P8X6+97t6v5v3i7xf7P3u3i/xfhvA/YLuF3K/W/e7c7+w+0Xc7979Eu6Xcr+s+xXc78n9qu5Xd7+W+3Xcr+9+r+735n4j9xu737v7TdzvBrjM4GWGLvP2Mu8uM3yZkcu8v8zEZaYuM3uZhct8uszqZdYvs3WZncvsX+brZb5d5ugyx5f5fpmTy7wB7Am0J8ietva0syfYnhB72tsTYU+UPbH2JNjTyZ5Ue9LtybInx558e7ra082eInuK7eluT4k9bQBzBM0RMsetOe7METZHxBz35kiYI2WOrDkK5ngyR9UcdXO0zNExR98cr+Z4M8fIHGNzvJtjYo4bwPiAxgcyPlvjszM+sPFBjM/e+BDGhzI+rPERjM/J+KjGRzc+lvFxjI9vfK7G52Z8IuMTG5+78UmMzwY4D+B5gM7D9jzszgN8HpDzsD8PxHmgzgN7HoTzcDoP6nnQz4N1Hpzz4J+H63m4nYfoPMTn4X4ekvOwAbQe1HpI67dav9N6WOsRrd9rPaH1lNazWi9o/UnrVa3Xtd7Sekfrfa2/av1N6yOtj7X+rvWJ1m8ApQOVDlK6rdLtlA5WOkTp9kpHKB2ldKzSCUp3UjpV6XSls5TOUTpf6a5Kd1O6SOlipbsrXaJ0G0BuQbmF5HYrtzu5heUWkdu93BJyS8ktK7eC3J7kVpVbXW4tuXXk1pfbq9ze5DaS21hu73KbyO0GkN6g9Iak91Z676Q3LL0R6b2X3oT0pqQ3K70F6X2S3qr01qW3Jb0d6e1L76v0vknvSHrH0vsuvRPpvQHEBhQbSGy2YrMTG1hsELHZiw0hNpTYsGIjiM1JbFSx0cXGEhtHbHyxuYrNTWwisYnF5i42idhsAL4G+Rri6y1f7/ga5muEr/d8TfA1xdcsXwt8feJrla91vrb42uFrn6+vfH3j64ivY76+83XC1xuAq0Cugrhqy1U7roK5CuGqPVcRXEVxFctVAleduErlKp2rLK5yuMrnqitX3bgq4qqYq+5clXDVBmBKkCkhptwy5Y4pYaZEmHLPlARTUkzJMqXAlCemVJlSZ0qLKR2m9JnyypQ3poyYMmbKO1MmTLkB6AKkC4gutnSxowuYLhC62NMFQRcUXbB0IdDFiS5UutDpwqILhy58urjSxY0uIrqI6eJOFwldbAAyB8kcIvMtme/IHCZzhMz3ZE6QOUXmLJkLZH4ic5XMdTK3yNwhc5/Mr2R+I/OIzGMyv5N5QuYb4PgCjy/o+NoeX7vjCz6+kONrf3wRxxd1fLHHl3B8nY4v9fjSjy/r+HKOL//4uh5ft+MrOr7i4+t+fCXH1wY4PMHDEzo8t4fn7vCED0/k8NwfnsThSR2e7OEpHJ6nw1M9PPXD0zo8ncPTPzyvh+ft8IwOz/jwvB+eyeG5AfAHiD8g/LHFHzv8AeMPBH/s8QeBPyj8weIPAX+c8IeKP3T8YeEPB3/4+OOKP274I8IfMf64448Ef2wALAOxDMKyLZbtsAzGMgTL9lhGYBmFZSyWCVh2wjIVy3Qss7DMwTIfy65YdsOyCMtiLLtjWYJlGwBNQTSF0HSLpjs0hdEUQdM9mhJoSqEpi6YCmp7QVEVTHU0tNHXQ1EfTK5re0DRC0xhN72iaoOkfcZGfLp/dfnMAAAAASUVORK5CYII="
       }
     }
   },
@@ -168,9 +173,18 @@
     "lighting.setBrightness",
     "lighting.setColor",
     "lighting.setMode",
+    "lighting.effects",
+    "lighting.setEffect",
+    "lighting.presets",
+    "lighting.applyPreset",
     "media.nowPlaying",
     "media.transport",
+    "media.seek",
     "media.setVolume",
+    "audio.volume",
+    "audio.setMute",
+    "audio.mic",
+    "audio.setMicMute",
     "system.specs"
   ],
   "components": [
