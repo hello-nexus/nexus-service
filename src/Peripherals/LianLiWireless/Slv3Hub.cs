@@ -517,6 +517,8 @@ public sealed partial class Slv3Hub : IDisposable
     internal const int BindMismatchPollsBeforeSend = 3;
     // The polls must also span this long: poll cadence is a few per second, so the poll count alone is under a second and a flip that lasts a few polls after a stall still got bound.
     internal const long BindMismatchWindowMs = 10_000;
+    // The window measures time the chain was heard, so a stretch with no heard poll for longer than this (a busy spell, a failure run, an RX reopen) restarts it instead of counting as persistence.
+    internal const long BindMismatchMaxGapMs = 3_000;
     private const long ImplausibleRecordLogIntervalMs = 60_000;
     private long _nextImplausibleRecordLogMs;
     // Bind frames sent at poll cadence before resends back off, so a record the chain never corrects cannot be spammed.
@@ -1899,6 +1901,19 @@ public sealed partial class Slv3Hub : IDisposable
 
     private static bool ValidSlot(int slot) => Slv3Protocol.IsBoundSlot(slot);
 
+    private static string ReportedRecord(Slv3DeviceRecord record) => $"{Convert.ToHexString(record.MasterMac)}/{record.RxType}/{record.Channel}";
+
+    private void NoteHeardLocked(BindIntent intent) => intent.LastHeardMs = _nowMs();
+
+    private static void ResetMismatchLocked(BindIntent intent)
+    {
+        intent.MismatchPolls = 0;
+        intent.MismatchSinceMs = 0;
+        intent.MismatchRecord = null;
+        intent.DifferingStreak = 0;
+        intent.MatchStreak = 0;
+    }
+
     // The slot a chain last held when it is free, else L-Connect's GetRxUnused.
     private byte OwnedSlotOrUnusedLocked(string key)
     {
@@ -1928,6 +1943,7 @@ public sealed partial class Slv3Hub : IDisposable
             if (_knownChains.TryGetValue(key, out var matched) && matched.Poll == _devicePolls && intent.MatchCountedPoll != _devicePolls)
             {
                 intent.MatchCountedPoll = _devicePolls;
+                NoteHeardLocked(intent);
                 if (++intent.MatchStreak >= BindMismatchPollsBeforeSend)
                 {
                     intent.MismatchPolls = 0;
@@ -1943,6 +1959,7 @@ public sealed partial class Slv3Hub : IDisposable
             intent.Sends = 0;
             intent.NextSendMs = 0;
             intent.Confirmed = true;
+            intent.GatedRecord = null;
             intent.Manual = false;
             if (!_lockBound)
             {
@@ -1952,6 +1969,22 @@ public sealed partial class Slv3Hub : IDisposable
         }
         if (!intent.Manual)
         {
+            if (!intent.Confirmed && intent.GatedRecord is { } gated)
+            {
+                // A resend repeats the bind that passed the gate, and only from a poll that heard the chain still reporting that record. A different record sends the chain back through the gate.
+                if (!_knownChains.TryGetValue(key, out var resendHeard) || resendHeard.Poll != _devicePolls)
+                {
+                    return;
+                }
+                if (ReportedRecord(record) != intent.GatedReported)
+                {
+                    intent.Confirmed = true;
+                    intent.GatedRecord = null;
+                    ResetMismatchLocked(intent);
+                    return;
+                }
+                record = gated;
+            }
             if (intent.Confirmed)
             {
                 // A busy or missed poll leaves the last record in place and the poll counter unmoved, so a poll counts once and only when the chain was heard in it.
@@ -1965,8 +1998,13 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 intent.CountedPoll = _devicePolls;
                 intent.MatchStreak = 0;
+                if (intent.MismatchRecord is not null && _nowMs() - intent.LastHeardMs > BindMismatchMaxGapMs)
+                {
+                    ResetMismatchLocked(intent);
+                }
+                NoteHeardLocked(intent);
                 // A chain stuck on a garbled pipe repeats one record, a misread differs each poll. The earliest sighting of the repeated record keeps its start time, a lone odd poll does not restart it, and a different record only replaces it after it has differed for a run of polls.
-                var reported = $"{Convert.ToHexString(record.MasterMac)}/{record.RxType}/{record.Channel}";
+                var reported = ReportedRecord(record);
                 if (intent.MismatchRecord is null)
                 {
                     intent.MismatchRecord = reported;
@@ -2040,6 +2078,11 @@ public sealed partial class Slv3Hub : IDisposable
         intent.NoSlotLogged = false;
         SendBindFrameLocked(record, intent.TargetRx, unbind: false);
         NoteSendLocked(key, intent, "bind", record);
+        if (!intent.Manual && intent.GatedRecord is null)
+        {
+            intent.GatedRecord = record;
+            intent.GatedReported = ReportedRecord(record);
+        }
         intent.Confirmed = false;
         intent.MismatchPolls = 0;
         intent.MismatchRecord = null;
@@ -3202,11 +3245,7 @@ public sealed partial class Slv3Hub : IDisposable
         // A mismatch seen across a stall is not persistence, so every chain's window restarts after the reopen.
         foreach (var intent in _intents.Values)
         {
-            intent.MismatchPolls = 0;
-            intent.MismatchSinceMs = 0;
-            intent.MismatchRecord = null;
-            intent.DifferingStreak = 0;
-            intent.MatchStreak = 0;
+            ResetMismatchLocked(intent);
         }
         _rxRecoveries++;
         _nextRxRecoveryMs = nowMs + RecoveryBackoffFor(_rxRecoveries);
@@ -4681,6 +4720,10 @@ public sealed partial class Slv3Hub : IDisposable
         public int DifferingStreak;
         public int MatchStreak;
         public long MatchCountedPoll = -1;
+        public long LastHeardMs;
+        // The record that passed the gate for a bind in flight, and its reported form; resends use it and only from a poll that still reports it.
+        public Slv3DeviceRecord? GatedRecord;
+        public string? GatedReported;
         public long NextSendMs;
         public long StartedMs;
     }

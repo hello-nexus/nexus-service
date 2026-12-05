@@ -83,6 +83,17 @@ public partial class Slv3HubTests
 
     private static readonly byte[] FarMaster = Convert.FromHexString("0102030405FF");
 
+    // The window measures heard time, so it elapses in steps with a heard poll in each; the clock ends one step short of the poll that completes it.
+    private static void ElapseWindowHeard(Slv3Hub hub, ManualClock clock)
+    {
+        for (var step = 0; step < 3; step++)
+        {
+            clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs / 4);
+            Ticks(hub, 1);
+        }
+        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs / 4);
+    }
+
     private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, SimulatedFan Fan, Dictionary<string, int> Saved, ManualClock Clock) Stranded(
         byte[] master, byte rx, byte channel, bool ownedFan = true, bool lockOn = true)
     {
@@ -321,7 +332,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public void A_mismatch_of_a_bound_chain_gets_its_first_bind_on_the_third_consecutive_poll_once_the_window_has_passed()
+    public void A_mismatch_of_a_bound_chain_gets_its_first_bind_on_the_poll_that_completes_the_heard_window()
     {
         var (hub, _, tx, fan, _, clock) = Stranded(Ours, 1, Slv3Protocol.DefaultChannel);
         fan.IgnoresBind = true;
@@ -330,15 +341,130 @@ public partial class Slv3HubTests
 
         fan.RxType = 7;
         Ticks(hub, 1);
-        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs);
-        for (var poll = 2; poll < Slv3Hub.BindMismatchPollsBeforeSend; poll++)
-        {
-            Ticks(hub, 1);
-            Assert.Empty(AllBindFrames(tx));
-        }
+        ElapseWindowHeard(hub, clock);
+        Assert.Empty(AllBindFrames(tx));
         Ticks(hub, 1);
 
         Assert.Single(AllBindFrames(tx));
+    }
+
+    private static (Slv3Hub Hub, FakeTxTransport Tx, FakeRxTransport Rx, SimulatedFan Fan, ManualClock Clock) StrandedWithRx()
+    {
+        var clock = new ManualClock();
+        var (hub, net, tx, rx) = CreateConnectedHub(clock.NowMs);
+        hub.OwnedDevicesLoad = () => new Dictionary<string, int> { [FanKey] = 1 };
+        hub.LockBoundDevices = () => true;
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = Ours, RxType = 1, Channel = Slv3Protocol.DefaultChannel, Pwm = new byte[] { 6, 6, 6, 6 }, IgnoresBind = true };
+        net.Fans.Add(fan);
+        Ticks(hub, 3);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        tx.SentFrames.Clear();
+        return (hub, tx, rx, fan, clock);
+    }
+
+    // After a stall the mismatch must be heard for the whole window again: two heard polls repeating the record bind nothing, and only a window of heard polls does.
+    private static void AssertWindowRestartsAfterStall(Slv3Hub hub, FakeTxTransport tx, ManualClock clock)
+    {
+        Ticks(hub, 2);
+        Assert.Empty(AllBindFrames(tx));
+        ElapseWindowHeard(hub, clock);
+        Assert.Empty(AllBindFrames(tx));
+        Ticks(hub, 1);
+        Assert.NotEmpty(AllBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_busy_spell_longer_than_the_window_does_not_age_a_mismatch_into_a_bind()
+    {
+        var (hub, tx, rx, fan, clock) = StrandedWithRx();
+
+        fan.RxType = 7;
+        Ticks(hub, 1);
+        rx.BusyReads = true;
+        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs + 2_000);
+        Ticks(hub, 1);
+        rx.BusyReads = false;
+
+        AssertWindowRestartsAfterStall(hub, tx, clock);
+    }
+
+    [Fact]
+    public void A_get_dev_failure_run_longer_than_the_window_does_not_age_a_mismatch_into_a_bind()
+    {
+        var (hub, tx, rx, fan, clock) = StrandedWithRx();
+
+        fan.RxType = 7;
+        Ticks(hub, 1);
+        rx.FailReads = true;
+        for (var failure = 0; failure < 4; failure++)
+        {
+            clock.AdvanceMs((Slv3Hub.BindMismatchWindowMs + 2_000) / 4 + 1);
+            Ticks(hub, 1);
+        }
+        rx.FailReads = false;
+
+        AssertWindowRestartsAfterStall(hub, tx, clock);
+    }
+
+    [Fact]
+    public void An_rx_reopen_longer_than_the_window_does_not_age_a_mismatch_into_a_bind()
+    {
+        var (hub, tx, rx, fan, clock) = StrandedWithRx();
+
+        fan.RxType = 7;
+        Ticks(hub, 1);
+        rx.FailReads = true;
+        for (var failure = 0; failure < 6; failure++)
+        {
+            clock.AdvanceMs((Slv3Hub.BindMismatchWindowMs + 2_000) / 6 + 1);
+            Ticks(hub, 1);
+        }
+        rx.FailReads = false;
+        Ticks(hub, 1);
+
+        AssertWindowRestartsAfterStall(hub, tx, clock);
+    }
+
+    [Fact]
+    public void A_bind_resend_goes_out_only_while_the_chain_still_reports_the_record_that_passed_the_gate()
+    {
+        var (hub, _, tx, fan, _, clock) = Stranded(Ours, 1, Slv3Protocol.DefaultChannel);
+        fan.IgnoresBind = true;
+        Ticks(hub, 3);
+        fan.RxType = 7;
+        Ticks(hub, 1);
+        ElapseWindowHeard(hub, clock);
+        Ticks(hub, 1);
+        Assert.Single(AllBindFrames(tx));
+
+        fan.RxType = 9;
+        fan.Channel = 208;
+        tx.SentFrames.Clear();
+        Ticks(hub, 2);
+        Assert.Empty(AllBindFrames(tx));
+
+        fan.RxType = 7;
+        fan.Channel = Slv3Protocol.DefaultChannel;
+        Ticks(hub, 1);
+        Assert.Empty(AllBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_bind_resend_repeats_the_gated_record_while_the_chain_keeps_reporting_it()
+    {
+        var (hub, _, tx, fan, _, clock) = Stranded(Ours, 1, Slv3Protocol.DefaultChannel);
+        fan.IgnoresBind = true;
+        Ticks(hub, 3);
+        fan.RxType = 7;
+        Ticks(hub, 1);
+        ElapseWindowHeard(hub, clock);
+        Ticks(hub, 1);
+        tx.SentFrames.Clear();
+
+        Ticks(hub, 2);
+
+        Assert.Equal(2, AllBindFrames(tx).Count);
+        Assert.All(AllBindFrames(tx), f => Assert.Equal(7, f[3]));
     }
 
     [Fact]
@@ -456,8 +582,8 @@ public partial class Slv3HubTests
         tx.SentFrames.Clear();
 
         fan.RxType = 7;
-        Ticks(hub, 3);
-        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs);
+        Ticks(hub, 1);
+        ElapseWindowHeard(hub, clock);
         fan.RxType = 89;
         fan.Channel = 208;
         Ticks(hub, 1);
@@ -863,7 +989,7 @@ public partial class Slv3HubTests
         fan.RxType = rx;
         tx.SentFrames.Clear();
         Ticks(hub, 1);
-        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs);
+        ElapseWindowHeard(hub, clock);
         return (hub, tx, fan);
     }
 
@@ -927,7 +1053,7 @@ public partial class Slv3HubTests
         for (var round = 0; round < 5; round++)
         {
             Ticks(hub, 1);
-            clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs);
+            ElapseWindowHeard(hub, clock);
             Ticks(hub, 4);
             Assert.True(hub.State.Fans[0].BoundToUs);
             fan.MasterMac = Convert.FromHexString("A27CD726C6D3");
@@ -936,7 +1062,7 @@ public partial class Slv3HubTests
         tx.SentFrames.Clear();
         fan.IgnoresBind = true;
         Ticks(hub, 1);
-        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs);
+        ElapseWindowHeard(hub, clock);
         Ticks(hub, 599);
 
         Assert.Equal(Slv3Hub.BindBurstSends, AllBindFrames(tx).Count);
@@ -1045,8 +1171,8 @@ public partial class Slv3HubTests
         tx.SentFrames.Clear();
 
         Ticks(hub, 1);
-        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs);
-        Ticks(hub, Slv3Hub.BindMismatchPollsBeforeSend - 1);
+        ElapseWindowHeard(hub, clock);
+        Ticks(hub, 1);
 
         Assert.NotEmpty(AllBindFrames(tx));
     }
@@ -1086,7 +1212,7 @@ public partial class Slv3HubTests
             net.Fans.Add(new SimulatedFan { Mac = ChainMac(i), MasterMac = net.MasterMac, RxType = (byte)(i + 2), Pwm = new byte[] { 6, 6, 6, 6 } });
         }
         Ticks(hub, 1);
-        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs);
+        ElapseWindowHeard(hub, clock);
         Ticks(hub, 1);
         tx.SentFrames.Clear();
 
@@ -1274,8 +1400,7 @@ public partial class Slv3HubTests
         Ticks(hub, 2);
         fan.RxType = 7;
         Ticks(hub, 1);
-        clock.AdvanceMs(Slv3Hub.BindMismatchWindowMs);
-        Ticks(hub, Slv3Hub.BindMismatchPollsBeforeSend - 2);
+        ElapseWindowHeard(hub, clock);
         var during = -1;
         tx.OnSend = f =>
         {
