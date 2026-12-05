@@ -259,12 +259,30 @@ public sealed class GetWidgetAuthoringGuideTool : WidgetToolBase
 
     public override string Name => "get_widget_authoring_guide";
     public override string Title => "Widget Authoring Guide";
-    public override string Description => "Returns the runtime contract, components, hooks, manifest fields, capability rules and working examples for writing a Nexus widget. Call before create_widget.";
+    public override string Description => "Returns the runtime contract, components, hooks, manifest fields, capability rules and working examples for writing a Nexus widget. Call before create_widget. Without a section it returns the compact core, which lists the extra sections (object shapes, icon names, dispatch actions by area); pass section to fetch one of them before you use what it covers.";
     public override bool ReadOnly => true;
-    public override string InputSchemaJson => "{\"type\":\"object\",\"properties\":{},\"additionalProperties\":false}";
 
-    protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct) =>
-        Task.FromResult(McpToolExecutionResult.Ok(WingmanWidgetLimits.Guide));
+    public override string InputSchemaJson
+    {
+        get
+        {
+            var names = string.Join(",", WingmanWidgetLimits.GuideSections.Select(s => JsonSerializer.Serialize(s.Name)));
+            return "{\"type\":\"object\",\"properties\":{\"section\":{\"type\":\"string\",\"enum\":[" + names + "],\"description\":\"Optional. One extra section named in the core guide. Omit it for the core.\"}},\"additionalProperties\":false}";
+        }
+    }
+
+    protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
+    {
+        var name = McpArgs.StringArg(args, "section");
+        if (string.IsNullOrEmpty(name))
+        {
+            return Task.FromResult(McpToolExecutionResult.Ok(WingmanWidgetLimits.Guide));
+        }
+        var section = WingmanWidgetLimits.FindSection(name);
+        return Task.FromResult(section is null
+            ? McpToolExecutionResult.Error($"Unknown section '{name}'. Valid sections: {string.Join(", ", WingmanWidgetLimits.GuideSections.Select(s => s.Name))}.")
+            : McpToolExecutionResult.Ok(section.Text));
+    }
 }
 
 public sealed class CreateWidgetTool : WidgetToolBase

@@ -47,6 +47,29 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     };
 
     [Fact]
+    public async Task The_guide_tool_returns_the_core_by_default_and_a_named_section_on_request()
+    {
+        var core = await Call("get_widget_authoring_guide", new { });
+        Assert.False(core.IsError);
+        Assert.Equal(WingmanWidgetLimits.Guide, core.Text);
+        foreach (var s in WingmanWidgetLimits.GuideSections)
+        {
+            var r = await Call("get_widget_authoring_guide", new { section = s.Name });
+            Assert.False(r.IsError);
+            Assert.Equal(s.Text, r.Text);
+        }
+        Assert.Contains("\"actions-lighting\"", Tool("get_widget_authoring_guide").InputSchemaJson);
+    }
+
+    [Fact]
+    public async Task The_guide_tool_rejects_an_unknown_section_and_names_the_valid_ones()
+    {
+        var r = await Call("get_widget_authoring_guide", new { section = "nope" });
+        Assert.True(r.IsError);
+        Assert.Contains("actions-system", r.Text);
+    }
+
+    [Fact]
     public async Task Create_installs_without_placing_and_reports_the_id_first()
     {
         var result = await Call("create_widget", CreateArgs());
