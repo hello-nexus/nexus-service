@@ -182,6 +182,20 @@ public class SupportBundleReviewTests : IDisposable
     }
 
     [Fact]
+    public void Profile_assignments_lose_the_sid_and_account_name()
+    {
+        var s = new NexusSettings();
+        s.ProfileAssignments.Add(new ProfileAssignment { UserId = "S-1-5-21-1-1001", ProfileId = "p1", DisplayName = "ann" });
+
+        var copy = SupportBundleBuilder.Redact(s);
+
+        var a = Assert.Single(copy.ProfileAssignments);
+        Assert.Equal("<redacted>", a.UserId);
+        Assert.Equal("<redacted>", a.DisplayName);
+        Assert.Equal("p1", a.ProfileId);
+    }
+
+    [Fact]
     public void Angle_bracket_unescape_leaves_an_escaped_backslash_before_u003C_alone()
     {
         Assert.Equal("a<b>c", SupportBundleBuilder.UnescapeAngleBrackets(@"a\u003Cb\u003Ec"));

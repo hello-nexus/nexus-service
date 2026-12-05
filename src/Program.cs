@@ -788,6 +788,7 @@ app.MapPanelBgEndpoints();
 app.MapGalleryEndpoints();
 app.MapTransferEndpoints();
 app.MapProfileEndpoints();
+app.MapLoadProblemEndpoints();
 app.MapDashboardPresetEndpoints();
 app.MapPanelEndpoints();
 app.MapSentryEndpoints();

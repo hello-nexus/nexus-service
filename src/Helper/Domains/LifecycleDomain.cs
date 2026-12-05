@@ -1,6 +1,7 @@
 #if WINDOWS
 using System;
 using System.Runtime.Versioning;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Serialization;
@@ -17,6 +18,15 @@ namespace Nexus.Service.Helper.Domains;
 /// the signal.
 /// </summary>
 public sealed class HelperShutdownPayload { }
+
+/// <summary>
+/// Payload for <c>helper.resync</c>. Service-to-helper. <see cref="Routed"/> true: this helper just became the
+/// routed one, re-send the change-only state it pushes. False: it is no longer routed, close what it was accumulating.
+/// </summary>
+public sealed class HelperResyncPayload
+{
+    public bool Routed { get; set; }
+}
 
 /// <summary>
 /// Payload for <c>overlay.prefsChanged</c>. Service-to-helper, one-way.
@@ -57,24 +67,31 @@ public static class LifecycleCommands
 {
     public static Task SendShutdownAsync(HelperRegistry registry, CancellationToken ct = default)
     {
-        var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
-        return conn.SendAsync(
+        return registry.SendToAllAsync(conn => conn.SendAsync(
             type: "helper.shutdown",
             payload: new HelperShutdownPayload(),
             payloadType: AppJsonContext.Default.HelperShutdownPayload,
+            ct: ct));
+    }
+
+    /// <summary>Tells one helper its routing changed: routed re-sends its change-only pushes (media, window set, focus, theme), unrouted closes its open screen-time segment.</summary>
+    public static Task ResyncAsync(HelperConnection conn, bool routed, CancellationToken ct = default)
+    {
+        return conn.SendAsync(
+            type: "helper.resync",
+            payload: new HelperResyncPayload { Routed = routed },
+            payloadType: AppJsonContext.Default.HelperResyncPayload,
             ct: ct);
     }
 
     public static Task NotifyOverlayPrefsChangedAsync(HelperRegistry registry, CancellationToken ct = default)
     {
-        var conn = registry.GetAny();
-        if (conn is null) return Task.CompletedTask;
-        return conn.SendAsync(
+        // Each helper relays to the overlay in its own session.
+        return registry.SendToAllAsync(conn => conn.SendAsync(
             type: "overlay.prefsChanged",
             payload: new OverlayPrefsChangedPayload(),
             payloadType: AppJsonContext.Default.OverlayPrefsChangedPayload,
-            ct: ct);
+            ct: ct));
     }
 }
 
@@ -90,11 +107,13 @@ public sealed class LifecycleHandler
 {
     private readonly Action _onShutdown;
     private readonly Action _onOverlayPrefsChanged;
+    private readonly Action<bool> _onResync;
 
-    public LifecycleHandler(Action onShutdown, Action onOverlayPrefsChanged)
+    public LifecycleHandler(Action onShutdown, Action onOverlayPrefsChanged, Action<bool> onResync)
     {
         _onShutdown = onShutdown;
         _onOverlayPrefsChanged = onOverlayPrefsChanged;
+        _onResync = onResync;
     }
 
     public void Register(HelperHandlerRegistry registry)
@@ -102,6 +121,17 @@ public sealed class LifecycleHandler
         registry.Register("helper.shutdown", (env, _) =>
         {
             try { _onShutdown(); } catch { }
+            return Task.FromResult(env.Ok());
+        });
+        registry.Register("helper.resync", (env, _) =>
+        {
+            try
+            {
+                var routed = env.Payload is { } payload
+                    && JsonSerializer.Deserialize(payload, AppJsonContext.Default.HelperResyncPayload)?.Routed == true;
+                _onResync(routed);
+            }
+            catch { }
             return Task.FromResult(env.Ok());
         });
         registry.Register("overlay.prefsChanged", (env, _) =>

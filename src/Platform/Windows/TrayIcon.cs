@@ -45,6 +45,7 @@ public static class TrayIcon
     private const int IDM_PROFILE_BASE = 0x100;
     private const int MF_STRING = 0x0000;
     private const int MF_SEPARATOR = 0x0800;
+    private const int MF_GRAYED = 0x0001;
     private const int MF_CHECKED = 0x0008;
     private const int MF_UNCHECKED = 0x0000;
     private const int MF_POPUP = 0x0010;
@@ -186,6 +187,7 @@ public static class TrayIcon
     private static Func<bool>? _isAutostartEnabled;
     private static Func<(System.Collections.Generic.IReadOnlyList<(string Id, string Name)> Items, string ActiveId)>? _getProfiles;
     private static Action<string>? _onSwitchProfile;
+    private static Func<string, bool>? _isProfileLocked;
     private static Func<bool>? _isPerfOverlayEnabled;
     private static Action? _onTogglePerfOverlay;
     // Rebuilt on every right-click menu open; maps submenu index to profile id.
@@ -245,10 +247,12 @@ public static class TrayIcon
     /// </summary>
     public static void ConfigureProfiles(
         Func<(System.Collections.Generic.IReadOnlyList<(string Id, string Name)> Items, string ActiveId)> getProfiles,
-        Action<string> onSwitchProfile)
+        Action<string> onSwitchProfile,
+        Func<string, bool>? isLocked = null)
     {
         _getProfiles = getProfiles;
         _onSwitchProfile = onSwitchProfile;
+        _isProfileLocked = isLocked;
     }
 
     /// <summary>
@@ -625,7 +629,7 @@ public static class TrayIcon
                                 for (var i = 0; i < items.Count; i++)
                                 {
                                     var (id, name) = items[i];
-                                    var flags = MF_STRING | (id == activeId ? MF_CHECKED : MF_UNCHECKED);
+                                    var flags = MF_STRING | (id == activeId ? MF_CHECKED : MF_UNCHECKED) | (_isProfileLocked?.Invoke(id) == true ? MF_GRAYED : 0);
                                     AppendMenu(sub, flags, IDM_PROFILE_BASE + i, name);
                                     _profileMenuIds.Add(id);
                                 }
