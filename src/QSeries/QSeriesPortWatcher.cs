@@ -1104,6 +1104,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         foreach (var key in _firstSeenAtBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
         {
             _firstSeenAtBySerial.Remove(key);
+            _firstSeenMonoBySerial.Remove(key);
         }
         // Drop transport-id memory on detach so a re-attach is a fresh first sighting,
         // not a transport-id change against a stale value (this also stops our reboot's
@@ -2196,21 +2197,21 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     internal static readonly TimeSpan StaleSessionGrace = TimeSpan.FromSeconds(120);
 
-    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketOpenedMs, int authenticatedSockets, bool pageLoading, bool recentlyLive, long firstSeenAtMs, long livenessAnchorMs, long nowMs) =>
+    internal static bool StaleSessionDetected(long tunnelLastInboundMs, long tunnelLastPageSocketOpenedMs, int authenticatedSockets, bool pageLoading, bool recentlyLive, long firstSeenAtMs, long livenessAnchorMs, long nowMs, TimeSpan? sinceFirstSeen = null) =>
         authenticatedSockets == 0
         && !pageLoading
         && !recentlyLive
         && tunnelLastInboundMs >= firstSeenAtMs
         && tunnelLastPageSocketOpenedMs < livenessAnchorMs
-        && nowMs - firstSeenAtMs >= (long)StaleSessionGrace.TotalMilliseconds;
+        && (sinceFirstSeen ?? TimeSpan.FromMilliseconds(nowMs - firstSeenAtMs)) >= StaleSessionGrace;
 
     /// <summary>The stale-session decision as the watcher reads it: the page-open stamp, never the open-or-close one.</summary>
     internal static bool StaleSessionDetected(
-        Nexus.Service.Panel.PanelTunnelMonitor monitor, QshellEpisodeTracker episodes, string serial, long firstSeenAtMs, long nowMs) =>
+        Nexus.Service.Panel.PanelTunnelMonitor monitor, QshellEpisodeTracker episodes, string serial, long firstSeenAtMs, long nowMs, TimeSpan? sinceFirstSeen = null) =>
         StaleSessionDetected(
             monitor.LastInboundActivityUnixMs, monitor.LastPageSocketOpenedUnixMs, monitor.AuthenticatedSockets,
             monitor.PageLoading(nowMs), episodes.RecentlyLive(serial, nowMs, (long)StaleSessionGrace.TotalMilliseconds),
-            firstSeenAtMs, episodes.AnchorMs(serial, firstSeenAtMs), nowMs);
+            firstSeenAtMs, episodes.AnchorMs(serial, firstSeenAtMs), nowMs, sinceFirstSeen);
 
     /// <summary>Last authenticated tunnel-port fetch of a record the store no longer has; read and written under <see cref="_recordMissingLock"/>.</summary>
     private (string Id, DateTimeOffset At)? _recordMissingSighting;
@@ -2268,10 +2269,11 @@ public sealed class QSeriesPortWatcher : BackgroundService
                      _episodes,
                      device.Serial,
                      firstSeenAt.ToUnixTimeMilliseconds(),
-                     now.ToUnixTimeMilliseconds())
+                     now.ToUnixTimeMilliseconds(),
+                     SinceFirstSeen(device.Serial, firstSeenAt, now))
                  && !DefersPageRecoveryToQshell(device.Serial, firstSeenAt, now, "no page socket"))
         {
-            reason = $"stale panel session: no page socket {(now - firstSeenAt).TotalSeconds:F0}s after first sighting";
+            reason = $"stale panel session: no page socket {SinceFirstSeen(device.Serial, firstSeenAt, now).TotalSeconds:F0}s after first sighting";
         }
         if (reason is null) return;
 
@@ -2438,7 +2440,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     {
         if (_tunnelMonitor is null) return false;
         var version = _qshellVersionCodeBySerial.TryGetValue(serial, out var v) ? v : (int?)null;
-        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastQshellRecoveringUnixMs, now.ToUnixTimeMilliseconds(), now - firstSeenAt, _onlineQSeriesPanelCount))
+        if (!QshellOwnsPageRecovery(version, _tunnelMonitor.LastQshellRecoveringUnixMs, now.ToUnixTimeMilliseconds(), SinceFirstSeen(serial, firstSeenAt, now), _onlineQSeriesPanelCount))
         {
             return false;
         }
@@ -2581,6 +2583,12 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private readonly Dictionary<string, DateTimeOffset> _firstSeenAtBySerial = new(StringComparer.Ordinal);
 
+    /// <summary>Monotonic twin of <see cref="_firstSeenAtBySerial"/>: elapsed-since-sighting must survive a host wall-clock step.</summary>
+    private readonly Dictionary<string, TimeSpan> _firstSeenMonoBySerial = new(StringComparer.Ordinal);
+
+    private TimeSpan SinceFirstSeen(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now) =>
+        _firstSeenMonoBySerial.TryGetValue(serial, out var mono) ? MonotonicNow() - mono : now - firstSeenAt;
+
     /// <summary>
     /// Serial -> escalation reboots issued this run. Bounded by
     /// <see cref="MaxEscalationRebootsPerRun"/> and spaced by
@@ -2658,6 +2666,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _qshellFirstSeenThisRun.Add(device.Serial);
             var seenAt = DateTimeOffset.UtcNow;
             _firstSeenAtBySerial[device.Serial] = seenAt;
+            _firstSeenMonoBySerial[device.Serial] = MonotonicNow();
             // A restart-driven re-arm keeps the tracker's anchor and pid; any other re-arm baselines them, with the
             // anchor taken before the read so a socket opened meanwhile counts.
             if (!restartRearm)
@@ -3648,10 +3657,10 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (EscalationHeldDark(_configStore.Load().QSeries.ScreenOff, SleepingForSessionLock())) return;
 
         var now = DateTimeOffset.UtcNow;
-        var sinceFirstSeen = now - firstSeenAt;
+        var sinceFirstSeen = SinceFirstSeen(device.Serial, firstSeenAt, now);
         var beforeGrace = sinceFirstSeen < EscalationGrace;
         // Only inbound tunnel bytes are fine-grained enough to prove a strand early.
-        var tunnelOpenFor = _tunnelMonitor?.IsActive == true ? TunnelOpenFor(device.Serial, firstSeenAt, now) : null;
+        var tunnelOpenFor = _tunnelMonitor?.IsActive == true ? TunnelOpenFor(device.Serial, firstSeenAt, now, sinceFirstSeen) : null;
         if (beforeGrace && !(tunnelOpenFor >= TunnelSilenceGrace)) return;
 
         // Backstop for a probe that never resolves: "Activity class ... does not exist"
@@ -3762,12 +3771,13 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// first sighting, the standing reverse and our last <c>am start</c>. Null
     /// while no reverse stands.
     /// </summary>
-    private TimeSpan? TunnelOpenFor(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now)
+    private TimeSpan? TunnelOpenFor(string serial, DateTimeOffset firstSeenAt, DateTimeOffset now, TimeSpan sinceFirstSeen)
     {
         if (!_reverseAppliedAtBySerial.TryGetValue(serial, out var openedAt)) return null;
         if (firstSeenAt > openedAt) openedAt = firstSeenAt;
         if (_lastQshellStartBySerial.TryGetValue(serial, out var startedAt) && startedAt > openedAt) openedAt = startedAt;
-        return now - openedAt;
+        var open = now - openedAt;
+        return open < sinceFirstSeen ? open : sinceFirstSeen;
     }
 
     private const string QshellUptimeCommand = "cat /proc/uptime /proc/$(pidof -s " + QshellPackage + ")/stat";

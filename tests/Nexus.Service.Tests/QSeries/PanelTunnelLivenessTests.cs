@@ -272,6 +272,14 @@ public class StaleSessionDetectedTests
     private static readonly long Grace = (long)QSeriesPortWatcher.StaleSessionGrace.TotalMilliseconds;
 
     [Fact]
+    public void A_wall_clock_step_forward_does_not_age_the_session()
+    {
+        var jumped = FirstSeen + 10_803_000;
+        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, false, FirstSeen, FirstSeen, jumped, TimeSpan.FromSeconds(5)));
+        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, false, FirstSeen, FirstSeen, jumped, QSeriesPortWatcher.StaleSessionGrace));
+    }
+
+    [Fact]
     public void Contacted_but_no_page_socket_past_the_grace_is_stale()
     {
         Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, false, FirstSeen, FirstSeen, FirstSeen + Grace));
