@@ -209,11 +209,12 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     /// </summary>
     public bool PushRing(IBulkUsbPipe pipe, ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, int ledCount = HydroShift2Protocol.RingLedCount, HydroShift2Switches? switches = null)
     {
-        var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), out HydroShift2Protocol.RingUpload upload, switches ?? HydroShift2Switches.Current, ledCount);
+        var effective = switches ?? SwitchSource();
+        var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), out HydroShift2Protocol.RingUpload upload, effective, ledCount);
         LastRingCompressedBytes = upload.Compressed.Length;
         LastRingUpload = upload;
         LastRingReplyStatus = null;
-        var paced = SwitchSource().LcdPacing;
+        var paced = effective.LcdPacing;
         var waited = paced ? Pacer.RingWaitMs() : 0;
         if (waited > 0)
         {

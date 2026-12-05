@@ -119,6 +119,53 @@ public class HydroShift2SwitchReloadTests : IDisposable
     }
 
     [Fact]
+    public void A_file_that_could_not_be_read_at_startup_is_read_on_the_first_poll_without_waiting_for_a_change()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var path = Write(HydroShift2Switches.FileName, "E", 1);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        try
+        {
+            var watcher = new HydroShift2SwitchWatcher(() => _dir, (switches, source) => { _applied = switches; _source = source; }, _log.Add, startupApplied: false);
+            watcher.Poll();
+            watcher.Poll();
+            Assert.Equal(default, _applied);
+            Assert.Single(_log);
+        }
+        finally
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        }
+
+        var retry = new HydroShift2SwitchWatcher(() => _dir, (switches, source) => { _applied = switches; _source = source; }, _log.Add, startupApplied: false);
+        retry.Poll();
+        Assert.Equal(new HydroShift2Switches(false, false, false, false, true), _applied);
+        Assert.Equal(path, _source);
+    }
+
+    [Fact]
+    public void A_startup_read_that_failed_does_not_record_the_stamp_so_the_unchanged_file_is_applied_once_readable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var path = Write(HydroShift2Switches.FileName, "E", 1);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        var watcher = new HydroShift2SwitchWatcher(() => _dir, (switches, source) => { _applied = switches; _source = source; }, _log.Add, startupApplied: false);
+        watcher.Poll();
+        Assert.Equal(default, _applied);
+
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        watcher.Poll();
+
+        Assert.Equal(new HydroShift2Switches(false, false, false, false, true), _applied);
+    }
+
+    [Fact]
     public void Aio_reads_its_switch_source_each_time_unless_pinned()
     {
         var driver = new HydroShift2LcdDriver();

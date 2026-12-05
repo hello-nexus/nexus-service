@@ -26,6 +26,8 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
         public readonly string? Source = source;
     }
 
+    private static bool _startupReadFailed;
+
     private static volatile Box _current = LoadCurrent();
 
     /// <summary>The switches in force right now; every reader takes it per operation so a reload applies from the next one. Tests replace it.</summary>
@@ -42,11 +44,13 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
     internal static HydroShift2SwitchWatcher Watcher { get; } = new(
         NexusDataPaths.NexusRoot,
         (switches, source) => _current = new Box(switches, source),
-        message => ServiceLog.Info(message));
+        message => ServiceLog.Info(message),
+        startupApplied: !_startupReadFailed);
 
     private static Box LoadCurrent()
     {
-        var loaded = LoadFromDirectory(NexusDataPaths.NexusRoot(), out var source);
+        // An unreadable file leaves every switch off, but the watcher must not treat that file state as applied, so it retries on its next poll.
+        _startupReadFailed = !TryLoadFromDirectory(NexusDataPaths.NexusRoot(), out var loaded, out var source);
         return new Box(loaded, source);
     }
 
@@ -129,13 +133,16 @@ internal sealed class HydroShift2SwitchWatcher
     private (bool Plain, long PlainStamp, bool Doubled, long DoubledStamp)? _seen;
     private bool _readFailureLogged;
 
-    /// <summary>The file state at construction is the one the startup read applied.</summary>
-    public HydroShift2SwitchWatcher(Func<string> directory, Action<HydroShift2Switches, string?> apply, Action<string> log)
+    /// <summary>The file state at construction is the one the startup read applied, unless that read failed: then nothing is recorded and the first poll reads the file.</summary>
+    public HydroShift2SwitchWatcher(Func<string> directory, Action<HydroShift2Switches, string?> apply, Action<string> log, bool startupApplied = true)
     {
         _directory = directory;
         _apply = apply;
         _log = log;
-        TryStamp(out _, out _seen);
+        if (startupApplied)
+        {
+            TryStamp(out _, out _seen);
+        }
     }
 
     public void Poll()

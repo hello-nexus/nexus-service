@@ -1752,12 +1752,40 @@ public class HydroShift2Tests : IDisposable
                 Events.Add((Now, command));
                 Now += command == HydroShift2Protocol.CommandPushRgb ? 155 : command == HydroShift2Protocol.CommandPushJpeg ? 12 : 0;
             };
-            Aio = new HydroShift2Aio(Hub, Driver, _ => false) { Switches = default, TickClock = () => Now };
+            Aio = new HydroShift2Aio(Hub, Driver, _ => false) { Switches = new HydroShift2Switches(false, false, false, false, pacing), TickClock = () => Now };
             Aio.RepeatLog = _ => { };
             Aio.UploadLog = _ => { };
         }
 
         public void Frame() => Assert.True(Hub.SendFrame(new byte[480 * 480 * 4]));
+    }
+
+    [Fact]
+    public void A_ring_upload_paces_by_the_switches_it_was_encoded_with_not_a_second_read_of_the_source()
+    {
+        var on = new HydroShift2Switches(false, false, false, false, true);
+        var rig = new LcdRig(true);
+        rig.Frame();
+        rig.Sleeps.Clear();
+        rig.Driver.SwitchSource = () => default;
+
+        Assert.True(rig.Hub.Exchange(pipe => rig.Driver.PushRing(pipe, Solid(255, 0, 0), 1, 1, switches: on), false));
+
+        Assert.Single(rig.Sleeps);
+        Assert.True(rig.Driver.LastRingLcdWaitedMs > 0);
+    }
+
+    [Fact]
+    public void A_ring_upload_encoded_with_E_off_does_not_pace_even_if_the_source_has_E_on()
+    {
+        var rig = new LcdRig(true);
+        rig.Frame();
+        rig.Sleeps.Clear();
+
+        Assert.True(rig.Hub.Exchange(pipe => rig.Driver.PushRing(pipe, Solid(255, 0, 0), 1, 1, switches: default(HydroShift2Switches)), false));
+
+        Assert.Empty(rig.Sleeps);
+        Assert.Equal(0, rig.Driver.LastRingLcdWaitedMs);
     }
 
     [Fact]
@@ -2656,22 +2684,31 @@ public class HydroShift2Tests : IDisposable
         aio.UploadLog = _ => { };
         var stopping = false;
         var late = 0;
+        var calls = 0;
+        var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         aio.TickClock = () =>
         {
             if (Volatile.Read(ref stopping))
             {
                 Interlocked.Increment(ref late);
             }
-            return Environment.TickCount64;
+            // The upload's three reads are the tick start, the send start and the send end. Reporting the send as starting 150 ms
+            // before the tick puts the copy 100 ms after the third following tick, well inside the 250 ms tick, so the loop waits for it on its own wake.
+            var n = Interlocked.Increment(ref calls);
+            var now = Environment.TickCount64;
+            if (n == 2)
+            {
+                return now - 150;
+            }
+            if (n > 3 && aio.RepeatDueInMs(now, out _) is { } due && due is > 30 and < 200)
+            {
+                armed.TrySetResult();
+            }
+            return now;
         };
         aio.SetRing(Solid(255, 0, 0));
         await aio.StartAsync(default);
-        var until = Environment.TickCount64 + 30_000;
-        while (aio.RepeatDueInMs(Environment.TickCount64, out _) is null)
-        {
-            Assert.True(Environment.TickCount64 < until, "the ring was never uploaded");
-            await Task.Delay(10);
-        }
+        await armed.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         Volatile.Write(ref stopping, true);
         await aio.StopAsync(default);
