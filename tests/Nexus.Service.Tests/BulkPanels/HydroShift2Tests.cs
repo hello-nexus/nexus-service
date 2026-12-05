@@ -2073,6 +2073,61 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public async Task With_brightness_settle_a_loop_is_rescaled_only_once_the_level_has_held_for_a_second()
+    {
+        using var rig = new LiveRig(this, rolling: true);
+        rig.Writer.Switches = new HydroShift2Switches(false, true, false);
+        await rig.Until(() => rig.Engine.CanRenderAhead(rig.Ids));
+        rig.Writer.RunTick();
+        rig.ClockMs += Nexus.Service.Lighting.HydroShift2LightingFrameWriter.LoopSettleMs + 1;
+        await rig.PumpUntil(() => Pushes(rig.Pipe) > 0);
+        var before = Pushes(rig.Pipe);
+
+        rig.Settings.Lighting.GlobalBrightness = 0.5f;
+        rig.Writer.RunTick();
+        rig.ClockMs += 600;
+        rig.Settings.Lighting.GlobalBrightness = 0.4f;
+        rig.Writer.RunTick();
+        rig.ClockMs += 999;
+        rig.Writer.RunTick();
+        rig.Now += 5_000;
+        rig.Aio.Tick(rig.Now);
+        Assert.Equal(before, Pushes(rig.Pipe));
+
+        rig.ClockMs += 1;
+        rig.Writer.RunTick();
+        rig.Now += 5_000;
+        rig.Aio.Tick(rig.Now);
+
+        Assert.Equal(before + 1, Pushes(rig.Pipe));
+        Assert.Equal(1, rig.Writer.LoopRenderRequests);
+    }
+
+    [Fact]
+    public async Task With_brightness_settle_a_still_follows_the_level_only_once_it_has_held_for_a_second()
+    {
+        using var rig = new LiveRig(this);
+        rig.Writer.Switches = new HydroShift2Switches(false, true, false);
+        await rig.ShowShade(200);
+        // The still and its repeat.
+        rig.Tick();
+        rig.Tick();
+        var before = Pushes(rig.Pipe);
+
+        rig.Settings.Lighting.GlobalBrightness = 0.5f;
+        rig.Tick();
+        rig.Settings.Lighting.GlobalBrightness = 0.4f;
+        rig.Tick();
+        var heldBack = Pushes(rig.Pipe);
+        rig.ClockMs += Nexus.Service.Lighting.HydroShift2LightingFrameWriter.BrightnessSettleMs;
+        rig.Tick();
+
+        Assert.Equal(before, heldBack);
+        var last = FirstFrame(Uploads(rig.Pipe)[^1]);
+        Assert.Equal((byte)((200 * 0.4) + 0.5), last[0]);
+    }
+
+    [Fact]
     public async Task A_brightness_change_rescales_the_loop_it_rendered_without_rendering_again_and_continues_from_its_phase()
     {
         using var rig = new LiveRig(this, rolling: true);

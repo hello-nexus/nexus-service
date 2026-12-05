@@ -78,6 +78,36 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
 
     /// <summary>Milliseconds clock for the latch cap; tests replace it.</summary>
     internal Func<long> Clock { get; set; } = () => Environment.TickCount64;
+    /// <summary>Switch B: how long a changed master brightness must hold still before it is uploaded.</summary>
+    internal const long BrightnessSettleMs = 1000;
+
+    /// <summary>The upload switches in force; tests replace it.</summary>
+    internal HydroShift2Switches Switches { get; set; } = HydroShift2Switches.Current;
+
+    private MasterLevel? _brightnessPending;
+    private long _brightnessSince;
+    private MasterLevel? _liveMaster;
+
+    /// <summary>
+    /// With switch B, a master level other than <paramref name="uploaded"/> goes out only once it has been the same for
+    /// <see cref="BrightnessSettleMs"/>; each change of value restarts the wait and the latest value wins.
+    /// </summary>
+    private bool BrightnessUploadDue(MasterLevel uploaded, MasterLevel target, long now)
+    {
+        if (!Switches.BrightnessSettle || uploaded == target)
+        {
+            _brightnessPending = null;
+            return true;
+        }
+        if (_brightnessPending != target)
+        {
+            _brightnessPending = target;
+            _brightnessSince = now;
+            return false;
+        }
+        return now - _brightnessSince >= BrightnessSettleMs;
+    }
+
     /// <summary>How many render-ahead windows this writer has asked the engine for; a brightness change must not add one.</summary>
     internal int LoopRenderRequests { get; private set; }
 
@@ -378,6 +408,11 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
                 _engine.Live.ReportSolid(id, 0, 0, 0, leds);
             }
         }
+        if (_liveConfig is not null && _liveMaster is { } uploadedMaster && !BrightnessUploadDue(uploadedMaster, master, Clock()))
+        {
+            return;
+        }
+        _liveMaster = master;
         // A change of effect, pins, params, layout or card settings is the user's; a frame that only moved the rendered colors is the live animation.
         var config = LoopContext(settings, blocks, hold, total, Array.ConvertAll(blocks, b => b.Id)) + "|" + master.Level.ToString(CultureInfo.InvariantCulture);
         var changed = config != _liveConfig;
@@ -553,7 +588,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             return;
         }
         var master = QuantizedMaster(settings);
-        if (master == _loopMaster)
+        if (master == _loopMaster || !BrightnessUploadDue(_loopMaster, master, Clock()))
         {
             return;
         }
