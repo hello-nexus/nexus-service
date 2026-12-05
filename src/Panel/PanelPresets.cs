@@ -82,7 +82,7 @@ public static class PanelPresets
         to.BackgroundMediaOrder = from.BackgroundMediaOrder is null ? null : new List<string>(from.BackgroundMediaOrder);
         to.BackgroundFrostLevel = from.BackgroundFrostLevel;
         to.ImmersiveBackdrop = from.ImmersiveBackdrop;
-        to.GaugeGradient = from.GaugeGradient?.Select(s => new PanelGaugeGradientStop { At = s.At, Color = s.Color }).ToList();
+        to.GaugeGradient = from.GaugeGradient?.Select(s => new PanelGaugeGradientStop { At = s.At, Color = s.Color, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(s.ExtensionData) }).ToList();
         to.WidgetOpacity = from.WidgetOpacity;
         to.WidgetLabels = from.WidgetLabels;
         to.WidgetPadding = from.WidgetPadding;
@@ -93,6 +93,7 @@ public static class PanelPresets
         to.SkinOverrides = PanelSkinOverrides.Clone(from.SkinOverrides);
         to.ThemeSyncWithDesktop = from.ThemeSyncWithDesktop;
         to.AccentSyncWithDesktop = from.AccentSyncWithDesktop;
+        to.ExtensionData = Nexus.Service.Persistence.UnknownFields.Merge(to.ExtensionData, from.ExtensionData);
     }
 
     /// <summary>

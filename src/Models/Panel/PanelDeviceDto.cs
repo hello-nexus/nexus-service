@@ -324,6 +324,8 @@ public sealed class PanelDeviceRecord : IPanelPersonalization, System.Text.Json.
 /// </summary>
 public interface IPanelPersonalization
 {
+    /// <summary>Fields a newer build wrote that this one does not know. A look copy merges them, since the build that wrote them decides what is look and what is hardware.</summary>
+    System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
     PanelLayoutDto? Layout { get; set; }
     string? ThemeMode { get; set; }
     string? AccentColor { get; set; }

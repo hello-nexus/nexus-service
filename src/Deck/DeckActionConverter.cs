@@ -27,6 +27,16 @@ namespace Nexus.Service.Deck;
 /// </summary>
 public sealed class DeckActionConverter : JsonConverter<DeckAction>
 {
+    // "paste" is a retired key that is read by nothing and dropped; every other member is read above.
+    private static readonly string[] KnownKeys =
+    [
+        "type", "appId", "path", "url", "keys", "keysMac", "text", "paste", "deviceId", "op", "target", "value", "step", "keysA", "keysB",
+        "category", "sensor", "style", "color", "showName", "press", "labelText", "scale", "min", "max", "lat", "lon", "city", "cc",
+        "units", "volume", "steps", "on", "off", "state",
+    ];
+
+    private static readonly string[] KnownKeysWithAction = [.. KnownKeys, "action"];
+
     public override DeckAction Read(ref Utf8JsonReader reader, System.Type typeToConvert, JsonSerializerOptions options)
     {
         using var doc = JsonDocument.ParseValue(ref reader);
@@ -170,18 +180,22 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
             action.Volume = volumeEl.GetInt32();
         }
 
+        var actionKeyRead = false;
         if (root.TryGetProperty("action", out var actionEl))
         {
             switch (action.Type)
             {
                 case "system" when actionEl.ValueKind == JsonValueKind.Object:
                     action.SystemAction = actionEl.Deserialize(GetTypeInfo<DeckSystemAction>(options));
+                    actionKeyRead = true;
                     break;
                 case "nexus" when actionEl.ValueKind == JsonValueKind.Object:
                     action.NexusAction = actionEl.Deserialize(GetTypeInfo<DeckNexusAction>(options));
+                    actionKeyRead = true;
                     break;
                 case "power" when actionEl.ValueKind == JsonValueKind.String:
                     action.PowerAction = actionEl.GetString();
+                    actionKeyRead = true;
                     break;
             }
         }
@@ -203,6 +217,8 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
             action.State = stateEl.Deserialize(GetTypeInfo<DeckToggleState>(options));
         }
 
+        // The shared "action" key belongs to an action type this build does not know, so it is kept like any other unknown field.
+        action.ExtensionData = DeckUnknownFields.Capture(root, actionKeyRead ? KnownKeysWithAction : KnownKeys);
         return action;
     }
 
@@ -364,6 +380,15 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
             JsonSerializer.Serialize(writer, value.State, GetTypeInfo<DeckToggleState>(options));
         }
 
+        // A kept member of a name written above is not written a second time; "action" counts only when the switch wrote it.
+        var wroteAction = value.Type switch
+        {
+            "system" => value.SystemAction is not null,
+            "nexus" => value.NexusAction is not null,
+            "power" => value.PowerAction is not null,
+            _ => false,
+        };
+        DeckUnknownFields.Write(writer, value.ExtensionData, wroteAction ? KnownKeysWithAction : KnownKeys);
         writer.WriteEndObject();
     }
 

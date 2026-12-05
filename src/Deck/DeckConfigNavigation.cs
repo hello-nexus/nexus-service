@@ -215,7 +215,7 @@ public static class DeckConfigNavigation
         {
             outPages.Add(new DeckPage { Slots = PadTo(new List<DeckSlot>(), targetKeyCount) });
         }
-        return new DeckConfig { Pages = outPages, DefaultTitleStyle = presetDeck.DefaultTitleStyle };
+        return new DeckConfig { Pages = outPages, DefaultTitleStyle = presetDeck.DefaultTitleStyle, ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(presetDeck.ExtensionData) };
     }
 
     private static List<DeckDial>? CopyDials(List<DeckDial>? dials) => dials is null ? null : new List<DeckDial>(dials);
@@ -393,7 +393,8 @@ public static class DeckConfigNavigation
             Title = slot.Title,
             Action = slot.Action,
             Auto = slot.Auto,
-            Folder = new DeckFolder { Slots = PadTo(limited, capacity), Dials = CopyDials(slot.Folder.Dials) },
+            Folder = new DeckFolder { Slots = PadTo(limited, capacity), Dials = CopyDials(slot.Folder.Dials), ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(slot.Folder.ExtensionData) },
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(slot.ExtensionData),
         };
     }
 

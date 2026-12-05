@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Nexus.Service.Deck;
 using Nexus.Service.Lighting.KeyReactive;
 using Nexus.Service.Persistence;
+using Nexus.Service.Serialization;
 using Nexus.Service.Telemetry;
 
 namespace Nexus.Service.Tests.Persistence;
@@ -314,6 +315,168 @@ public class UnknownFieldPersistenceTests : IDisposable
         }
     }
 
+    /// <summary>Unknown members at every level of a deck config, including the shared "action" key of an action type this build does not know.</summary>
+    private static readonly (string Path, string Json)[] DeckUnknowns =
+    [
+        ("futureConfig", """{"a":[1,2]}"""),
+        ("pages.0.futurePage", "\"p\""),
+        ("defaultTitleStyle.futureTitle", "3"),
+        ("pages.0.slots.0.futureSlot", "true"),
+        ("pages.0.slots.0.icon.futureIcon", "\"i\""),
+        ("pages.0.slots.0.title.futureTitleStyle", "4"),
+        ("pages.0.slots.0.action.futureAction", """{"k":1.50}"""),
+        ("pages.0.slots.0.action.state.futureState", "5"),
+        ("pages.0.slots.1.action.futureSystem", "6"),
+        ("pages.0.slots.1.action.action.futureSystemBody", "7"),
+        ("pages.0.slots.2.action.action", """{"shape":"newer"}"""),
+        ("pages.0.slots.3.folder.futureFolder", "8"),
+        ("pages.0.slots.4.action.steps.0.futureStep", "9"),
+        ("pages.0.slots.4.action.steps.0.action.futureStepAction", "10"),
+        ("pages.0.dials.0.futureDial", "11"),
+        ("pages.0.dials.0.action.futureDialAction", "12"),
+        ("pages.0.dials.0.action.hotkeyTags.futureTags", "13"),
+    ];
+
+    private static JsonObject DeckBase() => JsonNode.Parse("""
+        {
+          "pages": [{
+            "slots": [
+              { "icon": { "kind": "lucide", "value": "Sun" }, "title": { "show": true },
+                "action": { "type": "toggle", "state": { "kind": "x" }, "on": { "type": "openUrl", "url": "https://a" } } },
+              { "action": { "type": "system", "action": { "op": "mute" } } },
+              { "action": { "type": "newerKind" } },
+              { "folder": { "slots": [] } },
+              { "action": { "type": "sequence", "steps": [ { "action": { "type": "text", "text": "hi" } } ] } }
+            ],
+            "dials": [ { "action": { "type": "custom", "hotkeyTags": { "push": "a" } } } ]
+          }],
+          "defaultTitleStyle": { "show": true }
+        }
+        """)!.AsObject();
+
+    [Fact]
+    public void A_deck_config_keeps_unknown_fields_through_both_json_contexts()
+    {
+        var input = DeckBase();
+        foreach (var (path, json) in DeckUnknowns)
+        {
+            Set(input, path, JsonNode.Parse(json));
+        }
+        var text = input.ToJsonString();
+
+        var viaPersistence = JsonSerializer.Serialize(
+            JsonSerializer.Deserialize(text, PersistenceJsonContext.Default.DeckConfig)!, PersistenceJsonContext.Default.DeckConfig);
+        var viaApp = JsonSerializer.Serialize(
+            JsonSerializer.Deserialize(text, AppJsonContext.Default.DeckConfig)!, AppJsonContext.Default.DeckConfig);
+
+        foreach (var written in new[] { viaPersistence, viaApp })
+        {
+            var node = JsonNode.Parse(written)!;
+            foreach (var (path, json) in DeckUnknowns)
+            {
+                Assert.True(Read(node, path) == JsonNode.Parse(json)!.ToJsonString(), $"deck: {path} was not kept as written");
+            }
+            // The known members still round trip.
+            Assert.Equal("\"https://a\"", Read(node, "pages.0.slots.0.action.on.url"));
+            Assert.Equal("\"mute\"", Read(node, "pages.0.slots.1.action.action.op"));
+        }
+    }
+
+    [Fact]
+    public void A_retired_deck_action_key_is_dropped_and_a_known_one_is_not_written_twice()
+    {
+        var read = JsonSerializer.Deserialize(
+            """{"pages":[{"slots":[{"action":{"type":"text","text":"x","paste":true,"futureKey":1}}]}]}""",
+            PersistenceJsonContext.Default.DeckConfig)!;
+        read.Pages[0].Slots[0].Action!.ExtensionData!["text"] = JsonDocument.Parse("\"dup\"").RootElement.Clone();
+
+        var written = JsonNode.Parse(JsonSerializer.Serialize(read, PersistenceJsonContext.Default.DeckConfig))!;
+
+        var action = written["pages"]![0]!["slots"]![0]!["action"]!.AsObject();
+        Assert.False(action.ContainsKey("paste"));
+        Assert.Equal("\"x\"", action["text"]!.ToJsonString());
+        Assert.Equal("1", action["futureKey"]!.ToJsonString());
+    }
+
+    [Fact]
+    public void Deck_fields_survive_a_settings_load_and_save()
+    {
+        var path = Path.Combine(_dir, "settings.json");
+        var deck = DeckBase();
+        Set(deck, "futureConfig", JsonNode.Parse("""{"a":[1,2]}"""));
+        Set(deck, "pages.0.slots.0.action.futureAction", JsonNode.Parse("5"));
+        var root = new JsonObject
+        {
+            ["schemaVersion"] = NexusSettings.CurrentSchemaVersion,
+            ["streamDeck"] = new JsonObject { ["presets"] = new JsonArray(new JsonObject { ["id"] = "pr", ["name"] = "P", ["cols"] = 5, ["rows"] = 3, ["deck"] = deck }) },
+        };
+        File.WriteAllText(path, root.ToJsonString());
+
+        var store = new JsonConfigStore(path);
+        try
+        {
+            store.Load();
+            store.Update(s => s.Theme.AccentColor = "#0a0b0c");
+            store.FlushNow();
+        }
+        finally
+        {
+            store.Dispose();
+        }
+
+        var written = JsonNode.Parse(File.ReadAllText(path))!;
+        Assert.Equal("""{"a":[1,2]}""", Read(written, "streamDeck.presets.0.deck.futureConfig"));
+        Assert.Equal("5", Read(written, "streamDeck.presets.0.deck.pages.0.slots.0.action.futureAction"));
+    }
+
+    [Fact]
+    public void Panel_looks_in_a_profile_file_keep_unknown_fields_and_merge_back_on_a_switch()
+    {
+        var settingsPath = Path.Combine(_dir, "settings.json");
+        File.WriteAllText(settingsPath, new JsonObject
+        {
+            ["schemaVersion"] = NexusSettings.CurrentSchemaVersion,
+            ["panelDevices"] = new JsonObject
+            {
+                ["p1"] = new JsonObject
+                {
+                    ["id"] = "p1",
+                    ["futureRecord"] = JsonNode.Parse("""{"x":1}"""),
+                    ["gaugeGradient"] = new JsonArray(new JsonObject { ["at"] = 0, ["color"] = "#fff", ["futureStop"] = 2 }),
+                },
+            },
+        }.ToJsonString());
+        var store = new JsonConfigStore(settingsPath);
+        var pm = new ProfileManager(store);
+        try
+        {
+            pm.Initialize();
+            var first = pm.GetManifest().ActiveProfileId;
+            var other = pm.CreateProfile("Other").Id;
+            pm.SwitchProfile(first);
+
+            var firstFile = JsonNode.Parse(File.ReadAllText(Path.Combine(_dir, $"profile-{first}.json")))!;
+            Assert.Equal("""{"x":1}""", Read(firstFile, "panelDevices.p1.futureRecord"));
+            Assert.Equal("2", Read(firstFile, "panelDevices.p1.gaugeGradient.0.futureStop"));
+
+            // Another build's profile entry for the same panel brings a field of its own onto the live record.
+            var otherPath = Path.Combine(_dir, $"profile-{other}.json");
+            var otherFile = JsonNode.Parse(File.ReadAllText(otherPath))!.AsObject();
+            Set(otherFile, "panelDevices.p1.futureFromProfile", JsonNode.Parse("5"));
+            File.WriteAllText(otherPath, otherFile.ToJsonString());
+            pm.SwitchProfile(other);
+
+            var live = store.Load().PanelDevices["p1"].ExtensionData!;
+            Assert.True(live.ContainsKey("futureRecord"));
+            Assert.Equal(5, live["futureFromProfile"].GetInt32());
+        }
+        finally
+        {
+            pm.Dispose();
+            store.Dispose();
+        }
+    }
+
     [Fact]
     public void EveryPersistedObjectTypeKeepsUnknownFields()
     {
@@ -329,8 +492,8 @@ public class UnknownFieldPersistenceTests : IDisposable
     }
 
     /// <summary>
-    /// A hand-written converter decides itself what survives, so a new one must be a conscious choice: either it keeps unknown
-    /// fields, or it is added here with the gap acknowledged.
+    /// A hand-written converter decides itself what survives, so a new one must be a conscious choice: it keeps unknown
+    /// fields (see the deck round trip below) and is added here.
     /// </summary>
     [Fact]
     public void HandWrittenConvertersUnderSettingsAreTheKnownSet()

@@ -21,7 +21,7 @@ internal static class PersistedTypeGraph
         return seen;
     }
 
-    /// <summary>Types under <paramref name="roots"/> read and written by a hand-written converter, which owns what is kept of an unknown field.</summary>
+    /// <summary>Types under <paramref name="roots"/> read and written by a hand-written converter, which owns what is kept of an unknown field; their members are walked like any other.</summary>
     public static IReadOnlyCollection<Type> WalkConverterTypes(params Type[] roots)
     {
         var converters = new HashSet<Type>();
@@ -48,14 +48,13 @@ internal static class PersistedTypeGraph
             }
             return;
         }
-        if (type.IsClass && type.Assembly == typeof(NexusSettings).Assembly && type.GetCustomAttribute<JsonConverterAttribute>() is not null)
-        {
-            converters?.Add(type);
-            return;
-        }
         if (!IsPersistedObject(type) || !seen.Add(type))
         {
             return;
+        }
+        if (type.GetCustomAttribute<JsonConverterAttribute>() is not null)
+        {
+            converters?.Add(type);
         }
         foreach (var prop in Properties(type))
         {
@@ -75,8 +74,7 @@ internal static class PersistedTypeGraph
         && type != typeof(object)
         && type.Assembly == typeof(NexusSettings).Assembly
         && !type.IsAbstract
-        && !type.IsGenericTypeDefinition
-        && type.GetCustomAttribute<JsonConverterAttribute>() is null;
+        && !type.IsGenericTypeDefinition;
 
     public static bool HasExtensionData(Type type) =>
         type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
