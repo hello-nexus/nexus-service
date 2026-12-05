@@ -213,6 +213,8 @@ public sealed class PerfOverlaySensorSource
     public string Type { get; set; } = "";
     public string Unit { get; set; } = "";
     public string[] Modes { get; set; } = System.Array.Empty<string>();
+    /// <summary>The sensor's parent name: a drive's mount, which the dashboard appends to a volume name that lacks it.</summary>
+    public string Parent { get; set; } = "";
 }
 
 /// <summary>POST /perf-overlay/editing: the Customize modal's lease heartbeat.</summary>

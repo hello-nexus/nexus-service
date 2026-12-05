@@ -151,6 +151,10 @@ public sealed class JsonConfigStore : IConfigStore, IDisposable
         {
             pinsMigrated = true;
         }
+        if (Nexus.Service.PerfOverlay.PerfOverlayNetworkMigration.Apply(_cached.PerfOverlay))
+        {
+            pinsMigrated = true;
+        }
         // A file with no schemaVersion key deserializes to the current
         // version and would skip Migrate(), yet it is not a fresh install.
         if (!HasTopLevelSchemaVersion(json))
