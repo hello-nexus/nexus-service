@@ -381,7 +381,7 @@ public sealed class CloudProfileSyncService : BackgroundService
         }
     }
 
-    /// <summary>Caller holds _holdLock. After an answer changed the owner: the hold ends unless a different account is pending or the hold is another account's, which is left as it is.</summary>
+    /// <summary>Caller holds _holdLock. After an answer changed the owner: the hold ends unless a different account is pending or the hold is another account's (a replace can finish while another account's restore is still failing), which is left as it is.</summary>
     private void SettleHoldAfterCommitLocked(string accountId)
     {
         if (CloudLibraryOwnership.PendingAccount(_store) is null
@@ -391,14 +391,15 @@ public sealed class CloudProfileSyncService : BackgroundService
         }
     }
 
+    private const string RestorePendingMessage = "The previous account's profiles are still being restored. Try again in a moment.";
+
     /// <summary>Compare-and-set in one store update: the owner changes only if the account that was asked is still the active one and the owner is still the one the check saw. A sign-out or a switch that raced the answer leaves everything, the hold included, as it is.</summary>
     internal string? TryCommitKeep(string accountId, string owner)
     {
         lock (_holdLock)
         {
             // A hold left on another account (its restore failed) still carries that account's edits.
-            if (string.Equals(_store.Load().Auth?.ActiveCloudAccountId, accountId, StringComparison.Ordinal)
-                && _profiles.HeldFor is { } held && !string.Equals(held, accountId, StringComparison.Ordinal))
+            if (_profiles.HeldFor is { } held && !string.Equals(held, accountId, StringComparison.Ordinal))
             {
                 return "library_restore_pending";
             }
@@ -451,7 +452,7 @@ public sealed class CloudProfileSyncService : BackgroundService
                 if (keepFailure is not null)
                 {
                     outcome = keepFailure == "library_restore_pending"
-                        ? CloudActionResult.Fail(keepFailure, "The previous account's profiles are still being restored. Try again in a moment.", 409)
+                        ? CloudActionResult.Fail(keepFailure, RestorePendingMessage, 409)
                         : CloudActionResult.Fail(keepFailure, "The signed-in account changed while you answered. Ask again.", 409);
                     return;
                 }
@@ -462,7 +463,7 @@ public sealed class CloudProfileSyncService : BackgroundService
             }
             if (_profiles.HeldFor is { } heldFor && !string.Equals(heldFor, accountId, StringComparison.Ordinal))
             {
-                outcome = CloudActionResult.Fail("library_restore_pending", "The previous account's profiles are still being restored. Try again in a moment.", 409);
+                outcome = CloudActionResult.Fail("library_restore_pending", RestorePendingMessage, 409);
                 return;
             }
             AnnounceSwitch(owner, accountId);

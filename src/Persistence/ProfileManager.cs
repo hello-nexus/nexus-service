@@ -526,15 +526,15 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>The marker rides in settings.json with the live edits it covers, so no write can carry a held edit without it.</summary>
     private void SetHeldMarker(string? accountId)
     {
-        _store.Update(s =>
+        // A commit that handed the library over already cleared it; only the flush is left.
+        if (!string.Equals(_store.Load().Auth?.LibraryHeldFor, accountId, StringComparison.Ordinal))
         {
-            if (accountId is null && s.Auth is null)
+            _store.Update(s =>
             {
-                return;
-            }
-            s.Auth ??= new AuthSettings();
-            s.Auth.LibraryHeldFor = accountId;
-        });
+                s.Auth ??= new AuthSettings();
+                s.Auth.LibraryHeldFor = accountId;
+            });
+        }
         _store.FlushNow();
     }
 

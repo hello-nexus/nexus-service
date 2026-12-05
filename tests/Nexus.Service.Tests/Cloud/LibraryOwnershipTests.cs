@@ -680,7 +680,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         // C becomes active after the answer for A was checked and before it commits.
         Assert.True(_accounts.Activate("acct-c").Success);
 
-        Assert.Equal("state_changed", _sync.TryCommitKeep("acct-a", "acct-b"));
+        Assert.Equal("library_restore_pending", _sync.TryCommitKeep("acct-a", "acct-b"));
 
         Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
         Assert.Equal("acct-c", _sync.GetStatus().LibraryDecisionAccountId);
