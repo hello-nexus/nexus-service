@@ -93,7 +93,11 @@ public static class PanelPresets
         to.SkinOverrides = PanelSkinOverrides.Clone(from.SkinOverrides);
         to.ThemeSyncWithDesktop = from.ThemeSyncWithDesktop;
         to.AccentSyncWithDesktop = from.AccentSyncWithDesktop;
-        to.ExtensionData = Nexus.Service.Persistence.UnknownFields.Merge(to.ExtensionData, from.ExtensionData);
+        // A preset is a look and carries its own unknown fields. A record's are not looks: they may be hardware-bound, and a look reaches profile files and other panels.
+        if (from is PanelPreset && to is PanelPreset)
+        {
+            to.ExtensionData = Nexus.Service.Persistence.UnknownFields.Merge(to.ExtensionData, from.ExtensionData);
+        }
     }
 
     /// <summary>

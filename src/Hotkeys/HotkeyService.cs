@@ -213,6 +213,7 @@ public sealed class HotkeyService : IHostedService, IDisposable
             {
                 binding.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(list[index].ExtensionData);
                 binding.Target?.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(list[index].Target?.ExtensionData);
+                binding.Target?.Action?.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(list[index].Target?.Action?.ExtensionData);
                 list[index] = binding;
             }
             else if (list.Count >= MaxBindings)

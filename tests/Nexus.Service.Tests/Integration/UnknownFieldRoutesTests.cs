@@ -121,7 +121,7 @@ public sealed class HotkeyUnknownFieldRoutesTests : IDisposable
     private static StringContent Body(string clientKey) => new($$"""
         {
           "combo": "Ctrl+Alt+k", "enabled": true, "label": "Probe", "{{clientKey}}": 7,
-          "target": { "kind": "action", "{{clientKey}}Target": 8, "action": { "type": "hotkey", "keys": "ctrl+c" } }
+          "target": { "kind": "action", "{{clientKey}}Target": 8, "action": { "type": "hotkey", "keys": "ctrl+c", "{{clientKey}}Action": 9 } }
         }
         """, Encoding.UTF8, "application/json");
 
@@ -136,6 +136,7 @@ public sealed class HotkeyUnknownFieldRoutesTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         Assert.Null(Stored("custom:probe").ExtensionData);
         Assert.Null(Stored("custom:probe").Target.ExtensionData);
+        Assert.Null(Stored("custom:probe").Target.Action!.ExtensionData);
     }
 
     [Fact]
@@ -148,6 +149,7 @@ public sealed class HotkeyUnknownFieldRoutesTests : IDisposable
             var binding = s.Hotkeys.Bindings.Single(b => b.Id == "custom:probe");
             binding.ExtensionData = new() { ["storedBinding"] = JsonDocument.Parse("1").RootElement.Clone() };
             binding.Target.ExtensionData = new() { ["storedTarget"] = JsonDocument.Parse("2").RootElement.Clone() };
+            binding.Target.Action!.ExtensionData = new() { ["storedAction"] = JsonDocument.Parse("3").RootElement.Clone() };
         });
 
         var res = await client.PutAsync("/hotkeys/custom:probe", Body("clientExtra"));
@@ -155,5 +157,6 @@ public sealed class HotkeyUnknownFieldRoutesTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         Assert.Equal(["storedBinding"], Stored("custom:probe").ExtensionData!.Keys);
         Assert.Equal(["storedTarget"], Stored("custom:probe").Target.ExtensionData!.Keys);
+        Assert.Equal(["storedAction"], Stored("custom:probe").Target.Action!.ExtensionData!.Keys);
     }
 }

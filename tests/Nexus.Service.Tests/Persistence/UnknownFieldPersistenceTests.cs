@@ -430,7 +430,7 @@ public class UnknownFieldPersistenceTests : IDisposable
     }
 
     [Fact]
-    public void Panel_looks_in_a_profile_file_keep_unknown_fields_and_merge_back_on_a_switch()
+    public void A_panel_records_unknown_fields_stay_off_its_looks_while_a_presets_travel_with_it()
     {
         var settingsPath = Path.Combine(_dir, "settings.json");
         File.WriteAllText(settingsPath, new JsonObject
@@ -443,6 +443,7 @@ public class UnknownFieldPersistenceTests : IDisposable
                     ["id"] = "p1",
                     ["futureRecord"] = JsonNode.Parse("""{"x":1}"""),
                     ["gaugeGradient"] = new JsonArray(new JsonObject { ["at"] = 0, ["color"] = "#fff", ["futureStop"] = 2 }),
+                    ["presets"] = new JsonArray(new JsonObject { ["id"] = "pre1", ["name"] = "One", ["themeMode"] = "light", ["futurePreset"] = 4 }),
                 },
             },
         }.ToJsonString());
@@ -455,11 +456,13 @@ public class UnknownFieldPersistenceTests : IDisposable
             var other = pm.CreateProfile("Other").Id;
             pm.SwitchProfile(first);
 
+            // The profile file holds looks: a preset's and a gauge stop's fields are part of one, the record's own are not.
             var firstFile = JsonNode.Parse(File.ReadAllText(Path.Combine(_dir, $"profile-{first}.json")))!;
-            Assert.Equal("""{"x":1}""", Read(firstFile, "panelDevices.p1.futureRecord"));
+            Assert.Null(Read(firstFile, "panelDevices.p1.futureRecord"));
             Assert.Equal("2", Read(firstFile, "panelDevices.p1.gaugeGradient.0.futureStop"));
+            Assert.Equal("4", Read(firstFile, "panelDevices.p1.presets.0.futurePreset"));
 
-            // Another build's profile entry for the same panel brings a field of its own onto the live record.
+            // A profile entry for the same panel never brings fields onto the live record, whatever it carries.
             var otherPath = Path.Combine(_dir, $"profile-{other}.json");
             var otherFile = JsonNode.Parse(File.ReadAllText(otherPath))!.AsObject();
             Set(otherFile, "panelDevices.p1.futureFromProfile", JsonNode.Parse("5"));
@@ -468,13 +471,73 @@ public class UnknownFieldPersistenceTests : IDisposable
 
             var live = store.Load().PanelDevices["p1"].ExtensionData!;
             Assert.True(live.ContainsKey("futureRecord"));
-            Assert.Equal(5, live["futureFromProfile"].GetInt32());
+            Assert.False(live.ContainsKey("futureFromProfile"));
         }
         finally
         {
             pm.Dispose();
             store.Dispose();
         }
+    }
+
+    [Fact]
+    public void Unknown_fields_do_not_make_a_default_look_customized_or_a_look_different()
+    {
+        var withFields = new Nexus.Service.Models.Panel.PanelDeviceRecord { Id = "p1", ExtensionData = Extras("hardwareBound") };
+        Assert.Equal(PanelProfileData.IsDefaultLook(new Nexus.Service.Models.Panel.PanelDeviceRecord { Id = "p1" }), PanelProfileData.IsDefaultLook(withFields));
+
+        // An imported preset that equals a stored one apart from kept fields is the same look, not a new preset.
+        var live = new NexusSettings();
+        live.PanelDevices["p1"] = new Nexus.Service.Models.Panel.PanelDeviceRecord
+        {
+            Id = "p1",
+            ThemeMode = "dark",
+            Presets = [new Nexus.Service.Models.Panel.PanelPreset { Id = "a", Name = "A", ThemeMode = "light" }],
+        };
+        var imported = new NexusSettings { HasPanelsData = true };
+        imported.PanelDevices["p1"] = new Nexus.Service.Models.Panel.PanelDeviceRecord
+        {
+            Id = "p1",
+            ThemeMode = "dark",
+            Presets = [new Nexus.Service.Models.Panel.PanelPreset { Id = "b", Name = "B", ThemeMode = "light", ExtensionData = Extras("future") }],
+        };
+
+        Assert.False(PanelProfileData.MergeImportedLooks(live, imported, "Imported", out _));
+        Assert.Single(live.PanelDevices["p1"].Presets!);
+    }
+
+    [Fact]
+    public void A_known_deck_action_key_of_an_unexpected_kind_is_kept_until_the_property_holds_a_value()
+    {
+        var read = JsonSerializer.Deserialize(
+            """{"pages":[{"slots":[{"action":{"type":"openUrl","url":5,"step":"fast","action":"x"}}]}]}""",
+            PersistenceJsonContext.Default.DeckConfig)!;
+        var action = read.Pages[0].Slots[0].Action!;
+
+        Assert.Null(action.Url);
+        Assert.Equal(["url", "step", "action"], action.ExtensionData!.Keys.OrderBy(k => k == "url" ? 0 : k == "step" ? 1 : 2));
+        var kept = JsonNode.Parse(JsonSerializer.Serialize(read, PersistenceJsonContext.Default.DeckConfig))!["pages"]![0]!["slots"]![0]!["action"]!;
+        Assert.Equal("5", kept["url"]!.ToJsonString());
+        Assert.Equal("\"fast\"", kept["step"]!.ToJsonString());
+        Assert.Equal("\"x\"", kept["action"]!.ToJsonString());
+
+        // Once the property holds a value, that value is written and the kept one is not written a second time.
+        action.Url = "https://a";
+        var rewritten = JsonSerializer.Serialize(read, PersistenceJsonContext.Default.DeckConfig);
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(rewritten, "\"url\"").Count);
+        Assert.Equal("\"https://a\"", JsonNode.Parse(rewritten)!["pages"]![0]!["slots"]![0]!["action"]!["url"]!.ToJsonString());
+    }
+
+    [Fact]
+    public void Fitting_a_deck_to_a_grid_keeps_each_pages_unknown_fields()
+    {
+        var deck = JsonSerializer.Deserialize(
+            """{"pages":[{"slots":[{"action":{"type":"text","text":"a"}}],"futurePage":1}]}""",
+            PersistenceJsonContext.Default.DeckConfig)!;
+
+        var fitted = DeckConfigNavigation.FitToGrid(2, 2, deck, 3, 2, DeckTargetKind.Physical);
+
+        Assert.All(fitted.Pages, page => Assert.True(page.ExtensionData!.ContainsKey("futurePage")));
     }
 
     [Fact]

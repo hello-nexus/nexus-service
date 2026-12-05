@@ -9,13 +9,13 @@ namespace Nexus.Service.Deck;
 /// </summary>
 internal static class DeckUnknownFields
 {
-    /// <summary>The members of <paramref name="obj"/> whose name is not in <paramref name="known"/>, or null when there are none.</summary>
-    public static Dictionary<string, JsonElement>? Capture(JsonElement obj, params string[] known)
+    /// <summary>The members of <paramref name="obj"/> the converter did not read (a name not in <paramref name="consumed"/>) and does not drop, or null when there are none.</summary>
+    public static Dictionary<string, JsonElement>? Capture(JsonElement obj, ISet<string> consumed, params string[] dropped)
     {
         Dictionary<string, JsonElement>? kept = null;
         foreach (var property in obj.EnumerateObject())
         {
-            if (System.Array.IndexOf(known, property.Name) < 0)
+            if (!consumed.Contains(property.Name) && System.Array.IndexOf(dropped, property.Name) < 0)
             {
                 (kept ??= new Dictionary<string, JsonElement>())[property.Name] = property.Value.Clone();
             }
@@ -23,8 +23,15 @@ internal static class DeckUnknownFields
         return kept;
     }
 
+    /// <summary>The members of <paramref name="obj"/> whose name is not in <paramref name="known"/>, or null when there are none.</summary>
+    public static Dictionary<string, JsonElement>? Capture(JsonElement obj, params string[] known) =>
+        Capture(obj, new HashSet<string>(known));
+
+    public static void Write(Utf8JsonWriter writer, Dictionary<string, JsonElement>? kept, params string[] written) =>
+        Write(writer, kept, new HashSet<string>(written));
+
     /// <summary>Writes the kept members, skipping a name the converter already wrote.</summary>
-    public static void Write(Utf8JsonWriter writer, Dictionary<string, JsonElement>? kept, params string[] written)
+    public static void Write(Utf8JsonWriter writer, Dictionary<string, JsonElement>? kept, ISet<string> written)
     {
         if (kept is null)
         {
@@ -32,7 +39,7 @@ internal static class DeckUnknownFields
         }
         foreach (var (name, value) in kept)
         {
-            if (System.Array.IndexOf(written, name) >= 0)
+            if (written.Contains(name))
             {
                 continue;
             }
