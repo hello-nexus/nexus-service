@@ -480,6 +480,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] ring loop: {_loopFull.Count} frames from {raws[0].Count} rendered over {loopBlocks.Count} zone(s)");
             var scaled = ApplyMaster(settings, _loopFull, total, loopBlocks, master);
             var queued = Send(scaled.Upload, scaled.Count, scaled.Interval, total, blocks, hold);
+            _loopLiveLineage = _aio.QueuedLineage;
             var hadLoop = _loopLive is not null;
             _loopLive = scaled.Driven;
             _loopLivePlain = scaled.Plain;
@@ -620,6 +621,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private byte[]? _loopLivePlain;
     private int _loopLiveCount;
     private int _loopLiveLeds;
+    private int _loopLiveLineage;
     private byte _loopLiveInterval;
     private double _loopLiveFrameMs;
     private long _loopLiveStartMs;
@@ -725,7 +727,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     /// which carries the rotation of every brightness re-upload, else from when the loop was queued.
     /// </summary>
     internal long PreviewElapsedMs(long now) =>
-        _aio.TryGetLoopPhase(_loopLiveCount, _loopLiveLeds, _loopLiveInterval, out var first, out var at)
+        _aio.TryGetLoopPhase(_loopLiveLineage, _loopLiveCount, _loopLiveLeds, _loopLiveInterval, out var first, out var at)
             ? (long)(first * _loopLiveFrameMs) + Math.Max(0, now - at)
             : now - _loopLiveStartMs;
 

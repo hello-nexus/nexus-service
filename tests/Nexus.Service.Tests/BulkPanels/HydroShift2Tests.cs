@@ -723,6 +723,8 @@ public class HydroShift2Tests : IDisposable
             pipe.ParamsHex = ThreeFanParamsHex;
             Pipe = pipe;
             Aio = aio;
+            // Latency is zero, so answer times and the loop phase derived from them are exact.
+            Aio.TickClock = () => 0;
             Aio.Tick(Now);
             Aio.UploadLog = Lines.Add;
             var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "hs2-live-" + Guid.NewGuid().ToString("N") + ".json");
@@ -2205,8 +2207,47 @@ public class HydroShift2Tests : IDisposable
             var rotated = next.Skip(expected[i] * 72).Concat(next.Take(expected[i] * 72)).ToArray();
             Assert.Equal(rotated, DecodeUpload(Uploads(pipe)[i + 1]).Frames);
         }
-        Assert.True(aio.TryGetLoopPhase(4, 24, 80, out var first, out _));
+        Assert.True(aio.TryGetLoopPhase(aio.QueuedLineage, 4, 24, 80, out var first, out _));
         Assert.Equal(1, first);
+    }
+
+    [Fact]
+    public void A_new_loop_of_the_same_shape_is_not_the_one_the_unit_is_playing_until_it_is_answered()
+    {
+        var (aio, _) = Attached();
+        aio.Tick(10_000);
+        aio.SetRingAnimation(LoopOf(4), 4, 80);
+        var playing = aio.QueuedLineage;
+        aio.Tick(10_100);
+        Assert.True(aio.TryGetLoopPhase(playing, 4, 24, 80, out _, out _));
+
+        aio.SetRingAnimation(LoopOf(4, shift: 1), 4, 80);
+        var queued = aio.QueuedLineage;
+
+        Assert.NotEqual(playing, queued);
+        Assert.False(aio.TryGetLoopPhase(queued, 4, 24, 80, out _, out _));
+        aio.Tick(10_100 + 1_000);
+        Assert.True(aio.TryGetLoopPhase(queued, 4, 24, 80, out _, out _));
+        Assert.False(aio.TryGetLoopPhase(playing, 4, 24, 80, out _, out _));
+
+        // A brightness re-upload continues the lineage, so the preview keeps following it before and after its answer.
+        aio.SetRingAnimation(LoopOf(4, shift: 2), 4, 80, keepPhase: true);
+        Assert.Equal(queued, aio.QueuedLineage);
+    }
+
+    [Fact]
+    public void A_loop_starts_playing_when_its_send_began_not_when_the_tick_did()
+    {
+        var (aio, _) = Attached();
+        aio.Tick(10_000);
+        aio.SetRingAnimation(LoopOf(4), 4, 80);
+        // The tick has already run 300 ms (pump and params exchanges) when the ring send starts, and the send itself takes no time.
+        var readings = new Queue<long>(new long[] { 0, 300, 300 });
+        aio.TickClock = () => readings.Dequeue();
+        aio.Tick(10_100);
+
+        Assert.True(aio.TryGetLoopPhase(aio.QueuedLineage, 4, 24, 80, out _, out var at));
+        Assert.Equal(10_100 + 300, at);
     }
 
     [Fact]
@@ -2293,7 +2334,7 @@ public class HydroShift2Tests : IDisposable
 
         // The preview reads the same unrotated loop, at the frame the unit has reached.
         var elapsed = rig.Writer.PreviewElapsedMs(at + 250);
-        Assert.InRange(elapsed - (long)((rotation * frameMs) + 250), -20, 20);
+        Assert.Equal((long)(rotation * frameMs) + 250, elapsed);
     }
 
     [Fact]

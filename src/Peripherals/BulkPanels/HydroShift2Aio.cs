@@ -25,14 +25,14 @@ public sealed class HydroShift2Aio : BackgroundService
     /// <summary>
     /// The firmware acks nothing else while it applies a ring upload, so each upload hitches the glass for its own answer time
     /// (measured). Gap between changed still uploads: L-Connect sent stills as little as this far apart (captured), each hitching the
-    /// glass for about a sixth of a second.
+    /// glass only for the short time a still takes to answer.
     /// </summary>
     private const int RingMinIntervalMs = 500;
 
     /// <summary>
     /// A loop upload is far larger than a still and takes several times as long to answer, so it is not held to the still cadence:
-    /// the next one waits this many times its own answer latency (at least <see cref="RingMinIntervalMs"/>), which keeps loop uploads
-    /// hitching the glass for about a quarter of the time at most. The latest loop always goes out when the wait ends.
+    /// the next one waits this many times its own answer latency (at least <see cref="RingMinIntervalMs"/>), which bounds the share of
+    /// time loop uploads hold the glass to one over this factor. The latest loop always goes out when the wait ends.
     /// </summary>
     private const int LoopGateLatencyFactor = 3;
 
@@ -43,7 +43,7 @@ public sealed class HydroShift2Aio : BackgroundService
     private const int RingStreamMinIntervalMs = 2000;
 
     /// <summary>
-    /// L-Connect re-sent identical stills this far apart, one to five extra times, though not every still (captured). A customer's
+    /// L-Connect re-sent identical stills this far apart, more than once for some and not at all for others (captured). A customer's
     /// report of a still the cooler answered but did not show is the reason Nexus sends each still a second time. A loop is never repeated:
     /// the vendor sent its only loop once, and a copy would restart the animation.
     /// </summary>
@@ -102,17 +102,20 @@ public sealed class HydroShift2Aio : BackgroundService
 
     /// <summary>
     /// Where a loop of this shape is in the unit's playback: the frame of the loop as the writer built it (before any rotation) that
-    /// the unit was showing at <paramref name="at"/>, and the time the answered upload started playing. False when the last answered upload was another shape.
+    /// the unit was showing at <paramref name="at"/>, and the time the answered upload started playing. False unless the last answered upload belongs to <paramref name="lineage"/> and has this shape.
     /// </summary>
-    internal bool TryGetLoopPhase(int frames, int leds, byte interval, out int firstFrame, out long at)
+    internal bool TryGetLoopPhase(int lineage, int frames, int leds, byte interval, out int firstFrame, out long at)
     {
         lock (_lock)
         {
             firstFrame = _answeredFirst;
             at = _answeredAt;
-            return _answeredAt != 0 && _answeredFrames == frames && _answeredLeds == leds && _answeredInterval == interval;
+            return _answeredAt != 0 && _answeredRoot == lineage && _answeredFrames == frames && _answeredLeds == leds && _answeredInterval == interval;
         }
     }
+
+    /// <summary>The lineage of the upload most recently queued: a loop and the brightness re-uploads that continue it share one.</summary>
+    internal int QueuedLineage { get { lock (_lock) { return _ringRoot; } } }
 
     /// <summary>Where the second copy of an upload is logged; tests own it.</summary>
     internal Action<string> RepeatLog { get; set; } = message => ServiceLog.Info(message);
@@ -162,6 +165,10 @@ public sealed class HydroShift2Aio : BackgroundService
     private int _repeatLeds;
     private byte _repeatInterval;
     private long _answeredAt;
+    private long _tickClockAtTick;
+    private int _ringRoot;
+    private int _queuedRoot;
+    private int _answeredRoot;
     private int _answeredFrames;
     private int _answeredLeds;
     private byte _answeredInterval;
@@ -336,6 +343,8 @@ public sealed class HydroShift2Aio : BackgroundService
             _ringFrames = frameCount;
             _ringInterval = intervalTicks;
             _ringKeepPhase = keepPhase;
+            // A loop that continues the one playing keeps its lineage; any other upload starts a new one.
+            _ringRoot = keepPhase && _ringRoot != 0 ? _ringRoot : ++_queuedRoot;
             _ringDirty = true;
             _ringFresh = true;
             return true;
@@ -382,6 +391,7 @@ public sealed class HydroShift2Aio : BackgroundService
 
     internal void Tick(long now)
     {
+        _tickClockAtTick = TickClock();
         if (!_hub.IsConnected)
         {
             // Cleared even while the dongle owns the unit, so a reconnect starts without a hold.
@@ -467,6 +477,8 @@ public sealed class HydroShift2Aio : BackgroundService
                 _rewipeAt = now + ResumeRewipeMs;
                 _rewipeRetriesLeft = RewipeRetries;
                 _ringResendAt = now + ResumeRewipeMs;
+                _loopGateUntil = 0;
+                _answeredAt = 0;
                 ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] resumed; wiping the firmware overlay again once the display settles");
             }
             if (own != _ownScreen)
@@ -599,6 +611,7 @@ public sealed class HydroShift2Aio : BackgroundService
         bool still = false;
         bool keepPhase = false;
         bool repeating = false;
+        var root = 0;
         string? settled = null;
         lock (_lock)
         {
@@ -650,6 +663,7 @@ public sealed class HydroShift2Aio : BackgroundService
                 interval = _ringStill ? HydroShift2Protocol.StillIntervalTicks : _ringInterval;
                 still = _ringStill;
                 keepPhase = _ringKeepPhase;
+                root = _ringRoot;
                 streaming = still && _ringFresh && !_ringUserChange;
                 _ringUserChange = false;
                 _ringDirty = false;
@@ -701,11 +715,16 @@ public sealed class HydroShift2Aio : BackgroundService
         {
             lock (_lock)
             {
-                _answeredAt = now + latency;
+                // The loop starts playing when the send began, which is later than the tick's start by however long the tick had already run.
+                _answeredAt = now + (started - _tickClockAtTick) + latency;
                 _answeredFrames = frames;
                 _answeredLeds = leds;
                 _answeredInterval = interval;
                 _answeredFirst = first;
+                if (!repeating)
+                {
+                    _answeredRoot = root;
+                }
             }
             if (!still && !repeating)
             {
