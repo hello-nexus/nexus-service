@@ -290,10 +290,12 @@ public sealed class GetWidgetAuthoringGuideTool : WidgetToolBase
 public sealed class CreateWidgetTool : WidgetToolBase
 {
     private readonly WingmanWidgetStore _store;
+    private readonly WingmanWidgetPlacer _placer;
 
-    public CreateWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store) : base(gate)
+    public CreateWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store, WingmanWidgetPlacer placer) : base(gate)
     {
         _store = store;
+        _placer = placer;
     }
 
     public override string Name => "create_widget";
@@ -320,13 +322,12 @@ public sealed class CreateWidgetTool : WidgetToolBase
         {
             return Task.FromResult(Failure(result));
         }
-        var placeRequested = HasTrue(args, "place");
-        string? requestId = null;
-        if (placeRequested && _store.TryGet(result.Id!, out var entry))
+        WingmanPlacementResult? placement = null;
+        if (HasTrue(args, "place") && _store.TryGet(result.Id!, out var entry))
         {
-            requestId = _store.RequestPlacement(entry, null);
+            placement = _placer.Place(entry, null);
         }
-        return Task.FromResult(McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, placeRequested, requestId)));
+        return Task.FromResult(McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, placement)));
     }
 
     private static bool HasTrue(JsonElement? args, string name) =>
@@ -365,7 +366,7 @@ public sealed class UpdateWidgetTool : WidgetToolBase
         }
         var result = _store.Update(id, spec);
         return Task.FromResult(result.Ok
-            ? McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, false, null))
+            ? McpToolExecutionResult.Ok(WidgetResults.Written(_store, result, null))
             : Failure(result));
     }
 }
@@ -711,15 +712,17 @@ public sealed class DeleteWidgetTool : WidgetToolBase
 public sealed class PlaceWidgetTool : WidgetToolBase
 {
     private readonly WingmanWidgetStore _store;
+    private readonly WingmanWidgetPlacer _placer;
 
-    public PlaceWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store) : base(gate)
+    public PlaceWidgetTool(WingmanAuthoringGate gate, WingmanWidgetStore store, WingmanWidgetPlacer placer) : base(gate)
     {
         _store = store;
+        _placer = placer;
     }
 
     public override string Name => "place_widget";
     public override string Title => "Place Widget";
-    public override string Description => "Adds an existing Wingman widget to the dashboard the user is on, at one of its sizes (default size when omitted).";
+    public override string Description => "Adds an existing Wingman widget to the desktop dashboard at its first free spot, at one of its sizes (default size when omitted). Works with no dashboard open. Reports placed with the position, or refused with the reason; never moves or removes other widgets, and a widget already on the dashboard is reported where it is.";
     public override bool ReadOnly => false;
     public override string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"size\":{\"type\":\"string\"}},\"required\":[\"id\"],\"additionalProperties\":false}";
@@ -727,17 +730,11 @@ public sealed class PlaceWidgetTool : WidgetToolBase
     protected override Task<McpToolExecutionResult> RunAsync(JsonElement? args, CancellationToken ct)
     {
         var id = McpArgs.StringArg(args, "id");
-        if (id is null || !_store.TryGet(id, out var entry))
-        {
-            return Task.FromResult(McpToolExecutionResult.Error($"No Wingman widget '{id}'. Call list_widgets for the ids."));
-        }
-        var requestId = _store.RequestPlacement(entry, McpArgs.StringArg(args, "size"));
-        return Task.FromResult(McpToolExecutionResult.Ok(Json(w =>
-        {
-            w.WriteString("id", entry.Id);
-            w.WriteString("placement", "requested");
-            w.WriteString("requestId", requestId);
-        })));
+        var placement = id is null || !_store.TryGet(id, out var entry)
+            ? WingmanPlacementResult.Refused($"No Wingman widget '{id}'. Call list_widgets for the ids.")
+            : _placer.Place(entry, McpArgs.StringArg(args, "size"));
+        var text = Json(w => WidgetResults.WritePlacement(w, id ?? "", placement));
+        return Task.FromResult(placement.Placed ? McpToolExecutionResult.Ok(text) : McpToolExecutionResult.Error(text));
     }
 }
 
@@ -767,7 +764,29 @@ internal static class WidgetResults
         w.WriteString("recordedErrorsNote", "These were reported by the widget running on the user's tile since its last update; findings from a render are in that render's own lists. A contract-issue names a prop or shape the host could not use and how to fix it; fix them all with update_widget.");
     }
 
-    public static string Written(WingmanWidgetStore store, WingmanWidgetWriteResult result, bool placementRequested, string? requestId)
+    public static void WritePlacement(Utf8JsonWriter w, string id, WingmanPlacementResult placement)
+    {
+        w.WriteString("id", id);
+        w.WriteString("placement", placement.Placed ? "placed" : "refused");
+        if (!placement.Placed)
+        {
+            w.WriteString("reason", placement.Reason);
+            return;
+        }
+        w.WriteString("size", placement.Size);
+        w.WriteNumber("col", placement.Col);
+        w.WriteNumber("row", placement.Row);
+        if (placement.AlreadyPlaced)
+        {
+            w.WriteBoolean("alreadyPlaced", true);
+        }
+        if (placement.SizeChanged)
+        {
+            w.WriteBoolean("sizeChanged", true);
+        }
+    }
+
+    public static string Written(WingmanWidgetStore store, WingmanWidgetWriteResult result, WingmanPlacementResult? placement)
     {
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream))
@@ -785,10 +804,9 @@ internal static class WidgetResults
                 }
                 w.WriteEndArray();
             }
-            if (placementRequested)
+            if (placement is not null)
             {
-                w.WriteString("placement", "requested");
-                w.WriteString("requestId", requestId);
+                WritePlacement(w, result.Id!, placement);
             }
             if (result.Id is not null && store.TryGet(result.Id, out var entry))
             {

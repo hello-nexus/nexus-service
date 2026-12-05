@@ -246,24 +246,6 @@ public sealed class WingmanWidgetStore
         }, TaskScheduler.Default);
     }
 
-    /// <summary>Asks the web to add the widget to the dashboard the user is on.</summary>
-    public string RequestPlacement(AppEntry entry, string? size)
-    {
-        var requestId = Guid.NewGuid().ToString("N");
-        var chosen = PlacementSize(entry.Manifest, size);
-        PanelTopics.BroadcastWingmanWidgets(_hub, "place", entry.Id, requestId, chosen);
-        return requestId;
-    }
-
-    /// <summary>The asked size when the widget offers it, else its default, else its first; a size withdrawn since the widget was made is never chosen, even as its stored default.</summary>
-    internal static string PlacementSize(AppManifest manifest, string? size)
-    {
-        var offered = manifest.Sizes.Where(WingmanWidgetValidator.AllowedSizes.Contains).ToList();
-        return size is not null && offered.Contains(size) ? size
-            : manifest.DefaultSize is { } def && offered.Contains(def) ? def
-            : offered.FirstOrDefault() ?? WingmanWidgetValidator.AllowedSizes.FirstOrDefault() ?? "2x2";
-    }
-
     private void AfterChange(string kind, string id)
     {
         PanelTopics.BroadcastAppsChanged(_hub);

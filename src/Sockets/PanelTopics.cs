@@ -276,11 +276,11 @@ public static class PanelTopics
     /// <summary>Wingman-authored widget state changed (see <see cref="WingmanWidgetsChangedFrame.Kind"/>).</summary>
     public const string WingmanWidgets = "wingman/widgets";
 
-    public static void BroadcastWingmanWidgets(MultiplexHub hub, string kind, string appId, string? requestId = null, string? size = null)
+    public static void BroadcastWingmanWidgets(MultiplexHub hub, string kind, string appId)
     {
         if (!hub.TopicHasSubscribers(WingmanWidgets))
             return;
-        var frame = new WingmanWidgetsChangedFrame { Revision = Now(), Kind = kind, AppId = appId, RequestId = requestId, Size = size };
+        var frame = new WingmanWidgetsChangedFrame { Revision = Now(), Kind = kind, AppId = appId };
         var env = WsEnvelope.Build(WingmanWidgets, frame, AppJsonContext.Default.WingmanWidgetsChangedFrame);
         _ = hub.BroadcastTopicAsync(WingmanWidgets, env);
     }

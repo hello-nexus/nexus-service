@@ -33,7 +33,7 @@ public sealed class WidgetRenderToolTests : IDisposable
         _registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(wingmanRoot, AppInstallPaths.Source.Wingman) });
         _approvals = new WingmanWidgetApprovals(config);
         _store = new WingmanWidgetStore(_registry, _approvals, new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
-        _create = new CreateWidgetTool(_gate, _store);
+        _create = new CreateWidgetTool(_gate, _store, new WingmanWidgetPlacer(config, new MultiplexHub()));
         _update = new UpdateWidgetTool(_gate, _store);
         _tool = NewTool(_limits);
     }

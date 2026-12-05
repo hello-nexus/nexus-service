@@ -14,6 +14,8 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     private readonly TempDir _dir = new();
     private readonly WingmanAuthoringGate _gate = new();
     private readonly WingmanWidgetStore _store;
+    private readonly WingmanWidgetPlacer _placer;
+    private readonly TestableConfigStore _config;
     private readonly IMcpTool[] _tools;
     private readonly string _jobToken;
 
@@ -21,13 +23,14 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     {
         _jobToken = _gate.Open();
         var wingmanRoot = _dir.Dir("apps-wingman");
-        var config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
+        var config = _config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
         var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(wingmanRoot, AppInstallPaths.Source.Wingman) });
         _store = new WingmanWidgetStore(registry, new WingmanWidgetApprovals(config), new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
+        _placer = new WingmanWidgetPlacer(config, new MultiplexHub());
         _tools = new IMcpTool[]
         {
-            new GetWidgetAuthoringGuideTool(_gate), new CreateWidgetTool(_gate, _store), new UpdateWidgetTool(_gate, _store),
-            new ListWidgetsTool(_gate, _store), new GetWidgetErrorsTool(_gate, _store), new DeleteWidgetTool(_gate, _store), new PlaceWidgetTool(_gate, _store),
+            new GetWidgetAuthoringGuideTool(_gate), new CreateWidgetTool(_gate, _store, _placer), new UpdateWidgetTool(_gate, _store),
+            new ListWidgetsTool(_gate, _store), new GetWidgetErrorsTool(_gate, _store), new DeleteWidgetTool(_gate, _store), new PlaceWidgetTool(_gate, _store, _placer),
         };
     }
 
@@ -103,12 +106,33 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task Create_with_place_true_requests_placement()
+    public async Task Create_with_place_true_writes_the_placement_into_the_saved_dashboard()
     {
         var args = (Dictionary<string, object?>)CreateArgs();
         args["place"] = true;
         using var doc = JsonDocument.Parse((await Call("create_widget", args)).Text);
-        Assert.Equal("requested", doc.RootElement.GetProperty("placement").GetString());
+        Assert.Equal("placed", doc.RootElement.GetProperty("placement").GetString());
+        Assert.Contains(_config.Load().Panel.DashboardLayout!.Pages[0].Widgets, w => w.Type == "app:local.wingman.cpu-chart");
+    }
+
+    [Fact]
+    public async Task Place_reports_the_position_and_refuses_an_unknown_widget_or_size()
+    {
+        Assert.False((await Call("create_widget", CreateArgs())).IsError);
+        var placed = await Call("place_widget", new { id = "local.wingman.cpu-chart" });
+        Assert.False(placed.IsError, placed.Text);
+        using (var doc = JsonDocument.Parse(placed.Text))
+        {
+            Assert.Equal("placed", doc.RootElement.GetProperty("placement").GetString());
+            Assert.Equal("2x2", doc.RootElement.GetProperty("size").GetString());
+            Assert.True(doc.RootElement.TryGetProperty("col", out _));
+        }
+        var badSize = await Call("place_widget", new { id = "local.wingman.cpu-chart", size = "1x1" });
+        Assert.True(badSize.IsError);
+        Assert.Contains("\"placement\":\"refused\"", badSize.Text);
+        var unknown = await Call("place_widget", new { id = "local.wingman.nope" });
+        Assert.True(unknown.IsError);
+        Assert.Contains("refused", unknown.Text);
     }
 
     [Theory]
