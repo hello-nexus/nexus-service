@@ -1216,7 +1216,8 @@ public sealed class CloudProfileSyncService : BackgroundService
     {
         if (!filesAlreadySwapped)
         {
-            _profiles.ApplyStagedLibrary();
+            // Only while the intent is still stored: a retry may have finished the swap already.
+            _profiles.ApplyStagedLibrary(onlyWithMarker: true);
         }
         var now = _clock.GetUtcNow();
 

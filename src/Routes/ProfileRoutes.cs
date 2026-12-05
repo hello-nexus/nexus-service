@@ -26,9 +26,10 @@ public static class ProfileRoutes
             var auth = store.Load().Auth;
             var pending = CloudLibraryOwnership.PendingAccount(auth);
             var forAccount = auth?.ActiveCloudAccountId;
-            if (pending is not null || CloudLibraryOwnership.SwapPending(store))
+            var swapPending = CloudLibraryOwnership.SwapPending(store);
+            if (pending is not null || swapPending)
             {
-                return new ListProfilesResponse { LibraryDecisionAccountId = pending, ForAccountId = forAccount };
+                return new ListProfilesResponse { LibraryDecisionAccountId = pending, LibraryRestorePending = swapPending, ForAccountId = forAccount };
             }
             var manifest = pm.GetManifest();
             return new ListProfilesResponse

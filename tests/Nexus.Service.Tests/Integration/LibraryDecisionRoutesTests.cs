@@ -155,6 +155,30 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
     }
 
     [Fact]
+    public async Task Listing_says_the_restore_is_pending_only_while_a_swap_has_not_finished()
+    {
+        var client = AuthedClient();
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+
+        var normal = await client.GetFromJsonAsync<JsonElement>("/profiles");
+        store.Update(s =>
+        {
+            s.Auth ??= new AuthSettings();
+            s.Auth.LibrarySwapPending = ProfileManager.StagingDirName;
+        });
+        var stuck = await client.GetFromJsonAsync<JsonElement>("/profiles");
+        store.Update(s => s.Auth!.LibrarySwapPending = null);
+        var after = await client.GetFromJsonAsync<JsonElement>("/profiles");
+
+        Assert.False(normal.GetProperty("libraryRestorePending").GetBoolean());
+        Assert.True(stuck.GetProperty("libraryRestorePending").GetBoolean());
+        Assert.Equal(0, stuck.GetProperty("profiles").GetArrayLength());
+        Assert.Equal(JsonValueKind.Null, stuck.GetProperty("libraryDecisionAccountId").ValueKind);
+        Assert.False(after.GetProperty("libraryRestorePending").GetBoolean());
+        Assert.True(after.GetProperty("profiles").GetArrayLength() > 0);
+    }
+
+    [Fact]
     public async Task The_library_is_listed_again_once_the_active_account_owns_it()
     {
         var client = AuthedClient();

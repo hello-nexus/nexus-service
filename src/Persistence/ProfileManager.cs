@@ -1048,6 +1048,8 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
+    internal bool LockHeldByCurrentThread => Monitor.IsEntered(_lock);
+
     /// <summary>Runs <paramref name="action"/> under the manager's lock, so the flush tick cannot act on a half-made owner change.</summary>
     internal void RunLocked(Action action)
     {
@@ -1192,11 +1194,11 @@ public sealed partial class ProfileManager : IDisposable
         if (_store.Load().Auth?.LibrarySwapPending is not null)
         {
             _store.Update(s => s.Auth!.LibrarySwapPending = null);
-            // Staging stays until the cleared marker is durable: a crash before then redoes the swap, which is safe, instead of hiding the library for good.
-            if (!_store.TryFlushNow())
-            {
-                return;
-            }
+        }
+        // Staging stays until the cleared marker is durable, even if another path cleared it in memory first: a crash before then redoes the swap, which is safe, instead of hiding the library for good.
+        if (!_store.TryFlushNow())
+        {
+            return;
         }
         try
         {

@@ -1770,27 +1770,56 @@ public sealed class LibraryOwnershipTests : IDisposable
     }
 
     [Fact]
-    public async Task The_flush_tick_cannot_finish_a_swap_whose_owner_change_is_still_being_made_durable_and_is_then_undone()
+    public async Task The_owner_change_is_made_durable_and_undone_under_the_managers_lock_so_the_flush_tick_cannot_finish_it_in_between()
     {
         await ReplaceSetupAsync(withAppData: false);
         _store.FailDurableFlush = true;
-        Task<bool>? tick = null;
-        _store.DuringDurableFlush = () =>
-        {
-            // The tick fires while the owner change is in memory only. A correct commit holds the manager's lock, so the tick waits (the bounded wait just lets it try).
-            tick = Task.Run(() => _profiles.TryCompleteStagedSwap());
-            tick.Wait(TimeSpan.FromMilliseconds(300));
-        };
+        var lockHeld = new List<bool>();
+        _store.DuringDurableFlush = () => lockHeld.Add(_profiles.LockHeldByCurrentThread);
 
         await AnswerReplaceAsync();
         _store.DuringDurableFlush = null;
-        await tick!;
 
+        Assert.Equal(new[] { true }, lockHeld);
         Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
         Assert.Null(_store.Load().Auth!.LibrarySwapPending);
         Assert.Contains("Richmond", LocalNames());
+        Assert.DoesNotContain("profile-cloud-profile-1.json", ProfileFileNames());
+    }
+
+    [Fact]
+    public async Task A_retry_that_finds_the_intent_undone_swaps_nothing()
+    {
+        await StageIncomingAsync();
+
+        // The marker was set when the retry looked and is gone by the time it holds the lock.
+        _profiles.ApplyStagedLibrary(onlyWithMarker: true);
+
+        Assert.True(_profiles.TryCompleteStagedSwap());
+        Assert.Contains("Richmond", LocalNames());
         Assert.DoesNotContain("Incoming", LocalNames());
         Assert.DoesNotContain("profile-cloud-profile-1.json", ProfileFileNames());
+    }
+
+    [Fact]
+    public async Task A_tick_that_clears_the_marker_in_memory_with_a_failed_flush_does_not_let_the_swap_delete_the_staging()
+    {
+        await StageIncomingAsync();
+        CommitSwapIntent();
+        _store.FailDurableFlush = true;
+
+        Assert.True(_profiles.TryCompleteStagedSwap());
+        // What the hand-over's own swap does next.
+        _profiles.ApplyStagedLibrary();
+
+        Assert.True(Directory.Exists(Path.Combine(_tempDir, ProfileManager.StagingDirName)));
+        var (store2, profiles2, _, sync2) = Restart();
+        using var ___ = store2;
+        using var ____ = profiles2;
+        using var _____ = sync2;
+
+        Assert.False(CloudLibraryOwnership.IsHidden(store2));
+        Assert.Equal(new[] { "Incoming" }, profiles2.GetManifest().Profiles.Select(p => p.Name).ToArray());
     }
 
     [Fact]
