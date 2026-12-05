@@ -228,5 +228,12 @@ namespace Nexus.Service.Serialization;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = true,
+    Converters =
+    [
+        typeof(TolerantSByteConverter), typeof(TolerantByteConverter),
+        typeof(TolerantInt16Converter), typeof(TolerantUInt16Converter),
+        typeof(TolerantInt32Converter), typeof(TolerantUInt32Converter),
+        typeof(TolerantInt64Converter), typeof(TolerantUInt64Converter),
+    ],
     GenerationMode = JsonSourceGenerationMode.Metadata)]
 public partial class PersistenceJsonContext : JsonSerializerContext;
