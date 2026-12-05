@@ -100,6 +100,14 @@ public static class HydroShift2Protocol
         (byte)now.Hour, (byte)now.Minute, (byte)now.Second, mode,
     }, timestampMs);
 
+    /// <summary>The TinyUZ stream of an upload, shaped by <see cref="HydroShift2Switches.Current"/>.</summary>
+    internal static byte[] Compress(ReadOnlySpan<byte> frames, out TinyUz.Stats stats) => Compress(frames, HydroShift2Switches.Current, out stats);
+
+    internal static byte[] Compress(ReadOnlySpan<byte> frames, HydroShift2Switches switches, out TinyUz.Stats stats) =>
+        switches.TuzLConnect
+            ? TinyUz.Compress(frames, TinyUz.PlainLengthMaxDistance, true, out stats)
+            : TinyUz.Compress(frames, TinyUz.DictSize, false, out stats);
+
     /// <summary>
     /// An animation the firmware loops: TinyUZ-compressed RGB for every LED of every frame, then
     /// frame count (u16 BE), per-frame interval in 0.625 ms ticks and LED count. The length rides
@@ -118,7 +126,7 @@ public static class HydroShift2Protocol
         {
             throw new ArgumentException($"expected {ledCount * 3} bytes per frame", nameof(frames));
         }
-        var compressed = TinyUz.Compress(frames);
+        var compressed = Compress(frames, out _);
         compressedBytes = compressed.Length;
         var payload = new byte[compressed.Length + 4];
         compressed.CopyTo(payload, 0);

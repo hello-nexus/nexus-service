@@ -48,6 +48,12 @@ public static class TinyUz
     /// <summary>tuz_kBigPosForLen: a non-reused dict position past this value borrows one from the length code (undone by <c>+1</c> on decode).</summary>
     private const int BigPosForLen = (1 << 11) + (1 << 9) + (1 << 7) - 1;
 
+    /// <summary>
+    /// Longest back-reference distance whose length code needs no borrow: past <see cref="BigPosForLen"/> the decoder adds one to the
+    /// length, a step L-Connect's streams (largest distance seen 2376) never exercise.
+    /// </summary>
+    public const int PlainLengthMaxDistance = BigPosForLen;
+
     private const int MatchHashBits = 15;
     private const int MatchHashSize = 1 << MatchHashBits;
 
@@ -68,8 +74,24 @@ public static class TinyUz
     /// its encoding cost. Throws if <paramref name="data"/> is empty or the
     /// encoded output exceeds <see cref="MaxCompressedLength"/>.
     /// </summary>
-    public static byte[] Compress(ReadOnlySpan<byte> data)
+    public static byte[] Compress(ReadOnlySpan<byte> data) => Compress(data, DictSize, false, out _);
+
+    /// <summary>What a compressed stream declares and uses, for matching an upload to its bytes in a log.</summary>
+    /// <param name="HeaderDictSize">The dictionary size the stream header declares.</param>
+    /// <param name="MaxDistance">The largest back-reference distance the stream uses, 0 when it has none.</param>
+    public readonly record struct Stats(int HeaderDictSize, int MaxDistance);
+
+    /// <summary>
+    /// As <see cref="Compress(ReadOnlySpan{byte})"/>, with back-references limited to <paramref name="maxDistance"/>
+    /// (at most <see cref="DictSize"/>). With <paramref name="headerIsMaxDistance"/> the header declares the largest distance
+    /// actually used (1 when none is) instead of <see cref="DictSize"/>, which is what L-Connect's encoder writes.
+    /// </summary>
+    public static byte[] Compress(ReadOnlySpan<byte> data, int maxDistance, bool headerIsMaxDistance, out Stats stats)
     {
+        if (maxDistance < 1 || maxDistance > DictSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxDistance));
+        }
         if (data.Length == 0)
         {
             throw new ArgumentException("data cannot be empty", nameof(data));
@@ -89,6 +111,7 @@ public static class TinyUz
             code.Add((byte)((StreamHeaderValue >> (8 * shift)) & 0xFF));
         }
 
+        var maxUsedDistance = 0;
         var typeCount = 0;
         var typesIndex = -1;
         var dictPosBack = 1;
@@ -201,6 +224,7 @@ public static class TinyUz
             }
             isHaveDataBack = false;
             dictPosBack = distance;
+            maxUsedDistance = Math.Max(maxUsedDistance, distance);
         }
 
         var head = new int[MatchHashSize];
@@ -238,7 +262,7 @@ public static class TinyUz
             {
                 var candidate = InsertAndGetPrevHead(cur);
                 var steps = 0;
-                while (candidate >= 0 && cur - candidate <= DictSize && steps < MatchMaxChainSteps)
+                while (candidate >= 0 && cur - candidate <= maxDistance && steps < MatchMaxChainSteps)
                 {
                     var len = MatchLengthAt(candidate, cur);
                     if (len > matchLen)
@@ -284,6 +308,12 @@ public static class TinyUz
         }
         OutCtrlCode(CtrlStreamEnd);
 
+        var headerValue = headerIsMaxDistance ? Math.Max(1, maxUsedDistance) : StreamHeaderValue;
+        for (var shift = 0; shift < 4; shift++)
+        {
+            code[shift] = (byte)((headerValue >> (8 * shift)) & 0xFF);
+        }
+        stats = new Stats(headerValue, maxUsedDistance);
         var result = code.ToArray();
         if (result.Length > MaxCompressedLength)
         {

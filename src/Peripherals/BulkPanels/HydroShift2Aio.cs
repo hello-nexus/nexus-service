@@ -353,6 +353,7 @@ public sealed class HydroShift2Aio : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] upload experiments: {HydroShift2Switches.Current}");
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(TickMs));
         while (!stoppingToken.IsCancellationRequested)
         {

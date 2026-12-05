@@ -955,7 +955,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         {
             try
             {
-                TinyUz.Compress(frames);
+                HydroShift2Protocol.Compress(frames, out _);
                 return (frames, count, (byte)intervalTicks);
             }
             catch (InvalidOperationException) when (count > 1)
