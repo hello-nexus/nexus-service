@@ -381,20 +381,27 @@ public sealed class CloudProfileSyncService : BackgroundService
         }
     }
 
-    /// <summary>Caller holds _holdLock. After an answer changed the owner: the hold ends unless a different account is pending, whose hold is left as it is.</summary>
-    private void SettleHoldAfterCommitLocked()
+    /// <summary>Caller holds _holdLock. After an answer changed the owner: the hold ends unless a different account is pending or the hold is another account's, which is left as it is.</summary>
+    private void SettleHoldAfterCommitLocked(string accountId)
     {
-        if (CloudLibraryOwnership.PendingAccount(_store) is null)
+        if (CloudLibraryOwnership.PendingAccount(_store) is null
+            && (_profiles.HeldFor is not { } held || string.Equals(held, accountId, StringComparison.Ordinal)))
         {
             _profiles.ReleaseHold();
         }
     }
 
     /// <summary>Compare-and-set in one store update: the owner changes only if the account that was asked is still the active one and the owner is still the one the check saw. A sign-out or a switch that raced the answer leaves everything, the hold included, as it is.</summary>
-    internal bool TryCommitKeep(string accountId, string owner)
+    internal string? TryCommitKeep(string accountId, string owner)
     {
         lock (_holdLock)
         {
+            // A hold left on another account (its restore failed) still carries that account's edits.
+            if (string.Equals(_store.Load().Auth?.ActiveCloudAccountId, accountId, StringComparison.Ordinal)
+                && _profiles.HeldFor is { } held && !string.Equals(held, accountId, StringComparison.Ordinal))
+            {
+                return "library_restore_pending";
+            }
             var committed = _store.TryUpdate(st =>
             {
                 if (st.Auth is { } auth
@@ -407,11 +414,12 @@ public sealed class CloudProfileSyncService : BackgroundService
                 }
                 return false;
             });
-            if (committed)
+            if (!committed)
             {
-                SettleHoldAfterCommitLocked();
+                return "state_changed";
             }
-            return committed;
+            SettleHoldAfterCommitLocked(accountId);
+            return null;
         }
     }
 
@@ -439,15 +447,22 @@ public sealed class CloudProfileSyncService : BackgroundService
             var owner = CloudLibraryOwnership.Owner(_store)!;
             if (keep)
             {
-                var committed = TryCommitKeep(accountId, owner);
-                if (!committed)
+                var keepFailure = TryCommitKeep(accountId, owner);
+                if (keepFailure is not null)
                 {
-                    outcome = CloudActionResult.Fail("state_changed", "The signed-in account changed while you answered. Ask again.", 409);
+                    outcome = keepFailure == "library_restore_pending"
+                        ? CloudActionResult.Fail(keepFailure, "The previous account's profiles are still being restored. Try again in a moment.", 409)
+                        : CloudActionResult.Fail(keepFailure, "The signed-in account changed while you answered. Ask again.", 409);
                     return;
                 }
                 _pendingSwitch = null;
                 ForgetPreviousOwnersSyncState(accountId);
                 _store.FlushNow();
+                return;
+            }
+            if (_profiles.HeldFor is { } heldFor && !string.Equals(heldFor, accountId, StringComparison.Ordinal))
+            {
+                outcome = CloudActionResult.Fail("library_restore_pending", "The previous account's profiles are still being restored. Try again in a moment.", 409);
                 return;
             }
             AnnounceSwitch(owner, accountId);
@@ -1058,7 +1073,7 @@ public sealed class CloudProfileSyncService : BackgroundService
                 {
                     CloudLibraryOwnership.Set(_store, toAccountId);
                 }
-                SettleHoldAfterCommitLocked();
+                SettleHoldAfterCommitLocked(toAccountId);
                 stale = !committed;
             }
 

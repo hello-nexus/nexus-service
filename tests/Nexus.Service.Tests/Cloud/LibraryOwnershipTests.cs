@@ -680,7 +680,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         // C becomes active after the answer for A was checked and before it commits.
         Assert.True(_accounts.Activate("acct-c").Success);
 
-        Assert.False(_sync.TryCommitKeep("acct-a", "acct-b"));
+        Assert.Equal("state_changed", _sync.TryCommitKeep("acct-a", "acct-b"));
 
         Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
         Assert.Equal("acct-c", _sync.GetStatus().LibraryDecisionAccountId);
@@ -696,7 +696,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         await LoginAsync("acct-a");
         await _accounts.LogoutAsync("acct-a", CancellationToken.None);
 
-        Assert.False(_sync.TryCommitKeep("acct-a", "acct-b"));
+        Assert.Equal("state_changed", _sync.TryCommitKeep("acct-a", "acct-b"));
 
         Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
         Assert.Null(_sync.GetStatus().LibraryDecisionAccountId);
@@ -971,6 +971,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         Assert.Equal(409, result.StatusCode);
         Assert.Equal("library_replaced", result.ErrorCode);
         Assert.Null(_profiles.HeldFor);
+        Assert.Null(_store.Load().Auth!.LibraryHeldFor);
         Assert.Equal("acct-a", CloudLibraryOwnership.Owner(_store));
         Assert.Equal(0.77f, SavedBrightness(file));
         Assert.Equal(0.77f, _store.Load().Lighting.GlobalBrightness);
@@ -1061,7 +1062,7 @@ public sealed class LibraryOwnershipTests : IDisposable
     }
 
     [Fact]
-    public async Task A_parked_edit_is_lost_to_a_crash_after_the_marker_because_live_is_then_untrusted()
+    public async Task A_parked_edit_survives_a_crash_after_the_marker_through_its_sidecar()
     {
         await _sync.StartAsync(CancellationToken.None);
         await LoginAsync("acct-b");
@@ -1070,6 +1071,8 @@ public sealed class LibraryOwnershipTests : IDisposable
         _store.Update(s => s.Lighting.GlobalBrightness = 0.5f);
         MakeUnwritable(file);
         await LoginAsync("acct-a");
+        Assert.Single(Directory.GetFiles(_tempDir, "profile-*.json.parked"));
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.9f);
         _store.FlushNow();
         MakeWritable(file);
 
@@ -1079,7 +1082,97 @@ public sealed class LibraryOwnershipTests : IDisposable
         using var ___ = sync2;
         await accounts2.LogoutAsync("acct-a", CancellationToken.None);
 
-        Assert.NotEqual(0.5f, store2.Load().Lighting.GlobalBrightness);
+        Assert.Equal(0.5f, store2.Load().Lighting.GlobalBrightness);
+        Assert.Equal(0.5f, SavedBrightness(file));
+        Assert.Empty(Directory.GetFiles(_tempDir, "profile-*.json.parked"));
+    }
+
+    [Fact]
+    public async Task An_orphaned_sidecar_older_than_the_owners_file_never_overwrites_newer_owner_edits()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.5f);
+        MakeUnwritable(file);
+        await LoginAsync("acct-a");
+        MakeWritable(file);
+        _store.FlushNow();
+        var sidecar = Directory.GetFiles(_tempDir, "profile-*.json.parked").Single();
+        // The owner's file was written after the sidecar was parked.
+        File.SetLastWriteTimeUtc(sidecar, DateTime.UtcNow.AddMinutes(-5));
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.5f);
+
+        var (store2, profiles2, accounts2, sync2) = Restart();
+        using var _ = store2;
+        using var __ = profiles2;
+        using var ___ = sync2;
+        await accounts2.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.True(File.Exists(sidecar + ".stale"));
+        Assert.NotEqual(0.5f, SavedBrightness(file));
+    }
+
+    [UnprivilegedUnixFact]
+    public async Task A_keep_is_refused_while_the_hold_still_carries_another_accounts_edits_and_leaves_them_out_of_every_file()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        var before = File.ReadAllText(file);
+        await LoginAsync("acct-a");
+        await LoginAsync("acct-c");
+        Assert.True(_accounts.Activate("acct-a").Success);
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        var original = File.GetUnixFileMode(file);
+        File.SetUnixFileMode(file, UnixFileMode.None);
+        try
+        {
+            // The restore of A's held edits fails, so the hold stays on A while C is pending.
+            Assert.True(_accounts.Activate("acct-c").Success);
+            Assert.Equal("acct-a", _profiles.HeldFor);
+
+            var result = await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-c", CancellationToken.None);
+
+            Assert.Equal("library_restore_pending", result.ErrorCode);
+            Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+            Assert.Equal("acct-a", _profiles.HeldFor);
+        }
+        finally
+        {
+            File.SetUnixFileMode(file, original);
+        }
+
+        Assert.Equal(before, File.ReadAllText(file));
+        _profiles.FlushIfDirty();
+        Assert.Equal(before, File.ReadAllText(file));
+    }
+
+    [Fact]
+    public async Task A_corrupt_owner_file_is_quarantined_and_the_hold_ends_with_defaults_so_saves_work_again()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        await LoginAsync("acct-a");
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        File.WriteAllText(file, "{ not json");
+
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.Null(_profiles.HeldFor);
+        Assert.True(File.Exists(file + ".corrupt"));
+        Assert.Equal(new NexusSettings().Lighting.GlobalBrightness, _store.Load().Lighting.GlobalBrightness);
+        Assert.Null(_store.Load().Auth!.LibraryHeldFor);
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.4f);
+        _profiles.SaveActiveProfile();
+        Assert.Equal(0.4f, SavedBrightness(file));
     }
 
     [Fact]
