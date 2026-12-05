@@ -33,7 +33,7 @@ public static class LibraryProfileView
         {
             profiles.SwitchProfile(profileId);
         }
-        catch (InvalidOperationException ex) when (ex.Message == "library_decision_pending")
+        catch (LibraryDecisionPendingException)
         {
             return false;
         }

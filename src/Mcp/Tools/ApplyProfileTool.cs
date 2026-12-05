@@ -65,7 +65,14 @@ public sealed class ApplyProfileTool : IMcpTool
             return Task.FromResult(McpToolExecutionResult.Error($"Unknown profile '{requested}'. Known profiles: {known}."));
         }
 
-        _profiles.SwitchProfile(entry.Id);
+        try
+        {
+            _profiles.SwitchProfile(entry.Id);
+        }
+        catch (LibraryDecisionPendingException)
+        {
+            return Task.FromResult(McpToolExecutionResult.Error("The profiles on this PC belong to another account; the signed-in account has to decide what to do with them in the app first."));
+        }
         PanelTopics.BroadcastPrefs(_hub);
         PanelTopics.BroadcastLighting(_hub);
         PanelTopics.BroadcastCooling(_hub);

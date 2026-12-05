@@ -178,6 +178,24 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
         Assert.True(Volatile.Read(ref resets) > 0);
     }
 
+    [Fact]
+    public async Task Profile_create_delete_and_switch_answer_409_when_only_the_manager_still_holds()
+    {
+        var client = AuthedClient();
+        var id = (await client.GetFromJsonAsync<JsonElement>("/profiles")).GetProperty("profiles")[0].GetProperty("id").GetString()!;
+        // The store is not pending (the middleware lets the call through) but the manager's hold is still set: the race the manager guards.
+        _factory.Services.GetRequiredService<ProfileManager>().BeginHold();
+
+        var responses = new[]
+        {
+            await client.PostAsJsonAsync("/profiles/create", new { name = "New" }),
+            await client.DeleteAsync($"/profiles/{id}"),
+            await client.PostAsync($"/profiles/{id}/switch", null),
+        };
+
+        Assert.All(responses, r => Assert.Equal(HttpStatusCode.Conflict, r.StatusCode));
+    }
+
     private sealed class WriteTool : Nexus.Service.Mcp.IMcpTool
     {
         public bool Ran { get; private set; }

@@ -855,6 +855,11 @@ public sealed class CloudProfileSyncService : BackgroundService
         {
             _profiles.DeleteProfile(profileId);
         }
+        catch (LibraryDecisionPendingException)
+        {
+            // Held for another account's decision: leave this deletion for the next pass rather than undoing it.
+            return;
+        }
         catch (InvalidOperationException)
         {
             await PushAsync(accountId, profileId, name, localExport, localAppData, localHash, baseRevision, manual: false, ct).ConfigureAwait(false);
@@ -1007,9 +1012,9 @@ public sealed class CloudProfileSyncService : BackgroundService
             ReplaceLocalLibrary(toAccountId, cloudRows, pulled);
             lock (_holdLock)
             {
-                // Compare-and-set on the account the answer was for. If it moved on during the swap the
-                // library already holds this account's cloud profiles, so it still becomes theirs and
-                // stays hidden from whoever is active now; the answer then reports that it went stale.
+                // Compare-and-set on the account the answer was for. If it moved on during the swap (another account
+                // active, or a sign-out) the library already holds this account's cloud profiles, so it still becomes
+                // theirs: hidden from whoever is active, listed as is on a signed-out PC. The answer reports it went stale.
                 var committed = _store.TryUpdate(st =>
                 {
                     if (st.Auth is { } auth && string.Equals(auth.ActiveCloudAccountId, toAccountId, StringComparison.Ordinal))

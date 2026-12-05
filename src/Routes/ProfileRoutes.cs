@@ -77,6 +77,10 @@ public static class ProfileRoutes
             {
                 return Results.Conflict(ApiResponse.Fail("profile_name_taken"));
             }
+            catch (LibraryDecisionPendingException)
+            {
+                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
+            }
             catch (InvalidOperationException ex)
             {
                 return Results.BadRequest(ApiResponse.Fail(ex.Message));
@@ -117,7 +121,7 @@ public static class ProfileRoutes
                 PanelTopics.BroadcastCooling(hub);
                 return Results.Ok(new SwitchProfileResponse { Switched = id, Prefs = prefs });
             }
-            catch (InvalidOperationException ex) when (ex.Message == "library_decision_pending")
+            catch (LibraryDecisionPendingException)
             {
                 return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
             }
@@ -167,6 +171,10 @@ public static class ProfileRoutes
             {
                 pm.DeleteProfile(id);
                 return Results.Ok(ApiResponse.Ok());
+            }
+            catch (LibraryDecisionPendingException)
+            {
+                return Results.Conflict(ApiResponse.Fail("library_decision_pending"));
             }
             catch (InvalidOperationException ex)
             {
