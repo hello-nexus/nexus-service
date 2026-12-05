@@ -245,6 +245,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             if (_rolling.TryGetValue(macHex, out var uploading) && uploading.Upload is { IsCompleted: false })
             {
                 uploading.Visited = true;
+                // Keeps the dashboard strip on the last reported colors for the upload's duration.
+                _engine.Live.TouchZones(zones);
                 foreach (var z in zones) _rollingIds.Add(z.Id);
                 NotePlanned(structure);
                 rollingChains++;
@@ -471,6 +473,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public byte[]? UploadPayload;
         public int UploadLedCount;
         public byte[]? WindowPayload;
+        // Dashboard bytes of the window playing, the one uploading, and a recycled buffer set.
+        public Slv3RollingLoop? Loop, UploadLoop, SpareLoop;
         public int WindowLedCount;
         public bool Failing;
         public bool Visited;
@@ -1044,6 +1048,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // The firmware's size cap is a property of the content, not a link fault: live frames carry the chain.
             st.RetryAtMs = UtcNowMs() + OversizeRetryMs;
             st.Failing = false;
+            st.SpareLoop = st.UploadLoop ?? st.SpareLoop;
+            st.UploadLoop = null;
             if (_oversizeLogged.Add(macHex))
             {
                 ServiceLog.Info($"[lianli-wireless-lighting-writer] {macHex} window does not fit the firmware cap even at {st.UploadFrames / MaxDivisorFor(st.UploadFrames)} frames, streaming live");
@@ -1089,6 +1095,14 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.WindowPayload = st.UploadPayload;
             st.WindowLedCount = st.UploadLedCount;
             st.WindowDivisor = d;
+            // Upload success means the USB writes finished, not that the window is on air; the device keeps no confirm the writer can match to a window.
+            if (st.UploadLoop is { } landed)
+            {
+                landed.Divisor = d;
+                st.SpareLoop = st.Loop ?? st.SpareLoop;
+                st.Loop = landed;
+                st.UploadLoop = null;
+            }
             // The chain now plays the window, so the next live frame must go out even if it matches the last one sent.
             _lastSent.Remove(macHex);
             _presetBaseSent.Remove(macHex);
@@ -1100,6 +1114,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // The upload paused the chain's playback, so it is not known to loop a window and live frames carry it.
             // Intent gets one attempt per event: a failure in a busy spell drops it until the spell ends, otherwise it retries.
             st.WindowFirstFrame = long.MinValue;
+            st.Loop = st.UploadLoop = st.SpareLoop = null;
             if (!_hub.TxThrottled)
             {
                 st.IntentPending = true;
@@ -1177,6 +1192,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.InInterlude = true;
             st.IntentPending = true;
             st.WindowFirstFrame = long.MinValue;
+            st.Loop = st.UploadLoop = st.SpareLoop = null;
             st.Joinable = false;
             st.BusyDeferred = false;
             return false;
@@ -1210,7 +1226,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             LastStartForced = st.ForceResend;
             st.ForceResend = false;
             st.ForcePriority = false;
-            if (ComposeWindow(macHex, structure, zones, disabled, uncontrolled, prefs, globalBrightness, nowTicks, out var payload, out var ledCount))
+            if (ComposeWindow(st, macHex, structure, zones, _windowFrames!, disabled, uncontrolled, prefs, globalBrightness, nowTicks, out var payload, out var ledCount))
             {
                 var divisor = StartDivisor(macHex, st, nowMs);
                 var first = _windowFirstFrame;
@@ -1225,10 +1241,24 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 var frames = Frames;
                 st.UploadFrames = frames;
                 st.Upload = Task.Run(() => UploadWindowAsync(macHex, st, payload, ledCount, first, divisor, interval, windowId, frames));
+                _engine.Live.TouchZones(zones);
                 return true;
             }
         }
-        return ChainCovered(st, nowMs);
+        if (!ChainCovered(st, nowMs)) return false;
+        ReportRolling(st, zones, nowMs);
+        return true;
+    }
+
+    // The chain plays its uploaded window, so the dashboard shows the frame on air instead of a guess.
+    internal void ReportRolling(ChainRolling st, IReadOnlyList<ResolvedZone> zones, double nowMs)
+    {
+        if (st.Loop is { } loop && TryCurrentFrame(nowMs, out var current))
+        {
+            loop.Report(_engine.Live, current);
+            return;
+        }
+        _engine.Live.TouchZones(zones);
     }
 
     /// <summary>
@@ -1463,18 +1493,21 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         return true;
     }
 
-    private bool ComposeWindow(
-        string macHex, DeviceStructure structure, IReadOnlyList<ResolvedZone> zones,
+    internal bool ComposeWindow(
+        ChainRolling st, string macHex, DeviceStructure structure, IReadOnlyList<ResolvedZone> zones, DeviceFrame[][] windowFrames,
         List<string> disabled, List<string> uncontrolled, Dictionary<string, LightingDevicePreference> prefs,
         MasterLevel globalBrightness, long nowTicks, out byte[] payload, out int ledCount)
     {
         payload = Array.Empty<byte>();
         ledCount = 0;
+        var loop = st.SpareLoop ?? new Slv3RollingLoop();
+        loop.Begin(zones, windowFrames[0], Frames);
+        loop.First = _windowFirstFrame;
         for (var k = 0; k < Frames; k++)
         {
             SegmentFrameComposer.EnsureBuffers(structure, ref _segmentBuffers);
             SegmentFrameComposer.Compose(
-                structure, zones, _windowFrames![k], disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, _segmentBuffers);
+                structure, zones, windowFrames[k], disabled, uncontrolled, prefs, globalBrightness, 1.0, nowTicks, _identify, _segmentBuffers);
             var total = FillWireBuffer(macHex, structure);
             if (total <= 0) return false;
             if (payload.Length == 0)
@@ -1482,6 +1515,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 ledCount = total;
                 payload = new byte[Frames * total * 3];
             }
+            loop.FillFrame(k, windowFrames[k], disabled, uncontrolled, prefs, globalBrightness);
             var slot = WindowSlot(_windowFirstFrame + k, Frames);
             for (var i = 0; i < total; i++)
             {
@@ -1491,6 +1525,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 payload[o + 2] = _wireBuffer[i].B;
             }
         }
+        st.SpareLoop = null;
+        st.UploadLoop = loop;
         return true;
     }
 
