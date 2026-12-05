@@ -2880,6 +2880,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Widgets.AppActionConfirmations>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetErrors>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetStore>();
+        services.AddSingleton<Nexus.Service.Panel.DashboardLayoutRevision>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanAuthoringGate>();
         services.AddSingleton<Nexus.Service.Widgets.AppProxyService>();

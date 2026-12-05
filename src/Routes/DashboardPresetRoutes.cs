@@ -29,7 +29,7 @@ public static class DashboardPresetRoutes
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
         });
 
-        app.MapPost("/dashboard/presets", (PanelPresetNameBody body, IConfigStore store, MultiplexHub hub) =>
+        app.MapPost("/dashboard/presets", (PanelPresetNameBody body, IConfigStore store, MultiplexHub hub, DashboardLayoutRevision? revision = null) =>
         {
             var name = (body.Name ?? "").Trim();
             if (name.Length == 0)
@@ -39,6 +39,8 @@ public static class DashboardPresetRoutes
             store.Update(s =>
             {
                 created = DashboardPresets.Create(s.Panel, name, body.Fresh);
+                if (created && body.Fresh)
+                    revision?.Bump();
                 result = DashboardPresets.ToResponse(s.Panel);
             });
             if (!created)
@@ -65,25 +67,28 @@ public static class DashboardPresetRoutes
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
         });
 
-        app.MapDelete("/dashboard/presets/{presetId}", (string presetId, IConfigStore store, MultiplexHub hub) =>
+        app.MapDelete("/dashboard/presets/{presetId}", (string presetId, IConfigStore store, MultiplexHub hub, DashboardLayoutRevision? revision = null) =>
         {
             DashboardPresetsResponse result = new();
             store.Update(s =>
             {
                 DashboardPresets.Delete(s.Panel, presetId);
+                revision?.Bump();
                 result = DashboardPresets.ToResponse(s.Panel);
             });
             PanelTopics.BroadcastPrefs(hub);
             return Results.Json(result, AppJsonContext.Default.DashboardPresetsResponse);
         });
 
-        app.MapPost("/dashboard/presets/{presetId}/activate", (string presetId, IConfigStore store, MultiplexHub hub) =>
+        app.MapPost("/dashboard/presets/{presetId}/activate", (string presetId, IConfigStore store, MultiplexHub hub, DashboardLayoutRevision? revision = null) =>
         {
             var found = false;
             DashboardPresetsResponse result = new();
             store.Update(s =>
             {
                 found = DashboardPresets.Activate(s.Panel, presetId);
+                if (found)
+                    revision?.Bump();
                 result = DashboardPresets.ToResponse(s.Panel);
             });
             if (!found)

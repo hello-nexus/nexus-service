@@ -776,6 +776,7 @@ internal static class WidgetResults
         w.WriteString("size", placement.Size);
         w.WriteNumber("col", placement.Col);
         w.WriteNumber("row", placement.Row);
+        w.WriteString("note", "col and row are cells of the stored dashboard grid; a window narrower than the grid may show the widget in another spot.");
         if (placement.AlreadyPlaced)
         {
             w.WriteBoolean("alreadyPlaced", true);

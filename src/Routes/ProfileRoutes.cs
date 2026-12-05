@@ -331,13 +331,17 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapGet("/preferences", (IConfigStore store) =>
+        app.MapGet("/preferences", (IConfigStore store, Nexus.Service.Panel.DashboardLayoutRevision? revision = null) =>
         {
             var s = store.Load();
+            // Read under the lock the layout writers bump under, so the revision matches the layout.
+            long dashboardRevision = 0;
+            store.Read(_ => dashboardRevision = revision?.Current ?? 0);
             return new Preferences
             {
                 Theme = s.Theme,
                 Panel = s.Panel,
+                DashboardRevision = dashboardRevision,
                 Monitoring = s.Monitoring,
                 Cooling = new CoolingPrefs
                 {
@@ -554,7 +558,7 @@ public static class ProfileRoutes
             }
         });
 
-        app.MapPost("/preferences", (PreferencesPatch body, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer? placer = null) =>
+        app.MapPost("/preferences", (PreferencesPatch body, ProfileManager pm, MultiplexHub hub, Nexus.Service.Lifecycle.FeatureReconciler reconciler, Nexus.Service.Telemetry.ITelemetry telemetry, Nexus.Service.Lighting.Rgb.RgbBridge? bridge, Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer? placer = null, Nexus.Service.Panel.DashboardLayoutRevision? revision = null) =>
         {
             var amdGpuLightingChanged = false;
             // Captured inside the patch, emitted after it: the current mode
@@ -601,10 +605,11 @@ public static class ProfileRoutes
                     if (panel.WidgetLabels.HasValue)             s.Panel.WidgetLabels          = panel.WidgetLabels.Value;
                     if (panel.DashboardLayout is not null)
                     {
-                        placer?.KeepRecent(panel.DashboardLayout);
+                        placer?.KeepRecent(panel.DashboardLayout, body.DashboardBaseRevision, s.Panel.DashboardLayout);
                         dashboardBefore = s.Panel.DashboardLayout;
                         dashboardAfter = panel.DashboardLayout;
                         s.Panel.DashboardLayout = panel.DashboardLayout;
+                        revision?.Bump();
                     }
                     if (panel.DashboardGaugeGradient is not null) s.Panel.DashboardGaugeGradient = panel.DashboardGaugeGradient;
                 }

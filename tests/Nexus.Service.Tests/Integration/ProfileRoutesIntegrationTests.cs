@@ -50,6 +50,38 @@ public sealed class ProfileRoutesIntegrationTests : IDisposable
     }
 
     [Fact]
+    public async Task A_dashboard_save_based_on_an_older_revision_keeps_a_widget_placed_since_and_a_current_one_may_remove_it()
+    {
+        var client = AuthedClient();
+        var placer = _factory.Services.GetRequiredService<Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer>();
+        var emptyLayout = new { surface = "desktop", layoutSchemaVersion = 2, pages = new[] { new { id = "p0", widgets = Array.Empty<object>() } } };
+        await client.PostAsJsonAsync("/preferences", new { panel = new { dashboardLayout = emptyLayout } });
+        var stale = (await (await client.GetAsync("/preferences")).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("dashboardRevision").GetInt64();
+
+        var entry = new Nexus.Service.Widgets.AppEntry
+        {
+            Id = "local.wingman.cpu",
+            RootPath = "",
+            Source = Nexus.Service.Widgets.AppInstallPaths.Source.Wingman,
+            Manifest = new Nexus.Service.Models.Widgets.AppManifest { Sizes = new List<string> { "2x2" } },
+        };
+        Assert.True(placer.Place(entry, null).Placed);
+        var current = (await (await client.GetAsync("/preferences")).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("dashboardRevision").GetInt64();
+        Assert.True(current > stale);
+
+        async Task<int> WidgetCountAfterSave(long baseRevision)
+        {
+            await client.PostAsJsonAsync("/preferences", new { panel = new { dashboardLayout = emptyLayout }, dashboardBaseRevision = baseRevision });
+            var prefs = await (await client.GetAsync("/preferences")).Content.ReadFromJsonAsync<JsonElement>();
+            return prefs.GetProperty("panel").GetProperty("dashboardLayout").GetProperty("pages")[0].GetProperty("widgets").GetArrayLength();
+        }
+
+        Assert.Equal(1, await WidgetCountAfterSave(stale));
+        var seen = (await (await client.GetAsync("/preferences")).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("dashboardRevision").GetInt64();
+        Assert.Equal(0, await WidgetCountAfterSave(seen));
+    }
+
+    [Fact]
     public async Task Create_with_a_colliding_name_returns_409_profile_name_taken()
     {
         var client = AuthedClient();

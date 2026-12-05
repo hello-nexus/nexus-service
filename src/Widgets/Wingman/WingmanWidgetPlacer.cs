@@ -7,6 +7,7 @@ using Nexus.Service.Models.Widgets;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
 using Nexus.Service.Sockets;
+using Nexus.Service.Telemetry;
 
 namespace Nexus.Service.Widgets.Wingman;
 
@@ -22,27 +23,24 @@ public sealed class WingmanWidgetPlacer
     /// <summary>Mirrors nexus-web DESKTOP_GRID_COLUMNS.</summary>
     public const int GridCols = 16;
 
-    /// <summary>Mirrors nexus-web DESKTOP_GRID_ROWS; the grid grows past it only to the lowest widget.</summary>
+    /// <summary>Mirrors nexus-web DESKTOP_GRID_ROWS.</summary>
     public const int MinGridRows = 8;
 
-    /// <summary>A dashboard saves its whole layout after a debounce, so a save made before the placement can arrive after it; this long a placement survives such a save.</summary>
-    internal static readonly TimeSpan ProtectWindow = TimeSpan.FromSeconds(3);
+    private const int MaxRecent = 32;
 
     private readonly IConfigStore _store;
     private readonly MultiplexHub _hub;
-    private readonly Func<DateTime> _utcNow;
+    private readonly DashboardLayoutRevision _revision;
+    private readonly ITelemetry? _telemetry;
     private readonly object _recentGate = new();
-    private readonly List<(DateTime At, PanelWidgetDto Widget)> _recent = new();
+    private readonly List<(long Revision, PanelWidgetDto Widget)> _recent = new();
 
-    public WingmanWidgetPlacer(IConfigStore store, MultiplexHub hub) : this(store, hub, () => DateTime.UtcNow)
-    {
-    }
-
-    internal WingmanWidgetPlacer(IConfigStore store, MultiplexHub hub, Func<DateTime> utcNow)
+    public WingmanWidgetPlacer(IConfigStore store, MultiplexHub hub, DashboardLayoutRevision? revision = null, ITelemetry? telemetry = null)
     {
         _store = store;
         _hub = hub;
-        _utcNow = utcNow;
+        _revision = revision ?? new DashboardLayoutRevision();
+        _telemetry = telemetry;
     }
 
     /// <summary>Requested or default size first, then the widget's other sizes smallest first, as the dashboard's own add does. Never moves or removes a widget; one already on the dashboard is reported where it is.</summary>
@@ -63,41 +61,60 @@ public sealed class WingmanWidgetPlacer
 
         var type = WidgetSettingsService.AppTypePrefix + entry.Id;
         var result = WingmanPlacementResult.Refused("");
-        var changed = false;
+        PanelLayoutDto? before = null;
+        PanelLayoutDto? after = null;
         _store.Update(s =>
         {
-            var layout = s.Panel.DashboardLayout ??= PanelLayoutDefaults.ForSurface(PanelSurfaces.Desktop);
-            (result, var added) = PlaceInto(layout, type, order, preferred);
-            if (added is not null)
+            before = s.Panel.DashboardLayout;
+            var next = before is null ? PanelLayoutDefaults.ForSurface(PanelSurfaces.Desktop) : PanelPresets.CloneLayout(before)!;
+            (result, var added) = PlaceInto(next, type, order, preferred);
+            if (added is null)
             {
-                changed = true;
-                lock (_recentGate)
+                return;
+            }
+            s.Panel.DashboardLayout = next;
+            after = next;
+            var revision = _revision.Bump();
+            lock (_recentGate)
+            {
+                _recent.Add((revision, CloneWidget(added)));
+                if (_recent.Count > MaxRecent)
                 {
-                    PruneRecent();
-                    _recent.Add((_utcNow(), CloneWidget(added)));
+                    _recent.RemoveAt(0);
                 }
             }
         });
-        if (changed)
+        if (after is not null)
         {
+            if (_telemetry is not null)
+            {
+                AppLifecycleTelemetry.LayoutChanged(_telemetry, before, after, PanelSurfaces.Desktop);
+            }
             PanelTopics.BroadcastPrefs(_hub);
         }
         return result;
     }
 
-    /// <summary>Runs inside the settings lock of a layout save: restores a recent placement the saved layout lacks, at its cell if free, else the first free spot, else not at all.</summary>
-    public void KeepRecent(PanelLayoutDto incoming)
+    /// <summary>
+    /// Runs inside the settings lock of a layout save. A placement newer than the revision the save was based on, still in
+    /// the stored layout and missing from the saved one, is put back (at its cell if free, else the first free spot): the
+    /// save was made without seeing it. A save based on a revision that already included it may remove it.
+    /// </summary>
+    public void KeepRecent(PanelLayoutDto incoming, long? baseRevision, PanelLayoutDto? stored)
     {
+        if (baseRevision is not { } seen || stored is null)
+        {
+            return;
+        }
+        var inStored = stored.Pages.SelectMany(p => p.Widgets).Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
+        var inIncoming = incoming.Pages.SelectMany(p => p.Widgets).Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
         List<PanelWidgetDto> missing;
         lock (_recentGate)
         {
-            PruneRecent();
-            if (_recent.Count == 0)
-            {
-                return;
-            }
-            var present = incoming.Pages.SelectMany(p => p.Widgets).Select(w => w.Id).ToHashSet(StringComparer.Ordinal);
-            missing = _recent.Where(r => !present.Contains(r.Widget.Id)).Select(r => CloneWidget(r.Widget)).ToList();
+            missing = _recent
+                .Where(r => r.Revision > seen && inStored.Contains(r.Widget.Id) && !inIncoming.Contains(r.Widget.Id))
+                .Select(r => CloneWidget(r.Widget))
+                .ToList();
         }
         foreach (var widget in missing)
         {
@@ -106,13 +123,12 @@ public sealed class WingmanWidgetPlacer
                 incoming.Pages.Add(new PanelPageDto { Id = Guid.NewGuid().ToString() });
             }
             var page = incoming.Pages[0];
-            var rows = GridRows(incoming);
             var (cols, span) = Span(widget.Size);
-            if (!Overlaps(page.Widgets, widget.Col, widget.Row, cols, span) && widget.Col + cols <= GridCols && widget.Row + span <= rows)
+            if (widget.Col + cols <= GridCols && !Overlaps(page.Widgets, widget.Col, widget.Row, cols, span))
             {
                 page.Widgets.Add(widget);
             }
-            else if (FirstFreeRect(page.Widgets, rows, cols, span) is { } slot)
+            else if (FirstFreeRect(page.Widgets, GridRows(page) + span, cols, span) is { } slot)
             {
                 widget.Col = slot.Col;
                 widget.Row = slot.Row;
@@ -121,32 +137,24 @@ public sealed class WingmanWidgetPlacer
         }
     }
 
-    private void PruneRecent()
-    {
-        var cutoff = _utcNow() - ProtectWindow;
-        _recent.RemoveAll(r => r.At < cutoff);
-    }
-
-    /// <summary>Places into page 0 of <paramref name="layout"/>; the widget it added is null when nothing was added.</summary>
+    /// <summary>Places into page 0 of <paramref name="layout"/>; the widget it added is null when nothing was added. The grid always has room below the last widget, as the store's install placement allows.</summary>
     internal static (WingmanPlacementResult Result, PanelWidgetDto? Added) PlaceInto(PanelLayoutDto layout, string type, IReadOnlyList<string> sizesInOrder, string preferred)
     {
-        foreach (var existing in layout.Pages.SelectMany(p => p.Widgets))
-        {
-            if (string.Equals(existing.Type, type, StringComparison.Ordinal))
-            {
-                return (new WingmanPlacementResult(true, null, existing.Size, existing.Col, existing.Row, true, false), null);
-            }
-        }
         if (layout.Pages.Count == 0)
         {
             layout.Pages.Add(new PanelPageDto { Id = Guid.NewGuid().ToString() });
         }
         var page = layout.Pages[0];
-        var rows = GridRows(layout);
+        var existing = page.Widgets.FirstOrDefault(w => string.Equals(w.Type, type, StringComparison.Ordinal));
+        if (existing is not null)
+        {
+            return (new WingmanPlacementResult(true, null, existing.Size, existing.Col, existing.Row, true, false), null);
+        }
+        var baseRows = GridRows(page);
         foreach (var size in sizesInOrder)
         {
             var (cols, span) = Span(size);
-            if (FirstFreeRect(page.Widgets, rows, cols, span) is not { } slot)
+            if (FirstFreeRect(page.Widgets, baseRows + span, cols, span) is not { } slot)
             {
                 continue;
             }
@@ -154,7 +162,7 @@ public sealed class WingmanWidgetPlacer
             page.Widgets.Add(widget);
             return (new WingmanPlacementResult(true, null, size, slot.Col, slot.Row, false, size != preferred), widget);
         }
-        return (WingmanPlacementResult.Refused($"The dashboard has no free space for this widget at any of its sizes ({string.Join(", ", sizesInOrder)}). The user has to make room first; nothing was moved or removed."), null);
+        return (WingmanPlacementResult.Refused($"No free position was found at any of the widget's sizes ({string.Join(", ", sizesInOrder)}); nothing was changed."), null);
     }
 
     private static (int Cols, int Rows) Span(string size)
@@ -169,11 +177,11 @@ public sealed class WingmanWidgetPlacer
         return cols * rows;
     }
 
-    /// <summary>The grid keeps its base rows and grows to the bottom edge of the lowest widget on any page.</summary>
-    private static int GridRows(PanelLayoutDto layout)
+    /// <summary>Base rows, or the bottom edge of the lowest widget when that is lower.</summary>
+    private static int GridRows(PanelPageDto page)
     {
         var rows = MinGridRows;
-        foreach (var w in layout.Pages.SelectMany(p => p.Widgets))
+        foreach (var w in page.Widgets)
         {
             rows = Math.Max(rows, w.Row + Span(w.Size).Rows);
         }
