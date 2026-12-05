@@ -49,6 +49,9 @@ public sealed class HydroShift2Aio : BackgroundService
     /// </summary>
     private const int RingRepeatMs = 500;
 
+    /// <summary>Switch C: the gap between distinct still uploads, the spacing L-Connect kept between distinct uploads (captured).</summary>
+    internal const int StillSpacingMs = 1000;
+
     /// <summary>
     /// The firmware leaves ring uploads unanswered while bound to a dongle and for ~13 s after
     /// it is released (measured), and each unanswered upload stalls the glass for seconds.
@@ -144,6 +147,10 @@ public sealed class HydroShift2Aio : BackgroundService
     private long _lastParamsAt;
     private long _lastPumpFanAt;
     private long _lastRingAt;
+    private long _lastDistinctStillAt = long.MinValue;
+
+    /// <summary>The upload switches in force; tests replace it.</summary>
+    internal HydroShift2Switches Switches { get; set; } = HydroShift2Switches.Current;
     private long _ringHoldUntil;
     private long _ringBackoffUntil;
     private bool _ringFresh;
@@ -353,7 +360,7 @@ public sealed class HydroShift2Aio : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] upload experiments: {HydroShift2Switches.Current}");
+        ServiceLog.Info($"[{HydroShift2LcdDriver.Id}] upload experiments: {Switches}");
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(TickMs));
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -644,7 +651,8 @@ public sealed class HydroShift2Aio : BackgroundService
             else
             {
                 var gate = _ringStill && _ringFresh && !_ringUserChange ? RingStreamMinIntervalMs : RingMinIntervalMs;
-                if (_ring is null || now - _lastRingAt < gate || now < _ringHoldUntil || (!_ringStill && now < _loopGateUntil)
+                if (_ring is null || now - _lastRingAt < gate
+                    || (Switches.StillSpacing && _ringStill && _lastDistinctStillAt != long.MinValue && now - _lastDistinctStillAt < StillSpacingMs) || now < _ringHoldUntil || (!_ringStill && now < _loopGateUntil)
                     || (now < _ringBackoffUntil && !(_ringFresh && _ringBypassLeft)))
                 {
                     return;
@@ -685,6 +693,10 @@ public sealed class HydroShift2Aio : BackgroundService
             _repeatAt = 0;
         }
         _lastRingAt = now;
+        if (!repeating && still)
+        {
+            _lastDistinctStillAt = now;
+        }
         var ring = repeating ? source : still ? ExpandStill(source) : source;
         var first = 0;
         if (keepPhase && frames > 1 && _answeredAt != 0 && _answeredFrames == frames && _answeredLeds == leds && _answeredInterval == interval)
@@ -873,5 +885,6 @@ public sealed class HydroShift2Aio : BackgroundService
         _lastParamsAt = 0;
         _lastPumpFanAt = 0;
         _lastRingAt = 0;
+        _lastDistinctStillAt = long.MinValue;
     }
 }

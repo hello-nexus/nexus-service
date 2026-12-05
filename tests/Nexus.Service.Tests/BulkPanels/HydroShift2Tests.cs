@@ -1907,6 +1907,27 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public void With_still_spacing_a_distinct_still_waits_a_second_and_the_latest_pick_wins()
+    {
+        var (aio, pipe) = Attached();
+        aio.Switches = new HydroShift2Switches(false, false, true);
+        aio.RepeatLog = _ => { };
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(10_600);
+        aio.SetRing(Solid(0, 0, 255));
+        aio.Tick(11_000);
+
+        Assert.Equal(1, Pushes(pipe));
+        aio.Tick(11_100);
+        Assert.Equal(2, Pushes(pipe));
+        Assert.Equal(255, FirstFrame(Uploads(pipe)[1])[2]);
+    }
+
+    [Fact]
     public void A_newer_change_goes_out_in_place_of_a_repeat_that_is_due()
     {
         var (aio, pipe) = Attached();
