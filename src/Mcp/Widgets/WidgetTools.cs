@@ -117,7 +117,6 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
         var spec = new WingmanWidgetSpec
         {
             Name = McpArgs.StringArg(args, "name"),
-            Description = McpArgs.StringArg(args, "description"),
             DefaultSize = McpArgs.StringArg(args, "default_size"),
             Code = McpArgs.StringArg(args, "code"),
         };
@@ -242,7 +241,6 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
 
     protected static string SpecSchemaProperties =>
         "\"name\":{\"type\":\"string\",\"maxLength\":40}," +
-        "\"description\":{\"type\":\"string\",\"maxLength\":200}," +
         "\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"string\",\"enum\":" + SizeEnumJson + "}}," +
         "\"default_size\":{\"type\":\"string\",\"enum\":" + SizeEnumJson + "}," +
         "\"page\":{\"type\":\"boolean\"}," +

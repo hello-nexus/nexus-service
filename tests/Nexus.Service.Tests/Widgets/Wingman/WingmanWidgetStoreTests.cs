@@ -95,12 +95,13 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     }
 
     [Fact]
-    public void Create_refuses_a_duplicate_and_points_at_update()
+    public void Create_refuses_a_duplicate_name_and_asks_for_another()
     {
         Assert.True(_store.Create(null, Spec()).Ok);
         var second = _store.Create(null, Spec());
         Assert.False(second.Ok);
-        Assert.Contains("update_widget", second.Errors[0]);
+        Assert.True(second.NameTaken);
+        Assert.Contains("Pick a different name", second.Errors[0]);
     }
 
     [Fact]
@@ -391,7 +392,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     {
         _store.Create(null, Spec());
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
-            Task.Run(() => _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Description = "d" + i }))));
+            Task.Run(() => _store.Update("local.wingman.cpu", new WingmanWidgetSpec()))));
         Assert.All(results, r => Assert.True(r.Ok, string.Join("; ", r.Errors)));
         Assert.Equal(8, results.Select(r => r.Version).Distinct().Count());
         Assert.True(_registry.TryGet("local.wingman.cpu", out var entry));
@@ -402,7 +403,7 @@ public sealed class WingmanWidgetStoreTests : IDisposable
     public async Task An_update_racing_a_delete_never_resurrects_the_widget()
     {
         _store.Create(null, Spec());
-        var update = Task.Run(() => _store.Update("local.wingman.cpu", new WingmanWidgetSpec { Description = "x" }));
+        var update = Task.Run(() => _store.Update("local.wingman.cpu", new WingmanWidgetSpec()));
         var delete = Task.Run(() => _store.Delete("local.wingman.cpu"));
         await Task.WhenAll(update, delete);
         if ((await delete).Ok)

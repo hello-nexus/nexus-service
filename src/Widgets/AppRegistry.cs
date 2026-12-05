@@ -210,6 +210,12 @@ public sealed class AppRegistry
                     manifest.Driver = null;
                 }
 
+                // A Wingman widget carries no description: nothing the user did not write and cannot see the source of.
+                if (root.Source == AppInstallPaths.Source.Wingman)
+                {
+                    manifest.Description = null;
+                }
+
                 var entry = new AppEntry
                 {
                     Id = manifest.Id,

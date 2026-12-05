@@ -62,6 +62,8 @@ public static class LocalStoreListing
     /// <summary>The storefront-card form: detail without screenshots and versions.</summary>
     public static JsonObject? Item(AppEntry entry, string? locale)
     {
+        // A Wingman widget has no storefront listing, and its raw manifest may still carry a description.
+        if (entry.Source == AppInstallPaths.Source.Wingman) return null;
         var manifest = ReadManifest(entry);
         if (manifest is null) return null;
         var m = entry.Manifest;

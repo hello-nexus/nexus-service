@@ -10,8 +10,10 @@ using Nexus.Service.Sockets;
 
 namespace Nexus.Service.Widgets.Wingman;
 
-public sealed record WingmanWidgetWriteResult(bool Ok, string? Id, string? Version, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings)
+public sealed record WingmanWidgetWriteResult(bool Ok, string? Id, string? Version, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings, bool NameTaken = false, bool NotFound = false)
 {
+    public static WingmanWidgetWriteResult Missing(string error) => new(false, null, null, new[] { error }, Array.Empty<string>(), NotFound: true);
+    public static WingmanWidgetWriteResult Taken(string error) => new(false, null, null, new[] { error }, Array.Empty<string>(), true);
     public static WingmanWidgetWriteResult Fail(params string[] errors) => new(false, null, null, errors, Array.Empty<string>());
 }
 
@@ -29,11 +31,13 @@ public sealed class WingmanWidgetStore
     private readonly MultiplexHub _hub;
     private readonly Func<string?> _root;
     private readonly Nexus.Service.Panel.PanelDeviceRegistry? _panels;
+    private readonly BuiltinWidgetNames _builtinNames;
     private readonly object _gate = new();
 
     public WingmanWidgetStore(AppRegistry registry, WingmanWidgetApprovals approvals, WingmanWidgetErrors errors, MultiplexHub hub,
-        Nexus.Service.Panel.PanelDeviceRegistry? panels = null, Func<string?>? rootOverride = null)
+        Nexus.Service.Panel.PanelDeviceRegistry? panels = null, Func<string?>? rootOverride = null, BuiltinWidgetNames? builtinNames = null)
     {
+        _builtinNames = builtinNames ?? BuiltinWidgetNames.Empty;
         _panels = panels;
         _registry = registry;
         _approvals = approvals;
@@ -54,6 +58,21 @@ public sealed class WingmanWidgetStore
         return false;
     }
 
+    /// <summary>Why <paramref name="name"/> cannot be used, or null when it is free. Trimmed and case-insensitive,
+    /// against the built-in widget names and every Wingman widget except <paramref name="exceptId"/>.</summary>
+    internal string? NameClash(string name, string? exceptId)
+    {
+        var wanted = BuiltinWidgetNames.Normalize(name);
+        if (_builtinNames.Contains(wanted))
+        {
+            return $"The name '{wanted}' is taken by a built-in widget. Pick a different name.";
+        }
+        var other = Entries().FirstOrDefault(e =>
+            !string.Equals(e.Id, exceptId, StringComparison.Ordinal)
+            && string.Equals(BuiltinWidgetNames.Normalize(e.Manifest.Name), wanted, StringComparison.OrdinalIgnoreCase));
+        return other is null ? null : $"The name '{wanted}' is taken by another widget. Pick a different name.";
+    }
+
     public WingmanWidgetWriteResult Create(string? slugInput, WingmanWidgetSpec spec)
     {
         var slug = WingmanWidgetIds.Slugify(slugInput) ?? WingmanWidgetIds.Slugify(spec.Name);
@@ -67,9 +86,19 @@ public sealed class WingmanWidgetStore
 
         lock (_gate)
         {
+            if (NameClash(spec.Name!, null) is { } clash) return WingmanWidgetWriteResult.Taken(clash);
+            // A rename leaves the id behind, so a new name can slug to an id another widget still holds: take a fresh one.
+            // An id the caller named with 'id' is theirs to change, so it is refused instead.
+            if (File.Exists(Path.Combine(root, id, "manifest.json")))
+            {
+                if (WingmanWidgetIds.Slugify(slugInput) is not null)
+                    return WingmanWidgetWriteResult.Fail($"The id '{id}' is already used. Pick a different id.");
+                var fresh = Enumerable.Range(2, 98).Select(n => WingmanWidgetIds.MakeId($"{slug}-{n}"))
+                    .FirstOrDefault(c => AppIds.IsValid(c) && !File.Exists(Path.Combine(root, c, "manifest.json")));
+                if (fresh is null) return WingmanWidgetWriteResult.Fail("Could not derive a free id for this name. Pick a different name.");
+                id = fresh;
+            }
             var dir = Path.Combine(root, id);
-            if (File.Exists(Path.Combine(dir, "manifest.json")))
-                return WingmanWidgetWriteResult.Fail($"Widget '{id}' already exists. Call update_widget to change it, or pick another name.");
             // The id comes from the name, so a new widget must not inherit approvals an earlier one of
             // that name left behind.
             _approvals.Remove(id);
@@ -90,7 +119,7 @@ public sealed class WingmanWidgetStore
         return new WingmanWidgetWriteResult(true, id, "1.0.0", Array.Empty<string>(), validation.Warnings);
     }
 
-    public WingmanWidgetWriteResult Update(string id, WingmanWidgetSpec patch)
+    public WingmanWidgetWriteResult Update(string id, WingmanWidgetSpec patch, bool renameOnly = false)
     {
         var root = _root();
         if (root is null) return WingmanWidgetWriteResult.Fail("No data directory is available for widgets.");
@@ -98,7 +127,7 @@ public sealed class WingmanWidgetStore
         // the same version and an update cannot resurrect a widget a delete just removed.
         lock (_gate)
         {
-            if (!TryGet(id, out var entry)) return WingmanWidgetWriteResult.Fail($"No Wingman widget '{id}'. Call list_widgets for the ids.");
+            if (!TryGet(id, out var entry)) return WingmanWidgetWriteResult.Missing($"No Wingman widget '{id}'. Call list_widgets for the ids.");
             WingmanWidgetSpec merged;
             try
             {
@@ -108,8 +137,14 @@ public sealed class WingmanWidgetStore
             {
                 return WingmanWidgetWriteResult.Fail($"Could not read the current widget: {ex.Message}");
             }
-            var validation = WingmanWidgetValidator.Validate(merged);
+            var validation = renameOnly ? WingmanWidgetValidator.ValidateNameOnly(merged) : WingmanWidgetValidator.Validate(merged);
             if (!validation.Ok) return new WingmanWidgetWriteResult(false, id, entry.Manifest.Version, validation.Errors, validation.Warnings);
+            // A name the widget already has is not re-checked (it may predate the rule); a new one must be free.
+            if (patch.Name is not null && !string.Equals(patch.Name.Trim(), entry.Manifest.Name, StringComparison.Ordinal)
+                && NameClash(patch.Name, id) is { } clash)
+            {
+                return WingmanWidgetWriteResult.Taken(clash);
+            }
 
             var version = BumpPatch(entry.Manifest.Version);
             try
@@ -121,7 +156,8 @@ public sealed class WingmanWidgetStore
                 return WingmanWidgetWriteResult.Fail($"Could not write the widget: {ex.Message}");
             }
             _registry.Refresh();
-            _errors.Clear(id);
+            // The widget's code is unchanged by a rename, so what it reported still applies.
+            if (!renameOnly) _errors.Clear(id);
             if (_registry.TryGet(id, out var updated)) _approvals.Prune(updated);
             AfterChange("updated", id);
             return new WingmanWidgetWriteResult(true, id, version, Array.Empty<string>(), validation.Warnings);
@@ -184,7 +220,6 @@ public sealed class WingmanWidgetStore
             Id = entry.Id,
             Name = entry.Manifest.Name,
             Version = entry.Manifest.Version,
-            Description = entry.Manifest.Description,
             Sizes = new List<string>(entry.Manifest.Sizes),
             DefaultSize = entry.Manifest.DefaultSize,
             SensorsRead = new List<string>(caps.SensorsRead),
@@ -259,7 +294,6 @@ public sealed class WingmanWidgetStore
         return new WingmanWidgetSpec
         {
             Name = patch.Name ?? m.Name,
-            Description = patch.Description ?? m.Description,
             Sizes = patch.Sizes ?? new List<string>(m.Sizes),
             // A new size list drops the old default unless the patch names one.
             DefaultSize = patch.DefaultSize ?? (patch.Sizes is null ? m.DefaultSize : null),
@@ -302,13 +336,12 @@ public sealed class WingmanWidgetStore
             Id = id,
             Name = spec.Name!.Trim(),
             Version = version,
-            Description = string.IsNullOrWhiteSpace(spec.Description) ? null : spec.Description.Trim(),
             Author = new AppManifestAuthor { Name = "Wingman" },
             Runtime = "sdk",
             Surfaces = spec.Page == true ? new List<string> { "cell", "page" } : new List<string> { "cell" },
             Page = spec.Page == true,
             Sizes = sizes,
-            DefaultSize = string.IsNullOrEmpty(spec.DefaultSize) ? sizes[0] : spec.DefaultSize,
+            DefaultSize = string.IsNullOrEmpty(spec.DefaultSize) ? sizes.FirstOrDefault() : spec.DefaultSize,
             Settings = spec.Settings?.ToList() ?? new List<AppManifestSettingEntry>(),
         };
         manifest.Capabilities.SensorsRead = Clean(spec.SensorsRead, false);

@@ -52,6 +52,15 @@ public static class WingmanWidgetRoutes
             return Results.Json(store.ToDto(entry), AppJsonContext.Default.WingmanWidgetDto);
         });
 
+        // The only field a user edits. Goes through the same store path as update_widget, so the same
+        // name rules (non-empty, unique, case-insensitive) apply.
+        app.MapPost("/wingman/widgets/{id}/rename", (string id, WingmanWidgetRenameRequest? body, WingmanWidgetStore store) =>
+        {
+            var name = body?.Name?.Trim() ?? "";
+            var (status, response) = RenameOutcome(store.Update(id, new WingmanWidgetSpec { Name = name }, renameOnly: true));
+            return Results.Json(response, AppJsonContext.Default.ApiResponse, statusCode: status);
+        });
+
         app.MapDelete("/wingman/widgets/{id}", (string id, WingmanWidgetStore store) =>
         {
             var result = store.Delete(id);
@@ -108,6 +117,15 @@ public static class WingmanWidgetRoutes
                 _ => Results.Json(ApiResponse.Fail("Unknown state."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest),
             };
         });
+    }
+
+    /// <summary>The rename route's answer: 200, 404 for a widget that is gone (user-facing text, since a delete can
+    /// land between the click and the request), 409 for a name that is taken, 400 for any other refusal.</summary>
+    internal static (int Status, ApiResponse Body) RenameOutcome(WingmanWidgetWriteResult result)
+    {
+        if (result.Ok) return (StatusCodes.Status200OK, ApiResponse.Ok());
+        if (result.NotFound) return (StatusCodes.Status404NotFound, ApiResponse.Fail("No such Wingman widget."));
+        return (result.NameTaken ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest, ApiResponse.Fail(string.Join(" ", result.Errors)));
     }
 
     internal enum ErrorIntake { Stored, Captured, Invalid }
