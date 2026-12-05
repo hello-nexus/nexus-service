@@ -856,6 +856,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         var step = TimeSpan.FromTicks(offset - before);
         if (step.Duration() < ClockStepThreshold) return false;
         _lastClockSyncBySerial.Clear();
+        _clockSyncFailuresBySerial.Clear();
         ServiceLog.Info($"[qseries-port-watcher] host wall clock stepped {step.TotalMinutes:F0} min since the previous tick; re-syncing the panel clock now");
         return true;
     }
@@ -1139,10 +1140,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _transportIdBySerial.Remove(key);
         }
         // Re-sync the clock on a re-attach (a reboot may have reset the device clock).
-        foreach (var key in _lastClockSyncBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
-        {
-            _lastClockSyncBySerial.Remove(key);
-        }
+        ForgetDetachedClockSync(seenSerials);
 
         if (_registeredSerial is not null && !seenSerials.Contains(_registeredSerial))
         {
@@ -2247,10 +2245,12 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>Time a panel keeps answering after <c>adb reboot</c> returns (measured 1-2 s on a Q60).</summary>
     private static readonly TimeSpan RebootShutdownMargin = TimeSpan.FromSeconds(10);
 
-    public static void NotifyTunnelRecordMissing(HttpContext ctx, IServiceProvider sp, string id)
+    /// <summary>Returns true when the request came over the Q-series tunnel listener, which only a Q-series panel's qshell reaches.</summary>
+    public static bool NotifyTunnelRecordMissing(HttpContext ctx, IServiceProvider sp, string id)
     {
-        if (sp.GetService<Nexus.Service.Panel.PanelTunnelMonitor>()?.IsTunnelRequest(ctx) != true) return;
+        if (sp.GetService<Nexus.Service.Panel.PanelTunnelMonitor>()?.IsTunnelRequest(ctx) != true) return false;
         sp.GetService<QSeriesPortWatcher>()?.NoteRecordMissing(id);
+        return true;
     }
 
     /// <summary>A real record or an allocation was served on the tunnel port, so a standing sighting is void.</summary>
@@ -2693,6 +2693,28 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>Serial -> last device-clock sync time. Cleared on detach so a
     /// re-attach (which may have reset the clock on reboot) re-syncs at once.</summary>
     private readonly Dictionary<string, TimeSpan> _lastClockSyncBySerial = new(StringComparer.Ordinal);
+
+    /// <summary>A detached panel syncs at once on re-attach, with its failure count cleared.</summary>
+    internal void ForgetDetachedClockSync(HashSet<string> seenSerials)
+    {
+        foreach (var key in _lastClockSyncBySerial.Keys.Where(k => !seenSerials.Contains(k)).ToList())
+        {
+            _lastClockSyncBySerial.Remove(key);
+            _clockSyncFailuresBySerial.Remove(key);
+        }
+    }
+
+    /// <summary>Serial -> consecutive sync attempts that threw, read back NOT APPLIED or could not be verified.</summary>
+    private readonly Dictionary<string, int> _clockSyncFailuresBySerial = new(StringComparer.Ordinal);
+
+    /// <summary>Wait before the next sync attempt: a failure is retried on the next tick, then after a short back-off, then at the normal interval.</summary>
+    internal static TimeSpan ClockSyncDelayAfter(int consecutiveFailures) => consecutiveFailures switch
+    {
+        1 => TimeSpan.Zero,
+        2 => TimeSpan.FromMinutes(2),
+        3 => TimeSpan.FromMinutes(5),
+        _ => ClockSyncInterval,
+    };
 
     /// <summary>
     /// Keep qshell foreground: dump <c>mCurrentFocus</c>; if something else holds
@@ -3524,7 +3546,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     {
         var now = MonotonicNow();
         if (_lastClockSyncBySerial.TryGetValue(device.Serial, out var last)
-            && now - last < ClockSyncInterval)
+            && now - last < ClockSyncDelayAfter(_clockSyncFailuresBySerial.GetValueOrDefault(device.Serial)))
         {
             return;
         }
@@ -3576,17 +3598,18 @@ public sealed class QSeriesPortWatcher : BackgroundService
             var line = $"[qseries-port-watcher] {device.Serial}: clock sync tz={tzDetail} time={timeDetail}";
             if (check == ClockSyncCheck.Ok)
             {
+                _clockSyncFailuresBySerial.Remove(device.Serial);
                 ServiceLog.Info(line);
             }
             else
             {
+                _clockSyncFailuresBySerial[device.Serial] = _clockSyncFailuresBySerial.GetValueOrDefault(device.Serial) + 1;
                 ServiceLog.Warn(line);
             }
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)
         {
-            // Forget the sync time so the next tick retries.
-            _lastClockSyncBySerial.Remove(device.Serial);
+            _clockSyncFailuresBySerial[device.Serial] = _clockSyncFailuresBySerial.GetValueOrDefault(device.Serial) + 1;
             ServiceLog.Info(
                 $"[qseries-port-watcher] {device.Serial}: clock sync failed: {ex.GetType().Name}: {ex.Message}");
         }

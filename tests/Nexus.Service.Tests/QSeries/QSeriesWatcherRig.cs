@@ -44,11 +44,19 @@ internal sealed class RecordingAdbClient : TimedAdbClient
 
     public int Reboots { get; private set; }
 
+    /// <summary>What the panel's `date` answers; null answers nothing, as an unreadable panel does.</summary>
+    public Func<string?>? Readback { get; set; }
+
     public int SetTimeCount => Commands.FindAll(c => c.StartsWith("cmd alarm set-time ", StringComparison.Ordinal)).Count;
 
     public override Task ExecuteShellCommandAsync(DeviceData device, string command, IShellOutputReceiver receiver, CancellationToken ct)
     {
         Commands.Add(command);
+        if (command == "date +%s" && Readback?.Invoke() is { } answer && receiver is ConsoleOutputReceiver console)
+        {
+            console.AddOutput(answer);
+            console.Flush();
+        }
         return Task.CompletedTask;
     }
 
@@ -83,6 +91,7 @@ internal sealed class QSeriesWatcherRig
     public QSeriesWatcherRig()
     {
         var store = new InMemoryConfigStore();
+        Adb.Readback = () => Clock.GetUtcNow().ToUnixTimeSeconds().ToString();
         Monitor = new PanelTunnelMonitor(9401, () => Clock.MonotonicMs);
         Watcher = new QSeriesPortWatcher(
             9400,

@@ -210,3 +210,127 @@ public class QSeriesRecordMissingGraceTests
         Assert.Equal(1, rig.Adb.Reboots);
     }
 }
+
+public class QSeriesClockSyncBackoffTests
+{
+    private static readonly string Stuck = "1262304000";
+
+    [Theory]
+    [InlineData(0, 30 * 60)]
+    [InlineData(1, 0)]
+    [InlineData(2, 2 * 60)]
+    [InlineData(3, 5 * 60)]
+    [InlineData(4, 30 * 60)]
+    [InlineData(9, 30 * 60)]
+    public void The_retry_schedule_is_next_tick_then_2_then_5_minutes_then_the_interval(int failures, int seconds)
+    {
+        Assert.Equal(TimeSpan.FromSeconds(seconds), QSeriesPortWatcher.ClockSyncDelayAfter(failures));
+    }
+
+    [Fact]
+    public async Task A_not_applied_clock_is_retried_on_the_schedule_not_at_the_interval()
+    {
+        var rig = new QSeriesWatcherRig();
+        rig.Adb.Readback = () => Stuck;
+
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(1, rig.Adb.SetTimeCount);
+
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(2, rig.Adb.SetTimeCount);
+
+        rig.Clock.Advance(TimeSpan.FromSeconds(119));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(2, rig.Adb.SetTimeCount);
+        rig.Clock.Advance(TimeSpan.FromSeconds(1));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(3, rig.Adb.SetTimeCount);
+
+        rig.Clock.Advance(TimeSpan.FromSeconds(299));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(3, rig.Adb.SetTimeCount);
+        rig.Clock.Advance(TimeSpan.FromSeconds(1));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(4, rig.Adb.SetTimeCount);
+
+        rig.Clock.Advance(TimeSpan.FromMinutes(29));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(4, rig.Adb.SetTimeCount);
+        rig.Clock.Advance(TimeSpan.FromMinutes(1));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(5, rig.Adb.SetTimeCount);
+    }
+
+    [Fact]
+    public async Task An_unreadable_clock_counts_as_a_failure_too()
+    {
+        var rig = new QSeriesWatcherRig();
+        rig.Adb.Readback = () => null;
+
+        await rig.ClockSyncPassAsync();
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(2, rig.Adb.SetTimeCount);
+    }
+
+    [Fact]
+    public async Task A_verified_sync_resets_the_backoff_to_the_interval()
+    {
+        var rig = new QSeriesWatcherRig();
+        rig.Adb.Readback = () => Stuck;
+        await rig.ClockSyncPassAsync();
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(2, rig.Adb.SetTimeCount);
+
+        rig.Adb.Readback = () => rig.Clock.GetUtcNow().ToUnixTimeSeconds().ToString();
+        rig.Clock.Advance(TimeSpan.FromMinutes(2));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(3, rig.Adb.SetTimeCount);
+
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(3, rig.Adb.SetTimeCount);
+        rig.Clock.Advance(TimeSpan.FromMinutes(30));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(4, rig.Adb.SetTimeCount);
+    }
+
+    [Fact]
+    public async Task A_detach_clears_the_backoff_so_a_re_attach_syncs_at_once()
+    {
+        var rig = new QSeriesWatcherRig();
+        rig.Adb.Readback = () => Stuck;
+        for (var i = 0; i < 4; i++)
+        {
+            await rig.ClockSyncPassAsync();
+            rig.Clock.Advance(TimeSpan.FromMinutes(10));
+        }
+        Assert.Equal(4, rig.Adb.SetTimeCount);
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(4, rig.Adb.SetTimeCount);
+
+        rig.Watcher.ForgetDetachedClockSync(new HashSet<string>(StringComparer.Ordinal));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(5, rig.Adb.SetTimeCount);
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(6, rig.Adb.SetTimeCount);
+    }
+
+    [Fact]
+    public async Task A_host_clock_step_clears_the_backoff()
+    {
+        var rig = new QSeriesWatcherRig();
+        rig.Adb.Readback = () => Stuck;
+        rig.Watcher.ObserveClockStep();
+        for (var i = 0; i < 4; i++)
+        {
+            await rig.ClockSyncPassAsync();
+            rig.Clock.Advance(TimeSpan.FromMinutes(1));
+        }
+        var before = rig.Adb.SetTimeCount;
+
+        rig.Clock.StepWall(TimeSpan.FromHours(3));
+        Assert.True(rig.Watcher.ObserveClockStep());
+        await rig.ClockSyncPassAsync();
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(before + 2, rig.Adb.SetTimeCount);
+    }
+}

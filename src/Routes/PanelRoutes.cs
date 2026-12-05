@@ -338,7 +338,10 @@ public static class PanelRoutes
             var record = registry.Get(id);
             if (record is null)
             {
-                Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordMissing(ctx, sp, id);
+                if (Nexus.Service.QSeries.QSeriesPortWatcher.NotifyTunnelRecordMissing(ctx, sp, id))
+                {
+                    ctx.Response.Headers[PanelSurfaces.SurfaceHeader] = PanelSurfaces.Q60;
+                }
                 return Results.NotFound(ApiResponse.Fail("device not found"));
             }
             // Persisted layout if present, else the surface-specific
