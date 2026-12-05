@@ -88,17 +88,19 @@ public sealed class ProfileSwitcher
                 request = next;
                 _pending = null;
             }
+            // This request supersedes the app's earlier failure. Cleared before the switch, because the switch
+            // announces itself and subscribers must refetch a list without the old error; switching to the
+            // profile that is already active raises no change event to clear it.
+            lock (_gate)
+            {
+                if (_failure is { } f && f.AppId == request.AppId)
+                {
+                    _failure = null;
+                }
+            }
             try
             {
                 Nexus.Service.Routes.ProfileRoutes.SwitchAndAnnounce(_profiles, _hub, request.Id);
-                // Switching to the profile that is already active changes nothing and raises no change event.
-                lock (_gate)
-                {
-                    if (_failure is { } f && f.AppId == request.AppId)
-                    {
-                        _failure = null;
-                    }
-                }
             }
             catch (Exception ex)
             {

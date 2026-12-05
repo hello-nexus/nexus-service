@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Nexus.Service.Models.Cooling;
 using Nexus.Service.Persistence;
 
@@ -26,9 +27,9 @@ public readonly record struct FanSpeedWriteResult(SetFanSpeedResponse Response, 
 /// intent that the curve engine and the thermal guard read on every tick.
 ///
 /// Lock scope: with an engine, the guard decision, the hardware write, the stored manual duty and the
-/// engine's write record run inside <see cref="CurveEngine.TryRunExclusive"/>, which excludes a tick.
-/// Reading the channel list and deriving the active preset (both can refresh the sensor library) run
-/// outside it.
+/// engine's write record run inside <see cref="CurveEngine.TryRunExclusiveAsync{T}"/>, which excludes a tick
+/// without holding a thread while it waits. Reading the channel list and deriving the active preset (both
+/// can refresh the sensor library) run outside it.
 /// </summary>
 public static class FanSpeedWrites
 {
@@ -39,7 +40,7 @@ public static class FanSpeedWrites
     /// and the stored duty is restored when the guard stops. Otherwise the response carries the duty
     /// the hardware accepted, which a provider may have changed (some coolers enforce a pump minimum).
     /// </summary>
-    public static FanSpeedWriteResult SetManual(string id, int speed, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
+    public static async Task<FanSpeedWriteResult> SetManualAsync(string id, int speed, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
     {
         // A channel the user marked not controlled takes no write, so
         // recording a Manual intent for it would be a lie the UI reads back
@@ -55,9 +56,14 @@ public static class FanSpeedWrites
         {
             result = Write(id, speed, channel, fans, store, null);
         }
-        else if (!engine.TryRunExclusive(() => Write(id, speed, channel, fans, store, engine), out result))
+        else
         {
-            return new(new SetFanSpeedResponse { ChannelId = id, Speed = 0, Mode = FanModes.Auto }, FanHold.None, Busy: true);
+            var run = await engine.TryRunExclusiveAsync(() => Write(id, speed, channel, fans, store, engine)).ConfigureAwait(false);
+            if (!run.Entered)
+            {
+                return new(new SetFanSpeedResponse { ChannelId = id, Speed = 0, Mode = FanModes.Auto }, FanHold.None, Busy: true);
+            }
+            result = run.Result;
         }
         DeriveActivePreset(store, fans);
         return result;
@@ -71,11 +77,13 @@ public static class FanSpeedWrites
         // count this fan as on the shared preset, leaving the chip lit.
         FanProfiles.DetachFanFromCurves(id, store);
         var intent = CoolingSafety.ClampDuty(speed);
-        var allowed = engine is null ? intent : engine.GuardedDuty(id, intent, channel?.IsGpu ?? false);
+        var allowed = engine is null ? intent : engine.GuardedDuty(id, intent, channel);
         int landed;
         int stored;
         var hold = FanHold.None;
         var driverHeld = false;
+        // A cooler's own pump minimum: a guard duty at or below it changes nothing the write would not have produced.
+        var ownFloor = channel is { Kind: FanKinds.Pump, MinDuty: { } pumpFloor } ? pumpFloor : 0;
         if (allowed is not { } duty)
         {
             // The guard forbids writing this channel: nothing reaches the hardware.
@@ -84,14 +92,14 @@ public static class FanSpeedWrites
             hold = FanHold.DriverHeld;
             driverHeld = true;
         }
-        else if (duty != intent)
+        else if (duty > System.Math.Max(intent, ownFloor))
         {
             // Driven, not set: a set would persist the guard's duty as the user's.
             fans.DriveFanSpeed(id, duty);
             engine!.NoteGuardHolding(id, duty);
             landed = duty;
             // What the normal path would store: a pump's own floor applied, so the restore matches.
-            stored = channel is { Kind: FanKinds.Pump, MinDuty: { } floor } ? System.Math.Max(intent, floor) : intent;
+            stored = System.Math.Max(intent, ownFloor);
             hold = FanHold.GuardFaster;
         }
         else
@@ -113,19 +121,19 @@ public static class FanSpeedWrites
     }
 
     /// <summary>Hands the channel back to its hardware's own control and drops the curve attachment and manual duty. False when the curve engine did not free up in time and nothing was done.</summary>
-    public static bool ReleaseToAuto(string id, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
+    public static async Task<bool> ReleaseToAutoAsync(string id, IFanControlProvider fans, IConfigStore store, CurveEngine? engine)
     {
-        if (engine is not null && !engine.TryRunExclusive(() =>
-        {
-            Release(id, fans, store, engine);
-            return 0;
-        }, out _))
-        {
-            return false;
-        }
         if (engine is null)
         {
             Release(id, fans, store, null);
+        }
+        else if (!(await engine.TryRunExclusiveAsync(() =>
+        {
+            Release(id, fans, store, engine);
+            return 0;
+        }).ConfigureAwait(false)).Entered)
+        {
+            return false;
         }
         DeriveActivePreset(store, fans);
         return true;

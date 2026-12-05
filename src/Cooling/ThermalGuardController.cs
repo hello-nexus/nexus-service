@@ -394,6 +394,18 @@ public sealed class ThermalGuardController
         }
     }
 
+    /// <summary>True while the watchdog has declared the curve engine stalled or latched.</summary>
+    public bool EngineStalled
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _watchdogFired || _watchdogLatched;
+            }
+        }
+    }
+
     /// <summary>
     /// True while the watchdog's cooling mode (a stalled engine, or a latch) is driving this channel to full
     /// speed. GPU fans are never in it: watchdog cooling mode does not drive them.

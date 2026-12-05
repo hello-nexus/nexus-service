@@ -47,8 +47,11 @@ public class CoolingControlActionsTests
         public float? ReadTemperature(string sensorId) => CpuTemp;
         public int SetFanSpeed(string channelId, int dutyPercent)
         {
+            // A cooler's own pump minimum, as the real providers apply it.
+            var floor = Channels.FirstOrDefault(c => c.Id == channelId) is { Kind: FanKinds.Pump, MinDuty: { } m } ? m : 0;
+            var landed = System.Math.Max(dutyPercent, floor);
             Set.Add((channelId, dutyPercent));
-            return dutyPercent;
+            return landed;
         }
         public void DriveFanSpeed(string channelId, int dutyPercent) => Driven.Add((channelId, dutyPercent));
         public void ReleaseFan(string channelId) => Released.Add(channelId);
@@ -70,12 +73,12 @@ public class CoolingControlActionsTests
         public AppActionRegistry Registry { get; } = new();
         public IServiceProvider Services { get; }
 
-        public Rig(bool withEngine = true, IFanControlProvider? fans = null, InMemoryConfigStore? store = null)
+        public Rig(bool withEngine = true, IFanControlProvider? fans = null, InMemoryConfigStore? store = null, int waitMs = 200)
         {
             Store = store ?? new InMemoryConfigStore();
             var guard = new ThermalGuardController(Fans, Store, Hub) { MonotonicMs = () => Clock[0] };
             Guard = guard;
-            Engine = new CurveEngine(Fans, Store, Hub, new FeatureGates(Store), guard) { Clock = () => Clock[0], ExternalWriteWaitMs = 200 };
+            Engine = new CurveEngine(Fans, Store, Hub, new FeatureGates(Store), guard) { Clock = () => Clock[0], ExternalWriteWaitMs = waitMs };
             CoolingActions.RegisterAll(Registry);
             var services = new ServiceCollection()
                 .AddSingleton(fans ?? Fans)
@@ -583,11 +586,11 @@ public class CoolingControlActionsTests
         var rig = new Rig();
         var entered = new ManualResetEventSlim();
         var release = new ManualResetEventSlim();
-        var stalled = Task.Run(() => rig.Engine.TryRunExclusive(() =>
+        var stalled = Task.Run(() => rig.Engine.TryRunExclusiveAsync(() =>
         {
             entered.Set();
             return release.Wait(TimeSpan.FromSeconds(30));
-        }, out _));
+        }));
         Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
 
         JsonElement? result;
@@ -609,6 +612,95 @@ public class CoolingControlActionsTests
         Assert.Empty(rig.Fans.Set);
         Assert.Empty(rig.Fans.Released);
         Assert.True(Ok(await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}")));
+    }
+
+    [Fact]
+    public async Task Once_the_watchdog_reports_a_stall_a_write_is_refused_at_once_instead_of_waiting_for_the_tick()
+    {
+        var rig = new Rig(waitMs: 60_000);
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Fans.CpuTemp = 50f;
+        rig.Tick();
+        rig.Guard.TickCompleted();
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim();
+        // The stalled tick, holding the gate.
+        var stalledTick = Task.Run(() => rig.Engine.TryRunExclusiveAsync(() =>
+        {
+            entered.Set();
+            return release.Wait(TimeSpan.FromSeconds(30));
+        }));
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(30)));
+        rig.Guard.WatchdogCheck(rig.Clock[0] + 121_000);
+        Assert.True(rig.Guard.EngineStalled);
+
+        try
+        {
+            var refused = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f1\",\"percent\":50}").WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(Ok(refused));
+            Assert.Contains("busy", Message(refused));
+        }
+        finally
+        {
+            release.Set();
+        }
+        await stalledTick;
+    }
+
+    [Fact]
+    public async Task With_the_guard_switched_off_a_stale_plan_no_longer_holds_a_write()
+    {
+        var rig = new Rig();
+        await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":30}");
+        rig.Tick();
+        Trip(rig);
+        rig.Guard.ReadingsFresh = () => false;
+        rig.Tick();
+
+        rig.Store.Update(s => s.Cooling.ThermalGuardEnabled = false);
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"f2\",\"percent\":0}");
+
+        Assert.Equal(("f2", 0), rig.Fans.Set.Last());
+        Assert.Null(Message(result));
+    }
+
+    [Fact]
+    public async Task A_channel_the_provider_no_longer_lists_is_treated_as_gpu_when_the_plan_names_it_and_left_alone_otherwise()
+    {
+        var rig = new Rig();
+        rig.Engine.SetLivePlanForTest(new GuardPlan
+        {
+            Output = new ThermalGuardOutput(ThermalGuardStates.Floor, 60, false, false, false, false, null),
+            GpuBlocked = { "gone-gpu" },
+        });
+
+        var blocked = await FanSpeedWrites.SetManualAsync("gone-gpu", 10, rig.Fans, rig.Store, rig.Engine);
+        var other = await FanSpeedWrites.SetManualAsync("gone-other", 10, rig.Fans, rig.Store, rig.Engine);
+
+        Assert.Equal(FanHold.DriverHeld, blocked.Hold);
+        Assert.DoesNotContain(rig.Fans.Set, x => x.Id == "gone-gpu");
+        // No channel to judge it by and no GPU entry: the request goes out unchanged, with no floor.
+        Assert.Equal(FanHold.None, other.Hold);
+        Assert.Equal(("gone-other", 10), rig.Fans.Set.Last());
+    }
+
+    [Fact]
+    public async Task A_pump_whose_own_minimum_is_above_the_guards_floor_reports_the_device_not_the_guard()
+    {
+        var rig = new Rig();
+        rig.Fans.Channels.Add(new FanChannel { Id = "pump", Name = "Pump", Kind = FanKinds.Pump, MinDuty = 80 });
+        rig.Engine.SetLivePlanForTest(new GuardPlan
+        {
+            Output = new ThermalGuardOutput(ThermalGuardStates.Floor, 60, false, false, false, false, null),
+            Eligible = { "pump" },
+        });
+
+        var result = await rig.Run("cooling.setFanSpeed", "{\"channel\":\"pump\",\"percent\":10}");
+
+        Assert.Equal(80, result!.Value.GetProperty("percent").GetInt32());
+        Assert.Equal("the device adjusted this speed", Message(result));
+        Assert.Equal(("pump", 10), rig.Fans.Set.Last());
+        Assert.Empty(rig.Fans.Driven);
     }
 
     [Fact]

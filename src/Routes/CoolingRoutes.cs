@@ -229,14 +229,14 @@ public static class CoolingRoutes
         app.MapGet("/cooling/sources", (IFanControlProvider f) =>
             new GetTemperatureSourcesResponse { Sources = new(f.GetTemperatureSources()) }).AllowPanel();
 
-        app.MapPost("/cooling/fan/{id}/speed", (string id, SetFanSpeedBody body, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, Nexus.Service.Telemetry.ITelemetry telemetry, FeatureGates gates, CurveEngine? engine = null) =>
+        app.MapPost("/cooling/fan/{id}/speed", async (string id, SetFanSpeedBody body, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, Nexus.Service.Telemetry.ITelemetry telemetry, FeatureGates gates, CurveEngine? engine = null) =>
         {
             if (!gates.Cooling)
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
             id = Uri.UnescapeDataString(id);
-            var written = FanSpeedWrites.SetManual(id, body.Speed, f, store, engine);
+            var written = await FanSpeedWrites.SetManualAsync(id, body.Speed, f, store, engine);
             if (written.Busy)
             {
                 return CoolingBusy();
@@ -250,14 +250,14 @@ public static class CoolingRoutes
             return Results.Ok(response);
         });
 
-        app.MapPost("/cooling/fan/{id}/auto", (string id, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, FeatureGates gates, CurveEngine? engine = null) =>
+        app.MapPost("/cooling/fan/{id}/auto", async (string id, IFanControlProvider f, Nexus.Service.Persistence.IConfigStore store, MultiplexHub hub, FeatureGates gates, CurveEngine? engine = null) =>
         {
             if (!gates.Cooling)
             {
                 return Results.Conflict(new FeatureDisabledResponse { Feature = FeatureNames.Cooling });
             }
             id = Uri.UnescapeDataString(id);
-            if (!FanSpeedWrites.ReleaseToAuto(id, f, store, engine))
+            if (!await FanSpeedWrites.ReleaseToAutoAsync(id, f, store, engine))
             {
                 return CoolingBusy();
             }

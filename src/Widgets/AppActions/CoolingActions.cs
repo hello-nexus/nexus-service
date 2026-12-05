@@ -104,42 +104,42 @@ public static class CoolingActions
             return Task.FromResult<JsonElement?>(Ack(true, applied: id));
         });
 
-        registry.Register("cooling.setFanSpeed", (services, args, _) =>
+        registry.Register("cooling.setFanSpeed", async (services, args, _) =>
         {
             var channel = Str(args, "channel");
             if (string.IsNullOrEmpty(channel))
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "missing channel"));
+                return (JsonElement?)(Ack(false, "missing channel"));
             }
             if (Num(args, "percent") is not { } percent || !double.IsFinite(percent) || percent < 0 || percent > 100)
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "percent must be a number from 0 to 100"));
+                return (JsonElement?)(Ack(false, "percent must be a number from 0 to 100"));
             }
             if (CoolingOff(services))
             {
-                return Task.FromResult<JsonElement?>(Ack(false, CoolingDisabled));
+                return (JsonElement?)(Ack(false, CoolingDisabled));
             }
             var fans = services.GetRequiredService<IFanControlProvider>();
             var target = fans.GetFanChannels().FirstOrDefault(c => c.Id == channel);
             if (target is null)
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "unknown fan channel"));
+                return (JsonElement?)(Ack(false, "unknown fan channel"));
             }
             // A telemetry-only channel (the Cooling page shows no speed control for it) takes no write.
             if (target.ReadOnly)
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "this channel is read-only"));
+                return (JsonElement?)(Ack(false, "this channel is read-only"));
             }
             var asked = (int)Math.Round(percent);
-            var result = FanSpeedWrites.SetManual(channel!, asked, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>());
+            var result = await FanSpeedWrites.SetManualAsync(channel!, asked, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>());
             if (result.Busy)
             {
-                return Task.FromResult<JsonElement?>(Ack(false, CoolingBusy));
+                return (JsonElement?)(Ack(false, CoolingBusy));
             }
             var written = result.Response;
             if (written.Mode != FanModes.Manual)
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "this fan is not under Nexus control"));
+                return (JsonElement?)(Ack(false, "this fan is not under Nexus control"));
             }
             BroadcastCooling(services);
             var dto = new AppFanWriteDto
@@ -156,36 +156,36 @@ public static class CoolingActions
                     _ => written.Speed == asked ? null : "the device adjusted this speed",
                 },
             };
-            return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppFanWriteDto));
+            return (JsonElement?)(ToElement(dto, AppJsonContext.Default.AppFanWriteDto));
         });
 
-        registry.Register("cooling.releaseFan", (services, args, _) =>
+        registry.Register("cooling.releaseFan", async (services, args, _) =>
         {
             var channel = Str(args, "channel");
             if (string.IsNullOrEmpty(channel))
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "missing channel"));
+                return (JsonElement?)(Ack(false, "missing channel"));
             }
             if (CoolingOff(services))
             {
-                return Task.FromResult<JsonElement?>(Ack(false, CoolingDisabled));
+                return (JsonElement?)(Ack(false, CoolingDisabled));
             }
             var fans = services.GetRequiredService<IFanControlProvider>();
             var target = fans.GetFanChannels().FirstOrDefault(c => c.Id == channel);
             if (target is null)
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "unknown fan channel"));
+                return (JsonElement?)(Ack(false, "unknown fan channel"));
             }
             if (target.ReadOnly)
             {
-                return Task.FromResult<JsonElement?>(Ack(false, "this channel is read-only"));
+                return (JsonElement?)(Ack(false, "this channel is read-only"));
             }
-            if (!FanSpeedWrites.ReleaseToAuto(channel!, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>()))
+            if (!await FanSpeedWrites.ReleaseToAutoAsync(channel!, fans, services.GetRequiredService<IConfigStore>(), services.GetService<CurveEngine>()))
             {
-                return Task.FromResult<JsonElement?>(Ack(false, CoolingBusy));
+                return (JsonElement?)(Ack(false, CoolingBusy));
             }
             BroadcastCooling(services);
-            return Task.FromResult<JsonElement?>(Ack(true, applied: channel));
+            return (JsonElement?)(Ack(true, applied: channel));
         });
     }
 

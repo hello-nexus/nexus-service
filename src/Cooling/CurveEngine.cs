@@ -275,10 +275,11 @@ public sealed class CurveEngine : BackgroundService
 
     internal void Tick()
     {
-        // Held for the whole tick, so a manual write from outside (see RunExclusive) sees either the
+        // Held for the whole tick, so a manual write from outside (see TryRunExclusiveAsync) sees either the
         // plan of the previous tick or this one, never a plan being built, and its stored duty is in
         // place before the guard pass reads it.
-        lock (_externalGate)
+        _externalGate.Wait();
+        try
         {
             try
             {
@@ -289,61 +290,66 @@ public sealed class CurveEngine : BackgroundService
                 _guard.CommitFloorApplied();
             }
         }
+        finally
+        {
+            _externalGate.Release();
+        }
     }
 
     // The plan the current tick built; None while a tick has not reached the guard or the guard is off.
     private GuardPlan _livePlan = GuardPlan.None;
-    private readonly object _externalGate = new();
+    // A semaphore, not a monitor: an outside write waits for it with await, so a stalled tick holds no thread of the web server.
+    private readonly SemaphoreSlim _externalGate = new(1, 1);
 
     /// <summary>How long an outside manual write waits for a tick in progress before it gives up: the longest a healthy tick can run, since the watchdog treats a longer one as a stall.</summary>
     public int ExternalWriteWaitMs { get; init; } = (int)ThermalGuardController.EngineStallLimitMs;
 
     /// <summary>
     /// Runs a manual fan write from outside the engine with the tick paused, so the write, the stored
-    /// duty it leaves and the guard's next pass cannot interleave. Waits at most
-    /// <see cref="ExternalWriteWaitMs"/> for a tick in progress; a stalled tick returns false instead of
-    /// holding the caller indefinitely.
+    /// duty it leaves and the guard's next pass cannot interleave. It waits asynchronously for a tick in
+    /// progress, at most <see cref="ExternalWriteWaitMs"/>, and not at all while the watchdog reports the
+    /// engine stalled: a stalled tick keeps the gate, so waiting would gain nothing.
+    /// Returns false, with nothing run, when the gate was not obtained.
     /// </summary>
-    public bool TryRunExclusive<T>(Func<T> body, out T result)
+    public async Task<(bool Entered, T Result)> TryRunExclusiveAsync<T>(Func<T> body)
     {
-        if (!Monitor.TryEnter(_externalGate, ExternalWriteWaitMs))
+        // A stalled tick keeps the gate, so once the watchdog says the engine stalled the gate is tried but never waited for.
+        var wait = _guard.EngineStalled ? 0 : ExternalWriteWaitMs;
+        if (!await _externalGate.WaitAsync(wait).ConfigureAwait(false))
         {
-            result = default!;
-            return false;
+            return (false, default!);
         }
         try
         {
-            result = body();
-            return true;
+            return (true, body());
         }
         finally
         {
-            Monitor.Exit(_externalGate);
+            _externalGate.Release();
         }
     }
 
-    /// <summary>
-    /// The duty the guard allows for a manual write to this channel right now, or null when it forbids
-    /// writing it (a GPU fan handed back to the driver). It answers what the guard does to a channel once
-    /// this write makes it Nexus-driven: full speed while the watchdog's cooling mode is driving it, the GPU
-    /// guard's own answer for a GPU fan, and for any other channel the guard's floor, whether or not the
-    /// guard owns the channel yet (a channel on hardware control, a pump, a blocked or unresponsive fan all
-    /// become guard-eligible on the next tick, so they must not run below the floor until then). The plan is
-    /// the last one evaluated: a tick that returns early (stale readings) leaves it in force. Call inside
-    /// <see cref="TryRunExclusive"/>.
-    /// </summary>
-    public int? GuardedDuty(string channelId, int duty, bool isGpu)
+    /// <summary>The duty the guard allows a manual write to this channel (null: it forbids writing it); call inside the exclusive gate.</summary>
+    public int? GuardedDuty(string channelId, int duty, FanChannel? channel)
     {
-        if (!isGpu && _guard.CoolingModeHolds(channelId))
+        if (!_store.Load().Cooling.ThermalGuardEnabled)
         {
-            return CoolingSafety.MaxDuty;
+            return duty;
         }
         var plan = _livePlan;
-        if (isGpu || plan.Eligible.Contains(channelId))
+        if (channel?.IsGpu == true || plan.GpuBlocked.Contains(channelId) || plan.GpuForced.Contains(channelId))
         {
             return plan.Apply(channelId, duty);
         }
-        return Math.Max(duty, plan.Output.FloorDuty);
+        if (_guard.CoolingModeHolds(channelId))
+        {
+            return CoolingSafety.MaxDuty;
+        }
+        if (channel is null)
+        {
+            return duty;
+        }
+        return plan.Eligible.Contains(channelId) ? plan.Apply(channelId, duty) : Math.Max(duty, plan.Output.FloorDuty);
     }
 
     internal void SetLivePlanForTest(GuardPlan plan) => _livePlan = plan;
@@ -351,7 +357,7 @@ public sealed class CurveEngine : BackgroundService
     /// <summary>
     /// Records that the guard's duty, not the user's, is on this channel: the write is not repeated
     /// next tick, and the stored manual duty is put back once the guard stops overriding.
-    /// Call inside <see cref="TryRunExclusive"/>.
+    /// Call inside the exclusive gate.
     /// </summary>
     public void NoteGuardHolding(string channelId, int duty)
     {
