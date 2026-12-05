@@ -554,5 +554,9 @@
   "excludedComponents": [
     "MediaImport",
     "Canvas"
-  ]
+  ],
+  "guide": {
+    "coreMaxBytes": 34000,
+    "sectionMaxBytes": 16000
+  }
 }

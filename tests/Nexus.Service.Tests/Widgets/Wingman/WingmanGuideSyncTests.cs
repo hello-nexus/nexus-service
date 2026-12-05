@@ -1,3 +1,4 @@
+using System.Text;
 using Nexus.Service.Widgets.Wingman;
 using Xunit;
 
@@ -28,11 +29,30 @@ public class WingmanGuideSyncTests
     public void The_guide_names_every_component_action_size_and_family_the_validator_accepts()
     {
         var guide = WingmanWidgetLimits.Guide;
+        var sections = string.Join("\n", WingmanWidgetLimits.GuideSections.Select(s => s.Text));
         foreach (var c in WingmanWidgetValidator.UiComponents) Assert.Contains($"- {c}(", guide);
-        foreach (var a in WingmanWidgetValidator.AllowedDispatch) Assert.Contains($"- {a} (", guide);
+        foreach (var a in WingmanWidgetValidator.AllowedDispatch)
+        {
+            Assert.Contains($"- {a} (", sections);
+            Assert.Contains(a, guide);
+        }
         foreach (var s in WingmanWidgetValidator.AllowedSizes) Assert.Contains(s, guide);
         foreach (var f in WingmanWidgetValidator.SensorFamilies) Assert.Contains(f, guide);
         Assert.Contains(WingmanWidgetLimits.Current.IdPrefix, guide);
+    }
+
+    [Fact]
+    public void The_core_guide_and_every_section_stay_inside_the_byte_budget_the_mcp_cap_needs()
+    {
+        var l = WingmanWidgetLimits.Current;
+        Assert.InRange(l.GuideCoreMaxBytes, 1, int.MaxValue);
+        Assert.True(Encoding.UTF8.GetByteCount(WingmanWidgetLimits.Guide) <= l.GuideCoreMaxBytes, "core guide is over its budget");
+        Assert.NotEmpty(WingmanWidgetLimits.GuideSections);
+        foreach (var s in WingmanWidgetLimits.GuideSections)
+        {
+            Assert.True(Encoding.UTF8.GetByteCount(s.Text) <= l.GuideSectionMaxBytes, $"section {s.Name} is over its budget");
+            Assert.Contains($"- {s.Name}: ", WingmanWidgetLimits.Guide);
+        }
     }
 
     [Fact]
@@ -50,7 +70,7 @@ public class WingmanGuideSyncTests
     {
         var web = WebFactAttribute.FindWeb()!;
         var root = WebFactAttribute.FindServiceRoot()!;
-        foreach (var (webFile, embedded) in new[] { ("guide.md", "wingman-widget-guide.md"), ("limits.json", "wingman-widget-limits.json") })
+        foreach (var (webFile, embedded) in new[] { ("guide.md", "wingman-widget-guide.md"), ("sections.json", "wingman-widget-guide-sections.json"), ("limits.json", "wingman-widget-limits.json") })
         {
             var expected = File.ReadAllText(Path.Combine(web, "sdk", "docs", "wingman", webFile));
             var actual = File.ReadAllText(Path.Combine(root, "data", embedded));

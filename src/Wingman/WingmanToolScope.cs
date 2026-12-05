@@ -65,7 +65,7 @@ public static class WingmanToolScope
         ["set_device_setting"] = "Sets one device setting by device id and field from list_device_settings, e.g. keyboard brightness 20. Value is a number, true/false or a listed option.",
         ["stop_lighting"] = "Stops every lighting effect and turns the LEDs off.",
         ["apply_lighting_scenario"] = "Starts a shipped animated effect on every synced RGB device. For one flat color use set_static_color.",
-        ["get_widget_authoring_guide"] = "Runtime contract, components, hooks, manifest fields, capability rules and examples for writing a widget. Call before create_widget.",
+        ["get_widget_authoring_guide"] = "Runtime contract, components, hooks, manifest fields, capability rules and examples for writing a widget. Call before create_widget. Pass section for the extra parts the core lists (shapes, icons, actions).",
         ["create_widget"] = "Creates a dashboard widget from widget.mjs source plus name, sizes and capabilities, validates it and adds it to the user's dashboard. Hosts and device actions it declares wait for the user's approval.",
         ["update_widget"] = "Changes a Wingman widget by id; send only what changes ('capabilities' replaces the whole set). Bumps the version.",
         ["list_widgets"] = "Wingman widgets with version, sizes and approved or pending hosts and actions. With 'id', also the current source.",

@@ -294,6 +294,9 @@
     <EmbeddedResource Include="data\wingman-widget-guide.md">
       <LogicalName>wingman-widget-guide.md</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="data\wingman-widget-guide-sections.json">
+      <LogicalName>wingman-widget-guide-sections.json</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="data\wingman-widget-limits.json">
       <LogicalName>wingman-widget-limits.json</LogicalName>
     </EmbeddedResource>

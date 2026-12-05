@@ -15,14 +15,28 @@ public sealed class WingmanWidgetLimits
 {
     public const string GuideResource = "wingman-widget-guide.md";
     public const string LimitsResource = "wingman-widget-limits.json";
+    public const string SectionsResource = "wingman-widget-guide-sections.json";
 
     private static readonly Lazy<WingmanWidgetLimits> Loaded = new(() => Parse(ReadResource(LimitsResource)));
     private static readonly Lazy<string> GuideText = new(() => ReadResource(GuideResource));
+    private static readonly Lazy<IReadOnlyList<WingmanGuideSection>> SectionList = new(() => ParseSections(ReadResource(SectionsResource)));
 
     public static WingmanWidgetLimits Current => Loaded.Value;
 
     /// <summary>The authoring guide text the get_widget_authoring_guide tool returns.</summary>
     public static string Guide => GuideText.Value;
+
+    /// <summary>
+    /// The on-demand parts of the guide (shapes, icons, dispatch actions), each fetched with the tool's
+    /// section parameter. The default guide is a compact core so it fits the MCP result cap of the claude CLI.
+    /// </summary>
+    public static IReadOnlyList<WingmanGuideSection> GuideSections => SectionList.Value;
+
+    public static WingmanGuideSection? FindSection(string name) =>
+        GuideSections.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.Ordinal));
+
+    public int GuideCoreMaxBytes { get; private init; }
+    public int GuideSectionMaxBytes { get; private init; }
 
     public int MaxCodeBytes { get; private init; }
     public int MaxNameChars { get; private init; }
@@ -60,7 +74,17 @@ public sealed class WingmanWidgetLimits
             DispatchAllowed = List(r, "dispatchAllowed"),
             Components = List(r, "components"),
             Render = WingmanRenderLimits.Parse(r.GetProperty("render")),
+            GuideCoreMaxBytes = r.GetProperty("guide").GetProperty("coreMaxBytes").GetInt32(),
+            GuideSectionMaxBytes = r.GetProperty("guide").GetProperty("sectionMaxBytes").GetInt32(),
         };
+    }
+
+    internal static IReadOnlyList<WingmanGuideSection> ParseSections(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.GetProperty("sections").EnumerateArray()
+            .Select(x => new WingmanGuideSection(x.GetProperty("name").GetString()!, x.GetProperty("summary").GetString()!, x.GetProperty("text").GetString()!))
+            .ToArray();
     }
 
     private static string ReadResource(string name)
@@ -71,6 +95,9 @@ public sealed class WingmanWidgetLimits
         return reader.ReadToEnd();
     }
 }
+
+/// <summary>One on-demand part of the authoring guide.</summary>
+public sealed record WingmanGuideSection(string Name, string Summary, string Text);
 
 /// <summary>What the render_widget tool may spend, read from the generated limits next to the guide.</summary>
 public sealed record WingmanRenderLimits
