@@ -2879,6 +2879,7 @@ public static class NexusServiceCollectionExtensions
         });
         services.AddSingleton<Nexus.Service.Widgets.AppActionConfirmations>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetErrors>();
+        services.AddSingleton<Nexus.Service.Widgets.Wingman.BuiltinWidgetNames>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetStore>();
         services.AddSingleton<Nexus.Service.Panel.DashboardLayoutRevision>();
         services.AddSingleton<Nexus.Service.Widgets.Wingman.WingmanWidgetPlacer>();

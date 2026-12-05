@@ -22,7 +22,6 @@ public sealed class WingmanWidgetDto
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     public string Version { get; set; } = "";
-    public string? Description { get; set; }
     public List<string> Sizes { get; set; } = new();
     public string? DefaultSize { get; set; }
     public List<string> SensorsRead { get; set; } = new();
@@ -37,6 +36,12 @@ public sealed class WingmanWidgetDto
     public bool ReadsPcIdentity { get; set; }
     /// <summary>Errors held for the model to read (load and runtime), newest last.</summary>
     public int ErrorCount { get; set; }
+}
+
+/// <summary>Body for POST /wingman/widgets/{id}/rename.</summary>
+public sealed class WingmanWidgetRenameRequest
+{
+    public string Name { get; set; } = "";
 }
 
 public sealed class WingmanWidgetListResponse

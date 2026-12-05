@@ -70,11 +70,11 @@ public class WingmanGuideSyncTests
     {
         var web = WebFactAttribute.FindWeb()!;
         var root = WebFactAttribute.FindServiceRoot()!;
-        foreach (var (webFile, embedded) in new[] { ("guide.md", "wingman-widget-guide.md"), ("sections.json", "wingman-widget-guide-sections.json"), ("limits.json", "wingman-widget-limits.json") })
+        foreach (var (webFile, embedded) in new[] { ("guide.md", "wingman-widget-guide.md"), ("sections.json", "wingman-widget-guide-sections.json"), ("builtin-widget-names.json", "builtin-widget-names.json"), ("limits.json", "wingman-widget-limits.json") })
         {
             var expected = File.ReadAllText(Path.Combine(web, "sdk", "docs", "wingman", webFile));
             var actual = File.ReadAllText(Path.Combine(root, "data", embedded));
-            Assert.True(expected == actual, $"data/{embedded} differs from nexus-web sdk/docs/wingman/{webFile}. Run: node sdk/scripts/gen-reference.mjs --service <service checkout>");
+            Assert.True(expected == actual, $"data/{embedded} differs from nexus-web sdk/docs/wingman/{webFile}. Run: node sdk/scripts/gen-reference.mjs --service <service checkout> (and node scripts/gen-builtin-widget-names.mjs --service <service checkout> for the built-in names)");
         }
     }
 }

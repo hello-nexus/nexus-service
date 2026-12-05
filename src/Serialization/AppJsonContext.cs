@@ -1276,6 +1276,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WidgetRenderFaultRequest))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetErrorsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetsChangedFrame))]
+[JsonSerializable(typeof(Nexus.Service.Models.Widgets.WingmanWidgetRenameRequest))]
 [JsonSerializable(typeof(AppInstallStatusDto))]
 [JsonSerializable(typeof(AppInstallTriggerDto))]
 // Widgets - generic per-(app,key) persistent JSON document store.

@@ -13,7 +13,6 @@ namespace Nexus.Service.Widgets.Wingman;
 public sealed class WingmanWidgetSpec
 {
     public string? Name { get; set; }
-    public string? Description { get; set; }
     public List<string>? Sizes { get; set; }
     public string? DefaultSize { get; set; }
     public bool? Page { get; set; }
@@ -41,7 +40,6 @@ public static partial class WingmanWidgetValidator
 {
     public static int MaxCodeBytes => WingmanWidgetLimits.Current.MaxCodeBytes;
     public static int MaxNameChars => WingmanWidgetLimits.Current.MaxNameChars;
-    public static int MaxDescriptionChars => WingmanWidgetLimits.Current.MaxDescriptionChars;
     public static int MaxListEntries => WingmanWidgetLimits.Current.MaxListEntries;
     public static int MaxSettings => WingmanWidgetLimits.Current.MaxSettings;
 
@@ -105,16 +103,20 @@ public static partial class WingmanWidgetValidator
         return v;
     }
 
+    /// <summary>Checks the name alone, for a rename: stored code a newer rule would refuse must not block it.</summary>
+    public static WingmanWidgetValidation ValidateNameOnly(WingmanWidgetSpec spec)
+    {
+        var v = new WingmanWidgetValidation();
+        ValidateName(spec, v);
+        return v;
+    }
+
     private static void ValidateName(WingmanWidgetSpec spec, WingmanWidgetValidation v)
     {
         var name = spec.Name?.Trim() ?? "";
         if (name.Length == 0) v.Errors.Add("'name' is required.");
         else if (name.Length > MaxNameChars) v.Errors.Add($"'name' must be at most {MaxNameChars} characters.");
         else if (name.Any(char.IsControl)) v.Errors.Add("'name' must not contain control characters.");
-        if (spec.Description is { } d && (d.Length > MaxDescriptionChars || d.Any(c => char.IsControl(c) && c != '\n')))
-        {
-            v.Errors.Add($"'description' must be at most {MaxDescriptionChars} characters with no control characters.");
-        }
     }
 
     private static void ValidateSizes(WingmanWidgetSpec spec, WingmanWidgetValidation v)
