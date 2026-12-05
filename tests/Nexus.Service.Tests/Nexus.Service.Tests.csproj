@@ -24,6 +24,9 @@
          `dotnet test  filter "Category=Manual"` (single dash placeholder
          here to avoid the XML-comment double-dash restriction). -->
     <RunSettingsFilePath>$(MSBuildThisFileDirectory)nexus.runsettings</RunSettingsFilePath>
+    <!-- A dotnet test run without its own logger flag also writes a trx under the gitignored TestResults folder, so a red run can be read after the console is gone. -->
+    <VSTestLogger>trx%3BLogFileName=Nexus.Service.Tests.trx</VSTestLogger>
+    <VSTestResultsDirectory>$(MSBuildThisFileDirectory)TestResults</VSTestResultsDirectory>
   </PropertyGroup>
 
   <ItemGroup>

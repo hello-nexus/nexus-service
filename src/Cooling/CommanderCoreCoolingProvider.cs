@@ -58,6 +58,8 @@ public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICooling
     private readonly IConfigStore? _config;
     private readonly Func<DateTime> _now;
     private readonly SemaphoreSlim _wake = new(0, 1);
+    // The hosted worker and a shutdown flush both poll; one at a time keeps a device's write from racing its own status read.
+    private readonly SemaphoreSlim _pollGate = new(1, 1);
 
     private readonly object _lock = new();
     private Dictionary<string, Device> _devices = new(StringComparer.Ordinal);
@@ -98,7 +100,38 @@ public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICooling
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>
+    /// Sends the duty writes that are waiting (a hand-back queued by <see cref="ReleaseAll"/>) now, bounded by
+    /// <paramref name="budget"/>, instead of on the worker's next turn. Shutdown calls it before the OpenRGB daemon
+    /// is asked to exit, which refuses every later request. Never throws.
+    /// </summary>
+    public async Task FlushPendingAsync(TimeSpan budget)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(budget);
+            await PollOnceAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best effort: the daemon keeps its last table, which is what a missed flush leaves anyway.
+        }
+    }
+
     public async Task PollOnceAsync(CancellationToken ct)
+    {
+        await _pollGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            await PollLockedAsync(ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _pollGate.Release();
+        }
+    }
+
+    private async Task PollLockedAsync(CancellationToken ct)
     {
         var endpoints = _source.Endpoints();
         Device[] devices;

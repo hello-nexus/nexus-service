@@ -52,6 +52,13 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     private bool _oldDaemonLogged;
     // Pushes already queued when the socket drops all fail; only the first is logged.
     private int _pushFailureBurst;
+    private static readonly TimeSpan FrameAckPoll = TimeSpan.FromMilliseconds(5);
+
+    /// <summary>Pushes that failed since the last success; a frame dropped by a freeze is not one.</summary>
+    internal int PushFailureBurst => Volatile.Read(ref _pushFailureBurst);
+
+    /// <summary>Frames written, or being written, whose ACK has not arrived; zero without a session.</summary>
+    internal int UnackedFrameCount => Volatile.Read(ref _session) is { } session ? Volatile.Read(ref session.UnackedFrames) : 0;
 
     private sealed class Session
     {
@@ -62,8 +69,10 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         public volatile bool Closed;
         // Set once the version is negotiated: the daemon reads a packet sent earlier at protocol 0, where the address is a list index.
         public volatile bool Ready;
-        /// <summary>Set by <see cref="QuiesceAsync"/>: later frames are dropped instead of sent.</summary>
+        /// <summary>Set with the graceful-exit request: later frames are dropped instead of sent.</summary>
         public volatile bool Frozen;
+        /// <summary>Set once the graceful-exit request is on the wire: the daemon exits with unread bytes turning into a reset, so nothing else may be sent.</summary>
+        public volatile bool ExitRequested;
         /// <summary>Frames written whose ACK has not arrived yet.</summary>
         public int UnackedFrames;
         public bool LocalClient;
@@ -201,46 +210,88 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         return Task.CompletedTask;
     }
 
-    // The ACK for a frame is sent once the daemon's per-controller queue thread has accepted it
-    // (openrgb-headless NetworkServer.cpp ControllerListenThread). The device write itself runs
-    // later on the controller's own thread, which polls a raised flag each millisecond
-    // (RGBController.cpp DeviceCallThreadFunction), so no reply proves it finished. This pause is
-    // a bound, not a measurement: it covers that poll plus the device writes of several DIMM
-    // controllers that share one SMBus and update one after another.
-    private static readonly TimeSpan QuiesceSettle = TimeSpan.FromMilliseconds(500);
-    private static readonly TimeSpan QuiescePoll = TimeSpan.FromMilliseconds(5);
-
     /// <summary>
-    /// Freezes frame output, waits until every frame already written has been ACKed by
-    /// the daemon, then pauses for the device threads. Bounded by <paramref name="budget"/>; never throws.
+    /// Sends the graceful-exit request: the daemon stops taking device writes, waits for every controller
+    /// thread to finish its pending write, answers, and exits. The body carries the daemon's own budget as a
+    /// little-endian uint32 of milliseconds, taken from <paramref name="drainBudget"/> right before the packet is
+    /// written, after every wait for the send lock and the request lock. A daemon without the request (an older
+    /// build) is waited on the old way instead: until every frame written has been ACKed, bounded by <paramref name="ct"/>,
+    /// so the kill that follows does not cut a transaction. Never throws.
     /// </summary>
-    public async Task QuiesceAsync(TimeSpan budget)
+    public async Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default)
     {
         var session = Volatile.Read(ref _session);
         if (session is null || session.Closed || !session.Ready)
         {
-            return;
+            return GracefulExitRequest.NotSent;
         }
+        // Frames sent after the request would be refused anyway; none may queue behind it.
         session.Frozen = true;
+        if (session.ExitRequested)
+        {
+            return GracefulExitRequest.Exiting;
+        }
+        var sent = false;
         try
         {
-            using var cts = new CancellationTokenSource(budget);
-            // The frozen check runs under the send lock, so once this pass completes no
-            // frame that was dispatched earlier can still be written.
-            if (!await _sendLock.WaitAsync(budget, cts.Token).ConfigureAwait(false))
+            // The daemon reads this request after every frame written before it and drains them itself, so
+            // no ACK wait is needed; the send lock only has to be passed so no frame is half written.
+            if (!await _sendLock.WaitAsync(LockWait, ct).ConfigureAwait(false))
             {
-                return;
+                return GracefulExitRequest.NotSent;
             }
             _sendLock.Release();
+            await WaitRequestLockAsync(ct).ConfigureAwait(false);
+            try
+            {
+                // A second stop that waited behind the first must not send another request into an exiting daemon.
+                if (session.ExitRequested)
+                {
+                    return GracefulExitRequest.Exiting;
+                }
+                session.ExitRequested = true;
+                var body = new byte[4];
+                BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)Math.Clamp(drainBudget().TotalMilliseconds, 0, uint.MaxValue));
+                var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusGracefulExit, 0,
+                    body, null, replyOnly: false, ct, onWritten: () => sent = true).ConfigureAwait(false);
+                if (status == OpenRgbProtocol.StatusUnsupported)
+                {
+                    await WaitForFrameAcksAsync(session, ct).ConfigureAwait(false);
+                    return GracefulExitRequest.Unsupported;
+                }
+                return status == OpenRgbProtocol.StatusOk ? GracefulExitRequest.Drained : GracefulExitRequest.Exiting;
+            }
+            finally
+            {
+                _requestLock.Release();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return sent ? GracefulExitRequest.Exiting : GracefulExitRequest.NotSent;
+        }
+        catch (Exception)
+        {
+            // The daemon exits right behind its answer, so a connection that drops after the request left is the
+            // expected shape of success as often as a failure; the caller waits for the exit either way.
+            return sent && session.Closed ? GracefulExitRequest.Exiting : GracefulExitRequest.NotSent;
+        }
+    }
+
+    // The daemon ACKs a frame once its packet queue took it; waiting for those ACKs is all an older daemon offers
+    // short of the exit request, and keeps the kill that follows from cutting a write it is still handling.
+    private static async Task WaitForFrameAcksAsync(Session session, CancellationToken ct)
+    {
+        try
+        {
             while (Volatile.Read(ref session.UnackedFrames) > 0 && !session.Closed)
             {
-                await Task.Delay(QuiescePoll, cts.Token).ConfigureAwait(false);
+                await Task.Delay(FrameAckPoll, ct).ConfigureAwait(false);
             }
-            await Task.Delay(QuiesceSettle, cts.Token).ConfigureAwait(false);
         }
-        catch
+        catch (OperationCanceledException)
         {
-            // Bounded best effort: a wedged or closed daemon is killed regardless.
+            // Out of time: the kill goes ahead.
         }
     }
 
@@ -616,13 +667,18 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
 
     /// <summary>Send one request and wait for its completion (caller holds <see cref="_requestLock"/>). A timeout drops the connection.</summary>
     private async Task<(byte[]? body, uint status)> RequestLockedAsync(Session session, OpenRgbProtocol.PacketId request, uint address,
-        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct)
+        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct, Action? onWritten = null)
     {
+        if (session.ExitRequested && request != OpenRgbProtocol.PacketId.NexusGracefulExit)
+        {
+            throw new IOException("daemon is exiting");
+        }
         var pending = new Pending { Request = request, Address = address, Reply = reply, ReplyOnly = replyOnly };
         session.Pending = pending;
         try
         {
             await SendOnSessionAsync(session, address, request, body, ct).ConfigureAwait(false);
+            onWritten?.Invoke();
             try
             {
                 return await pending.Done.Task.WaitAsync(IoTimeout, ct).ConfigureAwait(false);
@@ -658,6 +714,12 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         }
         var bodyLen = body?.Length ?? 0;
         var total = OpenRgbProtocol.HeaderSize + bodyLen;
+        // Frames are not refused here: Frozen below drops them silently once the exit is requested.
+        if (session.ExitRequested && !IsFrame(packetId) && packetId != OpenRgbProtocol.PacketId.NexusGracefulExit)
+        {
+            _sendLock.Release();
+            throw new IOException("daemon is exiting");
+        }
         var buffer = ArrayPool<byte>.Shared.Rent(total);
         var timedOut = false;
         var countedFrame = false;
