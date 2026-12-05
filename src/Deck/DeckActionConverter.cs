@@ -94,20 +94,23 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
             consumed.Add("op");
             action.Op = opEl.GetString();
         }
-        if (root.TryGetProperty("target", out var targetEl) && targetEl.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("target", out var targetEl) && targetEl.ValueKind == JsonValueKind.Number &&
+            targetEl.TryGetInt32(out var targetNum))
         {
             consumed.Add("target");
-            action.Target = targetEl.GetInt32();
+            action.Target = targetNum;
         }
-        if (root.TryGetProperty("value", out var valueEl) && valueEl.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("value", out var valueEl) && valueEl.ValueKind == JsonValueKind.Number &&
+            valueEl.TryGetInt32(out var valueNum))
         {
             consumed.Add("value");
-            action.Value = valueEl.GetInt32();
+            action.Value = valueNum;
         }
-        if (root.TryGetProperty("step", out var stepEl) && stepEl.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("step", out var stepEl) && stepEl.ValueKind == JsonValueKind.Number &&
+            stepEl.TryGetInt32(out var stepNum))
         {
             consumed.Add("step");
-            action.Step = stepEl.GetInt32();
+            action.Step = stepNum;
         }
         if (root.TryGetProperty("keysA", out var keysAEl) && keysAEl.ValueKind == JsonValueKind.String)
         {
@@ -160,25 +163,29 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
             consumed.Add("scale");
             action.Scale = scaleEl.GetString();
         }
-        if (root.TryGetProperty("min", out var minEl) && minEl.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("min", out var minEl) && minEl.ValueKind == JsonValueKind.Number &&
+            minEl.TryGetDouble(out var minNum) && double.IsFinite(minNum))
         {
             consumed.Add("min");
-            action.Min = minEl.GetDouble();
+            action.Min = minNum;
         }
-        if (root.TryGetProperty("max", out var maxEl) && maxEl.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("max", out var maxEl) && maxEl.ValueKind == JsonValueKind.Number &&
+            maxEl.TryGetDouble(out var maxNum) && double.IsFinite(maxNum))
         {
             consumed.Add("max");
-            action.Max = maxEl.GetDouble();
+            action.Max = maxNum;
         }
-        if (root.TryGetProperty("lat", out var latEl) && latEl.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("lat", out var latEl) && latEl.ValueKind == JsonValueKind.Number &&
+            latEl.TryGetDouble(out var latNum) && double.IsFinite(latNum))
         {
             consumed.Add("lat");
-            action.Lat = latEl.GetDouble();
+            action.Lat = latNum;
         }
-        if (root.TryGetProperty("lon", out var lonEl) && lonEl.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("lon", out var lonEl) && lonEl.ValueKind == JsonValueKind.Number &&
+            lonEl.TryGetDouble(out var lonNum) && double.IsFinite(lonNum))
         {
             consumed.Add("lon");
-            action.Lon = lonEl.GetDouble();
+            action.Lon = lonNum;
         }
         if (root.TryGetProperty("city", out var cityEl) && cityEl.ValueKind == JsonValueKind.String)
         {
@@ -195,10 +202,11 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
             consumed.Add("units");
             action.Units = unitsEl.GetString();
         }
-        if (root.TryGetProperty("volume", out var volumeEl) && volumeEl.ValueKind == JsonValueKind.Number)
+        if (root.TryGetProperty("volume", out var volumeEl) && volumeEl.ValueKind == JsonValueKind.Number &&
+            volumeEl.TryGetInt32(out var volumeNum))
         {
             consumed.Add("volume");
-            action.Volume = volumeEl.GetInt32();
+            action.Volume = volumeNum;
         }
 
         if (root.TryGetProperty("action", out var actionEl))
@@ -242,7 +250,7 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
         }
 
         // A member this build did not read is kept: a key it does not know, the shared "action" key of an action type it does
-        // not know, and a known key whose value is not the expected kind. "paste" is retired and dropped.
+        // not know, and a known key whose value is not the expected kind or does not fit the property (a fractional or out-of-range number). "paste" is retired and dropped.
         action.ExtensionData = DeckUnknownFields.Capture(root, consumed, "paste");
         return action;
     }
