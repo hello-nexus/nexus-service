@@ -278,7 +278,7 @@ public sealed class CreateWidgetTool : WidgetToolBase
 
     public override string Name => "create_widget";
     public override string Title => "Create Widget";
-    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. Internet hosts it declares wait for the user's approval (design clear loading, error and pending-approval states, and ask the user to approve the host on the Widgets page); device actions it declares run without approval..";
+    public override string Description => "Creates a dashboard widget from widget.mjs source and fields, validates it, installs it. It is not added to any dashboard unless 'place' is true: the user previews it in Nexus and chooses where it goes. Read get_widget_authoring_guide first. Internet hosts it declares wait for the user's approval (design clear loading, error and pending-approval states, and ask the user to approve the host on the Widgets page); device actions it declares run without approval.";
     public override bool ReadOnly => false;
 
     public override string InputSchemaJson =>
@@ -460,7 +460,7 @@ public sealed class RenderWidgetTool : WidgetToolBase
 
     public override string Name => "render_widget";
     public override string Title => "Render Widget";
-    public override string Description => "Renders a Wingman widget with the real Nexus panel renderer (live data, the user's theme, the tile's real size) and returns one PNG per size plus the runtime errors the widget reported during the render and any device action it tried (those do not run during a render). Call it after every create_widget and update_widget: it also runs the SDK's own static check over the whole source, branches the render never draws included, and returns what that check and the running widget found as errors and recordedErrors (a contract-issue is a prop or shape the host cannot use, with its fix). Those must be fixed before the widget is done. Look at each image for clipping, empty or placeholder content, contrast, cramped layout and wrong units, then fix with update_widget. Each size that renders costs one render from the job's budget; a render the renderer could not do costs nothing. A widget that needs an internet host the user has not approved renders its loading, error or pending state: the result lists those hosts in pendingHosts and says their requests were held. Design that state on purpose, ask the user to approve the host on the Widgets page, then render again.";
+    public override string Description => "Renders a Wingman widget with the real Nexus panel renderer (live data, the user's theme, the tile's real size) and returns one PNG per size plus the runtime errors the widget reported during the render and any device action it tried (those do not run during a render). Call it after every create_widget and update_widget: it also runs the SDK's own static check over the whole source, branches the render never draws included, and returns what that check and the running widget found as errors and recordedErrors (a contract-issue is a prop or shape the host cannot use, with its fix). Those must be fixed before the widget is done. Look at each image for clipping, empty or placeholder content, contrast, cramped layout and wrong units, then fix with update_widget. Each size that renders costs one render from the job's budget; a render the renderer could not do costs nothing. A widget that needs an internet host the user has not approved gets an immediate refusal, so it renders its error or pending state: the result lists those hosts in pendingHosts and says their requests were refused. Design that error or pending-approval state on purpose, not an endless spinner, ask the user to approve the host on the Widgets page, then render again.";
     public override bool ReadOnly => true;
     public override string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"string\"},\"sizes\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Declared sizes to render; default all of them.\"}},\"required\":[\"id\"],\"additionalProperties\":false}";
@@ -595,6 +595,30 @@ public sealed class RenderWidgetTool : WidgetToolBase
                 w.WriteEndObject();
             }
             w.WriteEndArray();
+            // Contract and static-check findings have their own bounded list, so they never push a runtime error out and a long run of them is counted, not lost.
+            var contractIssues = results.SelectMany(r => r.ContractIssues ?? Array.Empty<WidgetCaptureError>()).Distinct().ToList();
+            var contractDropped = results.Sum(r => r.DroppedContractIssues);
+            w.WriteStartArray("contractIssues");
+            foreach (var issue in contractIssues)
+            {
+                w.WriteStartObject();
+                w.WriteString("kind", issue.Kind);
+                w.WriteString("message", issue.Message);
+                if (issue.Line is { } issueLine)
+                {
+                    w.WriteNumber("line", issueLine);
+                }
+                w.WriteEndObject();
+            }
+            w.WriteEndArray();
+            if (contractDropped > 0)
+            {
+                w.WriteNumber("contractIssuesDropped", contractDropped);
+            }
+            if (contractIssues.Count > 0 || contractDropped > 0)
+            {
+                w.WriteString("contractIssuesNote", "These come from the SDK's own static check over the whole source (branches this render never draws included) and from the host's check of the tree it drew. Each names a prop or shape that will not work and how to fix it; a 'static check unavailable' entry means the check could not run, so say so rather than claiming the source is clean. Fix them all before the widget is done.");
+            }
             WidgetResults.WriteRecordedErrors(w, _store, id);
             if (attempted.Count > 0)
             {
@@ -610,7 +634,7 @@ public sealed class RenderWidgetTool : WidgetToolBase
             if (dto.Pending.Hosts.Count > 0)
             {
                 WriteList(w, "pendingHosts", dto.Pending.Hosts);
-                w.WriteString("approval", "These internet hosts wait for the user's approval, so every request to them was held during this render: the tile shows its loading, error or pending-approval state, never live data from them. Do not judge the data layout from this render. Tell the user to approve each host on the Widgets page in Nexus, then call render_widget again: once they have, the next render shows real data.");
+                w.WriteString("approval", "These internet hosts wait for the user's approval, so the service refuses every request to them at once with a \"waiting for the user's approval\" error: the tile shows the state your code draws for that error, never live data from them. Make sure that state is an explicit error or pending-approval state, not an endless spinner, and do not judge the data layout from this render. Tell the user to approve each host on the Widgets page in Nexus, then call render_widget again: once they have, the next render shows real data.");
             }
             w.WriteString("order", "Images follow this text in the order of renders where rendered is true.");
         });
@@ -693,7 +717,7 @@ public sealed class PlaceWidgetTool : WidgetToolBase
 
 internal static class WidgetResults
 {
-    /// <summary>The errors the widget reported since its last update, on the user's tile or in an earlier render, including the prop-contract issues the host found, each with its fix. A render's own errors are listed apart.</summary>
+    /// <summary>The errors the widget reported on the user's tile since its last update, including the prop-contract issues the host found, each with its fix. A render's own findings are listed apart: a report that carries a capture id belongs to that render alone and is never stored.</summary>
     public static void WriteRecordedErrors(Utf8JsonWriter w, WingmanWidgetStore store, string id)
     {
         var recorded = store.Errors.Get(id);
@@ -714,7 +738,7 @@ internal static class WidgetResults
             w.WriteEndObject();
         }
         w.WriteEndArray();
-        w.WriteString("recordedErrorsNote", "These were reported by the running widget since its last update. A contract-issue names a prop or shape the host could not use and how to fix it; fix them all with update_widget.");
+        w.WriteString("recordedErrorsNote", "These were reported by the widget running on the user's tile since its last update; findings from a render are in that render's own lists. A contract-issue names a prop or shape the host could not use and how to fix it; fix them all with update_widget.");
     }
 
     public static string Written(WingmanWidgetStore store, WingmanWidgetWriteResult result, bool placementRequested, string? requestId)

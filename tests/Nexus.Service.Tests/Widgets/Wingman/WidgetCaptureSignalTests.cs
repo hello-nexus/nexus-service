@@ -138,6 +138,30 @@ public sealed class WidgetCaptureSignalTests
     }
 
     [Fact]
+    public void Contract_findings_have_their_own_bounded_list_and_never_crowd_out_a_runtime_error()
+    {
+        var signal = NewSignals().Start();
+
+        for (var i = 0; i < 20; i++)
+        {
+            signal.AddError("contract-issue", "issue " + i, null);
+        }
+        signal.AddError("contract-issue", "issue 0", null);
+        signal.AddError("worker-error", "x is not defined", 7);
+        for (var i = 0; i < 4; i++)
+        {
+            signal.AddError("log-error", "e" + i, null);
+        }
+
+        Assert.Equal(12, signal.ContractIssues().Count);
+        Assert.Equal(8, signal.DroppedContractIssues);
+        Assert.All(signal.ContractIssues(), e => Assert.Equal("contract-issue", e.Kind));
+        // The runtime list is untouched by the contract run: all five slots are still its own.
+        Assert.Equal(5, signal.Errors().Count);
+        Assert.DoesNotContain(signal.Errors(), e => e.Kind == "contract-issue");
+    }
+
+    [Fact]
     public void A_capture_is_found_by_its_id_until_it_ends()
     {
         var signals = NewSignals();

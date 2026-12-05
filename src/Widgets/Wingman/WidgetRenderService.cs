@@ -31,7 +31,9 @@ public sealed record WidgetRenderResult(
     WidgetReadyKind Ready,
     IReadOnlyList<WidgetCaptureError> Errors,
     IReadOnlyList<string> AttemptedActions,
-    IReadOnlyList<string> StandInActions)
+    IReadOnlyList<string> StandInActions,
+    IReadOnlyList<WidgetCaptureError>? ContractIssues = null,
+    int DroppedContractIssues = 0)
 {
     /// <summary>The renderer, not the widget, is why there is no image; such a render costs nothing.</summary>
     public bool IsInfrastructureFailure => Status is WidgetRenderStatus.NoRenderer or WidgetRenderStatus.TimedOut or WidgetRenderStatus.HostRefused or WidgetRenderStatus.BadFrame or WidgetRenderStatus.Skipped;
@@ -111,7 +113,7 @@ public sealed class WidgetRenderService
                     WidgetCaptureStatus.HostRefused => WidgetRenderStatus.HostRefused,
                     _ => WidgetRenderStatus.NoRenderer,
                 };
-                return new WidgetRenderResult(size, status, 0, 0, Array.Empty<byte>(), false, capture.Reason, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions());
+                return new WidgetRenderResult(size, status, 0, 0, Array.Empty<byte>(), false, capture.Reason, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions(), signal.ContractIssues(), signal.DroppedContractIssues);
             }
 
             var (x, y, w, h) = TileRegion(ready.Tile, Limits.Dpr, capture.Width, capture.Height);
@@ -119,10 +121,10 @@ public sealed class WidgetRenderService
             var png = PngWriter.EncodeBgra(w, h, pixels);
             if (png.Length > Limits.MaxImageBytes)
             {
-                return new WidgetRenderResult(size, WidgetRenderStatus.ImageTooLarge, w, h, Array.Empty<byte>(), false, null, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions());
+                return new WidgetRenderResult(size, WidgetRenderStatus.ImageTooLarge, w, h, Array.Empty<byte>(), false, null, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions(), signal.ContractIssues(), signal.DroppedContractIssues);
             }
             var empty = ready.Kind == WidgetReadyKind.Ready && LooksEmpty(pixels, w, h, PageBackground(capture.Bgra));
-            return new WidgetRenderResult(size, WidgetRenderStatus.Rendered, w, h, png, empty, ready.Detail, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions());
+            return new WidgetRenderResult(size, WidgetRenderStatus.Rendered, w, h, png, empty, ready.Detail, ready.Kind, signal.Errors(), signal.AttemptedActions(), signal.StandInActions(), signal.ContractIssues(), signal.DroppedContractIssues);
         }
         finally
         {

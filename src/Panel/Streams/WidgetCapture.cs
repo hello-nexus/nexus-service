@@ -46,9 +46,14 @@ public sealed class WidgetCaptureSignal
 {
     private const int MaxMessageChars = 1000;
     private const int MaxErrors = 5;
+    /// <summary>Contract and static-check findings keep their own list, so a long run of them never crowds out a runtime error and a runtime error never hides one.</summary>
+    private const int MaxContractIssues = 12;
+    public const string ContractKind = "contract-issue";
 
     private readonly object _gate = new();
     private readonly List<WidgetCaptureError> _errors = new();
+    private readonly List<WidgetCaptureError> _contract = new();
+    private int _contractDropped;
     private readonly List<string> _attempted = new();
     private readonly List<string> _standIns = new();
     private WidgetReadyKind _ready;
@@ -111,10 +116,16 @@ public sealed class WidgetCaptureSignal
     {
         lock (_gate)
         {
-            if (_errors.Count >= MaxErrors) return;
+            var contract = kind == ContractKind;
+            var list = contract ? _contract : _errors;
             var text = message.Length > MaxMessageChars ? message[..MaxMessageChars] : message;
-            if (_errors.Exists(e => e.Kind == kind && e.Message == text && e.Line == line)) return;
-            _errors.Add(new WidgetCaptureError(kind, text, line));
+            if (list.Exists(e => e.Kind == kind && e.Message == text && e.Line == line)) return;
+            if (list.Count >= (contract ? MaxContractIssues : MaxErrors))
+            {
+                if (contract) _contractDropped++;
+                return;
+            }
+            list.Add(new WidgetCaptureError(kind, text, line));
         }
     }
 
@@ -137,6 +148,18 @@ public sealed class WidgetCaptureSignal
     public IReadOnlyList<WidgetCaptureError> Errors()
     {
         lock (_gate) return _errors.ToArray();
+    }
+
+    /// <summary>The contract and static-check findings of this capture, apart from its runtime errors.</summary>
+    public IReadOnlyList<WidgetCaptureError> ContractIssues()
+    {
+        lock (_gate) return _contract.ToArray();
+    }
+
+    /// <summary>Findings past the list's bound, counted so the model knows there were more.</summary>
+    public int DroppedContractIssues
+    {
+        get { lock (_gate) return _contractDropped; }
     }
 
     public IReadOnlyList<string> AttemptedActions()

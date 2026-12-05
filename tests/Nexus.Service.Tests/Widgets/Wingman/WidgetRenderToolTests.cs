@@ -81,7 +81,8 @@ public sealed class WidgetRenderToolTests : IDisposable
 
         Assert.Equal("api.open-meteo.com", before.GetProperty("pendingHosts")[0].GetString());
         var note = before.GetProperty("approval").GetString()!;
-        Assert.Contains("held", note);
+        Assert.Contains("refuses every request", note);
+        Assert.Contains("not an endless spinner", note);
         Assert.Contains("Widgets page", note);
         Assert.Contains("call render_widget again", note);
         // The widget cannot reach the host before approval, and can as soon as the user approves it, without a restart.
@@ -414,6 +415,29 @@ public sealed class WidgetRenderToolTests : IDisposable
         Assert.Equal("x is not defined", errors[0].GetProperty("message").GetString());
         Assert.Equal(7, errors[0].GetProperty("line").GetInt32());
         Assert.Equal("an older error", _store.Errors.Get(Id).Single().Message);
+    }
+
+    [Fact]
+    public async Task Contract_and_static_check_findings_come_back_apart_from_runtime_errors_with_a_count_of_what_was_dropped()
+    {
+        await CreateWidget("2x2");
+        _capturer.OnCapture = r =>
+        {
+            r.Signal.AddError("worker-error", "x is not defined", 7);
+            for (var i = 0; i < 15; i++)
+            {
+                r.Signal.AddError("contract-issue", $"Stack basis expects a string, got {i} (line 9) [bad-type]", null);
+            }
+            r.Signal.AddError("contract-issue", "static check unavailable: the TypeScript compiler could not load", null);
+        };
+
+        var root = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+
+        Assert.Equal(1, root.GetProperty("errors").GetArrayLength());
+        Assert.Equal(12, root.GetProperty("contractIssues").GetArrayLength());
+        Assert.Equal(4, root.GetProperty("contractIssuesDropped").GetInt32());
+        Assert.Contains("Fix them all before the widget is done", root.GetProperty("contractIssuesNote").GetString());
+        Assert.Contains("static check unavailable", root.GetProperty("contractIssuesNote").GetString());
     }
 
     [Fact]
