@@ -163,8 +163,9 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     /// </summary>
     public bool PushRing(IBulkUsbPipe pipe, ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, int ledCount = HydroShift2Protocol.RingLedCount)
     {
-        var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), out var compressedBytes, ledCount);
-        LastRingCompressedBytes = compressedBytes;
+        var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), out HydroShift2Protocol.RingUpload upload, ledCount);
+        LastRingCompressedBytes = upload.Compressed.Length;
+        LastRingUpload = upload;
         LastRingReplyStatus = null;
         var reply = Exchange(pipe, HydroShift2Protocol.CommandPushRgb, packet);
         if (reply is null)
@@ -179,6 +180,9 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
 
     /// <summary>Compressed colour bytes of the last ring upload built, for the upload log line.</summary>
     public int LastRingCompressedBytes { get; private set; }
+
+    /// <summary>The last ring upload built, with its stream statistics and hashes.</summary>
+    internal HydroShift2Protocol.RingUpload LastRingUpload { get; private set; }
 
     /// <summary>Reply bytes 1 to 5 of the last ring upload, or null when nothing answered it.</summary>
     public byte[]? LastRingReplyStatus { get; private set; }

@@ -115,19 +115,36 @@ public static class HydroShift2Protocol
     /// order: the ring and the fans are the same upload, never separate commands.
     /// </summary>
     public static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, int ledCount = RingLedCount) =>
-        EncodeRing(frames, frameCount, intervalTicks, timestampMs, out _, ledCount);
+        EncodeRing(frames, frameCount, intervalTicks, timestampMs, out int _, ledCount);
 
     /// <inheritdoc cref="EncodeRing(ReadOnlySpan{byte}, int, byte, uint, int)"/>
     /// <param name="compressedBytes">Length of the compressed colour data inside the payload.</param>
     public static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, out int compressedBytes, int ledCount = RingLedCount)
+    {
+        var packet = EncodeRing(frames, frameCount, intervalTicks, timestampMs, out RingUpload upload, ledCount);
+        compressedBytes = upload.Compressed.Length;
+        return packet;
+    }
+
+    /// <summary>What an encoded upload carried, to match a bad one seen on the glass to its bytes in a log.</summary>
+    /// <param name="Compressed">The TinyUZ stream, without the frame count, interval and LED count trailer.</param>
+    /// <param name="Stats">What the stream declares and uses.</param>
+    /// <param name="RawHash">Short hash of the uncompressed frames.</param>
+    /// <param name="CompressedHash">Short hash of <paramref name="Compressed"/>.</param>
+    internal readonly record struct RingUpload(byte[] Compressed, TinyUz.Stats Stats, string RawHash, string CompressedHash);
+
+    private static string ShortHash(ReadOnlySpan<byte> data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data))[..8];
+
+    /// <inheritdoc cref="EncodeRing(ReadOnlySpan{byte}, int, byte, uint, int)"/>
+    internal static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, out RingUpload upload, int ledCount = RingLedCount)
     {
         if (frameCount < 1 || frameCount > ushort.MaxValue || (ledCount != RingLedCount && ledCount != UploadLedCount(FanSlots - 1))
             || frames.Length != frameCount * ledCount * 3)
         {
             throw new ArgumentException($"expected {ledCount * 3} bytes per frame", nameof(frames));
         }
-        var compressed = Compress(frames, out _);
-        compressedBytes = compressed.Length;
+        var compressed = Compress(frames, out var stats);
+        upload = new RingUpload(compressed, stats, ShortHash(frames), ShortHash(compressed));
         var payload = new byte[compressed.Length + 4];
         compressed.CopyTo(payload, 0);
         payload[compressed.Length] = (byte)(frameCount >> 8);

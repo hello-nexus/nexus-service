@@ -314,6 +314,12 @@ public sealed class HydroShift2Aio : BackgroundService
         return line.ToString();
     }
 
+    /// <summary>The identifying part of an upload log line: stream shape, hashes of the frames and of the stream, and the switches in force.</summary>
+    internal static string Fingerprint(HydroShift2Protocol.RingUpload upload, int frameCount, byte interval, HydroShift2Switches switches) =>
+        $"uz {upload.Compressed.Length} B hdr {upload.Stats.HeaderDictSize} maxdist {upload.Stats.MaxDistance} frames {frameCount} interval {interval} raw {upload.RawHash} stream {upload.CompressedHash} switches {switches}";
+
+    private HydroShift2UploadKeeper Keeper { get; } = new(() => Diagnostics.DeviceIncidentLog.SharedDirectoryOverride?.Invoke() ?? ServiceLog.LogsDirectory);
+
     private static string DescribeStatus(byte[] status) => string.Join(' ', Array.ConvertAll(status, b => b.ToString("X2")));
 
     private static void AppendColor(System.Text.StringBuilder line, ReadOnlySpan<byte> frames, int led)
@@ -724,6 +730,8 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         _ringRefusedLogged = false;
         var latency = TickClock() - started;
+        var fingerprint = Fingerprint(_driver.LastRingUpload, frames, interval, Switches);
+        Keeper.Keep($"{DateTimeOffset.UtcNow:O} {(repeating ? "repeat " : string.Empty)}{(sent ? "answered" : "unanswered")} {fingerprint}", _driver.LastRingUpload.Compressed);
         if (sent)
         {
             lock (_lock)
@@ -745,7 +753,7 @@ public sealed class HydroShift2Aio : BackgroundService
             }
             if (repeating)
             {
-                RepeatLog($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus, repeat: true));
+                RepeatLog($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus, repeat: true) + ", " + fingerprint);
                 _ringRetryMs = 0;
                 _ringBackoffUntil = 0;
                 return;
@@ -760,7 +768,7 @@ public sealed class HydroShift2Aio : BackgroundService
                 _repeatInterval = interval;
                 _repeatAt = now + RingRepeatMs;
             }
-            var line = DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus);
+            var line = DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus) + ", " + fingerprint;
             if (!streaming || now - _lastUploadLogAt >= StreamLogIntervalMs)
             {
                 LogUpload(line, now);

@@ -1928,6 +1928,27 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public void An_upload_log_line_carries_the_fingerprint_of_its_bytes_and_the_switch_state()
+    {
+        var (aio, _) = Attached();
+        var lines = new List<string>();
+        var repeats = new List<string>();
+        aio.UploadLog = lines.Add;
+        aio.RepeatLog = repeats.Add;
+        aio.Tick(10_000);
+        aio.SetRing(Solid(255, 0, 0));
+        aio.Tick(10_100);
+        aio.Tick(10_600);
+
+        var line = Assert.Single(lines);
+        Assert.Contains(", uz ", line);
+        Assert.Contains("hdr 4096 maxdist ", line);
+        Assert.Contains("frames 30 interval 100 raw ", line);
+        Assert.EndsWith("switches A=off B=off C=off", line);
+        Assert.EndsWith("switches A=off B=off C=off", Assert.Single(repeats));
+    }
+
+    [Fact]
     public void A_newer_change_goes_out_in_place_of_a_repeat_that_is_due()
     {
         var (aio, pipe) = Attached();
