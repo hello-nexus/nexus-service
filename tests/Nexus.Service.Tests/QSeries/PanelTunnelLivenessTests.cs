@@ -27,11 +27,11 @@ public class PanelTunnelMonitorTests
         var monitor = new PanelTunnelMonitor(9401);
         Assert.True(monitor.IsActive);
         Assert.Equal(9401, monitor.Port);
-        Assert.Equal(0, monitor.LastInboundActivityUnixMs);
+        Assert.Equal(0, monitor.LastInboundActivityMs);
 
-        var before = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var before = Nexus.Service.Common.HostClock.MonotonicMs(Nexus.Service.Common.HostClock.Instance);
         monitor.MarkInboundActivity();
-        Assert.InRange(monitor.LastInboundActivityUnixMs, before, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        Assert.InRange(monitor.LastInboundActivityMs, before, Nexus.Service.Common.HostClock.MonotonicMs(Nexus.Service.Common.HostClock.Instance));
     }
 }
 
@@ -66,13 +66,13 @@ public class PanelTunnelAuthTests
         monitor.SocketOpened();
         monitor.SocketOpened();
         Assert.Equal(2, monitor.AuthenticatedSockets);
-        var opened = monitor.LastPageSocketUnixMs;
+        var opened = monitor.LastPageSocketMs;
         Assert.NotEqual(0, opened);
 
         monitor.SocketClosed();
         monitor.SocketClosed();
         Assert.Equal(0, monitor.AuthenticatedSockets);
-        Assert.True(monitor.LastPageSocketUnixMs >= opened);
+        Assert.True(monitor.LastPageSocketMs >= opened);
     }
 }
 
@@ -82,13 +82,27 @@ public class PanelContactedSinceTests
 
     private static PanelTunnelMonitor Monitor() => new(9401);
 
+    private static long Mono() => Nexus.Service.Common.HostClock.MonotonicMs(Nexus.Service.Common.HostClock.Instance);
+
+    // The legacy record stamp is an age; the monitor stamps and the anchors share the monotonic clock.
+    private static bool Contacted(PanelTunnelMonitor? tunnel, long? recordSeenMs, long firstSeenMs)
+    {
+        var nowMs = Mono();
+        return QSeriesPortWatcher.PanelContactedSince(
+            tunnel,
+            recordSeenMs is long seen ? TimeSpan.FromMilliseconds(nowMs - seen) : null,
+            firstSeenMs,
+            nowMs,
+            TimeSpan.FromMilliseconds(nowMs - firstSeenMs));
+    }
+
     [Fact]
     public void Tunnel_active_with_a_page_socket_is_alive()
     {
         var monitor = Monitor();
         monitor.SocketOpened();
-        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 0));
-        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, FirstSeen));
+        Assert.True(Contacted(monitor, null, 0));
+        Assert.True(Contacted(monitor, null, FirstSeen));
     }
 
     [Fact]
@@ -97,7 +111,7 @@ public class PanelContactedSinceTests
         var monitor = Monitor();
         monitor.SocketOpened();
         monitor.SocketClosed();
-        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 0));
+        Assert.True(Contacted(monitor, null, 0));
     }
 
     [Fact]
@@ -106,7 +120,7 @@ public class PanelContactedSinceTests
         // qshell's ping, pair and allocate retries: bytes and an authorized request, never a socket.
         var monitor = Monitor();
         monitor.MarkInboundActivity();
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
+        Assert.False(Contacted(monitor, null, 1));
     }
 
     [Fact]
@@ -115,7 +129,7 @@ public class PanelContactedSinceTests
         var monitor = Monitor();
         monitor.SocketOpened();
         monitor.SocketClosed();
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(monitor, null, monitor.LastPageSocketUnixMs + 1));
+        Assert.False(Contacted(monitor, null, monitor.LastPageSocketMs + 1));
     }
 
     [Fact]
@@ -123,15 +137,15 @@ public class PanelContactedSinceTests
     {
         var monitor = Monitor();
         monitor.BundleRequestEnded(monitor.BundleRequestStarted(), true);
-        Assert.True(QSeriesPortWatcher.PanelContactedSince(monitor, null, 1));
-        var later = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
+        Assert.True(Contacted(monitor, null, 1));
+        var later = Mono() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
         Assert.False(monitor.PageLoading(later));
     }
 
     [Fact]
     public void No_bundle_fetch_is_not_loading()
     {
-        Assert.False(Monitor().PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+        Assert.False(Monitor().PageLoading(Mono()));
     }
 
     [Theory]
@@ -159,7 +173,7 @@ public class PanelContactedSinceTests
     {
         var monitor = Monitor();
         var id = monitor.BundleRequestStarted();
-        var start = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var start = Mono();
         var pastQuiet = start + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
         Assert.True(monitor.PageLoading(pastQuiet));
         Assert.False(monitor.PageLoading(start + (long)PanelTunnelMonitor.BundleInFlightCap.TotalMilliseconds + 1));
@@ -178,7 +192,7 @@ public class PanelContactedSinceTests
         for (var i = 0; i < 3; i++)
         {
             await TunnelRequestMiddleware.InvokeAsync(ctx, _ => Task.CompletedTask, monitor);
-            Assert.False(monitor.PageLoading(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
+            Assert.False(monitor.PageLoading(Mono()));
         }
     }
 
@@ -192,7 +206,7 @@ public class PanelContactedSinceTests
         ctx.Request.Path = "/assets/app.js";
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             TunnelRequestMiddleware.InvokeAsync(ctx, _ => throw new InvalidOperationException(), monitor));
-        var pastQuiet = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
+        var pastQuiet = Mono() + (long)PanelTunnelMonitor.PageRequestQuiet.TotalMilliseconds + 1;
         Assert.False(monitor.PageLoading(pastQuiet));
     }
 
@@ -220,21 +234,21 @@ public class PanelContactedSinceTests
     {
         // A fresh record LastSeenAt (qshell allocate, desktop dashboard GETs) must not
         // count as panel liveness when the tunnel signal is available.
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(Monitor(), FirstSeen + 500, FirstSeen));
+        Assert.False(Contacted(Monitor(), FirstSeen + 500, FirstSeen));
     }
 
     [Fact]
     public void Legacy_fallback_uses_record_last_seen()
     {
-        Assert.True(QSeriesPortWatcher.PanelContactedSince(null, FirstSeen + 1, FirstSeen));
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(null, FirstSeen - 1, FirstSeen));
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(null, null, FirstSeen));
+        Assert.True(Contacted(null, FirstSeen + 1, FirstSeen));
+        Assert.False(Contacted(null, FirstSeen - 1, FirstSeen));
+        Assert.False(Contacted(null, null, FirstSeen));
     }
 }
 
 public class EscalationRebootPermittedTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 7, 8, 12, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan Now = TimeSpan.FromHours(100);
 
     [Fact]
     public void First_attempt_with_no_prior_reboots_is_permitted()
@@ -270,14 +284,6 @@ public class StaleSessionDetectedTests
 {
     private const long FirstSeen = 1_000_000;
     private static readonly long Grace = (long)QSeriesPortWatcher.StaleSessionGrace.TotalMilliseconds;
-
-    [Fact]
-    public void A_wall_clock_step_forward_does_not_age_the_session()
-    {
-        var jumped = FirstSeen + 10_803_000;
-        Assert.False(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, false, FirstSeen, FirstSeen, jumped, TimeSpan.FromSeconds(5)));
-        Assert.True(QSeriesPortWatcher.StaleSessionDetected(FirstSeen + 2_000, 0, 0, false, false, FirstSeen, FirstSeen, jumped, QSeriesPortWatcher.StaleSessionGrace));
-    }
 
     [Fact]
     public void Contacted_but_no_page_socket_past_the_grace_is_stale()
@@ -335,7 +341,7 @@ public class TunnelActivityPipeReaderTests
 
         var result = await reader.ReadAsync();
         Assert.Equal(3, result.Buffer.Length);
-        Assert.NotEqual(0, monitor.LastInboundActivityUnixMs);
+        Assert.NotEqual(0, monitor.LastInboundActivityMs);
 
         reader.AdvanceTo(result.Buffer.End);
         await reader.CompleteAsync();
@@ -353,7 +359,7 @@ public class TunnelActivityPipeReaderTests
 
         var result = await reader.ReadAsync();
         Assert.True(result.IsCompleted);
-        Assert.Equal(0, monitor.LastInboundActivityUnixMs);
+        Assert.Equal(0, monitor.LastInboundActivityMs);
 
         await reader.CompleteAsync();
     }
@@ -369,7 +375,7 @@ public class TunnelActivityPipeReaderTests
 
         Assert.True(reader.TryRead(out var result));
         Assert.Equal(1, result.Buffer.Length);
-        Assert.NotEqual(0, monitor.LastInboundActivityUnixMs);
+        Assert.NotEqual(0, monitor.LastInboundActivityMs);
 
         reader.AdvanceTo(result.Buffer.End);
         await reader.CompleteAsync();
@@ -388,12 +394,12 @@ public class TunnelActivityPipeReaderTests
         await pipe.Writer.WriteAsync(new byte[] { 7 });
         var first = await reader.ReadAsync();
         reader.AdvanceTo(first.Buffer.Start, first.Buffer.Start);
-        var marked = monitor.LastInboundActivityUnixMs;
+        var marked = monitor.LastInboundActivityMs;
 
         reader.CancelPendingRead();
         var canceled = await reader.ReadAsync();
         Assert.True(canceled.IsCanceled);
-        Assert.Equal(marked, monitor.LastInboundActivityUnixMs);
+        Assert.Equal(marked, monitor.LastInboundActivityMs);
 
         reader.AdvanceTo(canceled.Buffer.Start, canceled.Buffer.Start);
         await reader.CompleteAsync();
@@ -649,10 +655,10 @@ public class QshellHeartbeatTests
         var monitor = new PanelTunnelMonitor(9401);
         await TunnelRequestMiddleware.InvokeAsync(Ctx(null), _ => Task.CompletedTask, monitor);
         await TunnelRequestMiddleware.InvokeAsync(Ctx("rendered"), _ => Task.CompletedTask, monitor);
-        Assert.Equal(0, monitor.LastQshellRecoveringUnixMs);
+        Assert.Equal(0, monitor.LastQshellRecoveringMs);
 
         await TunnelRequestMiddleware.InvokeAsync(Ctx("recovering"), _ => Task.CompletedTask, monitor);
-        Assert.NotEqual(0, monitor.LastQshellRecoveringUnixMs);
+        Assert.NotEqual(0, monitor.LastQshellRecoveringMs);
     }
 
     [Fact]
@@ -662,7 +668,7 @@ public class QshellHeartbeatTests
         var ctx = Ctx("recovering");
         ctx.Connection.LocalPort = 9400;
         await TunnelRequestMiddleware.InvokeAsync(ctx, _ => Task.CompletedTask, monitor);
-        Assert.Equal(0, monitor.LastQshellRecoveringUnixMs);
+        Assert.Equal(0, monitor.LastQshellRecoveringMs);
     }
 
     [Theory]
@@ -699,7 +705,7 @@ public class QshellVersionReprobeTests
 
 public class RebootRequestTargetingTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan Now = TimeSpan.FromHours(100);
     private static readonly Dictionary<string, string> Promoted = new() { ["USB1"] = "10.0.0.5:5555" };
     private static bool Same(string a, string b) => QSeriesPortWatcher.IsSameTransport(a, b, Promoted);
 
@@ -831,11 +837,11 @@ public class KilledWhileLoadedTests
             if (heartbeat) LastBeat = Now;
             if (readFails)
             {
-                Tracker.Sample(Panel, Now, Monitor.AuthenticatedSockets > 0, Monitor.LastPageSocketOpenedUnixMs);
+                Tracker.Sample(Panel, Now, Monitor.AuthenticatedSockets > 0, Monitor.LastPageSocketOpenedMs);
                 LastChange = QshellEpisodeTracker.Change.None;
                 return;
             }
-            LastChange = Tracker.Observe(Panel, Pid, Now, Monitor.AuthenticatedSockets > 0, Monitor.LastPageSocketOpenedUnixMs);
+            LastChange = Tracker.Observe(Panel, Pid, Now, Monitor.AuthenticatedSockets > 0, Monitor.LastPageSocketOpenedMs);
             if (LastChange == QshellEpisodeTracker.Change.NewEpisode) EpisodeStart = Now;
         }
 
@@ -879,7 +885,7 @@ public class KilledWhileLoadedTests
         var anchor = rig.Now;
         rig.Monitor.SocketClosed();
         Assert.False(rig.Monitor.PageLiveSince(anchor));
-        Assert.False(QSeriesPortWatcher.PanelContactedSince(rig.Monitor, null, anchor));
+        Assert.False(QSeriesPortWatcher.PanelContactedSince(rig.Monitor, null, anchor, rig.Now, TimeSpan.FromMilliseconds(rig.Now - anchor)));
     }
 
     [Fact]
@@ -887,7 +893,7 @@ public class KilledWhileLoadedTests
     {
         var rig = new Rig();
         rig.Monitor.SocketOpened();
-        var anchor = rig.Monitor.LastPageSocketOpenedUnixMs;
+        var anchor = rig.Monitor.LastPageSocketOpenedMs;
         rig.Monitor.SocketClosed();
         rig.Monitor.SocketOpened();
         Assert.True(rig.Monitor.PageLiveSince(anchor));
@@ -902,7 +908,7 @@ public class KilledWhileLoadedTests
         rig.Now += 5_000;
         rig.Monitor.SocketClosed();
         rig.Monitor.MarkInboundActivity();
-        Assert.True(rig.Monitor.LastPageSocketUnixMs > rig.Monitor.LastPageSocketOpenedUnixMs);
+        Assert.True(rig.Monitor.LastPageSocketMs > rig.Monitor.LastPageSocketOpenedMs);
         var firstSeen = rig.Now - 1_000;
         rig.Now = firstSeen + Grace;
         Assert.True(QSeriesPortWatcher.StaleSessionDetected(rig.Monitor, new QshellEpisodeTracker(), Panel, firstSeen, rig.Now));
