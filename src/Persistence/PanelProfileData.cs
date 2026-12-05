@@ -200,6 +200,7 @@ public static class PanelProfileData
         copy.LayoutSlots = null;
         // Unknown fields say nothing about whether two looks are the same.
         copy.ExtensionData = null;
+        copy.GaugeGradient?.ForEach(stop => stop.ExtensionData = null);
         return Json(copy) + (layout is null ? "" : Shape(layout)) + "|" + (portrait is null ? "" : Shape(portrait));
     }
 
@@ -260,6 +261,7 @@ public static class PanelProfileData
         copy.PortraitLayout = null;
         copy.LayoutSlots = null;
         copy.ExtensionData = null;
+        copy.GaugeGradient?.ForEach(stop => stop.ExtensionData = null);
         if (Json(copy) != Json(new PanelPreset()))
         {
             return false;

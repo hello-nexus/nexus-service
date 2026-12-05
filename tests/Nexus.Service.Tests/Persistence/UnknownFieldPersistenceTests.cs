@@ -492,14 +492,14 @@ public class UnknownFieldPersistenceTests : IDisposable
         {
             Id = "p1",
             ThemeMode = "dark",
-            Presets = [new Nexus.Service.Models.Panel.PanelPreset { Id = "a", Name = "A", ThemeMode = "light" }],
+            Presets = [new Nexus.Service.Models.Panel.PanelPreset { Id = "a", Name = "A", ThemeMode = "light", GaugeGradient = [new Nexus.Service.Models.Panel.PanelGaugeGradientStop { At = 0, Color = "#fff" }] }],
         };
         var imported = new NexusSettings { HasPanelsData = true };
         imported.PanelDevices["p1"] = new Nexus.Service.Models.Panel.PanelDeviceRecord
         {
             Id = "p1",
             ThemeMode = "dark",
-            Presets = [new Nexus.Service.Models.Panel.PanelPreset { Id = "b", Name = "B", ThemeMode = "light", ExtensionData = Extras("future") }],
+            Presets = [new Nexus.Service.Models.Panel.PanelPreset { Id = "b", Name = "B", ThemeMode = "light", ExtensionData = Extras("future"), GaugeGradient = [new Nexus.Service.Models.Panel.PanelGaugeGradientStop { At = 0, Color = "#fff", ExtensionData = Extras("futureStop") }] }],
         };
 
         Assert.False(PanelProfileData.MergeImportedLooks(live, imported, "Imported", out _));

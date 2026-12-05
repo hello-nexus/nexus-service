@@ -247,7 +247,7 @@ public sealed class DeckActionConverter : JsonConverter<DeckAction>
         return action;
     }
 
-public override void Write(Utf8JsonWriter writer, DeckAction value, JsonSerializerOptions options)
+    public override void Write(Utf8JsonWriter writer, DeckAction value, JsonSerializerOptions options)
     {
         writer.WriteStartObject();
         var written = new HashSet<string>();
