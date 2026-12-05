@@ -50,8 +50,9 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     {
         if (ms > 0)
         {
+            var before = Pacer.Now;
             Sleep((int)ms);
-            Interlocked.Add(ref _pacedMs, ms);
+            Interlocked.Add(ref _pacedMs, Math.Max(0, Pacer.Now - before));
         }
     }
 
@@ -112,10 +113,11 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
 
         // StopPlay ends any video the panel was looping; SetClock sync-only plus StopClock
         // keep the firmware clock face off the glass.
-        Command(pipe, HydroShift2Protocol.CommandStopPlay, ReadOnlySpan<byte>.Empty);
-        Command(pipe, HydroShift2Protocol.CommandFrameRate, stackalloc byte[] { FrameRate });
+        LcdCommand(pipe, HydroShift2Protocol.CommandStopPlay, ReadOnlySpan<byte>.Empty);
+        LcdCommand(pipe, HydroShift2Protocol.CommandFrameRate, stackalloc byte[] { FrameRate });
         Exchange(pipe, HydroShift2Protocol.CommandSetClock, HydroShift2Protocol.EncodeSetClock(DateTime.Now, NextTimestamp()));
-        Command(pipe, HydroShift2Protocol.CommandStopClock, stackalloc byte[] { 0 });
+        Pacer.NoteLcdCommand(Pacer.Now);
+        LcdCommand(pipe, HydroShift2Protocol.CommandStopClock, stackalloc byte[] { 0 });
         if (!ClearOverlay(pipe))
         {
             ServiceLog.Warn($"[{HandlerId}] overlay wipe at connect unanswered");
@@ -151,7 +153,7 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     }
 
     public bool SetBrightness(IBulkUsbPipe pipe, IHidDevice? hid, int percent) =>
-        Command(pipe, HydroShift2Protocol.CommandBrightness, stackalloc byte[] { (byte)Math.Clamp(percent, 0, 100) });
+        LcdCommand(pipe, HydroShift2Protocol.CommandBrightness, stackalloc byte[] { (byte)Math.Clamp(percent, 0, 100) });
 
     public void Disconnect(IBulkUsbPipe pipe, IHidDevice? hid)
     {
@@ -205,9 +207,9 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
     /// Uploads a ring animation (packed RGB frames) for the firmware to loop. True only for a reply carrying the vendor's
     /// acknowledgement status; <see cref="LastRingReplyStatus"/> tells an unanswered upload from a refused one. Call only under the hub's lock.
     /// </summary>
-    public bool PushRing(IBulkUsbPipe pipe, ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, int ledCount = HydroShift2Protocol.RingLedCount)
+    public bool PushRing(IBulkUsbPipe pipe, ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, int ledCount = HydroShift2Protocol.RingLedCount, HydroShift2Switches? switches = null)
     {
-        var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), out HydroShift2Protocol.RingUpload upload, ledCount);
+        var packet = HydroShift2Protocol.EncodeRing(frames, frameCount, intervalTicks, NextTimestamp(), out HydroShift2Protocol.RingUpload upload, switches ?? HydroShift2Switches.Current, ledCount);
         LastRingCompressedBytes = upload.Compressed.Length;
         LastRingUpload = upload;
         LastRingReplyStatus = null;
@@ -248,6 +250,14 @@ public sealed class HydroShift2LcdDriver : IBulkPanelDriver
 
     /// <summary>Reply bytes 1 to 5 of the last ring upload, or null when nothing answered it.</summary>
     public byte[]? LastRingReplyStatus { get; private set; }
+
+    /// <summary>A command the LCD handles, so a ring upload that follows leaves its lead after it.</summary>
+    private bool LcdCommand(IBulkUsbPipe pipe, byte command, ReadOnlySpan<byte> parameters)
+    {
+        var answered = Command(pipe, command, parameters);
+        Pacer.NoteLcdCommand(Pacer.Now);
+        return answered;
+    }
 
     private bool Command(IBulkUsbPipe pipe, byte command, ReadOnlySpan<byte> parameters) =>
         Exchange(pipe, command, HydroShift2Protocol.EncodeCommand(command, parameters, NextTimestamp())) is not null;

@@ -121,7 +121,7 @@ public static class HydroShift2Protocol
     /// <param name="compressedBytes">Length of the compressed colour data inside the payload.</param>
     public static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, out int compressedBytes, int ledCount = RingLedCount)
     {
-        var packet = EncodeRing(frames, frameCount, intervalTicks, timestampMs, out RingUpload upload, ledCount);
+        var packet = EncodeRing(frames, frameCount, intervalTicks, timestampMs, out RingUpload upload, HydroShift2Switches.Current, ledCount);
         compressedBytes = upload.Compressed.Length;
         return packet;
     }
@@ -136,14 +136,19 @@ public static class HydroShift2Protocol
     private static string ShortHash(ReadOnlySpan<byte> data) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data))[..8];
 
     /// <inheritdoc cref="EncodeRing(ReadOnlySpan{byte}, int, byte, uint, int)"/>
-    internal static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, out RingUpload upload, int ledCount = RingLedCount)
+    internal static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, out RingUpload upload, int ledCount = RingLedCount) =>
+        EncodeRing(frames, frameCount, intervalTicks, timestampMs, out upload, HydroShift2Switches.Current, ledCount);
+
+    /// <inheritdoc cref="EncodeRing(ReadOnlySpan{byte}, int, byte, uint, int)"/>
+    /// <param name="switches">The switches this upload is shaped by, so a caller can log the same value it encoded with.</param>
+    internal static byte[] EncodeRing(ReadOnlySpan<byte> frames, int frameCount, byte intervalTicks, uint timestampMs, out RingUpload upload, HydroShift2Switches switches, int ledCount = RingLedCount)
     {
         if (frameCount < 1 || frameCount > ushort.MaxValue || (ledCount != RingLedCount && ledCount != UploadLedCount(FanSlots - 1))
             || frames.Length != frameCount * ledCount * 3)
         {
             throw new ArgumentException($"expected {ledCount * 3} bytes per frame", nameof(frames));
         }
-        var compressed = Compress(frames, out var stats);
+        var compressed = Compress(frames, switches, out var stats);
         upload = new RingUpload(compressed, stats, ShortHash(frames), ShortHash(compressed));
         var payload = new byte[compressed.Length + 4];
         compressed.CopyTo(payload, 0);

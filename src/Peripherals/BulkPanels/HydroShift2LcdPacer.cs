@@ -3,10 +3,9 @@ using System;
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>
-/// Switch E: shapes the LCD traffic around ring uploads the way the vendor app does, from its USB capture. The vendor streamed an LCD
-/// command about every 63 ms (median of 3092 spacings, 10th to 90th percentile 61 to 74 ms), never sent one while a ring upload
-/// was being answered, and left 16 ms at the least between its last LCD command and the upload and 9 ms at the least between the
-/// answer and its next LCD command (15 uploads, median 10 ms after).
+/// Switch E: shapes the LCD traffic around ring uploads the way the vendor app does, per its USB capture. The vendor kept a steady
+/// spacing between LCD commands, sent none while a ring upload was being answered, left a short lead between its last LCD command and
+/// the upload, and a short trail between the answer and its next LCD command.
 /// </summary>
 internal sealed class HydroShift2LcdPacer
 {

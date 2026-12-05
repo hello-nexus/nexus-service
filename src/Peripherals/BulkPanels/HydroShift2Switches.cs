@@ -53,6 +53,14 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
     /// <summary>Reads <see cref="FileName"/> or its doubled-extension form from <paramref name="directory"/>; both present, neither, or any other name (a renamed backup) leaves every switch off.</summary>
     public static HydroShift2Switches LoadFromDirectory(string directory, out string? source)
     {
+        TryLoadFromDirectory(directory, out var switches, out source);
+        return switches;
+    }
+
+    /// <summary>As <see cref="LoadFromDirectory"/>, but false when the file exists and could not be read, so a caller can keep what it had.</summary>
+    internal static bool TryLoadFromDirectory(string directory, out HydroShift2Switches switches, out string? source)
+    {
+        switches = default;
         source = null;
         try
         {
@@ -62,15 +70,18 @@ public readonly record struct HydroShift2Switches(bool TuzLConnect, bool Brightn
             var hasDoubled = File.Exists(doubled);
             if (hasPlain == hasDoubled)
             {
-                return default;
+                return true;
             }
-            source = hasPlain ? plain : doubled;
-            return Load(source);
+            var path = hasPlain ? plain : doubled;
+            switches = Parse(File.ReadAllText(path));
+            source = path;
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            switches = default;
             source = null;
-            return default;
+            return false;
         }
     }
 
@@ -116,6 +127,7 @@ internal sealed class HydroShift2SwitchWatcher
     private readonly Action<HydroShift2Switches, string?> _apply;
     private readonly Action<string> _log;
     private (bool Plain, long PlainStamp, bool Doubled, long DoubledStamp)? _seen;
+    private bool _readFailureLogged;
 
     /// <summary>The file state at construction is the one the startup read applied.</summary>
     public HydroShift2SwitchWatcher(Func<string> directory, Action<HydroShift2Switches, string?> apply, Action<string> log)
@@ -132,8 +144,18 @@ internal sealed class HydroShift2SwitchWatcher
         {
             return;
         }
+        if (!HydroShift2Switches.TryLoadFromDirectory(directory, out var switches, out var source))
+        {
+            // The file is held open by a writer; keep the switches in force and try again on the next poll.
+            if (!_readFailureLogged)
+            {
+                _readFailureLogged = true;
+                _log($"[{HydroShift2LcdDriver.Id}] upload experiments file could not be read; keeping the current switches and retrying");
+            }
+            return;
+        }
+        _readFailureLogged = false;
         _seen = stamp;
-        var switches = HydroShift2Switches.LoadFromDirectory(directory, out var source);
         _apply(switches, source);
         _log($"[{HydroShift2LcdDriver.Id}] upload experiments: {switches} (file: {source ?? "none"})");
     }

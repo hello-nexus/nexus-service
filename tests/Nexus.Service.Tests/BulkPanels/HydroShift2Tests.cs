@@ -2622,6 +2622,64 @@ public class HydroShift2Tests : IDisposable
     }
 
     [Fact]
+    public void With_E_a_brightness_command_leaves_the_same_lead_before_a_ring_upload_as_a_frame_does()
+    {
+        var rig = new LcdRig(true);
+        Assert.True(rig.Driver.SetBrightness(rig.Pipe, null, 50));
+        rig.Aio.SetRing(Solid(255, 0, 0));
+        rig.Aio.Tick(rig.Now);
+
+        Assert.Equal(HydroShift2LcdPacer.RingLeadMs, rig.Sleeps.Single());
+    }
+
+    [Fact]
+    public void With_E_the_paced_time_is_what_the_waits_actually_took()
+    {
+        var rig = new LcdRig(true);
+        rig.Driver.Sleep = ms =>
+        {
+            rig.Sleeps.Add(ms);
+            rig.Now += ms + 7;
+        };
+        rig.Frame();
+        rig.Frame();
+
+        Assert.Equal(rig.Sleeps.Single() + 7, rig.Driver.TakePacedMs());
+    }
+
+    [Fact]
+    public async Task Stopping_while_a_repeat_is_awaited_does_not_run_another_tick()
+    {
+        var (aio, _) = Attached();
+        aio.Switches = new HydroShift2Switches(false, false, false, true, false);
+        aio.RepeatLog = _ => { };
+        aio.UploadLog = _ => { };
+        var stopping = false;
+        var late = 0;
+        aio.TickClock = () =>
+        {
+            if (Volatile.Read(ref stopping))
+            {
+                Interlocked.Increment(ref late);
+            }
+            return Environment.TickCount64;
+        };
+        aio.SetRing(Solid(255, 0, 0));
+        await aio.StartAsync(default);
+        var until = Environment.TickCount64 + 30_000;
+        while (aio.RepeatDueInMs(Environment.TickCount64, out _) is null)
+        {
+            Assert.True(Environment.TickCount64 < until, "the ring was never uploaded");
+            await Task.Delay(10);
+        }
+
+        Volatile.Write(ref stopping, true);
+        await aio.StopAsync(default);
+
+        Assert.Equal(0, Volatile.Read(ref late));
+    }
+
+    [Fact]
     public void A_loop_is_never_repeated()
     {
         var (aio, pipe) = Attached();

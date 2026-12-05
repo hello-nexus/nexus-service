@@ -87,24 +87,50 @@ public class HydroShift2SwitchReloadTests : IDisposable
     }
 
     [Fact]
-    public void Aio_and_writer_read_the_current_switches_each_time_unless_pinned()
+    public void A_file_that_cannot_be_read_keeps_the_switches_and_is_retried_on_the_next_poll()
     {
-        var driver = new HydroShift2LcdDriver();
-        var aio = new HydroShift2Aio(new BulkPanelHub(driver), driver, _ => false);
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var watcher = Watch();
+        var path = Write(HydroShift2Switches.FileName, "E", 1);
+        watcher.Poll();
+        Assert.Equal(new HydroShift2Switches(false, false, false, false, true), _applied);
+        _log.Clear();
+
+        Write(HydroShift2Switches.FileName, "D", 2);
+        File.SetUnixFileMode(path, UnixFileMode.None);
         try
         {
-            HydroShift2Switches.Current = new HydroShift2Switches(false, false, false, true, false);
-            Assert.True(aio.Switches.StillRepeatSpacing);
-            HydroShift2Switches.Current = new HydroShift2Switches(false, false, false, false, true);
-            Assert.True(aio.Switches.LcdPacing);
-            Assert.False(aio.Switches.StillRepeatSpacing);
-            aio.Switches = default;
-            HydroShift2Switches.Current = new HydroShift2Switches(true, true, true);
-            Assert.Equal(default, aio.Switches);
+            watcher.Poll();
+            watcher.Poll();
+            Assert.Equal(new HydroShift2Switches(false, false, false, false, true), _applied);
+            Assert.Single(_log);
         }
         finally
         {
-            HydroShift2TestSwitches.AllOff();
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         }
+
+        watcher.Poll();
+        Assert.Equal(new HydroShift2Switches(false, false, false, true, false), _applied);
+        Assert.Equal(2, _log.Count);
+    }
+
+    [Fact]
+    public void Aio_reads_its_switch_source_each_time_unless_pinned()
+    {
+        var driver = new HydroShift2LcdDriver();
+        var aio = new HydroShift2Aio(new BulkPanelHub(driver), driver, _ => false);
+        var source = new HydroShift2Switches(false, false, false, true, false);
+        aio.SwitchSource = () => source;
+        Assert.True(aio.Switches.StillRepeatSpacing);
+        source = new HydroShift2Switches(false, false, false, false, true);
+        Assert.True(aio.Switches.LcdPacing);
+        Assert.False(aio.Switches.StillRepeatSpacing);
+        aio.Switches = default;
+        source = new HydroShift2Switches(true, true, true);
+        Assert.Equal(default, aio.Switches);
     }
 }

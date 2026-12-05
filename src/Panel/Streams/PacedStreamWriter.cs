@@ -258,6 +258,8 @@ public sealed class PacedStreamWriter : IDisposable
         }
         catch (Exception ex)
         {
+            // Pacing waits that preceded the failed write must not shorten the next write's stall measurement.
+            transport.TakePacedMs();
             ClearTransport();
             _onTransportFault(transport, ex);
             return false;

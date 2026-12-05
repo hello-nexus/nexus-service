@@ -159,10 +159,13 @@ public sealed class HydroShift2Aio : BackgroundService
 
     private HydroShift2Switches? _switchesOverride;
 
+    /// <summary>Where the unpinned switches come from; tests replace it so none touches the process-wide value.</summary>
+    internal Func<HydroShift2Switches> SwitchSource { get; set; } = () => HydroShift2Switches.Current;
+
     /// <summary>The upload switches in force, read fresh each time so a reloaded file applies from the next upload; tests pin them.</summary>
     internal HydroShift2Switches Switches
     {
-        get => _switchesOverride ?? HydroShift2Switches.Current;
+        get => _switchesOverride ?? SwitchSource();
         set => _switchesOverride = value;
     }
     private long _ringHoldUntil;
@@ -403,7 +406,10 @@ public sealed class HydroShift2Aio : BackgroundService
                 while (!next.IsCompleted && RepeatDueInMs(Environment.TickCount64, out var repeatAt) is { } due && repeatAt != earlyFor)
                 {
                     // A copy due between ticks gets its own wake, once, so it is not up to a tick late.
-                    if (await Task.WhenAny(next, Task.Delay(TimeSpan.FromMilliseconds(due + 1), stoppingToken)).ConfigureAwait(false) == next)
+                    using var wake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                    var won = await Task.WhenAny(next, Task.Delay(TimeSpan.FromMilliseconds(due + 1), wake.Token)).ConfigureAwait(false);
+                    wake.Cancel();
+                    if (won == next || stoppingToken.IsCancellationRequested)
                     {
                         break;
                     }
@@ -433,9 +439,21 @@ public sealed class HydroShift2Aio : BackgroundService
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(SwitchPollMs));
         try
         {
+            var failureLogged = false;
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
             {
-                HydroShift2Switches.Watcher.Poll();
+                try
+                {
+                    HydroShift2Switches.Watcher.Poll();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    if (!failureLogged)
+                    {
+                        failureLogged = true;
+                        ServiceLog.Warn($"[{HydroShift2LcdDriver.Id}] switch file poll failed: {ex.Message}");
+                    }
+                }
             }
         }
         catch (OperationCanceledException)
@@ -776,10 +794,11 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         var sent = false;
         var attempted = false;
+        var switches = Switches;
         var started = TickClock();
         try
         {
-            sent = _hub.Exchange(pipe => { attempted = true; return _driver.PushRing(pipe, ring, frames, interval, leds); }, false);
+            sent = _hub.Exchange(pipe => { attempted = true; return _driver.PushRing(pipe, ring, frames, interval, leds, switches); }, false);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException)
         {
@@ -793,7 +812,7 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         _ringRefusedLogged = false;
         var latency = TickClock() - started;
-        var fingerprint = attempted ? SafeFingerprint(frames, interval) : string.Empty;
+        var fingerprint = attempted ? SafeFingerprint(frames, interval, switches) : string.Empty;
         if (sent)
         {
             lock (_lock)
@@ -890,11 +909,11 @@ public sealed class HydroShift2Aio : BackgroundService
     private string LcdNote() =>
         $", ended {DateTime.UtcNow:HH:mm:ss.fff}Z, lcd idle before {(_driver.LastRingLcdIdleMs is { } idle ? idle + " ms" : "n/a")}, waited {_driver.LastRingLcdWaitedMs} ms";
 
-    private string SafeFingerprint(int frames, byte interval)
+    private string SafeFingerprint(int frames, byte interval, HydroShift2Switches switches)
     {
         try
         {
-            return Fingerprint(_driver.LastRingUpload, frames, interval, Switches);
+            return Fingerprint(_driver.LastRingUpload, frames, interval, switches);
         }
         catch (Exception ex)
         {
