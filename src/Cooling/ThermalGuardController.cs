@@ -73,6 +73,8 @@ public sealed class ThermalGuardController
 {
     private const long CpuInfoRefreshMs = 5000;
     private const long WatchdogHotStallMs = 10_000;
+    /// <summary>The longest the curve engine can go without completing a tick before the watchdog calls it stalled.</summary>
+    public const long EngineStallLimitMs = WatchdogHotStallMs;
     // A cool stall is left alone until the last temperature reading is too old to trust.
     private const long WatchdogStaleStallMs = 2 * 60_000;
     // Stalls this many times within the window mean the engine cannot be trusted with the fans.

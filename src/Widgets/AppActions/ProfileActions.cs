@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Helper;
 using Nexus.Service.Models.Widgets;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
@@ -35,7 +36,7 @@ public static class ProfileActions
             return Task.FromResult<JsonElement?>(ToElement(dto, AppJsonContext.Default.AppProfilesDto));
         });
 
-        registry.Register("profiles.switch", (services, args, ct) =>
+        registry.Register("profiles.switch", (services, args, _) =>
         {
             var id = Str(args, "id");
             if (string.IsNullOrEmpty(id))
@@ -51,7 +52,7 @@ public static class ProfileActions
             // Queued, not awaited: the follow-up runs inside the finished request and must not hold its connection.
             services.GetRequiredService<AppDispatchFollowUp>().Add(() =>
             {
-                _ = switcher.Request(appId, id!);
+                switcher.Request(appId, id!).ObserveFaults();
                 return Task.CompletedTask;
             });
             return Task.FromResult<JsonElement?>(Ack(true, applied: id));

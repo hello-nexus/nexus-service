@@ -153,4 +153,16 @@ public sealed class ProfileActionsTests : IDisposable
         Assert.False(list!.Value.TryGetProperty("switchError", out _));
         Assert.Equal(_second, list.Value.GetProperty("activeId").GetString());
     }
+
+    [Fact]
+    public async Task A_successful_switch_to_the_profile_already_active_clears_that_apps_error()
+    {
+        await _switcher.Request("app", "deleted-meanwhile");
+        Assert.NotNull(_switcher.LastErrorFor("app"));
+
+        // No change of profile happens, so no change event does either.
+        await _switcher.Request("app", _first);
+
+        Assert.Null(_switcher.LastErrorFor("app"));
+    }
 }
