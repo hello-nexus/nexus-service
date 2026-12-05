@@ -263,6 +263,9 @@ public sealed class NexusSettings : System.Text.Json.Serialization.IJsonOnDeseri
 /// <summary>Hosts (net.fetch entries) the user approved for one Wingman-authored widget, and the standing key grant of any local app.</summary>
 public sealed class WingmanWidgetApprovalRecord
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public List<string> Hosts { get; set; } = new();
 
     /// <summary>The user chose "always allow" for this local app's key presses and typed text, so they run without a dialog until revoked.</summary>

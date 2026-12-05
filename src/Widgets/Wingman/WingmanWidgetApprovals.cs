@@ -162,7 +162,10 @@ public sealed class WingmanWidgetApprovals
                 s.WingmanWidgetApprovals[id] = record;
             }
             change(record);
-            if (record.Hosts.Count == 0 && !record.StandingInput) s.WingmanWidgetApprovals.Remove(id);
+            if (record.Hosts.Count == 0 && !record.StandingInput && record.ExtensionData is not { Count: > 0 })
+            {
+                s.WingmanWidgetApprovals.Remove(id);
+            }
         });
 
     private static List<string> Distinct(IEnumerable<string> source, Func<string, string> normalize) =>
