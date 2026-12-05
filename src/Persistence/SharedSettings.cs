@@ -39,6 +39,20 @@ public sealed class ThemeSettings
 
 public sealed class MonitoringSettings
 {
+    internal MonitoringSettings ShallowClone() => (MonitoringSettings)MemberwiseClone();
+
+    /// <summary>Takes the machine-level fields (tray and status icon toggles, SMART polling, live drive activity) from <paramref name="machine"/>; the rest is per-profile view state.</summary>
+    internal MonitoringSettings WithMachineFieldsFrom(MonitoringSettings machine)
+    {
+        ShowMacStatusBarIcon = machine.ShowMacStatusBarIcon;
+        ShowWindowsTrayIcon = machine.ShowWindowsTrayIcon;
+        SmartPollSeconds = machine.SmartPollSeconds;
+        SmartPollDefaultSeconds = machine.SmartPollDefaultSeconds;
+        SmartPollPerDrive = machine.SmartPollPerDrive;
+        LiveDriveActivity = machine.LiveDriveActivity;
+        return this;
+    }
+
     public bool ShowMacStatusBarIcon { get; set; } = true;
     public bool ShowWindowsTrayIcon { get; set; } = true;
     /// <summary>IDs of sections collapsed on the Monitoring "Detailed" tab. Empty list = every section expanded. The SPA writes the full list on every toggle so the persisted state matches the current UI exactly.</summary>

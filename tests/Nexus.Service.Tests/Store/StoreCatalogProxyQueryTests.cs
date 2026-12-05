@@ -49,6 +49,12 @@ public sealed class StoreCatalogProxyQueryTests
     }
 
     [Fact]
+    public void The_csproj_dev_stamp_reports_no_version()
+    {
+        Assert.Equal("", StoreCatalogProxy.ClientVersion(null, Nexus.Service.Tests.Update.DevBuildStampTests.DevStamp()));
+    }
+
+    [Fact]
     public void A_named_version_is_kept()
     {
         Assert.Equal("3.1.12", StoreCatalogProxy.ClientVersion("3.1.12", "v3.1.10"));

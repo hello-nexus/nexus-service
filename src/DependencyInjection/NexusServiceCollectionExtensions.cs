@@ -2777,6 +2777,42 @@ public static class NexusServiceCollectionExtensions
         }
         services.AddSingleton<Nexus.Service.Benchmarks.BenchmarkRunner>();
         services.AddSingleton<ProfileManager>();
+#if WINDOWS
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource, Nexus.Service.Profiles.Sessions.WindowsActiveSessionUserSource>();
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IAccountDirectory, Nexus.Service.Profiles.Sessions.WindowsAccountDirectory>();
+#else
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource, Nexus.Service.Profiles.Sessions.NullActiveSessionUserSource>();
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.IAccountDirectory, Nexus.Service.Profiles.Sessions.NullAccountDirectory>();
+#endif
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
+        services.AddSingleton(_ => new Nexus.Service.Profiles.Sessions.SessionUserDirectory(sessionId =>
+        {
+#if WINDOWS
+            if (OperatingSystem.IsWindows() && Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser((uint)sessionId) is { } u)
+            {
+                return new Nexus.Service.Profiles.Sessions.SessionUser(u.Sid, u.DisplayName, u.IsAdmin);
+            }
+#endif
+            return null;
+        }));
+        services.AddSingleton(sp =>
+        {
+            var hub = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();
+            return new Nexus.Service.Profiles.Sessions.ProfileSessionFollower(
+                sp.GetRequiredService<IConfigStore>(),
+                sp.GetRequiredService<ProfileManager>(),
+                sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>(),
+                () =>
+                {
+                    Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(hub);
+                    Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
+                    Nexus.Service.Sockets.PanelTopics.BroadcastCooling(hub);
+                },
+                () => Nexus.Service.Sockets.PanelTopics.BroadcastPrefs(hub),
+                TimeSpan.FromMilliseconds(750));
+        });
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSessionFollower>());
+        services.AddSingleton<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>();
         services.AddSingleton<Nexus.Service.Media.MediaLibrary>();
         services.AddSingleton<Nexus.Service.Panel.PanelBgLibrary>();
         services.AddSingleton<Nexus.Service.Panel.PanelDeviceRemover>();

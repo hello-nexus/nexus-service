@@ -488,6 +488,14 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Activity.ItunesSearchResult))]
 [JsonSerializable(typeof(Nexus.Service.Activity.ItunesSearchResult[]))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.ListProfilesResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.ProfileAssignmentDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.SessionUserDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.SessionAccountDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.SessionAccountsResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.SetAssignmentBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.AssignedToDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.ProfileAssignedToOtherResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.UserAlreadyAssignedResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.ProfileResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.SwitchProfileResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.CreateProfileBody))]
@@ -1056,6 +1064,7 @@ namespace Nexus.Service.Serialization;
 // because Nexus.Service.Helper.Domains is absent there.
 // Lifecycle
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperShutdownPayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperResyncPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.OverlayPrefsChangedPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ServiceRequestStopPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.LockInputWatchPayload))]
