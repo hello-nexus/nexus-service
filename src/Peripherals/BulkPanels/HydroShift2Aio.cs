@@ -23,10 +23,18 @@ public sealed class HydroShift2Aio : BackgroundService
     private const int PumpFanResendMs = 3600;
 
     /// <summary>
-    /// Gap between a user's or a loop's changed ring uploads: L-Connect sends changed uploads as little as this far apart (captured).
-    /// Each upload still stalls the glass's frame acks for its own answer time, which the vendor accepts at this pace.
+    /// The firmware acks nothing else while it applies a ring upload, so each upload hitches the glass for its own answer time
+    /// (measured). Gap between changed still uploads: L-Connect sent stills as little as this far apart (captured), each hitching the
+    /// glass for about a sixth of a second.
     /// </summary>
     private const int RingMinIntervalMs = 500;
+
+    /// <summary>
+    /// A loop upload is far larger than a still and takes several times as long to answer, so it is not held to the still cadence:
+    /// the next one waits this many times its own answer latency (at least <see cref="RingMinIntervalMs"/>), which keeps loop uploads
+    /// hitching the glass for about a quarter of the time at most. The latest loop always goes out when the wait ends.
+    /// </summary>
+    private const int LoopGateLatencyFactor = 3;
 
     /// <summary>
     /// Gap between uploads that follow a live source with no configuration change. Nothing captured from the vendor sustains an
@@ -34,7 +42,11 @@ public sealed class HydroShift2Aio : BackgroundService
     /// </summary>
     private const int RingStreamMinIntervalMs = 2000;
 
-    /// <summary>L-Connect sends each upload a second time this long after the first, identical (captured); one copy was seen not to show.</summary>
+    /// <summary>
+    /// L-Connect re-sent identical stills this far apart, one to five extra times, though not every still (captured). A customer's
+    /// report of a still the cooler answered but did not show is the reason Nexus sends each still a second time. A loop is never repeated:
+    /// the vendor sent its only loop once, and a copy would restart the animation.
+    /// </summary>
     private const int RingRepeatMs = 500;
 
     /// <summary>
@@ -84,6 +96,23 @@ public sealed class HydroShift2Aio : BackgroundService
 
     /// <summary>Where answered ring uploads are logged; tests own it.</summary>
     internal Action<string> UploadLog { get; set; } = message => ServiceLog.Info(message);
+
+    /// <summary>Millisecond clock the answer latency is measured with; tests replace it.</summary>
+    internal Func<long> TickClock { get; set; } = () => Environment.TickCount64;
+
+    /// <summary>
+    /// Where a loop of this shape is in the unit's playback: the frame of the loop as the writer built it (before any rotation) that
+    /// the unit was showing at <paramref name="at"/>, and the time the answered upload started playing. False when the last answered upload was another shape.
+    /// </summary>
+    internal bool TryGetLoopPhase(int frames, int leds, byte interval, out int firstFrame, out long at)
+    {
+        lock (_lock)
+        {
+            firstFrame = _answeredFirst;
+            at = _answeredAt;
+            return _answeredAt != 0 && _answeredFrames == frames && _answeredLeds == leds && _answeredInterval == interval;
+        }
+    }
 
     /// <summary>Where the second copy of an upload is logged; tests own it.</summary>
     internal Action<string> RepeatLog { get; set; } = message => ServiceLog.Info(message);
@@ -136,6 +165,8 @@ public sealed class HydroShift2Aio : BackgroundService
     private int _answeredFrames;
     private int _answeredLeds;
     private byte _answeredInterval;
+    private int _answeredFirst;
+    private long _loopGateUntil;
     private long _attachedAt;
     private long _attachMark;
 
@@ -367,6 +398,7 @@ public sealed class HydroShift2Aio : BackgroundService
             _ringResendAt = 0;
             _repeatAt = 0;
             _answeredAt = 0;
+            _loopGateUntil = 0;
             _ownScreen = null;
             _attachedAt = 0;
             // A reconnect reads the unit again, even while the dongle owns it and OnDisconnected is skipped.
@@ -511,6 +543,7 @@ public sealed class HydroShift2Aio : BackgroundService
             ReleaseUploadLog(now);
             _repeatAt = 0;
             _answeredAt = 0;
+            _loopGateUntil = 0;
             _wirelessHeld = true;
             return;
         }
@@ -597,7 +630,7 @@ public sealed class HydroShift2Aio : BackgroundService
             else
             {
                 var gate = _ringStill && _ringFresh && !_ringUserChange ? RingStreamMinIntervalMs : RingMinIntervalMs;
-                if (_ring is null || now - _lastRingAt < gate || now < _ringHoldUntil
+                if (_ring is null || now - _lastRingAt < gate || now < _ringHoldUntil || (!_ringStill && now < _loopGateUntil)
                     || (now < _ringBackoffUntil && !(_ringFresh && _ringBypassLeft)))
                 {
                     return;
@@ -638,13 +671,16 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         _lastRingAt = now;
         var ring = repeating ? source : still ? ExpandStill(source) : source;
+        var first = 0;
         if (keepPhase && frames > 1 && _answeredAt != 0 && _answeredFrames == frames && _answeredLeds == leds && _answeredInterval == interval)
         {
-            ring = RotateLoop(ring, frames, leds * 3, LoopFrameAt(now - _answeredAt, interval, frames));
+            // The unit plays the answered upload, itself rotated by its own start, so the new base loop continues from both.
+            first = (_answeredFirst + LoopFrameAt(now - _answeredAt, interval, frames)) % frames;
+            ring = RotateLoop(ring, frames, leds * 3, first);
         }
         var sent = false;
         var attempted = false;
-        var started = Environment.TickCount64;
+        var started = TickClock();
         try
         {
             sent = _hub.Exchange(pipe => { attempted = true; return _driver.PushRing(pipe, ring, frames, interval, leds); }, false);
@@ -660,13 +696,21 @@ public sealed class HydroShift2Aio : BackgroundService
             return;
         }
         _ringRefusedLogged = false;
-        var latency = Environment.TickCount64 - started;
+        var latency = TickClock() - started;
         if (sent)
         {
-            _answeredAt = now + latency;
-            _answeredFrames = frames;
-            _answeredLeds = leds;
-            _answeredInterval = interval;
+            lock (_lock)
+            {
+                _answeredAt = now + latency;
+                _answeredFrames = frames;
+                _answeredLeds = leds;
+                _answeredInterval = interval;
+                _answeredFirst = first;
+            }
+            if (!still && !repeating)
+            {
+                _loopGateUntil = _answeredAt + Math.Max(RingMinIntervalMs, LoopGateLatencyFactor * latency);
+            }
             if (repeating)
             {
                 RepeatLog($"[{HydroShift2LcdDriver.Id}] " + DescribeUpload(ring, frames, leds, interval, latency, _driver.LastRingCompressedBytes, _driver.LastRingReplyStatus, repeat: true));
@@ -675,8 +719,8 @@ public sealed class HydroShift2Aio : BackgroundService
                 return;
             }
             _lastStillUploadAt = still ? now : 0;
-            // A live source replaces its own frame within moments, so only an upload that has to stay on the glass is sent twice.
-            if (!streaming)
+            // A live source replaces its own frame within moments, and a loop must not restart, so only a still that has to stay on the glass is sent twice.
+            if (!streaming && still)
             {
                 _repeatBuffer = ring;
                 _repeatFrames = frames;
@@ -805,6 +849,7 @@ public sealed class HydroShift2Aio : BackgroundService
         }
         _repeatAt = 0;
         _answeredAt = 0;
+        _loopGateUntil = 0;
         _lastParamsAt = 0;
         _lastPumpFanAt = 0;
         _lastRingAt = 0;

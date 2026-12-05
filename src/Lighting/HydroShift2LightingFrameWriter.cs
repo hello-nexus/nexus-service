@@ -484,6 +484,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             _loopLive = scaled.Driven;
             _loopLivePlain = scaled.Plain;
             _loopLiveCount = scaled.Count;
+            _loopLiveLeds = total;
+            _loopLiveInterval = scaled.Interval;
             _loopLiveFrameMs = scaled.Interval * HydroShift2Protocol.RingTickMs;
             _loopLiveStartMs = LoopPhaseStart(queued, hadLoop, _loopLiveStartMs, Environment.TickCount64);
             _loopBlocks = loopBlocks.ToArray();
@@ -560,6 +562,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         _loopLive = scaled.Driven;
         _loopLivePlain = scaled.Plain;
         _loopLiveCount = scaled.Count;
+        _loopLiveLeds = total;
+        _loopLiveInterval = scaled.Interval;
         _loopLiveFrameMs = scaled.Interval * HydroShift2Protocol.RingTickMs;
     }
 
@@ -579,7 +583,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
         if (unscaled)
         {
-            return full;
+            // Send fills held zones into the array it is given, which must never be the cached loop.
+            return ((byte[])full.Upload.Clone(), full.Count, full.Interval, full.Driven, full.Plain);
         }
         var frameBytes = total * 3;
         var upload = (byte[])full.Upload.Clone();
@@ -614,6 +619,8 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
     private byte[]? _loopLive;
     private byte[]? _loopLivePlain;
     private int _loopLiveCount;
+    private int _loopLiveLeds;
+    private byte _loopLiveInterval;
     private double _loopLiveFrameMs;
     private long _loopLiveStartMs;
 
@@ -695,7 +702,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
         try
         {
-            var elapsed = Environment.TickCount64 - _loopLiveStartMs;
+            var elapsed = PreviewElapsedMs(Environment.TickCount64);
             foreach (var block in playing)
             {
                 ReportLoopFrame(_engine.Live, block.Id, frames, _loopLivePlain, _loopLiveCount, _loopLiveFrameMs, elapsed, block.Offset, block.Leds);
@@ -712,6 +719,15 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
             }
         }
     }
+
+    /// <summary>
+    /// Time into the loop as the writer built it, for the preview: from where the unit has actually reached once it has answered a loop of this shape,
+    /// which carries the rotation of every brightness re-upload, else from when the loop was queued.
+    /// </summary>
+    internal long PreviewElapsedMs(long now) =>
+        _aio.TryGetLoopPhase(_loopLiveCount, _loopLiveLeds, _loopLiveInterval, out var first, out var at)
+            ? (long)(first * _loopLiveFrameMs) + Math.Max(0, now - at)
+            : now - _loopLiveStartMs;
 
     /// <summary>Reports the loop frame playing at <paramref name="elapsedMs"/> for the zone at <paramref name="offsetLeds"/> (the whole frame when <paramref name="blockLeds"/> is 0).</summary>
     internal static void ReportLoopFrame(LiveLedSink live, string id, byte[] frames, byte[]? plainFrames, int count, double frameMs, long elapsedMs, int offsetLeds = 0, int blockLeds = 0)

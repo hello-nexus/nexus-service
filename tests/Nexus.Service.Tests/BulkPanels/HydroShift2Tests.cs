@@ -2172,6 +2172,147 @@ public class HydroShift2Tests : IDisposable
         Assert.Contains("first LED ring #00FF00", lines[1]);
     }
 
+    [Fact]
+    public void A_loop_is_never_repeated()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        aio.SetRingAnimation(LoopOf(4), 4, 80);
+
+        Run(aio, 10_100, 60_000);
+
+        Assert.Equal(1, Pushes(pipe));
+    }
+
+    [Fact]
+    public void Consecutive_phase_keeping_loops_continue_from_the_rotation_of_the_one_the_unit_is_playing()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        aio.SetRingAnimation(LoopOf(4), 4, 80);
+        aio.Tick(10_100);
+
+        // 575 ms is mid frame 11 of a four frame loop of 50 ms frames, so each step advances three frames.
+        var now = 10_100L;
+        var expected = new[] { 3, 2, 1 };
+        for (var i = 0; i < expected.Length; i++)
+        {
+            var next = LoopOf(4, shift: i + 1);
+            aio.SetRingAnimation(next, 4, 80, keepPhase: true);
+            now += 575;
+            aio.Tick(now);
+
+            var rotated = next.Skip(expected[i] * 72).Concat(next.Take(expected[i] * 72)).ToArray();
+            Assert.Equal(rotated, DecodeUpload(Uploads(pipe)[i + 1]).Frames);
+        }
+        Assert.True(aio.TryGetLoopPhase(4, 24, 80, out var first, out _));
+        Assert.Equal(1, first);
+    }
+
+    [Fact]
+    public void A_loop_drag_keeps_the_display_stalled_a_quarter_of_the_time_at_most_and_always_sends_the_final_level()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        long clock = 0;
+        aio.TickClock = () => clock += 200;
+        var times = new List<long>();
+        var now = 10_100L;
+        for (var i = 0; i < 100; i++)
+        {
+            aio.SetRingAnimation(LoopOf(4, shift: i), 4, 80);
+            var before = Pushes(pipe);
+            aio.Tick(now);
+            if (Pushes(pipe) != before)
+            {
+                times.Add(now);
+            }
+            now += 100;
+        }
+        var last = LoopOf(4, shift: 99);
+        aio.SetRingAnimation(last, 4, 80);
+        for (var end = now + 5_000; now < end; now += 100)
+        {
+            aio.Tick(now);
+        }
+
+        // Each answer took 200 ms, so the next loop waits three times that after the answer.
+        var gaps = times.Zip(times.Skip(1), (a, b) => b - a);
+        Assert.All(gaps, g => Assert.True(g >= 800, $"gap {g}"));
+        Assert.Equal(last, DecodeUpload(Uploads(pipe)[^1]).Frames);
+    }
+
+    [Fact]
+    public void A_still_is_not_held_by_the_loop_gate()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+        long clock = 0;
+        aio.TickClock = () => clock += 400;
+        aio.SetRingAnimation(LoopOf(4), 4, 80);
+        aio.Tick(10_100);
+
+        aio.SetRing(Solid(0, 255, 0));
+        aio.Tick(10_600);
+
+        Assert.Equal(2, Pushes(pipe));
+    }
+
+    [Fact]
+    public async Task Consecutive_brightness_changes_on_a_rendered_loop_stay_in_phase_and_the_preview_follows()
+    {
+        using var rig = new LiveRig(this, rolling: true);
+        await rig.Until(() => rig.Engine.CanRenderAhead(rig.Ids));
+        rig.Writer.RunTick();
+        rig.ClockMs += Nexus.Service.Lighting.HydroShift2LightingFrameWriter.LoopSettleMs + 1;
+        await rig.PumpUntil(() => Pushes(rig.Pipe) > 0);
+        var first = DecodeUpload(Uploads(rig.Pipe)[0]);
+        var frameBytes = first.Leds * 3;
+        var frameMs = first.Interval * HydroShift2Protocol.RingTickMs;
+        var rotation = 0;
+        var at = rig.Now;
+
+        foreach (var (level, index) in new[] { (0.5f, 1), (0.4f, 2), (0.3f, 3) })
+        {
+            rig.Settings.Lighting.GlobalBrightness = level;
+            rig.Writer.RunTick();
+            at += 925;
+            rig.Aio.Tick(at);
+            rotation = (rotation + HydroShift2Aio.LoopFrameAt(925, (byte)first.Interval, first.Count)) % first.Count;
+
+            var next = DecodeUpload(Uploads(rig.Pipe)[index]);
+            for (int f = 0; f < next.Count; f++)
+            {
+                var source = first.Frames.AsSpan(((f + rotation) % first.Count) * frameBytes, frameBytes);
+                for (int i = 0; i < frameBytes; i++)
+                {
+                    Assert.Equal((byte)((source[i] * level) + 0.5), next.Frames[(f * frameBytes) + i]);
+                }
+            }
+        }
+
+        // The preview reads the same unrotated loop, at the frame the unit has reached.
+        var elapsed = rig.Writer.PreviewElapsedMs(at + 250);
+        Assert.InRange(elapsed - (long)((rotation * frameMs) + 250), -20, 20);
+    }
+
+    [Fact]
+    public async Task The_loop_handed_to_the_uploader_is_never_the_cached_one()
+    {
+        using var rig = new LiveRig(this);
+        var blocks = Nexus.Service.Lighting.HydroShift2LightingFrameWriter.BlocksFor(_ => true, out var total);
+        await rig.ShowShade(100);
+        var devices = rig.Engine.Devices;
+        var sources = blocks.Select(b => new Nexus.Service.Lighting.HydroShift2LightingFrameWriter.LoopSource(
+            b.Id, b.Offset, b.Leds, new List<byte[]> { devices.First(d => d.Id == b.Id).LedBytes.ToArray() })).ToArray();
+        var built = Nexus.Service.Lighting.HydroShift2LightingFrameWriter.BuildLoop(rig.Settings, sources, total, new Nexus.Service.Lighting.MasterLevel(1f, false));
+
+        var sent = Nexus.Service.Lighting.HydroShift2LightingFrameWriter.ApplyMaster(rig.Settings, built, total, blocks, new Nexus.Service.Lighting.MasterLevel(1f, false));
+
+        Assert.NotSame(built.Upload, sent.Upload);
+        Assert.Equal(built.Upload, sent.Upload);
+    }
+
     private sealed class FirmwarePipe : IBulkUsbPipe
     {
         public List<byte[]> Writes { get; } = new();
