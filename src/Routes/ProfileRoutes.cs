@@ -20,31 +20,28 @@ namespace Nexus.Service.Routes;
 public static class ProfileRoutes
 {
     /// <summary>Logins (SIDs, account names) are for the desktop app only; relayed and panel or phone sessions never see them.</summary>
-    internal static ListProfilesResponse BuildList(ProfileManager pm, ProfileAssignmentService assignments, bool isDesktop, IConfigStore? store = null)
+    internal static ListProfilesResponse BuildList(ProfileManager pm, ProfileAssignmentService assignments, bool isDesktop, IConfigStore store)
     {
-        if (store is not null)
+        // One snapshot, so the pending marker and the account it names always agree.
+        var auth = store.Load().Auth;
+        var pending = CloudLibraryOwnership.PendingAccount(auth);
+        var swapPending = CloudLibraryOwnership.SwapPending(store);
+        if (pending is not null || swapPending)
         {
-            // One snapshot, so the pending marker and the account it names always agree.
-            var auth = store.Load().Auth;
-            var pending = CloudLibraryOwnership.PendingAccount(auth);
-            var swapPending = CloudLibraryOwnership.SwapPending(store);
-            if (pending is not null || swapPending)
+            // Nothing of the library is listed while it is hidden: no profiles, and no assignments naming their ids.
+            var hidden = new ListProfilesResponse { LibraryDecisionAccountId = pending, LibraryRestorePending = swapPending, ForAccountId = auth?.ActiveCloudAccountId };
+            if (isDesktop)
             {
-                // Nothing of the library is listed while it is hidden: no profiles, and no assignments naming their ids.
-                var hidden = new ListProfilesResponse { LibraryDecisionAccountId = pending, LibraryRestorePending = swapPending, ForAccountId = auth?.ActiveCloudAccountId };
-                if (isDesktop)
-                {
-                    hidden.Session = assignments.SessionDto();
-                }
-                return hidden;
+                hidden.Session = assignments.SessionDto();
             }
+            return hidden;
         }
         var manifest = pm.GetManifest();
         var list = new ListProfilesResponse
         {
             Profiles = manifest.Profiles,
             ActiveId = manifest.ActiveProfileId,
-            ForAccountId = store?.Load().Auth?.ActiveCloudAccountId,
+            ForAccountId = auth?.ActiveCloudAccountId,
         };
         if (isDesktop)
         {
@@ -144,6 +141,8 @@ public static class ProfileRoutes
         {
             try
             {
+                // Before the guard: a hidden library must not even say whose profile an id is.
+                pm.EnsureNotHeld();
                 var decision = guard.Authorize(id);
                 if (!decision.Allowed)
                 {

@@ -196,6 +196,41 @@ public sealed class LibraryDecisionRoutesTests : IDisposable
         Assert.DoesNotContain(id, hidden.ToString());
     }
 
+    private sealed class OtherUserSource : Nexus.Service.Profiles.Sessions.IActiveSessionUserSource
+    {
+        public bool Supported => true;
+        public Nexus.Service.Profiles.Sessions.SessionUser? Current { get; } = new("S-1-5-21-1-1002", "other", false);
+        public event Action<Nexus.Service.Profiles.Sessions.SessionUser?>? Changed { add { } remove { } }
+        public void Refresh() { }
+    }
+
+    [Fact]
+    public async Task A_switch_to_an_assigned_profile_names_no_owner_while_the_library_is_hidden()
+    {
+        using var factory = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.AddSingleton<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>(new OtherUserSource())));
+        factory.Services.GetRequiredService<ProfileManager>().Initialize();
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", factory.Services.GetRequiredService<TokenService>().Token);
+        var store = factory.Services.GetRequiredService<IConfigStore>();
+        var other = factory.Services.GetRequiredService<ProfileManager>().CreateProfile("Owned").Id;
+        store.Update(s => s.ProfileAssignments.Add(new ProfileAssignment { UserId = "S-1-5-21-1-1001", ProfileId = other, DisplayName = "std-owner" }));
+        var visible = await client.PostAsync($"/profiles/{other}/switch", null);
+        store.Update(s =>
+        {
+            s.Auth ??= new AuthSettings();
+            s.Auth.LibraryOwnerAccountId = "acct-b";
+            s.Auth.ActiveCloudAccountId = "acct-a";
+        });
+
+        var hidden = await client.PostAsync($"/profiles/{other}/switch", null);
+
+        Assert.Equal(HttpStatusCode.Forbidden, visible.StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, hidden.StatusCode);
+        Assert.DoesNotContain("std-owner", await hidden.Content.ReadAsStringAsync());
+        Assert.DoesNotContain("S-1-5-21-1-1001", await hidden.Content.ReadAsStringAsync());
+    }
+
     [Fact]
     public async Task The_library_is_listed_again_once_the_active_account_owns_it()
     {

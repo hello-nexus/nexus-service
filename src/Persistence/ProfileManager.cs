@@ -826,10 +826,13 @@ public sealed partial class ProfileManager : IDisposable
         var path = ProfileFilePath(profileId);
         try
         {
-            if (File.Exists(path) && TolerantJson.Parse(File.ReadAllText(path), PersistenceJsonContext.Default.NexusSettings) is null)
+            if (File.Exists(path))
             {
-                File.Move(path, path + ".corrupt", overwrite: true);
-                ServiceLog.Warn($"[profiles] the owner's profile file was not readable; kept at {path}.corrupt and rewritten from the hold snapshot");
+                var text = File.ReadAllText(path);
+                if (TolerantJson.Parse(text, PersistenceJsonContext.Default.NexusSettings) is null)
+                {
+                    SetAsideUnreadable(path, text);
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -841,16 +844,28 @@ public sealed partial class ProfileManager : IDisposable
     private NexusSettings ReadOwnerFileOrQuarantine(string profileId)
     {
         ServiceLog.Error("[profiles] no usable hold snapshot, restoring the owner's profile from its file");
-        try
+        var path = ProfileFilePath(profileId);
+        // A file that cannot be opened throws, so the hold is retried; a file with some bad sections is readable and keeps what did read.
+        var text = File.Exists(path) ? File.ReadAllText(path) : null;
+        if (text is null)
         {
-            return ReadProfileFileOrThrow(profileId) ?? new NexusSettings();
-        }
-        catch (Exception ex) when (ex is not (IOException or UnauthorizedAccessException))
-        {
-            var path = ProfileFilePath(profileId);
-            File.Move(path, path + ".corrupt", overwrite: true);
-            ServiceLog.Warn($"[profiles] the owner's profile could not be read ({ex.GetType().Name}); kept at {path}.corrupt and restoring defaults");
             return new NexusSettings();
+        }
+        if (TryReadProfile(path, out _) == ProfileRead.Ok && ReadProfileFile(profileId) is { } data)
+        {
+            return data;
+        }
+        SetAsideUnreadable(path, text);
+        return new NexusSettings();
+    }
+
+    /// <summary>Keeps a stamped copy of a file that is not a JSON object (never replacing an earlier copy) and only then removes it, so a rewrite can take its place.</summary>
+    private static void SetAsideUnreadable(string path, string text)
+    {
+        if (LoadProblems.KeepCopy(path, text) is { } kept)
+        {
+            File.Delete(path);
+            ServiceLog.Warn($"[profiles] {Path.GetFileName(path)} was not readable; kept at {kept} and restoring from the hold snapshot or defaults");
         }
     }
 

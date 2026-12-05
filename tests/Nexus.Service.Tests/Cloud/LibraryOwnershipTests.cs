@@ -1403,7 +1403,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
         Assert.Equal(saved, SavedBrightness(file));
         // The unreadable original is kept aside; the restored state replaces it.
-        Assert.True(File.Exists(file + ".corrupt"));
+        Assert.Single(Directory.GetFiles(_tempDir, Path.GetFileName(file) + ".corrupt-*"));
         Assert.Equal(otherBefore, File.ReadAllText(other));
         Assert.Empty(Sidecars(_tempDir));
     }
@@ -1430,8 +1430,54 @@ public sealed class LibraryOwnershipTests : IDisposable
         await accounts2.LogoutAsync("acct-a", CancellationToken.None);
 
         Assert.Null(profiles2.HeldFor);
-        Assert.True(File.Exists(file + ".corrupt"));
+        Assert.Single(Directory.GetFiles(_tempDir, Path.GetFileName(file) + ".corrupt-*"));
         Assert.Equal(new NexusSettings().Lighting.GlobalBrightness, store2.Load().Lighting.GlobalBrightness);
+    }
+
+    [Fact]
+    public async Task A_marker_with_no_usable_snapshot_keeps_the_good_sections_of_a_partly_readable_owner_file()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        await LoginAsync("acct-a");
+        _store.FlushNow();
+        foreach (var sidecar in Sidecars(_tempDir))
+        {
+            File.Delete(sidecar);
+        }
+        // One section has the wrong shape; the rest is a good profile.
+        File.WriteAllText(file, "{\"lighting\":{\"globalBrightness\":0.31},\"cooling\":\"bad\"}");
+
+        var (store2, profiles2, accounts2, sync2) = Restart();
+        using var _ = store2;
+        using var __ = profiles2;
+        using var ___ = sync2;
+        await accounts2.LogoutAsync("acct-a", CancellationToken.None);
+
+        Assert.Null(profiles2.HeldFor);
+        profiles2.FlushIfDirty();
+        // Read with its good sections, not replaced by defaults (the loader's own audit copy of the bad section is its business).
+        Assert.Equal(0.31f, store2.Load().Lighting.GlobalBrightness);
+        Assert.Equal(0.31f, SavedBrightness(file));
+    }
+
+    [Fact]
+    public async Task A_second_unreadable_owner_file_never_replaces_the_copy_kept_of_the_first()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+
+        await LoginAsync("acct-a");
+        File.WriteAllText(file, "{ first bad");
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+        await LoginAsync("acct-a");
+        File.WriteAllText(file, "{ second bad");
+        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+
+        var copies = Directory.GetFiles(_tempDir, Path.GetFileName(file) + ".corrupt-*").Select(File.ReadAllText).OrderBy(t => t).ToList();
+        Assert.Equal(new[] { "{ first bad", "{ second bad" }, copies);
     }
 
     [Fact]
