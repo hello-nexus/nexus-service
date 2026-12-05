@@ -10,9 +10,11 @@ namespace Nexus.Service.Panel;
 /// Diagnostic trail for HTTP requests arriving over the Q-series reverse tunnel, so a bundle
 /// shows whether the panel WebView ever requests its page and what fails. Logs method, the
 /// matched route template (never the concrete path, which can carry a bearer token, nor the
-/// query string), status and duration: no headers, tokens or bodies. The first
+/// query string), status, duration and a client class derived from the User-Agent and qshell's
+/// build header; no raw header values, tokens or bodies. The first
 /// <see cref="Budget"/> requests after each <see cref="Rearm"/> are logged one per line, then
 /// a rate-limited summary line replaces them.
+/// During a run of 401s the budget is set aside: each request kind's first occurrence is logged, the rest summarized.
 /// </summary>
 public sealed class TunnelRequestLog
 {
@@ -80,6 +82,8 @@ public sealed class TunnelRequestLog
         public string LastRequest = "";
         public readonly HashSet<string> Seen = new(StringComparer.Ordinal);
         public readonly Dictionary<string, int> Repeats = new(StringComparer.Ordinal);
+        /// <summary>Requests of kinds past <see cref="RunKeyCap"/>; one counter, so memory and the summary stay bounded.</summary>
+        public int Other;
     }
 
     private UnauthorizedRun? _run;
@@ -95,7 +99,7 @@ public sealed class TunnelRequestLog
     /// </summary>
     public void Record(string method, string path, int status, long? durationMs, string client = "", bool authenticated = false)
     {
-        var lines = new List<string>(2);
+        // Written under the lock so lines from concurrent requests keep their order.
         lock (_gate)
         {
             var now = _clock();
@@ -103,41 +107,43 @@ public sealed class TunnelRequestLog
             var request = $"{Sanitize(method)} {Sanitize(path)}";
             if (_run is { } active)
             {
-                if (authenticated && status < 400) EndRun(now, "an authenticated request succeeded", lines);
-                else if (now - active.Last >= RunGap) EndRun(now, $"no 401 for {RunGap.TotalSeconds:F0}s", lines);
+                if (authenticated && status < 400) EndRun(now, "an authenticated request succeeded");
+                else if (now - active.Last >= RunGap) EndRun(now, $"no 401 for {RunGap.TotalSeconds:F0}s");
             }
             if (status == 401)
             {
                 if (_run is null)
                 {
                     _run = new UnauthorizedRun { Start = now, LastSummaryAt = now };
-                    lines.Add($"[panel-tunnel] 401 run started: {request}{tag}");
+                    _sink($"[panel-tunnel] 401 run started: {request}{tag}");
                 }
                 _run.Last = now;
                 _run.Count++;
                 _run.LastRequest = request + tag;
             }
-            var line = durationMs is long ms
-                ? $"[panel-tunnel] {request} -> {status} in {ms}ms{tag}"
-                : $"[panel-tunnel] {request} -> {status} (open){tag}";
             if (_run is { } run)
             {
                 var key = $"{request} -> {status}{tag}";
-                if (run.Seen.Contains(key) || run.Seen.Count >= RunKeyCap)
+                if (run.Seen.Contains(key))
                 {
                     run.Repeats[key] = run.Repeats.GetValueOrDefault(key) + 1;
-                    if (now - run.LastSummaryAt >= SummaryInterval) FlushRepeats(run, now, lines);
+                }
+                else if (run.Seen.Count >= RunKeyCap)
+                {
+                    run.Other++;
                 }
                 else
                 {
                     run.Seen.Add(key);
-                    lines.Add(line);
+                    _sink(RequestLine(request, status, durationMs, tag));
+                    return;
                 }
+                if (now - run.LastSummaryAt >= SummaryInterval) FlushRepeats(run, now);
             }
             else if (_remaining > 0)
             {
                 _remaining--;
-                lines.Add(line);
+                _sink(RequestLine(request, status, durationMs, tag));
             }
             else
             {
@@ -147,29 +153,36 @@ public sealed class TunnelRequestLog
                 else _ok++;
                 if (now - _lastSummaryAt >= SummaryInterval)
                 {
-                    lines.Add($"[panel-tunnel] {_suppressed} further requests: {_ok} ok, {_clientError} 4xx, {_serverError} 5xx");
+                    _sink($"[panel-tunnel] {_suppressed} further requests: {_ok} ok, {_clientError} 4xx, {_serverError} 5xx");
                     _lastSummaryAt = now;
                     _suppressed = _ok = _clientError = _serverError = 0;
                 }
             }
         }
-        foreach (var line in lines) _sink(line);
     }
 
-    private void EndRun(DateTimeOffset now, string reason, List<string> lines)
+    private static string RequestLine(string request, int status, long? durationMs, string tag) =>
+        durationMs is long ms
+            ? $"[panel-tunnel] {request} -> {status} in {ms}ms{tag}"
+            : $"[panel-tunnel] {request} -> {status} (open){tag}";
+
+    private void EndRun(DateTimeOffset now, string reason)
     {
         var run = _run!;
-        FlushRepeats(run, now, lines);
-        lines.Add($"[panel-tunnel] 401 run ended after {(run.Last - run.Start).TotalSeconds:F0}s ({reason}): {run.Count} 401s, last {run.LastRequest}");
+        FlushRepeats(run, now);
+        _sink($"[panel-tunnel] 401 run ended after {(run.Last - run.Start).TotalSeconds:F0}s ({reason}): {run.Count} 401s, last {run.LastRequest}");
         _run = null;
     }
 
-    private static void FlushRepeats(UnauthorizedRun run, DateTimeOffset now, List<string> lines)
+    private void FlushRepeats(UnauthorizedRun run, DateTimeOffset now)
     {
         run.LastSummaryAt = now;
-        if (run.Repeats.Count == 0) return;
-        lines.Add("[panel-tunnel] 401 run repeats: " + string.Join(", ", run.Repeats.Select(kv => $"{kv.Key} x{kv.Value}")));
+        if (run.Repeats.Count == 0 && run.Other == 0) return;
+        var parts = run.Repeats.Select(kv => $"{kv.Key} x{kv.Value}");
+        if (run.Other > 0) parts = parts.Append($"+{run.Other} other");
+        _sink("[panel-tunnel] requests during 401 run: " + string.Join(", ", parts));
         run.Repeats.Clear();
+        run.Other = 0;
     }
 
     // The path is client-controlled; keep a hostile one from forging log lines.

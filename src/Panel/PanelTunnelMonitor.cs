@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Linq;
 using System.Threading;
 using Microsoft.AspNetCore.Http;
 
@@ -152,25 +151,33 @@ public sealed class PanelTunnelMonitor
     /// <summary>Header qshell adds to its own requests carrying the git SHA it was built from.</summary>
     internal const string QshellBuildHeader = "X-Nexus-Qshell-Build";
 
-    /// <summary>Distinct builds logged per run; the header is client-controlled.</summary>
+    /// <summary>Distinct builds logged per service process; the header is client-controlled.</summary>
     internal const int MaxQshellBuildsLogged = 16;
 
-    /// <summary>
-    /// Builds already logged. Keyed by value, not by panel: every panel reaches the tunnel through the
-    /// host adb server on loopback, so a request carries no panel identity.
-    /// </summary>
+    /// <summary>Builds already logged, keyed by value: a tunnel request carries no panel identity, as every panel arrives through the host adb server.</summary>
     private readonly HashSet<string> _qshellBuildsLogged = new(StringComparer.Ordinal);
 
-    /// <summary>Returns the sanitized build the first time it is seen this run, else null.</summary>
+    /// <summary>Returns the build the first time this service process sees it, else null; a value that could forge a log line is ignored.</summary>
     public string? NoteQshellBuild(string? headerValue)
     {
-        var value = headerValue?.Trim() ?? "";
-        if (value.Length is 0 or > 64 || !value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '+' or '_')) return null;
+        if (string.IsNullOrEmpty(headerValue)) return null;
         lock (_qshellBuildsLogged)
         {
-            if (_qshellBuildsLogged.Count >= MaxQshellBuildsLogged || !_qshellBuildsLogged.Add(value)) return null;
+            if (_qshellBuildsLogged.Contains(headerValue) || _qshellBuildsLogged.Count >= MaxQshellBuildsLogged) return null;
+            if (!IsPlainBuild(headerValue)) return null;
+            _qshellBuildsLogged.Add(headerValue);
         }
-        return value;
+        return headerValue;
+    }
+
+    private static bool IsPlainBuild(string value)
+    {
+        if (value.Length > 64) return false;
+        foreach (var c in value)
+        {
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '-' or '+' or '_')) return false;
+        }
+        return true;
     }
 
     /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>

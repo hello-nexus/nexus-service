@@ -122,10 +122,26 @@ public class TunnelDiagnosticsTests
         Assert.Equal(1, Count(lines, "POST /panel/devices -> 401 in 3ms (qshell)"));
         // The first ping precedes the run and falls under the spent budget; the next one is the run's first.
         Assert.Equal(1, Count(lines, "GET /ping -> 200 in 1ms (qshell)"));
-        var summary = Assert.Single(lines, l => l.Contains("401 run repeats", StringComparison.Ordinal));
+        var summary = Assert.Single(lines, l => l.Contains("requests during 401 run", StringComparison.Ordinal));
         Assert.Contains("POST /panel/devices -> 401 (webview) x", summary);
         Assert.Contains("POST /panel/devices -> 401 (qshell) x", summary);
         Assert.True(lines.Count <= 6, string.Join("\n", lines));
+    }
+
+    [Fact]
+    public void Kinds_past_the_cap_are_one_bounded_counter()
+    {
+        var (log, lines, advance) = Make();
+        log.Record("POST", "/panel/devices", 401, 3, "webview");
+        for (var i = 0; i < 600; i++) log.Record("GET", $"/kind{i}", 401, 1, "other");
+        advance(TunnelRequestLog.RunGap);
+        log.Record("GET", "/ping", 200, 1, "qshell");
+
+        Assert.Equal(TunnelRequestLog.RunKeyCap, lines.Count(l => l.Contains(" -> 401 in ", StringComparison.Ordinal)));
+        var summary = Assert.Single(lines, l => l.Contains("requests during 401 run", StringComparison.Ordinal));
+        Assert.Contains($"+{600 - (TunnelRequestLog.RunKeyCap - 1)} other", summary);
+        Assert.DoesNotContain("/kind599", summary);
+        Assert.True(summary.Length < 400, summary);
     }
 
     [Fact]
@@ -138,7 +154,7 @@ public class TunnelDiagnosticsTests
         advance(TunnelRequestLog.RunGap);
         log.Record("GET", "/ping", 200, 1, "qshell");
 
-        Assert.Contains("[panel-tunnel] 401 run repeats: POST /panel/devices -> 401 (webview) x2", lines);
+        Assert.Contains("[panel-tunnel] requests during 401 run: POST /panel/devices -> 401 (webview) x2", lines);
     }
 
     [Fact]
