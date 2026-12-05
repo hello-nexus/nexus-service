@@ -133,14 +133,20 @@ public sealed class WidgetRenderService
         }
     }
 
-    /// <summary>The device-pixel rectangle of the tile inside a frame; the whole frame when the page reported none.</summary>
+    /// <summary>CSS pixels along the right and bottom edges that no returned image may contain: the page's repaint marker sits in that corner.</summary>
+    internal const int MarkerReservePx = 2;
+
+    /// <summary>The device-pixel rectangle of the tile inside a frame, or the whole frame when the page reported none; either way the marker corner is left out.</summary>
     internal static (int X, int Y, int W, int H) TileRegion(WidgetTileRect? tile, double dpr, int frameWidth, int frameHeight)
     {
-        if (tile is not { } t || t.Width <= 0 || t.Height <= 0) return (0, 0, frameWidth, frameHeight);
-        var x = Math.Clamp((int)Math.Round(t.X * dpr), 0, frameWidth - 1);
-        var y = Math.Clamp((int)Math.Round(t.Y * dpr), 0, frameHeight - 1);
-        var w = Math.Clamp((int)Math.Round(t.Width * dpr), 1, frameWidth - x);
-        var h = Math.Clamp((int)Math.Round(t.Height * dpr), 1, frameHeight - y);
+        var reserve = (int)Math.Ceiling(MarkerReservePx * dpr);
+        var maxW = Math.Max(1, frameWidth - reserve);
+        var maxH = Math.Max(1, frameHeight - reserve);
+        if (tile is not { } t || t.Width <= 0 || t.Height <= 0) return (0, 0, maxW, maxH);
+        var x = Math.Clamp((int)Math.Round(t.X * dpr), 0, maxW - 1);
+        var y = Math.Clamp((int)Math.Round(t.Y * dpr), 0, maxH - 1);
+        var w = Math.Clamp((int)Math.Round(t.Width * dpr), 1, maxW - x);
+        var h = Math.Clamp((int)Math.Round(t.Height * dpr), 1, maxH - y);
         return (x, y, w, h);
     }
 

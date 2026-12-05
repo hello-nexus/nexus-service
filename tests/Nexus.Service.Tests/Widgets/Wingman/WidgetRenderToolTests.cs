@@ -156,6 +156,34 @@ public sealed class WidgetRenderToolTests : IDisposable
     }
 
     [Fact]
+    public void Without_a_reported_tile_the_crop_still_leaves_out_the_marker_corner()
+    {
+        var reserve = (int)Math.Ceiling(WidgetRenderService.MarkerReservePx * 2.0);
+
+        var region = WidgetRenderService.TileRegion(null, 2, 400, 300);
+
+        Assert.Equal((0, 0, 400 - reserve, 300 - reserve), region);
+    }
+
+    [Fact]
+    public void A_tile_that_reaches_the_frame_edge_is_trimmed_clear_of_the_marker_corner()
+    {
+        var reserve = (int)Math.Ceiling(WidgetRenderService.MarkerReservePx * 2.0);
+
+        var (x, y, w, h) = WidgetRenderService.TileRegion(new WidgetTileRect(0, 0, 200, 150), 2, 400, 300);
+
+        Assert.Equal((0, 0), (x, y));
+        Assert.Equal(400 - reserve, x + w);
+        Assert.Equal(300 - reserve, y + h);
+    }
+
+    [Fact]
+    public void A_tile_clear_of_the_marker_corner_is_cropped_exactly()
+    {
+        Assert.Equal((20, 20, 100, 80), WidgetRenderService.TileRegion(new WidgetTileRect(10, 10, 50, 40), 2, 400, 300));
+    }
+
+    [Fact]
     public async Task The_image_is_the_tile_rectangle_the_page_reported_cropped_out_of_the_frame()
     {
         await CreateWidget("2x2");
@@ -171,14 +199,14 @@ public sealed class WidgetRenderToolTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_a_reported_tile_the_whole_frame_is_returned()
+    public async Task Without_a_reported_tile_the_whole_frame_less_the_marker_corner_is_returned()
     {
         await CreateWidget("2x2");
 
         var result = await Render(new { id = Id });
 
         var viewport = WidgetRenderService.ViewportCssSize("2x2", _limits)!.Value;
-        Assert.Equal(StreamedPanelProfile.FramePixels(viewport.Width, 2), PngWidth(result.Images![0].Data));
+        Assert.Equal(StreamedPanelProfile.FramePixels(viewport.Width, 2) - (int)Math.Ceiling(WidgetRenderService.MarkerReservePx * 2.0), PngWidth(result.Images![0].Data));
     }
 
     [Fact]

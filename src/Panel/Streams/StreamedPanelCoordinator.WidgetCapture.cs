@@ -24,7 +24,7 @@ public sealed partial class StreamedPanelCoordinator : IWidgetFrameCapturer
     /// <summary>Called in every pass of a capture's wait loop after its conditions were evaluated and before it waits for or takes a frame, so a test can know a pass ran at the clock reading it set, and hold the loop at that point.</summary>
     internal Action? CapturePassed { get; set; }
 
-    private const string ReadyNoFrameReason = "The widget reported it was running, but the renderer sent no frame after that, so there is no image of the finished tile.";
+    private const string ReadyNoFrameReason = "The page reported its state (running, failed to mount, or widget not found), but the renderer sent no frame after that, so there is no image.";
 
     private const int CaptureFps = 10;
     private const int FramePollMs = 50;
