@@ -33,7 +33,8 @@ internal static class TunnelRequestMiddleware
             ServiceLog.Info($"[panel-tunnel] qshell build {build}");
         }
         // Read before UseWebSockets would accept the upgrade, so the feature rather than IsWebSocketRequest.
-        if (IsWebSocketUpgrade(ctx)) monitor.RequestLog.RecordOpen(method, TunnelRequestLog.SafePath(null, path));
+        var client = ClientOf(ctx.Request);
+        if (IsWebSocketUpgrade(ctx)) monitor.RequestLog.RecordOpen(method, TunnelRequestLog.SafePath(null, path), client);
         var started = Stopwatch.GetTimestamp();
         var status = StatusCodes.Status500InternalServerError;
         long bundleId = 0;
@@ -51,13 +52,14 @@ internal static class TunnelRequestMiddleware
         finally
         {
             if (bundleId != 0) monitor.BundleRequestEnded(bundleId, BundleSucceeded(status, ctx.RequestAborted.IsCancellationRequested));
-            monitor.RecordAuthOutcome(status, IsAuthenticated(ctx), ClientOf(ctx.Request));
             var template = (ctx.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText;
             monitor.RequestLog.Record(
                 method,
                 TunnelRequestLog.SafePath(template, path),
                 status,
-                (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                client,
+                IsAuthenticated(ctx));
         }
     }
 

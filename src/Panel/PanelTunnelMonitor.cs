@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Microsoft.AspNetCore.Http;
@@ -29,10 +30,14 @@ public sealed class PanelTunnelMonitor
     public PanelTunnelMonitor(int? port) : this(port, () => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) { }
 
     /// <summary>Test seam: the clock every stamp reads.</summary>
-    internal PanelTunnelMonitor(int? port, Func<long> nowMs)
+    internal PanelTunnelMonitor(int? port, Func<long> nowMs) : this(port, nowMs, new TunnelRequestLog()) { }
+
+    /// <summary>Test seam: also the request log, so a test can read its lines.</summary>
+    internal PanelTunnelMonitor(int? port, Func<long> nowMs, TunnelRequestLog requestLog)
     {
         Port = port;
         _nowMs = nowMs;
+        RequestLog = requestLog;
     }
 
     /// <summary>Tunnel listener port; null when the bind was unavailable
@@ -144,52 +149,32 @@ public sealed class PanelTunnelMonitor
     public void MarkQshellRecovering() =>
         Interlocked.Exchange(ref _lastQshellRecoveringUnixMs, _nowMs());
 
-    private long _unauthorizedSinceUnixMs;
-    private long _lastUnauthorizedUnixMs;
-    private string _lastUnauthorizedClient = "";
-
-    /// <summary>Unix ms of the first 401 with no authenticated success since; 0 while auth is fine.</summary>
-    public long UnauthorizedSinceUnixMs => Interlocked.Read(ref _unauthorizedSinceUnixMs);
-
-    public long LastUnauthorizedUnixMs => Interlocked.Read(ref _lastUnauthorizedUnixMs);
-
-    /// <summary>Client class of the last 401 (see TunnelRequestMiddleware.ClientOf).</summary>
-    public string LastUnauthorizedClient => Volatile.Read(ref _lastUnauthorizedClient);
-
-    /// <summary>A 401 opens or extends the rejected run; an authenticated success ends it.</summary>
-    public void RecordAuthOutcome(int status, bool authenticated, string client)
-    {
-        var now = _nowMs();
-        if (status == StatusCodes.Status401Unauthorized)
-        {
-            Interlocked.CompareExchange(ref _unauthorizedSinceUnixMs, now, 0);
-            Interlocked.Exchange(ref _lastUnauthorizedUnixMs, now);
-            Volatile.Write(ref _lastUnauthorizedClient, client);
-        }
-        else if (authenticated && status < 400)
-        {
-            Interlocked.Exchange(ref _unauthorizedSinceUnixMs, 0);
-        }
-    }
-
     /// <summary>Header qshell adds to its own requests carrying the git SHA it was built from.</summary>
     internal const string QshellBuildHeader = "X-Nexus-Qshell-Build";
 
-    private string _qshellBuild = "";
+    /// <summary>Distinct builds logged per run; the header is client-controlled.</summary>
+    internal const int MaxQshellBuildsLogged = 16;
 
-    /// <summary>Last qshell build seen on the tunnel; empty for a qshell that predates the header.</summary>
-    public string QshellBuild => Volatile.Read(ref _qshellBuild);
+    /// <summary>
+    /// Builds already logged. Keyed by value, not by panel: every panel reaches the tunnel through the
+    /// host adb server on loopback, so a request carries no panel identity.
+    /// </summary>
+    private readonly HashSet<string> _qshellBuildsLogged = new(StringComparer.Ordinal);
 
-    /// <summary>Returns the sanitized build when it differs from the last one seen, else null; the value is client-controlled.</summary>
+    /// <summary>Returns the sanitized build the first time it is seen this run, else null.</summary>
     public string? NoteQshellBuild(string? headerValue)
     {
         var value = headerValue?.Trim() ?? "";
         if (value.Length is 0 or > 64 || !value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '+' or '_')) return null;
-        return Interlocked.Exchange(ref _qshellBuild, value) == value ? null : value;
+        lock (_qshellBuildsLogged)
+        {
+            if (_qshellBuildsLogged.Count >= MaxQshellBuildsLogged || !_qshellBuildsLogged.Add(value)) return null;
+        }
+        return value;
     }
 
     /// <summary>Requests logged for the Q-series tunnel; see <see cref="TunnelRequestLog"/>.</summary>
-    public TunnelRequestLog RequestLog { get; } = new();
+    public TunnelRequestLog RequestLog { get; }
 
     public bool IsTunnelRequest(HttpContext ctx) => Port is int port && ctx.Connection.LocalPort == port;
 

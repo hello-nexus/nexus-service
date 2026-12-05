@@ -1017,7 +1017,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
             await ReassertPanelDisplayAsync(device, ct);
             RegisterDeviceTarget(device.Serial);
             await SyncDeviceClockAsync(device, ct);
-            if (await HandleRejectedCredentialAsync(device, ct)) continue;
             await TryEscalateRebootAsync(device, ct);
             await TryRebootStaleSessionAsync(device, ct);
         }
@@ -1056,7 +1055,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
             _qshellVersionCodeBySerial.Remove(key);
         }
         _pageRecoveryDeferredLogged.RemoveWhere(k => !seenSerials.Contains(k));
-        _credentialRejectedLogged.RemoveWhere(k => !seenSerials.Contains(k));
         _episodes.Prune(seenSerials);
         _episodeLoopLogged.RemoveWhere(k => !seenSerials.Contains(k));
         _qshellReprobeAfterInstall.RemoveWhere(k => !seenSerials.Contains(k));
@@ -2297,84 +2295,6 @@ public sealed class QSeriesPortWatcher : BackgroundService
         {
             _staleSessionRebootCountBySerial[device.Serial] = rebootCount + 1;
         }
-    }
-
-    /// <summary>How long tunnel requests must keep failing auth, with no authenticated success, to count as a stale credential.</summary>
-    internal static readonly TimeSpan TunnelUnauthorizedSustain = TimeSpan.FromSeconds(30);
-
-    /// <summary>A last 401 older than this ends the rejected state: the client stopped presenting the credential.</summary>
-    internal static readonly TimeSpan TunnelUnauthorizedRecent = TimeSpan.FromSeconds(30);
-
-    /// <summary>Sustained-401 span before the watcher clears qshell's storage, its one remedy for a stale credential.</summary>
-    internal static readonly TimeSpan QshellStorageClearAfter = TimeSpan.FromSeconds(120);
-
-    /// <summary>
-    /// A credential the service no longer accepts (a token from another install, kept in the panel's storage):
-    /// the tunnel keeps answering 401 and no page socket authenticates. A reboot cannot fix it.
-    /// </summary>
-    internal static bool TunnelCredentialRejected(long unauthorizedSinceMs, long lastUnauthorizedMs, int authenticatedSockets, long nowMs) =>
-        unauthorizedSinceMs > 0
-        && authenticatedSockets == 0
-        && nowMs - lastUnauthorizedMs < (long)TunnelUnauthorizedRecent.TotalMilliseconds
-        && nowMs - unauthorizedSinceMs >= (long)TunnelUnauthorizedSustain.TotalMilliseconds;
-
-    /// <summary>
-    /// Once per serial per run, after the longer window, never while qshell reports recovering (its own
-    /// bootstrap pairs afresh, so clearing cannot help it) and only with a sole panel, as the 401 signal is host-wide.
-    /// </summary>
-    internal static bool ShouldClearQshellStorage(long unauthorizedSinceMs, long lastRecoveringMs, bool clearedThisRun, int attachedPanels, long nowMs) =>
-        attachedPanels == 1
-        && !clearedThisRun
-        && unauthorizedSinceMs > 0
-        && nowMs - unauthorizedSinceMs >= (long)QshellStorageClearAfter.TotalMilliseconds
-        && nowMs - lastRecoveringMs >= (long)QshellRecoveringGrace.TotalMilliseconds;
-
-    private readonly HashSet<string> _credentialRejectedLogged = new(StringComparer.Ordinal);
-
-    /// <summary>Not cleared on detach: a credential the clear did not fix must not be cleared again this run.</summary>
-    private readonly HashSet<string> _qshellStorageClearedBySerial = new(StringComparer.Ordinal);
-
-    /// <summary>True while the panel's credential is rejected; the caller then skips the reboot paths.</summary>
-    private async Task<bool> HandleRejectedCredentialAsync(DeviceData device, CancellationToken ct)
-    {
-        if (_tunnelMonitor?.IsActive != true || _onlineQSeriesPanelCount != 1) return false;
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var since = _tunnelMonitor.UnauthorizedSinceUnixMs;
-        if (!TunnelCredentialRejected(since, _tunnelMonitor.LastUnauthorizedUnixMs, _tunnelMonitor.AuthenticatedSockets, now))
-        {
-            if (_credentialRejectedLogged.Remove(device.Serial))
-            {
-                ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: panel credential no longer rejected");
-            }
-            return false;
-        }
-        if (_credentialRejectedLogged.Add(device.Serial))
-        {
-            ServiceLog.Info(
-                $"[qseries-port-watcher] {device.Serial}: tunnel requests rejected with 401 for {(now - since) / 1000}s (last from {_tunnelMonitor.LastUnauthorizedClient}): the panel holds a stale credential, not a stale session; not rebooting");
-        }
-        if (_qshellMissingBySerial.Contains(device.Serial)
-            || _deviceRegistry?.TryGet(QshellPackage)?.InstallInProgress == true
-            || !ShouldClearQshellStorage(
-                since,
-                _tunnelMonitor.LastQshellRecoveringUnixMs,
-                _qshellStorageClearedBySerial.Contains(device.Serial),
-                _onlineQSeriesPanelCount,
-                now))
-        {
-            return true;
-        }
-        _qshellStorageClearedBySerial.Add(device.Serial);
-        try
-        {
-            var output = (await RunBoundedShellAsync(device, "pm clear " + QshellPackage, ct)).Trim();
-            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: cleared qshell storage to drop the stale credential ({output})");
-        }
-        catch (Exception ex) when (!ct.IsCancellationRequested)
-        {
-            ServiceLog.Info($"[qseries-port-watcher] {device.Serial}: clearing qshell storage failed: {ex.GetType().Name}: {ex.Message}");
-        }
-        return true;
     }
 
     /// <summary>Every reboot path calls this: a sighting surviving the reboot would bounce the fresh session.</summary>
