@@ -47,11 +47,18 @@ internal sealed class RecordingAdbClient : TimedAdbClient
     /// <summary>What the panel's `date` answers; null answers nothing, as an unreadable panel does.</summary>
     public Func<string?>? Readback { get; set; }
 
+    /// <summary>Makes `cmd alarm set-time` throw, as a dropped adb connection does.</summary>
+    public bool ThrowOnSetTime { get; set; }
+
     public int SetTimeCount => Commands.FindAll(c => c.StartsWith("cmd alarm set-time ", StringComparison.Ordinal)).Count;
 
     public override Task ExecuteShellCommandAsync(DeviceData device, string command, IShellOutputReceiver receiver, CancellationToken ct)
     {
         Commands.Add(command);
+        if (ThrowOnSetTime && command.StartsWith("cmd alarm set-time ", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("adb dropped");
+        }
         if (command == "date +%s" && Readback?.Invoke() is { } answer && receiver is ConsoleOutputReceiver console)
         {
             console.AddOutput(answer);

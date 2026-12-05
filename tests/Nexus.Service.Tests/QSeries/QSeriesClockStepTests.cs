@@ -262,6 +262,31 @@ public class QSeriesClockSyncBackoffTests
     }
 
     [Fact]
+    public async Task A_sync_that_throws_counts_as_a_failure_and_follows_the_schedule()
+    {
+        var rig = new QSeriesWatcherRig();
+        rig.Adb.ThrowOnSetTime = true;
+
+        await rig.ClockSyncPassAsync();
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(2, rig.Adb.SetTimeCount);
+
+        rig.Clock.Advance(TimeSpan.FromSeconds(119));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(2, rig.Adb.SetTimeCount);
+        rig.Clock.Advance(TimeSpan.FromSeconds(1));
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(3, rig.Adb.SetTimeCount);
+
+        rig.Clock.Advance(TimeSpan.FromMinutes(5));
+        rig.Adb.ThrowOnSetTime = false;
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(4, rig.Adb.SetTimeCount);
+        await rig.ClockSyncPassAsync();
+        Assert.Equal(4, rig.Adb.SetTimeCount);
+    }
+
+    [Fact]
     public async Task An_unreadable_clock_counts_as_a_failure_too()
     {
         var rig = new QSeriesWatcherRig();
