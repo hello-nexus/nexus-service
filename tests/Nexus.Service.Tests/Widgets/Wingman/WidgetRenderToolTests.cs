@@ -17,6 +17,7 @@ public sealed class WidgetRenderToolTests : IDisposable
     private readonly TempDir _dir = new();
     private readonly WingmanAuthoringGate _gate = new();
     private readonly WingmanWidgetStore _store;
+    private readonly WingmanWidgetApprovals _approvals;
     private readonly FakeCapturer _capturer = new();
     private readonly CreateWidgetTool _create;
     private readonly UpdateWidgetTool _update;
@@ -29,7 +30,8 @@ public sealed class WidgetRenderToolTests : IDisposable
         var wingmanRoot = _dir.Dir("apps-wingman");
         var config = new TestableConfigStore(Path.Combine(_dir.Root, "settings.json"));
         var registry = new AppRegistry(() => new List<AppInstallPaths.Root> { new(wingmanRoot, AppInstallPaths.Source.Wingman) });
-        _store = new WingmanWidgetStore(registry, new WingmanWidgetApprovals(config), new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
+        _approvals = new WingmanWidgetApprovals(config);
+        _store = new WingmanWidgetStore(registry, _approvals, new WingmanWidgetErrors(), new MultiplexHub(), null, () => wingmanRoot);
         _create = new CreateWidgetTool(_gate, _store);
         _update = new UpdateWidgetTool(_gate, _store);
         _tool = NewTool(_limits);
@@ -55,6 +57,57 @@ public sealed class WidgetRenderToolTests : IDisposable
 
     private Task<McpToolExecutionResult> Render(object args, RenderWidgetTool? tool = null) =>
         (tool ?? _tool).ExecuteAsync(JsonSerializer.SerializeToElement(args), CancellationToken.None);
+
+    private async Task CreateFetchWidget()
+    {
+        var args = new Dictionary<string, object?>
+        {
+            ["name"] = "CPU Chart",
+            ["sizes"] = new[] { "2x2" },
+            ["capabilities"] = new Dictionary<string, object> { ["net.fetch"] = new[] { "api.open-meteo.com" } },
+            ["code"] = WingmanWidgetValidatorTests.GoodCode.Replace("useSensor('cpu.load')", "useFetch('https://api.open-meteo.com/v1/forecast')").Replace("useSensor }", "useFetch }"),
+        };
+        var result = await _create.ExecuteAsync(JsonSerializer.SerializeToElement(args), CancellationToken.None);
+        Assert.False(result.IsError, result.Text);
+    }
+
+    [Fact]
+    public async Task A_render_names_the_hosts_still_waiting_and_says_their_requests_were_held_until_the_user_approves_them()
+    {
+        await CreateFetchWidget();
+        Assert.True(_store.TryGet(Id, out var entry));
+
+        var before = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+
+        Assert.Equal("api.open-meteo.com", before.GetProperty("pendingHosts")[0].GetString());
+        var note = before.GetProperty("approval").GetString()!;
+        Assert.Contains("held", note);
+        Assert.Contains("Widgets page", note);
+        Assert.Contains("call render_widget again", note);
+        // The widget cannot reach the host before approval, and can as soon as the user approves it, without a restart.
+        Assert.Empty(_approvals.EffectiveHosts(entry));
+
+        _approvals.Approve(entry, new[] { "api.open-meteo.com" }, all: false);
+
+        var after = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+        Assert.False(after.TryGetProperty("pendingHosts", out _));
+        Assert.False(after.TryGetProperty("approval", out _));
+        Assert.Equal(new[] { "api.open-meteo.com" }, _approvals.EffectiveHosts(entry));
+    }
+
+    [Fact]
+    public async Task A_render_returns_the_errors_the_widget_reported_on_the_users_tile_including_contract_issues()
+    {
+        await CreateWidget("2x2");
+        _store.Errors.Add(Id, new Nexus.Service.Models.Widgets.WingmanWidgetErrorReport { Kind = "contract-issue", Message = "Stack basis expects a string, got 12 [bad-type]. Fix: write it as a string: \"12\"" });
+
+        var root = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+
+        var recorded = root.GetProperty("recordedErrors");
+        Assert.Equal("contract-issue", recorded[0].GetProperty("kind").GetString());
+        Assert.Contains("Stack basis expects a string", recorded[0].GetProperty("message").GetString());
+        Assert.Contains("update_widget", root.GetProperty("recordedErrorsNote").GetString());
+    }
 
     [Fact]
     public async Task Renders_every_declared_size_and_returns_one_png_each()

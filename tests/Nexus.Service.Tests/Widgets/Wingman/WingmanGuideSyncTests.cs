@@ -50,7 +50,11 @@ public class WingmanGuideSyncTests
     {
         var web = WebFactAttribute.FindWeb()!;
         var root = WebFactAttribute.FindServiceRoot()!;
-        foreach (var (webFile, embedded) in new[] { ("guide.md", "wingman-widget-guide.md"), ("limits.json", "wingman-widget-limits.json") })
+        foreach (var (webFile, embedded) in new[]
+        {
+            ("guide.md", "wingman-widget-guide.md"), ("limits.json", "wingman-widget-limits.json"),
+            ("contract.json", "wingman-widget-contract.json"), ("contract-vectors.json", "wingman-widget-contract-vectors.json"),
+        })
         {
             var expected = File.ReadAllText(Path.Combine(web, "sdk", "docs", "wingman", webFile));
             var actual = File.ReadAllText(Path.Combine(root, "data", embedded));
