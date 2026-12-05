@@ -111,9 +111,14 @@ public sealed class OverlaySupervisor : BackgroundService
             return;
         }
         // Start() returns true once a spawn is in flight, so a spawn that fails later looks the same
-        // as one that worked. Only a host observed running for a while proves the last start good.
+        // as one that worked. Only a host process observed running for a while proves the last start good.
         if (_host.IsRunning)
         {
+            if (_host.IsSpawning)
+            {
+                _runningSince = null;
+                return;
+            }
             _runningSince ??= now;
             if (now - _runningSince.Value >= StableAfter) ResetBackoff();
             return;

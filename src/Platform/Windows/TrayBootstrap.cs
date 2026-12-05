@@ -229,10 +229,16 @@ internal static class TrayBootstrap
         // Watches and change-only pushes follow the console user's helper.
         ConsoleHelperHandoff.Wire(helperRegistry);
 
+        // Each helper is its own session's user, so locks are computed per helper and a tray switch is
+        // judged as that user, not as whoever holds the console.
+        var sessionUsers = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.SessionUserDirectory>();
+        helperRegistry.Disconnected += conn => sessionUsers.Invalidate(conn.SessionId);
+
         void PushProfiles()
         {
             var m = pm.GetManifest();
-            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId, lockedTo: profileSwitchGuard.LockedProfiles()).ObserveFaults();
+            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId,
+                lockedFor: conn => profileSwitchGuard.LockedProfiles(sessionUsers.ForSession(conn.SessionId))).ObserveFaults();
         }
 
         // Surface a native tray balloon when a phone pair request arrives and
@@ -569,9 +575,12 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] toggle failed: {ex.Message}"); }
         };
 
-        helperRegistry.Connected += _ =>
+        helperRegistry.Connected += conn =>
         {
-            // A helper connecting is the other sign a session's token became available.
+            // A helper connecting is the other sign a session's token became available. The list push below
+            // does not wait for this: each helper's lock is resolved from its own session, and the console
+            // source announces a change through Changed, which pushes again.
+            sessionUsers.Invalidate(conn.SessionId);
             try { app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Refresh(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on connect failed: {ex.Message}"); }
             try { PushProfiles(); }
@@ -591,12 +600,6 @@ internal static class TrayBootstrap
         }
         app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>().Changed += PushProfilesQuietly;
         app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += _ => PushProfilesQuietly();
-        // The routed console helper changing means the console user may have changed; re-resolve it so the follower and assignments track it.
-        helperRegistry.ConsoleHelperChanged += (_, _) =>
-        {
-            try { app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Refresh(); }
-            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on console change failed: {ex.Message}"); }
-        };
 
         trayStore.OnChanged += () =>
         {
@@ -770,7 +773,7 @@ internal static class TrayBootstrap
             };
         }
 
-        helperRegistry.InboundEnvelope += (_, env) =>
+        helperRegistry.InboundEnvelope += (conn, env) =>
         {
             if (env.Type != "profiles.switch") return;
             if (env.Payload is null) return;
@@ -780,7 +783,7 @@ internal static class TrayBootstrap
                     env.Payload.Value,
                     AppJsonContext.Default.ProfileSwitchPayload);
                 if (p is null) return;
-                if (!profileSwitchGuard.Authorize(p.Id).Allowed)
+                if (!profileSwitchGuard.Authorize(p.Id, sessionUsers.ForSession(conn.SessionId)).Allowed)
                 {
                     Console.Error.WriteLine($"[profiles-switch] refused: profile {p.Id} is assigned to another user");
                     return;

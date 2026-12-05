@@ -23,7 +23,10 @@ public sealed class ProfileSwitchGuard
         _source = source;
     }
 
-    public SwitchDecision Authorize(string profileId)
+    public SwitchDecision Authorize(string profileId) => Authorize(profileId, _source.Current);
+
+    /// <summary>Decides for an explicit actor: a tray click comes from the clicking helper's own user, not the console user.</summary>
+    public SwitchDecision Authorize(string profileId, SessionUser? actor)
     {
         if (!_source.Supported)
         {
@@ -39,7 +42,6 @@ public sealed class ProfileSwitchGuard
         {
             return SwitchDecision.Allow;
         }
-        var actor = _source.Current;
         // Nobody at the console is not an admin: an assigned profile stays locked.
         if (actor is not null && (actor.IsAdmin || ProfileAssignmentRules.SameUser(owner.UserId, actor.UserId)))
         {
@@ -49,12 +51,15 @@ public sealed class ProfileSwitchGuard
     }
 
     /// <summary>Profile ids the current console user may not switch to, mapped to the owner's display name.</summary>
-    public System.Collections.Generic.Dictionary<string, string> LockedProfiles()
+    public System.Collections.Generic.Dictionary<string, string> LockedProfiles() => LockedProfiles(_source.Current);
+
+    /// <summary>Profile ids <paramref name="actor"/> may not switch to, mapped to the owner's display name.</summary>
+    public System.Collections.Generic.Dictionary<string, string> LockedProfiles(SessionUser? actor)
     {
         var locked = new System.Collections.Generic.Dictionary<string, string>();
         foreach (var a in _store.Load().ProfileAssignments)
         {
-            var d = Authorize(a.ProfileId);
+            var d = Authorize(a.ProfileId, actor);
             if (!d.Allowed && d.Owner is not null)
             {
                 locked[a.ProfileId] = d.Owner.DisplayName;

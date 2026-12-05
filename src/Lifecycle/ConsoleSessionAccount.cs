@@ -44,10 +44,14 @@ internal static class ConsoleSessionAccount
     /// <summary>The console user plus whether the token belongs to the Administrators group (deny-only counts, see <see cref="AdminGroupMembership"/>). Needs LocalSystem; null otherwise.</summary>
     [SupportedOSPlatform("windows")]
     internal static (string Sid, string DisplayName, bool IsAdmin)? TryResolveUser()
+        => TryResolveUser(WTSGetActiveConsoleSessionId());
+
+    /// <summary>The same for any session id, so each helper's own user can be told apart from the console user.</summary>
+    [SupportedOSPlatform("windows")]
+    internal static (string Sid, string DisplayName, bool IsAdmin)? TryResolveUser(uint sessionId)
     {
         try
         {
-            var sessionId = WTSGetActiveConsoleSessionId();
             if (sessionId == 0xFFFFFFFF || !WTSQueryUserToken(sessionId, out var raw) || raw == IntPtr.Zero)
             {
                 return null;

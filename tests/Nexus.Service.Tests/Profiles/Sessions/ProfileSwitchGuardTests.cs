@@ -44,6 +44,28 @@ public class ProfileSwitchGuardTests
     }
 
     [Fact]
+    public void An_explicit_actor_overrides_the_console_user()
+    {
+        using var f = Fixture(out var owned);
+        // An admin holds the console; the clicking helper's own user is a different standard user.
+        f.Source.SignIn(FakeSessionSource.Admin());
+        var other = FakeSessionSource.Std("S-1-5-21-1-1002");
+
+        Assert.False(f.Guard.Authorize(owned, other).Allowed);
+        Assert.Contains(owned, f.Guard.LockedProfiles(other).Keys);
+        Assert.Empty(f.Guard.LockedProfiles(FakeSessionSource.Std()));
+        Assert.True(f.Guard.Authorize(owned, FakeSessionSource.Std()).Allowed);
+    }
+
+    [Fact]
+    public void An_unresolved_actor_stays_locked_out()
+    {
+        using var f = Fixture(out var owned);
+        f.Source.SignIn(FakeSessionSource.Admin());
+        Assert.False(f.Guard.Authorize(owned, null).Allowed);
+    }
+
+    [Fact]
     public void Unassigned_profile_is_allowed_for_anyone()
     {
         using var f = Fixture(out _);

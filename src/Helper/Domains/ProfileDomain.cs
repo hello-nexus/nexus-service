@@ -32,12 +32,12 @@ public sealed class ProfileSwitchPayload
 [SupportedOSPlatform("windows")]
 public static class ProfileCommands
 {
-    public static Task PushListAsync(HelperRegistry registry, List<ProfileEntry> profiles, string activeId, CancellationToken ct = default, Dictionary<string, string>? lockedTo = null)
+    public static Task PushListAsync(HelperRegistry registry, List<ProfileEntry> profiles, string activeId, CancellationToken ct = default, Func<HelperConnection, Dictionary<string, string>>? lockedFor = null)
     {
-        // Every signed-in user's tray submenu shows the list.
+        // Every signed-in user's tray submenu shows the list, locked for that helper's own user.
         return registry.SendToAllAsync(conn => conn.SendAsync(
             type: "profiles.list",
-            payload: new ProfileListPayload { Profiles = profiles, ActiveId = activeId, LockedTo = lockedTo ?? new() },
+            payload: new ProfileListPayload { Profiles = profiles, ActiveId = activeId, LockedTo = lockedFor?.Invoke(conn) ?? new() },
             payloadType: AppJsonContext.Default.ProfileListPayload,
             ct: ct));
     }

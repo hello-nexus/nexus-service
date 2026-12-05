@@ -248,9 +248,9 @@ internal static class WindowsServiceHost
                 // The only route to lock state from session 0: a service sees no
                 // window messages, and Microsoft.Win32.SystemEvents' SessionSwitch
                 // rides those. Delivered per session; the session id sits in
-                // lpEventData (WTSSESSION_NOTIFICATION) and is deliberately not
-                // read - a machine with one interactive user is the shape this
-                // ships into, and the lighting is that machine's, not a session's.
+                // lpEventData (WTSSESSION_NOTIFICATION) and is only logged. The
+                // lighting is the machine's, not a session's, so lock state is
+                // not keyed by it.
                 try
                 {
                     var sessionId = lpEventData == IntPtr.Zero ? -1 : Marshal.ReadInt32(lpEventData, 4);

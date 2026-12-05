@@ -2785,6 +2785,16 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Profiles.Sessions.IAccountDirectory, Nexus.Service.Profiles.Sessions.NullAccountDirectory>();
 #endif
         services.AddSingleton<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
+        services.AddSingleton(_ => new Nexus.Service.Profiles.Sessions.SessionUserDirectory(sessionId =>
+        {
+#if WINDOWS
+            if (OperatingSystem.IsWindows() && Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser((uint)sessionId) is { } u)
+            {
+                return new Nexus.Service.Profiles.Sessions.SessionUser(u.Sid, u.DisplayName, u.IsAdmin);
+            }
+#endif
+            return null;
+        }));
         services.AddSingleton(sp =>
         {
             var hub = sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>();

@@ -44,6 +44,9 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
     private static bool _oobeStartFailureLogged;
     /// <summary>Bumped by every Stop so an in-flight spawn abandons the process it started instead of adopting it.</summary>
     private int _spawnGeneration;
+    /// <summary>Cancelled by Stop so a spawn waiting for the shell wakes and abandons.</summary>
+    private CancellationTokenSource? _spawnCts;
+    public bool IsSpawning => _starting;
     private static readonly string PidFilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
         "Nexus", "panel-desktop-pid.txt");
@@ -202,28 +205,30 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         _waitingForLogon = false;
 
         int generation;
+        CancellationTokenSource cts;
         lock (_lock)
         {
             if (_starting) return true;
             _starting = true;
             _stopRequested = false;
             generation = _spawnGeneration;
+            _spawnCts = cts = new CancellationTokenSource();
         }
-        _ = System.Threading.Tasks.Task.Run(() =>
+        _ = System.Threading.Tasks.Task.Run(async () =>
         {
-            if (OperatingSystem.IsWindows()) SpawnHostBlocking(hostPath, generation);
+            if (OperatingSystem.IsWindows()) await SpawnHostAsync(hostPath, generation, cts.Token);
         });
         return true;
     }
 
     [SupportedOSPlatform("windows")]
-    private void SpawnHostBlocking(string hostPath, int generation)
+    private async System.Threading.Tasks.Task SpawnHostAsync(string hostPath, int generation, CancellationToken ct)
     {
         try
         {
             var workingDir = Path.GetDirectoryName(hostPath)!;
             var proc = System.Security.Principal.WindowsIdentity.GetCurrent().IsSystem
-                ? StartInActiveUserSession(hostPath, workingDir)
+                ? await StartInActiveUserSession(hostPath, workingDir, ct, () => _stopRequested || generation != _spawnGeneration)
                 : Process.Start(new ProcessStartInfo
                 {
                     FileName = hostPath,
@@ -271,6 +276,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         {
             _spawnGeneration++;
             _starting = false;
+            try { _spawnCts?.Cancel(); } catch { }
         }
         var proc = _process;
         _process = null;
@@ -345,7 +351,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
     // -----------------------------------------------------------------------
 
     [SupportedOSPlatform("windows")]
-    private static Process? StartInActiveUserSession(string exePath, string workingDir)
+    private static async System.Threading.Tasks.Task<Process?> StartInActiveUserSession(string exePath, string workingDir, CancellationToken ct, Func<bool> superseded)
     {
         // Use schtasks instead of CreateProcessAsUser / CreateProcessWithTokenW
         // for cross-session spawning. Direct Win32 paths repeatedly hit
@@ -385,11 +391,11 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             Console.Error.WriteLine("[overlay-host] no active console user; deferring");
             return null;
         }
+#if WINDOWS
         // A task run before the user's shell exists is accepted and starts nothing.
-        if (!Nexus.Service.Lifecycle.UserSessionReadiness.WaitForShellAsync(ConsoleSessionId()).GetAwaiter().GetResult())
-        {
-            Console.Error.WriteLine("[overlay-host] no shell in the console session yet; launching anyway");
-        }
+        await Nexus.Service.Lifecycle.UserSessionReadiness.WaitForShellAsync(ConsoleSessionId(), ct, superseded);
+        if (ct.IsCancellationRequested || superseded()) return null;
+#endif
         // Unique task name so concurrent spawns or stale tasks don't collide.
         var taskName = $"{LaunchTaskPrefix}{Environment.ProcessId}_{DateTime.UtcNow.Ticks}";
         try
