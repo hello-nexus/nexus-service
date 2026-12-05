@@ -625,6 +625,7 @@ public sealed class RenderWidgetTool : WidgetToolBase
         WidgetRenderStatus.NeverMounted => $"The widget never mounted: the page drew but did not report the widget running within {limits.MountTimeoutSeconds} s{(string.IsNullOrEmpty(r.Reason) ? "" : $" ({r.Reason})")}. Look for a load error in errors, a missing mount() call or a blocking loop at load.",
         WidgetRenderStatus.NoRenderer => $"No renderer available: {r.Reason ?? $"no off-screen panel renderer connected within {limits.BindTimeoutSeconds} s"}. The check could not be done and cost no render; do not claim the widget looks right.",
         WidgetRenderStatus.HostRefused => $"No renderer available: {r.Reason}. The check could not be done and cost no render; do not claim the widget looks right.",
+        WidgetRenderStatus.TimedOut when !string.IsNullOrEmpty(r.Reason) => $"{r.Reason} The check could not be done and cost no render.",
         WidgetRenderStatus.TimedOut => $"The renderer connected but delivered no frame within {limits.FrameTimeoutSeconds} s. The check could not be done and cost no render.",
         WidgetRenderStatus.BadFrame => "The renderer delivered a frame of an unexpected size. The check could not be done and cost no render.",
         WidgetRenderStatus.Skipped => $"Skipped: {r.Reason} It cost no render.",

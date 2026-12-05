@@ -21,6 +21,9 @@ public sealed class StreamFrame
 
     public required byte Flags { get; init; }
 
+    /// <summary>The session's clock reading when the frame was queued; set by <see cref="StreamSession"/>. A widget capture orders frames against the widget's ready report with it.</summary>
+    public long ArrivedAt { get; set; }
+
     /// <summary>Backing array; a pooled one is usually longer than <see cref="Length"/>.</summary>
     public required byte[] Payload { get; init; }
 
