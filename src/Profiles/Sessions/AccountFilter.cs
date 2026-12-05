@@ -48,4 +48,39 @@ public static class AccountFilter
         }
         return true;
     }
+
+    /// <summary>
+    /// A name that failed to resolve now (unreachable domain controller) keeps the name from the previous
+    /// listing, so the account does not drop out of the picker. Only domain SIDs carry over: the machine's own
+    /// accounts resolve without a domain controller, so a local lookup failure means the account is gone.
+    /// </summary>
+    public static string? NameOrPrevious(string? fresh, string sid, System.Collections.Generic.IEnumerable<AccountInfo> previous, string? localAccountDomain)
+    {
+        if (fresh is not null)
+        {
+            return fresh;
+        }
+        if (!sid.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase) || localAccountDomain is null || IsInDomain(sid, localAccountDomain))
+        {
+            return null;
+        }
+        foreach (var a in previous)
+        {
+            if (string.Equals(a.UserId, sid, StringComparison.OrdinalIgnoreCase))
+            {
+                return a.Name;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>The SID without its trailing relative id: the account domain every account of one machine or domain shares.</summary>
+    public static string? AccountDomainOf(string sid)
+    {
+        var dash = sid.LastIndexOf('-');
+        return dash > 0 ? sid[..dash] : null;
+    }
+
+    private static bool IsInDomain(string sid, string domain) =>
+        string.Equals(AccountDomainOf(sid), domain, StringComparison.OrdinalIgnoreCase);
 }

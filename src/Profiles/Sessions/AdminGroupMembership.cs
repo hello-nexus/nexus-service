@@ -26,4 +26,18 @@ public static class AdminGroupMembership
         }
         return false;
     }
+
+    /// <summary>
+    /// Entra ID accounts have no group list the local machine can read, so only their direct Administrators
+    /// membership can be known.
+    /// </summary>
+    public static bool CanResolveIndirect(string accountSid) =>
+        !accountSid.StartsWith("S-1-12-1-", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Account picker decision: a direct member of Administrators, or nested membership when that lookup
+    /// answered in time. A missing answer falls back to the direct answer alone.
+    /// </summary>
+    public static bool IsAdmin(string accountSid, ISet<string> directMemberSids, IReadOnlyDictionary<string, bool>? nested) =>
+        directMemberSids.Contains(accountSid) || (nested is not null && nested.TryGetValue(accountSid, out var viaGroup) && viaGroup);
 }
