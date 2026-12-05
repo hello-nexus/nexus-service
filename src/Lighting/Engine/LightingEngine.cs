@@ -1306,8 +1306,8 @@ public sealed partial class LightingEngine : IDisposable
 
     /// <summary>
     /// True when every requested zone shows a pure function of time: its own static pin, its own animate pin on a
-    /// shader that reads no audio, or a time-pure global effect when it follows the global. A zone that follows a
-    /// global that reads audio, mirrors the screen or plays media, or is pinned to such a source, forces the live
+    /// shader that reads no audio, or a time-pure global effect (a looping media item included) when it follows the global. A zone that follows a
+    /// global that reads audio or mirrors the screen, or is pinned to such a source or to media, forces the live
     /// path. Also false while paused, blacked out, ramping, in an LED editor overlay, key-reactive, or inside
     /// the settle window of a change to anything the window shows.
     /// </summary>

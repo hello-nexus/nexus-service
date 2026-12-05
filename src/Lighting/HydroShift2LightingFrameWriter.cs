@@ -129,7 +129,7 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         _effectSignature = null;
 
         var ids = new[] { id };
-        if (settings.Devices.DisabledLightingDevices.Contains(id) || !_engine.CanRenderAhead(ids))
+        if (settings.Devices.DisabledLightingDevices.Contains(id) || !RollsAhead(_engine, ids))
         {
             DropLoop();
             TickLive(settings, id);
@@ -137,6 +137,10 @@ public sealed class HydroShift2LightingFrameWriter : BackgroundService
         }
         TickLoop(settings, id, ids);
     }
+
+    /// <summary>A media clip rarely repeats on the ring's loop grid, so the ring streams it live instead of looping a fitted excerpt.</summary>
+    internal static bool RollsAhead(LightingEngine engine, string[] ids) =>
+        engine.CurrentEffect is not Engine.Effects.MediaFramesEffect && engine.CanRenderAhead(ids);
 
     private void TickLive(NexusSettings settings, string id)
     {

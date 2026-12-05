@@ -193,4 +193,22 @@ public class HydroShift2LoopTests
 
         Assert.True(packet.Length > 512);
     }
+
+    [Fact]
+    public async Task A_media_global_stays_live_on_the_ring_though_the_engine_could_roll_it()
+    {
+        var id = HydroShift2LightingDeviceProvider.RingZoneId;
+        var media = new Nexus.Service.Lighting.Engine.Effects.MediaFramesEffect(new byte[5 * 12], 2, 2, 10, null, 0);
+        using var engine = new Nexus.Service.Lighting.Engine.LightingEngine { FrameIntervalMs = 10 };
+        engine.UpdateDevices(new[] { new Nexus.Service.Lighting.Engine.DeviceFrame(0, id, 4, x: 0, y: 100) });
+        engine.SetEffect(media);
+        var ids = new[] { id };
+        var end = Environment.TickCount64 + 5000;
+        while (!engine.CanRenderAhead(ids) && Environment.TickCount64 < end)
+        {
+            await Task.Delay(10);
+        }
+        Assert.True(engine.CanRenderAhead(ids));
+        Assert.False(HydroShift2LightingFrameWriter.RollsAhead(engine, ids));
+    }
 }
