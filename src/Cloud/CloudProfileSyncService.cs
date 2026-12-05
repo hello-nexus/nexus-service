@@ -325,39 +325,64 @@ public sealed class CloudProfileSyncService : BackgroundService
     /// </summary>
     internal void HandleActivation(string accountId)
     {
-        lock (_holdLock)
+        try
         {
-            CloudLibraryOwnership.AdoptIfUnowned(_store, accountId);
-            DiscardHeldEditsIfPendingEndedWithoutKeep();
-            if (CloudLibraryOwnership.PendingAccount(_store) is not null)
+            Action? reapply;
+            lock (_holdLock)
             {
-                // Saves the owner's own unflushed edits first, then holds back everything after.
-                _profiles.BeginHold();
+                CloudLibraryOwnership.AdoptIfUnowned(_store, accountId);
+                reapply = SyncHoldWithStoreLocked();
             }
+            // The engines and trays hear about a discard only after every lock here is released.
+            reapply?.Invoke();
         }
-        RaiseLibraryDecisionChanged();
+        finally
+        {
+            // Connected UIs refetch whatever happened above, so a failure in it must not swallow the push.
+            RaiseLibraryDecisionChanged();
+        }
     }
 
     /// <summary>Serializes the hold bookkeeping (activation, logout, keep) so a logout cannot slip between a keep's steps and discard edits the account just kept.</summary>
     private readonly object _holdLock = new();
 
+    /// <summary>Test seam: runs between the keep's check and its commit, where an account change can race it.</summary>
+    internal Action? BeforeKeepCommitForTests;
+
     /// <summary>The account whose pending question profile-scoped edits are currently being held for; seeded at boot so a restart while pending still discards them later.</summary>
     private string? _heldFor;
 
     /// <summary>
-    /// Edits made while another account's library is pending are held back from the owner's saved
-    /// profile. If the question ends any way but "keep" (the account logs out, the owner signs back
-    /// in, another account takes over), the owner's saved profile is reloaded over them.
+    /// Brings the hold in line with the store after an account event. Caller holds _holdLock. The hold
+    /// is derived from (active account, owner), never assumed: it ends only when nothing is pending
+    /// any more, and when the pending account changes the previous account's held edits are
+    /// discarded (the owner's snapshot is restored) before a fresh hold starts. Returns the
+    /// reapply to run once no lock is held, or null.
     /// </summary>
-    private void DiscardHeldEditsIfPendingEndedWithoutKeep()
+    private Action? SyncHoldWithStoreLocked()
     {
         var now = CloudLibraryOwnership.PendingAccount(_store);
         var before = _heldFor;
         _heldFor = now;
+        Action? reapply = null;
         if (before is not null && !string.Equals(before, now, StringComparison.Ordinal))
         {
-            _profiles.DiscardHeldEdits();
+            reapply = _profiles.DiscardHeldEdits();
         }
+        if (now is not null)
+        {
+            // Saves the owner's own unflushed edits first, then holds back everything after.
+            _profiles.BeginHold();
+        }
+        return reapply;
+    }
+
+    /// <summary>After an answer changed the owner: re-derive the hold from the store. Caller holds _holdLock. If someone is still pending (a different account became active meanwhile) a fresh hold starts over the library as it now is.</summary>
+    private void SettleHoldAfterCommitLocked()
+    {
+        var now = CloudLibraryOwnership.PendingAccount(_store);
+        _heldFor = now;
+        _profiles.ReleaseHold(rehold: now is not null);
     }
 
     /// <summary>
@@ -391,14 +416,36 @@ public sealed class CloudProfileSyncService : BackgroundService
             var owner = CloudLibraryOwnership.Owner(_store)!;
             if (keep)
             {
-                _pendingSwitch = null;
-                ForgetPreviousOwnersSyncState(accountId);
+                BeforeKeepCommitForTests?.Invoke();
+                var committed = false;
                 lock (_holdLock)
                 {
-                    _heldFor = null;
-                    CloudLibraryOwnership.Set(_store, accountId);
-                    _profiles.ReleaseHold(keepEdits: true);
+                    // Compare-and-set in one store update: the owner changes only if the account that was
+                    // asked is still the active one and the owner is still the one the check saw. A sign-out
+                    // or a switch that raced the answer leaves everything, the hold included, as it is.
+                    committed = _store.TryUpdate(st =>
+                    {
+                        if (st.Auth is { } auth
+                            && string.Equals(auth.ActiveCloudAccountId, accountId, StringComparison.Ordinal)
+                            && string.Equals(auth.LibraryOwnerAccountId, owner, StringComparison.Ordinal))
+                        {
+                            auth.LibraryOwnerAccountId = accountId;
+                            return true;
+                        }
+                        return false;
+                    });
+                    if (committed)
+                    {
+                        SettleHoldAfterCommitLocked();
+                    }
                 }
+                if (!committed)
+                {
+                    outcome = CloudActionResult.Fail("state_changed", "The signed-in account changed while you answered. Ask again.", 409);
+                    return;
+                }
+                _pendingSwitch = null;
+                ForgetPreviousOwnersSyncState(accountId);
                 _store.FlushNow();
                 return;
             }
@@ -437,11 +484,24 @@ public sealed class CloudProfileSyncService : BackgroundService
 
     private void ClearLocalState(string accountId)
     {
-        lock (_holdLock)
+        try
         {
-            DiscardHeldEditsIfPendingEndedWithoutKeep();
+            Action? reapply;
+            lock (_holdLock)
+            {
+                reapply = SyncHoldWithStoreLocked();
+            }
+            reapply?.Invoke();
+            ClearSyncStateFor(accountId);
         }
-        RaiseLibraryDecisionChanged();
+        finally
+        {
+            RaiseLibraryDecisionChanged();
+        }
+    }
+
+    private void ClearSyncStateFor(string accountId)
+    {
         if (accountId == _pendingSwitch?.To)
         {
             // The account a stalled switch was retrying into was just logged
@@ -949,8 +1009,7 @@ public sealed class CloudProfileSyncService : BackgroundService
             lock (_holdLock)
             {
                 CloudLibraryOwnership.Set(_store, toAccountId);
-                _heldFor = null;
-                _profiles.ReleaseHold(keepEdits: false);
+                SettleHoldAfterCommitLocked();
             }
 
             _pendingSwitch = null;
@@ -1043,10 +1102,10 @@ public sealed class CloudProfileSyncService : BackgroundService
     /// </summary>
     private bool IsPristineDefaultContent(NexusSettings settings)
     {
-        var candidateJson = ProfileScopedJson(settings);
+        var candidateJson = ProfileSharing.ScopedJson(settings);
         foreach (var baseline in PristineBaselines())
         {
-            if (candidateJson == ProfileScopedJson(baseline))
+            if (candidateJson == ProfileSharing.ScopedJson(baseline))
             {
                 return true;
             }
@@ -1061,25 +1120,6 @@ public sealed class CloudProfileSyncService : BackgroundService
         var scratch = new ScratchConfigStore();
         FanProfiles.SeedDefaultPresetCurves(_fans, scratch);
         yield return scratch.Settings;
-    }
-
-    private static string ProfileScopedJson(NexusSettings settings)
-    {
-        var projection = new NexusSettings();
-        foreach (var category in ProfileSharing.All)
-        {
-            ProfileSharing.WriteCategory(projection, settings, category);
-        }
-        // Auto-allocated records and cooler content present before the user customizes anything must not
-        // make a fresh profile look edited.
-        var defaultLooks = settings.PanelDevices.Values.Where(PanelProfileData.IsDefaultLook).Select(r => r.Id).ToHashSet();
-        projection.PanelDevices = projection.PanelDevices
-            .Where(kv => !defaultLooks.Contains(kv.Key))
-            .ToDictionary(kv => kv.Key, kv => kv.Value);
-        projection.HasPanelsData = false;
-        projection.Tryx = new TryxSettings();
-        projection.Devices = new DevicesSettings();
-        return JsonSerializer.Serialize(projection, PersistenceJsonContext.Default.NexusSettings);
     }
 
     /// <summary>Throwaway in-memory IConfigStore over one NexusSettings instance, used only to run FanProfiles.SeedDefaultPresetCurves for the pristine-baseline projection without touching the real settings file.</summary>

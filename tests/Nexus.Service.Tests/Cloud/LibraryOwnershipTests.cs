@@ -30,7 +30,8 @@ public sealed class LibraryOwnershipTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "nexus-lib-owner-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _store = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
-        _profiles = new ProfileManager(_store);
+        // No real flush tick: tests that exercise the autosave call FlushIfDirty themselves, so a timer cannot mask or cause what they assert.
+        _profiles = new ProfileManager(_store, autosave: false);
         _profiles.Initialize();
         _api = new FakeCloudApiClient();
         var fans = new StubCoolingProvider(_store);
@@ -116,7 +117,7 @@ public sealed class LibraryOwnershipTests : IDisposable
 
         // A new process: fresh store reading the file the first one wrote, fresh managers.
         using var store2 = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
-        using var profiles2 = new ProfileManager(store2);
+        using var profiles2 = new ProfileManager(store2, autosave: false);
         profiles2.Initialize();
         var accounts2 = new CloudAccountService(_api, store2);
         using var restarted = new CloudProfileSyncService(_api, accounts2, profiles2, store2, new StubCoolingProvider(store2),
@@ -460,7 +461,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
         _profiles.SaveActiveProfile();
 
-        Assert.Contains("0.123", File.ReadAllText(file));
+        Assert.Equal(0.123f, SavedBrightness(file));
     }
 
     private string ActiveProfileFile() =>
@@ -546,7 +547,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         _profiles.SaveActiveProfile();
 
         Assert.Equal(0.123f, _store.Load().Lighting.GlobalBrightness);
-        Assert.Contains("0.123", File.ReadAllText(ActiveProfileFile()));
+        Assert.Equal(0.123f, SavedBrightness(ActiveProfileFile()));
     }
 
     [Fact]
@@ -561,7 +562,7 @@ public sealed class LibraryOwnershipTests : IDisposable
         _store.FlushNow();
 
         using var store2 = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
-        using var profiles2 = new ProfileManager(store2);
+        using var profiles2 = new ProfileManager(store2, autosave: false);
         profiles2.Initialize();
         var accounts2 = new CloudAccountService(_api, store2);
         using var restarted = new CloudProfileSyncService(_api, accounts2, profiles2, store2, new StubCoolingProvider(store2),
@@ -624,14 +625,14 @@ public sealed class LibraryOwnershipTests : IDisposable
         _store.Update(s => s.Lighting.GlobalBrightness = 0.5f);
 
         await LoginAsync("acct-a");
-        Assert.Contains("0.5", File.ReadAllText(ActiveProfileFile()));
+        Assert.Equal(0.5f, SavedBrightness(ActiveProfileFile()));
         var reapplied = 0;
         _profiles.ActiveProfileChanged += _ => reapplied++;
 
         Assert.True(_accounts.Activate("acct-b").Success);
 
         Assert.Equal(0.5f, _store.Load().Lighting.GlobalBrightness);
-        Assert.Contains("0.5", File.ReadAllText(ActiveProfileFile()));
+        Assert.Equal(0.5f, SavedBrightness(ActiveProfileFile()));
         Assert.Equal(0, reapplied);
         Assert.False(_profiles.EditsHeld);
     }
@@ -650,47 +651,194 @@ public sealed class LibraryOwnershipTests : IDisposable
         Assert.False(_profiles.EditsHeld);
     }
 
-    [Fact]
-    public async Task An_unreadable_saved_profile_keeps_the_hold_and_the_discard_is_retried_on_the_next_tick()
+    /// <summary>The lighting brightness a saved profile file carries, parsed rather than matched as text.</summary>
+    private static float SavedBrightness(string file)
     {
-        await SignInAsOwnerOfRichmondThenLogOutAsync();
-        _profiles.SaveActiveProfile();
-        var saved = _store.Load().Lighting.GlobalBrightness;
-        var file = ActiveProfileFile();
-        var before = File.ReadAllText(file);
-        await LoginAsync("acct-a");
-        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
-        File.WriteAllText(file, "{ not json");
-
-        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
-
-        Assert.True(_profiles.EditsHeld);
-        Assert.Equal(0.123f, _store.Load().Lighting.GlobalBrightness);
-        _profiles.FlushIfDirty();
-        Assert.Equal("{ not json", File.ReadAllText(file));
-
-        File.WriteAllText(file, before);
-        _profiles.FlushIfDirty();
-
-        Assert.False(_profiles.EditsHeld);
-        Assert.Equal(saved, _store.Load().Lighting.GlobalBrightness);
-        Assert.Equal(before, File.ReadAllText(file));
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+        foreach (var top in doc.RootElement.EnumerateObject())
+        {
+            if (!top.Name.Equals("lighting", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            foreach (var inner in top.Value.EnumerateObject())
+            {
+                if (inner.Name.Equals("globalBrightness", StringComparison.OrdinalIgnoreCase))
+                {
+                    return inner.Value.GetSingle();
+                }
+            }
+        }
+        throw new InvalidOperationException("no lighting brightness in " + file);
     }
 
     [Fact]
-    public async Task A_profile_that_was_never_saved_restores_to_a_blank_one_instead_of_keeping_the_held_edits()
+    public async Task A_failed_owner_flush_keeps_the_owners_edit_in_memory_through_a_switch_to_a_third_account_and_back()
+    {
+        if (!OperatingSystem.IsWindows() && Environment.UserName == "root")
+        {
+            return;
+        }
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        var dir = Path.GetDirectoryName(file)!;
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.5f);
+        var original = File.GetUnixFileMode(dir);
+        try
+        {
+            // The owner's flush cannot write: the directory refuses new files.
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            await LoginAsync("acct-a");
+            Assert.True(_profiles.EditsHeld);
+            Assert.NotEqual(0.5f, SavedBrightness(file));
+            _store.Update(s => s.Lighting.GlobalBrightness = 0.9f);
+
+            await LoginAsync("acct-c");
+
+            // A's held edit is gone, the owner's unsaved edit is not.
+            Assert.Equal(0.5f, _store.Load().Lighting.GlobalBrightness);
+            Assert.True(_profiles.EditsHeld);
+        }
+        finally
+        {
+            File.SetUnixFileMode(dir, original);
+        }
+
+        Assert.True(_accounts.Activate("acct-b").Success);
+        _profiles.FlushIfDirty();
+
+        Assert.False(_profiles.EditsHeld);
+        Assert.Equal(0.5f, _store.Load().Lighting.GlobalBrightness);
+        Assert.Equal(0.5f, SavedBrightness(file));
+    }
+
+    [Fact]
+    public async Task The_owners_unflushed_edit_is_saved_by_the_hold_not_by_a_timer()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        var before = SavedBrightness(file);
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.5f);
+        Assert.Equal(before, SavedBrightness(file));
+
+        await LoginAsync("acct-a");
+
+        Assert.Equal(0.5f, SavedBrightness(file));
+    }
+
+    [Fact]
+    public async Task An_answer_that_races_a_switch_to_a_third_account_commits_nothing_and_leaves_the_hold_for_that_account()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        _profiles.SaveActiveProfile();
+        await LoginAsync("acct-a");
+        await LoginAsync("acct-c");
+        Assert.True(_accounts.Activate("acct-a").Success);
+        _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        _sync.BeforeKeepCommitForTests = () => Assert.True(_accounts.Activate("acct-c").Success);
+
+        var result = await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal(409, result.StatusCode);
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+        Assert.Equal("acct-c", _sync.GetStatus().LibraryDecisionAccountId);
+        Assert.True(_profiles.EditsHeld);
+        Assert.NotEqual(0.123f, _store.Load().Lighting.GlobalBrightness);
+    }
+
+    [Fact]
+    public async Task An_answer_that_races_the_account_signing_out_does_not_hand_the_library_to_a_signed_out_account()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        await LoginAsync("acct-a");
+        _sync.BeforeKeepCommitForTests = () => _accounts.LogoutAsync("acct-a", CancellationToken.None).GetAwaiter().GetResult();
+
+        var result = await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
+
+        Assert.Equal(409, result.StatusCode);
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+        Assert.Null(_sync.GetStatus().LibraryDecisionAccountId);
+        Assert.False(_profiles.EditsHeld);
+    }
+
+    [Fact]
+    public async Task A_decline_that_races_a_switch_to_a_third_account_leaves_that_account_with_a_fresh_hold()
+    {
+        await _sync.StartAsync(CancellationToken.None);
+        await LoginAsync("acct-b");
+        await LoginAsync("acct-a");
+        // The pull for A's library lands while C becomes the active account.
+        _api.OnListProfiles = _ =>
+        {
+            Assert.True(_accounts.Activate("acct-c").Success);
+            return CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>());
+        };
+        await LoginAsync("acct-c");
+        Assert.True(_accounts.Activate("acct-a").Success);
+
+        await _sync.ResolveLibraryDecisionAsync(keep: false, "acct-a", CancellationToken.None);
+
+        // The replace was abandoned (A was no longer active); C is pending and held.
+        Assert.Equal("acct-b", CloudLibraryOwnership.Owner(_store));
+        Assert.Equal("acct-c", _sync.GetStatus().LibraryDecisionAccountId);
+        Assert.True(_profiles.EditsHeld);
+    }
+
+    [Fact]
+    public async Task A_restart_while_pending_with_a_missing_saved_profile_keeps_the_live_state_as_the_owners()
     {
         await SignInAsOwnerOfRichmondThenLogOutAsync();
         _profiles.SaveActiveProfile();
         var file = ActiveProfileFile();
         await LoginAsync("acct-a");
         _store.Update(s => s.Lighting.GlobalBrightness = 0.123f);
+        _store.FlushNow();
         File.Delete(file);
 
-        await _accounts.LogoutAsync("acct-a", CancellationToken.None);
+        using var store2 = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
+        using var profiles2 = new ProfileManager(store2, autosave: false);
+        profiles2.Initialize();
+        var accounts2 = new CloudAccountService(_api, store2);
+        using var restarted = new CloudProfileSyncService(_api, accounts2, profiles2, store2, new StubCoolingProvider(store2),
+            new Nexus.Service.Widgets.AppDataStore(() => Path.Combine(_tempDir, "app-data"), () => profiles2.ActiveProfileId));
+        Assert.True(profiles2.EditsHeld);
 
-        Assert.False(_profiles.EditsHeld);
-        Assert.Equal(new NexusSettings().Lighting.GlobalBrightness, _store.Load().Lighting.GlobalBrightness);
+        await accounts2.LogoutAsync("acct-a", CancellationToken.None);
+
+        // Nothing blanked: the live state is still the owner's, and the hold is released.
+        Assert.Equal(0.123f, store2.Load().Lighting.GlobalBrightness);
+        Assert.False(profiles2.EditsHeld);
         Assert.False(File.Exists(file));
+    }
+
+    [Fact]
+    public async Task A_restart_while_pending_keeps_boot_seeds_out_of_the_owners_files()
+    {
+        await SignInAsOwnerOfRichmondThenLogOutAsync();
+        _profiles.SaveActiveProfile();
+        var file = ActiveProfileFile();
+        await LoginAsync("acct-a");
+        _store.Update(s =>
+        {
+            s.Lighting.GlobalBrightness = 0.123f;
+            s.DeviceCategorySeeded = false;
+        });
+        _store.FlushNow();
+        var before = File.ReadAllText(file);
+
+        using var store2 = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
+        using var profiles2 = new ProfileManager(store2, autosave: false);
+        profiles2.Initialize();
+
+        Assert.True(profiles2.EditsHeld);
+        Assert.Equal(before, File.ReadAllText(file));
+        Assert.False(store2.Load().DeviceCategorySeeded);
     }
 }
