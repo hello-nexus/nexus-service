@@ -259,27 +259,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         {
             return;
         }
-        var target = Nexus.Service.Activity.ShortcutTargets.Normalize(appId);
-        Nexus.Service.Models.ApiResponse response;
-        if (Nexus.Service.Activity.ShortcutTargets.IsLaunchUri(target))
-        {
-            if (!Nexus.Service.Activity.ShortcutTargets.IsAllowedLaunchScheme(target))
-            {
-                ServiceLog.Warn("[streamdeck] launchApp refused a URI scheme outside http, https and steam game ids");
-                return;
-            }
-            response = await _system.LaunchUrlAsync(target).ConfigureAwait(false);
-        }
-        else
-        {
-            // Local drive only on Windows: File.Exists on a UNC path starts outbound SMB auth.
-            if (!Nexus.Service.Activity.ShortcutTargets.IsLocalPath(target))
-            {
-                ServiceLog.Warn("[streamdeck] launchApp refused a non-local path");
-                return;
-            }
-            response = await _system.OpenPathAsync(target).ConfigureAwait(false);
-        }
+        var response = await _system.LaunchDirectTargetAsync(appId).ConfigureAwait(false);
         if (response.Error)
         {
             ServiceLog.Warn($"[streamdeck] launchApp could not open target: {response.Msg}");
@@ -410,17 +390,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         }
     }
 
-    private void DispatchPower(string? powerAction)
-    {
-        switch (powerAction)
-        {
-            case "lock": _system.Lock(); return;
-            case "sleep": _system.Sleep(); return;
-            case "shutdown": _system.Shutdown(); return;
-            case "restart": _system.Restart(); return;
-            case "logout": _system.Logout(); return;
-        }
-    }
+    private void DispatchPower(string? powerAction) => _system.RunPower(powerAction);
 
     /// <summary>none/absent is a no-op, matching the pageIndicator slot.</summary>
     private void DispatchMonitoringPress(string? press)

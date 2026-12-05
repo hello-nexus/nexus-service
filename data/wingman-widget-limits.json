@@ -206,6 +206,18 @@
           }
         ]
       },
+      "system.shortcuts": {
+        "shortcuts": [
+          {
+            "id": "sample-editor",
+            "name": "Sample Editor"
+          },
+          {
+            "id": "sample-player",
+            "name": "Sample Player"
+          }
+        ]
+      },
       "obs.status": {
         "connected": true,
         "activeScene": "Sample Scene",
@@ -464,7 +476,14 @@
     "obs.toggleRecording",
     "obs.toggleStreaming",
     "obs.setScene",
-    "system.specs"
+    "system.specs",
+    "system.power",
+    "system.shortcuts",
+    "system.launchShortcut",
+    "system.launch",
+    "system.sendKeys",
+    "system.sendText",
+    "notify.show"
   ],
   "components": [
     "Stack",

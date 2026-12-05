@@ -191,7 +191,7 @@ public sealed class WidgetCaptureSignalTests
     {
         var render = Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render;
 
-        Assert.Equal(new[] { "audio.devices", "audio.mixer", "cooling.presets", "focus.state", "fps.current", "fps.sessions", "homeAssistant.entities", "lighting.devices", "media.nowPlaying", "obs.status", "panel.pages", "profiles.list", "screentime.today", "streamdeck.pages", "system.specs" }, render.StandIns.Keys.OrderBy(k => k));
+        Assert.Equal(new[] { "audio.devices", "audio.mixer", "cooling.presets", "focus.state", "fps.current", "fps.sessions", "homeAssistant.entities", "lighting.devices", "media.nowPlaying", "obs.status", "panel.pages", "profiles.list", "screentime.today", "streamdeck.pages", "system.shortcuts", "system.specs" }, render.StandIns.Keys.OrderBy(k => k));
         Assert.All(render.StandIns.Keys, k => Assert.DoesNotContain(k, render.LiveActions));
         Assert.Equal("SAMPLE-0000", render.StandIns["system.specs"].GetProperty("serial").GetString());
         Assert.StartsWith("XXXXX", render.StandIns["system.specs"].GetProperty("windowsProductKey").GetString());
@@ -209,6 +209,12 @@ public sealed class WidgetCaptureSignalTests
         Assert.DoesNotContain("media.transport", live);
         Assert.DoesNotContain("media.setVolume", live);
         Assert.DoesNotContain("displays.setBrightness", live);
+        // Nothing that acts on the user's PC is ever live in a render.
+        foreach (var action in new[] { "system.power", "system.launchShortcut", "system.launch", "system.sendKeys", "system.sendText", "system.shortcuts", "notify.show" })
+        {
+            Assert.DoesNotContain(action, live);
+            Assert.Contains(action, Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.DispatchAllowed);
+        }
         Assert.All(live, a => Assert.Contains(a, Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.DispatchAllowed));
     }
 }

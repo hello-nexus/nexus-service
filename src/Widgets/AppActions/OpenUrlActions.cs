@@ -198,24 +198,34 @@ public static partial class OpenUrlActions
     [GeneratedRegex(@"^[^@\s]+@[^@\s]+\.[^@\s]+$", RegexOptions.CultureInvariant)]
     private static partial Regex MailAddress();
 
-    /// <summary>Rolling per-app cap on how many links one app may open.</summary>
+    /// <summary>Rolling per-app cap on how many times one app may do something the user sees, a link opened or a notification shown.</summary>
     internal sealed class LaunchLimiter
     {
         public const int MaxPerWindow = 5;
         public static readonly TimeSpan Window = TimeSpan.FromSeconds(10);
 
+        private readonly int _max;
+        private readonly TimeSpan _window;
         private readonly ConcurrentDictionary<string, Queue<DateTime>> _buckets = new(StringComparer.Ordinal);
+
+        public LaunchLimiter() : this(MaxPerWindow, Window) { }
+
+        public LaunchLimiter(int max, TimeSpan window)
+        {
+            _max = max;
+            _window = window;
+        }
 
         public bool TryAcquire(string appId, DateTime now)
         {
             var bucket = _buckets.GetOrAdd(appId, static _ => new Queue<DateTime>());
             lock (bucket)
             {
-                while (bucket.Count > 0 && now - bucket.Peek() >= Window)
+                while (bucket.Count > 0 && now - bucket.Peek() >= _window)
                 {
                     bucket.Dequeue();
                 }
-                if (bucket.Count >= MaxPerWindow) return false;
+                if (bucket.Count >= _max) return false;
                 bucket.Enqueue(now);
                 return true;
             }

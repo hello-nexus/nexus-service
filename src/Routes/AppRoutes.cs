@@ -67,6 +67,15 @@ public static class AppRoutes
 
     public const string ApiPrefix = "/apps-api/";
 
+    /// <summary>The refusal for an action that acts on the user's machine and arrived without the user's confirmation of that call.</summary>
+    internal const string ConfirmationRequired = "this action needs the user's confirmation";
+
+    private static IResult PreviewResult()
+    {
+        using var preview = System.Text.Json.JsonDocument.Parse("{\"preview\":true}");
+        return Results.Json(new AppDispatchResponse { Ok = true, Result = preview.RootElement.Clone() }, AppJsonContext.Default.AppDispatchResponse);
+    }
+
     private static readonly HashSet<string> AllowedAssetExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico",
@@ -374,7 +383,7 @@ public static class AppRoutes
         // the handler's result (action-specific JsonElement shape).
         app.MapPost("/apps-api/dispatch",
             async (AppDispatchRequest body, AppRegistry registry,
-                   AppActionRegistry actions, AppDispatchRateLimiter limiter,
+                   AppActionRegistry actions, AppDispatchRateLimiter limiter, AppActionConfirmations confirmations,
                    Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals,
                    AppSideLoadConsent consent, Nexus.Service.Panel.Streams.WidgetCaptureSignals captures, IServiceProvider services, HttpContext ctx) =>
         {
@@ -387,10 +396,12 @@ public static class AppRoutes
                     case Nexus.Service.Panel.Streams.WidgetDispatchGate.StandIn:
                         return Results.Json(new AppDispatchResponse { Ok = true, Result = standIn }, AppJsonContext.Default.AppDispatchResponse);
                     case Nexus.Service.Panel.Streams.WidgetDispatchGate.Preview:
-                        using (var preview = System.Text.Json.JsonDocument.Parse("{\"preview\":true}"))
-                        {
-                            return Results.Json(new AppDispatchResponse { Ok = true, Result = preview.RootElement.Clone() }, AppJsonContext.Default.AppDispatchResponse);
-                        }
+                        return PreviewResult();
+                }
+                // An action that needs the user's confirmation is never a live read, whatever a list says.
+                if (actions.RequiresConfirmation(body.Action))
+                {
+                    return PreviewResult();
                 }
             }
             // A phone session runs only what a phone reaches in Nexus itself: each action carries the tier of the route it
@@ -430,12 +441,24 @@ public static class AppRoutes
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = $"action '{body.Action}' is not registered" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 404);
             }
+            var needsConfirmation = actions.RequiresConfirmation(body.Action);
+            if (needsConfirmation && string.IsNullOrEmpty(body.ConfirmToken))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = ConfirmationRequired },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
+            }
             // Cap dispatch rate per widget - control actions drive real hardware,
             // so a runaway worker loop must not hammer them.
             if (!limiter.TryAcquire(body.AppId))
             {
                 return Results.Json(new AppDispatchResponse { Ok = false, Error = "rate limit exceeded" },
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 429);
+            }
+            // Spent here, after every cheaper refusal, so a call that was turned away for another reason keeps its confirmation.
+            if (needsConfirmation && !confirmations.TryConsume(body.ConfirmToken, body.AppId, body.Action, body.Args))
+            {
+                return Results.Json(new AppDispatchResponse { Ok = false, Error = ConfirmationRequired },
+                    AppJsonContext.Default.AppDispatchResponse, statusCode: 403);
             }
 
             try
@@ -457,6 +480,43 @@ public static class AppRoutes
                     AppJsonContext.Default.AppDispatchResponse, statusCode: 500);
             }
         }).AllowPanel();
+
+        // The Nexus window posts this once the user said yes to a dialog naming the app and the exact call. The token it
+        // returns is what dispatch demands for the actions that act on the user's machine. The same gates as dispatch
+        // apply first, so a confirmation is never issued for a call dispatch would refuse anyway. Desktop token only:
+        // the dialog lives in the desktop window, so a paired phone has no way to answer one.
+        app.MapPost("/apps-api/confirm",
+            (AppConfirmRequest body, AppRegistry registry, AppActionRegistry actions, AppActionConfirmations confirmations,
+             Nexus.Service.Widgets.Wingman.WingmanWidgetApprovals approvals, AppSideLoadConsent consent) =>
+        {
+            static IResult Refuse(string error, int status) =>
+                Results.Json(new AppConfirmResponse { Ok = false, Error = error }, AppJsonContext.Default.AppConfirmResponse, statusCode: status);
+
+            if (!AppIds.IsValid(body.AppId) || !registry.TryGet(body.AppId, out var entry))
+            {
+                return Refuse("widget not installed", 404);
+            }
+            if (consent.IsPending(entry))
+            {
+                return Refuse(ConsentRequired, 403);
+            }
+            if (!actions.TryGet(body.Action, out _))
+            {
+                return Refuse($"action '{body.Action}' is not registered", 404);
+            }
+            if (!actions.RequiresConfirmation(body.Action))
+            {
+                return Refuse($"action '{body.Action}' does not need confirmation", 400);
+            }
+            if (!entry.Manifest.Capabilities.Dispatch.Contains(body.Action) || !approvals.IsActionAllowed(entry, body.Action))
+            {
+                return Refuse($"action '{body.Action}' not in manifest allowlist", 403);
+            }
+            var token = confirmations.Issue(body.AppId, body.Action, body.Args);
+            return token is null
+                ? Refuse("too many confirmations waiting", 429)
+                : Results.Json(new AppConfirmResponse { Ok = true, Token = token }, AppJsonContext.Default.AppConfirmResponse);
+        });
 
         app.MapPost("/apps-api/proxy",
             async (AppProxyRequest body, AppProxyService proxy, AppRegistry registry, AppSideLoadConsent consent, HttpContext ctx) =>
