@@ -134,7 +134,7 @@ public sealed class WidgetRenderService
     }
 
     /// <summary>CSS pixels along the right and bottom edges that no returned image may contain: the page's repaint marker sits in that corner.</summary>
-    internal const int MarkerReservePx = 2;
+    internal static int MarkerReservePx => WingmanWidgetLimits.Current.Render.PaintMarkerPx;
 
     /// <summary>The device-pixel rectangle of the tile inside a frame, or the whole frame when the page reported none; either way the marker corner is left out.</summary>
     internal static (int X, int Y, int W, int H) TileRegion(WidgetTileRect? tile, double dpr, int frameWidth, int frameHeight)

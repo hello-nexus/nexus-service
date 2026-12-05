@@ -162,6 +162,41 @@ public sealed class WidgetCaptureSignalTests
     }
 
     [Fact]
+    public void A_note_that_a_check_did_not_run_is_kept_however_many_findings_came_first()
+    {
+        var signal = NewSignals().Start();
+
+        for (var i = 0; i < 20; i++)
+        {
+            signal.AddError("contract-issue", "issue " + i, null);
+        }
+        signal.AddError("contract-issue", WidgetCaptureSignal.UnavailablePrefix + ": timed out after 5 s", null);
+
+        Assert.Equal(13, signal.ContractIssues().Count);
+        Assert.Contains(signal.ContractIssues(), e => e.Message.StartsWith(WidgetCaptureSignal.UnavailablePrefix));
+        Assert.Equal(8, signal.DroppedContractIssues);
+    }
+
+    [Fact]
+    public void The_count_of_dropped_findings_adds_what_the_page_withheld_and_a_report_cannot_inflate_it()
+    {
+        var signals = NewSignals();
+        var signal = signals.Start();
+        for (var i = 0; i < 14; i++)
+        {
+            signal.AddError("contract-issue", "issue " + i, null);
+        }
+
+        signals.Report(signal.CaptureId, "ready", null, null, null, null, null, 5);
+        Assert.Equal(2 + 5, signal.DroppedContractIssues);
+
+        signal.NotePageDropped(int.MaxValue);
+        Assert.Equal(2 + 1000, signal.DroppedContractIssues);
+        signal.NotePageDropped(-3);
+        Assert.Equal(2, signal.DroppedContractIssues);
+    }
+
+    [Fact]
     public void A_capture_is_found_by_its_id_until_it_ends()
     {
         var signals = NewSignals();

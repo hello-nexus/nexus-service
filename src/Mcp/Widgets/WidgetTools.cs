@@ -597,7 +597,8 @@ public sealed class RenderWidgetTool : WidgetToolBase
             w.WriteEndArray();
             // Contract and static-check findings have their own bounded list, so they never push a runtime error out and a long run of them is counted, not lost.
             var contractIssues = results.SelectMany(r => r.ContractIssues ?? Array.Empty<WidgetCaptureError>()).Distinct().ToList();
-            var contractDropped = results.Sum(r => r.DroppedContractIssues);
+            // Every size renders the same source, so the sizes report the same findings: the count of those not shown is the largest one, not their sum.
+            var contractDropped = results.Count == 0 ? 0 : results.Max(r => r.DroppedContractIssues);
             w.WriteStartArray("contractIssues");
             foreach (var issue in contractIssues)
             {
@@ -617,7 +618,7 @@ public sealed class RenderWidgetTool : WidgetToolBase
             }
             if (contractIssues.Count > 0 || contractDropped > 0)
             {
-                w.WriteString("contractIssuesNote", "These come from the SDK's own static check over the whole source (branches this render never draws included) and from the host's check of the tree it drew. Each names a prop or shape that will not work and how to fix it; a 'static check unavailable' entry means the check could not run, so say so rather than claiming the source is clean. Fix them all before the widget is done.");
+                w.WriteString("contractIssuesNote", "These come from the SDK's own static check over the whole source (branches this render never draws included) and from the host's check of the tree it drew. Each names a prop or shape that will not work and how to fix it; a 'static check unavailable' entry means the check could not run, so say so rather than claiming the source is clean. Fix them all before the widget is done. contractIssuesDropped, when present, is a lower bound on the findings not listed here, so fix these and render again.");
             }
             WidgetResults.WriteRecordedErrors(w, _store, id);
             if (attempted.Count > 0)

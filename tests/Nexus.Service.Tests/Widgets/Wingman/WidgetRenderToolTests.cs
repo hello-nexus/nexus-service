@@ -462,10 +462,30 @@ public sealed class WidgetRenderToolTests : IDisposable
         var root = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
 
         Assert.Equal(1, root.GetProperty("errors").GetArrayLength());
-        Assert.Equal(12, root.GetProperty("contractIssues").GetArrayLength());
-        Assert.Equal(4, root.GetProperty("contractIssuesDropped").GetInt32());
+        // Twelve findings, plus the note that a check did not run, which the bound never counts or drops.
+        Assert.Equal(13, root.GetProperty("contractIssues").GetArrayLength());
+        Assert.Contains(root.GetProperty("contractIssues").EnumerateArray(), e => e.GetProperty("message").GetString()!.StartsWith("static check unavailable"));
+        Assert.Equal(3, root.GetProperty("contractIssuesDropped").GetInt32());
         Assert.Contains("Fix them all before the widget is done", root.GetProperty("contractIssuesNote").GetString());
         Assert.Contains("static check unavailable", root.GetProperty("contractIssuesNote").GetString());
+    }
+
+    [Fact]
+    public async Task The_dropped_count_of_a_source_rendered_at_two_sizes_is_counted_once()
+    {
+        await CreateWidget("2x2", "4x2");
+        _capturer.OnCapture = r =>
+        {
+            for (var i = 0; i < 15; i++)
+            {
+                r.Signal.AddError("contract-issue", $"Stack basis expects a string, got {i} (line 9) [bad-type]", null);
+            }
+        };
+
+        var root = JsonDocument.Parse((await Render(new { id = Id })).Text).RootElement;
+
+        Assert.Equal(12, root.GetProperty("contractIssues").GetArrayLength());
+        Assert.Equal(3, root.GetProperty("contractIssuesDropped").GetInt32());
     }
 
     [Fact]
