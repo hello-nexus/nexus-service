@@ -3377,6 +3377,11 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.RenderWidgetTool>();
 #endif
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.StopLightingTool>();
+        services.AddSingleton<Nexus.Service.Wingman.WingmanConfirmGate>();
+#if DEV_TOOLS
+        // Wingman is a dev-tools surface: only its builds serve the routes that answer the prompt.
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.EndProcessTool>();
+#endif
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.KeebFirmwareLightingAdapter>();
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.LightingDeviceBrightnessAdapter>();
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>

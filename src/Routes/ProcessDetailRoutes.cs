@@ -47,23 +47,14 @@ public static class ProcessDetailRoutes
 
         app.MapPost("/monitoring/process-kill", async (ProcessActionBody? body, IProcessActionsProvider actions) =>
         {
-            var name = body?.Name;
-            if (string.IsNullOrWhiteSpace(name))
+            var outcome = await ProcessKillAction.RunAsync(body?.Name, actions);
+            return outcome.Kind switch
             {
-                return Results.BadRequest(ApiResponse.Fail("name is required"));
-            }
-            if (ProcessActionGuards.IsDenylisted(name))
-            {
-                return Results.BadRequest(ApiResponse.Fail("refusing to kill a critical process"));
-            }
-            if (!actions.IsAvailable)
-            {
-                return NoHelperResponse();
-            }
-
-            var (killed, failed) = await actions.KillAsync(name);
-            ServiceLog.Info($"[process-actions] kill requested name={name} killed={killed} failed={failed}");
-            return Results.Ok(new ProcessKillResponse { Error = false, Msg = "Ok", Killed = killed, Failed = failed });
+                ProcessKillKind.NameRequired => Results.BadRequest(ApiResponse.Fail("name is required")),
+                ProcessKillKind.Refused => Results.BadRequest(ApiResponse.Fail("refusing to kill a critical process")),
+                ProcessKillKind.NoSession => NoHelperResponse(),
+                _ => Results.Ok(new ProcessKillResponse { Error = false, Msg = "Ok", Killed = outcome.Killed, Failed = outcome.Failed }),
+            };
         });
 
         app.MapPost("/monitoring/process-open-location", async (

@@ -53,6 +53,14 @@ public static class WingmanRoutes
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
+        app.MapGet("/wingman/confirm", (WingmanConfirmGate gate) =>
+            Results.Json(new WingmanConfirmResponse { Confirm = gate.Current }, AppJsonContext.Default.WingmanConfirmResponse));
+
+        app.MapPost("/wingman/confirm/answer", (WingmanConfirmAnswerRequest body, WingmanConfirmGate gate) =>
+            gate.Answer(body.Id, body.Approve)
+                ? Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse)
+                : Results.Json(ApiResponse.Fail("No such prompt."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status404NotFound));
+
         app.MapPost("/wingman/actions/run", async (WingmanActionRunRequest body, WingmanService wingman) =>
         {
             var outcome = await wingman.RunActionAsync(body.ExchangeId, body.Index, CancellationToken.None);

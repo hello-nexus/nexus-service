@@ -7,7 +7,7 @@ namespace Nexus.Service.Activity;
 /// Names refused by the monitoring sidebar's kill / reveal-in-file-manager
 /// actions, regardless of platform: Nexus's own processes (killing its own
 /// service/overlay/OpenRGB subprocess this way wedges the app instead of
-/// stopping it cleanly) plus a conservative set of Windows session-critical
+/// stopping it cleanly) plus a conservative set of Windows and macOS session-critical
 /// processes whose loss can black-screen or sign out the session.
 /// explorer.exe is deliberately not on this list - restarting it is a
 /// normal, already user-exposed (Task Manager) troubleshooting action.
@@ -19,6 +19,7 @@ public static class ProcessActionGuards
         "Nexus", "nexus-overlay", "OpenRGB-headless",
         "System", "Registry",
         "csrss", "wininit", "winlogon", "services", "lsass", "smss", "svchost", "dwm",
+        "WindowServer", "loginwindow", "launchd", "kernel_task",
     };
 
     public static bool IsDenylisted(string processName) => Denylisted.Contains(processName.Trim());
