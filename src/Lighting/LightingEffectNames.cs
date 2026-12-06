@@ -90,6 +90,7 @@ internal static class LightingEffectNames
         ["sharplines"] = "Sharp Lines",
         ["breathing"] = "Breathing",
         ["clockfill"] = "Clock fill",
+        ["progressbar"] = "Progress bar",
         ["constellation"] = "Constellation",
         ["cybertunnel"] = "Cyber Tunnel",
         ["hyperspace"] = "Hyperspace",
