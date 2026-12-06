@@ -97,7 +97,10 @@ internal sealed class Slv3AirCapTrigger
                 c.Tentative.Clear();
                 if (!deaf)
                 {
+                    c.SilentSinceReset = false;
                     Trim(c.Sent, nowMs);
+                    Trim(c.Echoed, nowMs);
+                    Trim(c.Reverts, nowMs);
                     if (Evaluate(mac, c, nowMs) is { } line)
                     {
                         lines.Add(line);

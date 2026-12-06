@@ -37,11 +37,15 @@ internal sealed class Slv3DeviceWatch
     /// <summary>Per-chain overload signals that switch the air cap on and off.</summary>
     internal Slv3AirCapTrigger AirCap { get; } = new();
 
+    private enum AirCapTag : byte { Uncounted, Counted, Tentative }
+
     private sealed class Chain
     {
         public readonly string[] Ring = new string[SentRingSize];
         public readonly long[] RingMs = new long[SentRingSize];
         public readonly bool[] RingLive = new bool[SentRingSize];
+        // Whether the upload fed the air cap's Sent count; only those may feed its echo count.
+        public readonly AirCapTag[] RingAirCap = new AirCapTag[SentRingSize];
         public int RingNext;
         public string Reported = "";
         public long LastConfirmMs;
@@ -143,7 +147,29 @@ internal sealed class Slv3DeviceWatch
             c.Ring[c.RingNext] = idxHex;
             c.RingMs[c.RingNext] = nowMs;
             c.RingLive[c.RingNext] = live;
+            c.RingAirCap[c.RingNext] = live ? AirCapTag.Uncounted
+                : hearing == Slv3RxHearing.Heard ? AirCapTag.Counted
+                : hearing == Slv3RxHearing.Gap ? AirCapTag.Tentative : AirCapTag.Uncounted;
             c.RingNext = (c.RingNext + 1) % SentRingSize;
+        }
+    }
+
+    /// <summary>The RX silence the tentative uploads were sent in ended; see <see cref="Slv3AirCapTrigger.ResolveTentative"/>. Their echoes count only if they did.</summary>
+    internal void ResolveTentative(bool deaf, long nowMs)
+    {
+        lock (_gate)
+        {
+            foreach (var c in _chains.Values)
+            {
+                for (var i = 0; i < SentRingSize; i++)
+                {
+                    if (c.RingAirCap[i] == AirCapTag.Tentative)
+                    {
+                        c.RingAirCap[i] = deaf ? AirCapTag.Uncounted : AirCapTag.Counted;
+                    }
+                }
+            }
+            AirCap.ResolveTentative(deaf, nowMs);
         }
     }
 
@@ -338,7 +364,7 @@ internal sealed class Slv3DeviceWatch
             var latency = nowMs - c.RingMs[slot];
             LogEcho(c, mac, "ok", c.Ring[slot], c.RingMs[slot], nowMs, log, latency);
             c.Confirmed++;
-            if (!c.RingLive[slot])
+            if (c.RingAirCap[slot] == AirCapTag.Counted)
             {
                 AirCap.NoteEcho(mac, nowMs);
             }

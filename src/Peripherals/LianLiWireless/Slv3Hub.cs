@@ -892,9 +892,16 @@ public sealed partial class Slv3Hub : IDisposable
     {
         var nowMs = _nowMs();
         // The spell outlasted the RX's own gap: the uploads held back while it was young were sent to a deaf receiver.
+        // Decided under the hub lock, where a spell ends and begins, so a newer spell's young uploads are not mistaken for this one's.
         if (TxThrottled)
         {
-            DeviceWatch.AirCap.ResolveTentative(deaf: true, nowMs);
+            lock (_lock)
+            {
+                if (TxThrottled)
+                {
+                    DeviceWatch.ResolveTentative(deaf: true, nowMs);
+                }
+            }
         }
         DeviceWatch.AirCap.Tick(nowMs);
     }
@@ -3380,7 +3387,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             _stallEpoch++;
         }
-        DeviceWatch.AirCap.ResolveTentative(deaf: nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs, nowMs);
+        DeviceWatch.ResolveTentative(deaf: nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs, nowMs);
         // Reverts during a spell are invisible, so a spell long enough to ease the TX ends with every window re-uploaded.
         if (replay && nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
         {
