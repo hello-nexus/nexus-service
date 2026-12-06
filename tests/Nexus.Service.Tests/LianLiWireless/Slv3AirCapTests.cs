@@ -892,7 +892,7 @@ public partial class Slv3HubTests
                 })));
             }
         }
-        // A chain stuck on live frames: the writer tries one every 250 ms.
+        // A chain stuck on live frames: the writer keeps trying one at a steady pace.
         var leds = LiveFrame(132);
         var tried = 0;
         var went = 0;

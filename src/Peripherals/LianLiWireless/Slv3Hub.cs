@@ -672,7 +672,7 @@ public sealed partial class Slv3Hub : IDisposable
     // two chains sustaining 258/s lost every window, 193/s landed (Y70 USBPcap,
     // 2026-10-04). Window uploads wait for room under it before their header burst starts.
     internal const int PeakAirPerSecond = 180;
-    // Air the host spends outside uploads each second (clock samples, heartbeat, power-sync, save and AIO frames); admission leaves it free.
+    // Air the host spends outside uploads each second (clock samples, heartbeat, power-sync, save and similar control frames); admission leaves it free.
     internal const int NonWindowAirPerSecond = 15;
     // What one upload (headers, both data passes, both late passes) may cost, so it fits next to the headroom in one window.
     internal const int UploadAirBudget = PeakAirPerSecond - NonWindowAirPerSecond;
@@ -819,6 +819,11 @@ public sealed partial class Slv3Hub : IDisposable
         get => _enforcePeakAir;
         set
         {
+            // Only a flip takes the lock (the writer sets this every tick, and the lock can be held for a whole burst).
+            if (_enforcePeakAir == value)
+            {
+                return;
+            }
             // Under _lock, so an upload deciding whether it is capped and a flip are one step each.
             lock (_lock) _enforcePeakAir = value;
         }
@@ -4744,8 +4749,8 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>
     /// The entry point for window uploads under the cap. An upload starts only when its planned payloads, laid on the timeline next to
     /// what admitted uploads wrote and still have to write, keep every <see cref="Slv3AirLedger.WindowMs"/> window inside the upload budget
-    /// (see <see cref="UploadFitsLocked"/>). Outside traffic (control, clock, live pushes) is not waited on; the headroom left in the limit
-    /// is its budget. Planned uploads go before forced re-uploads, which take a spare slot. Waiters never go ahead over the bound while the
+    /// (see <see cref="UploadFitsLocked"/>). Outside traffic (control and clock frames) is not waited on; the headroom left in the limit
+    /// is its budget. Live pushes are admitted traffic under the cap, on the same timeline (see <see cref="TryAdmitLiveLocked"/>). Planned uploads go before forced re-uploads, which take a spare slot. Waiters never go ahead over the bound while the
     /// air is moving; only a queue head that saw no air activity at all for <see cref="AirStuckGuardMs"/> does, and is logged. The caller
     /// writes through <see cref="SendRfPayloadLocked"/> with the ticket, which counts each send when it is written, and ends with
     /// <see cref="ReleaseAirLocked"/>. Returns null when the cap is not enforced.
