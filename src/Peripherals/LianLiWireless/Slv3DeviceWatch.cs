@@ -551,20 +551,23 @@ internal sealed class Slv3DeviceWatch
     }
 
     /// <summary>
-    /// The newest non-live upload (a priority or rescue upload included, a blind resend never) when the chain has echoed
-    /// before and has not echoed it. <paramref name="blindAfter"/> is whether a blind resend went out since that upload.
+    /// The newest non-live upload (a priority or rescue upload included, a blind resend never) when the chain
+    /// has not echoed it. <paramref name="blindAfter"/> is whether a blind resend went out since that upload,
+    /// <paramref name="everEchoed"/> whether the chain has echoed at all (a deaf one is not worth resending to).
     /// </summary>
-    internal bool TryGetUnechoedNewest(string mac, out long sentMs, out string idx, out bool blindAfter)
+    internal bool TryGetUnechoedNewest(string mac, out long sentMs, out string idx, out bool blindAfter, out bool everEchoed)
     {
         sentMs = 0;
         idx = "";
         blindAfter = false;
+        everEchoed = false;
         lock (_gate)
         {
-            if (!_chains.TryGetValue(mac, out var c) || c.LastConfirmMs == 0)
+            if (!_chains.TryGetValue(mac, out var c))
             {
                 return false;
             }
+            everEchoed = c.LastConfirmMs != 0;
             var slot = -1;
             for (var i = 0; i < SentRingSize; i++)
             {

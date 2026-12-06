@@ -701,11 +701,11 @@ public sealed partial class Slv3Hub : IDisposable
     // lock. The link drops data packets and never retransmits, so each data
     // part goes out twice in the upload and again in data-only late passes; a
     // late header would re-pause playback.
-    private const int WindowHeaderRepeats = 8;
+    internal const int WindowHeaderRepeats = 8;
     // While the RX reports busy the header goes out as often as a plain animation upload does.
     private const int WindowHeaderRepeatsThrottled = RgbHeaderRepeats;
-    private const int WindowDataPasses = 2;
-    private const int WindowLatePasses = 2;
+    internal const int WindowDataPasses = 2;
+    internal const int WindowLatePasses = 2;
     private const int WindowLateGapMs = 60;
 
     // RF payloads per second the late passes may bring the TX up to. The TX

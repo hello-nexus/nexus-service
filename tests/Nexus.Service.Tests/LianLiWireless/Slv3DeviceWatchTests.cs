@@ -613,7 +613,7 @@ public class Slv3DeviceWatchTests
         {
             watch.NoteSent(Mac, "0208090" + (i % 10), 7_000 + i * 10_000, log.Add, blind: true);
         }
-        Assert.True(watch.TryGetUnechoedNewest(Mac, out var sentMs, out var idx, out var blindAfter));
+        Assert.True(watch.TryGetUnechoedNewest(Mac, out var sentMs, out var idx, out var blindAfter, out _));
         Assert.Equal((5_000, "02080802", true), (sentMs, idx, blindAfter));
         Assert.True(watch.TryGetUnechoedRegular(Mac, out _, out var regularIdx));
         Assert.Equal("02080802", regularIdx);
@@ -630,9 +630,9 @@ public class Slv3DeviceWatchTests
         watch.Take(Mac, 1_000);
         watch.NoteSent(Mac, "02080802", 5_000);
         watch.NoteSent(Mac, "02080809", 7_000, log.Add, blind: true);
-        Assert.True(watch.TryGetUnechoedNewest(Mac, out _, out _, out _));
+        Assert.True(watch.TryGetUnechoedNewest(Mac, out _, out _, out _, out _));
         watch.NoteReported(Mac, "02080809", 9_000, log.Add);
-        Assert.False(watch.TryGetUnechoedNewest(Mac, out _, out _, out _));
+        Assert.False(watch.TryGetUnechoedNewest(Mac, out _, out _, out _, out _));
         var summary = watch.Take(Mac, 9_000)!.Value;
         Assert.Equal(1, summary.Sent);
         Assert.Equal(0, summary.Confirmed);
@@ -647,12 +647,13 @@ public class Slv3DeviceWatchTests
         watch.NoteSent(Mac, "02080802", 5_000);
         watch.NoteForcedStart(Mac, "02080802", 12, "done-priority", 5_000, log.Add);
         Assert.False(watch.HasUnechoedRegular(Mac));
-        Assert.True(watch.TryGetUnechoedNewest(Mac, out _, out _, out var blindAfter));
+        Assert.True(watch.TryGetUnechoedNewest(Mac, out _, out _, out var blindAfter, out _));
         Assert.False(blindAfter);
 
         var deaf = new Slv3DeviceWatch();
         deaf.NoteSent(Mac, "02080801", 900);
-        Assert.False(deaf.TryGetUnechoedNewest(Mac, out _, out _, out _));
+        Assert.True(deaf.TryGetUnechoedNewest(Mac, out _, out _, out _, out var everEchoed));
+        Assert.False(everEchoed);
     }
 
     [Fact]

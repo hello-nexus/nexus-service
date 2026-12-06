@@ -50,6 +50,7 @@ public class Slv3LightingFrameWriterTests
     }
 
     private static readonly byte[] FanMac = Convert.FromHexString("112233445566");
+    private static readonly byte[] FanMac2 = Convert.FromHexString("112233445577");
 
     private static (Slv3Hub Hub, Slv3TestHub.FakeSlv3Network Net, Slv3TestHub.FakeTxTransport Tx,
         Slv3LightingDeviceProvider Provider, LightingEngine Engine, Slv3LightingFrameWriter Writer, List<DeviceFrame> Frames)
@@ -1701,24 +1702,32 @@ public class Slv3LightingFrameWriterTests
         public Slv3TestHub.FakeTxTransport Tx = null!;
         public Slv3LightingFrameWriter Writer = null!;
         public Slv3LightingFrameWriter.ChainRolling St = null!;
+        public Slv3LightingFrameWriter.ChainRolling St2 = null!;
         public string Mac = "";
+        public string Mac2 = "";
         public long HubNow => Now / Tpm;
         public Slv3DeviceWatch Watch => Hub.DeviceWatch;
+
+        public const double NowUtcMs = 1_001_000;
 
         public void Advance(long ms) => Now += ms * Tpm;
 
         // The chain echoed an earlier window and its newest upload went out at the given hub time.
-        public void SentUnechoed(long hubTime, string idx = "02080802")
+        public void SentUnechoed(long hubTime, string idx = "02080802", bool second = false, bool echoedBefore = true)
         {
-            Watch.NoteSent(Mac, "02080801", hubTime - 10_000);
-            Watch.NoteReported(Mac, "02080801", hubTime - 9_900, _ => { });
-            Watch.NoteSent(Mac, idx, hubTime);
+            var mac = second ? Mac2 : Mac;
+            if (echoedBefore)
+            {
+                Watch.NoteSent(mac, "02080801", hubTime - 10_000);
+                Watch.NoteReported(mac, "02080801", hubTime - 9_900, _ => { });
+            }
+            Watch.NoteSent(mac, idx, hubTime);
         }
 
         // True when this tick started a resend; it is awaited so its sends are on the fake TX.
         public async Task<bool> Tick()
         {
-            Writer.UpdateStoredResend(Mac, St);
+            Writer.UpdateStoredResend(Mac, St, NowUtcMs);
             if (St.Resend is null) return false;
             await St.Resend!;
             return true;
@@ -1732,26 +1741,40 @@ public class Slv3LightingFrameWriterTests
         var rig = new ResendRig();
         var (hub, net, tx) = Slv3TestHub.CreateConnected(() => rig.Now / Tpm);
         net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac2, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
         Assert.True(hub.DriveTick());
         var store = new InMemoryConfigStore();
         var identify = new Np50IdentifyTracker();
+        rig.Mac2 = Convert.ToHexString(FanMac2);
         rig.Hub = hub;
         rig.Net = net;
         rig.Tx = tx;
         rig.Mac = Convert.ToHexString(FanMac);
         rig.Writer = new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => rig.Now);
-        rig.St = new Slv3LightingFrameWriter.ChainRolling
+        for (var i = 0; i < 8; i++)
         {
-            WindowFirstFrame = 0,
-            WindowPayload = new byte[Slv3LightingFrameWriter.WindowFrames * RigLeds * 3],
-            WindowLedCount = RigLeds,
-            WindowDivisor = 1,
-            WindowFramesPlayed = Slv3LightingFrameWriter.WindowFrames,
-            WindowStretchPlayed = 1,
-            WindowInterval = Slv3LightingFrameWriter.WindowIntervalTicks,
-        };
+            var utc = 1_000_000.0 + i * 250;
+            rig.Writer._clock.Add((utc, 5_000 + 1.6002 * utc));
+        }
+        // Playing for about ten frames already, so a rescue still has most of the window to cover.
+        var current = (long)Math.Floor((5_000 + 1.6002 * ResendRig.NowUtcMs) / Slv3LightingFrameWriter.WindowIntervalTicks);
+        rig.St = NewStoredWindow(current - 10);
+        rig.St2 = NewStoredWindow(current - 10);
+        rig.Writer._rolling[rig.Mac] = rig.St;
+        rig.Writer._rolling[rig.Mac2] = rig.St2;
         return rig;
     }
+
+    private static Slv3LightingFrameWriter.ChainRolling NewStoredWindow(long firstFrame, int divisor = 1, int stretch = 1) => new()
+    {
+        WindowFirstFrame = firstFrame,
+        WindowPayload = new byte[Slv3LightingFrameWriter.WindowFrames / divisor * RigLeds * 3],
+        WindowLedCount = RigLeds,
+        WindowDivisor = divisor,
+        WindowFramesPlayed = Slv3LightingFrameWriter.WindowFrames,
+        WindowStretchPlayed = stretch,
+        WindowInterval = Slv3LightingFrameWriter.WindowIntervalTicks * stretch,
+    };
 
     private static long WindowPeriodMsOf(int frames, int stretch) => (long)(frames * (Slv3LightingFrameWriter.WindowIntervalTicks / 1.6) * stretch);
 
@@ -1824,7 +1847,7 @@ public class Slv3LightingFrameWriterTests
         var saved = NewResendRig();
         saved.SentUnechoed(saved.HubNow - 1_600);
         Assert.True(await saved.Tick());
-        Assert.True(saved.Watch.TryGetUnechoedNewest(saved.Mac, out _, out var rescueIdx, out _));
+        Assert.True(saved.Watch.TryGetUnechoedNewest(saved.Mac, out _, out var rescueIdx, out _, out _));
         Assert.NotEqual("02080802", rescueIdx);
         saved.Watch.NoteReported(saved.Mac, rescueIdx, saved.HubNow, _ => { });
         Assert.Equal((1, 1, 0, 0), saved.Watch.TakeRescueStats(saved.Mac));
@@ -1864,35 +1887,142 @@ public class Slv3LightingFrameWriterTests
         Assert.True(await unechoed.Tick());
     }
 
+    private static long BlindSpacingMs() => (long)((Slv3Hub.WindowHeaderRepeats + (Slv3Hub.WindowDataPasses + Slv3Hub.WindowLatePasses) * ((TinyUz.MaxCompressedLength + Slv3RgbFrame.DataPacketChunk - 1) / Slv3RgbFrame.DataPacketChunk)) * 1000 / 90.0);
+
     [Fact]
-    public async Task A_blind_resend_goes_out_at_most_once_per_window_period_for_as_long_as_the_spell_lasts_and_stops_with_it()
+    public async Task A_blind_resend_is_spaced_by_its_air_cost_capped_at_two_per_chain_per_spell_and_stops_with_the_spell()
     {
         var rig = NewResendRig();
         rig.SpellOn();
         rig.SentUnechoed(rig.HubNow - 5_000);
-        var period = WindowPeriodMsOf(Slv3LightingFrameWriter.WindowFrames, 1);
+        var spacing = BlindSpacingMs();
 
         Assert.True(await rig.Tick());
-        for (var i = 0; i < 5; i++)
-        {
-            rig.Advance(period / 6);
-            Assert.False(await rig.Tick());
-        }
-        rig.Advance(period / 6 + 50);
+        rig.Advance(spacing - 200);
+        Assert.False(await rig.Tick());
+        rig.Advance(300);
         Assert.True(await rig.Tick());
         Assert.Equal(2, rig.St.BlindSentInSpell);
+
+        rig.Advance(30_000);
+        Assert.False(await rig.Tick());
+        Assert.Equal(2, rig.St.BlindSentInSpell);
+        // Out of resends, the chain is left to live frames.
+        Assert.True(rig.St.UnechoedUncovered);
 
         rig.Net.RxBusy = false;
         rig.Advance(1_000);
         Assert.True(rig.Hub.PollTick());
         Assert.False(rig.Hub.TxThrottled);
-        rig.Advance(period + 100);
+        rig.Advance(spacing + 100);
         Assert.False(await rig.Tick());
         Assert.Equal(2, rig.St.BlindSentInSpell);
     }
 
     [Fact]
-    public async Task A_blind_resend_runs_the_full_late_passes_though_the_spell_throttles_uploads_and_is_no_regular_send()
+    public async Task A_blind_resend_waits_for_the_chain_unechoed_longest_and_only_one_goes_out_per_spacing_across_chains()
+    {
+        var rig = NewResendRig();
+        rig.SpellOn();
+        rig.SentUnechoed(rig.HubNow - 5_000, second: true);
+        rig.SentUnechoed(rig.HubNow - 9_000);
+
+        rig.Writer.UpdateStoredResend(rig.Mac2, rig.St2, ResendRig.NowUtcMs);
+        Assert.Null(rig.St2.Resend);
+        Assert.True(rig.St2.UnechoedUncovered);
+
+        Assert.True(await rig.Tick());
+        rig.Writer.UpdateStoredResend(rig.Mac2, rig.St2, ResendRig.NowUtcMs);
+        Assert.Null(rig.St2.Resend);
+
+        rig.Advance(BlindSpacingMs() + 50);
+        rig.Writer.UpdateStoredResend(rig.Mac2, rig.St2, ResendRig.NowUtcMs);
+        Assert.NotNull(rig.St2.Resend);
+        await rig.St2.Resend!;
+    }
+
+    [Fact]
+    public async Task A_blind_period_follows_the_stored_window_length_at_a_stretch_and_a_reduced_window_still_sends()
+    {
+        var rig = NewResendRig();
+        rig.St = NewStoredWindow(0, divisor: 2, stretch: 3);
+        rig.Writer._rolling[rig.Mac] = rig.St;
+        rig.SpellOn();
+        rig.SentUnechoed(rig.HubNow - 5_000);
+        var sent = rig.Tx.SentFrames.Count;
+
+        Assert.True(await rig.Tick());
+
+        Assert.True(rig.Tx.SentFrames.Count > sent);
+        Assert.True(rig.St.Resend!.Result);
+        var period = WindowPeriodMsOf(Slv3LightingFrameWriter.WindowFrames, 3);
+        Assert.True(rig.St.NextBlindMs - rig.HubNow >= period - 1);
+    }
+
+    [Fact]
+    public async Task A_reduced_window_is_rescued_with_its_own_loop_but_a_stretch_the_plan_left_or_a_finished_window_is_not()
+    {
+        var reduced = NewResendRig();
+        var current = reduced.St.WindowFirstFrame + 10;
+        reduced.St = NewStoredWindow(current - 10, divisor: 2);
+        reduced.Writer._rolling[reduced.Mac] = reduced.St;
+        reduced.SentUnechoed(reduced.HubNow - 1_600);
+        Assert.True(await reduced.Tick());
+        Assert.True(reduced.St.Resend!.Result);
+
+        var otherStretch = NewResendRig();
+        otherStretch.St = NewStoredWindow(current - 10, stretch: 3);
+        otherStretch.SentUnechoed(otherStretch.HubNow - 1_600);
+        Assert.False(await otherStretch.Tick());
+
+        var finished = NewResendRig();
+        finished.St.WindowFirstFrame = current - 40;
+        finished.SentUnechoed(finished.HubNow - 1_600);
+        var sent = finished.Tx.SentFrames.Count;
+        Assert.False(await finished.Tick());
+        Assert.Equal(sent, finished.Tx.SentFrames.Count);
+        Assert.Equal(0, finished.Watch.TakeRescueStats(finished.Mac).Rescues);
+    }
+
+    [Fact]
+    public async Task A_chain_that_never_echoed_is_carried_by_live_frames_during_a_spell_without_a_resend()
+    {
+        var rig = NewResendRig();
+        var st = Expired(rig);
+        rig.SpellOn();
+        rig.SentUnechoed(rig.HubNow - 5_000, echoedBefore: false);
+
+        Assert.False(await rig.Tick());
+
+        Assert.True(st.UnechoedUncovered);
+        Assert.False(rig.Writer.ChainCovered(st, ResendRig.NowUtcMs));
+    }
+
+    [Fact]
+    public async Task A_resend_in_flight_blocks_the_freeze_preset_live_push_and_removal_paths_until_it_completes()
+    {
+        var rig = NewResendRig();
+        var pending = new TaskCompletionSource<bool>();
+        rig.St.Resend = pending.Task;
+        rig.Writer._rolling[rig.Mac] = rig.St;
+
+        Assert.True(Slv3LightingFrameWriter.UploadInFlight(rig.St));
+        Assert.True(Slv3LightingFrameWriter.ResendInFlight(rig.St));
+        var sent = rig.Tx.SentFrames.Count;
+        rig.Writer.FreezeRollingChain(rig.Mac);
+        Assert.True(rig.Writer._rolling.ContainsKey(rig.Mac));
+        Assert.True(rig.St.Visited);
+        Assert.Equal(sent, rig.Tx.SentFrames.Count);
+
+        pending.SetResult(true);
+        await rig.St.Resend;
+        Assert.False(Slv3LightingFrameWriter.UploadInFlight(rig.St));
+        rig.Writer.FreezeRollingChain(rig.Mac);
+        Assert.False(rig.Writer._rolling.ContainsKey(rig.Mac));
+    }
+
+    [Fact]
+    public async Task A_blind_resend_runs_its_late_passes_through_the_budget_and_is_no_regular_send()
     {
         var rig = NewResendRig();
         rig.SpellOn();
@@ -1906,32 +2036,31 @@ public class Slv3LightingFrameWriterTests
         Assert.Equal(0, rig.Watch.Take(rig.Mac, rig.HubNow)!.Value.Sent);
     }
 
+    // A window long past its end by the fitted clock.
     private static Slv3LightingFrameWriter.ChainRolling Expired(ResendRig rig)
     {
-        for (var i = 0; i < 8; i++)
-        {
-            var utc = 1_000_000.0 + i * 250;
-            rig.Writer._clock.Add((utc, 5_000 + 1.6002 * utc));
-        }
+        rig.St.WindowFirstFrame = 0;
         return rig.St;
     }
 
     [Fact]
-    public async Task A_held_chain_with_an_unechoed_newest_upload_is_not_covered_until_a_blind_resend_answers_it()
+    public async Task A_held_chain_with_an_unechoed_newest_upload_stays_covered_only_while_a_blind_resend_answers_it()
     {
         var rig = NewResendRig();
         var st = Expired(rig);
         rig.SpellOn();
         rig.SentUnechoed(rig.HubNow - 5_000);
 
-        rig.Writer.UpdateStoredResend(rig.Mac, st);
-        Assert.True(st.UnechoedUncovered);
-        Assert.False(rig.Writer.ChainCovered(st, 1_001_000));
+        // A resend in flight keeps the chain covered, so no live frame lands after it and replaces the window.
+        rig.Writer.UpdateStoredResend(rig.Mac, st, ResendRig.NowUtcMs);
+        Assert.NotNull(st.Resend);
+        Assert.False(st.UnechoedUncovered);
+        Assert.True(rig.Writer.ChainCovered(st, ResendRig.NowUtcMs));
         await st.Resend!;
 
-        rig.Writer.UpdateStoredResend(rig.Mac, st);
+        rig.Writer.UpdateStoredResend(rig.Mac, st, ResendRig.NowUtcMs);
         Assert.False(st.UnechoedUncovered);
-        Assert.True(rig.Writer.ChainCovered(st, 1_001_000));
+        Assert.True(rig.Writer.ChainCovered(st, ResendRig.NowUtcMs));
     }
 
     [Fact]
@@ -1943,9 +2072,9 @@ public class Slv3LightingFrameWriterTests
         rig.SentUnechoed(rig.HubNow - 5_000);
         rig.Watch.NoteReported(rig.Mac, "02080802", rig.HubNow, _ => { });
 
-        rig.Writer.UpdateStoredResend(rig.Mac, st);
+        rig.Writer.UpdateStoredResend(rig.Mac, st, ResendRig.NowUtcMs);
 
         Assert.False(st.UnechoedUncovered);
-        Assert.True(rig.Writer.ChainCovered(st, 1_001_000));
+        Assert.True(rig.Writer.ChainCovered(st, ResendRig.NowUtcMs));
     }
 }

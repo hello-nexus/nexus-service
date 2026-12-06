@@ -206,7 +206,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 continue;
             }
             // A window still uploading would land after anything sent now and bury it.
-            if (_rolling.TryGetValue(macHex, out var uploading) && uploading.Upload is { IsCompleted: false })
+            if (_rolling.TryGetValue(macHex, out var uploading) && UploadInFlight(uploading))
             {
                 uploading.Visited = true;
                 foreach (var z in zones) _rollingIds.Add(z.Id);
@@ -327,7 +327,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 continue;
             }
             CollectUpload(mac, st);
-            if (st.Upload is null) (idle ??= new()).Add(mac);
+            if (st.Upload is null && !ResendInFlight(st)) (idle ??= new()).Add(mac);
         }
         if (idle is not null)
         {
@@ -514,14 +514,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     // Wait after a spell ends before the chain's blind resend summary is written, so the first echoes are in.
     private const long BlindSummaryDelayMs = 1500;
 
-    /// <summary>
-    /// Re-sends the chain's stored window, which still plays about ten seconds ahead, as a rescue or a blind resend.
-    /// A rescue answers an upload that is unechoed past <see cref="RescueMinAgeMs"/> and not yet past <see cref="RescueMaxAgeMs"/>:
-    /// the firmware reverts a fixed time after a lost upload, so a later one lands too late and an earlier one is mostly
-    /// an echo still on its way. It goes out at once instead of waiting for a render. While the RX is blind no echo can
-    /// be read, so a chain whose newest upload went unechoed gets one blind resend per window period instead.
-    /// </summary>
-    internal void UpdateStoredResend(string macHex, ChainRolling st)
+    // Rescues an upload unechoed for the rescue age, or resends blind through a busy spell; the window sent is the stored one.
+    internal void UpdateStoredResend(string macHex, ChainRolling st, double nowMs)
     {
         st.UnechoedUncovered = false;
         if (st.Resend is { IsCompleted: true })
@@ -536,18 +530,16 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         var hubNow = _hub.NowMs;
         if (_hub.TxThrottled)
         {
-            if (!watch.TryGetUnechoedNewest(macHex, out var unechoedSince, out _, out var blindAfter) || hubNow - unechoedSince < RescueMinAgeMs)
+            if (!watch.TryGetUnechoedNewest(macHex, out var unechoedSince, out _, out var blindAfter, out var everEchoed) || hubNow - unechoedSince < RescueMinAgeMs)
             {
                 return;
             }
-            st.UnechoedUncovered = !blindAfter;
-            if (st.Resend is not null || st.Upload is not null || hubNow < st.NextBlindMs)
+            if (everEchoed && st.Resend is null && st.Upload is null && BlindMayStart(macHex, st, hubNow, unechoedSince))
             {
-                return;
+                StartBlindResend(macHex, st, hubNow);
             }
-            st.NextBlindMs = hubNow + (long)StoredWindowPeriodMs(st);
-            st.BlindSentInSpell++;
-            StartStoredResend(macHex, st, rescue: false);
+            // A chain that never echoed, or has used its blind resends, is carried by live frames; one with a resend in flight keeps its window.
+            st.UnechoedUncovered = st.Resend is null && (!everEchoed || !blindAfter || st.BlindSentInSpell >= MaxBlindPerSpell);
             return;
         }
         if (st.Resend is not null || st.Upload is not null || !watch.TryGetUnechoedRegular(macHex, out var sentMs, out var idx))
@@ -555,34 +547,93 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             return;
         }
         var age = hubNow - sentMs;
-        if (age < RescueMinAgeMs || age > RescueMaxAgeMs || sentMs == st.RescuedSentMs || !watch.RescueAllowed(macHex))
+        if (age < RescueMinAgeMs || age > RescueMaxAgeMs || sentMs == st.RescuedSentMs || !watch.RescueAllowed(macHex) || !StoredWindowOutlastsUpload(st, nowMs))
         {
             return;
         }
         st.RescuedSentMs = sentMs;
         watch.NoteRescueStart(macHex, hubNow, idx, sentMs);
-        StartStoredResend(macHex, st, rescue: true);
+        StartStoredResend(macHex, st, rescue: true, priority: true);
+    }
+
+    // The stored window still has to be playing when the resend lands, or it would loop frames that are already stale.
+    private bool StoredWindowOutlastsUpload(ChainRolling st, double nowMs)
+    {
+        if (st.WindowStretchPlayed != _windowStretch || !TryCurrentFrame(nowMs, out var current))
+        {
+            return false;
+        }
+        var remainingMs = (st.WindowFirstFrame + st.WindowFramesPlayed - WindowWrapMarginFrames - current) * BaseFrameMs * _windowStretch;
+        return remainingMs > Math.Max(st.DiagUpMsMax, PlanUploadMs);
+    }
+
+    // Hard bound on blind air: this much of the plan's air budget, less slack, shared by every chain.
+    private const double BlindAirPerSecond = WindowAirPerSecond * WindowAirUtilization - 10;
+    internal const int MaxBlindPerSpell = 2;
+    private Task<bool>? _blindResend;
+    private long _nextBlindStartMs;
+
+    private static int BlindCostPayloads(ChainRolling st)
+    {
+        var dataPackets = ((st.LastCompressedBytes > 0 ? st.LastCompressedBytes : TinyUz.MaxCompressedLength) + Slv3RgbFrame.DataPacketChunk - 1) / Slv3RgbFrame.DataPacketChunk;
+        return Slv3Hub.WindowHeaderRepeats + (Slv3Hub.WindowDataPasses + Slv3Hub.WindowLatePasses) * dataPackets;
+    }
+
+    /// <summary>
+    /// Whether this chain may start a blind resend now: none in flight on the hub, the shared spacing is over, the chain is
+    /// within its per-spell and per-period limits, and no other eligible chain has been unechoed longer.
+    /// </summary>
+    private bool BlindMayStart(string macHex, ChainRolling st, long hubNow, long sentMs)
+    {
+        if (_blindResend is { IsCompleted: false } || hubNow < _nextBlindStartMs || hubNow < st.NextBlindMs || st.BlindSentInSpell >= MaxBlindPerSpell)
+        {
+            return false;
+        }
+        foreach (var (otherMac, other) in _rolling)
+        {
+            if (ReferenceEquals(other, st) || other.WindowPayload is null || other.WindowFirstFrame == long.MinValue || other.ForceResend || other.IntentPending
+                || other.Resend is not null || other.Upload is not null || other.BlindSentInSpell >= MaxBlindPerSpell || hubNow < other.NextBlindMs)
+            {
+                continue;
+            }
+            if (_hub.DeviceWatch.TryGetUnechoedNewest(otherMac, out var otherSent, out _, out _, out var otherEchoed) && otherEchoed
+                && hubNow - otherSent >= RescueMinAgeMs && otherSent < sentMs)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void StartBlindResend(string macHex, ChainRolling st, long hubNow)
+    {
+        var spacingMs = (long)(BlindCostPayloads(st) * 1000 / BlindAirPerSecond);
+        _nextBlindStartMs = hubNow + spacingMs;
+        st.NextBlindMs = hubNow + Math.Max(spacingMs, (long)StoredWindowPeriodMs(st));
+        st.BlindSentInSpell++;
+        StartStoredResend(macHex, st, rescue: false, priority: false);
+        _blindResend = st.Resend;
     }
 
     private static double StoredWindowPeriodMs(ChainRolling st) =>
         st.WindowFramesPlayed > 0 ? st.WindowFramesPlayed * BaseFrameMs * Math.Max(1, st.WindowStretchPlayed) : WindowPeriodMs;
 
-    private void StartStoredResend(string macHex, ChainRolling st, bool rescue)
+    private void StartStoredResend(string macHex, ChainRolling st, bool rescue, bool priority)
     {
         var payload = st.WindowPayload!;
         var leds = st.WindowLedCount;
         var divisor = Math.Max(1, st.WindowDivisor);
         var frames = st.WindowFramesPlayed / divisor;
         var interval = st.WindowInterval * divisor;
-        st.Resend = Task.Run(() => ResendStoredWindowAsync(macHex, payload, leds, frames, interval, rescue));
+        st.Resend = Task.Run(() => ResendStoredWindowAsync(macHex, payload, leds, frames, interval, rescue, priority));
     }
 
-    // The one place a blind resend reaches the air, so a shared air cap can take it over.
-    private async Task<bool> ResendStoredWindowAsync(string macHex, byte[] payload, int ledCount, int frames, double interval, bool rescue)
+    // Sends the stored window: a rescue with priority late passes, or a blind resend whose late passes go through the normal air budget.
+    private async Task<bool> ResendStoredWindowAsync(string macHex, byte[] payload, int ledCount, int frames, double interval, bool rescue, bool priority)
     {
         try
         {
-            var result = await _hub.SendRgbWindowResultAsync(macHex, payload, ledCount, frames, interval, PassThroughBrightnessPercent, -1, true, rescue, blind: !rescue).ConfigureAwait(false);
+            var result = await _hub.SendRgbWindowResultAsync(macHex, payload, ledCount, frames, interval, PassThroughBrightnessPercent, -1, priority, rescue, blind: !rescue).ConfigureAwait(false);
             return result == Slv3Hub.WindowUploadResult.Sent;
         }
         catch (Exception ex)
@@ -635,7 +686,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             return;
         }
         st.BlindEndMs = 0;
-        var unechoed = _hub.DeviceWatch.TryGetUnechoedNewest(macHex, out _, out var idx, out _);
+        var unechoed = _hub.DeviceWatch.TryGetUnechoedNewest(macHex, out _, out var idx, out _, out _);
         ServiceLog.Info($"[slv3-blind-resend] chain {macHex} spell ended, blind resends sent={st.BlindSentInSpell}, newest upload {(unechoed ? $"not echoed idx={idx}" : "echoed")}");
     }
 
@@ -1295,7 +1346,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         NoteMasterLevel(st, globalBrightness.Level);
         st.Joinable = _windowFrames is not null && CoversChain(ids);
         st.BusyDeferred = ShouldDeferForBusy(st, nowMs);
-        UpdateStoredResend(macHex, st);
+        UpdateStoredResend(macHex, st, nowMs);
         foreach (var id in ids)
         {
             _rollingIds.Add(id);
@@ -1483,10 +1534,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     // A chain that stops being streamed would loop its last window forever, so
     // it gets the frame it shows right now as a static frame instead.
-    private void FreezeRollingChain(string macHex)
+    internal static bool ResendInFlight(ChainRolling st) => st.Resend is { IsCompleted: false };
+
+    // A window upload or a resend of the stored window is on the air: anything sent to the chain now would be buried by it or bury it.
+    internal static bool UploadInFlight(ChainRolling st) => st.Upload is { IsCompleted: false } || ResendInFlight(st);
+
+    internal void FreezeRollingChain(string macHex)
     {
         if (!_rolling.TryGetValue(macHex, out var st)) return;
-        if (st.Upload is { IsCompleted: false })
+        if (UploadInFlight(st))
         {
             st.Visited = true;
             return;
