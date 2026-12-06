@@ -19,7 +19,7 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
 
     private const string Log = "logitech";
     private const int ReplyTimeoutMs = 500;
-    private const int ReopenGapMs = 30_000;
+    private static readonly long EmptySlotRetryMs = (long)TimeSpan.FromMinutes(30).TotalMilliseconds;
     private const int IdleMs = 10_000;
     private const int EventReadMs = 500;
 
@@ -33,6 +33,12 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
         public string Name = "";
         public string Key = "";
         public long NextActionMs;
+        /// <summary>The feature indexes are stale or doubtful: look them up again before the next poll.</summary>
+        public bool Rediscover;
+        /// <summary>This slot has answered before, so a miss is a sleeping device, not an empty slot.</summary>
+        public bool Known;
+        /// <summary>The last failure line written for this slot; the same line is not written twice in a row.</summary>
+        public string LastFailure = "";
     }
 
     private readonly int _productId;
@@ -45,7 +51,8 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
     private readonly byte[] _buffer = new byte[64];
     private IHidDevice? _device;
     private string? _serial;
-    private long _nextOpenMs;
+    private readonly FailureBackoff _backoff = new();
+    private bool _wasAbsent;
 
     public LogitechHidppBatteryReader(int productId, IHidEnumerator hid, PeripheralBatteryStore store, PeripheralBatteryLog log, Func<int, bool> usbPresent)
         : this(productId, hid, store, log, usbPresent, () => Environment.TickCount64)
@@ -75,19 +82,26 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
         {
             if (_device is not null)
             {
-                Detach("receiver no longer present");
+                Detach("receiver no longer present", failure: false);
             }
+            _wasAbsent = true;
             return TimeSpan.FromMilliseconds(IdleMs);
+        }
+        if (_wasAbsent)
+        {
+            // The receiver arrived again: a fresh start, whatever happened before.
+            _wasAbsent = false;
+            _backoff.Reset();
         }
         if (_device is null)
         {
-            if (now < _nextOpenMs)
+            if (!_backoff.Due(now))
             {
-                return TimeSpan.FromMilliseconds(Math.Min(IdleMs, _nextOpenMs - now));
+                return TimeSpan.FromMilliseconds(IdleMs);
             }
             if (!TryOpen())
             {
-                _nextOpenMs = now + ReopenGapMs;
+                NoteFailure("open failed");
                 return TimeSpan.FromMilliseconds(IdleMs);
             }
         }
@@ -103,7 +117,7 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
                 continue;
             }
             worked = true;
-            if (!slot.Discovered)
+            if (!slot.Discovered || slot.Rediscover)
             {
                 Discover(slot);
             }
@@ -123,16 +137,30 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
     /// <summary>Closes the handle and drops this receiver's devices from the store (kill switch, shutdown).</summary>
     public void Shutdown()
     {
+        _backoff.Reset();
+        _wasAbsent = false;
         if (_device is not null)
         {
-            Detach("reader stopped");
+            Detach("reader stopped", failure: false);
+        }
+    }
+
+    private void NoteFailure(string what)
+    {
+        if (_backoff.RecordFailure(_nowMs()))
+        {
+            _log.Write(Tag, $"{what}: {FailureBackoff.MaxFailures} failures in a row, giving up until the receiver is plugged in again or the switch is toggled");
+        }
+        else
+        {
+            _log.Write(Tag, $"{what}: failure {_backoff.Failures}, next attempt in {(_backoff.NextAttemptMs - _nowMs()) / 1000} s");
         }
     }
 
     private bool TryOpen()
     {
         var info = _hid.Find(LogitechHidppBatteryProtocol.VendorId, _productId)
-            .FirstOrDefault(i => i.UsagePage == LogitechHidppBatteryProtocol.HidppUsagePage && i.OutputReportByteLength >= 20);
+            .FirstOrDefault(i => LogitechHidppBatteryProtocol.IsLongCollection(i.UsagePage, i.Usage, i.OutputReportByteLength));
         if (info is null)
         {
             _log.Write(Tag, "receiver present but no long HID++ collection found");
@@ -150,13 +178,16 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
         {
             slot.Discovered = false;
             slot.HasBattery = false;
+            slot.Rediscover = false;
+            slot.Known = false;
+            slot.LastFailure = "";
             slot.NextActionMs = 0;
         }
         _log.Write(Tag, $"matched receiver, long collection in={info.InputReportByteLength} out={info.OutputReportByteLength}, shared handle opened");
         return true;
     }
 
-    private void Detach(string reason)
+    private void Detach(string reason, bool failure)
     {
         _device?.Dispose();
         _device = null;
@@ -168,14 +199,18 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
                 slot.Key = "";
             }
         }
-        _nextOpenMs = _nowMs() + ReopenGapMs;
         _log.Write(Tag, $"handle closed: {reason}");
+        if (failure)
+        {
+            NoteFailure(reason);
+        }
     }
 
     private void Discover(Slot slot)
     {
         var now = _nowMs();
-        slot.NextActionMs = now + (long)PollInterval.TotalMilliseconds;
+        // A slot that never answered is rechecked rarely; a known device that went quiet keeps the poll cadence.
+        slot.NextActionMs = now + (slot.Known ? (long)PollInterval.TotalMilliseconds : EmptySlotRetryMs);
         var unified = FeatureIndex(slot, LogitechHidppBatteryProtocol.FeatureUnifiedBattery, out var failed);
         if (failed)
         {
@@ -192,14 +227,22 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
             return;
         }
         slot.Discovered = true;
+        slot.Rediscover = false;
+        slot.Known = true;
         slot.Unified = unified;
         slot.Voltage = voltage;
         slot.HasBattery = unified != 0 || voltage != 0;
         slot.Name = nameFeature != 0 ? ReadName(slot, nameFeature) : "";
+        slot.LastFailure = "";
         _log.Write(Tag, $"dev {slot.Index} '{slot.Name}': battery features {(unified != 0 ? "0x1004 " : "")}{(voltage != 0 ? "0x1001" : "")}{(slot.HasBattery ? "" : "none")}".TrimEnd());
+        var previousKey = slot.Key;
+        slot.Key = slot.HasBattery ? KeyFor(slot) : "";
+        if (previousKey.Length > 0 && previousKey != slot.Key)
+        {
+            _store.Remove(previousKey);
+        }
         if (slot.HasBattery)
         {
-            slot.Key = KeyFor(slot);
             slot.NextActionMs = 0;
         }
     }
@@ -222,11 +265,24 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
         if (reply is null)
         {
             failed = true;
-            _log.Write(Tag, $"dev {slot.Index}: GetFeature 0x{featureId:X4} {Describe(kind)}; next try on the normal cadence");
+            LogFailureOnce(slot, slot.Known
+                ? $"dev {slot.Index} '{slot.Name}': GetFeature 0x{featureId:X4} {Describe(kind)}; looking again on the normal cadence"
+                : $"dev {slot.Index}: no answer (empty slot or asleep); checking again rarely");
             return 0;
         }
         failed = false;
         return reply[4];
+    }
+
+    // A failure line is written when it differs from the slot's last one, so a slot that stays empty or asleep is logged once.
+    private void LogFailureOnce(Slot slot, string line)
+    {
+        if (slot.LastFailure == line)
+        {
+            return;
+        }
+        slot.LastFailure = line;
+        _log.Write(Tag, line);
     }
 
     private string ReadName(Slot slot, byte nameFeature)
@@ -259,7 +315,9 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
             if (reply is null)
             {
                 _store.MarkState(slot.Key, PeripheralBatteryState.Asleep);
-                _log.Write(Tag, $"dev {slot.Index} '{slot.Name}': 0x1004 GetStatus {Describe(kind)}; marked asleep, next poll on the normal cadence");
+                // The device may have re-paired or restarted with other feature indexes: look them up again next time.
+                slot.Rediscover = true;
+                LogFailureOnce(slot, $"dev {slot.Index} '{slot.Name}': 0x1004 GetStatus {Describe(kind)}; marked asleep, features looked up again on the next poll");
                 return;
             }
             ApplyUnified(slot, reply, "poll");
@@ -269,7 +327,8 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
             var reply = Exchange(LogitechHidppBatteryProtocol.Request(slot.Index, slot.Voltage, LogitechHidppBatteryProtocol.FnVoltage, ReadOnlySpan<byte>.Empty), out var kind);
             if (reply is null)
             {
-                _log.Write(Tag, $"dev {slot.Index} '{slot.Name}': 0x1001 voltage {Describe(kind)}");
+                slot.Rediscover = true;
+                LogFailureOnce(slot, $"dev {slot.Index} '{slot.Name}': 0x1001 voltage {Describe(kind)}");
                 return;
             }
             LogVoltage(slot, reply, "poll");
@@ -280,11 +339,13 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
     {
         if (!LogitechHidppBatteryProtocol.TryParseUnifiedStatus(report, out var percent, out var status, out var external))
         {
-            _log.Write(Tag, $"dev {slot.Index} '{slot.Name}': 0x1004 {origin} rejected, percent {report[4]} outside the plausible range");
+            // An implausible answer may mean the cached index now points at another feature.
+            slot.Rediscover = true;
+            _log.Write(Tag, $"dev {slot.Index} '{slot.Name}': 0x1004 {origin} rejected, percent {report[4]} is not a usable reading; features looked up again");
             return;
         }
-        var charging = LogitechHidppBatteryProtocol.IsCharging(status);
-        _store.Update(PeripheralBatteryStore.SourceLogitech, slot.Key, LogitechHidppBatteryProtocol.DisplayName(slot.Name), percent: percent, charging: charging);
+        slot.LastFailure = "";
+        _store.Update(PeripheralBatteryStore.SourceLogitech, slot.Key, LogitechHidppBatteryProtocol.DisplayName(slot.Name), percent: percent, charging: LogitechHidppBatteryProtocol.Charging(status));
         _log.Write(Tag, $"dev {slot.Index} '{slot.Name}': 0x1004 {origin} {percent}% status {status} external {external}");
     }
 
@@ -308,7 +369,7 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
         Drain(device);
         if (!device.Write(request))
         {
-            Detach("write failed");
+            Detach("write failed", failure: true);
             return null;
         }
         var deadline = _nowMs() + ReplyTimeoutMs;
@@ -322,7 +383,7 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
             var read = device.Read(_buffer, left);
             if (read < 0)
             {
-                Detach("read failed");
+                Detach("read failed", failure: true);
                 return null;
             }
             if (read == 0)
@@ -334,6 +395,7 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
             switch (kind)
             {
                 case LogitechHidppBatteryProtocol.ReplyKind.Answer:
+                    _backoff.RecordSuccess();
                     return report;
                 case LogitechHidppBatteryProtocol.ReplyKind.Error10:
                 case LogitechHidppBatteryProtocol.ReplyKind.Error20:
@@ -368,7 +430,7 @@ public sealed class LogitechHidppBatteryReader : IBatteryReader
         var read = device.Read(_buffer, timeoutMs);
         if (read < 0)
         {
-            Detach("read failed");
+            Detach("read failed", failure: true);
             return;
         }
         if (read > 0)

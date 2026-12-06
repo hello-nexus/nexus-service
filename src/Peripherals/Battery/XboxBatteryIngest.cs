@@ -13,6 +13,7 @@ public sealed class XboxBatteryIngest
     private readonly PeripheralBatteryStore _store;
     private readonly Func<bool> _enabled;
     private readonly PeripheralBatteryLog _log;
+    private readonly HashSet<string> _rejectedLogged = new(StringComparer.Ordinal);
 
     public XboxBatteryIngest(PeripheralBatteryStore store, Func<bool> enabled, PeripheralBatteryLog log)
     {
@@ -31,8 +32,12 @@ public sealed class XboxBatteryIngest
         var present = new HashSet<string>(StringComparer.Ordinal);
         foreach (var entry in payload.Controllers)
         {
-            if (entry.Id.Length == 0 || entry.Percent is < 0 or > 100)
+            if (entry.Id.Length == 0 || entry.Percent is <= 0 or > 100)
             {
+                if (entry.Id.Length > 0 && _rejectedLogged.Add(entry.Id))
+                {
+                    _log.Write("xbox", $"controller '{entry.Name}' reported {entry.Percent}%, not a usable reading, not published");
+                }
                 continue;
             }
             var key = XboxBatteryMapping.StoreKey(entry.Id);

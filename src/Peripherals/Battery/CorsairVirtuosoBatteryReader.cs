@@ -19,7 +19,6 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
     private const string Log = "corsair";
     private const int ConfirmGapMs = 1000;
     private const int MaxReadsPerProperty = 3;
-    private const int ReopenGapMs = 30_000;
     private const int IdleMs = 10_000;
     private const int EventReadMs = 1000;
     private const int MinWakeGapMs = 30_000;
@@ -33,10 +32,11 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
     private readonly Action<int> _sleep;
     private readonly AgreeingReadFilter _battery = new();
     private readonly AgreeingReadFilter _charging = new();
+    private readonly FailureBackoff _backoff = new();
     private readonly byte[] _buffer = new byte[256];
     private IHidDevice? _device;
     private int _outLength;
-    private long _nextOpenMs;
+    private bool _wasAbsent;
     private long _nextPollMs;
     private long _lastPollMs;
     private bool _quiet;
@@ -69,23 +69,30 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
     public TimeSpan Step()
     {
         var now = _nowMs();
-        if (!_usbPresent(CorsairVirtuosoProtocol.ProductId) && !_usbPresent(CorsairVirtuosoProtocol.ProductIdAfterReset))
+        if (!_usbPresent(CorsairVirtuosoProtocol.ProductId))
         {
             if (_device is not null)
             {
-                Detach("dongle no longer present");
+                Detach("dongle no longer present", failure: false);
             }
+            _wasAbsent = true;
             return TimeSpan.FromMilliseconds(IdleMs);
+        }
+        if (_wasAbsent)
+        {
+            // The dongle arrived again: a fresh start, whatever happened before.
+            _wasAbsent = false;
+            _backoff.Reset();
         }
         if (_device is null)
         {
-            if (now < _nextOpenMs)
+            if (!_backoff.Due(now))
             {
-                return TimeSpan.FromMilliseconds(Math.Min(IdleMs, _nextOpenMs - now));
+                return TimeSpan.FromMilliseconds(IdleMs);
             }
             if (!TryOpen())
             {
-                _nextOpenMs = now + ReopenGapMs;
+                NoteFailure("open failed");
                 return TimeSpan.FromMilliseconds(IdleMs);
             }
             _nextPollMs = now;
@@ -102,51 +109,61 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
     /// <summary>Closes the handle and drops the headset from the store (kill switch, shutdown).</summary>
     public void Shutdown()
     {
+        _backoff.Reset();
+        _wasAbsent = false;
         if (_device is not null)
         {
-            Detach("reader stopped");
+            Detach("reader stopped", failure: false);
+        }
+    }
+
+    private void NoteFailure(string what)
+    {
+        if (_backoff.RecordFailure(_nowMs()))
+        {
+            _log.Write(Log, $"{what}: {FailureBackoff.MaxFailures} failures in a row, giving up until the dongle is plugged in again or the switch is toggled");
+        }
+        else
+        {
+            _log.Write(Log, $"{what}: failure {_backoff.Failures}, next attempt in {(_backoff.NextAttemptMs - _nowMs()) / 1000} s");
         }
     }
 
     private bool TryOpen()
     {
-        foreach (var pid in new[] { CorsairVirtuosoProtocol.ProductId, CorsairVirtuosoProtocol.ProductIdAfterReset })
+        const int pid = CorsairVirtuosoProtocol.ProductId;
+        var info = _hid.Find(CorsairVirtuosoProtocol.VendorId, pid, CorsairVirtuosoProtocol.InterfaceMarker)
+            .FirstOrDefault(i => i.UsagePage == CorsairVirtuosoProtocol.VendorUsagePage && i.OutputReportByteLength > 0);
+        if (info is null)
         {
-            if (!_usbPresent(pid))
-            {
-                continue;
-            }
-            var info = _hid.Find(CorsairVirtuosoProtocol.VendorId, pid, CorsairVirtuosoProtocol.InterfaceMarker)
-                .FirstOrDefault(i => i.UsagePage == CorsairVirtuosoProtocol.VendorUsagePage && i.OutputReportByteLength > 0);
-            if (info is null)
-            {
-                _log.Write(Log, $"1B1C:{pid:X4} present but no vendor collection with an output report on the command interface");
-                continue;
-            }
-            var device = _hid.Open(info.Path, forInput: true);
-            if (device is null)
-            {
-                _log.Write(Log, $"1B1C:{pid:X4} vendor collection open failed (held exclusively by another app?)");
-                continue;
-            }
-            _device = device;
-            _outLength = info.OutputReportByteLength;
-            _battery.Reset();
-            _charging.Reset();
-            _quiet = false;
-            _log.Write(Log, $"matched 1B1C:{pid:X4} command interface, vendor page, in={info.InputReportByteLength} out={info.OutputReportByteLength}, shared handle opened");
-            return true;
+            _log.Write(Log, $"1B1C:{pid:X4} present but no vendor collection with an output report on the command interface");
+            return false;
         }
-        return false;
+        var device = _hid.Open(info.Path, forInput: true);
+        if (device is null)
+        {
+            _log.Write(Log, $"1B1C:{pid:X4} vendor collection open failed (held exclusively by another app?)");
+            return false;
+        }
+        _device = device;
+        _outLength = info.OutputReportByteLength;
+        _battery.Reset();
+        _charging.Reset();
+        _quiet = false;
+        _log.Write(Log, $"matched 1B1C:{pid:X4} command interface, vendor page, in={info.InputReportByteLength} out={info.OutputReportByteLength}, shared handle opened");
+        return true;
     }
 
-    private void Detach(string reason)
+    private void Detach(string reason, bool failure)
     {
         _device?.Dispose();
         _device = null;
         _store.Remove(CorsairVirtuosoProtocol.DeviceKey);
-        _nextOpenMs = _nowMs() + ReopenGapMs;
         _log.Write(Log, $"handle closed: {reason}");
+        if (failure)
+        {
+            NoteFailure(reason);
+        }
     }
 
     private void PollCycle()
@@ -159,15 +176,18 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
         {
             return;
         }
-        if (level == CorsairVirtuosoProtocol.Verdict.NoReply)
+        if (level is CorsairVirtuosoProtocol.Verdict.NoReply or CorsairVirtuosoProtocol.Verdict.BadStatus)
         {
             _quiet = true;
             _store.MarkState(CorsairVirtuosoProtocol.DeviceKey, PeripheralBatteryState.Asleep);
-            _log.Write(Log, "no battery reply (headset off or asleep); next poll on the normal cadence or when the dongle reports activity");
+            _log.Write(Log, $"no usable battery reply ({level}); marked asleep, next poll on the normal cadence or when the dongle reports activity");
             return;
         }
         _quiet = false;
-        ReadProperty(CorsairVirtuosoProtocol.PropCharging, _charging);
+        if (level == CorsairVirtuosoProtocol.Verdict.Accepted)
+        {
+            ReadProperty(CorsairVirtuosoProtocol.PropCharging, _charging);
+        }
     }
 
     // One property, repeated until two reads agree or the attempts run out. Returns the verdict of the last read.
@@ -186,6 +206,8 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
                 }
                 return last;
             }
+            // Any accepted read means the headset is awake, whether or not the value changed.
+            _store.MarkState(CorsairVirtuosoProtocol.DeviceKey, PeripheralBatteryState.Connected);
             var published = filter.Offer(outcome.Value, out var needsConfirm);
             if (published is { } value)
             {
@@ -221,7 +243,7 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
         var start = _nowMs();
         if (!device.Write(request))
         {
-            Detach("write failed");
+            Detach("write failed", failure: true);
             return new CorsairVirtuosoProtocol.Outcome(CorsairVirtuosoProtocol.Verdict.NoReply, 0);
         }
         var window = new List<(byte[] Report, long AtMs)>();
@@ -235,7 +257,7 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
             var read = device.Read(_buffer, (int)left);
             if (read < 0)
             {
-                Detach("read failed");
+                Detach("read failed", failure: true);
                 return new CorsairVirtuosoProtocol.Outcome(CorsairVirtuosoProtocol.Verdict.NoReply, 0);
             }
             if (read == 0)
@@ -249,6 +271,10 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
                 continue;
             }
             window.Add((report, _nowMs() - start));
+        }
+        if (_device is not null)
+        {
+            _backoff.RecordSuccess();
         }
         return CorsairVirtuosoProtocol.Evaluate(property, window);
     }
@@ -277,7 +303,7 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
         var read = device.Read(_buffer, timeoutMs);
         if (read < 0)
         {
-            Detach("read failed");
+            Detach("read failed", failure: true);
             return;
         }
         if (read > 0)

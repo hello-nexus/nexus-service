@@ -24,7 +24,7 @@ public interface IBatteryReader
 /// <summary>
 /// Runs the read-only peripheral battery readers (Corsair headset dongle, Logitech Lightspeed receivers) behind the
 /// <c>monitoring.peripheralBatteries</c> switch. The switch is read from a fresh settings snapshot on every pass, so
-/// turning it off closes the handles and clears the readings within about a second. A reader looks at the bus only
+/// turning it off closes the handles and clears the readings on the next pass. A reader looks at the bus only
 /// through the presence cache and opens only its own device by vendor and product id.
 /// </summary>
 public sealed class PeripheralBatteryService : BackgroundService
@@ -59,7 +59,7 @@ public sealed class PeripheralBatteryService : BackgroundService
         _logitech = logitech;
     }
 
-    /// <summary>True while the user's switch is on; a settings read that fails counts as on.</summary>
+    /// <summary>True while the user's switch is on; a settings read that fails counts as off, so a broken read never starts queries.</summary>
     public static bool IsEnabled(IConfigStore config)
     {
         try
@@ -68,7 +68,7 @@ public sealed class PeripheralBatteryService : BackgroundService
         }
         catch (Exception)
         {
-            return true;
+            return false;
         }
     }
 

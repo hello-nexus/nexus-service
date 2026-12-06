@@ -225,6 +225,8 @@ internal static class WindowsUserHelper
         clipboardHistory.Start();
         new SoundpadHandler().Register(handlerRegistry);
         new LockLightingHandler(lockInput.SetArmed).Register(handlerRegistry);
+        // Idle until the service arms it, which it does only for the routed helper while the battery switch is on.
+        new XboxBatteryHandler(xboxBattery.SetArmed).Register(handlerRegistry);
         // Idle dim: the input poll arms with the threshold; the display power-state
         // notification rides the tray window, which already pumps messages.
         new IdleDimHandler((threshold, display) =>

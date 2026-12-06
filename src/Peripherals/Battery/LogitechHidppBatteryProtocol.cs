@@ -90,8 +90,21 @@ public static class LogitechHidppBatteryProtocol
         return percent is >= 1 and <= 100;
     }
 
-    /// <summary>Charging while the status says recharging, in its final stage or recharging slowly; not for complete, errors or discharging.</summary>
-    public static bool IsCharging(int chargingStatus) => chargingStatus is 1 or 2 or 4;
+    /// <summary>
+    /// Charging state from the 0x1004 charging status: 0 discharging, 1 charging, 2 charging slowly, 3 charge complete,
+    /// 4 error, 5 wireless charging (the layout OpenRGB's HID++ 2.0 controller documents). Complete is not charging; an error
+    /// or an unknown status says nothing, so null leaves the published state alone.
+    /// </summary>
+    public static bool? Charging(int chargingStatus) => chargingStatus switch
+    {
+        0 or 3 => false,
+        1 or 2 or 5 => true,
+        _ => null,
+    };
+
+    /// <summary>The long HID++ collection of a receiver: vendor page FF00, usage 0x0002, 20-byte output report. The short collection (usage 0x0001, 7 bytes) is not it.</summary>
+    public static bool IsLongCollection(int usagePage, int usage, int outputReportByteLength) =>
+        usagePage == HidppUsagePage && usage == 0x0002 && outputReportByteLength == Hidpp20.LongReportLength;
 
     /// <summary>0x1001 voltage: millivolts in bytes 4 and 5 (big endian), flags in byte 6.</summary>
     public static bool TryParseVoltage(ReadOnlySpan<byte> report, out int millivolts, out int flags)

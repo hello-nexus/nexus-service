@@ -74,6 +74,30 @@ public class CorsairVirtuosoProtocolTests
         Assert.Equal(Verdict.OutOfRange, outcome.Verdict);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public void A_battery_value_that_could_be_a_charging_reply_is_not_accepted(int value)
+    {
+        var outcome = Evaluate(PropBattery, Window((new byte[] { 0x01, 0x01, 0x02, 0x00, (byte)value, 0x00 }, 20)));
+
+        Assert.Equal(Verdict.OutOfRange, outcome.Verdict);
+    }
+
+    [Fact]
+    public void A_battery_value_just_above_the_charging_range_is_accepted()
+    {
+        Assert.Equal(Verdict.Accepted, Evaluate(PropBattery, Window((new byte[] { 0x01, 0x01, 0x02, 0x00, 0x04, 0x00 }, 20))).Verdict);
+        Assert.Equal(Verdict.Accepted, Evaluate(PropBattery, Window((new byte[] { 0x01, 0x01, 0x02, 0x00, 0xE8, 0x03 }, 20))).Verdict);
+    }
+
+    [Fact]
+    public void A_charging_reply_of_zero_is_not_accepted()
+    {
+        Assert.Equal(Verdict.OutOfRange, Evaluate(PropCharging, Window((new byte[] { 0x01, 0x01, 0x02, 0x00, 0x00, 0x00 }, 20))).Verdict);
+    }
+
     [Fact]
     public void A_charging_value_above_3_is_out_of_range()
     {

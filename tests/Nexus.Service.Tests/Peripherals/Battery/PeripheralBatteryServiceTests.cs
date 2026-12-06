@@ -56,7 +56,7 @@ public class PeripheralBatteryServiceTests
     }
 
     [Fact]
-    public void Turning_the_switch_off_shuts_the_readers_and_clears_their_readings()
+    public async Task Turning_the_switch_off_shuts_the_readers_and_clears_their_readings()
     {
         var config = NewStore();
         var store = new PeripheralBatteryStore();
@@ -79,11 +79,11 @@ public class PeripheralBatteryServiceTests
         Assert.True(WaitFor(() => Volatile.Read(ref reader.Steps) > stepsWhileOff));
 
         cts.Cancel();
-        Assert.True(run.Wait(TimeSpan.FromSeconds(5)));
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
-    public void A_reader_that_throws_is_logged_and_does_not_stop_the_loop()
+    public async Task A_reader_that_throws_is_logged_and_does_not_stop_the_loop()
     {
         var config = NewStore();
         var store = new PeripheralBatteryStore();
@@ -96,7 +96,7 @@ public class PeripheralBatteryServiceTests
         Assert.True(WaitFor(() => BatteryTestLog.Read(dir).Contains("reader failed")));
 
         cts.Cancel();
-        Assert.True(run.Wait(TimeSpan.FromSeconds(15)));
+        await run.WaitAsync(TimeSpan.FromSeconds(15));
         Assert.True(reader.Shutdowns > 0);
     }
 
