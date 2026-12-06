@@ -2872,14 +2872,16 @@ public sealed partial class Slv3Hub : IDisposable
         var startedAt = Stopwatch.GetTimestamp();
         if (!_rx.RfSend(Slv3Protocol.BuildGetDev(pageCount)))
         {
-            Diag.OnReply(_nowMs(), default, ElapsedMs(startedAt), Slv3ReplyKind.SendFail, 0);
+            Diag.OnReply(_nowMs(), default, Math.Max(0, ElapsedMs(startedAt) - (int)_rx.LastSendDrainMs), Slv3ReplyKind.SendFail, 0);
             // A failed write counts toward the same streak as an unreadable reply.
             return HandleGetDevFailureLocked();
         }
+        // Draining stale packets before the write is not part of the poll's reply latency.
+        var drainMs = (int)_rx.LastSendDrainMs;
         var reply = _rx.RfRead(Slv3Protocol.PageLength * pageCount);
         var replyRecords = Slv3Protocol.RecordCount(reply);
         var replyKind = ClassifyReply(reply, replyRecords);
-        Diag.OnReply(_nowMs(), reply, ElapsedMs(startedAt), replyKind, replyRecords);
+        Diag.OnReply(_nowMs(), reply, Math.Max(0, ElapsedMs(startedAt) - drainMs), replyKind, replyRecords);
         Reception.OnReply(_nowMs(), replyKind);
         // A missing/invalid GetDev echo with a healthy handle is a wedged RX
         // MCU (streak -> 0x15 reset); a valid reply listing zero devices is an
