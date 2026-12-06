@@ -22,7 +22,9 @@ public static class SupportBundleBuilder
     internal const long MaxLogBytes = 5 * 1024 * 1024;
 
     /// <summary>The live service log is the file a bug hunt needs most; the cap is sized so a multi-day session still reaches back at least 72 hours at the usual log rate, and logs compress about 8x so the zip stays postable.</summary>
-    internal const long MaxServiceLogBytes = 24L * 1024 * 1024;
+    internal const long MaxServiceLogBytes = 28L * 1024 * 1024;
+    /// <summary>The service log and the Lian Li link log ship by time: every line from this far back, unless the size cap cuts in first.</summary>
+    internal static readonly TimeSpan LogWindow = TimeSpan.FromHours(72);
     internal const string ServiceLogEntry = "logs/nexus-service.log";
 
     private const string StartupSnapshotStart = "===== Nexus startup snapshot =====";
@@ -73,10 +75,12 @@ public static class SupportBundleBuilder
         /// <summary>Logon names that logs print as bare words.</summary>
         public IReadOnlyList<string> AccountNames { get; init; } = Array.Empty<string>();
         /// <summary>Total uncompressed log bytes shipped, newest files first.</summary>
+        /// <summary>Clock for the log window; null means now.</summary>
+        public DateTime? NowUtc { get; init; }
         public long LogBudgetBytes { get; init; } = DefaultLogBudgetBytes;
     }
 
-    internal const long DefaultLogBudgetBytes = 70L * 1024 * 1024;
+    internal const long DefaultLogBudgetBytes = 72L * 1024 * 1024;
 
     /// <summary>A log file that may ship; its cost against the budget is its length capped at <see cref="MaxLogBytes"/>.</summary>
     internal sealed record LogCandidate(string EntryName, string Path, DateTime LastWriteUtc, long Length, bool MustBeUnder, string? ExpectedPrefix)
@@ -87,6 +91,26 @@ public static class SupportBundleBuilder
     internal static long CapFor(string entryName) => entryName == ServiceLogEntry ? MaxServiceLogBytes : MaxLogBytes;
 
     private static readonly System.Text.RegularExpressions.Regex LineTimestamp = new(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static bool IsWindowed(string entryName) =>
+        entryName == ServiceLogEntry
+        || (entryName.StartsWith("logs/", StringComparison.Ordinal) && Peripherals.LianLiWireless.Slv3LinkDiag.IsLogFileName(entryName[5..]));
+
+    /// <summary>Index of the first line stamped at or after the cutoff; lines before it, stamped or not, are old. Zero when nothing is old or no line carries a stamp.</summary>
+    internal static int WindowStart(string text, DateTime cutoffUtc)
+    {
+        var firstStamp = true;
+        foreach (System.Text.RegularExpressions.Match m in LineTimestamp.Matches(text))
+        {
+            if (DateTime.TryParse(m.Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t) && t >= cutoffUtc)
+            {
+                // Nothing stamped is old, so a leading unstamped fragment belongs to the shipped window.
+                return firstStamp ? 0 : m.Index;
+            }
+            firstStamp = false;
+        }
+        return TimestampSpan(text).First.Length == 0 ? 0 : text.Length;
+    }
 
     /// <summary>The first and last line timestamps of a log text, empty when no line carries one.</summary>
     internal static (string First, string Last) TimestampSpan(string text)
@@ -201,7 +225,7 @@ public static class SupportBundleBuilder
             var spans = new StringBuilder();
             foreach (var c in SelectWithinBudget(logs, budget))
             {
-                if (AddFile(zip, r, c.EntryName, c.Path, c.MustBeUnder, c.ExpectedPrefix) is { } span)
+                if (AddFile(zip, r, c.EntryName, c.Path, c.MustBeUnder, c.ExpectedPrefix, src.NowUtc ?? DateTime.UtcNow) is { } span)
                 {
                     spans.Append(span).Append('\n');
                 }
@@ -397,7 +421,7 @@ public static class SupportBundleBuilder
     }
 
     /// <summary>Copies a file that the service may still be writing; a file past <see cref="MaxLogBytes"/> ships as its tail behind one header line.</summary>
-    private static string? AddFile(ZipArchive zip, BundleRedactor r, string name, string path, bool mustBeUnder = false, string? expectedPrefix = null)
+    private static string? AddFile(ZipArchive zip, BundleRedactor r, string name, string path, bool mustBeUnder = false, string? expectedPrefix = null, DateTime? nowUtc = null)
     {
         if (!File.Exists(path))
         {
@@ -419,13 +443,32 @@ public static class SupportBundleBuilder
             }
             using var reader = new StreamReader(stream);
             var raw = reader.ReadToEnd();
+            var capCut = header.Length > 0;
+            var windowed = false;
+            if (nowUtc is { } now && IsWindowed(name))
+            {
+                var cut = WindowStart(raw, now - LogWindow);
+                if (cut > 0)
+                {
+                    raw = raw[cut..];
+                    windowed = true;
+                    header = $"[support-bundle] lines from the last {(int)LogWindow.TotalHours} h only\n";
+                }
+            }
             var (first, last) = TimestampSpan(raw);
+            var shortfall = "";
+            if (nowUtc is { } n2 && IsWindowed(name) && capCut && !windowed && first.Length > 0
+                && DateTime.TryParse(first, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var firstUtc)
+                && firstUtc > n2 - LogWindow)
+            {
+                shortfall = $" SHORT: less than {(int)LogWindow.TotalHours} h shipped, size cap of {cap / (1024 * 1024)} MB reached";
+            }
             var text = r.Apply(header + raw);
             var entry = zip.CreateEntry(name);
             using var output = entry.Open();
             using var writer = new StreamWriter(output);
             writer.Write(text);
-            return $"{name} {first} .. {last}";
+            return $"{name} {first} .. {last}{shortfall}";
         }
         catch (IOException)
         {

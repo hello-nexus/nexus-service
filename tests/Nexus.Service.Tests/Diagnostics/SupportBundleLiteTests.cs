@@ -159,40 +159,67 @@ public class SupportBundleLiteTests : IDisposable
         Assert.Equal(("", ""), SupportBundleBuilder.TimestampSpan("no stamps here"));
     }
 
-    [Fact]
-    public void Live_service_log_beyond_the_cap_ships_its_newest_window_and_the_bundle_records_the_span()
+    private static string Stamp(DateTime t) => t.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+
+    private static (string Log, string Spans) BundleServiceLog(string content, DateTime now)
     {
         var dir = Path.Combine(Path.GetTempPath(), "nexus-span-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         try
         {
-            var sb = new System.Text.StringBuilder();
-            var t = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
-            var line = new string('x', 900);
-            while (sb.Length < SupportBundleBuilder.MaxServiceLogBytes + 1_000_000)
-            {
-                sb.Append(t.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")).Append(" INF ").Append(line).Append('\n');
-                t = t.AddSeconds(1);
-            }
-            File.WriteAllText(Path.Combine(dir, "nexus-service.log"), sb.ToString());
-
-            var bytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { LogsDirectory = dir });
+            File.WriteAllText(Path.Combine(dir, "nexus-service.log"), content);
+            var bytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { LogsDirectory = dir, NowUtc = now });
             using var zip = new ZipArchive(new MemoryStream(bytes));
             string Read(string n) { using var r = new StreamReader(zip.GetEntry(n)!.Open()); return r.ReadToEnd(); }
-
-            var shipped = Read("logs/nexus-service.log");
-            Assert.StartsWith("[support-bundle] last 24 MB", shipped);
-            Assert.True(shipped.Length < sb.Length);
-            var last = t.AddSeconds(-1).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
-            Assert.Contains(last, shipped);
-            var spans = Read("logs/included-spans.txt");
-            Assert.Contains("logs/nexus-service.log ", spans);
-            Assert.Contains(".. " + last, spans);
+            return (Read("logs/nexus-service.log"), Read("logs/included-spans.txt"));
         }
         finally
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void Service_log_longer_than_72h_ships_exactly_the_last_72h_and_keeps_stack_lines()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var text = Stamp(now.AddHours(-100)) + " INF old\n  at old.stack\n"
+            + Stamp(now.AddHours(-72).AddSeconds(-1)) + " INF just outside\n"
+            + Stamp(now.AddHours(-72)) + " INF edge\n  at edge.stack\n"
+            + Stamp(now.AddHours(-1)) + " INF recent\n";
+        var (log, spans) = BundleServiceLog(text, now);
+        Assert.DoesNotContain("old", log.Replace("support-bundle", ""));
+        Assert.DoesNotContain("just outside", log);
+        Assert.Contains("INF edge\n  at edge.stack\n", log);
+        Assert.Contains("INF recent", log);
+        Assert.DoesNotContain("SHORT", spans);
+    }
+
+    [Fact]
+    public void Service_log_under_72h_ships_whole()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var text = "partial first line\n" + Stamp(now.AddHours(-50)) + " INF a\n" + Stamp(now.AddHours(-1)) + " INF b\n";
+        var (log, spans) = BundleServiceLog(text, now);
+        Assert.Equal(text, log);
+        Assert.DoesNotContain("SHORT", spans);
+    }
+
+    [Fact]
+    public void Size_cap_cutting_into_the_window_records_the_shortfall()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var sb = new System.Text.StringBuilder();
+        var t = now.AddHours(-10);
+        var line = new string('x', 900);
+        while (sb.Length < SupportBundleBuilder.MaxServiceLogBytes + 1_000_000)
+        {
+            sb.Append(Stamp(t)).Append(" INF ").Append(line).Append('\n');
+            t = t.AddMilliseconds(100);
+        }
+        var (log, spans) = BundleServiceLog(sb.ToString(), now);
+        Assert.StartsWith("[support-bundle] last 28 MB", log);
+        Assert.Contains("SHORT: less than 72 h shipped, size cap", spans);
     }
 
     [Fact]
