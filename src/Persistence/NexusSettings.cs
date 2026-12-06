@@ -2084,6 +2084,9 @@ public sealed class LianLiWirelessSettings
     /// <summary>SL-INF Flex chains (MAC hex, uppercase) whose saved zone data was moved to the Center / Inner / Outer split.</summary>
     public List<string> FlexZonesMigrated { get; set; } = new();
 
+    /// <summary>LANCOOL 217 chains (MAC hex, uppercase) whose saved state from the old two-ring fan layout was cleared.</summary>
+    public List<string> Lancool217Migrated { get; set; } = new();
+
     /// <summary>Built-in wireless themes of TL / SL-INF LCD Flex chains on the radio, keyed by chain MAC hex (uppercase).</summary>
     public Dictionary<string, LianLiFlexWirelessLcdSettings> FlexLcd { get; set; } = new();
 }

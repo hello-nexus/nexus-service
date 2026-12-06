@@ -75,6 +75,7 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     public void OnHubStateUpdated()
     {
         MigrateFlexZones();
+        MigrateLancool217();
         var sig = BuildSignature();
         if (sig == _lastSignature) return;
         _lastSignature = sig;
@@ -103,6 +104,32 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
                 if (Slv3FlexZoneMigration.Apply(s, mac))
                 {
                     ServiceLog.Info($"[lianli-wireless] {mac}: saved zone data moved to Center/Inner/Outer");
+                }
+            }
+        });
+    }
+
+    // First sight of a bound LANCOOL 217 chain clears what the old two-ring fan build saved for it.
+    private void MigrateLancool217()
+    {
+        List<string>? pending = null;
+        var done = _store.Load().Devices.LianLiWireless.Lancool217Migrated;
+        foreach (var fan in _hub.State.Fans)
+        {
+            if (fan.BoundToUs && !fan.Stale && Slv3Protocol.IsLancool217DevType((byte)fan.DevType)
+                && !done.Contains(fan.Mac, StringComparer.OrdinalIgnoreCase))
+            {
+                (pending ??= new()).Add(fan.Mac);
+            }
+        }
+        if (pending is null) return;
+        _store.Update(s =>
+        {
+            foreach (var mac in pending)
+            {
+                if (Slv3Lancool217Migration.Apply(s, mac))
+                {
+                    ServiceLog.Info($"[lianli-wireless] {mac}: saved two-ring state cleared for the LANCOOL 217 device");
                 }
             }
         });
