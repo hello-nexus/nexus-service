@@ -329,7 +329,7 @@ public class Slv3LinkDiagTests
     [Fact]
     public void Retained_history_stays_within_the_bundle_budget()
     {
-        Assert.InRange(Slv3LinkDiag.MaxFileBytes * (Slv3LinkDiag.RotatedFiles + 1), 1, 40L * 1024 * 1024);
+        Assert.InRange(Slv3LinkDiag.MaxFileBytes * (Slv3LinkDiag.RotatedFiles + 1), 1, Nexus.Service.Diagnostics.SupportBundleBuilder.DefaultLogBudgetBytes);
     }
 
     [Fact]
