@@ -2826,6 +2826,7 @@ public sealed partial class Slv3Hub : IDisposable
                     _unconfirmedChains.Remove(key);
                     var what = record.IsStrimer ? $"Strimer dev_type {record.DevType}"
                         : record.IsHydroShift ? $"HydroShift II dev_type {record.DevType}, {record.FanCount} fan(s)"
+                        : record.IsLancool217 ? $"LANCOOL 217 dev_type {record.DevType}, {record.FanCount} fan(s)"
                         : $"{record.FanCount} fan(s), {record.Family}";
                     ServiceLog.Info($"[lianli-wireless] chain {key} appeared ({what}, {DescribeBinding(record, _masterMac)})");
                     Nexus.Service.Diagnostics.DeviceIncidentLog.Shared.Note(Slv3LightingDeviceProvider.DeviceIdFor(key), "lianli-wireless", Nexus.Service.Diagnostics.DeviceEventKind.Connect);
@@ -3267,7 +3268,9 @@ public sealed partial class Slv3Hub : IDisposable
             ? Slv3LightingDeviceProvider.StrimerLedCountFor(record.DevType).ToString(System.Globalization.CultureInfo.InvariantCulture)
             : record.IsHydroShift
                 ? "n/a"
-                : $"{record.FanCount * Slv3Protocol.LedsPerFanFor(record.Family)} ({Slv3Protocol.LedsPerFanFor(record.Family)} per fan{(record.Family == Slv3FanFamily.Unknown ? ", default for an unrecognized type" : "")})";
+                : record.IsLancool217
+                    ? $"{Slv3Protocol.Lancool217Leds} (fixed case ring)"
+                    : $"{record.FanCount * Slv3Protocol.LedsPerFanFor(record.Family)} ({Slv3Protocol.LedsPerFanFor(record.Family)} per fan{(record.Family == Slv3FanFamily.Unknown ? ", default for an unrecognized type" : "")})";
         return $"slot {record.RxType} dev_type {record.DevType} fans_type {Convert.ToHexString(record.FansType)} effective {record.EffectiveFanType} family {record.Family} fans {record.FanCount} leds {leds}";
     }
 

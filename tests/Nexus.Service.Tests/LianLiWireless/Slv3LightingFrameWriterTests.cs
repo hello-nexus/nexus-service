@@ -296,6 +296,50 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void Tick_streams_a_bound_lancool217_as_one_96_led_frame()
+    {
+        var (hub, net, tx) = Slv3TestHub.CreateConnected();
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 65, FanCount = 2, FansType = 1 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        var provider = new Slv3LightingDeviceProvider(hub, store, identify);
+        var frame = Assert.Single(provider.BuildFrames(0));
+        Assert.Equal(96, frame.LedCount);
+        var engine = new LightingEngine();
+        engine.UpdateDevices(new[] { frame });
+        var writer = new Slv3LightingFrameWriter(engine, hub, store, identify, provider, () => 200 * TimeSpan.TicksPerMillisecond);
+        FillAll(new[] { frame }, 10, 20, 30);
+
+        writer.Tick();
+
+        var header = RgbSyncFrames(tx).Find(f => f[22] == 0);
+        Assert.NotNull(header);
+        Assert.Equal(96, header![31]);
+    }
+
+    [Fact]
+    public void Tick_streams_a_lancool217_even_with_a_preset_stored_for_its_chain()
+    {
+        var (hub, net, tx) = Slv3TestHub.CreateConnected();
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 65, FanCount = 2, FansType = 1 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        SetStrimer(store, ls => ls.Mode = "rainbow");
+        var identify = new Np50IdentifyTracker();
+        var provider = new Slv3LightingDeviceProvider(hub, store, identify);
+        var frame = Assert.Single(provider.BuildFrames(0));
+        var engine = new LightingEngine();
+        engine.UpdateDevices(new[] { frame });
+        var writer = new Slv3LightingFrameWriter(engine, hub, store, identify, provider, () => 200 * TimeSpan.TicksPerMillisecond);
+        FillAll(new[] { frame }, 10, 20, 30);
+
+        writer.Tick();
+
+        Assert.NotEmpty(RgbSyncFrames(tx));
+    }
+
+    [Fact]
     public void Tick_streams_a_bound_hydroshift_pump_ring_as_one_24_led_frame()
     {
         var (hub, net, tx) = Slv3TestHub.CreateConnected();

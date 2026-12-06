@@ -146,6 +146,14 @@ public static class Slv3Protocol
     /// </summary>
     public static bool IsHydroShiftDevType(byte devType) => devType is 10 or 11;
 
+    public const byte DevTypeLancool217 = 65;
+
+    /// <summary>The LANCOOL 217 wireless case: lighting is one fixed ring regardless of the record's fan count.</summary>
+    public static bool IsLancool217DevType(byte devType) => devType == DevTypeLancool217;
+
+    /// <summary>Wire LED count of a LANCOOL 217: the front run then the rear run.</summary>
+    public const int Lancool217Leds = 96;
+
     /// <summary>The square-headed HydroShift II LCD-S.</summary>
     public static bool IsHydroShiftSquare(byte devType) => devType == 11;
 
@@ -832,6 +840,9 @@ public readonly record struct Slv3DeviceRecord(
 
     /// <summary>A Strimer Wireless cable: no fan ports, RGB only.</summary>
     public bool IsStrimer => Slv3Protocol.IsStrimerDevType(DevType);
+
+    /// <summary>A LANCOOL 217 case; its fan fields still drive cooling.</summary>
+    public bool IsLancool217 => Slv3Protocol.IsLancool217DevType(DevType);
 
     /// <summary>A HydroShift II wireless AIO: its pump shares the PWM tuple, so it is never driven as a fan chain.</summary>
     public bool IsHydroShift => Slv3Protocol.IsHydroShiftDevType(DevType);

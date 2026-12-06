@@ -62,6 +62,20 @@ public class Slv3CoolingProviderTests
     }
 
     [Fact]
+    public void Lancool217_record_keeps_one_channel_per_reported_fan()
+    {
+        var (hub, _, _) = Slv3TestHub.CreateConnected();
+        hub.State.Fans = new[]
+        {
+            new Slv3FanInfo { Mac = Mac, BoundToUs = true, DevType = 65, FanCount = 2, Pwm = new[] { 40, 40, 0, 0 }, Rpm = new[] { 900, 900, 0, 0 } },
+        };
+
+        var channels = new Slv3CoolingProvider(hub).GetFanChannels();
+
+        Assert.Equal(2, channels.Count);
+    }
+
+    [Fact]
     public void GetFanChannels_MinDuty_follows_the_fan_family()
     {
         var (hub, _, _) = Slv3TestHub.CreateConnected();

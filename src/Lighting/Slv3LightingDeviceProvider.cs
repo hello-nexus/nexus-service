@@ -191,7 +191,7 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
             var reason = playsArgb ? LightingDevice.ReasonArgbInput : null;
             foreach (var structure in BuildStructures(playsArgb))
             {
-                var iconType = IsStrimerStructure(structure) ? "ledstrip" : IsHydroShiftStructure(structure) ? "cooler" : "fan";
+                var iconType = IsStrimerStructure(structure) || IsLancool217Structure(structure) ? "ledstrip" : IsHydroShiftStructure(structure) ? "cooler" : "fan";
                 foreach (var zone in ZoneResolution.Resolve(structure, settings))
                 {
                     resp.Devices.Add(BuildCard(structure, zone, slot++, settings, iconType, reason));
@@ -420,6 +420,11 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
                 structures.Add(BuildHydroShiftStructure(fan));
                 continue;
             }
+            if (Slv3Protocol.IsLancool217DevType((byte)fan.DevType))
+            {
+                structures.Add(BuildLancool217Structure(fan));
+                continue;
+            }
             structures.Add(BuildStructure(fan, settings.Devices.FlexUnits.TryGetValue(fan.Mac, out var look) && look.UpDownSwap));
         }
         return structures;
@@ -435,7 +440,7 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
         {
             return StrimerLedCountFor((byte)fan.DevType) > 0 ? null : "strimer LED count unknown";
         }
-        if (Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType)) return null;
+        if (Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType) || Slv3Protocol.IsLancool217DevType((byte)fan.DevType)) return null;
         return fan.FanCount <= 0 ? "FanCount<=0" : null;
     }
 
@@ -483,9 +488,48 @@ public sealed class Slv3LightingDeviceProvider : ILightingDeviceProvider, ILight
     internal static bool IsHydroShiftStructure(DeviceStructure structure) =>
         string.Equals(structure.DeviceKey, HydroShiftDeviceKey, StringComparison.Ordinal);
 
-    /// <summary>True when the structure's one segment is the chain's wire buffer as-is: a Strimer cable or a HydroShift II.</summary>
+    private static readonly string Lancool217DeviceKey =
+        DeviceKeyComputer.ForFirstParty(Slv3Protocol.TxVendorId, Slv3Protocol.TxProductId, "wireless-lancool-217");
+
+    internal static bool IsLancool217Structure(DeviceStructure structure) =>
+        string.Equals(structure.DeviceKey, Lancool217DeviceKey, StringComparison.Ordinal);
+
+    /// <summary>True when the structure's one segment is the chain's wire buffer as-is: a Strimer cable, a HydroShift II or a LANCOOL 217.</summary>
     internal static bool IsSingleSegmentStructure(DeviceStructure structure) =>
-        IsStrimerStructure(structure) || IsHydroShiftStructure(structure);
+        IsStrimerStructure(structure) || IsHydroShiftStructure(structure) || IsLancool217Structure(structure);
+
+    private static DeviceStructure BuildLancool217Structure(Slv3FanInfo fan)
+    {
+        const string model = "LANCOOL 217";
+        const int ledCount = Slv3Protocol.Lancool217Leds;
+        var deviceId = DeviceIdFor(fan.Mac);
+        var structure = new DeviceStructure
+        {
+            DeviceId = deviceId,
+            Name = "Lian Li Wireless",
+            DeviceKey = Lancool217DeviceKey,
+        };
+        structure.Segments.Add(new StructureSegment
+        {
+            Index = 0,
+            Name = model,
+            LedCount = ledCount,
+            FrameLedCount = ledCount,
+            Resizable = false,
+            MaxLedCount = ledCount,
+            ZoneType = "linear",
+        });
+        structure.DefaultZones.Add(new DefaultZoneDef
+        {
+            Id = $"{deviceId}:lancool217",
+            Name = $"Lian Li Wireless - {model}",
+            RawName = model,
+            DeviceKey = Lancool217DeviceKey,
+            LegacyZoneIndex = -1,
+            Slices = { new ZoneSlice { Segment = 0, Start = 0, Count = ledCount } },
+        });
+        return structure;
+    }
 
     // The AIO's RGB frame is the pump head, then each fan wired to the AIO,
     // HydroShiftPumpLeds apiece (lian-li-linux rgb_zone_led_counts): one fixed
