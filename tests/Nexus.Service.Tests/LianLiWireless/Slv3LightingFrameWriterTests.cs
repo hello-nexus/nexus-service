@@ -657,22 +657,43 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Theory]
-    [InlineData(1, 132, 2, 60)]
-    [InlineData(2, 220, 3, 60)]
-    [InlineData(4, 440, 4, 60)]
-    [InlineData(5, 702, 5, 60)]
-    [InlineData(7, 924, 6, 60)]
-    [InlineData(8, 798, 6, 60)]
+    [InlineData(1, 132, 3, 60)]
+    [InlineData(2, 220, 4, 60)]
+    [InlineData(4, 440, 5, 60)]
+    [InlineData(5, 702, 6, 60)]
     public void WindowPlan_with_the_air_cap_prices_each_upload_at_its_capped_cost(int chains, int leds, int stretch, int frames)
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds, capped: true);
         Assert.Equal(stretch, plan.Stretch);
         Assert.Equal(frames, plan.Frames);
         Assert.True(plan.Feasible);
-        // A round holds every chain's upload slot and the window outlasts the round, the upload's slot and the plan margin.
+        // A round holds every chain's upload slot and one spare for forced uploads; the window outlasts the round, a forced upload in flight, its own upload and the plan margin.
         var slot = Slv3LightingFrameWriter.CappedSlotMs(Math.Min(0.47 / 2 * 2 * leds / chains, Slv3Hub.MaxWindowDataPackets));
-        Assert.True(plan.CycleMs >= slot * chains - 0.5);
-        Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200 + slot) >= 1000);
+        Assert.True(plan.CycleMs >= slot * (chains + 1) - 0.5);
+        Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs + slot, slot) >= 1000);
+    }
+
+    [Theory]
+    [InlineData(0, 6, true)]
+    [InlineData(200, 6, false)]
+    public void The_overload_bundles_five_chains_hold_at_the_stretch_cap_only_while_writing_an_upload_adds_little(double writeMs, int stretch, bool feasible)
+    {
+        var chains = new[] { 132, 132, 132, 132, 174 };
+        var plan = Slv3LightingFrameWriter.WindowPlan(5, chains.Sum(), capped: true, chains, writeMs);
+        Assert.Equal(stretch, plan.Stretch);
+        Assert.Equal(feasible, plan.Feasible);
+        if (feasible)
+        {
+            // Five planned slots, one spare, and a window that covers the round, a forced upload in flight and its own upload.
+            Assert.Equal(6 * 1120, plan.CycleMs, 3);
+        }
+    }
+
+    [Fact]
+    public void WindowPlan_with_the_air_cap_is_infeasible_where_the_window_cannot_cover_the_round()
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(7, 924, capped: true);
+        Assert.False(plan.Feasible);
     }
 
     [Fact]
@@ -682,8 +703,9 @@ public class Slv3LightingFrameWriterTests
         var mixed = new[] { 174, 20, 20, 20, 20 };
         var plan = Slv3LightingFrameWriter.WindowPlan(5, mixed.Sum(), capped: true, mixed);
         var even = Slv3LightingFrameWriter.WindowPlan(5, mixed.Sum(), capped: true);
-        var perChain = mixed.Sum(l => Slv3LightingFrameWriter.CappedSlotMs(Math.Min(0.47 / 2 * 2 * l, Slv3Hub.MaxWindowDataPackets)));
-        Assert.Equal(perChain, plan.CycleMs, 3);
+        var slots = mixed.Select(l => Slv3LightingFrameWriter.CappedSlotMs(Math.Min(0.47 / 2 * 2 * l, Slv3Hub.MaxWindowDataPackets))).ToList();
+        // Every chain's own slot, and one spare the size of the largest.
+        Assert.Equal(slots.Sum() + slots.Max(), plan.CycleMs, 3);
         Assert.NotEqual(even.CycleMs, plan.CycleMs);
     }
 

@@ -245,6 +245,7 @@ public partial class Slv3HubTests
                 var ticket = await hub.AwaitAirAsync(150, 0);
                 Assert.NotNull(ticket);
                 lock (order) order.Add(n);
+                hub.ReleaseAir(ticket);
             }));
             // Each request queues behind the previous before the next is made.
             await Task.Delay(20);
@@ -345,7 +346,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public async Task Timed_out_admissions_leave_one_at_a_time_not_as_a_burst()
+    public async Task Admission_never_goes_ahead_over_the_limit_before_the_stuck_guard()
     {
         var (hub, _, _, _, _, clock) = CreateClockedHubCountingRxOpens();
         hub.EnforcePeakAir = true;
@@ -355,19 +356,9 @@ public partial class Slv3HubTests
             await Task.Yield();
         };
         var startMs = clock.NowMs();
-        var tasks = new List<Task>();
-        for (var i = 0; i < 5; i++)
-        {
-            tasks.Add(Task.Run(async () =>
-            {
-                // Tickets are never written, so each holds its reservation and the next can only time out.
-                await hub.AwaitAirAsync(150, 0);
-            }));
-            await Task.Delay(20);
-        }
-        await Task.WhenAll(tasks);
-        // The first goes at once, the second after the 1.5 s wait, and each of the other three one carried burst later; a released queue would take 1.5 s in all.
-        var spacing = (long)Math.Ceiling(150 * 1000.0 / Slv3Hub.PeakAirPerSecond);
-        Assert.True(clock.NowMs() - startMs >= 1500 + 3 * spacing, $"queue cleared in {clock.NowMs() - startMs} ms");
+        // The first ticket is never written or released, so the second can only be let through by the guard.
+        await hub.AwaitAirAsync(150, 0);
+        await hub.AwaitAirAsync(150, 0);
+        Assert.True(clock.NowMs() - startMs >= Slv3Hub.AirStuckGuardMs, $"went ahead after {clock.NowMs() - startMs} ms");
     }
 }

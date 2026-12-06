@@ -683,22 +683,10 @@ public sealed partial class Slv3Hub : IDisposable
 
     /// <summary>Payloads one window upload writes in all: headers, then each data packet in every first and late pass.</summary>
     internal static int WindowUploadAirCost(int dataPackets) => WindowHeaderRepeats + (WindowDataPasses + WindowLatePasses) * dataPackets;
-    // A window upload waits at most this long for room, then goes out and is counted as over the limit.
-    private const int AirAdmitMaxWaitMs = 1500;
+    // An admission waiter re-checks for room at most this often.
     private const int AirAdmitStepMs = 20;
-    // Time an upload keeps the air to itself: its window ageing out plus its late passes trailing the burst.
-    internal const int UploadSlotMs = Slv3AirLedger.WindowMs + WindowLatePasses * WindowLateGapMs;
-    // The longest an upload waits in all, queue time included, before it goes ahead like a timed-out one: behind the head and the forced uploads that may pass it (one slot each), with a slot to spare.
-    internal const int AirQueueMaxMs = (AirPriorityRunMax + 2) * UploadSlotMs;
-    // Priority admissions in a row while an ordinary waiter queues; the next goes to the oldest ordinary one.
-    private const int AirPriorityRunMax = 2;
-    private int _priorityRun;
-    private int _queueTimeouts;
-
-    /// <summary>Admissions that went ahead over the limit after waiting the total limit from enqueue.</summary>
-    internal int AirQueueTimeouts => Volatile.Read(ref _queueTimeouts);
-    // The most an overloaded queue spaces one timed-out upload behind the previous.
-    internal const int AirOverSpacingMaxMs = 1000;
+    // Waits this long for room only when the clock or the air has stopped moving; admission then goes ahead and logs it. Normal operation never reaches it.
+    internal const int AirStuckGuardMs = 30_000;
     // A late pass over the budget waits this long at most, in steps, for the air to drain. The upload's first passes
     // have landed the window by then, and it is replaced well after this (the plan keeps at least a second of margin
     // past the next upload), so a pass still over budget after it is dropped.
@@ -775,9 +763,15 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly Slv3AirLedger _air = new(PeakAirPerSecond);
     // Payloads admitted uploads still have to write (burst and late passes), so a later admission leaves room for them.
     private int _reservedAir;
-    private readonly object _gateLock = new();
-    private bool _gateHeld;
-    private readonly LinkedList<(TaskCompletionSource Source, bool Priority)> _gateWaiters = new();
+    // Admission waiters in arrival order; guarded by _lock. Planned uploads go before forced ones.
+    private readonly List<AirWaiter> _airWaiters = new();
+    private long _airWaiterSeq;
+
+    private sealed class AirWaiter
+    {
+        public long Seq;
+        public bool Forced;
+    }
 
     /// <summary>What an admitted upload still has reserved; each reserved write and every drop returns it.</summary>
     internal sealed class AirTicket
@@ -792,23 +786,33 @@ public sealed partial class Slv3Hub : IDisposable
         set => _enforcePeakAir = value;
     }
     private volatile bool _enforcePeakAir;
-    // Earliest hub time the next upload that timed out waiting may go ahead, so an overload releases its queue one burst per limit-carrying time, not all at once.
-    private long _nextOverAdmitMs;
     // The waits inside a window upload (admission, late-pass gap and deferral); tests step their simulated clock from it.
     internal Func<int, Task> DelayAsync { get; set; } = ms => Task.Delay(ms);
 
     // Seeded so a restart does not replay the index a chain last reported.
     private byte _effectCounter = (byte)Environment.TickCount64;
 
+    // Time an admitted upload spent writing its payloads, late-pass gaps excluded: decays slowly and rises at once, so the plan prices slots by the slow writes.
+    private double _writeMs;
+
+    /// <summary>What writing one admitted window upload has taken lately, in ms; 0 until one was measured.</summary>
+    internal long WindowWriteMs => (long)Volatile.Read(ref _writeMs);
+
+    private void NoteUploadWriteTime(long ms)
+    {
+        var current = Volatile.Read(ref _writeMs);
+        Volatile.Write(ref _writeMs, ms > current ? ms : current * 0.95 + ms * 0.05);
+    }
+
     internal Slv3DeviceWatch DeviceWatch { get; } = new();
 
     /// <summary>Whether any chain's own signals engage the air cap (see <see cref="Slv3AirCapTrigger"/>).</summary>
     internal bool AirCapEngaged => DeviceWatch.AirCap.AnyEngaged;
 
-    /// <summary>Whether the admission gate is held and how many uploads queue behind it.</summary>
-    internal (bool Held, int Queued) AirGateState()
+    /// <summary>How many uploads wait for admission.</summary>
+    internal int AirQueued()
     {
-        lock (_gateLock) return (_gateHeld, _gateWaiters.Count);
+        lock (_lock) return _airWaiters.Count;
     }
 
     /// <summary>A window did not fit the packet limit under the cap even at the smallest size: the chain is being capped, not idle.</summary>
@@ -4138,6 +4142,7 @@ public sealed partial class Slv3Hub : IDisposable
             lock (_lock) _air.NoteForced();
         }
         ticket = await AwaitAirAsync(burstCost, lateCost, priorityLatePasses, capped).ConfigureAwait(false);
+        var admittedAtMs = _nowMs();
         BeginUpload();
         try
         {
@@ -4184,7 +4189,7 @@ public sealed partial class Slv3Hub : IDisposable
                     lateState = "skipped-throttled";
                     ReleaseAirLocked(ticket);
                 }
-                else if (priorityLatePasses || LatePassesFitLocked(ticket, lateCost, capped))
+                else if (priorityLatePasses || LatePassesFitLocked(lateCost, capped))
                 {
                     lateState = priorityLatePasses ? "done-priority" : "done";
                     NoteLatePassesDoneLocked(macHex, capped, lateCost);
@@ -4232,7 +4237,7 @@ public sealed partial class Slv3Hub : IDisposable
                             lateState = "skipped-save";
                             ReleaseAirLocked(ticket);
                         }
-                        else if (LatePassesFitLocked(ticket, lateCost, capped))
+                        else if (LatePassesFitLocked(lateCost, capped))
                         {
                             lateState = $"done-deferred {Math.Max(waitedMs, (int)(_nowMs() - startMs))}";
                             NoteLatePassesDoneLocked(macHex, capped, lateCost);
@@ -4283,6 +4288,10 @@ public sealed partial class Slv3Hub : IDisposable
                         }
                     }
                 }
+            }
+            if (ticket is not null)
+            {
+                NoteUploadWriteTime(Math.Max(_nowMs() - admittedAtMs - latePasses * WindowLateGapMs, 0));
             }
             return WindowUploadResult.Sent;
         }
@@ -4550,7 +4559,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return false;
         }
-        _air.Add(_nowMs(), 1, upload);
+        _air.Add(_nowMs(), 1, upload, ticket is not null);
         _txPayloads.Add(_nowMs());
         var sent = true;
         foreach (var frame in Slv3Protocol.BuildUsbSendRf(channel, rxType, payload))
@@ -4584,61 +4593,53 @@ public sealed partial class Slv3Hub : IDisposable
     }
 
     /// <summary>
-    /// The entry point for work that must fit the peak limit: waits first come, first served (forced uploads first; the wait limit counts from the head of the queue) until
-    /// the burst, its late payloads and what admitted uploads still have reserved fit in one window, then reserves
-    /// them. The caller writes through <see cref="SendRfPayloadLocked"/> with the ticket, which counts each send when it
-    /// is written, and ends with <see cref="ReleaseAirLocked"/>. A wait that runs out goes ahead and is counted as
-    /// over the limit, never dropped. Returns null when the limit is not enforced.
+    /// The entry point for window uploads under the cap. Admission is strictly paced: an upload starts only when the admitted
+    /// payloads in the last second plus what admitted uploads still have reserved plus its own whole cost (burst and late passes)
+    /// fit the upload budget, so no two bursts share a window. Outside traffic (control, clock, live pushes) is not waited on;
+    /// the headroom left in the limit is its budget. Planned uploads go before forced re-uploads, which take a spare slot.
+    /// The caller writes through <see cref="SendRfPayloadLocked"/> with the ticket, which counts each send when it is written,
+    /// and ends with <see cref="ReleaseAirLocked"/>. Returns null when the cap is not enforced.
     /// </summary>
-    internal async Task<AirTicket?> AwaitAirAsync(int burst, int owed, bool priority = false, bool? capped = null)
+    internal async Task<AirTicket?> AwaitAirAsync(int burst, int owed, bool forced = false, bool? capped = null)
     {
         if (!(capped ?? EnforcePeakAir))
         {
             // Not queued: no chain is engaged, or the plan cannot fit and keeps its windows alive instead. Its sends still count, and airOver reports any that go over.
             return null;
         }
+        // The whole upload is reserved, capped at the budget so a single upload can always be admitted.
+        var reserve = Math.Min(burst + owed, UploadAirBudget);
+        var waiter = new AirWaiter { Forced = forced };
         var enqueuedMs = _nowMs();
-        await AcquireGateAsync(priority).ConfigureAwait(false);
-        // The head's wait limit runs from reaching the head, since the round plan paces requests and time behind another upload is not overload;
-        // the total limit runs from enqueue, so waits cannot stack without bound under sustained overload.
-        var requestedMs = _nowMs();
+        lock (_lock)
+        {
+            waiter.Seq = _airWaiterSeq++;
+            _airWaiters.Add(waiter);
+        }
+        var steps = 0;
         try
         {
-            var steps = 0;
-            // The whole upload is reserved, capped at the per-upload budget so it never needs an empty window.
-            var reserve = Math.Min(burst + owed, UploadAirBudget);
             while (true)
             {
                 long delay;
                 lock (_lock)
                 {
                     var now = _nowMs();
-                    // What other uploads still hold is not on the air yet, so it cannot age out: wait for it to be written or dropped.
-                    var waitMs = _reservedAir > 0 && reserve + _reservedAir > PeakAirPerSecond
-                        ? AirAdmitStepMs
-                        : _air.WaitMs(now, reserve + _reservedAir, PeakAirPerSecond);
-                    var waited = Math.Max(now - requestedMs, steps * AirAdmitStepMs);
-                    var sinceEnqueue = Math.Max(now - enqueuedMs, waited);
-                    var timedOut = waitMs > 0 && (waited >= AirAdmitMaxWaitMs || sinceEnqueue >= AirQueueMaxMs);
-                    // Under overload the timed-out waiters leave one at a time, spaced by what the limit carries of the previous burst.
-                    // The step count bounds it too, so a stopped clock cannot hold the upload.
-                    if (timedOut && now < _nextOverAdmitMs && steps * AirAdmitStepMs < AirAdmitMaxWaitMs + AirOverSpacingMaxMs
-                        && sinceEnqueue < AirQueueMaxMs + AirOverSpacingMaxMs)
+                    var waited = Math.Max(now - enqueuedMs, steps * AirAdmitStepMs);
+                    var turn = IsAirTurnLocked(waiter);
+                    // What admitted uploads still hold is not on the air yet, so it cannot age out: wait for it to be written or dropped.
+                    var waitMs = !turn ? AirAdmitStepMs
+                        : _reservedAir > 0 && reserve + _reservedAir > UploadAirBudget ? AirAdmitStepMs
+                        : _air.AdmittedWaitMs(now, reserve + _reservedAir, UploadAirBudget);
+                    var stuck = waitMs > 0 && waited >= AirStuckGuardMs;
+                    if (stuck)
                     {
-                        waitMs = _nextOverAdmitMs - now;
-                        timedOut = false;
+                        ServiceLog.Warn($"[lianli-wireless] air admission waited {waited} ms without room (stuck clock or air); the upload goes ahead");
                     }
-                    if (waitMs <= 0 || timedOut)
+                    if (waitMs <= 0 || stuck)
                     {
-                        if (timedOut)
-                        {
-                            if (sinceEnqueue >= AirQueueMaxMs)
-                            {
-                                Interlocked.Increment(ref _queueTimeouts);
-                            }
-                            _nextOverAdmitMs = now + (long)Math.Ceiling(burst * 1000.0 / PeakAirPerSecond);
-                        }
-                        _air.NoteWait(sinceEnqueue);
+                        _airWaiters.Remove(waiter);
+                        _air.NoteWait(waited, forced);
                         _reservedAir += reserve;
                         return new AirTicket { Left = reserve };
                     }
@@ -4650,75 +4651,25 @@ public sealed partial class Slv3Hub : IDisposable
         }
         finally
         {
-            ReleaseGate();
+            lock (_lock) _airWaiters.Remove(waiter);
         }
     }
 
-    // Priority waiters go ahead of ordinary ones, first come first served among themselves, but cannot pass an ordinary waiter indefinitely (see ReleaseGate).
-    private Task AcquireGateAsync(bool priority)
+    // Caller holds _lock. Waiters go in arrival order, planned ones first: a forced upload (its chain's window is already lost) only takes a slot no planned upload is waiting for.
+    private bool IsAirTurnLocked(AirWaiter waiter)
     {
-        lock (_gateLock)
+        foreach (var other in _airWaiters)
         {
-            if (!_gateHeld)
+            if (other.Seq < waiter.Seq && other.Forced == waiter.Forced)
             {
-                _gateHeld = true;
-                return Task.CompletedTask;
+                return false;
             }
-            var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (priority)
+            if (waiter.Forced && !other.Forced)
             {
-                var at = _gateWaiters.First;
-                while (at is not null && at.Value.Priority)
-                {
-                    at = at.Next;
-                }
-                if (at is null)
-                {
-                    _gateWaiters.AddLast((waiter, true));
-                }
-                else
-                {
-                    _gateWaiters.AddBefore(at, (waiter, true));
-                }
-            }
-            else
-            {
-                _gateWaiters.AddLast((waiter, false));
-            }
-            return waiter.Task;
-        }
-    }
-
-    private void ReleaseGate()
-    {
-        lock (_gateLock)
-        {
-            if (_gateWaiters.Count > 0)
-            {
-                var node = _gateWaiters.First!;
-                LinkedListNode<(TaskCompletionSource Source, bool Priority)>? ordinary = null;
-                for (var at = node; at is not null && ordinary is null; at = at.Next)
-                {
-                    if (!at.Value.Priority)
-                    {
-                        ordinary = at;
-                    }
-                }
-                if (node.Value.Priority && ordinary is not null && _priorityRun >= AirPriorityRunMax)
-                {
-                    node = ordinary;
-                }
-                // Only a forced handoff that an ordinary waiter actually waited through counts toward the run.
-                _priorityRun = node.Value.Priority && ordinary is not null ? _priorityRun + 1 : 0;
-                _gateWaiters.Remove(node);
-                node.Value.Source.SetResult();
-            }
-            else
-            {
-                _gateHeld = false;
-                _priorityRun = 0;
+                return false;
             }
         }
+        return true;
     }
 
     /// <summary>Returns what an admitted caller still has reserved when it ends without writing it all.</summary>
@@ -4738,12 +4689,10 @@ public sealed partial class Slv3Hub : IDisposable
         ticket.Left = 0;
     }
 
-    // Caller holds _lock. Under the cap: whether the late passes fit next to everything on the air and what other uploads reserved.
-    // Otherwise the decision is the one made before the cap existed, on the pre-cap meter.
-    private bool LatePassesFitLocked(AirTicket? ticket, int lateCost, bool capped) =>
-        capped
-            ? RecentAirSendsLocked() + lateCost + _reservedAir - (ticket?.Left ?? 0) <= PeakAirPerSecond
-            : UncappedAirRecentLocked() + lateCost <= PeakAirPerSecond;
+    // Caller holds _lock. Without the cap the decision is the one made before the cap existed, on the pre-cap meter.
+    private bool LatePassesFitLocked(int lateCost, bool capped) =>
+        // Under the cap the late passes were reserved at admission, so they always go.
+        capped || UncappedAirRecentLocked() + lateCost <= PeakAirPerSecond;
 
 
     /// <summary>
