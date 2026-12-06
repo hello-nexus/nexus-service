@@ -36,6 +36,8 @@ internal sealed class Slv3RxDrain
     internal bool ShouldDrain(DateTime utcNow)
     {
         var enabled = IsEnabledAt(utcNow);
+        string? flushed = null;
+        string? flip = null;
         lock (_gate)
         {
             if (_lastEnabled != enabled)
@@ -43,12 +45,20 @@ internal sealed class Slv3RxDrain
                 // Counters so far belong to the arm that just ended, so no line mixes arms.
                 if (_lastEnabled is { } previous && _periodStartMs >= 0)
                 {
-                    _log(PeriodLine(previous, _lastPollMs));
+                    flushed = PeriodLine(previous, _lastPollMs);
                 }
                 ResetPeriod();
                 _lastEnabled = enabled;
-                _log($"[slv3-rx-drain] {(enabled ? "on" : "off")} (hour ab)");
+                flip = $"[slv3-rx-drain] {(enabled ? "on" : "off")} (hour ab)";
             }
+        }
+        if (flushed != null)
+        {
+            _log(flushed);
+        }
+        if (flip != null)
+        {
+            _log(flip);
         }
         return enabled;
     }
@@ -101,10 +111,16 @@ internal sealed class Slv3RxDrain
         lock (_gate)
         {
             _failed++;
+            // A period with failures only still has a start, so a flip flushes its count.
+            if (_periodStartMs < 0)
+            {
+                _periodStartMs = nowMs;
+            }
+            _lastPollMs = nowMs;
             if (nowMs >= _nextFailLogMs)
             {
                 _nextFailLogMs = nowMs + LogIntervalMs;
-                line = $"[slv3-rx-drain] could not set the drain read timeout ({error}), {_failed} poll(s) undrained so far";
+                line = $"[slv3-rx-drain] could not set the drain read timeout ({error}), undrained polls in the current period: {_failed}";
             }
         }
         if (line != null)
