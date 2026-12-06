@@ -59,17 +59,21 @@ public partial class Slv3HubTests
             net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
             Assert.True(hub.DriveTick());
             var mac = Convert.ToHexString(FanMac);
-            for (var i = 0; i < 10; i++)
+            // History just under the minimum, mostly unechoed.
+            for (var i = 0; i < Slv3AirCapTrigger.MinUploads - 6; i++)
             {
                 hub.DeviceWatch.AirCap.NoteUpload(mac, clock.NowMs());
-                hub.DeviceWatch.AirCap.NoteEcho(mac, clock.NowMs());
+                if (i < 3)
+                {
+                    hub.DeviceWatch.AirCap.NoteEcho(mac, clock.NowMs());
+                }
             }
 
             rx.BusyReads = true;
             Assert.True(hub.PollTick());
             Assert.False(hub.TxThrottled);
-            // Unechoed uploads while the spell is still young: counted at once they would engage.
-            for (var i = 0; i < 15; i++)
+            // Unechoed uploads while the spell is still young (as many as the sent ring holds): counted at once they would reach the minimum and engage.
+            for (var i = 0; i < 6; i++)
             {
                 hub.DeviceWatch.NoteSent(mac, i.ToString("X2"), clock.NowMs(), null, hearing: Slv3RxHearing.Gap);
             }

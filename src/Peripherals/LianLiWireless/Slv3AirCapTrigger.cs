@@ -44,6 +44,7 @@ internal sealed class Slv3AirCapTrigger
     private readonly object _gate = new();
     private readonly Dictionary<string, Chain> _chains = new(StringComparer.OrdinalIgnoreCase);
     private volatile bool _any;
+    private volatile bool _anyTentative;
     private volatile string[] _engagedChains = Array.Empty<string>();
 
     /// <summary>Receives the transition lines.</summary>
@@ -69,6 +70,22 @@ internal sealed class Slv3AirCapTrigger
                 _chains[mac] = c;
             }
             c.Tentative.Add(nowMs);
+            _anyTentative = true;
+        }
+    }
+
+    /// <summary>Whether any upload waits to be resolved; a lock-free read so a tick with nothing held takes no other lock.</summary>
+    internal bool HasTentatives => _anyTentative;
+
+    /// <summary>The ring slot of a tentative upload was overwritten before its silence resolved, so its echo can never be told apart: it leaves the counts.</summary>
+    internal void DropTentative(string mac, long sentMs)
+    {
+        lock (_gate)
+        {
+            if (_chains.TryGetValue(mac, out var c))
+            {
+                c.Tentative.Remove(sentMs);
+            }
         }
     }
 
@@ -81,6 +98,7 @@ internal sealed class Slv3AirCapTrigger
         var lines = new List<string>();
         lock (_gate)
         {
+            _anyTentative = false;
             foreach (var (mac, c) in _chains)
             {
                 if (c.Tentative.Count == 0)
@@ -169,6 +187,7 @@ internal sealed class Slv3AirCapTrigger
                 c.OversizeMs = 0;
                 c.SilentSinceReset = true;
             }
+            _anyTentative = false;
         }
     }
 

@@ -893,7 +893,7 @@ public sealed partial class Slv3Hub : IDisposable
         var nowMs = _nowMs();
         // The spell outlasted the RX's own gap: the uploads held back while it was young were sent to a deaf receiver.
         // Decided under the hub lock, where a spell ends and begins, so a newer spell's young uploads are not mistaken for this one's.
-        if (TxThrottled)
+        if (DeviceWatch.AirCap.HasTentatives && TxThrottled)
         {
             lock (_lock)
             {

@@ -142,6 +142,10 @@ internal sealed class Slv3DeviceWatch
                 // The slot is reused, so this upload was never echoed.
                 LogEcho(c, mac, "never", c.Ring[c.RingNext], c.RingMs[c.RingNext], nowMs, log);
             }
+            if (c.RingAirCap[c.RingNext] == AirCapTag.Tentative)
+            {
+                AirCap.DropTentative(mac, c.RingMs[c.RingNext]);
+            }
             c.RingPackets[c.RingNext] = -1;
             c.RingLate[c.RingNext] = null!;
             c.Ring[c.RingNext] = idxHex;
