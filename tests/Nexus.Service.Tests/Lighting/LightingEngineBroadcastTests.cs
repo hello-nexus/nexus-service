@@ -1,6 +1,4 @@
-using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
 using Nexus.Service.Lighting.Engine;
 using Xunit;
 
@@ -8,53 +6,45 @@ namespace Nexus.Service.Tests.Lighting;
 
 public sealed class LightingEngineBroadcastTests
 {
-    [Fact]
-    public async Task ConcurrentBroadcastsNeverRunTheFrameHandlersTogether()
+    private static readonly System.TimeSpan Limit = System.TimeSpan.FromSeconds(10);
+
+    // The first publish parks inside the frame handler; a second publisher must wait at the gate until it leaves.
+    private static void AssertSecondPublisherWaits(System.Action<LightingEngine> second)
     {
-        // A writer's per-frame scratch set, cleared and enumerated inside the handler as RgbBridge.OnFrame does.
         using var engine = new LightingEngine();
         engine.UpdateDevices(new[] { new DeviceFrame(0, "test-0", 4, x: 0, y: 100) });
-        var scratch = new HashSet<int>();
-        var failures = new List<System.Exception>();
+        using var parked = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var entries = 0;
         engine.OnFrame += frame =>
         {
-            try
+            if (Interlocked.Increment(ref entries) == 1)
             {
-                scratch.Clear();
-                for (var i = 0; i < 8; i++)
-                {
-                    scratch.Add(i);
-                }
-                foreach (var item in scratch)
-                {
-                    Thread.SpinWait(50 + item);
-                }
-            }
-            catch (System.InvalidOperationException ex)
-            {
-                lock (failures)
-                {
-                    failures.Add(ex);
-                }
+                parked.Set();
+                release.Wait(Limit);
             }
         };
 
-        var tick = Task.Run(() =>
-        {
-            for (var i = 0; i < 2000; i++)
-            {
-                engine.SerializeAndBroadcast();
-            }
-        });
-        var stop = Task.Run(() =>
-        {
-            for (var i = 0; i < 2000; i++)
-            {
-                engine.SerializeAndBroadcast(final: true);
-            }
-        });
-        await Task.WhenAll(tick, stop);
+        var first = new Thread(() => engine.SerializeAndBroadcast());
+        first.Start();
+        Assert.True(parked.Wait(Limit));
 
-        Assert.Empty(failures);
+        var other = new Thread(() => second(engine));
+        other.Start();
+        Assert.True(SpinWait.SpinUntil(() => other.ThreadState.HasFlag(ThreadState.WaitSleepJoin), Limit));
+        Assert.Equal(1, Volatile.Read(ref entries));
+
+        release.Set();
+        Assert.True(first.Join(Limit));
+        Assert.True(other.Join(Limit));
+        Assert.Equal(2, Volatile.Read(ref entries));
     }
+
+    [Fact]
+    public void ASecondBroadcastWaitsForTheFirstToLeaveTheFrameHandlers()
+        => AssertSecondPublisherWaits(engine => engine.SerializeAndBroadcast());
+
+    [Fact]
+    public void StopPublishesItsFinalFrameThroughTheSameGate()
+        => AssertSecondPublisherWaits(engine => engine.Stop());
 }

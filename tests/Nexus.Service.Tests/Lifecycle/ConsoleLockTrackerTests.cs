@@ -81,7 +81,6 @@ public sealed class ConsoleLockTrackerTests
     {
         var rig = new Rig();
         rig.Event(ConsoleLockTracker.SessionLock, 2);
-        rig.Console = 2;
         rig.Event(ConsoleLockTracker.SessionUnlock, 3);
         Assert.True(rig.Lcd.IsLocked);
     }
@@ -90,9 +89,7 @@ public sealed class ConsoleLockTrackerTests
     public void ReturningToALockedSessionSleepsUntilItUnlocks()
     {
         // The returning user's session reconnects to the console showing its lock screen.
-        var rig = new Rig { Console = 5 };
-        rig.Console = 2;
-        rig.ConsoleLocked = true;
+        var rig = new Rig { Console = 2, ConsoleLocked = true };
         rig.Event(ConsoleLockTracker.ConsoleConnect, 2);
         Assert.True(rig.Lcd.IsLocked);
         rig.ConsoleLocked = false;

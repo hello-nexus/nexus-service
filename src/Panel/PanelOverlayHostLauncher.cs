@@ -123,7 +123,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         catch { return null; }
     }
 
-    private static int ConsoleSessionId() => OperatingSystem.IsWindows() ? (int)WTSGetActiveConsoleSessionId() : -1;
+    internal static int ConsoleSessionId() => OperatingSystem.IsWindows() ? (int)WTSGetActiveConsoleSessionId() : -1;
 
     /// <summary>
     /// Kills the host this instance tracks when it lives outside the console session, so two
@@ -169,6 +169,8 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             foreach (var p in procs)
             {
                 if (!doomed.Contains(p.Id)) continue;
+                // The console can move again while the list is walked; each kill re-checks it.
+                if (ConsoleSessionId() != console) break;
                 try
                 {
                     p.Kill(entireProcessTree: true);
@@ -592,7 +594,7 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
 
     private static string ResolveActiveConsoleUsername() => ResolveSessionUsername(WTSGetActiveConsoleSessionId());
 
-    private static string ResolveSessionUsername(uint sessionId)
+    internal static string ResolveSessionUsername(uint sessionId)
     {
         if (sessionId == 0xFFFFFFFF) return string.Empty;
         var buf = IntPtr.Zero;

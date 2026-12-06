@@ -39,14 +39,18 @@ public sealed class OverlaySessionPolicyTests
 
     [Theory]
     // The console session's overlay owns the stream.
-    [InlineData(3, 3, true)]
+    [InlineData(3, 3, "poppy", "poppy", true)]
     // An overlay left in the session of a user switched away from does not.
-    [InlineData(2, 3, false)]
+    [InlineData(2, 3, "steve", "poppy", false)]
+    // The console user's own session reached another way (remote desktop) keeps its stream, as its host is kept.
+    [InlineData(2, 3, "Poppy", "poppy", true)]
+    // The console at the logon screen has no user, so nobody else is displaced.
+    [InlineData(2, 3, "steve", "", true)]
     // Caller or console unknown: allowed, so a failed lookup never strands a working overlay.
-    [InlineData(null, 3, true)]
-    [InlineData(2, -1, true)]
-    public void MayOwnStream(int? caller, int console, bool expected)
-        => Assert.Equal(expected, OverlaySessionPolicy.MayOwnStream(caller, console));
+    [InlineData(null, 3, "steve", "poppy", true)]
+    [InlineData(2, -1, "steve", "poppy", true)]
+    public void MayOwnStream(int? caller, int console, string callerUser, string consoleUser, bool expected)
+        => Assert.Equal(expected, OverlaySessionPolicy.MayOwnStream(caller, console, s => s == console ? consoleUser : callerUser));
 
     [Fact]
     public void SelectForeignHostsStopsATrayOverlayOfTheUserSwitchedAwayFrom()

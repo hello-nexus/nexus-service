@@ -816,7 +816,7 @@ public sealed partial class LightingEngine : IDisposable
                 dev.Clear();
             }
 
-            // Stopped before the final black frame so the dashboard feed drops frames that arrive after it; that one frame is marked final and still reports. A tick racing this on the shared frame buffer is not excluded.
+            // Stopped before the final black frame so the dashboard feed drops frames that arrive after it; that one frame is marked final and still reports. The broadcast gate keeps a tick that is still publishing from interleaving with it.
             _stopped = true;
             try
             { SerializeAndBroadcast(final: true); }
@@ -825,6 +825,25 @@ public sealed partial class LightingEngine : IDisposable
         }
         // Handler may start/stop an audio-capture subprocess; must not run under the engine lock.
         OnEffectChanged?.Invoke();
+    }
+
+    private const long TickFaultLogIntervalMs = 10_000;
+    private long _tickFaultLoggedAtMs = long.MinValue;
+    private int _tickFaultsSuppressed;
+
+    // A failing tick repeats at frame rate: the full exception goes out once per interval, the rest are counted. Loop thread only.
+    private void LogTickFault(IEffect effect, Exception ex)
+    {
+        var now = Environment.TickCount64;
+        if (_tickFaultLoggedAtMs != long.MinValue && now - _tickFaultLoggedAtMs < TickFaultLogIntervalMs)
+        {
+            _tickFaultsSuppressed++;
+            return;
+        }
+        var suppressed = _tickFaultsSuppressed;
+        _tickFaultsSuppressed = 0;
+        _tickFaultLoggedAtMs = now;
+        Console.Error.WriteLine($"[lighting-engine] {effect.Name} threw ({suppressed} similar suppressed since the last report): {ex}");
     }
 
     private async Task RunLoopAsync(CancellationToken ct)
@@ -1033,7 +1052,7 @@ public sealed partial class LightingEngine : IDisposable
                         ServiceAheadRequests(effect, aheadDevices);
                     }
                 }
-                catch (Exception ex) { Console.Error.WriteLine($"[lighting-engine] {effect.Name} threw: {ex}"); }
+                catch (Exception ex) { LogTickFault(effect, ex); }
 
                 var nextPeriodMs = Math.Max(1, FrameIntervalMs);
                 if (nextPeriodMs != periodMs)

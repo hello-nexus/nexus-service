@@ -31,8 +31,6 @@ internal sealed class ConsoleLockTracker
         _raise = raise;
     }
 
-    public bool IsLocked => _locked;
-
     public void OnSessionEvent(uint eventType, int sessionId)
     {
         var console = _consoleSession();

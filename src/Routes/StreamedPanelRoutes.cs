@@ -32,7 +32,9 @@ public static class StreamedPanelRoutes
         {
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
-            return Results.Json(coordinator.GetAssignments(), AppJsonContext.Default.StreamAssignmentsResponse);
+            // An overlay outside the console session gets nothing to host, so it stands down instead of starting and being refused.
+            var response = OverlayPeer.MayOwnStream(ctx, out _) ? coordinator.GetAssignments() : new StreamAssignmentsResponse();
+            return Results.Json(response, AppJsonContext.Default.StreamAssignmentsResponse);
         });
 
         // One long-lived chunked POST per stream session carrying framed
@@ -43,11 +45,9 @@ public static class StreamedPanelRoutes
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
             // Only the console session's overlay owns a stream; one left behind by a user switch would otherwise displace it.
-            var callerSession = OverlayPeer.SessionOf(ctx);
-            var consoleSession = OverlayPeer.ConsoleSessionId();
-            if (!OverlaySessionPolicy.MayOwnStream(callerSession, consoleSession))
+            if (!OverlayPeer.MayOwnStream(ctx, out var callerSession))
             {
-                ServiceLog.Info($"[streamed-panel] ingest refused: overlay in session {callerSession} is not the console session {consoleSession}");
+                ServiceLog.Info($"[streamed-panel] ingest refused: overlay in session {callerSession} is not the console session");
                 return Results.StatusCode(StatusCodes.Status409Conflict);
             }
             var session = coordinator.TryBindIngest(sessionId, ctx, ctx.Request.Headers[StreamFrameSection.NonceHeader].ToString(), callerSession);

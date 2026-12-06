@@ -59,11 +59,8 @@ internal static class WindowsServiceHost
     private const uint SERVICE_CONTROL_INTERROGATE = 0x00000004;
     private const uint SERVICE_CONTROL_SESSIONCHANGE = 0x0000000E;
 
-    // WTS session-change event types. Lock state is derived in
-    // ConsoleLockTracker; logon re-arms the user-session helper spawn; console connect and logon
-    // both signal that the console session may have changed.
-    private const uint WTS_CONSOLE_CONNECT = 0x1;
-    private const uint WTS_SESSION_LOGON = 0x5;
+    // WTS session-change event types are ConsoleLockTracker's constants: logon re-arms the
+    // user-session helper spawn, and console connect and logon both signal that the console may have changed.
 
     // Common Win32 error
     private const int ERROR_FAILED_SERVICE_CONTROLLER_CONNECT = 1063;
@@ -263,14 +260,14 @@ internal static class WindowsServiceHost
                 catch { }
                 try { s_consoleLock.OnSessionEvent(dwEventType, eventSession); }
                 catch { }
-                if (dwEventType == WTS_SESSION_LOGON)
+                if (dwEventType == ConsoleLockTracker.SessionLogon)
                 {
                     try { SessionLogon?.Invoke(); }
                     catch { }
                     try { ConsoleSessionChanged?.Invoke(); }
                     catch { }
                 }
-                else if (dwEventType == WTS_CONSOLE_CONNECT)
+                else if (dwEventType == ConsoleLockTracker.ConsoleConnect)
                 {
                     try { ConsoleSessionChanged?.Invoke(); }
                     catch { }
