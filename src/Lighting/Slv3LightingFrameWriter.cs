@@ -495,7 +495,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public Task<bool>? Resend;
         // Hub-clock send time of the upload a rescue already answered, so one upload is rescued once.
         public long RescuedSentMs = long.MinValue;
-        // Hub-clock time before which no blind resend goes out, and how many went out in the current busy spell.
+        // Blind resends sent in the spell that just ended, kept for its end-of-spell log line.
         public int BlindReportCount;
         // Hub-clock time the last spell ended with blind resends to report; zero when none is waiting.
         public long BlindEndMs;
@@ -648,7 +648,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private bool _blindSpell;
     private long _blindSpellId;
 
-    /// <summary>Resets each chain's blind resend count when a spell starts and reports it once the spell is over and the first echoes are in.</summary>
+    /// <summary>Notes the busy spell's identity, saves each chain's blind resend count when it ends, and logs it once the first echoes are in.</summary>
     private void TrackBlindSpell()
     {
         var throttled = _hub.TxThrottled;
