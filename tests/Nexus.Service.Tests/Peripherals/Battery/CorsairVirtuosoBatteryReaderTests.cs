@@ -104,7 +104,7 @@ public class CorsairVirtuosoBatteryReaderTests
         rig.Reader.Step();
 
         Assert.Empty(rig.Store.Components());
-        Assert.Contains("no battery reply", rig.Log);
+        Assert.Contains("no usable battery reply", rig.Log);
     }
 
     [Fact]
@@ -186,6 +186,111 @@ public class CorsairVirtuosoBatteryReaderTests
         Assert.Equal(1f, Single(rig.Store).Sensor("/charging")!.Value);
         Assert.Equal(writes, rig.Device.Writes.Count);
         Assert.Contains("event charging value 1", rig.Log);
+    }
+
+    [Fact]
+    public void An_unchanged_reading_after_a_quiet_spell_restores_connected_and_clears_stale()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+        rig.Silent = true;
+        rig.Clock.Ms += (long)CorsairVirtuosoBatteryReader.PollInterval.TotalMilliseconds;
+        rig.Reader.Step();
+        Assert.True(Single(rig.Store).Sensor("/level")!.Stale);
+
+        rig.Silent = false;
+        rig.Clock.Ms += (long)CorsairVirtuosoBatteryReader.PollInterval.TotalMilliseconds;
+        rig.Reader.Step();
+
+        var view = Single(rig.Store);
+        Assert.False(view.Sensor("/level")!.Stale);
+        Assert.Equal("Connected", view.Sensor("/status")!.Formatted);
+        Assert.Equal(61f, view.Sensor("/level")!.Value);
+    }
+
+    [Fact]
+    public void A_bad_status_reply_marks_a_known_headset_asleep_like_silence()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+        rig.Device.OnWrite = (request, device) => device.Enqueue(new byte[] { 0x01, 0x01, 0x02, 0x01, 0x62, 0x02 });
+        rig.Clock.Ms += (long)CorsairVirtuosoBatteryReader.PollInterval.TotalMilliseconds;
+
+        rig.Reader.Step();
+
+        var view = Single(rig.Store);
+        Assert.True(view.Sensor("/level")!.Stale);
+        Assert.Equal("Asleep", view.Sensor("/status")!.Formatted);
+    }
+
+    [Fact]
+    public void A_zero_battery_reply_is_never_published()
+    {
+        var rig = new Rig { PerMille = 0 };
+
+        rig.Reader.Step();
+
+        Assert.Empty(rig.Store.Components());
+        Assert.Contains("OutOfRange", rig.Log);
+    }
+
+    [Fact]
+    public void A_handle_that_keeps_failing_backs_off_then_gives_up_until_the_dongle_returns()
+    {
+        var rig = new Rig();
+        rig.Hid.Device = null;
+        for (var i = 0; i < 12; i++)
+        {
+            rig.Clock.Ms += 31 * 60_000;
+            rig.Reader.Step();
+        }
+
+        Assert.Equal(FailureBackoff.MaxFailures, rig.Hid.OpenedPaths.Count);
+        Assert.Contains("giving up", rig.Log);
+
+        // The dongle leaves and comes back: attempts resume.
+        rig.Present = false;
+        rig.Reader.Step();
+        rig.Present = true;
+        rig.Hid.Device = rig.Device;
+        rig.Reader.Step();
+
+        Assert.True(rig.Reader.IsOpen);
+    }
+
+    [Fact]
+    public void Retries_after_a_failed_open_wait_for_the_backoff()
+    {
+        var rig = new Rig();
+        rig.Hid.Device = null;
+        rig.Reader.Step();
+        var opens = rig.Hid.OpenedPaths.Count;
+
+        rig.Clock.Ms += 10_000;
+        rig.Reader.Step();
+
+        Assert.Equal(opens, rig.Hid.OpenedPaths.Count);
+    }
+
+    [Fact]
+    public void Toggling_the_switch_gives_a_gave_up_reader_a_fresh_start()
+    {
+        var rig = new Rig();
+        rig.Hid.Device = null;
+        for (var i = 0; i < FailureBackoff.MaxFailures; i++)
+        {
+            rig.Clock.Ms += 31 * 60_000;
+            rig.Reader.Step();
+        }
+        rig.Hid.Device = rig.Device;
+        rig.Clock.Ms += 31 * 60_000;
+        rig.Reader.Step();
+        Assert.False(rig.Reader.IsOpen);
+
+        rig.Reader.Shutdown();
+        rig.Reader.Step();
+
+        Assert.True(rig.Reader.IsOpen);
     }
 
     [Fact]

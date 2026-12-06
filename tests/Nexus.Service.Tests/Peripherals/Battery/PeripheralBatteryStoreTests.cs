@@ -194,18 +194,11 @@ public class XboxBatteryIngestTests
     [InlineData(50, null)]
     [InlineData(50, 0)]
     [InlineData(-1, 100)]
+    [InlineData(0, 100)]
+    [InlineData(0, 0)]
     public void A_report_without_usable_capacities_is_not_a_reading(int? remaining, int? full)
     {
         Assert.Null(XboxBatteryMapping.Percent(remaining, full));
-    }
-
-    [Theory]
-    [InlineData("Charging", true)]
-    [InlineData("Discharging", false)]
-    [InlineData("Idle", false)]
-    public void Only_the_charging_status_is_charging(string status, bool expected)
-    {
-        Assert.Equal(expected, XboxBatteryMapping.IsCharging(status));
     }
 
     [Fact]
@@ -267,7 +260,7 @@ public class XboxBatteryIngestTests
     {
         var store = new PeripheralBatteryStore();
 
-        Create(store).Apply(Snapshot(("a", 101, false), ("b", -1, false)));
+        Create(store).Apply(Snapshot(("a", 101, false), ("b", -1, false), ("c", 0, false)));
 
         Assert.Empty(store.Components());
     }

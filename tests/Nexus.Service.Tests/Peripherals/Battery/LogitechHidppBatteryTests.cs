@@ -92,11 +92,39 @@ public class LogitechHidppBatteryProtocolTests
         Assert.Equal(60, percent);
         Assert.Equal(1, status);
         Assert.Equal(1, external);
-        Assert.True(IsCharging(1));
-        Assert.True(IsCharging(2));
-        Assert.True(IsCharging(4));
-        Assert.False(IsCharging(0));
-        Assert.False(IsCharging(3));
+    }
+
+    // OpenRGB's HID++ 2.0 controller documents the status byte: 0 discharging, 1 charging, 2 charging slowly, 3 complete, 4 error, 5 wireless charging.
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    [InlineData(3, false)]
+    [InlineData(5, true)]
+    public void Charging_status_follows_the_documented_codes(int status, bool expected)
+    {
+        Assert.Equal(expected, Charging(status));
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(6)]
+    [InlineData(255)]
+    public void An_error_or_unknown_charging_status_says_nothing(int status)
+    {
+        Assert.Null(Charging(status));
+    }
+
+    [Theory]
+    [InlineData(0xFF00, 2, 20, true)]
+    [InlineData(0xFF00, 1, 7, false)]
+    [InlineData(0xFF00, 2, 7, false)]
+    [InlineData(0xFF00, 1, 20, false)]
+    [InlineData(0x0001, 2, 20, false)]
+    [InlineData(0xFF00, 2, 64, false)]
+    public void Only_the_long_hidpp_collection_matches(int page, int usage, int outLength, bool expected)
+    {
+        Assert.Equal(expected, IsLongCollection(page, usage, outLength));
     }
 
     [Theory]
@@ -138,6 +166,7 @@ public class LogitechHidppBatteryProtocolTests
 public class LogitechHidppBatteryReaderTests
 {
     private const string Path = @"\\?\hid#vid_046d&pid_c541&mi_02#7&1&0&0000#{guid}";
+    private const string ShortPath = @"\\?\hid#vid_046d&pid_c541&mi_01#7&1&0&0000#{guid}";
 
     private sealed class Rig
     {
@@ -160,7 +189,9 @@ public class LogitechHidppBatteryReaderTests
         {
             Device = new FakeHidDevice(Clock);
             Hid.Device = Device;
-            Hid.Infos.Add(new HidDeviceInfo { VendorId = 0x046D, ProductId = 0xC541, Path = Path, UsagePage = 0xFF00, OutputReportByteLength = 20, InputReportByteLength = 20, Serial = "RX-SERIAL" });
+            Hid.Infos.Add(new HidDeviceInfo { VendorId = 0x046D, ProductId = 0xC541, Path = Path, UsagePage = 0xFF00, Usage = 2, OutputReportByteLength = 20, InputReportByteLength = 20, Serial = "RX-SERIAL" });
+            // The short collection of the same receiver must never be opened.
+            Hid.Infos.Add(new HidDeviceInfo { VendorId = 0x046D, ProductId = 0xC541, Path = ShortPath, UsagePage = 0xFF00, Usage = 1, OutputReportByteLength = 7, InputReportByteLength = 7 });
             Device.OnWrite = Respond;
             var log = BatteryTestLog.Create(out var dir);
             LogDir = dir;
@@ -261,6 +292,112 @@ public class LogitechHidppBatteryReaderTests
     }
 
     [Fact]
+    public void Empty_slots_are_asked_once_at_open_then_only_every_half_hour()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+        rig.Reader.Step();
+        var emptySlotWrites = rig.Device.Writes.Count(w => w[1] != 1);
+        Assert.Equal(5, emptySlotWrites);
+
+        // Five minute polls come and go; the empty slots are left alone.
+        for (var i = 0; i < 5; i++)
+        {
+            rig.Clock.Ms += (long)LogitechHidppBatteryReader.PollInterval.TotalMilliseconds;
+            rig.Reader.Step();
+        }
+        Assert.Equal(emptySlotWrites, rig.Device.Writes.Count(w => w[1] != 1));
+
+        rig.Clock.Ms += 31 * 60_000;
+        rig.Reader.Step();
+        Assert.Equal(emptySlotWrites * 2, rig.Device.Writes.Count(w => w[1] != 1));
+    }
+
+    [Fact]
+    public void An_empty_slot_is_logged_once_not_every_pass()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+        rig.Clock.Ms += 31 * 60_000;
+        rig.Reader.Step();
+        rig.Clock.Ms += 31 * 60_000;
+        rig.Reader.Step();
+
+        var lines = rig.Log.Split('\n').Count(l => l.Contains("dev 3: no answer"));
+        Assert.Equal(1, lines);
+    }
+
+    [Fact]
+    public void The_voltage_feature_is_still_read_every_five_minutes_and_logged()
+    {
+        var rig = new Rig { UnifiedBattery = false, VoltageBattery = true };
+        rig.Reader.Step();
+        rig.Reader.Step();
+
+        rig.Clock.Ms += (long)LogitechHidppBatteryReader.PollInterval.TotalMilliseconds;
+        rig.Reader.Step();
+
+        Assert.Equal(2, rig.Log.Split('\n').Count(l => l.Contains("4089 mV")));
+    }
+
+    [Fact]
+    public void A_device_that_errors_is_looked_up_again_and_follows_a_moved_feature_index()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+        rig.Reader.Step();
+        rig.Asleep = true;
+        rig.Clock.Ms += (long)LogitechHidppBatteryReader.PollInterval.TotalMilliseconds;
+        rig.Reader.Step();
+
+        // It comes back after a re-pair with a different battery name.
+        rig.Asleep = false;
+        rig.Name = "G915 TKL LIGHTSPEED";
+        rig.Clock.Ms += (long)LogitechHidppBatteryReader.PollInterval.TotalMilliseconds;
+        rig.Reader.Step();
+        rig.Reader.Step();
+
+        var component = Assert.Single(rig.Store.Components());
+        Assert.Equal("Logitech G915 TKL LIGHTSPEED", component.Name);
+        Assert.False(component.Sensors.Single(s => s.Id.EndsWith("/level", StringComparison.Ordinal)).Stale);
+    }
+
+    [Fact]
+    public void An_implausible_percent_triggers_a_lookup_and_publishes_nothing()
+    {
+        var rig = new Rig { Percent = 0 };
+        rig.Reader.Step();
+        rig.Reader.Step();
+
+        Assert.Empty(rig.Store.Components());
+        Assert.Contains("looked up again", rig.Log);
+    }
+
+    [Fact]
+    public void The_short_collection_is_never_opened()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+
+        Assert.DoesNotContain(ShortPath, rig.Hid.OpenedPaths);
+    }
+
+    [Fact]
+    public void A_receiver_that_cannot_be_opened_is_retried_with_backoff_then_given_up_on()
+    {
+        var rig = new Rig();
+        rig.Hid.Device = null;
+        for (var i = 0; i < 12; i++)
+        {
+            rig.Clock.Ms += 31 * 60_000;
+            rig.Reader.Step();
+        }
+
+        Assert.Equal(FailureBackoff.MaxFailures, rig.Hid.OpenedPaths.Count);
+        Assert.Contains("giving up", rig.Log);
+    }
+
+    [Fact]
     public void A_device_that_does_not_answer_is_not_asked_again_before_the_cadence_and_never_gets_a_zero()
     {
         var rig = new Rig { Asleep = true };
@@ -272,7 +409,7 @@ public class LogitechHidppBatteryReaderTests
 
         Assert.Equal(writes, rig.Device.Writes.Count);
         Assert.Empty(rig.Store.Components());
-        Assert.Contains("timed out", rig.Log);
+        Assert.Contains("no answer", rig.Log);
     }
 
     [Fact]

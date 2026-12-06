@@ -36,6 +36,7 @@ internal static class ConsoleHelperHandoff
     private static void Stop(HelperConnection conn)
     {
         LockLightingCommands.SetLockInputWatchAsync(conn, false).ObserveFaults();
+        XboxBatteryCommands.SetWatchAsync(conn, false).ObserveFaults();
         KeyReactiveCommands.SetKeyWatchAsync(conn, false).ObserveFaults();
         IdleDimCommands.SetWatchAsync(conn, 0, false).ObserveFaults();
         WindowSetCommands.SetWantedAsync(conn, false).ObserveFaults();

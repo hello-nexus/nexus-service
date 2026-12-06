@@ -16,7 +16,7 @@ namespace Nexus.Service.Helper;
 /// <summary>
 /// Helper-side Xbox controller battery bridge. Windows.Gaming.Input only answers inside the user's session, so the read
 /// lives here and a <c>battery.xbox</c> snapshot goes to the service on a timer and whenever a controller is added or
-/// removed. Read-only; every WinRT callback is wrapped so a faulty controller can never take the helper down.
+/// removed, while the service has it armed. Read-only; every WinRT callback is wrapped so a faulty controller can never take the helper down.
 /// </summary>
 [SupportedOSPlatform("windows10.0.19041.0")]
 public sealed class XboxBatteryPusher : IDisposable
@@ -24,31 +24,70 @@ public sealed class XboxBatteryPusher : IDisposable
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(60);
 
     private readonly HelperOutbound _outbound;
-    private readonly CancellationTokenSource _cts = new();
     private readonly EventHandler<RawGameController> _changed;
+    private readonly object _gate = new();
+    private CancellationTokenSource? _cts;
     private int _pushScheduled;
     private volatile bool _disposed;
 
+    /// <summary>Idle until the service arms it with <see cref="SetArmed"/>: a helper that is not routed, or a switch that is off, polls nothing.</summary>
     public XboxBatteryPusher(HelperOutbound outbound)
     {
         _outbound = outbound;
         _changed = (_, _) => SchedulePush();
-        try
+    }
+
+    /// <summary>Starts or stops the controller events and the timer.</summary>
+    public void SetArmed(bool armed)
+    {
+        lock (_gate)
         {
-            RawGameController.RawGameControllerAdded += _changed;
-            RawGameController.RawGameControllerRemoved += _changed;
+            if (_disposed || armed == (_cts is not null))
+            {
+                return;
+            }
+            if (armed)
+            {
+                try
+                {
+                    RawGameController.RawGameControllerAdded += _changed;
+                    RawGameController.RawGameControllerRemoved += _changed;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[xbox-battery] subscribing to controller events failed: {ex.Message}");
+                }
+                _cts = new CancellationTokenSource();
+                var token = _cts.Token;
+                _ = Task.Run(() => PollAsync(token));
+                SchedulePush();
+                return;
+            }
+            Unsubscribe();
+            _cts!.Cancel();
+            _cts.Dispose();
+            _cts = null;
         }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[xbox-battery] subscribing to controller events failed: {ex.Message}");
-        }
-        SchedulePush();
-        _ = Task.Run(PollAsync);
     }
 
     public void Dispose()
     {
-        _disposed = true;
+        lock (_gate)
+        {
+            _disposed = true;
+            if (_cts is null)
+            {
+                return;
+            }
+            Unsubscribe();
+            _cts.Cancel();
+            _cts.Dispose();
+            _cts = null;
+        }
+    }
+
+    private void Unsubscribe()
+    {
         try
         {
             RawGameController.RawGameControllerAdded -= _changed;
@@ -58,16 +97,13 @@ public sealed class XboxBatteryPusher : IDisposable
         {
             // Teardown only.
         }
-        _cts.Cancel();
-        _cts.Dispose();
     }
 
-    private async Task PollAsync()
+    private async Task PollAsync(CancellationToken token)
     {
         try
         {
             using var timer = new PeriodicTimer(Interval);
-            var token = _cts.Token;
             while (await timer.WaitForNextTickAsync(token).ConfigureAwait(false))
             {
                 SchedulePush();
@@ -92,7 +128,7 @@ public sealed class XboxBatteryPusher : IDisposable
         {
             await Task.Delay(500).ConfigureAwait(false);
             Interlocked.Exchange(ref _pushScheduled, 0);
-            if (_disposed)
+            if (_disposed || Volatile.Read(ref _cts) is null)
             {
                 return;
             }
@@ -147,7 +183,7 @@ public sealed class XboxBatteryPusher : IDisposable
                     Id = id,
                     Name = controller.DisplayName ?? "",
                     Percent = percent.Value,
-                    Charging = XboxBatteryMapping.IsCharging(report.Status.ToString()),
+                    Charging = report.Status == BatteryStatus.Charging,
                 };
             }
             catch (Exception ex)

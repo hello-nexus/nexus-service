@@ -12,9 +12,8 @@ namespace Nexus.Service.Peripherals.Battery;
 public static class CorsairVirtuosoProtocol
 {
     public const int VendorId = 0x1B1C;
+    /// <summary>Only 0A3E is verified on this dongle; no other product id is read.</summary>
     public const int ProductId = 0x0A3E;
-    /// <summary>The id the dongle takes after a headset reset.</summary>
-    public const int ProductIdAfterReset = 0x0A46;
     public const int VendorUsagePage = 0xFF42;
     /// <summary>The interface (MI_04) that carries the vendor collection; matched on the path before any open.</summary>
     public const string InterfaceMarker = "&mi_04";
@@ -31,6 +30,11 @@ public static class CorsairVirtuosoProtocol
     public const int ReplyWindowMs = 250;
 
     public const int MaxPerMille = 1000;
+    /// <summary>
+    /// Replies do not echo the property id, so a charging reply (1 to 3) and a battery reply could be mistaken for each other.
+    /// A battery value is therefore accepted only above this, and a charging value only from 1 to 3: a value in both ranges can
+    /// never be read as the wrong property. A real battery at or below this is not useful to show.
+    /// </summary>
     public const int MaxChargingValue = 3;
     public const int ChargingIn = 1;
     public const int ChargingOut = 2;
@@ -65,7 +69,7 @@ public static class CorsairVirtuosoProtocol
     };
 
     public static bool InRange(byte property, int value) =>
-        property == PropBattery ? value is >= 0 and <= MaxPerMille : value is >= 0 and <= MaxChargingValue;
+        property == PropBattery ? value is > MaxChargingValue and <= MaxPerMille : value is >= 1 and <= MaxChargingValue;
 
     public enum Verdict
     {
