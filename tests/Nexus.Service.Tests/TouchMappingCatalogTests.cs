@@ -518,4 +518,32 @@ public sealed class TouchMappingCatalogTests
         Assert.Equal(TouchMappingOutcome.Ambiguous, outcome);
         Assert.Empty(plans);
     }
+
+    [Fact]
+    public void Decide_uses_the_path_fallback_for_all_when_only_some_digitizers_have_a_usb_id()
+    {
+        // Collections of one device, one with a USB id and one whose walk
+        // failed: mixed keys must not split the device into two.
+        var snapshot = Snapshot(
+            new List<TouchMapDisplayInfo> { new() { Id = "y70-1", MonitorInterfacePath = Y70MonitorPath } },
+            new List<TouchMapDigitizerInfo>
+            {
+                new()
+                {
+                    InterfacePath = @"\\?\HID#VID_222A&PID_0001&Col01#7&2a3b4c5d&0&0000#" + Guid,
+                    UsbDeviceInstanceId = @"USB\VID_222A&PID_0001\a&238c6783&0&2",
+                    AssociatedDisplayId = "y70-1",
+                },
+                new()
+                {
+                    InterfacePath = @"\\?\HID#VID_222A&PID_0001&Col02#7&2a3b4c5d&0&0001#" + Guid,
+                    AssociatedDisplayId = "primary-monitor",
+                },
+            });
+
+        var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
+
+        Assert.Equal(TouchMappingOutcome.NeedsRepair, outcome);
+        Assert.Single(plans);
+    }
 }

@@ -19,9 +19,10 @@ internal static partial class CfgMgr32
     private const uint CM_GETIDLIST_FILTER_PRESENT = 0x00000100;
     private const uint CM_LOCATE_DEVNODE_NORMAL = 0x00000000;
 
-    // Devnode-parentage walk depth bound for HasUsbAncestor: a HID collection
-    // sits at most a few hops below its USB functional device or the root,
-    // this only guards against an unexpected devnode-tree cycle.
+    // Devnode-parentage walk depth bound shared by the ancestor walks
+    // (HasUsbAncestor, GetUsbHubSiblingInstanceIds, GetUsbDeviceInstanceId): a
+    // HID collection sits at most a few hops below its USB functional device
+    // or the root, this only guards against an unexpected devnode-tree cycle.
     private const int MaxAncestorWalkHops = 16;
 
     // Sibling-walk bound for GetUsbHubSiblingInstanceIds: a hub's child list
@@ -411,7 +412,7 @@ internal static partial class CfgMgr32
     /// interface of one physical device, distinct for two devices sharing a
     /// VID/PID. Empty on any walk failure.
     /// </summary>
-    internal static unsafe string GetUsbDeviceInstanceId(string deviceInterfacePath)
+    internal static string GetUsbDeviceInstanceId(string deviceInterfacePath)
     {
         var instanceId = GetInterfaceInstanceId(deviceInterfacePath);
         if (instanceId.Length == 0 || LocateDevNode(instanceId, out var devInst) != CR_SUCCESS)

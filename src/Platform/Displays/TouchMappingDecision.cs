@@ -93,9 +93,12 @@ public static class TouchMappingDecision
             // none on the panel there is no safe pick.
             var onPanelDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var allDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Mixed key sources would split one device silently: use USB ids
+            // only when every candidate has one, else the path fallback for all.
+            var useUsbIds = candidates.TrueForAll(c => !string.IsNullOrEmpty(c.UsbDeviceInstanceId));
             foreach (var candidate in candidates)
             {
-                var key = PhysicalDeviceKey(candidate);
+                var key = PhysicalDeviceKey(candidate, useUsbIds);
                 allDevices.Add(key);
                 if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal))
                     onPanelDevices.Add(key);
@@ -110,7 +113,7 @@ public static class TouchMappingDecision
             foreach (var candidate in candidates)
             {
                 if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal)) continue;
-                if (multipleDevices && !onPanelDevices.Contains(PhysicalDeviceKey(candidate))) continue;
+                if (multipleDevices && !onPanelDevices.Contains(PhysicalDeviceKey(candidate, useUsbIds))) continue;
 
                 plans.Add(new TouchMappingRepairPlan(
                     candidate.InterfacePath, display.Id, display.MonitorInterfacePath, TouchMappingTier.Catalog));
@@ -132,14 +135,16 @@ public static class TouchMappingDecision
 
     /// <summary>
     /// Identity of the physical device behind a digitizer: its USB device
-    /// instance id when the snapshot carries one, otherwise the HID path with
-    /// the interface/collection suffix cut and the trailing instance segment
+    /// instance id when useUsbId is set, otherwise the HID path with the
+    /// interface/collection suffix cut and the trailing instance segment
     /// dropped, so all collections of one device share a key and a second
-    /// device with the same VID/PID does not.
+    /// device with the same VID/PID does not. The fallback does not merge a
+    /// composite device's MI_00/MI_01 interfaces (their parent hashes differ):
+    /// that yields Ambiguous, never a wrong remap.
     /// </summary>
-    private static string PhysicalDeviceKey(TouchMapDigitizerInfo digitizer)
+    private static string PhysicalDeviceKey(TouchMapDigitizerInfo digitizer, bool useUsbId)
     {
-        if (!string.IsNullOrEmpty(digitizer.UsbDeviceInstanceId)) return digitizer.UsbDeviceInstanceId;
+        if (useUsbId) return digitizer.UsbDeviceInstanceId;
         var parts = digitizer.InterfacePath.Split('#');
         if (parts.Length < 3) return digitizer.InterfacePath;
         var instance = parts[2];
