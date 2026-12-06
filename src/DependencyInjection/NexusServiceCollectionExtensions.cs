@@ -651,13 +651,25 @@ public static class NexusServiceCollectionExtensions
         // Every platform: the game trigger is Windows-only, the modes are not.
         services.AddSingleton<Nexus.Service.FocusModes.FocusModeState>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>());
-        services.AddSingleton(sp => new Nexus.Service.FocusModes.FocusModeEffects(
-            sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
-            sp.GetRequiredService<IConfigStore>(),
-            sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>(),
-            sp.GetRequiredService<Nexus.Service.Peripherals.Y70.IY70Provider>(),
-            sp.GetRequiredService<Nexus.Service.Panel.PanelKioskLauncher>(),
-            sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>()));
+        services.AddSingleton(sp =>
+        {
+            Action? wakeOverlay = null;
+#if WINDOWS
+            var helperRegistry = sp.GetService<Nexus.Service.Helper.HelperRegistry>();
+            if (helperRegistry is not null)
+            {
+                wakeOverlay = () => Nexus.Service.Helper.Domains.LifecycleCommands.NotifyOverlayPrefsChangedAsync(helperRegistry).ObserveFaults();
+            }
+#endif
+            return new Nexus.Service.FocusModes.FocusModeEffects(
+                sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
+                sp.GetRequiredService<IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>(),
+                sp.GetRequiredService<Nexus.Service.Peripherals.Y70.IY70Provider>(),
+                sp.GetRequiredService<Nexus.Service.Panel.PanelKioskLauncher>(),
+                sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>(),
+                wakeOverlay);
+        });
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeEffects>());
         services.AddHostedService(sp => new Nexus.Service.FocusModes.FocusObsTrigger(
             sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
