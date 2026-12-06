@@ -144,6 +144,58 @@ public class SupportBundleLiteTests : IDisposable
     }
 
     [Fact]
+    public void Live_service_log_gets_the_larger_cap_and_other_logs_keep_the_default()
+    {
+        var live = new SupportBundleBuilder.LogCandidate(SupportBundleBuilder.ServiceLogEntry, "x", DateTime.UtcNow, SupportBundleBuilder.MaxServiceLogBytes * 2, false, null);
+        Assert.Equal(SupportBundleBuilder.MaxServiceLogBytes, live.Cost);
+        Assert.True(SupportBundleBuilder.MaxServiceLogBytes > SupportBundleBuilder.MaxLogBytes);
+    }
+
+    [Fact]
+    public void Timestamp_span_reads_first_and_last_line_stamps_and_skips_a_cut_first_line()
+    {
+        var text = "9fps cut mid line\n2026-12-03T10:00:00.123Z INF a\nnoise\n2026-12-06T19:54:13.656Z INF b\n";
+        Assert.Equal(("2026-12-03T10:00:00.123Z", "2026-12-06T19:54:13.656Z"), SupportBundleBuilder.TimestampSpan(text));
+        Assert.Equal(("", ""), SupportBundleBuilder.TimestampSpan("no stamps here"));
+    }
+
+    [Fact]
+    public void Live_service_log_beyond_the_cap_ships_its_newest_window_and_the_bundle_records_the_span()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nexus-span-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var sb = new System.Text.StringBuilder();
+            var t = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+            var line = new string('x', 900);
+            while (sb.Length < SupportBundleBuilder.MaxServiceLogBytes + 1_000_000)
+            {
+                sb.Append(t.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")).Append(" INF ").Append(line).Append('\n');
+                t = t.AddSeconds(1);
+            }
+            File.WriteAllText(Path.Combine(dir, "nexus-service.log"), sb.ToString());
+
+            var bytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { LogsDirectory = dir });
+            using var zip = new ZipArchive(new MemoryStream(bytes));
+            string Read(string n) { using var r = new StreamReader(zip.GetEntry(n)!.Open()); return r.ReadToEnd(); }
+
+            var shipped = Read("logs/nexus-service.log");
+            Assert.StartsWith("[support-bundle] last 24 MB", shipped);
+            Assert.True(shipped.Length < sb.Length);
+            var last = t.AddSeconds(-1).ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'");
+            Assert.Contains(last, shipped);
+            var spans = Read("logs/included-spans.txt");
+            Assert.Contains("logs/nexus-service.log ", spans);
+            Assert.Contains(".. " + last, spans);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Budget_costs_an_oversized_log_at_its_tail_cap()
     {
         var c = new SupportBundleBuilder.LogCandidate("x", "x", DateTime.UtcNow, SupportBundleBuilder.MaxLogBytes * 10, false, null);
