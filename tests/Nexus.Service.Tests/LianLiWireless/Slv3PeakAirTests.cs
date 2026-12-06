@@ -186,7 +186,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public async Task A_deferring_upload_keeps_its_late_passes_reserved_so_a_later_upload_cannot_take_their_room()
+    public async Task An_admitted_upload_keeps_its_whole_cost_reserved_so_a_later_upload_cannot_take_its_room()
     {
         var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
         var macs = new List<string>();
@@ -202,14 +202,14 @@ public partial class Slv3HubTests
             lock (clock) clock.AdvanceMs(ms);
             await Task.Yield();
         };
-        // A large window: its burst fits the limit, burst plus late passes do not, so the late passes defer.
-        var big = new byte[30 * 120 * 3];
+        // Two windows that cannot share one second: each costs well over half of what an upload may.
+        var big = new byte[30 * 75 * 3];
         new Random(7).NextBytes(big);
         var small = new byte[30 * 40 * 3];
         new Random(8).NextBytes(small);
         hub.TakeAirStats();
         var baseline = hub.RecentAirSends();
-        var first = Task.Run(() => hub.SendRgbWindowResultAsync(macs[0], big, 120, 30, 53, 100));
+        var first = Task.Run(() => hub.SendRgbWindowResultAsync(macs[0], big, 75, 30, 53, 100));
         var spins = 0;
         while (hub.RecentAirSends() == baseline && spins++ < 2000)
         {
@@ -253,7 +253,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public async Task A_forced_resend_is_counted_and_reported_when_it_does_not_fit()
+    public async Task A_forced_resend_is_admitted_like_any_upload_and_counted()
     {
         var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
@@ -264,14 +264,15 @@ public partial class Slv3HubTests
             return Task.CompletedTask;
         };
         var mac = Convert.ToHexString(FanMac);
-        var frames = new byte[30 * 120 * 3];
+        var frames = new byte[30 * 75 * 3];
         new Random(7).NextBytes(frames);
         hub.TakeAirStats();
-        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 120, 30, 53, 100));
-        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 120, 30, 53, 100, priorityLatePasses: true));
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 75, 30, 53, 100));
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 75, 30, 53, 100, priorityLatePasses: true));
         var stats = hub.TakeAirStats();
         Assert.Equal(1, stats.Forced);
-        Assert.True(stats.Over >= 1);
+        Assert.Equal(0, stats.Over);
+        Assert.True(stats.Peak <= Slv3Hub.PeakAirPerSecond, $"peak {stats.Peak}");
     }
 
     [Fact]

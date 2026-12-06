@@ -660,7 +660,7 @@ public sealed partial class Slv3Hub : IDisposable
     // lock. The link drops data packets and never retransmits, so each data
     // part goes out twice in the upload and again in data-only late passes; a
     // late header would re-pause playback.
-    private const int WindowHeaderRepeats = 8;
+    internal const int WindowHeaderRepeats = 8;
     // While the RX reports busy the header goes out as often as a plain animation upload does.
     private const int WindowHeaderRepeatsThrottled = RgbHeaderRepeats;
     internal const int WindowDataPasses = 2;
@@ -672,6 +672,17 @@ public sealed partial class Slv3Hub : IDisposable
     // two chains sustaining 258/s lost every window, 193/s landed (Y70 USBPcap,
     // 2026-10-04). Window uploads wait for room under it before their header burst starts.
     internal const int PeakAirPerSecond = 180;
+    // Air the host spends outside uploads each second (clock samples, heartbeat, power-sync, save and AIO frames); admission leaves it free.
+    internal const int NonWindowAirPerSecond = 15;
+    // What one upload (headers, both data passes, both late passes) may cost, so it fits next to the headroom in one window.
+    internal const int UploadAirBudget = PeakAirPerSecond - NonWindowAirPerSecond;
+    // The most data packets a window may carry under the air cap; a larger one is refused like a firmware-size overflow so the divisor ladder shortens it.
+    internal const int MaxWindowDataPackets = (UploadAirBudget - WindowHeaderRepeats) / (WindowDataPasses + WindowLatePasses);
+    // Compressed bytes the packet limit allows.
+    internal const int MaxWindowCappedBytes = MaxWindowDataPackets * Slv3RgbFrame.DataPacketChunk;
+
+    /// <summary>Payloads one window upload writes in all: headers, then each data packet in every first and late pass.</summary>
+    internal static int WindowUploadAirCost(int dataPackets) => WindowHeaderRepeats + (WindowDataPasses + WindowLatePasses) * dataPackets;
     // A window upload waits at most this long for room, then goes out and is counted as over the limit.
     private const int AirAdmitMaxWaitMs = 1500;
     private const int AirAdmitStepMs = 20;
@@ -728,7 +739,7 @@ public sealed partial class Slv3Hub : IDisposable
     private int _reservedAir;
     private readonly object _gateLock = new();
     private bool _gateHeld;
-    private readonly Queue<TaskCompletionSource> _gateWaiters = new();
+    private readonly LinkedList<(TaskCompletionSource Source, bool Priority)> _gateWaiters = new();
 
     /// <summary>What an admitted upload still has reserved; each reserved write and every drop returns it.</summary>
     internal sealed class AirTicket
@@ -736,7 +747,7 @@ public sealed partial class Slv3Hub : IDisposable
         public int Left;
     }
 
-    /// <summary>Whether window uploads queue for room. The writer turns it off for a lone chain (no evidence of loss to peaks) and for a plan that cannot fit (so its windows are not starved).</summary>
+    /// <summary>Whether the air cap applies: window uploads queue for room and carry at most the packet limit. The writer turns it on while a chain is engaged and the plan fits, and off otherwise (so a plan that cannot fit does not starve its windows).</summary>
     internal bool EnforcePeakAir
     {
         get => _enforcePeakAir;
@@ -752,6 +763,9 @@ public sealed partial class Slv3Hub : IDisposable
     private byte _effectCounter = (byte)Environment.TickCount64;
 
     internal Slv3DeviceWatch DeviceWatch { get; } = new();
+
+    /// <summary>Whether any chain's own signals engage the air cap (see <see cref="Slv3AirCapTrigger"/>).</summary>
+    internal bool AirCapEngaged => DeviceWatch.AirCap.AnyEngaged;
 
     // Window uploads that got their late passes or skipped them for the air budget, per chain since the last take.
     private readonly Dictionary<string, (int Done, int Skipped)> _latePassCounts = new(StringComparer.OrdinalIgnoreCase);
@@ -4063,16 +4077,13 @@ public sealed partial class Slv3Hub : IDisposable
         var headerRepeats = throttled ? WindowHeaderRepeatsThrottled : WindowHeaderRepeats;
         var lateCost = throttled ? 0 : WindowLatePasses * (packets.Length - 1);
         var burstCost = headerRepeats + WindowDataPasses * (packets.Length - 1);
-        // A forced resend (a reverted chain) does not queue behind the limit, but it is counted, and reported when it did not fit.
+        // A forced resend (a reverted chain) jumps the queue but waits for room like any upload, and is counted.
         AirTicket? ticket = null;
         if (priorityLatePasses)
         {
             lock (_lock) _air.NoteForced();
         }
-        else
-        {
-            ticket = await AwaitAirAsync(burstCost, lateCost).ConfigureAwait(false);
-        }
+        ticket = await AwaitAirAsync(burstCost, lateCost, priorityLatePasses).ConfigureAwait(false);
         BeginUpload();
         try
         {
@@ -4309,6 +4320,11 @@ public sealed partial class Slv3Hub : IDisposable
             if (window)
             {
                 _windowCompressedBytes[macHex] = compressed.Length;
+                if (EnforcePeakAir && compressed.Length > MaxWindowCappedBytes)
+                {
+                    tooLarge = true;
+                    return false;
+                }
             }
             effectIndex = window
                 ? NextSafeEffectIndexLocked(record)
@@ -4516,7 +4532,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// is written, and ends with <see cref="ReleaseAirLocked"/>. A wait that runs out goes ahead and is counted as
     /// over the limit, never dropped. Returns null when the limit is not enforced.
     /// </summary>
-    internal async Task<AirTicket?> AwaitAirAsync(int burst, int owed)
+    internal async Task<AirTicket?> AwaitAirAsync(int burst, int owed, bool priority = false)
     {
         if (!EnforcePeakAir)
         {
@@ -4524,12 +4540,12 @@ public sealed partial class Slv3Hub : IDisposable
             return null;
         }
         var requestedMs = _nowMs();
-        await AcquireGateAsync().ConfigureAwait(false);
+        await AcquireGateAsync(priority).ConfigureAwait(false);
         try
         {
             var steps = 0;
-            // A late pass beyond what fits next to the burst is deferred anyway, so only the part that fits is reserved.
-            var reserve = burst + Math.Min(owed, Math.Max(PeakAirPerSecond - burst, 0));
+            // The whole upload is reserved, capped at the per-upload budget so it never needs an empty window.
+            var reserve = Math.Min(burst + owed, UploadAirBudget);
             while (true)
             {
                 long delay;
@@ -4571,7 +4587,8 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    private Task AcquireGateAsync()
+    // Priority waiters go ahead of ordinary ones, first come first served among themselves.
+    private Task AcquireGateAsync(bool priority)
     {
         lock (_gateLock)
         {
@@ -4581,7 +4598,26 @@ public sealed partial class Slv3Hub : IDisposable
                 return Task.CompletedTask;
             }
             var waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _gateWaiters.Enqueue(waiter);
+            if (priority)
+            {
+                var at = _gateWaiters.First;
+                while (at is not null && at.Value.Priority)
+                {
+                    at = at.Next;
+                }
+                if (at is null)
+                {
+                    _gateWaiters.AddLast((waiter, true));
+                }
+                else
+                {
+                    _gateWaiters.AddBefore(at, (waiter, true));
+                }
+            }
+            else
+            {
+                _gateWaiters.AddLast((waiter, false));
+            }
             return waiter.Task;
         }
     }
@@ -4592,7 +4628,9 @@ public sealed partial class Slv3Hub : IDisposable
         {
             if (_gateWaiters.Count > 0)
             {
-                _gateWaiters.Dequeue().SetResult();
+                var next = _gateWaiters.First!.Value.Source;
+                _gateWaiters.RemoveFirst();
+                next.SetResult();
             }
             else
             {

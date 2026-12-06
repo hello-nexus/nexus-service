@@ -1970,6 +1970,7 @@ public partial class Slv3HubTests
         var (hub, net, tx, _) = CreateConnectedHub(clock.NowMs);
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
         Assert.True(hub.DriveTick());
+        hub.EnforcePeakAir = false;
         tx.SentFrames.Clear();
 
         // Incompressible 120-LED window: ~50 data parts, so two late passes would add ~100 payloads to the second.
@@ -2926,6 +2927,7 @@ public partial class Slv3HubTests
         var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
         Assert.True(hub.DriveTick());
+        hub.EnforcePeakAir = false;
         var mac = Convert.ToHexString(FanMac);
         var frames = new byte[30 * 120 * 3];
         new Random(7).NextBytes(frames);
@@ -3463,6 +3465,7 @@ public partial class Slv3HubTests
     public async Task Late_passes_deferring_for_the_air_budget_do_not_starve_the_bind_save()
     {
         var (hub, _, tx, _, _) = CreateRebindHub();
+        hub.EnforcePeakAir = false;
         var mac = Convert.ToHexString(FanMac);
         Ticks(hub, 3);
         var frames = new byte[30 * 120 * 3];

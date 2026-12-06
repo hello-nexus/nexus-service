@@ -593,71 +593,106 @@ public class Slv3LightingFrameWriterTests
         Assert.True(tx.SentFrames.Count > countAfterFirst);
     }
 
+    // origin/main's plan, restated: first passes only against half of 200 payloads per second, no air cap.
+    private static (int Stretch, double CycleMs, int Frames) MainPlan(int chains, int leds)
+    {
+        static (int, double, int) For(int chains, int leds, int frames)
+        {
+            var scale = frames / 30.0;
+            var airMs = (8.0 * chains + 0.47 * scale * leds) * 1000 / 200 / 0.5;
+            var cycleMs = Math.Max(Math.Max(450, airMs), 150.0 * chains);
+            var stretch = Math.Clamp((int)Math.Ceiling(cycleMs / (750 * scale)), 1, 6);
+            var baseFrameMs = 53 / 1.6;
+            while (frames > 30 && stretch < 6 && (frames - 2 - Math.Max(1, (int)Math.Ceiling(66 / (baseFrameMs * stretch)))) * baseFrameMs * stretch - cycleMs - 200 < 1000)
+            {
+                stretch++;
+            }
+            return (stretch, cycleMs, frames);
+        }
+        var plan = For(chains, leds, 30);
+        return plan.Item1 <= 1 ? plan : For(chains, leds, 60);
+    }
+
     [Theory]
     [InlineData(1, 132, 1, 30)]
-    [InlineData(1, 142, 1, 30)]
-    [InlineData(1, 143, 2, 60)]
     [InlineData(1, 174, 2, 60)]
+    [InlineData(2, 220, 2, 60)]
     [InlineData(2, 264, 3, 60)]
-    [InlineData(4, 528, 5, 60)]
-    [InlineData(5, 702, 6, 60)]
-    [InlineData(6, 600, 5, 60)]
-    [InlineData(7, 720, 6, 60)]
+    [InlineData(4, 440, 3, 60)]
+    [InlineData(4, 528, 4, 60)]
+    [InlineData(5, 702, 5, 60)]
+    [InlineData(7, 924, 6, 60)]
     [InlineData(8, 798, 6, 60)]
-    public void WindowPlan_stretch_and_window_length_per_setup(int chains, int leds, int stretch, int frames)
+    public void WindowPlan_without_the_air_cap_is_the_plan_main_has(int chains, int leds, int stretch, int frames)
     {
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
         Assert.Equal(stretch, plan.Stretch);
         Assert.Equal(frames, plan.Frames);
         Assert.True(plan.Feasible);
+        var main = MainPlan(chains, leds);
+        Assert.Equal(main.Stretch, plan.Stretch);
+        Assert.Equal(main.Frames, plan.Frames);
+        Assert.Equal(main.CycleMs, plan.CycleMs, 3);
     }
 
     [Theory]
-    [InlineData(1, 132)]
-    [InlineData(1, 142)]
     [InlineData(1, 60)]
-    public void WindowPlan_keeps_short_windows_and_the_first_pass_sizing_for_a_lone_chain(int chains, int leds)
-    {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
-        Assert.Equal(1, plan.Stretch);
-        Assert.Equal(Slv3LightingFrameWriter.WindowFrames, plan.Frames);
-        // Not enforced for a lone chain, so its cycle is still first passes over half of 200 per second.
-        Assert.Equal(Math.Max(450, (8 * chains + 0.47 * leds) * 10), plan.CycleMs, 3);
-    }
-
-    [Theory]
-    [InlineData(2, 264)]
+    [InlineData(1, 132)]
+    [InlineData(2, 220)]
+    [InlineData(3, 330)]
+    [InlineData(4, 440)]
     [InlineData(4, 528)]
     [InlineData(5, 702)]
     [InlineData(6, 600)]
     [InlineData(7, 720)]
     [InlineData(8, 798)]
-    public void WindowPlan_shared_chains_keep_average_air_under_the_limit_less_headroom_and_a_margin(int chains, int leds)
+    [InlineData(8, 1056)]
+    public void WindowPlan_without_the_air_cap_matches_main_for_every_setup(int chains, int leds)
     {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
+        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds, capped: false);
+        var main = MainPlan(chains, leds);
+        Assert.Equal((main.Stretch, main.Frames), (plan.Stretch, plan.Frames));
+        Assert.Equal(main.CycleMs, plan.CycleMs, 3);
         Assert.True(plan.Feasible);
-        Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
-        // Headers, both first data passes and both late passes over the round, with room left for traffic outside windows.
-        var payloads = 8 * chains + 0.47 * 2 * leds * 2;
-        var averageAir = payloads / (plan.CycleMs / 1000);
-        Assert.True(averageAir <= Slv3Hub.PeakAirPerSecond - 10, $"average air {averageAir:F0}/s");
-        Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
-        // A window holds more than the round it must outlast.
-        Assert.True(plan.Frames * Slv3LightingFrameWriter.WindowIntervalTicks / 1.6 * plan.Stretch > plan.CycleMs + 1000);
     }
 
     [Theory]
-    [InlineData(8, 900)]
-    [InlineData(8, 1000)]
-    [InlineData(8, 1100)]
-    [InlineData(8, 1500)]
-    public void WindowPlan_past_what_the_air_allows_is_flagged_and_keeps_windows_alive(int chains, int leds)
+    [InlineData(1, 132, 2, 60)]
+    [InlineData(2, 220, 3, 60)]
+    [InlineData(4, 440, 4, 60)]
+    [InlineData(5, 702, 5, 60)]
+    [InlineData(7, 924, 6, 60)]
+    [InlineData(8, 798, 6, 60)]
+    public void WindowPlan_with_the_air_cap_prices_each_upload_at_its_capped_cost(int chains, int leds, int stretch, int frames)
     {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
+        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds, capped: true);
+        Assert.Equal(stretch, plan.Stretch);
+        Assert.Equal(frames, plan.Frames);
+        Assert.True(plan.Feasible);
+        // A round holds every chain's upload slot and the window outlasts the round, the upload's slot and the plan margin.
+        var slot = Slv3LightingFrameWriter.CappedSlotMs(Math.Min(0.47 / 2 * 2 * leds / chains, Slv3Hub.MaxWindowDataPackets));
+        Assert.True(plan.CycleMs >= slot * chains - 0.5);
+        Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200 + slot) >= 1000);
+    }
+
+    [Fact]
+    public void The_per_upload_budget_and_packet_limit_come_from_the_peak_limit_and_the_headroom()
+    {
+        Assert.Equal(165, Slv3Hub.UploadAirBudget);
+        Assert.Equal(39, Slv3Hub.MaxWindowDataPackets);
+        // The largest allowed upload fits the budget and one more packet does not.
+        Assert.True(Slv3Hub.WindowUploadAirCost(Slv3Hub.MaxWindowDataPackets) <= Slv3Hub.UploadAirBudget);
+        Assert.True(Slv3Hub.WindowUploadAirCost(Slv3Hub.MaxWindowDataPackets + 1) > Slv3Hub.UploadAirBudget);
+    }
+
+    [Theory]
+    [InlineData(9, 1500)]
+    [InlineData(12, 2000)]
+    public void WindowPlan_with_the_air_cap_past_what_the_air_allows_is_flagged_and_keeps_windows_alive(int chains, int leds)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds, capped: true);
         Assert.False(plan.Feasible);
         Assert.Equal(6, plan.Stretch);
-        // The round is clamped to what the window outlasts with the plan margin, never past it.
-        Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000 - 0.5);
     }
 
     [Fact]
