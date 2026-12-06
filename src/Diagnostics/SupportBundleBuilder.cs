@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Text;
 using System.Text.Json;
 using Nexus.Service.Diagnostics.Cooling;
 using Nexus.Service.Diagnostics.Storage;
@@ -19,6 +20,10 @@ public static class SupportBundleBuilder
 {
     /// <summary>Append-only logs (helper, gpu, tray) never rotate; only their tail ships.</summary>
     internal const long MaxLogBytes = 5 * 1024 * 1024;
+
+    /// <summary>The live service log is the file a bug hunt needs most; the cap is sized so a multi-day session still reaches back at least 72 hours at the usual log rate, and logs compress about 8x so the zip stays postable.</summary>
+    internal const long MaxServiceLogBytes = 24L * 1024 * 1024;
+    internal const string ServiceLogEntry = "logs/nexus-service.log";
 
     private const string StartupSnapshotStart = "===== Nexus startup snapshot =====";
     private const string StartupSnapshotEnd = "===== end snapshot =====";
@@ -71,12 +76,32 @@ public static class SupportBundleBuilder
         public long LogBudgetBytes { get; init; } = DefaultLogBudgetBytes;
     }
 
-    internal const long DefaultLogBudgetBytes = 30L * 1024 * 1024;
+    internal const long DefaultLogBudgetBytes = 70L * 1024 * 1024;
 
     /// <summary>A log file that may ship; its cost against the budget is its length capped at <see cref="MaxLogBytes"/>.</summary>
     internal sealed record LogCandidate(string EntryName, string Path, DateTime LastWriteUtc, long Length, bool MustBeUnder, string? ExpectedPrefix)
     {
-        public long Cost => Math.Min(Length, MaxLogBytes);
+        public long Cost => Math.Min(Length, CapFor(EntryName));
+    }
+
+    internal static long CapFor(string entryName) => entryName == ServiceLogEntry ? MaxServiceLogBytes : MaxLogBytes;
+
+    private static readonly System.Text.RegularExpressions.Regex LineTimestamp = new(@"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", System.Text.RegularExpressions.RegexOptions.Multiline | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>The first and last line timestamps of a log text, empty when no line carries one.</summary>
+    internal static (string First, string Last) TimestampSpan(string text)
+    {
+        var first = LineTimestamp.Match(text);
+        if (!first.Success)
+        {
+            return ("", "");
+        }
+        var last = first;
+        for (var m = first.NextMatch(); m.Success; m = m.NextMatch())
+        {
+            last = m;
+        }
+        return (first.Value, last.Value);
     }
 
     private static bool IsPinned(LogCandidate c) =>
@@ -173,9 +198,17 @@ public static class SupportBundleBuilder
                 WriteText(zip, r, "logs/journal-" + SupportBundleExtras.JournalUnitName + ".txt", src.JournalText);
                 budget = Math.Max(0, budget - src.JournalText.Length);
             }
+            var spans = new StringBuilder();
             foreach (var c in SelectWithinBudget(logs, budget))
             {
-                AddFile(zip, r, c.EntryName, c.Path, c.MustBeUnder, c.ExpectedPrefix);
+                if (AddFile(zip, r, c.EntryName, c.Path, c.MustBeUnder, c.ExpectedPrefix) is { } span)
+                {
+                    spans.Append(span).Append('\n');
+                }
+            }
+            if (spans.Length > 0)
+            {
+                WriteText(zip, r, "logs/included-spans.txt", spans.ToString());
             }
         }
         return ms.ToArray();
@@ -364,37 +397,43 @@ public static class SupportBundleBuilder
     }
 
     /// <summary>Copies a file that the service may still be writing; a file past <see cref="MaxLogBytes"/> ships as its tail behind one header line.</summary>
-    private static void AddFile(ZipArchive zip, BundleRedactor r, string name, string path, bool mustBeUnder = false, string? expectedPrefix = null)
+    private static string? AddFile(ZipArchive zip, BundleRedactor r, string name, string path, bool mustBeUnder = false, string? expectedPrefix = null)
     {
         if (!File.Exists(path))
         {
-            return;
+            return null;
         }
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (mustBeUnder && !Lifecycle.UserDataSafety.HandleIsUnder(stream.SafeFileHandle, expectedPrefix))
             {
-                return;
+                return null;
             }
             var header = "";
-            if (stream.Length > MaxLogBytes)
+            var cap = CapFor(name);
+            if (stream.Length > cap)
             {
-                header = $"[support-bundle] last {MaxLogBytes / (1024 * 1024)} MB of {stream.Length} bytes\n";
-                stream.Seek(-MaxLogBytes, SeekOrigin.End);
+                header = $"[support-bundle] last {cap / (1024 * 1024)} MB of {stream.Length} bytes\n";
+                stream.Seek(-cap, SeekOrigin.End);
             }
             using var reader = new StreamReader(stream);
-            var text = r.Apply(header + reader.ReadToEnd());
+            var raw = reader.ReadToEnd();
+            var (first, last) = TimestampSpan(raw);
+            var text = r.Apply(header + raw);
             var entry = zip.CreateEntry(name);
             using var output = entry.Open();
             using var writer = new StreamWriter(output);
             writer.Write(text);
+            return $"{name} {first} .. {last}";
         }
         catch (IOException)
         {
+            return null;
         }
         catch (UnauthorizedAccessException)
         {
+            return null;
         }
     }
 

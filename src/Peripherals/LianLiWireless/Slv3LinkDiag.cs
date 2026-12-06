@@ -52,8 +52,8 @@ internal enum Slv3UploadKind : byte
 internal sealed class Slv3LinkDiag : IDisposable
 {
     internal const string FileName = "lianli-link.log";
-    internal const long MaxFileBytes = 1L * 1024 * 1024;
-    internal const int RotatedFiles = 3;
+    internal const long MaxFileBytes = 4L * 1024 * 1024;
+    internal const int RotatedFiles = 8;
     internal const int ChainRingSize = 128;
     internal const int ReplyRingSize = 256;
     internal const int UploadRingSize = 48;

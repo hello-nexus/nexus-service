@@ -316,8 +316,8 @@ public class Slv3LinkDiagTests
             var files = System.IO.Directory.GetFiles(dir).Select(System.IO.Path.GetFileName).OrderBy(n => n).ToArray();
             Assert.Equal(Slv3LinkDiag.RotatedFiles + 1, files.Length);
             Assert.All(files, n => Assert.True(Slv3LinkDiag.IsLogFileName(n!)));
-            Assert.Contains("gen6", System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.FileName)));
-            Assert.Contains("gen5", System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.RotatedFileName(1))));
+            Assert.Contains("gen" + (Slv3LinkDiag.RotatedFiles + 3), System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.FileName)));
+            Assert.Contains("gen" + (Slv3LinkDiag.RotatedFiles + 2), System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.RotatedFileName(1))));
             Assert.Contains("gen3", System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.RotatedFileName(Slv3LinkDiag.RotatedFiles))));
         }
         finally
@@ -327,9 +327,9 @@ public class Slv3LinkDiagTests
     }
 
     [Fact]
-    public void Retained_history_stays_a_few_megabytes()
+    public void Retained_history_stays_within_the_bundle_budget()
     {
-        Assert.InRange(Slv3LinkDiag.MaxFileBytes * (Slv3LinkDiag.RotatedFiles + 1), 1, 6L * 1024 * 1024);
+        Assert.InRange(Slv3LinkDiag.MaxFileBytes * (Slv3LinkDiag.RotatedFiles + 1), 1, 40L * 1024 * 1024);
     }
 
     [Fact]
