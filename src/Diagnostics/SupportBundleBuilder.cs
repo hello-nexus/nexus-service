@@ -21,14 +21,14 @@ public static class SupportBundleBuilder
     /// <summary>Append-only logs (helper, gpu, tray) never rotate; only their tail ships.</summary>
     internal const long MaxLogBytes = 5 * 1024 * 1024;
 
-    /// <summary>Shared size cap of the whole service log stream (the live file plus its per-run archives), newest content first. Sized so <see cref="LogWindow"/> fits at the usual log rate, and <see cref="MaxBundleBytes"/> backs it up.</summary>
+    /// <summary>Shared size cap of the whole service log stream (the live file plus its per-run archives), newest content first. Sized so <see cref="LogWindow"/> fits at the usual log rate, and <see cref="DefaultMaxBundleBytes"/> backs it up.</summary>
     internal const long MaxServiceLogBytes = 28L * 1024 * 1024;
 
     /// <summary>The service log stream and the Lian Li link logs ship by time: every line from this far back, unless a size limit cuts in first.</summary>
     internal static readonly TimeSpan LogWindow = TimeSpan.FromHours(72);
     internal const string ServiceLogEntry = "logs/nexus-service.log";
 
-    /// <summary>Ceiling of the finished zip, kept under the upload limit people post it through; the log window shrinks until it fits.</summary>
+    /// <summary>Ceiling of the finished zip, kept under the upload limit people post it through; logs are trimmed or skipped, lowest priority first, to stay under it.</summary>
     internal const long DefaultMaxBundleBytes = 9_000_000;
 
     private const long MinStreamSliceBytes = 64 * 1024;
@@ -84,7 +84,7 @@ public static class SupportBundleBuilder
         public IReadOnlyList<string> AccountNames { get; init; } = Array.Empty<string>();
         /// <summary>Clock for the log window; null means now.</summary>
         public DateTime? NowUtc { get; init; }
-        /// <summary>Ceiling of the finished zip; the log window shrinks until the bundle fits.</summary>
+        /// <summary>Ceiling of the finished zip, enforced as logs are written: the service stream first, then link logs, then the rest, each trimmed or skipped when it would cross it.</summary>
         public long MaxBundleBytes { get; init; } = DefaultMaxBundleBytes;
         /// <summary>Uncompressed bytes for the logs outside the time-windowed ones, newest files first.</summary>
         public long LogBudgetBytes { get; init; } = DefaultLogBudgetBytes;
@@ -115,78 +115,87 @@ public static class SupportBundleBuilder
         return m.Success && DateTime.TryParse(m.Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t) ? t : null;
     }
 
-    /// <summary>Where a windowed log starts shipping: byte offset read from, lines skipped after it, and what would ship. A leading unstamped fragment ships only when nothing stamped is older than the window.</summary>
-    internal sealed record WindowPlan(LogCandidate Candidate, long Start, int SkipLines, long Bytes, string First, string Last, bool CapCut);
+    /// <summary>Where a windowed log starts shipping: byte offset read from, lines skipped after it, what would ship (UTF-8 bytes as written) and its compression ratio. A leading unstamped fragment ships only when nothing stamped is older than the window.</summary>
+    internal sealed record WindowPlan(LogCandidate Candidate, long Start, int SkipLines, long Bytes, string First, string Last, bool CapCut, double Ratio);
 
-    private static WindowPlan? PlanWindow(LogCandidate c, long cap, DateTime cutoffUtc)
+    private const int RatioSampleChars = 128 * 1024;
+
+    /// <summary>Measured on a slice of the lines that will ship, so the ceiling check is not a guess about this machine's log content.</summary>
+    private static double SampleRatio(string sample)
     {
-        try
+        if (sample.Length == 0)
         {
-            using var stream = OpenLog(c);
-            if (stream is null)
+            return 4;
+        }
+        var raw = Encoding.UTF8.GetBytes(sample);
+        using var packed = new MemoryStream();
+        using (var deflate = new System.IO.Compression.DeflateStream(packed, CompressionLevel.Fastest, leaveOpen: true))
+        {
+            deflate.Write(raw, 0, raw.Length);
+        }
+        return Math.Max(1, raw.Length / (double)Math.Max(1, packed.Length));
+    }
+
+    /// <summary>First pass over an already open log: finds the cut, the shipped size and the span.</summary>
+    private static WindowPlan PlanWindow(FileStream stream, LogCandidate c, long cap, DateTime cutoffUtc)
+    {
+        var start = Math.Max(0, stream.Length - cap);
+        stream.Seek(start, SeekOrigin.Begin);
+        using var reader = new StreamReader(stream, Encoding.UTF8, true, 4096, leaveOpen: true);
+        var idx = 0;
+        var skip = 0;
+        long leadBytes = 0;
+        long bytes = 0;
+        var seenStamp = false;
+        var inWindow = false;
+        string first = "", last = "";
+        var sample = new StringBuilder();
+        while (reader.ReadLine() is { } line)
+        {
+            var size = Encoding.UTF8.GetByteCount(line) + 1;
+            var m = LineTimestamp.Match(line);
+            if (!inWindow)
             {
-                return null;
-            }
-            var start = Math.Max(0, stream.Length - cap);
-            stream.Seek(start, SeekOrigin.Begin);
-            using var reader = new StreamReader(stream);
-            var idx = 0;
-            var skip = 0;
-            long leadBytes = 0;
-            long bytes = 0;
-            var seenStamp = false;
-            var inWindow = false;
-            string first = "", last = "";
-            while (reader.ReadLine() is { } line)
-            {
-                var m = LineTimestamp.Match(line);
-                if (!inWindow)
+                if (!m.Success)
                 {
-                    if (!m.Success)
+                    if (!seenStamp)
                     {
-                        if (!seenStamp)
-                        {
-                            leadBytes += line.Length + 1;
-                        }
-                    }
-                    else
-                    {
-                        var stamped = DateTime.TryParse(m.Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t);
-                        if (!stamped || t >= cutoffUtc)
-                        {
-                            inWindow = true;
-                            skip = seenStamp ? idx : 0;
-                            bytes = (seenStamp ? 0 : leadBytes) + line.Length + 1;
-                            first = m.Value;
-                            last = m.Value;
-                        }
-                        seenStamp = true;
+                        leadBytes += size;
                     }
                 }
                 else
                 {
-                    bytes += line.Length + 1;
-                    if (m.Success)
+                    var stamped = DateTime.TryParse(m.Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t);
+                    if (!stamped || t >= cutoffUtc)
                     {
+                        inWindow = true;
+                        skip = seenStamp ? idx : 0;
+                        bytes = (seenStamp ? 0 : leadBytes) + size;
+                        first = m.Value;
                         last = m.Value;
                     }
+                    seenStamp = true;
                 }
-                idx++;
             }
-            if (!seenStamp)
+            else
             {
-                return new WindowPlan(c, start, 0, leadBytes, "", "", start > 0);
+                bytes += size;
+                if (m.Success)
+                {
+                    last = m.Value;
+                }
             }
-            return new WindowPlan(c, start, skip, bytes, first, last, start > 0 && skip == 0 && inWindow);
+            if (inWindow && sample.Length < RatioSampleChars)
+            {
+                sample.Append(line).Append('\n');
+            }
+            idx++;
         }
-        catch (IOException)
+        if (!seenStamp)
         {
-            return null;
+            return new WindowPlan(c, start, 0, leadBytes, "", "", start > 0, SampleRatio(sample.ToString()));
         }
-        catch (UnauthorizedAccessException)
-        {
-            return null;
-        }
+        return new WindowPlan(c, start, skip, bytes, first, last, start > 0 && skip == 0 && inWindow, SampleRatio(sample.ToString()));
     }
 
     private static FileStream? OpenLog(LogCandidate c)
@@ -204,52 +213,82 @@ public static class SupportBundleBuilder
         return stream;
     }
 
-    /// <summary>Redacts and writes a planned window line by line, so a large log never sits in memory as one string.</summary>
-    private static void WriteWindow(ZipArchive zip, BundleRedactor r, WindowPlan plan, TimeSpan window)
+    /// <summary>Second pass on the same handle as the plan, so a rotation in between cannot swap the content. Redacts and writes line by line.</summary>
+    private static void WriteWindow(ZipArchive zip, BundleRedactor r, FileStream stream, WindowPlan plan)
+    {
+        stream.Seek(-1, SeekOrigin.End);
+        var endsWithNewline = stream.ReadByte() == '\n';
+        stream.Seek(plan.Start, SeekOrigin.Begin);
+        using var reader = new StreamReader(stream, Encoding.UTF8, true, 4096, leaveOpen: true);
+        var entry = zip.CreateEntry(plan.Candidate.EntryName);
+        using var output = entry.Open();
+        using var writer = new StreamWriter(output);
+        if (plan.CapCut)
+        {
+            writer.Write($"[support-bundle] newest {plan.Bytes} bytes of {plan.Candidate.Length}\n");
+        }
+        else if (plan.SkipLines > 0)
+        {
+            writer.Write($"[support-bundle] lines from the last {(int)LogWindow.TotalHours} h only\n");
+        }
+        for (var i = 0; i < plan.SkipLines; i++)
+        {
+            reader.ReadLine();
+        }
+        var pending = reader.ReadLine();
+        while (pending is not null)
+        {
+            var next = reader.ReadLine();
+            writer.Write(r.Apply(pending));
+            if (next is not null || endsWithNewline)
+            {
+                writer.Write('\n');
+            }
+            pending = next;
+        }
+    }
+
+    private const long CeilingMargin = 16 * 1024;
+
+    private sealed record Shipped(WindowPlan Plan, string? TrimReason);
+
+    /// <summary>Plans and writes one windowed log on a single handle. The entry is trimmed (newest kept) or skipped when its estimated compressed size would cross the ceiling; null when the file cannot be read.</summary>
+    private static Shipped? ShipWindowed(ZipArchive zip, MemoryStream ms, BundleRedactor r, LogCandidate c, long cap, DateTime cutoff, long ceiling)
     {
         try
         {
-            using var stream = OpenLog(plan.Candidate);
+            using var stream = OpenLog(c);
             if (stream is null)
             {
-                return;
+                return null;
             }
-            stream.Seek(-1, SeekOrigin.End);
-            var endsWithNewline = stream.ReadByte() == '\n';
-            stream.Seek(plan.Start, SeekOrigin.Begin);
-            using var reader = new StreamReader(stream);
-            var entry = zip.CreateEntry(plan.Candidate.EntryName);
-            using var output = entry.Open();
-            using var writer = new StreamWriter(output);
-            if (plan.CapCut)
+            var plan = PlanWindow(stream, c, cap, cutoff);
+            if (plan.Bytes == 0)
             {
-                writer.Write(r.Apply($"[support-bundle] newest {plan.Bytes} bytes of {plan.Candidate.Length}\n"));
+                return new Shipped(plan, null);
             }
-            else if (plan.SkipLines > 0)
+            string? trim = null;
+            var avail = ceiling - CeilingMargin - ms.Length;
+            if (plan.Bytes / plan.Ratio * 1.15 > avail)
             {
-                writer.Write($"[support-bundle] lines from the last {(int)window.TotalHours} h only\n");
-            }
-            for (var i = 0; i < plan.SkipLines; i++)
-            {
-                reader.ReadLine();
-            }
-            var pending = reader.ReadLine();
-            while (pending is not null)
-            {
-                var next = reader.ReadLine();
-                writer.Write(r.Apply(pending));
-                if (next is not null || endsWithNewline)
+                trim = $"compressed bundle ceiling of {ceiling / 1_000_000} MB reached";
+                var allowed = (long)(Math.Max(0, avail) * plan.Ratio / 1.15);
+                if (allowed < MinStreamSliceBytes)
                 {
-                    writer.Write('\n');
+                    return new Shipped(plan with { Bytes = 0 }, trim);
                 }
-                pending = next;
+                plan = PlanWindow(stream, c, Math.Min(cap, allowed), cutoff);
             }
+            WriteWindow(zip, r, stream, plan);
+            return new Shipped(plan, trim ?? (plan.CapCut ? $"size cap of {cap / (1024 * 1024)} MB reached" : null));
         }
         catch (IOException)
         {
+            return null;
         }
         catch (UnauthorizedAccessException)
         {
+            return null;
         }
     }
 
@@ -270,8 +309,7 @@ public static class SupportBundleBuilder
     }
 
     private static bool IsPinned(LogCandidate c) =>
-        c.EntryName is ServiceLogEntry or "logs/" + DeviceIncidentLog.FileName or "logs/device-incidents.1.log"
-        || (c.EntryName.StartsWith("logs/", StringComparison.Ordinal) && Peripherals.LianLiWireless.Slv3LinkDiag.IsLogFileName(c.EntryName[5..]));
+        c.EntryName is ServiceLogEntry or "logs/" + DeviceIncidentLog.FileName or "logs/device-incidents.1.log";
 
     /// <summary>Newest first, taking each file that still fits in what is left of the budget.</summary>
     internal static List<LogCandidate> SelectWithinBudget(IEnumerable<LogCandidate> candidates, long budget)
@@ -298,19 +336,6 @@ public static class SupportBundleBuilder
     public static byte[] Build(Sources src)
     {
         var now = src.NowUtc ?? DateTime.UtcNow;
-        var window = LogWindow;
-        var bytes = BuildOnce(src, now, window);
-        // The zip is the thing that must stay postable: shrink the time window, oldest content first, until it fits.
-        for (var attempt = 0; attempt < 4 && bytes.Length > src.MaxBundleBytes && window > TimeSpan.FromHours(1); attempt++)
-        {
-            window = TimeSpan.FromTicks((long)(window.Ticks * Math.Min(0.8, src.MaxBundleBytes * 0.85 / bytes.Length)));
-            bytes = BuildOnce(src, now, window);
-        }
-        return bytes;
-    }
-
-    private static byte[] BuildOnce(Sources src, DateTime now, TimeSpan window)
-    {
         using var ms = new MemoryStream();
         var r = new BundleRedactor(src.UserNames, src.MachineName, src.OtherHostNames, src.AccountNames);
         var logs = new List<LogCandidate>();
@@ -378,88 +403,84 @@ public static class SupportBundleBuilder
                 budget = Math.Max(0, budget - src.JournalText.Length);
             }
             var spans = new StringBuilder();
-            var cutoff = now - window;
-            var fullCutoff = now - LogWindow;
-            var shrunk = window < LogWindow;
-            var plans = new List<WindowPlan>();
-            var rest = new List<LogCandidate>();
-            foreach (var c in logs.Where(c => !IsWindowed(c.EntryName)))
-            {
-                rest.Add(c);
-            }
-            // The live service log and its per-run archives are one stream, newest first, sharing one cap.
+            var cutoff = now - LogWindow;
+            var ceiling = src.MaxBundleBytes;
+            // Priority is the order written: the service stream, then the link logs, then everything else, so a lower-priority log never takes room from service history.
+            // Older service archives are not windowed; they ride with the other logs below when room remains.
+            var rest = logs.Where(c => !IsWindowed(c.EntryName) || (IsServiceStream(c.EntryName) && c.LastWriteUtc < cutoff)).ToList();
             var remaining = MaxServiceLogBytes;
-            var streamTrimmed = shrunk;
+            string? streamReason = null;
             var streamFirst = "";
-            foreach (var c in logs.Where(c => IsServiceStream(c.EntryName)).OrderByDescending(c => c.LastWriteUtc).ThenBy(c => c.EntryName, StringComparer.Ordinal))
+            var ratio = 4.0;
+            foreach (var c in logs.Where(c => IsServiceStream(c.EntryName) && c.LastWriteUtc >= cutoff).OrderByDescending(c => c.LastWriteUtc).ThenBy(c => c.EntryName, StringComparer.Ordinal))
             {
-                if (c.LastWriteUtc < cutoff)
-                {
-                    spans.Append(c.EntryName).Append(" nothing in window\n");
-                    continue;
-                }
                 if (remaining < MinStreamSliceBytes)
                 {
-                    streamTrimmed = true;
+                    streamReason ??= $"size cap of {MaxServiceLogBytes / (1024 * 1024)} MB reached";
                     spans.Append(c.EntryName).Append(" not shipped, service log cap reached\n");
                     continue;
                 }
-                if (PlanWindow(c, remaining, cutoff) is not { } plan)
+                if (ShipWindowed(zip, ms, r, c, remaining, cutoff, ceiling) is not { } shipped)
                 {
                     continue;
                 }
-                if (plan.Bytes == 0)
+                streamReason ??= shipped.TrimReason;
+                if (shipped.Plan.Bytes == 0)
                 {
-                    spans.Append(c.EntryName).Append(" nothing in window\n");
+                    spans.Append(c.EntryName).Append(shipped.TrimReason is null ? " nothing in window\n" : " not shipped, " + shipped.TrimReason + "\n");
                     continue;
                 }
-                streamTrimmed |= plan.CapCut;
-                remaining -= plan.Bytes;
-                if (plan.First.Length > 0 && (streamFirst.Length == 0 || string.CompareOrdinal(plan.First, streamFirst) < 0))
+                remaining -= shipped.Plan.Bytes;
+                ratio = Math.Min(ratio, shipped.Plan.Ratio);
+                if (shipped.Plan.First.Length > 0 && (streamFirst.Length == 0 || string.CompareOrdinal(shipped.Plan.First, streamFirst) < 0))
                 {
-                    streamFirst = plan.First;
+                    streamFirst = shipped.Plan.First;
                 }
-                plans.Add(plan);
+                spans.Append(c.EntryName).Append(' ').Append(shipped.Plan.First).Append(" .. ").Append(shipped.Plan.Last).Append('\n');
             }
-            foreach (var c in logs.Where(c => IsLinkLog(c.EntryName)))
+            string? linkReason = null;
+            var linkFirst = "";
+            foreach (var c in logs.Where(c => IsLinkLog(c.EntryName)).OrderByDescending(c => c.LastWriteUtc).ThenBy(c => c.EntryName, StringComparer.Ordinal))
             {
                 if (c.LastWriteUtc < cutoff)
                 {
                     spans.Append(c.EntryName).Append(" nothing in window\n");
                     continue;
                 }
-                if (PlanWindow(c, MaxLogBytes, cutoff) is not { } plan)
+                if (ShipWindowed(zip, ms, r, c, MaxLogBytes, cutoff, ceiling) is not { } shipped)
                 {
                     continue;
                 }
-                if (plan.Bytes == 0)
+                linkReason ??= shipped.TrimReason;
+                if (shipped.Plan.Bytes == 0)
                 {
-                    spans.Append(c.EntryName).Append(" nothing in window\n");
+                    spans.Append(c.EntryName).Append(shipped.TrimReason is null ? " nothing in window\n" : " not shipped, " + shipped.TrimReason + "\n");
                     continue;
                 }
-                plans.Add(plan);
-            }
-            foreach (var plan in plans)
-            {
-                WriteWindow(zip, r, plan, window);
-                var line = $"{plan.Candidate.EntryName} {plan.First} .. {plan.Last}";
-                if (IsLinkLog(plan.Candidate.EntryName) && (plan.CapCut || shrunk) && ShortOfWindow(plan.First, fullCutoff))
+                ratio = Math.Min(ratio, shipped.Plan.Ratio);
+                if (shipped.Plan.First.Length > 0 && (linkFirst.Length == 0 || string.CompareOrdinal(shipped.Plan.First, linkFirst) < 0))
                 {
-                    line += ShortNote(shrunk, MaxLogBytes, src.MaxBundleBytes);
+                    linkFirst = shipped.Plan.First;
                 }
-                spans.Append(line).Append('\n');
+                spans.Append(c.EntryName).Append(' ').Append(shipped.Plan.First).Append(" .. ").Append(shipped.Plan.Last).Append('\n');
             }
-            if (streamTrimmed && ShortOfWindow(streamFirst, fullCutoff))
-            {
-                spans.Append("service log stream ").Append(streamFirst).Append(ShortNote(shrunk, MaxServiceLogBytes, src.MaxBundleBytes)).Append('\n');
-            }
-            budget = Math.Max(0, budget - plans.Sum(p => p.Bytes));
+            AppendShort(spans, "service log stream", streamReason, streamFirst, cutoff);
+            AppendShort(spans, "link logs", linkReason, linkFirst, cutoff);
             foreach (var c in SelectWithinBudget(rest, budget))
             {
+                if (ms.Length + (long)(c.Cost / ratio) > ceiling - CeilingMargin)
+                {
+                    spans.Append(c.EntryName).Append(" not shipped, compressed bundle ceiling reached\n");
+                    continue;
+                }
                 if (AddFile(zip, r, c.EntryName, c.Path, c.MustBeUnder, c.ExpectedPrefix) is { } span)
                 {
                     spans.Append(span).Append('\n');
                 }
+            }
+            if (ms.Length + CeilingMargin / 2 > ceiling)
+            {
+                spans.Append("OVER CEILING: bundle is about ").Append(ms.Length).Append(" bytes, ceiling ").Append(ceiling).Append('\n');
             }
             if (spans.Length > 0)
             {
@@ -469,11 +490,13 @@ public static class SupportBundleBuilder
         return ms.ToArray();
     }
 
-    private static bool ShortOfWindow(string firstStamp, DateTime fullCutoff) =>
-        DateTime.TryParse(firstStamp, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t) && t > fullCutoff;
-
-    private static string ShortNote(bool shrunk, long cap, long maxBundle) =>
-        $" SHORT: less than {(int)LogWindow.TotalHours} h shipped, " + (shrunk ? $"compressed bundle ceiling of {maxBundle / 1_000_000} MB reached" : $"size cap of {cap / (1024 * 1024)} MB reached");
+    private static void AppendShort(StringBuilder spans, string what, string? reason, string firstStamp, DateTime cutoff)
+    {
+        if (reason is not null && DateTime.TryParse(firstStamp, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal, out var t) && t > cutoff)
+        {
+            spans.Append(what).Append(' ').Append(firstStamp).Append($" SHORT: less than {(int)LogWindow.TotalHours} h shipped, {reason}\n");
+        }
+    }
 
     /// <summary>A copy with the user's own item names blanked; the source-gen round-trip keeps it AOT-safe.</summary>
     internal static Models.Lighting.PcSetupResponse RedactPcSetup(Models.Lighting.PcSetupResponse response)
@@ -686,7 +709,7 @@ public static class SupportBundleBuilder
             using var output = entry.Open();
             using var writer = new StreamWriter(output);
             writer.Write(text);
-            return $"{name} {first} .. {last}";
+            return first.Length == 0 ? $"{name} {stream.Length} bytes, no timestamps" : $"{name} {first} .. {last}";
         }
         catch (IOException)
         {

@@ -250,7 +250,7 @@ public class SupportBundleLiteTests : IDisposable
     }
 
     [Fact]
-    public void Archives_inside_the_window_ship_windowed_with_the_live_log_after_a_restart()
+    public void Archives_inside_the_window_ship_windowed_and_older_ones_ship_when_there_is_room()
     {
         var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
         var files = new Dictionary<string, string>
@@ -267,13 +267,12 @@ public class SupportBundleLiteTests : IDisposable
         var archive = entries["logs/nexus-service-20261205-100000.log"];
         Assert.Contains("archive in window", archive);
         Assert.DoesNotContain("too old", archive);
-        Assert.DoesNotContain("logs/nexus-service-20261201-100000.log", entries.Keys);
-        Assert.Contains("logs/nexus-service-20261201-100000.log nothing in window", entries["logs/included-spans.txt"]);
+        Assert.Contains("stale archive", entries["logs/nexus-service-20261201-100000.log"]);
         Assert.Contains("INF live", entries["logs/nexus-service.log"]);
     }
 
     [Fact]
-    public void A_bundle_over_the_compressed_ceiling_shrinks_the_window_and_records_the_shortfall()
+    public void A_bundle_over_the_compressed_ceiling_trims_the_service_log_newest_kept_and_records_the_shortfall()
     {
         var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
         var rng = new Random(1);
@@ -285,8 +284,54 @@ public class SupportBundleLiteTests : IDisposable
             sb.Append(Stamp(now.AddHours(-70).AddMinutes(i * 2))).Append(" INF ").Append(Convert.ToBase64String(buf)).Append('\n');
         }
         var entries = BundleDir(new Dictionary<string, string> { ["nexus-service.log"] = sb.ToString() }, now, maxBundle: 400_000);
-        Assert.True(entries["logs/nexus-service.log"].Length < sb.Length);
+        var shipped = entries["logs/nexus-service.log"];
+        Assert.True(shipped.Length < sb.Length);
+        Assert.Contains(Stamp(now.AddHours(-70).AddMinutes(3998)), shipped);
+        Assert.DoesNotContain("OVER CEILING", entries["logs/included-spans.txt"]);
         Assert.Contains("SHORT: less than 72 h shipped, compressed bundle ceiling", entries["logs/included-spans.txt"]);
+    }
+
+    [Fact]
+    public void Other_logs_never_take_room_from_service_history_and_an_unfittable_bundle_is_marked()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var rng = new Random(2);
+        var buf = new byte[400];
+        string Noise(int lines, bool stamped)
+        {
+            var sb = new System.Text.StringBuilder();
+            for (var i = 0; i < lines; i++)
+            {
+                rng.NextBytes(buf);
+                sb.Append(stamped ? Stamp(now.AddHours(-10).AddMinutes(i)) + " INF " : "").Append(Convert.ToBase64String(buf)).Append('\n');
+            }
+            return sb.ToString();
+        }
+        var service = Noise(600, true);
+        var files = new Dictionary<string, string> { ["nexus-service.log"] = service, ["nexus-helper.log"] = Noise(2000, false) };
+        var entries = BundleDir(files, now, maxBundle: 600_000);
+        Assert.Equal(service, entries["logs/nexus-service.log"]);
+        Assert.False(entries.ContainsKey("logs/nexus-helper.log"));
+        Assert.Contains("nexus-helper.log not shipped, compressed bundle ceiling", entries["logs/included-spans.txt"]);
+
+        // Content that is not trimmable (the journal) can still push the zip over; the marker says so.
+        rng.NextBytes(buf);
+        var journal = string.Concat(Enumerable.Range(0, 200).Select(_ => { rng.NextBytes(buf); return Convert.ToBase64String(buf); }));
+        var dir = Path.Combine(_root, "over");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "nexus-service.log"), Stamp(now) + " INF a\n");
+        var bytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { LogsDirectory = dir, NowUtc = now, MaxBundleBytes = 20_000, JournalText = journal });
+        using var zip = new ZipArchive(new MemoryStream(bytes));
+        using var rd = new StreamReader(zip.GetEntry("logs/included-spans.txt")!.Open());
+        Assert.Contains("OVER CEILING", rd.ReadToEnd());
+    }
+
+    [Fact]
+    public void Logs_without_timestamps_report_their_size_in_the_spans_file()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var entries = BundleDir(new Dictionary<string, string> { ["nexus-pawnio.log"] = "plain\n", ["nexus-service.log"] = Stamp(now) + " INF a\n" }, now);
+        Assert.Contains("logs/nexus-pawnio.log 6 bytes, no timestamps", entries["logs/included-spans.txt"]);
     }
 
     [Fact]
@@ -516,16 +561,6 @@ public class SupportBundleLiteTests : IDisposable
         var chosen = SupportBundleBuilder.SelectWithinBudget(
             new[] { C("logs/other.log", 0, 90), C("logs/nexus-service.log", -9, 50), C("logs/device-incidents.log", -8, 20) }, 100);
         Assert.Equal(new[] { "logs/device-incidents.log", "logs/nexus-service.log" }, chosen.Select(c => c.EntryName));
-    }
-
-    [Fact]
-    public void Budget_always_ships_every_wireless_link_log_file()
-    {
-        var t = new DateTime(2026, 10, 29, 0, 0, 0, DateTimeKind.Utc);
-        SupportBundleBuilder.LogCandidate C(string n, int days, long len) => new(n, n, t.AddDays(days), len, false, null);
-        var chosen = SupportBundleBuilder.SelectWithinBudget(
-            new[] { C("logs/other.log", 0, 90), C("logs/lianli-link.log", -9, 50), C("logs/lianli-link.3.log", -8, 20) }, 100);
-        Assert.Equal(new[] { "logs/lianli-link.3.log", "logs/lianli-link.log" }, chosen.Select(c => c.EntryName).OrderBy(n => n, StringComparer.Ordinal));
     }
 
     [Fact]
