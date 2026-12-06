@@ -659,7 +659,7 @@ public class Slv3LightingFrameWriterTests
     [Theory]
     [InlineData(1, 132, 3, 60)]
     [InlineData(2, 220, 3, 60)]
-    [InlineData(4, 440, 4, 60)]
+    [InlineData(4, 440, 5, 60)]
     [InlineData(5, 702, 5, 60)]
     public void WindowPlan_with_the_air_cap_prices_each_upload_at_its_capped_cost(int chains, int leds, int stretch, int frames)
     {
@@ -674,18 +674,18 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(2)]
-    [InlineData(4)]
-    public void The_overload_bundles_five_chains_hold_whatever_the_payload_write_pace(double payloadMs)
+    [InlineData(0, 5)]
+    [InlineData(2, 5)]
+    [InlineData(4, 6)]
+    public void The_overload_bundles_five_chains_hold_whatever_the_payload_write_pace(double payloadMs, int stretch)
     {
         var chains = new[] { 132, 132, 132, 132, 174 };
         var plan = Slv3LightingFrameWriter.WindowPlan(5, chains.Sum(), capped: true, chains, payloadMs);
         Assert.True(plan.Feasible);
-        Assert.Equal(5, plan.Stretch);
-        // The slot is the window an identical follower needs drained plus the jitter allowance, not the write span: five planned slots and one spare.
+        Assert.Equal(stretch, plan.Stretch);
+        // The slot is the window an identical follower needs drained plus the jitter allowance on both sides, not the write span: five planned slots and one spare.
         var slot = Slv3LightingFrameWriter.CappedSlotMs(Slv3Hub.MaxWindowDataPackets, payloadMs);
-        Assert.InRange(slot, 1000, 1100);
+        Assert.InRange(slot, Slv3AirLedger.WindowMs, Slv3AirLedger.WindowMs + 2 * Slv3Hub.AirJitterMs + 20);
         Assert.True(plan.CycleMs >= 6 * slot - 0.5);
         Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs + slot, Slv3LightingFrameWriter.CappedSpanMs(Slv3Hub.MaxWindowDataPackets, payloadMs)) >= 1000);
     }

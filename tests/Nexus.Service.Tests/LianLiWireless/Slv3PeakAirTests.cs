@@ -32,16 +32,21 @@ public class Slv3AirLedgerTests
     }
 
     [Fact]
-    public void Wait_is_the_time_until_enough_old_entries_age_out()
+    public void Outside_traffic_and_live_pushes_are_counted_apart_from_admitted_uploads_with_their_own_peak()
     {
         var ledger = new Slv3AirLedger();
-        ledger.Add(0, 100);
-        ledger.Add(300, 60);
-        Assert.Equal(0, ledger.WaitMs(300, 20, 180));
-        // 50 more needs the first entry gone: it leaves after 1000 ms.
-        Assert.Equal(701, ledger.WaitMs(300, 50, 180));
-        // A burst above the limit waits for an empty window.
-        Assert.Equal(1_001, ledger.WaitMs(300, 200, 180));
+        ledger.Add(0, 50, upload: true, admitted: true);
+        // Live pushes are uploads that were not admitted; control traffic is neither.
+        ledger.Add(100, 6, upload: true);
+        ledger.Add(200, 4);
+        Assert.Equal(6, ledger.LiveRecent(200));
+        var stats = ledger.TakeStats(200);
+        Assert.Equal(60, stats.Peak);
+        Assert.Equal(50, stats.AdmittedPeak);
+        Assert.Equal(10, stats.OutsidePeak);
+        // The peak restarts from what the window still holds, so it reports the busiest window of the period and then goes quiet.
+        Assert.Equal(10, ledger.TakeStats(5_000).OutsidePeak);
+        Assert.Equal(0, ledger.TakeStats(6_000).OutsidePeak);
     }
 }
 
@@ -49,55 +54,26 @@ public partial class Slv3HubTests
 {
     private const int PeakAirChainLeds = 80;
 
-    // Chains start an upload every spacing ms of hub time, as the writer's round does, on a clock that runs faster than real time.
+    // Chains start an upload every spacing ms of fake time, as the writer's round does, one upload per start, on a clock only the test moves.
     private static async Task<(int Peak, int Over, long WaitMaxMs, int Sent, int LateDone, int Uploads)> RunRoundsAsync(int chains, int leds, int spacingMs, int rounds, bool enforce = true)
     {
-        var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
-        var macs = new List<string>();
-        for (var i = 0; i < chains; i++)
-        {
-            var mac = new byte[] { 0x11, 0x22, 0x33, 0x44, 0x55, (byte)(0x60 + i) };
-            net.Fans.Add(new SimulatedFan { Mac = mac, MasterMac = net.MasterMac, RxType = 3 });
-            macs.Add(Convert.ToHexString(mac));
-        }
-        Assert.True(hub.DriveTick());
+        var (hub, clock, macs) = CreateAirHub(chains);
         hub.EnforcePeakAir = enforce;
-        var frames = new byte[30 * leds * 3];
-        new Random(7).NextBytes(frames);
-        // Hub waits advance the simulated clock themselves, so the run does not depend on real time or machine load.
-        hub.DelayAsync = async ms =>
-        {
-            lock (clock) clock.AdvanceMs(ms);
-            await Task.Yield();
-        };
-        hub.TakeAirStats();
-        var tasks = new List<Task<Slv3Hub.WindowUploadResult>>();
+        var stepped = new SteppedClock(hub, clock);
+        var start = stepped.Now;
         var total = chains * rounds;
+        var uploads = new List<Task<Slv3Hub.WindowUploadResult>>();
         for (var i = 0; i < total; i++)
         {
             var mac = macs[i % chains];
-            tasks.Add(Task.Run(() => hub.SendRgbWindowResultAsync(mac, frames, leds, 30, 53, 100)));
-            // The next chain starts spacingMs of hub time later, whatever the waits did to the clock meanwhile.
-            long startMs;
-            lock (clock) startMs = clock.NowMs();
-            while (true)
-            {
-                lock (clock)
-                {
-                    if (clock.NowMs() - startMs >= spacingMs)
-                    {
-                        break;
-                    }
-                    clock.AdvanceMs(10);
-                }
-                await Task.Delay(1);
-            }
+            var frames = RandomWindow(leds, 30, i);
+            stepped.At(start + i * spacingMs, () => uploads.Add(stepped.Start(() => hub.SendRgbWindowResultAsync(mac, frames, leds, 30, 53, 100))));
         }
-        var all = Task.WhenAll(tasks);
-        var results = await all;
+        await stepped.RunToAsync(start + total * spacingMs);
+        await stepped.RunUntilIdleAsync(120_000);
         var stats = hub.TakeAirStats();
-        var counts = macs.Select(m => hub.TakeLatePassCounts(m)).ToList();
-        var lateDone = counts.Sum(c => c.Done);
+        var results = await Task.WhenAll(uploads);
+        var lateDone = macs.Sum(m => hub.TakeLatePassCounts(m).Done);
         return (stats.Peak, stats.Over, stats.WaitMaxMs, results.Count(r => r == Slv3Hub.WindowUploadResult.Sent), lateDone, total);
     }
 
@@ -154,113 +130,74 @@ public partial class Slv3HubTests
     [Fact]
     public async Task Without_admission_the_same_rounds_go_over_the_limit()
     {
-        var run = await RunRoundsAsync(5, PeakAirChainLeds, 950, rounds: 2, enforce: false);
+        var run = await RunRoundsAsync(5, PeakAirChainLeds, 300, rounds: 2, enforce: false);
         Assert.True(run.Peak > Slv3Hub.PeakAirPerSecond, $"peak {run.Peak}");
     }
 
     [Fact]
     public async Task Late_passes_count_when_they_are_written_not_when_they_are_reserved()
     {
-        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
-        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
-        Assert.True(hub.DriveTick());
-        var mac = Convert.ToHexString(FanMac);
-        var frames = new byte[30 * 40 * 3];
-        new Random(7).NextBytes(frames);
-        var lateGap = new TaskCompletionSource();
-        hub.DelayAsync = async ms =>
-        {
-            if (ms == Slv3Hub.WindowLateGapMs)
-            {
-                await lateGap.Task;
-            }
-            clock.AdvanceMs(ms);
-        };
-        tx.SentFrames.Clear();
-        hub.TakeAirStats();
+        var (hub, clock, macs) = CreateAirHub(1);
+        var stepped = new SteppedClock(hub, clock);
+        var frames = RandomWindow(40, 30, 7);
         var baseline = hub.RecentAirSends();
-        var upload = Task.Run(() => hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
-        var spins = 0;
-        // The burst is written under one lock, so any count above the baseline is the whole of it.
-        while (hub.RecentAirSends() == baseline && spins++ < 2000)
-        {
-            await Task.Delay(1);
-        }
-        var parts = tx.SentFrames.FindAll(f => f.Length >= 24 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync);
-        var packets = parts[0][23];
-        var burst = 8 + 2 * (packets - 1);
-        // The late passes are still waiting for their gap: only the burst is on the air.
+        var upload = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[0], frames, 40, 30, 53, 100));
+        // Everything runs until the upload waits for its first late-pass gap: only the burst is on the air.
+        await stepped.SettleAsync();
+        var packets = (hub.WindowCompressedBytes(macs[0]) + 219) / 220;
+        var burst = 8 + 2 * packets;
         Assert.Equal(baseline + burst, hub.RecentAirSends());
-        lateGap.SetResult();
+        await stepped.RunUntilIdleAsync(10_000);
         Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await upload);
-        Assert.Equal(baseline + burst + 2 * (packets - 1), hub.TakeAirStats().Peak);
+        Assert.Equal(baseline + burst + 2 * packets, hub.TakeAirStats().Peak);
     }
 
     [Fact]
     public async Task An_admitted_upload_keeps_its_whole_cost_reserved_so_a_later_upload_cannot_take_its_room()
     {
-        var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
-        var macs = new List<string>();
-        for (var i = 0; i < 2; i++)
-        {
-            var mac = new byte[] { 0x11, 0x22, 0x33, 0x44, 0x55, (byte)(0x60 + i) };
-            net.Fans.Add(new SimulatedFan { Mac = mac, MasterMac = net.MasterMac, RxType = 3 });
-            macs.Add(Convert.ToHexString(mac));
-        }
-        Assert.True(hub.DriveTick());
-        hub.DelayAsync = async ms =>
-        {
-            lock (clock) clock.AdvanceMs(ms);
-            await Task.Yield();
-        };
-        // Two windows that cannot share one second: each costs well over half of what an upload may.
-        var big = new byte[30 * 75 * 3];
-        new Random(7).NextBytes(big);
-        var small = new byte[30 * 40 * 3];
-        new Random(8).NextBytes(small);
-        hub.TakeAirStats();
-        var baseline = hub.RecentAirSends();
-        var first = Task.Run(() => hub.SendRgbWindowResultAsync(macs[0], big, 75, 30, 53, 100));
-        var spins = 0;
-        while (hub.RecentAirSends() == baseline && spins++ < 2000)
-        {
-            await Task.Delay(1);
-        }
-        var second = Task.Run(() => hub.SendRgbWindowResultAsync(macs[1], small, 40, 30, 53, 100));
+        var (hub, clock, macs) = CreateAirHub(2);
+        var stepped = new SteppedClock(hub, clock);
+        // Two windows that cannot share one window: each costs well over half of what an upload may.
+        var big = RandomWindow(75, 30, 7);
+        var small = RandomWindow(40, 30, 8);
+        var first = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[0], big, 75, 30, 53, 100));
+        await stepped.SettleAsync();
+        var second = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[1], small, 40, 30, 53, 100));
+        await stepped.SettleAsync();
+        // The first is admitted with its late passes still to write; the second waits for room.
+        Assert.Equal(1, hub.AirQueued());
+        await stepped.RunUntilIdleAsync(60_000);
         Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await first);
         Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await second);
         Assert.Equal((1, 0), hub.TakeLatePassCounts(macs[0]));
         Assert.Equal((1, 0), hub.TakeLatePassCounts(macs[1]));
         var stats = hub.TakeAirStats();
-        Assert.True(stats.Peak <= Slv3Hub.PeakAirPerSecond, $"peak {stats.Peak}");
+        Assert.True(stats.Peak <= Slv3Hub.UploadAirBudget, $"peak {stats.Peak}");
         Assert.Equal(0, stats.Over);
     }
 
     [Fact]
     public async Task Admission_is_first_come_first_served()
     {
-        var (hub, _, _, _, _, clock) = CreateClockedHubCountingRxOpens();
-        hub.EnforcePeakAir = true;
-        hub.DelayAsync = async ms =>
-        {
-            lock (clock) clock.AdvanceMs(ms);
-            await Task.Yield();
-        };
+        var (hub, clock, _) = CreateAirHub(1);
+        var stepped = new SteppedClock(hub, clock);
         var order = new List<int>();
-        var tasks = new List<Task>();
+        var tasks = new List<Task<int>>();
         for (var i = 0; i < 4; i++)
         {
             var n = i;
-            tasks.Add(Task.Run(async () =>
+            tasks.Add(stepped.Start(async () =>
             {
                 var ticket = await hub.AwaitAirAsync(150, 0);
                 Assert.NotNull(ticket);
                 lock (order) order.Add(n);
                 hub.ReleaseAir(ticket);
+                return n;
             }));
-            // Each request queues behind the previous before the next is made.
-            await Task.Delay(20);
+            // Each request is queued (or admitted) before the next is made.
+            await stepped.SettleAsync();
         }
+        await stepped.RunUntilIdleAsync(60_000);
         await Task.WhenAll(tasks);
         Assert.Equal(new[] { 0, 1, 2, 3 }, order);
     }
@@ -343,16 +280,18 @@ public partial class Slv3HubTests
     [Fact]
     public async Task A_waiter_is_admitted_as_soon_as_the_reservation_ahead_of_it_is_dropped()
     {
-        var (hub, _, _, _, _, _) = CreateClockedHubCountingRxOpens();
-        hub.EnforcePeakAir = true;
-        // The clock stands still, so only the release can open the way (the step-count timeout is 1.5 s of real waits).
+        var (hub, clock, _) = CreateAirHub(1);
+        var stepped = new SteppedClock(hub, clock);
         var first = await hub.AwaitAirAsync(150, 0);
-        var second = hub.AwaitAirAsync(100, 0);
-        await Task.Delay(100);
+        var second = stepped.Start(() => hub.AwaitAirAsync(100, 0));
+        await stepped.SettleAsync();
+        Assert.Equal(1, hub.AirQueued());
+        // Time passes and nothing opens the way: the reservation ahead of it is still unwritten.
+        await stepped.RunToAsync(stepped.Now + 5_000);
         Assert.False(second.IsCompleted);
         hub.ReleaseAir(first);
-        var done = await Task.WhenAny(second, Task.Delay(1000));
-        Assert.Same(second, done);
+        await stepped.RunToAsync(stepped.Now + 100);
+        Assert.NotNull(await second);
         Assert.Equal(0, hub.TakeAirStats().Over);
     }
 

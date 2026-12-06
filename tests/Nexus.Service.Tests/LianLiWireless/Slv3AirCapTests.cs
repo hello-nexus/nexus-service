@@ -483,7 +483,7 @@ public partial class Slv3HubTests
         var forcedDone = await Task.WhenAll(forced);
 
         Assert.All(plannedDone.Concat(forcedDone), r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r.Result));
-        // Upload traffic never exceeds the budget in any one-second window, late passes included, and nothing else was on the air.
+        // Upload traffic never exceeds the budget in any window, late passes included, and nothing else was on the air.
         Assert.True(hub.WindowPayloadMs >= 1.5);
         Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
         Assert.True(stats.Peak <= Slv3Hub.UploadAirBudget, $"peak {stats.Peak}");
@@ -645,21 +645,20 @@ public partial class Slv3HubTests
 
         // An upload that began uncapped is held in its late-pass gap while the cap engages under it.
         var lateGap = new TaskCompletionSource();
+        var reachedGap = new TaskCompletionSource();
         hub.DelayAsync = async ms =>
         {
             if (ms == Slv3Hub.WindowLateGapMs)
             {
+                reachedGap.TrySetResult();
                 await lateGap.Task;
             }
             lock (clock) clock.AdvanceMs(ms);
         };
         var big = RandomWindow(132, 29, 3);
-        var baseline = hub.RecentAirSends();
         var inFlight = Task.Run(() => hub.SendRgbWindowResultAsync(mac, big, 132, 29, 53, 100));
-        for (var spins = 0; hub.RecentAirSends() == baseline && spins < 2000; spins++)
-        {
-            await Task.Delay(1);
-        }
+        // The burst is written; the upload now waits for its late-pass gap.
+        await reachedGap.Task;
 
         // The chain reverts over and over: echo/revert signals reach the trigger through the device watch.
         for (var i = 0; i < Slv3AirCapTrigger.EngageReverts; i++)
@@ -723,5 +722,113 @@ public partial class Slv3HubTests
         }
         Assert.True(hub.RecentAirSends() > ledger);
         Assert.Equal(before + Slv3Hub.WindowUploadAirCost(packets), hub.UncappedAirRecent());
+    }
+
+    [Fact]
+    public void A_burst_that_lands_earlier_than_modelled_cannot_share_a_window_the_admission_check_kept_it_out_of()
+    {
+        // 80 payloads written at time 0, then an unwritten burst of 86 planned just past one window later.
+        var plannedAt = Slv3AirLedger.WindowMs + Slv3Hub.AirJitterMs;
+        var asPoints = new List<(double Lo, double Hi, int Count)> { (0, 0, 80), (plannedAt, plannedAt, 86) };
+        // Taken at its planned time alone it looks safe, which is the gap a one-sided allowance leaves.
+        Assert.True(Slv3AirSchedule.Fits(asPoints, Slv3Hub.UploadAirBudget));
+        // Allowed to land the jitter allowance earlier or later, the burst can share a window with the first, and the check refuses it.
+        var asIntervals = new List<(double Lo, double Hi, int Count)>
+        {
+            (0, 0, 80),
+            (plannedAt - Slv3Hub.AirJitterMs, plannedAt + Slv3Hub.AirJitterMs, 86),
+        };
+        Assert.False(Slv3AirSchedule.Fits(asIntervals, Slv3Hub.UploadAirBudget));
+        // A burst planned a whole allowance further out stays admissible.
+        var later = new List<(double Lo, double Hi, int Count)>
+        {
+            (0, 0, 80),
+            (plannedAt + 1, plannedAt + 1 + 2 * Slv3Hub.AirJitterMs, 86),
+        };
+        Assert.True(Slv3AirSchedule.Fits(later, Slv3Hub.UploadAirBudget));
+    }
+
+    [Fact]
+    public async Task One_stalled_write_does_not_move_the_pace_admission_and_the_plan_use()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var stall = false;
+        tx.OnSend = frame =>
+        {
+            if (frame.Length > 1 && frame[0] == Slv3Protocol.UsbSendRf && frame[1] == 0)
+            {
+                lock (clock) clock.AdvanceMs(stall ? 500 : 2);
+                stall = false;
+            }
+        };
+        hub.DelayAsync = ms =>
+        {
+            lock (clock) clock.AdvanceMs(ms);
+            return Task.CompletedTask;
+        };
+        var frames = RandomWindow(40, 30, 5);
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
+        }
+        Assert.InRange(hub.WindowPayloadMs, 1.9, 2.1);
+        // A write that took half a second adds several ms per payload to that upload's average, but not to the pace.
+        stall = true;
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
+        Assert.InRange(hub.WindowPayloadMs, 1.9, 2.1);
+    }
+
+    [Fact]
+    public async Task The_first_capped_upload_waits_for_an_uncapped_one_still_in_flight_and_its_payloads_count_in_the_window()
+    {
+        var (hub, clock, macs) = CreateAirHub(2);
+        hub.EnforcePeakAir = false;
+        var stepped = new SteppedClock(hub, clock);
+        var frames = LimitWindow(1);
+        var uncapped = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[0], frames, 132, 21, 53, 100));
+        // The uncapped upload has written its burst and waits for its late-pass gap.
+        await stepped.SettleAsync();
+        hub.EnforcePeakAir = true;
+        var capped = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[1], LimitWindow(2), 132, 21, 53, 100));
+        await stepped.SettleAsync();
+        Assert.Equal(1, hub.AirQueued());
+        await stepped.RunUntilIdleAsync(60_000);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await uncapped);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await capped);
+        var stats = hub.TakeAirStats();
+        // The uncapped upload's burst and late passes and the capped upload together never put more than an upload's budget in one window.
+        Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
+        Assert.Equal(0, stats.Over);
+    }
+
+    [Fact]
+    public void Under_the_cap_live_pushes_share_a_small_part_of_the_headroom_and_without_it_they_all_go()
+    {
+        var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var leds = new Nexus.Service.Peripherals.Hyte.Np50.RgbColor[132];
+        for (var i = 0; i < leds.Length; i++)
+        {
+            leds[i] = new Nexus.Service.Peripherals.Hyte.Np50.RgbColor((byte)i, (byte)(i * 3), 7);
+        }
+        // Not capped: every push goes, as before the cap existed.
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+            lock (clock) clock.AdvanceMs(50);
+        }
+        lock (clock) clock.AdvanceMs(Slv3AirLedger.WindowMs + 1);
+        hub.EnforcePeakAir = true;
+        // Capped: one push takes the window; the next within it waits.
+        Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+        lock (clock) clock.AdvanceMs(50);
+        Assert.False(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+        lock (clock) clock.AdvanceMs(Slv3AirLedger.WindowMs + 1);
+        Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
     }
 }

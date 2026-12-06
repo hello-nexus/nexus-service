@@ -763,7 +763,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         return plan.Stretch <= 1 ? plan : WindowPlanFor(chains, leds, LongWindowFrames, capped, chainLeds, payloadMs);
     }
 
-    /// <summary>The spacing one upload takes under the cap, first payload to first payload: what admission enforces for an identical follower, or its cost at the limit, or the window it needs drained when only a few fit per second.</summary>
+    /// <summary>The spacing one upload takes under the cap, first payload to first payload: what admission enforces for an identical follower, or its cost at the limit, or the window it needs drained when only a few fit in one.</summary>
     internal static double CappedSlotMs(double dataPackets, double payloadMs = 0)
     {
         var data = (int)Math.Ceiling(dataPackets);
@@ -864,7 +864,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private bool _planCapped;
 
     /// <summary>The line to log when the plan enters or leaves infeasible, null when nothing changed, so it logs once per transition whatever the stretch does.</summary>
-    internal static string? FeasibilityTransition(ref bool wasFeasible, bool feasible, int chains, int leds, double cycleMs)
+    internal static string? FeasibilityTransition(ref bool wasFeasible, bool feasible, int chains, int leds, double cycleMs, double payloadMs = 0)
     {
         if (feasible == wasFeasible)
         {
@@ -872,8 +872,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         wasFeasible = feasible;
         return feasible
-            ? $"[lianli-wireless] plan fits the air limit again chains={chains} leds={leds}"
-            : $"[lianli-wireless] plan infeasible under the air limit chains={chains} leds={leds}: the round is clamped to {cycleMs:F0} ms so windows keep playing, and uploads go out unqueued over {Slv3Hub.PeakAirPerSecond}/s (see airOver, airForced)";
+            ? $"[lianli-wireless] plan fits the air limit again chains={chains} leds={leds} payloadMs={payloadMs:F1}"
+            : $"[lianli-wireless] plan infeasible under the air limit chains={chains} leds={leds} payloadMs={payloadMs:F1}: the round is clamped to {cycleMs:F0} ms so windows keep playing, and uploads go out unqueued over {Slv3Hub.PeakAirPerSecond}/s (see airOver, airForced)";
     }
 
     internal void ApplyWindowPlan(double nowMs)
@@ -881,14 +881,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         if (_planChains == 0) return;
         _hub.EvaluateAirCap();
         var capped = _hub.AirCapEngaged;
-        var (stretch, cycleMs, frames, feasible) = WindowPlan(_planChains, _planLeds, capped, _planChainLeds, Math.Round(_hub.WindowPayloadMs * 2) / 2);
+        var payloadMs = Math.Round(_hub.WindowPayloadMs * 2) / 2;
+        var (stretch, cycleMs, frames, feasible) = WindowPlan(_planChains, _planLeds, capped, _planChainLeds, payloadMs);
         // An infeasible plan clamps its round to what the window outlasts and does not budget an admission wait, so its uploads go
         // straight out (counted over the limit) instead of queueing past the point their windows would run out.
         _hub.EnforcePeakAir = capped && feasible;
         // Only an engagement change resets what the plan learned; a feasibility flip near the edge changes admission but nothing else.
         var capChanged = capped != _planCapped;
         _windowRequestPeriodMs = cycleMs / _planChains;
-        var transition = FeasibilityTransition(ref _planFeasible, feasible, _planChains, _planLeds, cycleMs);
+        var transition = FeasibilityTransition(ref _planFeasible, feasible, _planChains, _planLeds, cycleMs, payloadMs);
         if (transition is not null)
         {
             if (feasible) ServiceLog.Info(transition);
@@ -908,7 +909,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         _planCapped = capped;
         _stretchDownSinceMs = 0;
-        ServiceLog.Info($"[lianli-wireless] plan stretch={stretch} frames={frames} cycleMs={cycleMs:F0} windowMs={frames * BaseFrameMs * stretch:F0} chains={_planChains} leds={_planLeds}");
+        ServiceLog.Info($"[lianli-wireless] plan stretch={stretch} frames={frames} cycleMs={cycleMs:F0} windowMs={frames * BaseFrameMs * stretch:F0} chains={_planChains} leds={_planLeds} payloadMs={payloadMs:F1}");
         _windowStretch = stretch;
         _planFrames = frames;
         // Divisors learned at the old length or size limit no longer mean the same loop.
@@ -940,17 +941,17 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {
-            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={air.Peak} airLimit={Slv3Hub.PeakAirPerSecond} airOver={air.Over} airForced={air.Forced} airForcedWaitMs={air.ForcedWaitMaxMs} airWaitMs={air.WaitMaxMs} airCap={AirCapChains()} airOther={(air.Total - air.Upload) * 1000.0 / HealthLogPeriodMs:F1}/s airTotal={air.Total * 1000.0 / HealthLogPeriodMs:F1}/s tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
+            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={air.Peak} airLimit={Slv3Hub.PeakAirPerSecond} airOver={air.Over} airForced={air.Forced} airForcedWaitMs={air.ForcedWaitMaxMs} airWaitMs={air.WaitMaxMs} airCap={AirCapChains()} airOutsidePeak={air.OutsidePeak} airOther={(air.Total - air.Upload) * 1000.0 / HealthLogPeriodMs:F1}/s airTotal={air.Total * 1000.0 / HealthLogPeriodMs:F1}/s tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
         }
         // Outside traffic is budgeted by the headroom, not waited on; above it the peak exceeds the limit by the excess.
-        var outsidePerSecond = (air.Total - air.Admitted) * 1000.0 / HealthLogPeriodMs;
-        var outsideAbove = _hub.EnforcePeakAir && outsidePerSecond > Slv3Hub.NonWindowAirPerSecond;
+        // The busiest window, not the average: a short burst of outside traffic puts the peak over the limit just the same.
+        var outsideAbove = _hub.EnforcePeakAir && air.OutsidePeak > Slv3Hub.NonWindowAirPerSecond;
         if (outsideAbove != _outsideAboveHeadroom)
         {
             _outsideAboveHeadroom = outsideAbove;
             ServiceLog.Info(outsideAbove
-                ? $"[lianli-wireless] traffic outside window uploads is {outsidePerSecond:F0}/s, above the {Slv3Hub.NonWindowAirPerSecond}/s headroom: the one-second peak can exceed {Slv3Hub.PeakAirPerSecond} by about that excess"
-                : $"[lianli-wireless] traffic outside window uploads is back within the {Slv3Hub.NonWindowAirPerSecond}/s headroom");
+                ? $"[lianli-wireless] traffic outside window uploads peaked at {air.OutsidePeak} in one window, above the {Slv3Hub.NonWindowAirPerSecond} headroom: the peak can exceed {Slv3Hub.PeakAirPerSecond} by the excess"
+                : $"[lianli-wireless] traffic outside window uploads is back within the {Slv3Hub.NonWindowAirPerSecond} headroom");
         }
         _healthNextLogMs = nowMs + HealthLogPeriodMs;
         _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = 0;
