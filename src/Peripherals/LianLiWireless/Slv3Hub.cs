@@ -686,11 +686,17 @@ public sealed partial class Slv3Hub : IDisposable
     // A window upload waits at most this long for room, then goes out and is counted as over the limit.
     private const int AirAdmitMaxWaitMs = 1500;
     private const int AirAdmitStepMs = 20;
-    // The longest an upload waits in all, queue time included, before it goes ahead like a timed-out one.
-    internal const int AirQueueMaxMs = 3000;
+    // Time an upload keeps the air to itself: its window ageing out plus its late passes trailing the burst.
+    internal const int UploadSlotMs = Slv3AirLedger.WindowMs + WindowLatePasses * WindowLateGapMs;
+    // The longest an upload waits in all, queue time included, before it goes ahead like a timed-out one: behind the head and the forced uploads that may pass it (one slot each), with a slot to spare.
+    internal const int AirQueueMaxMs = (AirPriorityRunMax + 2) * UploadSlotMs;
     // Priority admissions in a row while an ordinary waiter queues; the next goes to the oldest ordinary one.
     private const int AirPriorityRunMax = 2;
     private int _priorityRun;
+    private int _queueTimeouts;
+
+    /// <summary>Admissions that went ahead over the limit after waiting the total limit from enqueue.</summary>
+    internal int AirQueueTimeouts => Volatile.Read(ref _queueTimeouts);
     // The most an overloaded queue spaces one timed-out upload behind the previous.
     internal const int AirOverSpacingMaxMs = 1000;
     // A late pass over the budget waits this long at most, in steps, for the air to drain. The upload's first passes
@@ -4073,6 +4079,8 @@ public sealed partial class Slv3Hub : IDisposable
         Sent,
         Failed,
         TooLarge,
+        /// <summary>Refused before any radio traffic: within the firmware size cap but over the air cap's packet limit, so only the cap refuses it.</summary>
+        OverPacketLimit,
     }
 
     public async Task<WindowUploadResult> SendRgbWindowResultAsync(
@@ -4090,7 +4098,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             var ok = result == WindowUploadResult.Sent;
             // A size refusal happens before any radio traffic and is the ladder working, not an upload failure.
-            if (result != WindowUploadResult.TooLarge)
+            if (result is not (WindowUploadResult.TooLarge or WindowUploadResult.OverPacketLimit))
             {
                 Diag.OnUpload(macHex, _nowMs(), Slv3UploadKind.Window, ok, ElapsedMs(startedAt), windowId, ok ? Slv3UploadReason.Ok : outcome.Reason);
             }
@@ -4112,9 +4120,9 @@ public sealed partial class Slv3Hub : IDisposable
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
         // Read once: the packet limit, admission and the late-pass check all follow the same answer for this upload.
         var capped = EnforcePeakAir;
-        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge, capped))
+        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge, out var packetLimited, capped))
         {
-            return tooLarge ? WindowUploadResult.TooLarge : WindowUploadResult.Failed;
+            return packetLimited ? WindowUploadResult.OverPacketLimit : tooLarge ? WindowUploadResult.TooLarge : WindowUploadResult.Failed;
         }
         var firstPassesWritten = false;
         var uploadCounted = true;
@@ -4317,9 +4325,10 @@ public sealed partial class Slv3Hub : IDisposable
 
     private bool TryPrepareUpload(
         string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, bool window,
-        out byte channel, out byte rxType, out byte[][] packets, out byte[] effectIndex, out bool tooLarge, bool applyPacketLimit = false)
+        out byte channel, out byte rxType, out byte[][] packets, out byte[] effectIndex, out bool tooLarge, out bool packetLimited, bool applyPacketLimit = false)
     {
         tooLarge = false;
+        packetLimited = false;
         if (IsWiredOnly(macHex))
         {
             channel = 0;
@@ -4369,6 +4378,7 @@ public sealed partial class Slv3Hub : IDisposable
                 if (applyPacketLimit && compressed.Length > MaxWindowCappedBytes)
                 {
                     tooLarge = true;
+                    packetLimited = true;
                     return false;
                 }
             }
@@ -4399,7 +4409,7 @@ public sealed partial class Slv3Hub : IDisposable
         string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
     {
         effectIndexHex = "";
-        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _))
+        if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _, out _))
         {
             return false;
         }
@@ -4622,6 +4632,10 @@ public sealed partial class Slv3Hub : IDisposable
                     {
                         if (timedOut)
                         {
+                            if (sinceEnqueue >= AirQueueMaxMs)
+                            {
+                                Interlocked.Increment(ref _queueTimeouts);
+                            }
                             _nextOverAdmitMs = now + (long)Math.Ceiling(burst * 1000.0 / PeakAirPerSecond);
                         }
                         _air.NoteWait(sinceEnqueue);
@@ -4682,24 +4696,27 @@ public sealed partial class Slv3Hub : IDisposable
             if (_gateWaiters.Count > 0)
             {
                 var node = _gateWaiters.First!;
-                if (node.Value.Priority && _priorityRun >= AirPriorityRunMax)
+                LinkedListNode<(TaskCompletionSource Source, bool Priority)>? ordinary = null;
+                for (var at = node; at is not null && ordinary is null; at = at.Next)
                 {
-                    for (var at = node.Next; at is not null; at = at.Next)
+                    if (!at.Value.Priority)
                     {
-                        if (!at.Value.Priority)
-                        {
-                            node = at;
-                            break;
-                        }
+                        ordinary = at;
                     }
                 }
-                _priorityRun = node.Value.Priority ? _priorityRun + 1 : 0;
+                if (node.Value.Priority && ordinary is not null && _priorityRun >= AirPriorityRunMax)
+                {
+                    node = ordinary;
+                }
+                // Only a forced handoff that an ordinary waiter actually waited through counts toward the run.
+                _priorityRun = node.Value.Priority && ordinary is not null ? _priorityRun + 1 : 0;
                 _gateWaiters.Remove(node);
                 node.Value.Source.SetResult();
             }
             else
             {
                 _gateHeld = false;
+                _priorityRun = 0;
             }
         }
     }

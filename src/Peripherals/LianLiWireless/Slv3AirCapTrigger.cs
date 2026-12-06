@@ -34,6 +34,7 @@ internal sealed class Slv3AirCapTrigger
         public bool Engaged;
         // The last time a window did not fit the packet limit under the cap, and whether the link reset since the chain last spoke.
         public long OversizeMs;
+        public bool HoldLogged;
         public bool SilentSinceReset;
         public long EngagedAtMs;
     }
@@ -196,6 +197,7 @@ internal sealed class Slv3AirCapTrigger
             var echoed = c.Echoed.Count;
             c.Engaged = true;
             c.EngagedAtMs = nowMs;
+            c.HoldLogged = false;
             // The span the release judges starts here, so it measures the chain under the cap, not before it.
             c.Sent.Clear();
             c.Echoed.Clear();
@@ -210,7 +212,12 @@ internal sealed class Slv3AirCapTrigger
         // Its windows are refused under the cap, so it is capped and stays engaged; releasing it would only let the window fit, fail again and re-engage.
         if (c.OversizeMs > 0 && nowMs - c.OversizeMs < SpanMs)
         {
-            return null;
+            if (c.HoldLogged)
+            {
+                return null;
+            }
+            c.HoldLogged = true;
+            return $"[slv3-air-cap] chain {mac} stays engaged: its window is refused by the packet limit under the cap";
         }
         if (sent < MinUploads)
         {

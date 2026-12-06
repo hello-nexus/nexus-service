@@ -694,7 +694,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             var payload = d == 1 ? full : ReduceWindow(full, ledCount, firstFrame, d, frames);
             st.UploadPayload = payload;
             result = await _hub.SendRgbWindowResultAsync(macHex, payload, ledCount, frames / d, interval * d, PassThroughBrightnessPercent, windowId, st.UploadPriority).ConfigureAwait(false);
-            if (result != Slv3Hub.WindowUploadResult.TooLarge) break;
+            if (result is not (Slv3Hub.WindowUploadResult.TooLarge or Slv3Hub.WindowUploadResult.OverPacketLimit)) break;
         }
         st.UploadResult = result;
         st.UploadDivisor = used;
@@ -1119,12 +1119,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         st.Upload = null;
         var ok = upload.IsCompletedSuccessfully && upload.Result;
         var result = !upload.IsCompletedSuccessfully ? Slv3Hub.WindowUploadResult.Failed : st.UploadResult;
-        if (result == Slv3Hub.WindowUploadResult.TooLarge)
+        if (result is Slv3Hub.WindowUploadResult.TooLarge or Slv3Hub.WindowUploadResult.OverPacketLimit)
         {
             // The firmware's size cap is a property of the content, not a link fault: live frames carry the chain.
             st.RetryAtMs = UtcNowMs() + OversizeRetryMs;
             st.Failing = false;
-            if (_hub.EnforcePeakAir) _hub.NoteAirCapOversize(macHex);
+            // Only the cap's own limit counts: a window the firmware refuses would not fit with the cap released either.
+            if (result == Slv3Hub.WindowUploadResult.OverPacketLimit) _hub.NoteAirCapOversize(macHex);
             if (_oversizeLogged.Add(macHex))
             {
                 ServiceLog.Info($"[lianli-wireless-lighting-writer] {macHex} window does not fit the firmware size cap or the air-cap packet limit even at {st.UploadFrames / MaxDivisorFor(st.UploadFrames)} frames, streaming live");
