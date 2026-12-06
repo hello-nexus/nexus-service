@@ -13,6 +13,7 @@ public enum TouchMappingPassResult
     NoPanel,
     NoDigitizer,
     AlreadyCorrect,
+    Ambiguous,
     Repaired,
     Failed,
 }
@@ -116,6 +117,9 @@ public sealed class TouchMappingGuard
             case TouchMappingOutcome.AlreadyCorrect:
                 Log("digitizer already mapped to its panel display; no-op");
                 return new TouchMappingPassOutcome(TouchMappingPassResult.AlreadyCorrect);
+            case TouchMappingOutcome.Ambiguous:
+                Log("several matching digitizers and none on the panel display; not remapping (use the setup wizard)");
+                return new TouchMappingPassOutcome(TouchMappingPassResult.Ambiguous, "ambiguous-digitizers");
         }
 
         var anyRestartFailed = false;

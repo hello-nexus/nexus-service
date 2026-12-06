@@ -337,4 +337,79 @@ public sealed class TouchMappingCatalogTests
         Assert.Equal(Y70MonitorPath, plan.PanelMonitorInterfacePath);
         Assert.Equal(TouchMappingTier.Catalog, plan.Tier);
     }
+
+    // -- Duplicate VID/PID digitizers (third-party monitor sharing the Y70ti ID) --
+
+    private const string IlitekY70Path =
+        @"\\?\HID#VID_222A&PID_0001&MI_00#a&11111111&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+    private const string IlitekExternalPath =
+        @"\\?\HID#VID_222A&PID_0001&MI_00#9&32ea340d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+
+    private static TouchMapSnapshot DuplicateIlitek(string y70Display, string externalDisplay) =>
+        Snapshot(
+            new List<TouchMapDisplayInfo>
+            {
+                new() { Id = "y70-1", MonitorInterfacePath = Y70MonitorPath },
+                new() { Id = "ext-1", MonitorInterfacePath = OtherMonitorPath },
+            },
+            new List<TouchMapDigitizerInfo>
+            {
+                new() { InterfacePath = IlitekY70Path, AssociatedDisplayId = y70Display },
+                new() { InterfacePath = IlitekExternalPath, AssociatedDisplayId = externalDisplay },
+            });
+
+    [Fact]
+    public void Decide_does_not_steal_a_same_vid_pid_digitizer_when_one_is_already_on_the_panel()
+    {
+        var (outcome, plans) = TouchMappingDecision.Decide(DuplicateIlitek("y70-1", "ext-1"));
+
+        Assert.Equal(TouchMappingOutcome.AlreadyCorrect, outcome);
+        Assert.Empty(plans);
+    }
+
+    [Fact]
+    public void Decide_does_not_auto_remap_when_same_vid_pid_digitizers_are_all_off_the_panel()
+    {
+        var (outcome, plans) = TouchMappingDecision.Decide(DuplicateIlitek("primary-monitor", "ext-1"));
+
+        Assert.Equal(TouchMappingOutcome.Ambiguous, outcome);
+        Assert.Empty(plans);
+    }
+
+    [Fact]
+    public void Decide_still_heals_a_sibling_collection_of_the_digitizer_already_on_the_panel()
+    {
+        const string siblingCollection =
+            @"\\?\HID#VID_222A&PID_0001&MI_00#a&11111111&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        var snapshot = DuplicateIlitek("y70-1", "ext-1");
+        snapshot.Digitizers.Add(new TouchMapDigitizerInfo
+        {
+            InterfacePath = siblingCollection,
+            AssociatedDisplayId = "primary-monitor",
+        });
+
+        var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
+
+        Assert.Equal(TouchMappingOutcome.NeedsRepair, outcome);
+        var plan = Assert.Single(plans);
+        Assert.Equal(siblingCollection, plan.DigitizerInterfacePath);
+    }
+
+    [Fact]
+    public void Decide_still_repairs_a_single_mismapped_ilitek_digitizer()
+    {
+        var snapshot = Snapshot(
+            new List<TouchMapDisplayInfo> { new() { Id = "y70-1", MonitorInterfacePath = Y70MonitorPath } },
+            new List<TouchMapDigitizerInfo>
+            {
+                new() { InterfacePath = IlitekY70Path, AssociatedDisplayId = "primary-monitor" },
+            });
+
+        var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
+
+        Assert.Equal(TouchMappingOutcome.NeedsRepair, outcome);
+        var plan = Assert.Single(plans);
+        Assert.Equal(IlitekY70Path, plan.DigitizerInterfacePath);
+        Assert.Equal("y70-1", plan.PanelDisplayId);
+    }
 }

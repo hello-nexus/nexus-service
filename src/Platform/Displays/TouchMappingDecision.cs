@@ -10,6 +10,8 @@ public enum TouchMappingOutcome
     NoDigitizer,
     AlreadyCorrect,
     NeedsRepair,
+    /// <summary>Several distinct physical digitizers match one panel and none is on it; no safe pick.</summary>
+    Ambiguous,
 }
 
 /// <summary>Which tier of the decision matrix produced a repair plan.</summary>
@@ -62,6 +64,7 @@ public static class TouchMappingDecision
         var plans = new List<TouchMappingRepairPlan>();
         var matchedPanel = false;
         var matchedDigitizer = false;
+        var ambiguous = false;
 
         foreach (var display in snapshot.Displays)
         {
@@ -69,6 +72,7 @@ public static class TouchMappingDecision
             if (entry is null) continue;
             matchedPanel = true;
 
+            var candidates = new List<TouchMapDigitizerInfo>();
             foreach (var candidate in snapshot.Digitizers)
             {
                 if (!TouchPanelCatalog.MatchesDigitizer(entry, candidate)) continue;
@@ -78,9 +82,35 @@ public static class TouchMappingDecision
                 // even though their VID/PIDs collide (descriptor-identical
                 // digitizer chips on different panels).
                 if (!entry.IsCompanionScoped && TouchPanelCatalog.IsClaimedByCompanionScopedEntry(candidate)) continue;
-                matchedDigitizer = true;
+                candidates.Add(candidate);
+            }
+            if (candidates.Count == 0) continue;
+            matchedDigitizer = true;
 
+            // A third-party digitizer can share the catalog VID/PID. When
+            // several distinct physical devices match, only those sharing a
+            // physical device with one already on this panel are ours; with
+            // none on the panel there is no safe pick.
+            var onPanelDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var allDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var candidate in candidates)
+            {
+                var key = PhysicalDeviceKey(candidate.InterfacePath);
+                allDevices.Add(key);
+                if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal))
+                    onPanelDevices.Add(key);
+            }
+            var multipleDevices = allDevices.Count > 1;
+            if (multipleDevices && onPanelDevices.Count == 0)
+            {
+                ambiguous = true;
+                continue;
+            }
+
+            foreach (var candidate in candidates)
+            {
                 if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal)) continue;
+                if (multipleDevices && !onPanelDevices.Contains(PhysicalDeviceKey(candidate.InterfacePath))) continue;
 
                 plans.Add(new TouchMappingRepairPlan(
                     candidate.InterfacePath, display.Id, display.MonitorInterfacePath, TouchMappingTier.Catalog));
@@ -96,7 +126,27 @@ public static class TouchMappingDecision
         if (plans.Count > 0) return (TouchMappingOutcome.NeedsRepair, plans);
         if (!matchedPanel) return (TouchMappingOutcome.NoPanel, plans);
         if (!matchedDigitizer) return (TouchMappingOutcome.NoDigitizer, plans);
+        if (ambiguous) return (TouchMappingOutcome.Ambiguous, plans);
         return (TouchMappingOutcome.AlreadyCorrect, plans);
+    }
+
+    /// <summary>
+    /// Identity of the physical HID device behind an interface path: the
+    /// VID/PID plus the instance id without its trailing collection index, so
+    /// the collections of one digitizer share a key and a second device with
+    /// the same VID/PID does not.
+    /// </summary>
+    private static string PhysicalDeviceKey(string interfacePath)
+    {
+        var parts = interfacePath.Split('#');
+        if (parts.Length < 3) return interfacePath;
+        var instance = parts[2];
+        var cut = instance.LastIndexOf('&');
+        if (cut > 0) instance = instance.Substring(0, cut);
+        var hardwareId = parts[1];
+        var miOrCol = hardwareId.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase);
+        if (miOrCol > 0) hardwareId = hardwareId.Substring(0, miOrCol);
+        return hardwareId + "#" + instance;
     }
 
     private static TouchMappingRepairPlan? DecideGenericTier(TouchMapSnapshot snapshot)
