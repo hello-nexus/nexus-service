@@ -60,6 +60,62 @@ internal static partial class IpHlpApi
         Collect(pids, AfInet6);
     }
 
+    /// <summary>
+    /// PID owning the TCP endpoint bound to <paramref name="localPort"/> (host byte order), or null.
+    /// For a loopback client the ephemeral port is unique to its socket, so this names the client process.
+    /// </summary>
+    public static unsafe int? FindPidByLocalPort(int localPort)
+    {
+        foreach (var af in new[] { AfInet, AfInet6 })
+        {
+            uint size = 0;
+            if (GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, TcpTableOwnerPidConnections, 0) != ErrorInsufficientBuffer || size == 0)
+            {
+                continue;
+            }
+            size += 4096;
+            var buffer = Marshal.AllocHGlobal((int)size);
+            try
+            {
+                if (GetExtendedTcpTable(buffer, ref size, false, af, TcpTableOwnerPidConnections, 0) != NoError)
+                {
+                    continue;
+                }
+                var count = *(uint*)buffer;
+                var rows = (byte*)buffer + sizeof(uint);
+                for (uint i = 0; i < count; i++)
+                {
+                    uint port;
+                    uint pid;
+                    if (af == AfInet)
+                    {
+                        var row = (MibTcpRowOwnerPid*)(rows + i * sizeof(MibTcpRowOwnerPid));
+                        port = row->LocalPort;
+                        pid = row->OwningPid;
+                    }
+                    else
+                    {
+                        var row = (MibTcp6RowOwnerPid*)(rows + i * sizeof(MibTcp6RowOwnerPid));
+                        port = row->LocalPort;
+                        pid = row->OwningPid;
+                    }
+                    if (pid > 0 && NetworkPort(port) == localPort)
+                    {
+                        return (int)pid;
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        return null;
+    }
+
+    // The table keeps the port in network byte order in the low word.
+    private static int NetworkPort(uint raw) => (int)(((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF));
+
     private static unsafe void Collect(HashSet<int> pids, uint af)
     {
         uint size = 0;

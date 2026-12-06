@@ -1033,7 +1033,7 @@ public sealed partial class LightingEngine : IDisposable
                         ServiceAheadRequests(effect, aheadDevices);
                     }
                 }
-                catch (Exception ex) { Console.Error.WriteLine($"[lighting-engine] {effect.Name} threw: {ex.Message}"); }
+                catch (Exception ex) { Console.Error.WriteLine($"[lighting-engine] {effect.Name} threw: {ex}"); }
 
                 var nextPeriodMs = Math.Max(1, FrameIntervalMs);
                 if (nextPeriodMs != periodMs)
@@ -2431,7 +2431,19 @@ public sealed partial class LightingEngine : IDisposable
         }
     }
 
-    private void SerializeAndBroadcast(bool final = false)
+    // Stop() publishes its final frame from the caller's thread while a tick may still be mid-publish; the frame
+    // buffer and the OnFrame writers' per-frame scratch collections are single-threaded.
+    private readonly object _broadcastGate = new();
+
+    internal void SerializeAndBroadcast(bool final = false)
+    {
+        lock (_broadcastGate)
+        {
+            SerializeAndBroadcastLocked(final);
+        }
+    }
+
+    private void SerializeAndBroadcastLocked(bool final)
     {
         var devices = _devices;
         var canvasBytes = _canvas.ByteCount;

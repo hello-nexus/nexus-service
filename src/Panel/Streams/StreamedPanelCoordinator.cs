@@ -919,7 +919,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     /// socket the new connection must displace). Returns null for unknown or
     /// closed sessions; the overlay treats 404 as "close host and re-reconcile".
     /// </summary>
-    public StreamSession? TryBindIngest(string sessionId, HttpContext ctx, string? writerNonce = null)
+    public StreamSession? TryBindIngest(string sessionId, HttpContext ctx, string? writerNonce = null, int? callerSession = null)
     {
         HttpContext? superseded = null;
         StreamSession? session = null;
@@ -940,7 +940,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         }
         if (session is not null)
         {
-            BindFrameSection(session, writerNonce, generation);
+            BindFrameSection(session, writerNonce, generation, callerSession);
             ServiceLog.Info($"[streamed-panel] ingest bound session={sessionId}{(superseded is not null ? " (superseded previous)" : "")}");
         }
         return session;
@@ -1450,7 +1450,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
     // A rebind replaces the section under the new writer's nonce, so a superseded overlay (another
     // session, or one still shutting down) keeps writing into a section nobody reads. Any failure
     // leaves the session on HTTP ingest.
-    private static void BindFrameSection(StreamSession session, string? writerNonce, long generation)
+    private static void BindFrameSection(StreamSession session, string? writerNonce, long generation, int? callerSession)
     {
         if (!OperatingSystem.IsWindows() || session.FrameSectionName is not { } baseName)
             return;
@@ -1461,7 +1461,7 @@ public sealed class StreamedPanelCoordinator : BackgroundService
         }
         try
         {
-            var sddl = StreamFrameSection.Sddl(WindowsStreamFrameSection.ResolveOverlayUserSid());
+            var sddl = StreamFrameSection.Sddl(WindowsStreamFrameSection.ResolveOverlayUserSid(callerSession));
             if (sddl is null)
             {
                 session.ReplaceSection(null, generation);

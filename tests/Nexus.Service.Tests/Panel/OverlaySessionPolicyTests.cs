@@ -36,4 +36,36 @@ public sealed class OverlaySessionPolicyTests
     [InlineData(1, -1, "alice", "bob", false)]
     public void ShouldReap(int host, int console, string? hostUser, string? consoleUser, bool expected)
         => Assert.Equal(expected, OverlaySessionPolicy.ShouldReap(host, console, hostUser, consoleUser));
+
+    [Theory]
+    // The console session's overlay owns the stream.
+    [InlineData(3, 3, true)]
+    // An overlay left in the session of a user switched away from does not.
+    [InlineData(2, 3, false)]
+    // Caller or console unknown: allowed, so a failed lookup never strands a working overlay.
+    [InlineData(null, 3, true)]
+    [InlineData(2, -1, true)]
+    public void MayOwnStream(int? caller, int console, bool expected)
+        => Assert.Equal(expected, OverlaySessionPolicy.MayOwnStream(caller, console));
+
+    [Fact]
+    public void SelectForeignHostsStopsATrayOverlayOfTheUserSwitchedAwayFrom()
+    {
+        var users = new System.Collections.Generic.Dictionary<int, string> { [2] = "steve", [5] = "poppy" };
+        var hosts = new[] { (Pid: 100, Session: 2), (Pid: 200, Session: 5) };
+
+        var doomed = OverlaySessionPolicy.SelectForeignHosts(hosts, 5, s => users.GetValueOrDefault(s));
+
+        Assert.Equal(new[] { 100 }, doomed);
+    }
+
+    [Fact]
+    public void SelectForeignHostsKeepsEveryHostWhenTheConsoleHasNoUserOrNoSession()
+    {
+        var users = new System.Collections.Generic.Dictionary<int, string> { [2] = "steve" };
+        var hosts = new[] { (Pid: 100, Session: 2) };
+
+        Assert.Empty(OverlaySessionPolicy.SelectForeignHosts(hosts, 1, s => users.GetValueOrDefault(s)));
+        Assert.Empty(OverlaySessionPolicy.SelectForeignHosts(hosts, -1, s => users.GetValueOrDefault(s)));
+    }
 }

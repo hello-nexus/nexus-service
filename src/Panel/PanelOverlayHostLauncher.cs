@@ -94,7 +94,10 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
             if (!OperatingSystem.IsWindows()) return;
             // Only reaps. Whether a host is wanted at all is the supervisor's decision; starting one here
             // would spawn an overlay on every logon, even when nothing needs it.
-            if (!ReapForeignSessionHost()) return;
+            // The tray starts overlays too, and those are not tracked: stop any outside the console session as well.
+            var reaped = ReapForeignSessionHost();
+            reaped |= ReapUntrackedForeignHosts();
+            if (!reaped) return;
             Console.WriteLine("[overlay-host] console session changed; stopped the host in the previous session");
             HostReaped?.Invoke();
         }
@@ -141,6 +144,44 @@ public sealed class PanelOverlayHostLauncher : IOverlayHost
         catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] kill of previous-session host failed: {ex.Message}"); }
         try { proc.Dispose(); } catch { }
         return true;
+    }
+
+    /// <summary>
+    /// Stops every nexus-overlay outside the console session that belongs to a different user than the console's,
+    /// whoever spawned it. Left running it keeps contending for the panel streams of the user now at the console.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static bool ReapUntrackedForeignHosts()
+    {
+        var console = ConsoleSessionId();
+        if (console < 0) return false;
+        var procs = Process.GetProcessesByName("nexus-overlay");
+        try
+        {
+            var hosts = new List<(int Pid, int Session)>();
+            foreach (var p in procs)
+            {
+                try { if (!p.HasExited) hosts.Add((p.Id, p.SessionId)); }
+                catch { }
+            }
+            var doomed = OverlaySessionPolicy.SelectForeignHosts(hosts, console, session => ResolveSessionUsername((uint)session));
+            var any = false;
+            foreach (var p in procs)
+            {
+                if (!doomed.Contains(p.Id)) continue;
+                try
+                {
+                    p.Kill(entireProcessTree: true);
+                    any = true;
+                }
+                catch (Exception ex) { Console.Error.WriteLine($"[overlay-host] kill of host pid {p.Id} outside the console session failed: {ex.Message}"); }
+            }
+            return any;
+        }
+        finally
+        {
+            foreach (var p in procs) p.Dispose();
+        }
     }
 
     // Also true for an overlay this instance did not spawn: the tray starts one
