@@ -32,6 +32,9 @@ internal sealed class Slv3AirCapTrigger
         public readonly Queue<long> Echoed = new();
         public readonly Queue<long> Reverts = new();
         public bool Engaged;
+        // The last time a window did not fit the packet limit under the cap, and whether the link reset since the chain last spoke.
+        public long OversizeMs;
+        public bool SilentSinceReset;
         public long EngagedAtMs;
     }
 
@@ -54,6 +57,9 @@ internal sealed class Slv3AirCapTrigger
 
     /// <summary>The chain echoed a window upload.</summary>
     internal void NoteEcho(string mac, long nowMs) => Note(mac, nowMs, c => c.Echoed.Enqueue(nowMs));
+
+    /// <summary>The chain's window did not fit the packet limit under the cap and it streams live instead: it is being capped, so it is not released for sending no windows.</summary>
+    internal void NoteOversize(string mac, long nowMs) => Note(mac, nowMs, c => c.OversizeMs = nowMs);
 
     /// <summary>The chain dropped back to a bare effect index.</summary>
     internal void NoteRevert(string mac, long nowMs) => Note(mac, nowMs, c => c.Reverts.Enqueue(nowMs));
@@ -96,6 +102,8 @@ internal sealed class Slv3AirCapTrigger
                 c.Echoed.Clear();
                 c.Reverts.Clear();
                 c.EngagedAtMs = nowMs;
+                c.OversizeMs = 0;
+                c.SilentSinceReset = true;
             }
         }
     }
@@ -148,6 +156,7 @@ internal sealed class Slv3AirCapTrigger
                 _chains[mac] = c;
             }
             record(c);
+            c.SilentSinceReset = false;
             Trim(c.Sent, nowMs);
             Trim(c.Echoed, nowMs);
             Trim(c.Reverts, nowMs);
@@ -198,10 +207,17 @@ internal sealed class Slv3AirCapTrigger
             return null;
         }
         // A chain that sends hardly any window uploads for a full span (it went live, or idles) loads the air no more than a capped chain would and cannot show a rate, so the cap is not held for it.
+        // Its windows are refused under the cap, so it is capped and stays engaged; releasing it would only let the window fit, fail again and re-engage.
+        if (c.OversizeMs > 0 && nowMs - c.OversizeMs < SpanMs)
+        {
+            return null;
+        }
         if (sent < MinUploads)
         {
             c.Engaged = false;
-            return $"[slv3-air-cap] chain {mac} released: only {sent} window uploads in {SpanMs / 60_000} min, nothing left to cap";
+            return c.SilentSinceReset && sent == 0
+                ? $"[slv3-air-cap] chain {mac} released: not seen since the link reset"
+                : $"[slv3-air-cap] chain {mac} released: only {sent} window uploads in {SpanMs / 60_000} min, nothing left to cap";
         }
         if (rate < ReleaseEchoAtLeast)
         {

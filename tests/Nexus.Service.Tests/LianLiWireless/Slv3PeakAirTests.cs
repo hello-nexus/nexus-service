@@ -159,7 +159,7 @@ public partial class Slv3HubTests
         var lateGap = new TaskCompletionSource();
         hub.DelayAsync = async ms =>
         {
-            if (ms == 60)
+            if (ms == Slv3Hub.WindowLateGapMs)
             {
                 await lateGap.Task;
             }

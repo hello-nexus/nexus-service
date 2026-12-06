@@ -1124,6 +1124,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // The firmware's size cap is a property of the content, not a link fault: live frames carry the chain.
             st.RetryAtMs = UtcNowMs() + OversizeRetryMs;
             st.Failing = false;
+            if (_hub.EnforcePeakAir) _hub.NoteAirCapOversize(macHex);
             if (_oversizeLogged.Add(macHex))
             {
                 ServiceLog.Info($"[lianli-wireless-lighting-writer] {macHex} window does not fit the firmware size cap or the air-cap packet limit even at {st.UploadFrames / MaxDivisorFor(st.UploadFrames)} frames, streaming live");

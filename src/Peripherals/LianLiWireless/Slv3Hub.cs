@@ -686,8 +686,13 @@ public sealed partial class Slv3Hub : IDisposable
     // A window upload waits at most this long for room, then goes out and is counted as over the limit.
     private const int AirAdmitMaxWaitMs = 1500;
     private const int AirAdmitStepMs = 20;
+    // The longest an upload waits in all, queue time included, before it goes ahead like a timed-out one.
+    internal const int AirQueueMaxMs = 3000;
+    // Priority admissions in a row while an ordinary waiter queues; the next goes to the oldest ordinary one.
+    private const int AirPriorityRunMax = 2;
+    private int _priorityRun;
     // The most an overloaded queue spaces one timed-out upload behind the previous.
-    private const int AirOverSpacingMaxMs = 1000;
+    internal const int AirOverSpacingMaxMs = 1000;
     // A late pass over the budget waits this long at most, in steps, for the air to drain. The upload's first passes
     // have landed the window by then, and it is replaced well after this (the plan keeps at least a second of margin
     // past the next upload), so a pass still over budget after it is dropped.
@@ -799,6 +804,9 @@ public sealed partial class Slv3Hub : IDisposable
     {
         lock (_gateLock) return (_gateHeld, _gateWaiters.Count);
     }
+
+    /// <summary>A window did not fit the packet limit under the cap even at the smallest size: the chain is being capped, not idle.</summary>
+    internal void NoteAirCapOversize(string mac) => DeviceWatch.AirCap.NoteOversize(mac, _nowMs());
 
     /// <summary>Gives engaged chains their time-based release decision.</summary>
     internal void EvaluateAirCap() => DeviceWatch.AirCap.Tick(_nowMs());
@@ -4579,8 +4587,10 @@ public sealed partial class Slv3Hub : IDisposable
             // Not queued: no chain is engaged, or the plan cannot fit and keeps its windows alive instead. Its sends still count, and airOver reports any that go over.
             return null;
         }
+        var enqueuedMs = _nowMs();
         await AcquireGateAsync(priority).ConfigureAwait(false);
-        // The wait limit runs from reaching the head of the queue: the round plan paces requests, so time spent behind another upload is not overload.
+        // The head's wait limit runs from reaching the head, since the round plan paces requests and time behind another upload is not overload;
+        // the total limit runs from enqueue, so waits cannot stack without bound under sustained overload.
         var requestedMs = _nowMs();
         try
         {
@@ -4598,10 +4608,12 @@ public sealed partial class Slv3Hub : IDisposable
                         ? AirAdmitStepMs
                         : _air.WaitMs(now, reserve + _reservedAir, PeakAirPerSecond);
                     var waited = Math.Max(now - requestedMs, steps * AirAdmitStepMs);
-                    var timedOut = waitMs > 0 && waited >= AirAdmitMaxWaitMs;
+                    var sinceEnqueue = Math.Max(now - enqueuedMs, waited);
+                    var timedOut = waitMs > 0 && (waited >= AirAdmitMaxWaitMs || sinceEnqueue >= AirQueueMaxMs);
                     // Under overload the timed-out waiters leave one at a time, spaced by what the limit carries of the previous burst.
                     // The step count bounds it too, so a stopped clock cannot hold the upload.
-                    if (timedOut && now < _nextOverAdmitMs && steps * AirAdmitStepMs < AirAdmitMaxWaitMs + AirOverSpacingMaxMs)
+                    if (timedOut && now < _nextOverAdmitMs && steps * AirAdmitStepMs < AirAdmitMaxWaitMs + AirOverSpacingMaxMs
+                        && sinceEnqueue < AirQueueMaxMs + AirOverSpacingMaxMs)
                     {
                         waitMs = _nextOverAdmitMs - now;
                         timedOut = false;
@@ -4612,7 +4624,7 @@ public sealed partial class Slv3Hub : IDisposable
                         {
                             _nextOverAdmitMs = now + (long)Math.Ceiling(burst * 1000.0 / PeakAirPerSecond);
                         }
-                        _air.NoteWait(waited);
+                        _air.NoteWait(sinceEnqueue);
                         _reservedAir += reserve;
                         return new AirTicket { Left = reserve };
                     }
@@ -4628,7 +4640,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    // Priority waiters go ahead of ordinary ones, first come first served among themselves.
+    // Priority waiters go ahead of ordinary ones, first come first served among themselves, but cannot pass an ordinary waiter indefinitely (see ReleaseGate).
     private Task AcquireGateAsync(bool priority)
     {
         lock (_gateLock)
@@ -4669,9 +4681,21 @@ public sealed partial class Slv3Hub : IDisposable
         {
             if (_gateWaiters.Count > 0)
             {
-                var next = _gateWaiters.First!.Value.Source;
-                _gateWaiters.RemoveFirst();
-                next.SetResult();
+                var node = _gateWaiters.First!;
+                if (node.Value.Priority && _priorityRun >= AirPriorityRunMax)
+                {
+                    for (var at = node.Next; at is not null; at = at.Next)
+                    {
+                        if (!at.Value.Priority)
+                        {
+                            node = at;
+                            break;
+                        }
+                    }
+                }
+                _priorityRun = node.Value.Priority ? _priorityRun + 1 : 0;
+                _gateWaiters.Remove(node);
+                node.Value.Source.SetResult();
             }
             else
             {

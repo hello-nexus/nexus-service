@@ -43,7 +43,7 @@ public class Slv3AirCapTriggerTests
         var lines = new List<string>();
         var trigger = new Slv3AirCapTrigger { Log = lines.Add };
         var rng = new Random(11);
-        // Echo rates and revert rates of the five chains over the two hours: 0A8A, 2DEE, 2F86, A1C1 healthy and 8110 weak.
+        // Echo and revert rates of the bundle's chains: four healthy and one weak.
         var chains = new (string Mac, double Echo, double Reverts)[]
         {
             ("0A8A", 0.67, 0.38), ("2DEE", 0.73, 0.10), ("2F86", 0.67, 0.08), ("A1C1", 0.72, 0.18),
@@ -153,7 +153,7 @@ public class Slv3AirCapTriggerTests
         Assert.False(trigger.AnyEngaged);
         var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds, trigger.AnyEngaged);
         Assert.Equal(fps, 30 / plan.Stretch);
-        // The schedule is exactly what the plan before the cap computed: first passes over half of 200 per second.
+        // The schedule is exactly what the plan before the cap computed: first passes only against the old fixed budget.
         var airMs = (8.0 * chains + 0.47 * 2 * leds) * 1000 / 100;
         Assert.Equal(Math.Max(Math.Max(450, airMs), 150.0 * chains), plan.CycleMs, 3);
     }
@@ -163,7 +163,7 @@ public class Slv3AirCapTriggerTests
     {
         var healthy = new Slv3AirCapTrigger { Log = _ => { } };
         var now = 0L;
-        // One bad minute in three: an average a healthy chain has, in outages.
+        // Outages spread over a healthy chain's average.
         for (var cycle = 0; cycle < 40; cycle++)
         {
             Run(healthy, "0A8A", ref now, 1, 7, 0.0, 0.2, new Random(1));
@@ -173,7 +173,7 @@ public class Slv3AirCapTriggerTests
 
         var weak = new Slv3AirCapTrigger { Log = _ => { } };
         now = 0L;
-        // Seven bad minutes in ten: the span holds a mostly-dead stretch.
+        // A mostly-dead stretch inside every span.
         for (var cycle = 0; cycle < 6; cycle++)
         {
             Run(weak, "8110", ref now, 7, 7, 0.0, 0.5, new Random(1));
@@ -196,6 +196,36 @@ public class Slv3AirCapTriggerTests
     }
 
     [Fact]
+    public void A_chain_whose_windows_are_refused_under_the_cap_stays_engaged_instead_of_cycling()
+    {
+        var lines = new List<string>();
+        var trigger = EngagedTrigger(lines, out var now);
+        // The chain streams live because its window does not fit the packet limit: the writer reports it every retry.
+        for (var t = 0L; t < 3 * Slv3AirCapTrigger.SpanMs; t += 10_000)
+        {
+            trigger.NoteOversize("8110", now + t);
+            trigger.Tick(now + t);
+        }
+        Assert.True(trigger.AnyEngaged);
+        Assert.Single(lines);
+        // Once its windows fit again it is judged like any chain.
+        var later = now + 3 * Slv3AirCapTrigger.SpanMs;
+        trigger.Tick(later + Slv3AirCapTrigger.SpanMs + 1_000);
+        Assert.False(trigger.AnyEngaged);
+    }
+
+    [Fact]
+    public void An_engaged_chain_that_never_returned_after_a_link_reset_is_released_with_its_own_reason()
+    {
+        var lines = new List<string>();
+        var trigger = EngagedTrigger(lines, out var now);
+        trigger.Reset(now);
+        trigger.Tick(now + Slv3AirCapTrigger.SpanMs + 1_000);
+        Assert.False(trigger.AnyEngaged);
+        Assert.Contains("not seen since the link reset", lines[^1]);
+    }
+
+    [Fact]
     public void A_link_reset_keeps_engagement_and_restarts_the_clean_span_and_a_dropped_chain_logs_its_release()
     {
         var lines = new List<string>();
@@ -214,7 +244,7 @@ public class Slv3AirCapTriggerTests
 
 public partial class Slv3HubTests
 {
-    // The overload bundle's chains: LED counts of the four 132 and the one 174 chain.
+    // The overload bundle's chains: four of one size and one larger.
     private static readonly int[] BundleChainLeds = { 132, 132, 132, 132, 174 };
 
     private static byte[] RandomWindow(int leds, int frames, int seed)
@@ -232,8 +262,8 @@ public partial class Slv3HubTests
         return new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, provider, ticks ?? (() => 0));
     }
 
-    [Fact]
-    public async Task The_overload_bundle_replayed_through_the_writers_ladder_with_clustered_resends_never_exceeds_the_limit_or_times_out()
+    // The bundle's chains uploading through the writer's ladder under the cap, with clusters of forced re-uploads and the given payloads a second of traffic outside the uploads.
+    private static async Task<(List<(Slv3Hub.WindowUploadResult Result, long TookMs, int Packets, int Divisor)> Results, Slv3AirLedger.Stats Stats, (int Stretch, double CycleMs, int Frames, bool Feasible) Plan, List<string> Macs, Slv3Hub Hub)> ReplayBundleAsync(int backgroundPerSecond)
     {
         var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
         var macs = new List<string>();
@@ -278,7 +308,7 @@ public partial class Slv3HubTests
         {
             var chain = i % BundleChainLeds.Length;
             var round = i / BundleChainLeds.Length;
-            // Clusters of chains reverting together, as in the bundle: three chains at once in round 3, four in round 8.
+            // Clusters of chains reverting together, as in the bundle.
             var forced = (round == 3 && chain < 3) || (round == 8 && chain < 4);
             var seed = i * 10;
             uploads.Add(Task.Run(() => UploadAsync(chain, forced, seed)));
@@ -293,20 +323,24 @@ public partial class Slv3HubTests
                     {
                         break;
                     }
-                    // About 6 payloads a second of traffic outside the uploads.
                     while (nextBackgroundMs <= now)
                     {
                         hub.TryReadRfClock(out _, out _);
-                        nextBackgroundMs += 1000 / 6;
+                        nextBackgroundMs += 1000 / backgroundPerSecond;
                     }
                     clock.AdvanceMs(25);
                 }
                 await Task.Delay(1);
             }
         }
-        var results = await Task.WhenAll(uploads);
-        var stats = hub.TakeAirStats();
+        var results = (await Task.WhenAll(uploads)).ToList();
+        return (results, hub.TakeAirStats(), plan, macs, hub);
+    }
 
+    [Fact]
+    public async Task The_overload_bundle_replayed_through_the_writers_ladder_with_clustered_resends_never_exceeds_the_limit_or_times_out()
+    {
+        var (results, stats, plan, macs, hub) = await ReplayBundleAsync(backgroundPerSecond: 6);
         Assert.All(results, r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r.Result));
         Assert.All(results, r => Assert.True(r.Packets <= Slv3Hub.MaxWindowDataPackets, $"{r.Packets} data packets at divisor {r.Divisor}"));
         Assert.Equal(7, stats.Forced);
@@ -320,6 +354,71 @@ public partial class Slv3HubTests
         {
             Assert.Equal(0, hub.TakeLatePassCounts(mac).Skipped);
         }
+    }
+
+    [Fact]
+    public async Task Under_traffic_above_the_model_admission_hits_its_limit_but_every_wait_stays_bounded_and_no_window_runs_out()
+    {
+        // Far more traffic outside the uploads than the plan leaves room for: no upload ever finds the room it asks for.
+        var (results, stats, plan, _, _) = await ReplayBundleAsync(backgroundPerSecond: 70);
+        Assert.All(results, r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r.Result));
+        Assert.True(stats.Over > 0);
+        var longestWait = Slv3Hub.AirQueueMaxMs + BundleChainLeds.Length * Slv3Hub.AirOverSpacingMaxMs;
+        Assert.True(stats.WaitMaxMs <= longestWait, $"longest admission wait {stats.WaitMaxMs} ms");
+        var longest = results.Max(r => r.TookMs);
+        Assert.True(longest <= longestWait + 2_000, $"longest upload {longest} ms");
+        // The window outlasts the round and the slowest upload.
+        Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, longest) > 0, $"longest upload {longest} ms");
+    }
+
+    [Fact]
+    public async Task A_stream_of_forced_waiters_cannot_pass_an_ordinary_one_indefinitely()
+    {
+        var (hub, _, _, _, _, _) = CreateClockedHubCountingRxOpens();
+        hub.EnforcePeakAir = true;
+        var held = await hub.AwaitAirAsync(100, 60);
+        var order = new List<string>();
+        var tickets = new List<Slv3Hub.AirTicket?>();
+        Task Wait(string name, bool priority) => Task.Run(async () =>
+        {
+            var ticket = await hub.AwaitAirAsync(100, 60, priority);
+            lock (order)
+            {
+                order.Add(name);
+                tickets.Add(ticket);
+            }
+        });
+        async Task UntilAsync(Func<bool> condition)
+        {
+            for (var spins = 0; !condition() && spins < 2000; spins++)
+            {
+                await Task.Delay(1);
+            }
+            Assert.True(condition());
+        }
+        var all = new List<Task>();
+        // The first waiter holds the gate; an ordinary one queues, then a stream of forced ones.
+        all.Add(Wait("head", false));
+        await UntilAsync(() => hub.AirGateState().Held);
+        all.Add(Wait("ordinary", false));
+        await UntilAsync(() => hub.AirGateState().Queued == 1);
+        for (var i = 1; i <= 5; i++)
+        {
+            all.Add(Wait($"forced{i}", true));
+            await UntilAsync(() => hub.AirGateState().Queued == i + 1);
+        }
+        hub.ReleaseAir(held);
+        for (var i = 0; i < 7; i++)
+        {
+            await UntilAsync(() =>
+            {
+                lock (order) return order.Count > i;
+            });
+            hub.ReleaseAir(tickets[i]);
+        }
+        await Task.WhenAll(all);
+        // Two forced waiters pass it, then it goes, then the rest.
+        Assert.Equal(new[] { "head", "forced1", "forced2", "ordinary", "forced3", "forced4", "forced5" }, order);
     }
 
     [Fact]
@@ -394,7 +493,7 @@ public partial class Slv3HubTests
         writer.NotePlanned(110);
         writer.NotePlanned(110);
 
-        // No chain engaged: main's plan (15 fps for 2 chains / 220 LEDs), nothing enforced.
+        // No chain engaged: the plan before the cap, nothing enforced.
         writer.ApplyWindowPlan(clock.NowMs());
         Assert.False(hub.EnforcePeakAir);
         Assert.Equal(2, writer.PlanStretch);
@@ -403,7 +502,7 @@ public partial class Slv3HubTests
         var lateGap = new TaskCompletionSource();
         hub.DelayAsync = async ms =>
         {
-            if (ms == 60)
+            if (ms == Slv3Hub.WindowLateGapMs)
             {
                 await lateGap.Task;
             }
