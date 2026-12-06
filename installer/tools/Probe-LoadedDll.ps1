@@ -69,8 +69,8 @@ try {
     }
 
     Write-Host "target (loaded in pid $($holder.Id)): $Dll"
-    Probe "GENERIC_READ, share none" 0x80000000 0
-    Probe "GENERIC_READ|WRITE, share none" 0xC0000000 0
+    Probe "GENERIC_READ, share none" 2147483648 0
+    Probe "GENERIC_READ|WRITE, share none" 3221225472 0
     Probe "DELETE, share none" 0x00010000 0
     if ($cleanup) {
         if ([NxProbe]::DeleteFileW($Dll)) {
