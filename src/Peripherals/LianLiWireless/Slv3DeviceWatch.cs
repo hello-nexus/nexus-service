@@ -104,7 +104,7 @@ internal sealed class Slv3DeviceWatch
         return c;
     }
 
-    /// <summary>An upload carrying <paramref name="idxHex"/> was fully written to the TX. while the RX was in <paramref name="hearing"/>.</summary>
+    /// <summary>An upload carrying <paramref name="idxHex"/> was fully written to the TX, while the RX was in <paramref name="hearing"/>.</summary>
     internal void NoteSent(string mac, string idxHex, long nowMs, Action<string>? log = null, bool live = false, Slv3RxHearing hearing = Slv3RxHearing.Heard)
     {
         lock (_gate)
