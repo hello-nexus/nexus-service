@@ -1,0 +1,66 @@
+#if WINDOWS
+using System;
+using System.Runtime.Versioning;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Extensions.Hosting;
+using Nexus.Service.Helper;
+using Nexus.Service.Persistence;
+using Nexus.Service.Serialization;
+
+namespace Nexus.Service.Peripherals.Battery;
+
+/// <summary>Service side of the Xbox battery bridge: listens for the console helper's <c>battery.xbox</c> snapshots and hands them to <see cref="XboxBatteryIngest"/>.</summary>
+[SupportedOSPlatform("windows")]
+public sealed class WindowsXboxBatteryReceiver : IHostedService
+{
+    private readonly HelperRegistry _helper;
+    private readonly XboxBatteryIngest _ingest;
+    private readonly PeripheralBatteryLog _log;
+
+    public WindowsXboxBatteryReceiver(HelperRegistry helper, IConfigStore config, PeripheralBatteryStore store, PeripheralBatteryLog log)
+    {
+        _helper = helper;
+        _log = log;
+        _ingest = new XboxBatteryIngest(store, () => PeripheralBatteryService.IsEnabled(config), log);
+    }
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        _helper.ConsoleInboundEnvelope += OnEnvelope;
+        _helper.ConsoleHelperChanged += OnRoutedChanged;
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken)
+    {
+        _helper.ConsoleInboundEnvelope -= OnEnvelope;
+        _helper.ConsoleHelperChanged -= OnRoutedChanged;
+        _ingest.Clear();
+        return Task.CompletedTask;
+    }
+
+    private void OnRoutedChanged(HelperConnection? previous, HelperConnection? current) => _ingest.Clear();
+
+    private void OnEnvelope(HelperConnection _, HelperEnvelope env)
+    {
+        if (env.Type != XboxBatteryMapping.EnvelopeType || env.Payload is null)
+        {
+            return;
+        }
+        try
+        {
+            var payload = JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.XboxBatterySnapshotPayload);
+            if (payload is not null)
+            {
+                _ingest.Apply(payload);
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Write("xbox", $"snapshot decode failed: {ex.Message}");
+        }
+    }
+}
+#endif

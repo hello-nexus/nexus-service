@@ -676,6 +676,7 @@ public static class ProfileRoutes
                     if (monitoring.LiveDriveActivity.HasValue) s.Monitoring.LiveDriveActivity = monitoring.LiveDriveActivity.Value;
                     if (monitoring.HistoryRetentionDays.HasValue)
                         s.Monitoring.HistoryRetentionDays = Nexus.Service.Monitoring.History.MetricsHistory.NormalizeRetentionDays(monitoring.HistoryRetentionDays.Value);
+                    if (monitoring.PeripheralBatteries.HasValue) s.Monitoring.PeripheralBatteries = monitoring.PeripheralBatteries.Value;
                 }
                 if (body.Cooling is { } cooling)
                 {

@@ -12,7 +12,22 @@ public interface IHidEnumerator
     IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId);
 
     /// <summary>
-    /// <see cref="Find"/> for a rescan: reports every matching path (<c>Paths</c>) but reads details only for the
+    /// <see cref="Find(int, int)"/> narrowed to the interfaces whose path contains <paramref name="pathMarker"/> (such as a USB interface
+    /// number). The Windows enumerator applies the marker before opening anything, so the device's other interfaces are not touched.
+    /// </summary>
+    IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId, string pathMarker)
+    {
+        var all = Find(vendorId, productId);
+        var matched = new List<HidDeviceInfo>(all.Count);
+        foreach (var i in all)
+        {
+            if (i.Path.Contains(pathMarker, System.StringComparison.OrdinalIgnoreCase)) matched.Add(i);
+        }
+        return matched;
+    }
+
+    /// <summary>
+    /// <see cref="Find(int, int)"/> for a rescan: reports every matching path (<c>Paths</c>) but reads details only for the
     /// ones not in <paramref name="knownPaths"/> (<c>Fresh</c>), so a live controller is not reopened just to prove it is still there.
     /// The default reads everything.
     /// </summary>
