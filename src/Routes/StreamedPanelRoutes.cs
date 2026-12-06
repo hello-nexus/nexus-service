@@ -32,9 +32,7 @@ public static class StreamedPanelRoutes
         {
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
-            // An overlay outside the console session gets nothing to host, so it stands down instead of starting and being refused.
-            var response = OverlayPeer.MayOwnStream(ctx, out _) ? coordinator.GetAssignments() : new StreamAssignmentsResponse();
-            return Results.Json(response, AppJsonContext.Default.StreamAssignmentsResponse);
+            return Results.Json(coordinator.GetAssignments(), AppJsonContext.Default.StreamAssignmentsResponse);
         });
 
         // One long-lived chunked POST per stream session carrying framed
