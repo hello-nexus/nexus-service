@@ -49,6 +49,9 @@ an OTA: full hashes; later starts: existence and size of `wwwroot` and the root
 binaries) and reinstalls from the staged installer, at most twice per version,
 when files are missing. Local and CI builds both go through this script, so both
 include it. A build without a manifest (dev builds, `wwwroot-dev`) skips the check.
+Known limitation: a lab direct publish over an install with a pending or attempted
+update marker can record a damage state that a stale or missing manifest never clears;
+release installs cannot hit it (reinstalling clears it).
 
 Output: `installer\output\Nexus-Setup.exe` plus a `SHA256SUMS` next to it,
 with copies of both dropped at `%USERPROFILE%\nexus\`.

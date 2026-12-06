@@ -282,8 +282,10 @@ Remove-Item $manifestPath -Force -ErrorAction SilentlyContinue
 # Nexus.exe is a GUI-subsystem exe, so a plain call does not wait and leaves $LASTEXITCODE stale.
 # Start-Process -Wait -PassThru gives the real exit code; the console output of a GUI exe is
 # lost, so the failure text comes back through the error file named as the last argument.
+# A trailing backslash before the closing quote would escape it, so trim it.
+$manifestDir = $PublishDir.TrimEnd('\', '/')
 $manifestProc = Start-Process -FilePath (Join-Path $PublishDir "Nexus.exe") `
-    -ArgumentList @("--write-install-manifest", "`"$PublishDir`"", "`"$manifestErr`"") `
+    -ArgumentList @("--write-install-manifest", "`"$manifestDir`"", "`"$manifestErr`"") `
     -Wait -PassThru -NoNewWindow
 if ($manifestProc.ExitCode -ne 0 -or -not (Test-Path $manifestPath)) {
     $detail = if (Test-Path $manifestErr) { Get-Content $manifestErr -Raw } else { "no error file written" }

@@ -398,9 +398,15 @@ public sealed class UpdateService : BackgroundService
         _installDamage = InstallDamageStore.Default.Read();
 
         var marker = StagedInstallMarkerStore.Read();
-        if (marker is null)
+        // Every start gets one integrity pass. The marker paths that install or retry verify on
+        // their own below; the rest (no marker, a dev build, a staged update still waiting) would
+        // otherwise never re-check, and a damage state could not clear after a manual reinstall.
+        if (!MarkerPathVerifiesInstall(marker, BuildInfo.Version))
         {
             RoutineIntegrityCheck();
+        }
+        if (marker is null)
+        {
             return;
         }
 
@@ -576,16 +582,18 @@ public sealed class UpdateService : BackgroundService
 
         if (v.Status != InstallVerificationStatus.Failed)
         {
+            if (v.Status == InstallVerificationStatus.Ok)
+            {
+                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: verified {v.FilesChecked} files");
+                ClearInstallDamage();
+            }
+            else if (versionAdvanced)
+            {
+                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: no install manifest; skipping check");
+            }
             if (versionAdvanced)
             {
-                Console.Error.WriteLine(v.Status == InstallVerificationStatus.Ok
-                    ? $"{IntegrityLog} {marker.Version}: verified {v.FilesChecked} files"
-                    : $"{IntegrityLog} {marker.Version}: no install manifest; skipping check");
                 attempts.Clear();
-                if (v.Status == InstallVerificationStatus.Ok)
-                {
-                    ClearInstallDamage();
-                }
             }
             return true;
         }
@@ -908,6 +916,14 @@ public sealed class UpdateService : BackgroundService
     /// channel switch may target an older version, so it needs the exact version;
     /// a normal update succeeds at or beyond its target.
     /// </summary>
+    /// <summary>True when startup handling of this marker runs its own full verification (a finished or attempted install), so the routine pass would be redundant.</summary>
+    internal static bool MarkerPathVerifiesInstall(StagedInstallMarker? marker, string buildVersion) =>
+        marker is not null
+        && !DropsMarkerSilently(marker, buildVersion)
+        && (InstallSucceeded(marker, buildVersion)
+            || marker.State != StagedInstallMarkerStore.StatePending
+            || marker.ExactVersion);
+
     /// <summary>True on a dev-stamped build when the marker names a version other than the running one.</summary>
     internal static bool DropsMarkerSilently(StagedInstallMarker marker, string buildVersion) =>
         buildVersion.Contains("-dev", StringComparison.OrdinalIgnoreCase)

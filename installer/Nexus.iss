@@ -1136,10 +1136,13 @@ end;
 // be deleted by Inno, which after its retries shows Abort/Retry/Ignore; OTA passes
 // /SUPPRESSMSGBOXES, which answers Abort and rolls back the whole update. Such a file
 // is the only one touched here:
-//   - probe with an exclusive read open (share mode none). It fails for a mapped image
-//     and for any other open handle, exactly the files Inno's delete cannot take.
-//   - a read-only attribute blocks DeleteFile but not that probe, so it is cleared
-//     first; only the attribute changes, not the file's content.
+//   - probe with an exclusive read/write open (share mode none); nothing is written.
+//     Write access is what makes it fail for an image-mapped file with no open handle
+//     (a loaded DLL), as well as for any other open handle: exactly the files Inno's
+//     delete cannot take. A read-only attribute would fail the probe for an unheld file
+//     and DeleteFile alike, so it is cleared first; only the attribute changes, not the
+//     file's content. installer\tools\Probe-LoadedDll.ps1 checks these flags against a
+//     loaded DLL.
 //   - on a held file, try a delete, then rename it aside; SweepStaleFiles reaps it.
 //   - if neither works, log it and let Inno take its normal course.
 // A renamed-aside file leaves its name absent until Inno writes the new one; the
@@ -1152,8 +1155,8 @@ begin
   // FILE_ATTRIBUTE_READONLY
   if (Attrs <> $FFFFFFFF) and ((Attrs and 1) <> 0) then
     NxSetFileAttributes(Target, Attrs - 1);
-  // GENERIC_READ, no sharing, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
-  H := NxCreateFile(Target, $80000000, 0, 0, 3, $80, 0);
+  // GENERIC_READ or GENERIC_WRITE, no sharing, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
+  H := NxCreateFile(Target, $C0000000, 0, 0, 3, $80, 0);
   Result := H = $FFFFFFFF;
   if not Result then
     NxCloseHandle(H);

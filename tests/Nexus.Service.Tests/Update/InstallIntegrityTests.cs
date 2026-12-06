@@ -342,4 +342,21 @@ public sealed class InstallIntegrityTests : IDisposable
         File.WriteAllText(Path.Combine(_dir, InstallDamageStore.FileName), "{broken");
         Assert.NotNull(store.Read());
     }
+
+    [Theory]
+    [InlineData(null, "3.1.13", false)]                 // no marker: the routine pass runs
+    [InlineData("3.1.14:pending", "3.1.13", false)]     // staged update waiting (notify/download): routine pass runs
+    [InlineData("3.1.14:pending", "3.1.14", true)]      // install finished: verified on its own path
+    [InlineData("3.1.14:attempted", "3.1.13", true)]    // attempted, not advanced: verified on its own path
+    [InlineData("3.1.14:pending", "3.1.13-dev", false)] // dev build drops the marker: routine pass runs
+    public void MarkerPathVerifiesInstall_runs_the_routine_pass_unless_the_marker_path_verifies(string? marker, string running, bool expected)
+    {
+        StagedInstallMarker? m = null;
+        if (marker is not null)
+        {
+            var parts = marker.Split(':');
+            m = new StagedInstallMarker { Version = parts[0], State = parts[1] };
+        }
+        Assert.Equal(expected, UpdateService.MarkerPathVerifiesInstall(m, running));
+    }
 }
