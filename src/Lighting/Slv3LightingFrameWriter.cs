@@ -831,7 +831,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // round is clamped to what the window allows) and let the uploads run over the limit, which the health line counts.
         if (frames > WindowFrames && WindowMarginMs(stretch, frames, cycleMs + slotMs, uploadMs) < MinPlanMarginMs)
         {
-            return (stretch, WindowMarginMs(stretch, frames, slotMs, uploadMs) - MinPlanMarginMs, frames, false);
+            // Never shorter than the least the renders allow, whatever the slot: an upload that fits no spacing at all must not turn the request period negative.
+            return (stretch, Math.Max(WindowMarginMs(stretch, frames, slotMs, uploadMs) - MinPlanMarginMs, MinRenderPeriodMs * chains), frames, false);
         }
         return (stretch, cycleMs, frames, true);
     }
@@ -886,6 +887,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // An infeasible plan clamps its round to what the window outlasts and does not budget an admission wait, so its uploads go
         // straight out (counted over the limit) instead of queueing past the point their windows would run out.
         _hub.EnforcePeakAir = capped && feasible;
+        if (capped && feasible) _hub.AirCycleMs = cycleMs;
         // Only an engagement change resets what the plan learned; a feasibility flip near the edge changes admission but nothing else.
         var capChanged = capped != _planCapped;
         _windowRequestPeriodMs = cycleMs / _planChains;

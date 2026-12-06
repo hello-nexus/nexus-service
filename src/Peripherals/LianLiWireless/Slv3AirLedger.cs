@@ -2,7 +2,7 @@ namespace Nexus.Service.Peripherals.LianLiWireless;
 
 /// <summary>
 /// Every RF payload the host hands to the TX, as sliding counts over <see cref="WindowMs"/>: all of them, those written by
-/// admitted window uploads (what admission paces), the rest (outside traffic) and the live pushes among it. One instance per hub,
+/// admitted window uploads and live pushes under the cap (what admission paces) and the rest (outside traffic). One instance per hub,
 /// guarded by the hub lock. The peaks seen since the last <see cref="TakeStats"/> are exact (updated on every add).
 /// </summary>
 internal sealed class Slv3AirLedger
@@ -53,7 +53,6 @@ internal sealed class Slv3AirLedger
     private readonly Sliding _all = new();
     private readonly Sliding _admitted = new();
     private readonly Sliding _outside = new();
-    private readonly Sliding _live = new();
     private readonly int _limit;
     private int _over;
     private int _forced;
@@ -92,10 +91,6 @@ internal sealed class Slv3AirLedger
         else
         {
             _outside.Add(nowMs, count);
-            if (upload)
-            {
-                _live.Add(nowMs, count);
-            }
         }
         if (_all.Sum > _limit)
         {
@@ -107,13 +102,6 @@ internal sealed class Slv3AirLedger
     {
         _all.Expire(nowMs);
         return _all.Sum;
-    }
-
-    /// <summary>Live pushes in the last window.</summary>
-    public int LiveRecent(long nowMs)
-    {
-        _live.Expire(nowMs);
-        return _live.Sum;
     }
 
     /// <summary>The admitted payloads still inside the window, with the times they were written.</summary>

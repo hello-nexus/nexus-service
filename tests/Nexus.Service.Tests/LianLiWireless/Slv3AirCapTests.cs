@@ -406,7 +406,20 @@ public partial class Slv3HubTests
                 lock (clock) clock.AdvanceMs(2);
             }
         };
+        // A few uploads first: the hub takes the pace of writes from measured uploads and only trusts it from the third on.
+        hub.DelayAsync = ms =>
+        {
+            lock (clock) clock.AdvanceMs(ms);
+            return Task.CompletedTask;
+        };
+        var warm = RandomWindow(40, 30, 99);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.Equal(Slv3Hub.WindowUploadResult.Sent, hub.SendRgbWindowResultAsync(macs[0], warm, 40, 30, 53, 100).GetAwaiter().GetResult());
+        }
+        lock (clock) clock.AdvanceMs(2 * Slv3AirLedger.WindowMs);
         hub.TakeAirStats();
+        hub.TakeLatePassCounts(macs[0]);
         return (hub, clock, macs);
     }
 
@@ -727,7 +740,7 @@ public partial class Slv3HubTests
     [Fact]
     public void A_burst_that_lands_earlier_than_modelled_cannot_share_a_window_the_admission_check_kept_it_out_of()
     {
-        // 80 payloads written at time 0, then an unwritten burst of 86 planned just past one window later.
+        // Payloads already written, then an unwritten burst planned just past one window later (plus the allowance).
         var plannedAt = Slv3AirLedger.WindowMs + Slv3Hub.AirJitterMs;
         var asPoints = new List<(double Lo, double Hi, int Count)> { (0, 0, 80), (plannedAt, plannedAt, 86) };
         // Taken at its planned time alone it looks safe, which is the gap a one-sided allowance leaves.
@@ -804,31 +817,289 @@ public partial class Slv3HubTests
         Assert.Equal(0, stats.Over);
     }
 
-    [Fact]
-    public void Under_the_cap_live_pushes_share_a_small_part_of_the_headroom_and_without_it_they_all_go()
+    private static Nexus.Service.Peripherals.Hyte.Np50.RgbColor[] LiveFrame(int leds)
     {
-        var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
+        var frame = new Nexus.Service.Peripherals.Hyte.Np50.RgbColor[leds];
+        for (var i = 0; i < leds; i++)
+        {
+            frame[i] = new Nexus.Service.Peripherals.Hyte.Np50.RgbColor((byte)i, (byte)(i * 3), 7);
+        }
+        return frame;
+    }
+
+    [Fact]
+    public void Live_pushes_go_freely_while_the_air_has_room_and_without_the_cap_they_all_go()
+    {
+        var (hub, clock, macs) = CreateAirHub(1);
+        var leds = LiveFrame(132);
+        hub.EnforcePeakAir = false;
+        for (var i = 0; i < 4; i++)
+        {
+            Assert.True(hub.SendRgbFrame(macs[0], leds, 100, 53, out _));
+            lock (clock) clock.AdvanceMs(50);
+        }
+        hub.EnforcePeakAir = true;
+        // Nothing else is on the air: pushes keep going at the writer's pace, not one per window.
+        for (var i = 0; i < 6; i++)
+        {
+            Assert.True(hub.SendRgbFrame(macs[0], leds, 100, 53, out _));
+            lock (clock) clock.AdvanceMs(100);
+        }
+    }
+
+    [Fact]
+    public async Task A_live_push_never_pushes_an_uploads_window_over_the_bound_and_goes_in_the_room_the_uploads_leave()
+    {
+        var (hub, clock, macs) = CreateAirHub(2);
+        var stepped = new SteppedClock(hub, clock);
+        var leds = LiveFrame(132);
+        var upload = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[0], LimitWindow(5), 132, 21, 53, 100));
+        await stepped.SettleAsync();
+        // The upload holds nearly the whole budget of the window it is in: a push does not go, and does not wait either.
+        Assert.False(hub.SendRgbFrame(macs[1], leds, 100, 53, out _));
+        await stepped.RunUntilIdleAsync(10_000);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await upload);
+        // A window later there is room again.
+        await stepped.RunToAsync(stepped.Now + 2 * Slv3AirLedger.WindowMs);
+        Assert.True(hub.SendRgbFrame(macs[1], leds, 100, 53, out _));
+        var stats = hub.TakeAirStats();
+        Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
+    }
+
+    [Fact]
+    public async Task Live_pushes_tried_every_so_often_beside_the_planned_round_stay_inside_the_bound_and_are_not_starved()
+    {
+        var (hub, clock, macs) = CreateAirHub(BundleChainLeds.Length);
+        var stepped = new SteppedClock(hub, clock);
+        var writer = CreateWriterFor(hub);
+        var plan = Slv3LightingFrameWriter.WindowPlan(BundleChainLeds.Length, BundleChainLeds.Sum(), capped: true, BundleChainLeds, hub.WindowPayloadMs);
+        var spacing = (long)(plan.CycleMs / BundleChainLeds.Length);
+        var cycle = (long)plan.CycleMs;
+        var start = stepped.Now;
+        var full = BundleChainLeds.Select((l, i) => RandomWindow(l, Slv3LightingFrameWriter.LongWindowFrames, 40 + i)).ToArray();
+        const int Cycles = 3;
+        var uploads = new List<Task<Slv3Hub.WindowUploadResult>>();
+        for (var c = 0; c < Cycles; c++)
+        {
+            for (var chain = 0; chain < BundleChainLeds.Length; chain++)
+            {
+                var thisChain = chain;
+                stepped.At(start + c * cycle + chain * spacing, () => uploads.Add(stepped.Start(async () =>
+                {
+                    var st = new Slv3LightingFrameWriter.ChainRolling();
+                    await writer.UploadWindowAsync(macs[thisChain], st, full[thisChain], BundleChainLeds[thisChain], 1000, 1, 53 * 6, windowId: thisChain, frames: Slv3LightingFrameWriter.LongWindowFrames);
+                    return st.UploadResult;
+                })));
+            }
+        }
+        // A chain stuck on live frames: the writer tries one every 250 ms.
+        var leds = LiveFrame(132);
+        var tried = 0;
+        var went = 0;
+        void TryLive()
+        {
+            tried++;
+            if (hub.SendRgbFrame(macs[0], leds, 100, 53, out _))
+            {
+                went++;
+            }
+            stepped.At(stepped.Now + 250, TryLive);
+        }
+        stepped.At(start + 250, TryLive);
+        await stepped.RunToAsync(start + Cycles * cycle);
+        await stepped.RunUntilIdleAsync(60_000);
+        var stats = hub.TakeAirStats();
+        Assert.All(await Task.WhenAll(uploads), r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r));
+        // Live payloads count with the uploads' in the window admission paces, and the two together never went over the budget.
+        Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
+        Assert.Equal(0, stats.Over);
+        // The spare slot and the gaps between uploads leave room: pushes go, though far from every try, and no upload was starved by them.
+        Assert.True(went > 0, "no live push went");
+        Assert.True(went < tried);
+        Console.WriteLine($"live pushes: {went} of {tried} tries over {Cycles} cycles of {cycle} ms");
+    }
+
+    [Fact]
+    public async Task A_capped_waiter_is_not_stranded_when_the_cap_turns_off_under_it_and_the_chain_keeps_uploading()
+    {
+        var (hub, clock, macs) = CreateAirHub(2);
+        var stepped = new SteppedClock(hub, clock);
+        var first = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[0], LimitWindow(1), 132, 21, 53, 100));
+        await stepped.SettleAsync();
+        var waiting = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[1], LimitWindow(2), 132, 21, 53, 100));
+        await stepped.SettleAsync();
+        Assert.Equal(1, hub.AirQueued());
+        // The plan turns the cap off (it can no longer fit): the waiter leaves admission and goes out uncapped, promptly.
+        hub.EnforcePeakAir = false;
+        await stepped.RunToAsync(stepped.Now + 3_000);
+        Assert.True(waiting.IsCompleted, "the waiter was not released");
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await waiting);
+        Assert.Equal(0, hub.AirQueued());
+        await stepped.RunUntilIdleAsync(10_000);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await first);
+        Assert.Equal(0, hub.UncappedWindowUploads);
+        // The chain keeps uploading, and once the cap is back on the next upload is admitted fresh.
+        var uncappedAgain = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[1], LimitWindow(3), 132, 21, 53, 100));
+        await stepped.RunUntilIdleAsync(10_000);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await uncappedAgain);
+        hub.EnforcePeakAir = true;
+        var after = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[1], LimitWindow(4), 132, 21, 53, 100));
+        await stepped.RunUntilIdleAsync(10_000);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await after);
+        Assert.Equal(0, hub.UncappedWindowUploads);
+    }
+
+    [Fact]
+    public async Task An_uncapped_upload_is_counted_from_the_cap_decision_so_a_flip_mid_burst_cannot_let_a_capped_one_land_on_it()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        var macs = new List<string>();
+        for (var i = 0; i < 2; i++)
+        {
+            var mac = new byte[] { 0x11, 0x22, 0x33, 0x44, 0x55, (byte)(0x60 + i) };
+            net.Fans.Add(new SimulatedFan { Mac = mac, MasterMac = net.MasterMac, RxType = 3 });
+            macs.Add(Convert.ToHexString(mac));
+        }
+        Assert.True(hub.DriveTick());
+        hub.TakeAirStats();
+        var stepped = new SteppedClock(hub, clock);
+        var flipped = false;
+        // The cap flips on in the middle of the first upload's burst, after it decided it was uncapped.
+        tx.OnSend = frame =>
+        {
+            if (!flipped && frame.Length > 5 && frame[0] == Slv3Protocol.UsbSendRf && frame[5] == Slv3Protocol.RfRgbSync)
+            {
+                flipped = true;
+                hub.EnforcePeakAir = true;
+            }
+            if (frame.Length > 1 && frame[0] == Slv3Protocol.UsbSendRf && frame[1] == 0)
+            {
+                lock (clock) clock.AdvanceMs(2);
+            }
+        };
+        var uncapped = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[0], LimitWindow(1), 132, 21, 53, 100));
+        await stepped.SettleAsync();
+        Assert.True(flipped);
+        Assert.Equal(1, hub.UncappedWindowUploads);
+        var capped = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[1], LimitWindow(2), 132, 21, 53, 100));
+        await stepped.SettleAsync();
+        Assert.Equal(1, hub.AirQueued());
+        await stepped.RunUntilIdleAsync(60_000);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await uncapped);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await capped);
+        var stats = hub.TakeAirStats();
+        Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
+        Assert.Equal(0, hub.UncappedWindowUploads);
+    }
+
+    [Fact]
+    public async Task An_uncapped_upload_that_ends_early_is_not_left_counted()
+    {
+        var (hub, _, _, _, _, _) = CreateClockedHubCountingRxOpens();
+        hub.EnforcePeakAir = false;
+        // A chain the hub does not know: the upload ends before any air traffic.
+        Assert.Equal(Slv3Hub.WindowUploadResult.Failed, await hub.SendRgbWindowResultAsync("0000000000FF", LimitWindow(1), 132, 21, 53, 100));
+        Assert.Equal(0, hub.UncappedWindowUploads);
+    }
+
+    [Fact]
+    public async Task A_slow_first_upload_does_not_set_the_pace_until_enough_uploads_were_measured()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
         Assert.True(hub.DriveTick());
         var mac = Convert.ToHexString(FanMac);
-        var leds = new Nexus.Service.Peripherals.Hyte.Np50.RgbColor[132];
-        for (var i = 0; i < leds.Length; i++)
+        var cold = true;
+        tx.OnSend = frame =>
         {
-            leds[i] = new Nexus.Service.Peripherals.Hyte.Np50.RgbColor((byte)i, (byte)(i * 3), 7);
-        }
-        // Not capped: every push goes, as before the cap existed.
-        for (var i = 0; i < 4; i++)
+            if (frame.Length > 1 && frame[0] == Slv3Protocol.UsbSendRf && frame[1] == 0)
+            {
+                lock (clock) clock.AdvanceMs(cold ? 20 : 2);
+            }
+        };
+        hub.DelayAsync = ms =>
         {
-            Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
-            lock (clock) clock.AdvanceMs(50);
+            lock (clock) clock.AdvanceMs(ms);
+            return Task.CompletedTask;
+        };
+        var frames = RandomWindow(40, 30, 5);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
+        cold = false;
+        Assert.Equal(0, hub.WindowPayloadMs);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
+        Assert.Equal(0, hub.WindowPayloadMs);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
+        // Three measured: the median is the steady pace, not the cold one.
+        Assert.InRange(hub.WindowPayloadMs, 1.9, 2.1);
+    }
+
+    [Fact]
+    public async Task A_forced_upload_that_waited_a_full_cycle_takes_the_next_planned_turn_even_under_a_steady_stream_of_planned_ones()
+    {
+        var (hub, clock, macs) = CreateAirHub(3);
+        hub.AirCycleMs = 3_000;
+        var stepped = new SteppedClock(hub, clock);
+        var start = stepped.Now;
+        var holder = stepped.Start(() => hub.SendRgbWindowResultAsync(macs[0], LimitWindow(1), 132, 21, 53, 100));
+        await stepped.SettleAsync();
+        var forced = stepped.Start(async () =>
+        {
+            await hub.SendRgbWindowResultAsync(macs[1], LimitWindow(2), 132, 21, 53, 100, priorityLatePasses: true);
+            return stepped.Now - start;
+        });
+        await stepped.SettleAsync();
+        Assert.Equal(1, hub.AirQueued());
+        // Planned uploads keep arriving faster than they are served.
+        var plannedDone = new List<long>();
+        const int Planned = 24;
+        for (var i = 0; i < Planned; i++)
+        {
+            var seed = 10 + i;
+            stepped.At(start + 100 + i * 600, () => stepped.Start(async () =>
+            {
+                await hub.SendRgbWindowResultAsync(macs[2], LimitWindow(seed), 132, 21, 53, 100);
+                lock (plannedDone) plannedDone.Add(stepped.Now - start);
+                return 0;
+            }));
         }
-        lock (clock) clock.AdvanceMs(Slv3AirLedger.WindowMs + 1);
-        hub.EnforcePeakAir = true;
-        // Capped: one push takes the window; the next within it waits.
-        Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
-        lock (clock) clock.AdvanceMs(50);
-        Assert.False(hub.SendRgbFrame(mac, leds, 100, 53, out _));
-        lock (clock) clock.AdvanceMs(Slv3AirLedger.WindowMs + 1);
-        Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+        await stepped.RunToAsync(start + 100 + Planned * 600);
+        await stepped.RunUntilIdleAsync(120_000);
+        await holder;
+        var forcedDoneMs = await forced;
+        // It waited its cycle, then took the next planned turn: about a cycle plus a few uploads, not behind the whole stream.
+        Assert.True(forcedDoneMs <= 3_000 + 4 * 1_105 + 1_000, $"forced upload done after {forcedDoneMs} ms");
+        Assert.True(plannedDone.Count(d => d > forcedDoneMs) >= 5, "planned uploads after it");
+        var stats = hub.TakeAirStats();
+        Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(10)]
+    [InlineData(40)]
+    public void Pair_spacing_is_the_least_that_fits_at_any_pace(double payloadMs)
+    {
+        var burst = Slv3Hub.WindowHeaderRepeats + Slv3Hub.WindowDataPasses * Slv3Hub.MaxWindowDataPackets;
+        var owed = Slv3Hub.WindowLatePasses * Slv3Hub.MaxWindowDataPackets;
+        var spacing = Slv3AirSchedule.PairSpacingMs(burst, owed, payloadMs, Slv3Hub.WindowLatePasses, Slv3Hub.WindowLateGapMs, Slv3Hub.UploadAirBudget, Slv3Hub.AirJitterMs);
+        bool FitsAt(double at)
+        {
+            var items = new List<(double Lo, double Hi, int Count)>();
+            for (var k = 0; k < burst + owed; k++)
+            {
+                var offset = Slv3AirSchedule.OffsetMs(k, burst, owed, payloadMs, Slv3Hub.WindowLatePasses, Slv3Hub.WindowLateGapMs);
+                items.Add((offset - Slv3Hub.AirJitterMs, offset + Slv3Hub.AirJitterMs, 1));
+                items.Add((at + offset - Slv3Hub.AirJitterMs, at + offset + Slv3Hub.AirJitterMs, 1));
+            }
+            return Slv3AirSchedule.Fits(items, Slv3Hub.UploadAirBudget);
+        }
+        Assert.True(spacing < Slv3AirSchedule.Unfit);
+        Assert.True(FitsAt(spacing));
+        if (spacing > 10)
+        {
+            Assert.False(FitsAt(spacing - 10));
+        }
     }
 }

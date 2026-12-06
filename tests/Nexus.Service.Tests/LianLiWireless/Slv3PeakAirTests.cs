@@ -36,10 +36,9 @@ public class Slv3AirLedgerTests
     {
         var ledger = new Slv3AirLedger();
         ledger.Add(0, 50, upload: true, admitted: true);
-        // Live pushes are uploads that were not admitted; control traffic is neither.
+        // Live pushes without the cap are uploads that were not admitted; control traffic is neither: both are outside traffic.
         ledger.Add(100, 6, upload: true);
         ledger.Add(200, 4);
-        Assert.Equal(6, ledger.LiveRecent(200));
         var stats = ledger.TakeStats(200);
         Assert.Equal(60, stats.Peak);
         Assert.Equal(50, stats.AdmittedPeak);

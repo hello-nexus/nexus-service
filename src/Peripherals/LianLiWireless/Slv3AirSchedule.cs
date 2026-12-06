@@ -52,6 +52,9 @@ internal static class Slv3AirSchedule
         return true;
     }
 
+    /// <summary>The spacing reported when no spacing within the search bound lets a follower fit.</summary>
+    internal const double Unfit = 1_000_000;
+
     private static readonly Dictionary<(int Burst, int Owed, long PayloadUs, long JitterMs), double> SlotCache = new();
 
     /// <summary>
@@ -86,22 +89,45 @@ internal static class Slv3AirSchedule
             }
             return Fits(items, budget, events);
         }
-        // Moving the follower later never adds overlap, so the least fitting spacing is found by halving.
-        var low = 0.0;
-        var high = 4.0 * Slv3AirLedger.WindowMs;
-        while (high - low > 5)
+        // Moving the follower later does not add overlap while the span and allowance stay under about two windows, so halving finds the least
+        // fitting spacing. Past that the answer is checked, and found by a scan when halving missed it; no spacing up to the bound means the
+        // upload does not fit at any pace the plan could use, which the very large result tells the plan.
+        var bound = 4.0 * Slv3AirLedger.WindowMs;
+        double found;
+        if (!FitsAt(bound))
         {
-            var mid = (low + high) / 2;
-            if (FitsAt(mid))
+            found = Unfit;
+        }
+        else
+        {
+            var low = 0.0;
+            var high = bound;
+            while (high - low > 5)
             {
-                high = mid;
+                var mid = (low + high) / 2;
+                if (FitsAt(mid))
+                {
+                    high = mid;
+                }
+                else
+                {
+                    low = mid;
+                }
             }
-            else
+            found = Math.Ceiling(high / 5) * 5;
+            if (!FitsAt(found))
             {
-                low = mid;
+                found = Unfit;
+                for (var spacing = 0.0; spacing <= bound; spacing += 5)
+                {
+                    if (FitsAt(spacing))
+                    {
+                        found = spacing;
+                        break;
+                    }
+                }
             }
         }
-        var found = Math.Ceiling(high / 5) * 5;
         lock (SlotCache) SlotCache[key] = found;
         return found;
     }

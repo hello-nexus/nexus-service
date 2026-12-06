@@ -676,8 +676,6 @@ public sealed partial class Slv3Hub : IDisposable
     internal const int NonWindowAirPerSecond = 15;
     // What one upload (headers, both data passes, both late passes) may cost, so it fits next to the headroom in one window.
     internal const int UploadAirBudget = PeakAirPerSecond - NonWindowAirPerSecond;
-    // The share of the headroom live pushes may use under the cap; the rest is for control traffic.
-    internal const int LiveAirBudget = NonWindowAirPerSecond / 2;
     // The most data packets a window may carry under the air cap; a larger one is refused like a firmware-size overflow so the divisor ladder shortens it.
     internal const int MaxWindowDataPackets = (UploadAirBudget - WindowHeaderRepeats) / (WindowDataPasses + WindowLatePasses);
     // Compressed bytes the packet limit allows.
@@ -689,8 +687,11 @@ public sealed partial class Slv3Hub : IDisposable
     private const int AirAdmitStepMs = 20;
     // A queue head that saw no air activity at all for this long goes ahead and logs it: the clock or the air is stuck. A busy queue never reaches it.
     internal const int AirStuckGuardMs = 30_000;
-    // A forced upload kept out by planned ones this long is logged once, with counts; it keeps waiting, since going ahead would break the bound.
+    // A forced upload kept out by planned ones this long is logged once, with counts: it is promoted after a cycle, so this means even that did not get it through.
     private const int AirForcedStarvedLogMs = 60_000;
+
+    /// <summary>The plan's cycle: a forced upload that waited this long takes the next planned turn.</summary>
+    internal double AirCycleMs { get; set; } = 10_000;
     // A late pass over the budget waits this long at most, in steps, for the air to drain. The upload's first passes
     // have landed the window by then, and it is replaced well after this (the plan keeps at least a second of margin
     // past the next upload), so a pass still over budget after it is dropped.
@@ -773,8 +774,17 @@ public sealed partial class Slv3Hub : IDisposable
     private long _airPlannedAdmitted;
     // Bumped by every admission and every admitted write: no change at the head of the queue for the guard time means a stuck clock or air.
     private long _airActivity;
-    // Window uploads started without the cap that have not finished: the first capped admission waits for them, since their late passes are reserved nowhere.
+    // Window uploads started without the cap that have not finished: the first capped admission waits for them, since their late passes are reserved nowhere. Guarded by _lock.
     private int _uncappedWindowUploads;
+
+    /// <summary>Window uploads in flight without the cap.</summary>
+    internal int UncappedWindowUploads
+    {
+        get
+        {
+            lock (_lock) return _uncappedWindowUploads;
+        }
+    }
     // Scratch for the admission check, used under _lock.
     private readonly List<(double Lo, double Hi, int Count)> _airItems = new();
     private readonly List<(double At, int Delta)> _airEvents = new();
@@ -788,6 +798,8 @@ public sealed partial class Slv3Hub : IDisposable
         public long TurnSinceMs;
         public long TurnSteps;
         public bool StarvedLogged;
+        // A forced waiter that waited a whole cycle: it is ordered like a planned one from then on.
+        public bool Promoted;
     }
 
     /// <summary>What an admitted upload still has reserved; each reserved write and every drop returns it.</summary>
@@ -805,7 +817,11 @@ public sealed partial class Slv3Hub : IDisposable
     internal bool EnforcePeakAir
     {
         get => _enforcePeakAir;
-        set => _enforcePeakAir = value;
+        set
+        {
+            // Under _lock, so an upload deciding whether it is capped and a flip are one step each.
+            lock (_lock) _enforcePeakAir = value;
+        }
     }
     private volatile bool _enforcePeakAir;
     // The waits inside a window upload (admission, late-pass gap and deferral); tests step their simulated clock from it.
@@ -817,10 +833,14 @@ public sealed partial class Slv3Hub : IDisposable
     // Time one payload of a window upload takes to write, as the median of the last uploads' averages: a stalled write or a descheduled thread in one upload cannot move the pace
     // admission and the plan use. Measured for every window upload, capped or not, so it keeps following the TX when the cap is off.
     private readonly double[] _paceSamples = new double[9];
-    private int _paceCount;
+    // Uploads measured so far, capped at the ring size; the next sample goes at _paceNext.
+    private int _paceFilled;
+    private int _paceNext;
     private double _payloadMs;
+    // Cold uploads (compile caches, first TX writes) are slower than steady state, so the pace stays at 0 until this many uploads were measured.
+    private const int PaceMinSamples = 3;
 
-    /// <summary>What writing one payload of a window upload has taken lately, in ms; 0 until one was measured.</summary>
+    /// <summary>What writing one payload of a window upload has taken lately, in ms; 0 until enough uploads were measured.</summary>
     internal double WindowPayloadMs => Volatile.Read(ref _payloadMs);
 
     private void NoteUploadWriteTime(long ms, int payloads)
@@ -831,11 +851,17 @@ public sealed partial class Slv3Hub : IDisposable
         }
         lock (_paceSamples)
         {
-            _paceSamples[_paceCount++ % _paceSamples.Length] = ms / (double)payloads;
-            var filled = new double[Math.Min(_paceCount, _paceSamples.Length)];
-            Array.Copy(_paceSamples, filled, filled.Length);
+            _paceSamples[_paceNext] = ms / (double)payloads;
+            _paceNext = (_paceNext + 1) % _paceSamples.Length;
+            _paceFilled = Math.Min(_paceFilled + 1, _paceSamples.Length);
+            if (_paceFilled < PaceMinSamples)
+            {
+                return;
+            }
+            var filled = new double[_paceFilled];
+            Array.Copy(_paceSamples, filled, _paceFilled);
             Array.Sort(filled);
-            Volatile.Write(ref _payloadMs, filled[filled.Length / 2]);
+            Volatile.Write(ref _payloadMs, filled[_paceFilled / 2]);
         }
     }
 
@@ -4156,12 +4182,48 @@ public sealed partial class Slv3Hub : IDisposable
     private Slv3UploadReason SendFailReasonLocked() =>
         _tx is { LastWriteTimedOut: true } ? Slv3UploadReason.TxTimeout : Slv3UploadReason.TxFail;
 
+    /// <summary>Whether an upload counts in <see cref="_uncappedWindowUploads"/>; set under _lock, with the cap decision or when admission hands a waiter over to the uncapped path.</summary>
+    internal sealed class UncappedHold
+    {
+        public bool Counted;
+    }
+
     private async Task<WindowUploadResult> SendRgbWindowCoreAsync(
         string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses)
     {
+        // Read once: the packet limit, admission and the late-pass check all follow the same answer for this upload. An upload that starts
+        // uncapped is counted in the same step as that read (and the cap flips under the same lock), so a capped admission can never miss it.
+        bool capped;
+        var hold = new UncappedHold();
+        lock (_lock)
+        {
+            capped = _enforcePeakAir;
+            if (!capped)
+            {
+                _uncappedWindowUploads++;
+                hold.Counted = true;
+            }
+        }
+        try
+        {
+            return await SendRgbWindowBodyAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priorityLatePasses, capped, hold).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                if (hold.Counted)
+                {
+                    _uncappedWindowUploads--;
+                }
+            }
+        }
+    }
+
+    private async Task<WindowUploadResult> SendRgbWindowBodyAsync(
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses, bool capped, UncappedHold hold)
+    {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
-        // Read once: the packet limit, admission and the late-pass check all follow the same answer for this upload.
-        var capped = EnforcePeakAir;
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge, out var packetLimited, capped))
         {
             return packetLimited ? WindowUploadResult.OverPacketLimit : tooLarge ? WindowUploadResult.TooLarge : WindowUploadResult.Failed;
@@ -4180,11 +4242,11 @@ public sealed partial class Slv3Hub : IDisposable
         }
         // Without the cap the upload still gets a ticket that reserves nothing, so its writes count as upload payloads in the window admission paces
         // and an upload still in flight when the cap engages is known (admission waits for it).
-        var ticket = await AwaitAirAsync(burstCost, lateCost, priorityLatePasses, capped).ConfigureAwait(false) ?? new AirTicket();
-        var countedUncapped = !capped;
-        if (countedUncapped)
+        var ticket = await AwaitAirAsync(burstCost, lateCost, priorityLatePasses, capped, hold).ConfigureAwait(false) ?? new AirTicket();
+        // The cap went off while it waited: it goes out uncapped (a window prepared under the packet limit is fine to send), counted as such by admission.
+        if (hold.Counted)
         {
-            Interlocked.Increment(ref _uncappedWindowUploads);
+            capped = false;
         }
         // Time spent inside actual writes only (lock waits and timer overshoot excluded), for the per-payload pace.
         var writeMs = 0L;
@@ -4350,10 +4412,6 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 lock (_lock) ReleaseAirLocked(ticket);
             }
-            if (countedUncapped)
-            {
-                Interlocked.Decrement(ref _uncappedWindowUploads);
-            }
             if (!firstPassesWritten)
             {
                 DeviceWatch.NoteSendFailed(macHex);
@@ -4460,30 +4518,46 @@ public sealed partial class Slv3Hub : IDisposable
     private bool SendRgbData(
         string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind)
     {
-        // Under the cap a live push waits its turn: it goes only when the live pushes of the last window leave room in their share of the headroom
-        // (a window with none always takes one). The writer keeps the chain's last output and tries again later, as for any push that did not go.
-        if (kind == Slv3UploadKind.Frame && EnforcePeakAir)
+        // Under the cap a live push goes only where its payloads fit the same timeline as the uploads (so it can never push an upload's window
+        // over the bound) and does not wait otherwise: the writer keeps the chain's last output and tries again later, as for any push that did not go.
+        // Its payloads then count as admitted traffic, which later uploads are paced against.
+        AirTicket? liveTicket = null;
+        if (kind == Slv3UploadKind.Frame)
         {
-            var cost = RgbHeaderRepeats + dataPasses * ((raw.Length + Slv3RgbFrame.DataPacketChunk - 1) / Slv3RgbFrame.DataPacketChunk);
             lock (_lock)
             {
-                var live = _air.LiveRecent(_nowMs());
-                if (live > 0 && live + cost > LiveAirBudget)
+                if (_enforcePeakAir)
                 {
-                    effectIndexHex = "";
-                    return false;
+                    var cost = RgbHeaderRepeats + dataPasses * ((raw.Length + Slv3RgbFrame.DataPacketChunk - 1) / Slv3RgbFrame.DataPacketChunk);
+                    liveTicket = TryAdmitLiveLocked(cost);
+                    if (liveTicket is null)
+                    {
+                        effectIndexHex = "";
+                        return false;
+                    }
                 }
             }
         }
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
-        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome);
+        bool ok;
+        try
+        {
+            ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome, liveTicket);
+        }
+        finally
+        {
+            if (liveTicket is not null)
+            {
+                lock (_lock) ReleaseAirLocked(liveTicket);
+            }
+        }
         Diag.OnUpload(macHex, _nowMs(), kind, ok, ElapsedMs(startedAt), -1, ok ? Slv3UploadReason.Ok : outcome.Reason);
         return ok;
     }
 
     private bool SendRgbDataCore(
-        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome, AirTicket? ticket = null)
     {
         effectIndexHex = "";
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _, out _))
@@ -4494,7 +4568,7 @@ public sealed partial class Slv3Hub : IDisposable
         BeginUpload();
         try
         {
-            var sent = SendRgbDataParts(macHex, channel, rxType, packets, effectIndex, dataPasses, out effectIndexHex, outcome);
+            var sent = SendRgbDataParts(macHex, channel, rxType, packets, effectIndex, dataPasses, out effectIndexHex, outcome, ticket);
             if (!sent)
             {
                 DeviceWatch.NoteSendFailed(macHex);
@@ -4531,7 +4605,7 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
-    private bool SendRgbDataParts(string macHex, byte channel, byte rxType, byte[][] packets, byte[] effectIndex, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+    private bool SendRgbDataParts(string macHex, byte channel, byte rxType, byte[][] packets, byte[] effectIndex, int dataPasses, out string effectIndexHex, UploadOutcome outcome, AirTicket? ticket = null)
     {
         effectIndexHex = "";
         // The header gaps run with _lock RELEASED so the device-list poll keeps
@@ -4543,7 +4617,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 Thread.Sleep(RgbHeaderGapMs);
             }
-            if (!SendRfPayload(channel, rxType, packets[0], outcome))
+            if (!SendRfPayload(channel, rxType, packets[0], outcome, ticket))
             {
                 return false;
             }
@@ -4562,7 +4636,7 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 for (var p = 1; p < packets.Length; p++)
                 {
-                    if (!SendRfPayloadLocked(channel, rxType, packets[p], upload: true))
+                    if (!SendRfPayloadLocked(channel, rxType, packets[p], ticket, upload: true))
                     {
                         outcome.Reason = SendFailReasonLocked();
                         return false;
@@ -4579,7 +4653,7 @@ public sealed partial class Slv3Hub : IDisposable
 
     // Same as SendRfPayloadLocked but takes _lock itself, for callers that pace
     // sends across released-lock gaps (SendRgbFrame's header repeats).
-    private bool SendRfPayload(byte channel, byte rxType, byte[] payload, UploadOutcome outcome)
+    private bool SendRfPayload(byte channel, byte rxType, byte[] payload, UploadOutcome outcome, AirTicket? ticket = null)
     {
         lock (_lock)
         {
@@ -4588,7 +4662,7 @@ public sealed partial class Slv3Hub : IDisposable
                 outcome.Reason = Slv3UploadReason.TxFail;
                 return false;
             }
-            if (SendRfPayloadLocked(channel, rxType, payload, upload: true))
+            if (SendRfPayloadLocked(channel, rxType, payload, ticket, upload: true))
             {
                 return true;
             }
@@ -4676,7 +4750,7 @@ public sealed partial class Slv3Hub : IDisposable
     /// writes through <see cref="SendRfPayloadLocked"/> with the ticket, which counts each send when it is written, and ends with
     /// <see cref="ReleaseAirLocked"/>. Returns null when the cap is not enforced.
     /// </summary>
-    internal async Task<AirTicket?> AwaitAirAsync(int burst, int owed, bool forced = false, bool? capped = null)
+    internal async Task<AirTicket?> AwaitAirAsync(int burst, int owed, bool forced = false, bool? capped = null, UncappedHold? hold = null)
     {
         if (!(capped ?? EnforcePeakAir))
         {
@@ -4700,8 +4774,22 @@ public sealed partial class Slv3Hub : IDisposable
             {
                 lock (_lock)
                 {
+                    // The cap went off while this waited: leave admission for the uncapped path, counted as in flight there.
+                    if (!_enforcePeakAir && hold is not null)
+                    {
+                        _airWaiters.Remove(waiter);
+                        _uncappedWindowUploads++;
+                        hold.Counted = true;
+                        return null;
+                    }
                     var now = _nowMs();
                     var waited = Math.Max(now - enqueuedMs, steps * AirAdmitStepMs);
+                    var promoted = forced && waited >= (long)AirCycleMs;
+                    if (promoted && !waiter.Promoted)
+                    {
+                        waiter.Promoted = true;
+                        ServiceLog.Warn($"[lianli-wireless] forced upload waited a full cycle ({waited} ms) behind planned uploads and now takes the next planned turn");
+                    }
                     var turn = IsAirTurnLocked(waiter);
                     if (turn)
                     {
@@ -4717,7 +4805,7 @@ public sealed partial class Slv3Hub : IDisposable
                             waiter.TurnSteps++;
                         }
                     }
-                    var fits = turn && Volatile.Read(ref _uncappedWindowUploads) == 0 && UploadFitsLocked(now, burst, owed, reserve);
+                    var fits = turn && _uncappedWindowUploads == 0 && UploadFitsLocked(now, burst, owed, reserve);
                     var idleMs = turn ? Math.Max(now - waiter.TurnSinceMs, waiter.TurnSteps * (long)AirAdmitStepMs) : 0;
                     var stuck = !fits && turn && idleMs >= AirStuckGuardMs;
                     if (stuck)
@@ -4758,6 +4846,20 @@ public sealed partial class Slv3Hub : IDisposable
     // time but not before now, and so may the new upload's own, so the answer holds if a burst lands earlier or later than modelled.
     private bool UploadFitsLocked(long now, int burst, int owed, int reserve)
     {
+        var items = FillAirItemsLocked(now);
+        var p = WindowPayloadMs;
+        for (var k = 0; k < reserve; k++)
+        {
+            var planned = now + Slv3AirSchedule.OffsetMs(k, burst, owed, p, WindowLatePasses, WindowLateGapMs);
+            items.Add((Math.Max(planned - AirJitterMs, now), planned + AirJitterMs, 1));
+        }
+        return Slv3AirSchedule.Fits(items, UploadAirBudget, _airEvents);
+    }
+
+    // Caller holds _lock. The scratch list holding what admitted uploads (and live pushes) wrote, at their actual times, and the
+    // unwritten rest of the admitted ones, each within the jitter allowance of its planned time.
+    private List<(double Lo, double Hi, int Count)> FillAirItemsLocked(long now)
+    {
         var items = _airItems;
         items.Clear();
         _air.AdmittedEntries(now, items);
@@ -4769,25 +4871,42 @@ public sealed partial class Slv3Hub : IDisposable
                 items.Add((Math.Max(planned - AirJitterMs, now), Math.Max(planned, now) + AirJitterMs, 1));
             }
         }
-        var p = WindowPayloadMs;
-        for (var k = 0; k < reserve; k++)
+        return items;
+    }
+
+    // Caller holds _lock. Admits a live push if its payloads fit the timeline next to everything admitted; its ticket reserves them until written.
+    // The push writes its headers with gaps between them, so its payloads may land anywhere from now to the end of those gaps plus the allowance.
+    private AirTicket? TryAdmitLiveLocked(int cost)
+    {
+        // Uploads come first: while one waits for room, live pushes keep out of its way, so a stream of pushes cannot starve it.
+        if (_airWaiters.Count > 0 || _uncappedWindowUploads > 0)
         {
-            var planned = now + Slv3AirSchedule.OffsetMs(k, burst, owed, p, WindowLatePasses, WindowLateGapMs);
-            items.Add((Math.Max(planned - AirJitterMs, now), planned + AirJitterMs, 1));
+            return null;
         }
-        return Slv3AirSchedule.Fits(items, UploadAirBudget, _airEvents);
+        var now = _nowMs();
+        var items = FillAirItemsLocked(now);
+        items.Add((now, now + (RgbHeaderRepeats - 1) * RgbHeaderGapMs + AirJitterMs, cost));
+        if (!Slv3AirSchedule.Fits(items, UploadAirBudget, _airEvents))
+        {
+            return null;
+        }
+        var ticket = new AirTicket { Left = cost, Total = cost, Burst = cost, Owed = 0, AdmittedAtMs = now, PayloadMs = WindowPayloadMs };
+        _airTickets.Add(ticket);
+        return ticket;
     }
 
     // Caller holds _lock. Waiters go in arrival order, planned ones first: a forced upload (its chain's window is already lost) only takes a slot no planned upload is waiting for.
     private bool IsAirTurnLocked(AirWaiter waiter)
     {
+        var waiterForced = waiter.Forced && !waiter.Promoted;
         foreach (var other in _airWaiters)
         {
-            if (other.Seq < waiter.Seq && other.Forced == waiter.Forced)
+            var otherForced = other.Forced && !other.Promoted;
+            if (other.Seq < waiter.Seq && otherForced == waiterForced)
             {
                 return false;
             }
-            if (waiter.Forced && !other.Forced)
+            if (waiterForced && !otherForced)
             {
                 return false;
             }
