@@ -107,6 +107,9 @@ public static class NexusServiceCollectionExtensions
 #if DEV_TOOLS
         services.AddSingleton<Nexus.Service.Dev.AstralSim>();
 #endif
+        // Peripheral battery readings; the sensor providers append them to the battery list.
+        services.AddSingleton<Nexus.Service.Peripherals.Battery.PeripheralBatteryStore>();
+        services.AddSingleton<Nexus.Service.Peripherals.Battery.PeripheralBatteryLog>();
 #if WINDOWS
         services.AddSingleton<ISensorProvider, LibreHardwareSensorProvider>();
 #elif MACOS
@@ -2406,6 +2409,12 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Peripherals.Hid.IHidEnumerator, Nexus.Service.Peripherals.Hid.MacHidEnumerator>();
 #else
         services.AddSingleton<Nexus.Service.Peripherals.Hid.IHidEnumerator, Nexus.Service.Peripherals.Hid.StubHidEnumerator>();
+#endif
+#if WINDOWS
+        // Read-only wireless battery readers (Corsair Virtuoso dongle, Logitech Lightspeed receivers) and the Xbox bridge,
+        // all behind the monitoring.peripheralBatteries switch. Inert on the other platforms.
+        services.AddHostedService<Nexus.Service.Peripherals.Battery.PeripheralBatteryService>();
+        services.AddHostedService<Nexus.Service.Peripherals.Battery.WindowsXboxBatteryReceiver>();
 #endif
         // Same instance as IHidEnumerator; every platform implementation carries the whole-bus interface.
         services.AddSingleton<Nexus.Service.Peripherals.Hid.IHidWholeBusEnumerator>(sp =>

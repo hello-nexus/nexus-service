@@ -21,6 +21,11 @@ public sealed class WindowsHidEnumerator : IHidEnumerator, IHidWholeBusEnumerato
             path => HidPathIds.MayMatch(path, vendorId, productId),
             attrs => attrs.VendorID == (ushort)vendorId && attrs.ProductID == (ushort)productId);
 
+    public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId, string pathMarker) =>
+        EnumerateDevices(
+            path => HidPathIds.MayMatch(path, vendorId, productId) && path.Contains(pathMarker, StringComparison.OrdinalIgnoreCase),
+            attrs => attrs.VendorID == (ushort)vendorId && attrs.ProductID == (ushort)productId);
+
     public (IReadOnlyList<string> Paths, IReadOnlyList<HidDeviceInfo> Fresh) Scan(int vendorId, int productId, IReadOnlyCollection<string> knownPaths)
     {
         var paths = new List<string>();

@@ -34,8 +34,11 @@ public sealed class MacSensorProvider : ISensorProvider, IDisposable
 
     private readonly Astral.AstralMonitor? _astral;
 
-    public MacSensorProvider(Astral.AstralMonitor? astral = null)
+    private readonly Nexus.Service.Peripherals.Battery.PeripheralBatteryStore? _peripheralBatteries;
+
+    public MacSensorProvider(Astral.AstralMonitor? astral = null, Nexus.Service.Peripherals.Battery.PeripheralBatteryStore? peripheralBatteries = null)
     {
+        _peripheralBatteries = peripheralBatteries;
         _astral = astral;
         if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
         {
@@ -628,7 +631,12 @@ public sealed class MacSensorProvider : ISensorProvider, IDisposable
     // macOS has no equivalent surface for the Detailed-tab extras (battery /
     // PSU / per-NIC throughput / cooler / NVMe controller / EC). Return an
     // empty extras frame and let the SPA hide the corresponding sections.
-    public SensorExtras GetSensorExtras() => new();
+    public SensorExtras GetSensorExtras()
+    {
+        var extras = new SensorExtras();
+        _peripheralBatteries?.AppendTo(extras);
+        return extras;
+    }
 
     // ── OS ───────────────────────────────────────────────────────
 

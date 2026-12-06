@@ -399,7 +399,7 @@ public static class SupportBundleBuilder
     }
 
     private static bool IsPinned(LogCandidate c) =>
-        c.EntryName is ServiceLogEntry or "logs/" + DeviceIncidentLog.FileName or "logs/device-incidents.1.log";
+        c.EntryName is ServiceLogEntry or "logs/" + DeviceIncidentLog.FileName or "logs/device-incidents.1.log" or "logs/" + Peripherals.Battery.PeripheralBatteryLog.FileName;
 
     /// <summary>Newest first, taking each file that still fits in what is left of the budget.</summary>
     internal static List<LogCandidate> SelectWithinBudget(IEnumerable<LogCandidate> candidates, long budget)

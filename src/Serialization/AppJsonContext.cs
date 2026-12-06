@@ -1108,6 +1108,8 @@ namespace Nexus.Service.Serialization;
 // Window set (isApp classification)
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.WindowSetSnapshotPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.WindowSetWantedPayload))]
+// Xbox controller battery (helper to service)
+[JsonSerializable(typeof(Nexus.Service.Peripherals.Battery.XboxBatterySnapshotPayload))]
 // Media
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.MediaSnapshotPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.MediaControlPayload))]

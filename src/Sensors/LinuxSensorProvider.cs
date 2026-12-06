@@ -31,8 +31,11 @@ public sealed class LinuxSensorProvider : ISensorProvider
 
     private readonly Astral.AstralMonitor? _astral;
 
-    public LinuxSensorProvider(KrakenHub? krakenHub = null, Astral.AstralMonitor? astral = null)
+    private readonly Nexus.Service.Peripherals.Battery.PeripheralBatteryStore? _peripheralBatteries;
+
+    public LinuxSensorProvider(KrakenHub? krakenHub = null, Astral.AstralMonitor? astral = null, Nexus.Service.Peripherals.Battery.PeripheralBatteryStore? peripheralBatteries = null)
     {
+        _peripheralBatteries = peripheralBatteries;
         _krakenHub = krakenHub;
         _astral = astral;
     }
@@ -761,6 +764,7 @@ public sealed class LinuxSensorProvider : ISensorProvider
         // reads need their own walkers.
         var extras = new SensorExtras();
         extras.Batteries.AddRange(BuildLinuxBatteries());
+        _peripheralBatteries?.AppendTo(extras);
         extras.Nics.AddRange(BuildLinuxNics());
         return extras;
     }

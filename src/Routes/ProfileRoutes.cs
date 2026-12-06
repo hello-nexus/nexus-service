@@ -641,6 +641,7 @@ public static class ProfileRoutes
                         s.Monitoring.SmartPollDefaultSeconds = SmartPollPolicy.ClampSeconds(monitoring.SmartPollDefaultSeconds.Value);
                     if (monitoring.SmartPollPerDrive.HasValue) s.Monitoring.SmartPollPerDrive = monitoring.SmartPollPerDrive.Value;
                     if (monitoring.LiveDriveActivity.HasValue) s.Monitoring.LiveDriveActivity = monitoring.LiveDriveActivity.Value;
+                    if (monitoring.PeripheralBatteries.HasValue) s.Monitoring.PeripheralBatteries = monitoring.PeripheralBatteries.Value;
                 }
                 if (body.Cooling is { } cooling)
                 {

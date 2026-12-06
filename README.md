@@ -11,7 +11,7 @@ dashboard, the on-device panels, the phone companions, and
 
 | Area | Summary |
 | --- | --- |
-| **Monitoring** | CPU, GPU, RAM, disk, network, fan, temperature, FPS and battery sensors (LibreHardwareMonitor on Windows, IOKit on macOS, sysfs on Linux), 1 Hz history, a timeline of system events, per-drive SMART health. |
+| **Monitoring** | CPU, GPU, RAM, disk, network, fan, temperature, FPS and battery sensors (LibreHardwareMonitor on Windows, IOKit on macOS, sysfs on Linux; wireless headset, Logitech and Xbox controller batteries on Windows, switchable in Settings), 1 Hz history, a timeline of system events, per-drive SMART health. |
 | **Cooling** | Fan curves, pump and AIO control across the first-party and vendor hubs the service drives, with calibration, safety limits and a CPU thermal guard (on by default) that raises fans near the part's own temperature limit and repairs curve configs that can stall them. |
 | **Lighting** | RGB for the whole OpenRGB catalog through a bundled headless child process, plus first-party protocols. Effects engine, screen and audio sync, key-press reactions on per-key keyboards, LAN smart lights (Hue, Nanoleaf, Govee). |
 | **Devices** | Native USB drivers: HYTE (Y70, Q-series, Keeb, CNVS, hubs), Lian Li (Uni Fan, Galahad II, HydroShift LCD, HydroShift II, Strimer, wireless, TL and SL-INF LCD Flex fans, P28 V2 fans), Corsair iCUE LINK, Xeneon Edge and Galleon 100 SD (screen, dials, keyboard and dial lighting), NZXT Kraken and RGB & Fan Controller (fans), iBUYPOWER (AW5, keyboards, mice), Tryx Panorama, Elgato Stream Deck (keys, dials, touch strip), Nollie, Asiahorse Umbra V2, Logitech G560 speaker (EQ, DTS:X, channel volumes; Windows). Firmware updates, and detection of competing vendor software. |

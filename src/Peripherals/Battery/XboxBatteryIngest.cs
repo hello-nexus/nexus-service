@@ -1,0 +1,63 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Nexus.Service.Peripherals.Battery;
+
+/// <summary>
+/// Turns the helper's Xbox snapshots into store updates. A controller that disappears from a snapshot (powered off, out of
+/// range) keeps its last level and is marked off; a changed helper, or the kill switch, drops them all.
+/// </summary>
+public sealed class XboxBatteryIngest
+{
+    private readonly PeripheralBatteryStore _store;
+    private readonly Func<bool> _enabled;
+    private readonly PeripheralBatteryLog _log;
+
+    public XboxBatteryIngest(PeripheralBatteryStore store, Func<bool> enabled, PeripheralBatteryLog log)
+    {
+        _store = store;
+        _enabled = enabled;
+        _log = log;
+    }
+
+    public void Apply(XboxBatterySnapshotPayload payload)
+    {
+        if (!_enabled())
+        {
+            _store.RemoveSource(PeripheralBatteryStore.SourceXbox);
+            return;
+        }
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in payload.Controllers)
+        {
+            if (entry.Id.Length == 0 || entry.Percent is < 0 or > 100)
+            {
+                continue;
+            }
+            var key = XboxBatteryMapping.StoreKey(entry.Id);
+            present.Add(key);
+            var known = _store.Contains(key);
+            _store.Update(
+                PeripheralBatteryStore.SourceXbox,
+                key,
+                entry.Name.Length == 0 ? XboxBatteryMapping.DefaultName : entry.Name,
+                percent: entry.Percent,
+                charging: entry.Charging);
+            if (!known)
+            {
+                _log.Write("xbox", $"controller '{entry.Name}' reported {entry.Percent}% charging {entry.Charging}");
+            }
+        }
+        foreach (var key in _store.KeysFor(PeripheralBatteryStore.SourceXbox).Where(k => !present.Contains(k)))
+        {
+            _store.MarkState(key, PeripheralBatteryState.Off);
+        }
+    }
+
+    /// <summary>The helper went away or another user's helper took over: nothing it reported is current.</summary>
+    public void Clear()
+    {
+        _store.RemoveSource(PeripheralBatteryStore.SourceXbox);
+    }
+}

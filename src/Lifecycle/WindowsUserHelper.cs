@@ -193,6 +193,7 @@ internal static class WindowsUserHelper
         // nothing else here changes.
         using var screenTime = new ScreenTimePoller(outbound);
         using var media = new MediaPusher(outbound);
+        using var xboxBattery = new XboxBatteryPusher(outbound);
         using var screenCapture = new ScreenCapturePusher(outbound);
         using var windowSet = new WindowSetPoller(outbound);
         using var audioMixer = new AudioSessionPusher(outbound);

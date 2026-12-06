@@ -36,9 +36,12 @@ public sealed class LibreHardwareSensorProvider : ISensorProvider, IDisposable
     private string? _storageBrandModel;
     private readonly DriveWriteHistory _driveWrites = new(DriveWriteHistory.DefaultPath());
 
-    public LibreHardwareSensorProvider(LhmComputer lhm, AstralMonitor? astral = null, Nexus.Service.Peripherals.Nzxt.KrakenHub? kraken = null)
+    private readonly Nexus.Service.Peripherals.Battery.PeripheralBatteryStore? _peripheralBatteries;
+
+    public LibreHardwareSensorProvider(LhmComputer lhm, AstralMonitor? astral = null, Nexus.Service.Peripherals.Nzxt.KrakenHub? kraken = null, Nexus.Service.Peripherals.Battery.PeripheralBatteryStore? peripheralBatteries = null)
     {
         _lhm = lhm;
+        _peripheralBatteries = peripheralBatteries;
         _kraken = kraken;
         _astralMonitor = astral;
         _astral = new AstralGpuSupplement(new AstralNvApiClient(), astral);
@@ -535,6 +538,7 @@ public sealed class LibreHardwareSensorProvider : ISensorProvider, IDisposable
             }
         }
 
+        _peripheralBatteries?.AppendTo(extras);
         return extras;
     }
 

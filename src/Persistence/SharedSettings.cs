@@ -68,6 +68,7 @@ public sealed class MonitoringSettings
         SmartPollDefaultSeconds = machine.SmartPollDefaultSeconds;
         SmartPollPerDrive = machine.SmartPollPerDrive;
         LiveDriveActivity = machine.LiveDriveActivity;
+        PeripheralBatteries = machine.PeripheralBatteries;
         return this;
     }
 
@@ -89,6 +90,8 @@ public sealed class MonitoringSettings
     public bool SmartPollPerDrive { get; set; }
     /// <summary>True (default): drive throughput and free space refresh every hardware walk, which touches every drive. False: drives are touched only when a SMART read is due per the SmartPoll settings, so an idle drive can sleep.</summary>
     public bool LiveDriveActivity { get; set; } = true;
+    /// <summary>True (default): the service reads wireless peripheral batteries (headset, mice, keyboards, controllers) with read-only queries and lists them as Battery sensors. False closes every reader handle and clears the readings.</summary>
+    public bool PeripheralBatteries { get; set; } = true;
 
     public const int DefaultSmartPollSeconds = 30;
 }
@@ -451,6 +454,7 @@ public sealed class MonitoringSettingsPatch
     public int? SmartPollDefaultSeconds { get; set; }
     public bool? SmartPollPerDrive { get; set; }
     public bool? LiveDriveActivity { get; set; }
+    public bool? PeripheralBatteries { get; set; }
 }
 
 public sealed class UpdatePrefs
