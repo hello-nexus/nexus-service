@@ -4224,6 +4224,7 @@ public partial class Slv3HubTests
         private long _nowMs = 1_000_000;
         public long NowMs() => _nowMs;
         public void AdvanceMs(long delta) => _nowMs += delta;
+        public long AdvanceReturning(long delta) => _nowMs += delta;
     }
 
     private sealed class FakeDiscovery : ISlv3Discovery

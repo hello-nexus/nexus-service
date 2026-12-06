@@ -229,6 +229,7 @@ public partial class Slv3HubTests
     public async Task Admission_is_first_come_first_served()
     {
         var (hub, _, _, _, _, clock) = CreateClockedHubCountingRxOpens();
+        hub.EnforcePeakAir = true;
         hub.DelayAsync = async ms =>
         {
             lock (clock) clock.AdvanceMs(ms);
@@ -256,6 +257,7 @@ public partial class Slv3HubTests
     public async Task A_forced_resend_is_admitted_like_any_upload_and_counted()
     {
         var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
+        hub.EnforcePeakAir = true;
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
         Assert.True(hub.DriveTick());
         hub.DelayAsync = ms =>
@@ -330,6 +332,7 @@ public partial class Slv3HubTests
     public async Task A_waiter_is_admitted_as_soon_as_the_reservation_ahead_of_it_is_dropped()
     {
         var (hub, _, _, _, _, _) = CreateClockedHubCountingRxOpens();
+        hub.EnforcePeakAir = true;
         // The clock stands still, so only the release can open the way (the step-count timeout is 1.5 s of real waits).
         var first = await hub.AwaitAirAsync(150, 0);
         var second = hub.AwaitAirAsync(100, 0);
@@ -345,6 +348,7 @@ public partial class Slv3HubTests
     public async Task Timed_out_admissions_leave_one_at_a_time_not_as_a_burst()
     {
         var (hub, _, _, _, _, clock) = CreateClockedHubCountingRxOpens();
+        hub.EnforcePeakAir = true;
         hub.DelayAsync = async ms =>
         {
             lock (clock) clock.AdvanceMs(ms);

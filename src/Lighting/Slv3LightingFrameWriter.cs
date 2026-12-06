@@ -218,6 +218,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _rollingIds.Clear();
         _planChains = 0;
         _planLeds = 0;
+        _planChainLeds.Clear();
         _liveZones.Clear();
         _liveFlashing.Clear();
         _liveEqual.Clear();
@@ -408,7 +409,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     // The sizing without the air cap: first passes only, against a fixed per-second budget.
     private const double UncappedAirPerSecond = 100;
     // Time an upload holds the air under the cap: it starts once the window before it has drained, and its late passes trail the burst.
-    private const double CappedAdmitWindowMs = 1000 + Slv3Hub.WindowLatePasses * 60;
+    private const double CappedAdmitWindowMs = 1000 + Slv3Hub.WindowLatePasses * Slv3Hub.WindowLateGapMs;
     // Air cost of one upload: header repeats plus two data passes, parts per LED measured on neonrain.
     private const double WindowHeaderCost = 8;
     private const double WindowPartsPerLed = 0.47;
@@ -720,6 +721,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private readonly HashSet<string> _liveEqual = new();
     private int _planChains;
     private int _planLeds;
+    private readonly List<int> _planChainLeds = new();
     private RgbColor[] _pushBuffer = Array.Empty<RgbColor>();
     private double _healthNextLogMs;
     private int _healthUploadsOk;
@@ -756,11 +758,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     /// <summary>Frame stretch and ms per round of uploads, so the round stays under the air budget and inside one window.</summary>
-    internal static (int Stretch, double CycleMs, int Frames, bool Feasible) WindowPlan(int chains, int leds, bool capped = false)
+    internal static (int Stretch, double CycleMs, int Frames, bool Feasible) WindowPlan(int chains, int leds, bool capped = false, IReadOnlyList<int>? chainLeds = null)
     {
-        var plan = WindowPlanFor(chains, leds, WindowFrames, capped);
+        var plan = WindowPlanFor(chains, leds, WindowFrames, capped, chainLeds);
         // A plan that stretches (any chain count; a lone chain does from the LED count where one round outlasts a short window) rolls longer windows so uploads stay rare.
-        return plan.Stretch <= 1 ? plan : WindowPlanFor(chains, leds, LongWindowFrames, capped);
+        return plan.Stretch <= 1 ? plan : WindowPlanFor(chains, leds, LongWindowFrames, capped, chainLeds);
     }
 
     /// <summary>Air time one upload occupies under the cap: its cost at the limit, or the window it needs drained when only a few fit per second.</summary>
@@ -772,12 +774,12 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     // Parts per LED scale with the window length; a window must outlast a round by the same ratio at any length.
-    private static (int Stretch, double CycleMs, int Frames, bool Feasible) WindowPlanFor(int chains, int leds, int frames, bool capped)
+    private static (int Stretch, double CycleMs, int Frames, bool Feasible) WindowPlanFor(int chains, int leds, int frames, bool capped, IReadOnlyList<int>? chainLeds)
     {
         var scale = frames / (double)WindowFrames;
         if (capped)
         {
-            return CappedPlanFor(chains, leds, frames, scale);
+            return CappedPlanFor(chains, leds, frames, scale, chainLeds);
         }
         var airMs = (WindowHeaderCost * chains + WindowPartsPerLed * scale * leds) * 1000 / UncappedAirPerSecond;
         var cycleMs = Math.Max(Math.Max(WindowPeriodMs, airMs), MinRenderPeriodMs * chains);
@@ -790,11 +792,19 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     // The plan while the air cap applies: each chain's upload is capped at the packet limit and takes its admission slot, and the window must outlast the round plus the slot's wait.
-    private static (int Stretch, double CycleMs, int Frames, bool Feasible) CappedPlanFor(int chains, int leds, int frames, double scale)
+    private static (int Stretch, double CycleMs, int Frames, bool Feasible) CappedPlanFor(int chains, int leds, int frames, double scale, IReadOnlyList<int>? chainLeds)
     {
-        var parts = Math.Min(WindowPartsPerLed / Slv3Hub.WindowDataPasses * scale * leds / chains, Slv3Hub.MaxWindowDataPackets);
-        var slotMs = CappedSlotMs(parts);
-        var cycleMs = Math.Max(Math.Max(WindowPeriodMs, slotMs * chains), MinRenderPeriodMs * chains);
+        // Each chain takes its own slot, so one large chain next to small ones is not averaged away.
+        var roundMs = 0.0;
+        var slotMs = 0.0;
+        for (var i = 0; i < chains; i++)
+        {
+            var chainLedCount = chainLeds is { } known && known.Count == chains ? known[i] : (double)leds / chains;
+            var chainSlot = CappedSlotMs(Math.Min(WindowPartsPerLed / Slv3Hub.WindowDataPasses * scale * chainLedCount, Slv3Hub.MaxWindowDataPackets));
+            roundMs += chainSlot;
+            slotMs = Math.Max(slotMs, chainSlot);
+        }
+        var cycleMs = Math.Max(Math.Max(WindowPeriodMs, roundMs), MinRenderPeriodMs * chains);
         var uploadMs = PlanUploadMs + slotMs;
         var stretch = Math.Clamp((int)Math.Ceiling(cycleMs / (WindowCycleMs * scale)), 1, MaxWindowStretch);
         // A long window must keep playing a while after its replacement lands, or one slow upload lets it run out.
@@ -820,9 +830,19 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     private void NotePlanned(DeviceStructure structure)
     {
-        _planChains++;
-        foreach (var segment in structure.Segments) _planLeds += segment.LedCount;
+        var chainLeds = 0;
+        foreach (var segment in structure.Segments) chainLeds += segment.LedCount;
+        NotePlanned(chainLeds);
     }
+
+    internal void NotePlanned(int chainLeds)
+    {
+        _planChains++;
+        _planLeds += chainLeds;
+        _planChainLeds.Add(chainLeds);
+    }
+
+    internal int PlanStretch => _windowStretch;
 
     private bool _planFeasible = true;
     private bool _planCapped;
@@ -840,16 +860,17 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             : $"[lianli-wireless] plan infeasible under the air limit chains={chains} leds={leds}: the round is clamped to {cycleMs:F0} ms so windows keep playing, and uploads go out unqueued over {Slv3Hub.PeakAirPerSecond}/s (see airOver, airForced)";
     }
 
-    private void ApplyWindowPlan(double nowMs)
+    internal void ApplyWindowPlan(double nowMs)
     {
         if (_planChains == 0) return;
+        _hub.EvaluateAirCap();
         var capped = _hub.AirCapEngaged;
-        var (stretch, cycleMs, frames, feasible) = WindowPlan(_planChains, _planLeds, capped);
+        var (stretch, cycleMs, frames, feasible) = WindowPlan(_planChains, _planLeds, capped, _planChainLeds);
         // An infeasible plan clamps its round to what the window outlasts and does not budget an admission wait, so its uploads go
         // straight out (counted over the limit) instead of queueing past the point their windows would run out.
         _hub.EnforcePeakAir = capped && feasible;
-        var capChanged = _hub.EnforcePeakAir != _planCapped;
-        _planCapped = _hub.EnforcePeakAir;
+        // Only an engagement change resets what the plan learned; a feasibility flip near the edge changes admission but nothing else.
+        var capChanged = capped != _planCapped;
         _windowRequestPeriodMs = cycleMs / _planChains;
         var transition = FeasibilityTransition(ref _planFeasible, feasible, _planChains, _planLeds, cycleMs);
         if (transition is not null)
@@ -862,12 +883,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         var current = _windowStretch * 1000 + _planFrames;
         if (level >= current) _stretchDownSinceMs = 0;
         if (level == current && !capChanged) return;
-        if (level < current)
+        // The hold guards against a chain missing from one poll; an engagement change is deliberate and applies at once.
+        if (level < current && !capChanged)
         {
             if (_stretchDownSinceMs == 0) _stretchDownSinceMs = nowMs;
             if (nowMs - _stretchDownSinceMs < StretchDownHoldMs) return;
             _stretchDownSinceMs = 0;
         }
+        _planCapped = capped;
+        _stretchDownSinceMs = 0;
         ServiceLog.Info($"[lianli-wireless] plan stretch={stretch} frames={frames} cycleMs={cycleMs:F0} windowMs={frames * BaseFrameMs * stretch:F0} chains={_planChains} leds={_planLeds}");
         _windowStretch = stretch;
         _planFrames = frames;

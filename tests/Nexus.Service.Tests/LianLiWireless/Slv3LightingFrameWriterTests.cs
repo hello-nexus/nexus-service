@@ -676,6 +676,18 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void WindowPlan_with_the_air_cap_prices_every_chain_by_its_own_size()
+    {
+        // One chain at the packet limit next to four small ones: each is priced from its own size, not the mean.
+        var mixed = new[] { 174, 20, 20, 20, 20 };
+        var plan = Slv3LightingFrameWriter.WindowPlan(5, mixed.Sum(), capped: true, mixed);
+        var even = Slv3LightingFrameWriter.WindowPlan(5, mixed.Sum(), capped: true);
+        var perChain = mixed.Sum(l => Slv3LightingFrameWriter.CappedSlotMs(Math.Min(0.47 / 2 * 2 * l, Slv3Hub.MaxWindowDataPackets)));
+        Assert.Equal(perChain, plan.CycleMs, 3);
+        Assert.NotEqual(even.CycleMs, plan.CycleMs);
+    }
+
+    [Fact]
     public void The_per_upload_budget_and_packet_limit_come_from_the_peak_limit_and_the_headroom()
     {
         Assert.Equal(165, Slv3Hub.UploadAirBudget);

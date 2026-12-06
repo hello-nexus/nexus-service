@@ -16,14 +16,13 @@ internal sealed class Slv3AirCapTrigger
     /// <summary>Window uploads a span needs before its echo rate means anything.</summary>
     internal const int MinUploads = 20;
 
-    // Healthy chains on the 5-chain overload bundle echoed 67 to 78 percent of their uploads and the weak chain 29 percent;
-    // the engage line sits between them, several standard errors under a healthy chain's rate over a span.
+    // Between the weak chain's echo rate and the healthy chains' in the overload bundle, several standard errors under a healthy rate over a span.
     internal const double EngageEchoBelow = 0.45;
 
-    // Healthy chains reverted 0.08 to 0.38 per minute (under 4 per span); the line sits far above that so chance clusters never reach it. The weak chain's 0.9 per minute is caught by its echo rate; this line catches a chain that echoes well and still reverts.
+    // Far above a healthy chain's revert count per span so chance clusters never reach it; catches a chain that echoes well and still reverts.
     internal const int EngageReverts = 12;
 
-    // A clean span: back at the healthy chains' echo rate and no more than their typical reverts. Between the two echo lines nothing changes.
+    // A clean span: back at a healthy chain's echo rate and typical reverts. Between the two echo lines nothing changes.
     internal const double ReleaseEchoAtLeast = 0.6;
     internal const int ReleaseRevertsAtMost = 3;
 
@@ -59,23 +58,82 @@ internal sealed class Slv3AirCapTrigger
     /// <summary>The chain dropped back to a bare effect index.</summary>
     internal void NoteRevert(string mac, long nowMs) => Note(mac, nowMs, c => c.Reverts.Enqueue(nowMs));
 
+    /// <summary>The chain left the list: its engagement ends with it.</summary>
     internal void Remove(string mac)
     {
+        string? line = null;
         lock (_gate)
         {
             if (_chains.Remove(mac, out var c) && c.Engaged)
             {
+                line = $"[slv3-air-cap] chain {mac} released: chain dropped";
                 Publish();
+            }
+        }
+        if (line is not null)
+        {
+            Log(line);
+        }
+    }
+
+    /// <summary>
+    /// The link went down or reopened. Engagement stays (a receiver that overloads is the one that reopens), but the
+    /// recorded signals are stale, so each engaged chain's clean span starts again; chains that were not engaged forget theirs.
+    /// </summary>
+    internal void Reset(long nowMs)
+    {
+        lock (_gate)
+        {
+            foreach (var mac in _chains.Keys.ToList())
+            {
+                var c = _chains[mac];
+                if (!c.Engaged)
+                {
+                    _chains.Remove(mac);
+                    continue;
+                }
+                c.Sent.Clear();
+                c.Echoed.Clear();
+                c.Reverts.Clear();
+                c.EngagedAtMs = nowMs;
             }
         }
     }
 
-    internal void Clear()
+    private long _nextTickMs;
+
+    /// <summary>
+    /// Re-evaluates every chain on the clock, so an engaged chain that stopped sending window uploads (it went live)
+    /// still gets its release decision.
+    /// </summary>
+    internal void Tick(long nowMs)
     {
+        if (!_any || nowMs < _nextTickMs)
+        {
+            return;
+        }
+        var lines = new List<string>();
         lock (_gate)
         {
-            _chains.Clear();
-            Publish();
+            _nextTickMs = nowMs + 1000;
+            foreach (var (mac, c) in _chains)
+            {
+                Trim(c.Sent, nowMs);
+                Trim(c.Echoed, nowMs);
+                Trim(c.Reverts, nowMs);
+                if (Evaluate(mac, c, nowMs) is { } line)
+                {
+                    lines.Add(line);
+                }
+            }
+            if (lines.Count > 0)
+            {
+                Publish();
+            }
+        }
+        foreach (var line in lines)
+        {
+            Log(line);
         }
     }
 
@@ -135,7 +193,17 @@ internal sealed class Slv3AirCapTrigger
             c.Reverts.Clear();
             return $"[slv3-air-cap] chain {mac} engaged: {echoed}/{sent} window uploads echoed ({rate * 100:F0}%), {reverts} reverts in the last {SpanMs / 60_000} min (engage below {EngageEchoBelow * 100:F0}% echoed with at least {MinUploads} uploads, or {EngageReverts} reverts)";
         }
-        if (nowMs - c.EngagedAtMs < SpanMs || sent < MinUploads || rate < ReleaseEchoAtLeast || reverts > ReleaseRevertsAtMost)
+        if (nowMs - c.EngagedAtMs < SpanMs || reverts > ReleaseRevertsAtMost)
+        {
+            return null;
+        }
+        // A chain that sends hardly any window uploads for a full span (it went live, or idles) loads the air no more than a capped chain would and cannot show a rate, so the cap is not held for it.
+        if (sent < MinUploads)
+        {
+            c.Engaged = false;
+            return $"[slv3-air-cap] chain {mac} released: only {sent} window uploads in {SpanMs / 60_000} min, nothing left to cap";
+        }
+        if (rate < ReleaseEchoAtLeast)
         {
             return null;
         }

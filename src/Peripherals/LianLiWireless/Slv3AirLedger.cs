@@ -78,7 +78,7 @@ internal sealed class Slv3AirLedger
         return 1;
     }
 
-    /// <summary>A forced upload skipped admission.</summary>
+    /// <summary>A forced upload was started (it is admitted like any other, ahead of the queue).</summary>
     public void NoteForced() => _forced++;
 
     public void NoteWait(long waitedMs) => _waitMaxMs = Math.Max(_waitMaxMs, waitedMs);

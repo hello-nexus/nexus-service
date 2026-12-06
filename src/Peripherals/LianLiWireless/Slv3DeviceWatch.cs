@@ -261,7 +261,7 @@ internal sealed class Slv3DeviceWatch
     /// <summary>Forgets every chain, for a link that went down.</summary>
     internal void Clear(long nowMs = 0, Action<string>? log = null)
     {
-        AirCap.Clear();
+        AirCap.Reset(nowMs);
         lock (_gate)
         {
             if (log is not null)
