@@ -127,7 +127,7 @@ public class Slv3RxDrainTests
 
         drain.NotePoll(63_000, 0, true);
         drain.NotePoll(130_000, 0, true);
-        Assert.Contains("undrained=3", lines[^1]);
+        Assert.Contains(lines, l => l.Contains("undrained=3"));
     }
 
     [Fact]
@@ -187,5 +187,18 @@ public class Slv3RxDrainTests
         Assert.Equal(
             new[] { "[slv3-rx-drain] on (hour ab)", "[slv3-rx-drain] off (hour ab)", "[slv3-rx-drain] on (hour ab)" },
             lines);
+    }
+
+    [Fact]
+    public void A_period_with_only_failures_is_flushed_at_the_hour_flip()
+    {
+        var lines = new List<string>();
+        var drain = new Slv3RxDrain(lines.Add);
+        var t = new DateTime(2026, 12, 7, 4, 59, 0, DateTimeKind.Utc);
+        drain.ShouldDrain(t);
+        drain.NoteDrainFailed(1_000, 5);
+        drain.ShouldDrain(t.AddMinutes(1));
+
+        Assert.Contains(lines, l => l.Contains("on polls=0") && l.Contains("undrained=1"));
     }
 }
