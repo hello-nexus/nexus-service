@@ -157,6 +157,14 @@ public static class UpdateInstaller
             return false;
         }
 
+        // Last line of defence for every caller: an installer started while the OS is shutting down
+        // fails once the volume and registry go read-only, after it has already replaced files.
+        if (Nexus.Service.Lifecycle.OsShutdownGuard.IsShuttingDown(UpdateDownloader.StagingDir, out var shutdownReason))
+        {
+            Console.Error.WriteLine($"[ota-install] not launching {version}: {shutdownReason}");
+            return false;
+        }
+
         // The installer runs as SYSTEM, so its path must resolve inside the
         // SYSTEM-locked staging dir - never an attacker-chosen location a marker
         // could point at.

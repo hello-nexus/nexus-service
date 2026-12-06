@@ -457,7 +457,12 @@ public sealed class UpdateService : BackgroundService
 
             if (s.Update.UpdateMode == "always")
             {
-                // Downloaded and verified but not yet launched. Apply it now.
+                // Downloaded and verified but not yet launched. Apply it now, unless the OS is going
+                // down: the marker stays pending and the next normal start applies it.
+                if (DeferForOsShutdown($"install of {marker.Version}"))
+                {
+                    return;
+                }
                 ApplyPendingInstall(marker, s, ct);
             }
             // notify/download: staged installer waits for POST /update/start.
@@ -498,6 +503,21 @@ public sealed class UpdateService : BackgroundService
     }
 
     private const string IntegrityLog = "[install-integrity]";
+
+    /// <summary>
+    /// True (and logged) when the OS is shutting down, so no installer may be launched. A service can
+    /// be started again mid-shutdown; the installer then copies files and fails on the write-protected
+    /// volume and registry, and Inno's rollback finishes a half-done job.
+    /// </summary>
+    private static bool DeferForOsShutdown(string what)
+    {
+        if (!OsShutdownGuard.IsShuttingDown(UpdateDownloader.StagingDir, out var reason))
+        {
+            return false;
+        }
+        Console.Error.WriteLine($"[update] deferring {what} to the next normal start: {reason}");
+        return true;
+    }
 
     private static string InstallDir => AppContext.BaseDirectory;
 
@@ -605,6 +625,12 @@ public sealed class UpdateService : BackgroundService
         var count = attempts.Get(marker.Version);
         if (InstallIntegrityPolicy.Decide(v, count, installerAvailable, downgrade) == InstallDecision.Retry)
         {
+            // Deferring spends no attempt, keeps the marker and records no damage: the next normal
+            // start verifies again and retries then.
+            if (DeferForOsShutdown($"reinstall of {marker.Version}"))
+            {
+                return false;
+            }
             if (!attempts.TryIncrement(marker.Version, out var attempt))
             {
                 // Without a durable count the cap cannot hold across a reboot: count it as spent.

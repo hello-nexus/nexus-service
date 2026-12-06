@@ -1147,6 +1147,13 @@ end;
 //   - if neither works, log it and let Inno take its normal course.
 // A renamed-aside file leaves its name absent until Inno writes the new one; the
 // start-up integrity check against the install manifest covers an install killed there.
+//
+// Rollback: when Setup fails late (the shutdown case: shortcut and uninstall-key writes
+// fail as read-only media) Inno rolls back by deleting only files that did NOT exist
+// before the install. A destination that existed when Inno reached it is logged with
+// utDeleteFile_ExistedBeforeInstall and is left in place (as the new version, Inno keeps
+// no backup). Deleting a destination here made Inno count it as new, so the rollback
+// removed the whole payload. Leaving unheld files alone is what makes a rollback survivable.
 function IsHeldOrMapped(const Target: String): Boolean;
 var
   H, Attrs: Cardinal;

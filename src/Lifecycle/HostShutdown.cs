@@ -17,6 +17,15 @@ public static class HostShutdown
 {
     public static volatile bool IsOsShutdown;
 
+    /// <summary>
+    /// Whether the service reports STOPPED to the SCM before exiting. A failed run (non-zero exit)
+    /// deliberately does not, so the SCM's restart failure action brings it back. During an OS
+    /// shutdown a restart is never wanted: it would start the service again in the middle of the
+    /// shutdown, re-light the devices that were just blanked and run start-up work (an OTA install)
+    /// against a volume that is about to go read-only. So a shutdown always stops cleanly.
+    /// </summary>
+    public static bool ReportsStopped(int exitCode, bool osShutdown) => exitCode == 0 || osShutdown;
+
     /// <summary>Cap on Program.FastServiceShutdown's parallel teardown set for a
     /// stop that is not the OS going down (tray quit, /service/stop, an OTA
     /// install, a GPU-change restart). Each of those is followed by a service

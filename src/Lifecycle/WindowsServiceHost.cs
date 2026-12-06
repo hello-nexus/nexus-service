@@ -195,7 +195,7 @@ internal static class WindowsServiceHost
 
             // A failed run must not report STOPPED: with failure actions on crash only, the
             // SCM restarts a service whose process dies without having reported STOPPED.
-            if (s_appExitCode == 0)
+            if (HostShutdown.ReportsStopped(s_appExitCode, HostShutdown.IsOsShutdown))
             {
                 ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
             }
@@ -238,6 +238,8 @@ internal static class WindowsServiceHost
             case SERVICE_CONTROL_PRESHUTDOWN:
             case SERVICE_CONTROL_SHUTDOWN:
                 HostShutdown.IsOsShutdown = true;
+                // A service started again later in this same shutdown reads this to hold off the OTA installer.
+                OsShutdownGuard.Record(Nexus.Service.Update.UpdateDownloader.StagingDir);
                 goto case SERVICE_CONTROL_STOP;
             case SERVICE_CONTROL_STOP:
                 ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
@@ -313,7 +315,7 @@ internal static class WindowsServiceHost
     /// triggers the restart failure action.</summary>
     internal static void ReportStoppedAndExit(int exitCode)
     {
-        if (exitCode == 0)
+        if (HostShutdown.ReportsStopped(exitCode, HostShutdown.IsOsShutdown))
         {
             ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
         }
