@@ -6,7 +6,7 @@ namespace Nexus.Service.Peripherals.LianLiWireless;
 /// <summary>
 /// Diagnostic only. Pairs each effect index we upload with the effect index the chain
 /// reports back in its device-list record, so a chain that stops echoing shows up even
-/// while every USB write succeeds. Nothing reads this to decide behavior.
+/// while every USB write succeeds. Window uploads, echoes and reverts also feed <see cref="AirCap"/>, which decides when the air cap applies.
 /// </summary>
 internal sealed class Slv3DeviceWatch
 {
@@ -30,6 +30,9 @@ internal sealed class Slv3DeviceWatch
     internal readonly record struct Summary(
         int Sent, int Confirmed, int Unconfirmed, long LatencyAvgMs, long LatencyMaxMs,
         int Reports, int IdxChanges, string LastReportedIdx, long SinceConfirmMs, long PendingMs, int StuckEvents, int Suppressed, int SendFailed);
+
+    /// <summary>Per-chain overload signals that switch the air cap on and off.</summary>
+    internal Slv3AirCapTrigger AirCap { get; } = new();
 
     private sealed class Chain
     {
@@ -105,6 +108,10 @@ internal sealed class Slv3DeviceWatch
         {
             var c = For(mac);
             c.Sent++;
+            if (!live)
+            {
+                AirCap.NoteUpload(mac, nowMs);
+            }
             if (!live && c.ForcedIdx.Length > 0 && !string.Equals(c.ForcedIdx, idxHex, StringComparison.OrdinalIgnoreCase))
             {
                 ResolveForced(c, mac, "not echoed before the next upload", nowMs, log);
@@ -254,6 +261,7 @@ internal sealed class Slv3DeviceWatch
     /// <summary>Forgets every chain, for a link that went down.</summary>
     internal void Clear(long nowMs = 0, Action<string>? log = null)
     {
+        AirCap.Clear();
         lock (_gate)
         {
             if (log is not null)
@@ -293,6 +301,7 @@ internal sealed class Slv3DeviceWatch
             }
             if (IsRevert(previous, idxHex))
             {
+                AirCap.NoteRevert(mac, nowMs);
                 var logged = LogRevert(c, mac, previous, idxHex, nowMs, log);
                 if (nowMs - c.LastResendMs >= ResendMinIntervalMs || c.LastResendMs == 0)
                 {
@@ -321,6 +330,10 @@ internal sealed class Slv3DeviceWatch
             var latency = nowMs - c.RingMs[slot];
             LogEcho(c, mac, "ok", c.Ring[slot], c.RingMs[slot], nowMs, log, latency);
             c.Confirmed++;
+            if (!c.RingLive[slot])
+            {
+                AirCap.NoteEcho(mac, nowMs);
+            }
             c.ShownPackets = c.RingPackets[slot];
             c.ShownLate = c.RingLate[slot] ?? "unknown";
             c.LatencySum += latency;
@@ -405,6 +418,7 @@ internal sealed class Slv3DeviceWatch
     /// <summary>The chain left the list; a stuck state ends with it.</summary>
     internal void Remove(string mac, long nowMs, Action<string> log)
     {
+        AirCap.Remove(mac);
         lock (_gate)
         {
             if (_chains.TryGetValue(mac, out var gapChain))
