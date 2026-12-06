@@ -888,7 +888,19 @@ public sealed partial class Slv3Hub : IDisposable
     internal void NoteAirCapOversize(string mac) => DeviceWatch.AirCap.NoteOversize(mac, _nowMs());
 
     /// <summary>Gives engaged chains their time-based release decision.</summary>
-    internal void EvaluateAirCap() => DeviceWatch.AirCap.Tick(_nowMs());
+    internal void EvaluateAirCap()
+    {
+        var nowMs = _nowMs();
+        // The spell outlasted the RX's own gap: the uploads held back while it was young were sent to a deaf receiver.
+        if (TxThrottled)
+        {
+            DeviceWatch.AirCap.ResolveTentative(deaf: true, nowMs);
+        }
+        DeviceWatch.AirCap.Tick(nowMs);
+    }
+
+    private Slv3RxHearing RxHearing =>
+        Volatile.Read(ref _rxBusyStreak) == 0 ? Slv3RxHearing.Heard : TxThrottled ? Slv3RxHearing.Deaf : Slv3RxHearing.Gap;
 
     // Window uploads that got their late passes or skipped them for the air budget, per chain since the last take.
     private readonly Dictionary<string, (int Done, int Skipped)> _latePassCounts = new(StringComparer.OrdinalIgnoreCase);
@@ -3368,6 +3380,7 @@ public sealed partial class Slv3Hub : IDisposable
         {
             _stallEpoch++;
         }
+        DeviceWatch.AirCap.ResolveTentative(deaf: nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs, nowMs);
         // Reverts during a spell are invisible, so a spell long enough to ease the TX ends with every window re-uploaded.
         if (replay && nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
         {
@@ -4290,7 +4303,7 @@ public sealed partial class Slv3Hub : IDisposable
                 writtenPayloads += headerRepeats + WindowDataPasses * (packets.Length - 1);
                 NoteConfigChangedLocked();
                 firstPassesWritten = true;
-                DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info, hearing: RxHearing);
             }
             var latePasses = 0;
             string lateState;

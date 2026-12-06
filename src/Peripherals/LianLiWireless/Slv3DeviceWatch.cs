@@ -3,6 +3,9 @@ using System.Collections.Generic;
 
 namespace Nexus.Service.Peripherals.LianLiWireless;
 
+/// <summary>What the RX was doing when an upload went out: answering, silent for under the throttle delay, or silent long enough to ease the TX.</summary>
+internal enum Slv3RxHearing { Heard, Gap, Deaf }
+
 /// <summary>
 /// Diagnostic only. Pairs each effect index we upload with the effect index the chain
 /// reports back in its device-list record, so a chain that stops echoing shows up even
@@ -101,16 +104,21 @@ internal sealed class Slv3DeviceWatch
         return c;
     }
 
-    /// <summary>An upload carrying <paramref name="idxHex"/> was fully written to the TX.</summary>
-    internal void NoteSent(string mac, string idxHex, long nowMs, Action<string>? log = null, bool live = false)
+    /// <summary>An upload carrying <paramref name="idxHex"/> was fully written to the TX. while the RX was in <paramref name="hearing"/>.</summary>
+    internal void NoteSent(string mac, string idxHex, long nowMs, Action<string>? log = null, bool live = false, Slv3RxHearing hearing = Slv3RxHearing.Heard)
     {
         lock (_gate)
         {
             var c = For(mac);
             c.Sent++;
-            if (!live)
+            // A silent receiver cannot echo, so the upload says nothing about the chain until the silence is known to be a short gap.
+            if (!live && hearing == Slv3RxHearing.Heard)
             {
                 AirCap.NoteUpload(mac, nowMs);
+            }
+            else if (!live && hearing == Slv3RxHearing.Gap)
+            {
+                AirCap.NoteTentativeUpload(mac, nowMs);
             }
             if (!live && c.ForcedIdx.Length > 0 && !string.Equals(c.ForcedIdx, idxHex, StringComparison.OrdinalIgnoreCase))
             {

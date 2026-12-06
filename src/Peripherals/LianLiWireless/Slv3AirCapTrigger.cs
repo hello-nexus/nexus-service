@@ -31,6 +31,8 @@ internal sealed class Slv3AirCapTrigger
         public readonly Queue<long> Sent = new();
         public readonly Queue<long> Echoed = new();
         public readonly Queue<long> Reverts = new();
+        // Uploads sent while the receiver was silent but not yet known to be deaf; they count only if the silence turns out to be a short gap.
+        public readonly List<long> Tentative = new();
         public bool Engaged;
         // The last time a window did not fit the packet limit under the cap, and whether the link reset since the chain last spoke.
         public long OversizeMs;
@@ -55,6 +57,63 @@ internal sealed class Slv3AirCapTrigger
 
     /// <summary>A window upload went out on the chain.</summary>
     internal void NoteUpload(string mac, long nowMs) => Note(mac, nowMs, c => c.Sent.Enqueue(nowMs));
+
+    /// <summary>A window upload went out while the receiver was silent but the silence was still short enough to be its own periodic gap.</summary>
+    internal void NoteTentativeUpload(string mac, long nowMs)
+    {
+        lock (_gate)
+        {
+            if (!_chains.TryGetValue(mac, out var c))
+            {
+                c = new Chain();
+                _chains[mac] = c;
+            }
+            c.Tentative.Add(nowMs);
+        }
+    }
+
+    /// <summary>
+    /// The silence the tentative uploads were sent in ended. A deaf spell (long enough to ease the TX) cannot echo anything, so
+    /// those uploads leave the counts; a short gap is a normal receiver pause and its uploads count as any other.
+    /// </summary>
+    internal void ResolveTentative(bool deaf, long nowMs)
+    {
+        var lines = new List<string>();
+        lock (_gate)
+        {
+            foreach (var (mac, c) in _chains)
+            {
+                if (c.Tentative.Count == 0)
+                {
+                    continue;
+                }
+                if (!deaf)
+                {
+                    foreach (var t in c.Tentative)
+                    {
+                        c.Sent.Enqueue(t);
+                    }
+                }
+                c.Tentative.Clear();
+                if (!deaf)
+                {
+                    Trim(c.Sent, nowMs);
+                    if (Evaluate(mac, c, nowMs) is { } line)
+                    {
+                        lines.Add(line);
+                    }
+                }
+            }
+            if (lines.Count > 0)
+            {
+                Publish();
+            }
+        }
+        foreach (var line in lines)
+        {
+            Log(line);
+        }
+    }
 
     /// <summary>The chain echoed a window upload.</summary>
     internal void NoteEcho(string mac, long nowMs) => Note(mac, nowMs, c => c.Echoed.Enqueue(nowMs));
@@ -102,6 +161,7 @@ internal sealed class Slv3AirCapTrigger
                 c.Sent.Clear();
                 c.Echoed.Clear();
                 c.Reverts.Clear();
+                c.Tentative.Clear();
                 c.EngagedAtMs = nowMs;
                 c.OversizeMs = 0;
                 c.SilentSinceReset = true;
