@@ -244,6 +244,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                             AssociatedDisplayId = associatedId,
                             IsUsbAttached = CfgMgr32.HasUsbAncestor(interfacePath),
                             CompanionHardwareIds = CfgMgr32.GetUsbHubSiblingInstanceIds(interfacePath),
+                            UsbDeviceInstanceId = CfgMgr32.GetUsbDeviceInstanceId(interfacePath),
                         });
                     }
                 }

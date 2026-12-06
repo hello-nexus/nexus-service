@@ -3,8 +3,10 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Cloud;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
+using Nexus.Service.Profiles.Sessions;
 using Nexus.Service.Serialization;
 using Nexus.Service.Sockets;
 
@@ -15,11 +17,15 @@ public sealed class ApplyProfileTool : IMcpTool
 {
     private readonly ProfileManager _profiles;
     private readonly MultiplexHub _hub;
+    private readonly IConfigStore _store;
+    private readonly ProfileSwitchGuard? _guard;
 
-    public ApplyProfileTool(ProfileManager profiles, MultiplexHub hub)
+    public ApplyProfileTool(ProfileManager profiles, MultiplexHub hub, IConfigStore store, ProfileSwitchGuard? guard = null)
     {
+        _store = store;
         _profiles = profiles;
         _hub = hub;
+        _guard = guard;
     }
 
     public string Name => "apply_profile";
@@ -47,6 +53,10 @@ public sealed class ApplyProfileTool : IMcpTool
                 "'profile' is required: a profile name or id from list_profiles."));
         }
 
+        if (CloudLibraryOwnership.IsHidden(_store))
+        {
+            return Task.FromResult(McpToolExecutionResult.Error("The profiles on this PC belong to another account; the signed-in account has to decide what to do with them in the app first."));
+        }
         var manifest = _profiles.GetManifest();
         var entry = manifest.Profiles.FirstOrDefault(p => string.Equals(p.Id, requested, StringComparison.Ordinal))
             ?? manifest.Profiles.FirstOrDefault(p => string.Equals(p.Name, requested, StringComparison.OrdinalIgnoreCase));
@@ -58,7 +68,20 @@ public sealed class ApplyProfileTool : IMcpTool
             return Task.FromResult(McpToolExecutionResult.Error($"Unknown profile '{requested}'. Known profiles: {known}."));
         }
 
-        _profiles.SwitchProfile(entry.Id);
+        if (_guard?.Authorize(entry.Id) is { Allowed: false, Owner: { } owner })
+        {
+            return Task.FromResult(McpToolExecutionResult.Error(
+                $"Profile '{entry.Name}' is assigned to {owner.DisplayName}; only that user or an administrator can switch to it."));
+        }
+
+        try
+        {
+            _profiles.SwitchProfile(entry.Id);
+        }
+        catch (LibraryDecisionPendingException)
+        {
+            return Task.FromResult(McpToolExecutionResult.Error("The profiles on this PC belong to another account; the signed-in account has to decide what to do with them in the app first."));
+        }
         PanelTopics.BroadcastPrefs(_hub);
         PanelTopics.BroadcastLighting(_hub);
         PanelTopics.BroadcastCooling(_hub);

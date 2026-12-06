@@ -94,12 +94,12 @@ public sealed class PanelDeviceRegistry
                 if (existing is not null)
                 {
                     existing.LastSeenAt = now;
-                    // A Y70 kiosk not yet on its panel sends the surface alone. Streamed
-                    // panels encode "unsupported" as null, so a merge would keep a swapped-out
-                    // model's flags: they replace.
+                    // A Y70 kiosk not yet on its panel, or a Q60 page re-allocating after its record vanished, sends
+                    // the surface alone. Streamed panels encode "unsupported" as null, so a merge would keep a
+                    // swapped-out model's flags: they replace.
                     existing.Capabilities = capabilities is null
                         ? existing.Capabilities
-                        : surface == PanelSurfaces.Y70
+                        : surface is PanelSurfaces.Y70 or PanelSurfaces.Q60
                             ? MergeCapabilities(existing.Capabilities, capabilities)
                             : capabilities;
                     result = Clone(existing);
@@ -727,6 +727,7 @@ public sealed class PanelDeviceRegistry
             SupportsBrightness = patch.SupportsBrightness ?? existing?.SupportsBrightness,
             SupportsSecondaryMonitor = patch.SupportsSecondaryMonitor ?? existing?.SupportsSecondaryMonitor,
             SupportsPortrait = patch.SupportsPortrait ?? existing?.SupportsPortrait,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(existing?.ExtensionData),
         };
     }
 

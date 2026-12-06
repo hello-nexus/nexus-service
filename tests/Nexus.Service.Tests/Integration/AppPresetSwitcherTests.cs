@@ -25,8 +25,72 @@ public sealed class AppPresetSwitcherTests : IDisposable
         public IReadOnlyList<AppUsage> GetTodayUsage() => Array.Empty<AppUsage>();
     }
 
+    /// <summary>A clock the test advances: its timers fire synchronously inside <see cref="Advance"/>, so the dwell needs no real waiting.</summary>
+    private sealed class ManualClock : TimeProvider
+    {
+        private sealed class ManualTimer(ManualClock clock, TimerCallback callback, object? state, long due) : ITimer
+        {
+            public long Due { get; private set; } = due;
+            public bool Disposed { get; private set; }
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Due = clock._ticks + dueTime.Ticks;
+                return true;
+            }
+            public void Fire()
+            {
+                Disposed = true;
+                callback(state);
+            }
+            public void Dispose() => Disposed = true;
+            public ValueTask DisposeAsync()
+            {
+                Disposed = true;
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        private readonly List<ManualTimer> _timers = new();
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _ticks;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ManualTimer(this, callback, state, _ticks + dueTime.Ticks);
+            lock (_timers)
+            {
+                _timers.Add(timer);
+            }
+            return timer;
+        }
+
+        public void Advance(TimeSpan span)
+        {
+            var target = _ticks + span.Ticks;
+            while (true)
+            {
+                ManualTimer? next;
+                lock (_timers)
+                {
+                    _timers.RemoveAll(t => t.Disposed);
+                    next = _timers.Where(t => t.Due <= target).OrderBy(t => t.Due).FirstOrDefault();
+                }
+                if (next is null)
+                {
+                    break;
+                }
+                _ticks = Math.Max(_ticks, next.Due);
+                next.Fire();
+            }
+            _ticks = target;
+        }
+    }
+
     private readonly StubDeviceHostFactory _factory;
     private readonly FakeScreenTime _screenTime = new();
+    private readonly ManualClock _clock = new();
 
     public AppPresetSwitcherTests()
     {
@@ -60,7 +124,8 @@ public sealed class AppPresetSwitcherTests : IDisposable
             sp.GetRequiredService<Nexus.Service.Lighting.ILightingProvider>(),
             sp.GetService<Nexus.Service.Lighting.Rgb.RgbBridge>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
-            sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>());
+            sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
+            _clock);
     }
 
     private (string bound, string other) SeedPresets(bool withBinding)
@@ -96,8 +161,10 @@ public sealed class AppPresetSwitcherTests : IDisposable
             _switcher.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
         }
         _screenTime.Focus(app);
-        // The dwell timer re-evaluates once the candidate has settled.
-        Thread.Sleep(AppPresetFocusTracker.Dwell + TimeSpan.FromMilliseconds(400));
+        // Evaluated directly rather than through the timers: the host's own store writes also restart the dwell timer, so only the explicit passes are deterministic.
+        _switcher.Tick();
+        _clock.Advance(AppPresetFocusTracker.Dwell + TimeSpan.FromMilliseconds(400));
+        _switcher.Tick();
     }
 
     [Fact]
@@ -155,7 +222,13 @@ public sealed class AppPresetSwitcherTests : IDisposable
             s.Lighting.LayoutPresets.Find(p => p.Id == bound)!.Apps =
                 new List<PresetAppBinding> { new() { Id = "proc:chrome", Name = "chrome", ProcessName = "chrome" } };
         });
-        Thread.Sleep(AppPresetFocusTracker.Dwell + TimeSpan.FromMilliseconds(400));
+        // Only the timers the store change schedules can activate here, so advancing the clock until the preset flips proves the wake; the deadline bounds a failure.
+        SpinWait.SpinUntil(() =>
+        {
+            _clock.Advance(TimeSpan.Zero);
+            _clock.Advance(AppPresetFocusTracker.Dwell + TimeSpan.FromMilliseconds(400));
+            return Store.Load().Lighting.ActiveLayoutPresetId == bound;
+        }, TimeSpan.FromSeconds(10));
 
         Assert.Equal(bound, Store.Load().Lighting.ActiveLayoutPresetId);
     }

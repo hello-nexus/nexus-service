@@ -421,21 +421,30 @@ public static class AppRoutes
         // Generic per-(app,key) persistent JSON document store. Gated by the
         // manifest's capabilities.appData flag, same shape check as dispatch's
         // capabilities.dispatch allowlist.
-        app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore) =>
+        app.MapGet("/apps-api/data/{appId}/{key}", (string appId, string key, AppRegistry registry, AppDataStore appDataStore, Nexus.Service.Persistence.IConfigStore settings) =>
         {
             var gate = CheckAppDataAccess(appId, key, registry);
             if (gate is not null) return gate;
 
             var profileId = appDataStore.ActiveProfileId;
-            var (revision, updatedAt, data) = appDataStore.Get(profileId, appId, key);
+            // Another account's app data is not served: the widget gets an empty document.
+            var (revision, updatedAt, data) = Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings)
+                ? (0, "", (System.Text.Json.JsonElement?)null)
+                : appDataStore.Get(profileId, appId, key);
             return Results.Json(new AppDataDocumentDto { ProfileId = profileId, Revision = revision, UpdatedAt = updatedAt, Data = data },
                 AppJsonContext.Default.AppDataDocumentDto);
         }).AllowPanel();
 
         app.MapPut("/apps-api/data/{appId}/{key}",
             (string appId, string key, AppDataPutRequest body, AppRegistry registry, AppDataStore appDataStore,
-             AppDataWriteRateLimiter limiter) =>
+             AppDataWriteRateLimiter limiter, Nexus.Service.Persistence.IConfigStore settings) =>
         {
+            // App data belongs to the profile, so it takes no writes while the library awaits its owner's decision.
+            if (Nexus.Service.Cloud.CloudLibraryOwnership.IsHidden(settings))
+            {
+                return Results.Json(ApiResponse.Fail("library_decision_pending"), AppJsonContext.Default.ApiResponse, statusCode: 409);
+            }
+
             var gate = CheckAppDataAccess(appId, key, registry);
             if (gate is not null) return gate;
 

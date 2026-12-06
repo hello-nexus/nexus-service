@@ -173,14 +173,14 @@ internal sealed class QSeriesUsbSwitchTracker
     internal static readonly TimeSpan OwnCycleWindow = TimeSpan.FromSeconds(60);
 
     private readonly object _gate = new();
-    private DateTimeOffset? _lastOwnCycle;
-    private DateTimeOffset? _hubBounceAt;
-    private readonly Dictionary<string, DateTimeOffset> _reseatAt = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, DateTimeOffset> _reseatConsumed = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (int Pid, DateTimeOffset At, bool Own)> _lastRemoval = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (int From, int To, DateTimeOffset At)> _lastSwitch = new(StringComparer.OrdinalIgnoreCase);
-    private DateTimeOffset? _lastCoolerEvent;
-    private (int Pid, DateTimeOffset At, bool Own)? _coolerRemoval;
+    private TimeSpan? _lastOwnCycle;
+    private TimeSpan? _hubBounceAt;
+    private readonly Dictionary<string, TimeSpan> _reseatAt = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TimeSpan> _reseatConsumed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Pid, TimeSpan At, bool Own)> _lastRemoval = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int From, int To, TimeSpan At)> _lastSwitch = new(StringComparer.OrdinalIgnoreCase);
+    private TimeSpan? _lastCoolerEvent;
+    private (int Pid, TimeSpan At, bool Own)? _coolerRemoval;
 
     /// <summary>A reseat or hub bounce older than this is no evidence about the current fault.</summary>
     internal static readonly TimeSpan ReseatMaxAge = TimeSpan.FromMinutes(10);
@@ -188,7 +188,7 @@ internal sealed class QSeriesUsbSwitchTracker
     private static bool IsQSeriesCoolerPid(int pid) => pid == QSeriesCoolerProtocol.Q60ProductId || pid == QSeriesCoolerProtocol.Q80ProductId;
 
     /// <summary>Feeds one PnP USB interface event (<paramref name="link"/> is its symbolic link).</summary>
-    internal void Observe(bool arrival, string link, DateTimeOffset now)
+    internal void Observe(bool arrival, string link, TimeSpan now)
     {
         var m = LinkPattern.Match(link);
         if (!m.Success) return;
@@ -245,17 +245,17 @@ internal sealed class QSeriesUsbSwitchTracker
     }
 
     /// <summary>The service cycled a port itself; the removals and arrivals it causes are not a reseat.</summary>
-    internal void NoteOwnCycle(DateTimeOffset now)
+    internal void NoteOwnCycle(TimeSpan now)
     {
         lock (_gate) { _lastOwnCycle = now; }
     }
 
-    internal bool InOwnCycleWindow(DateTimeOffset now)
+    internal bool InOwnCycleWindow(TimeSpan now)
     {
         lock (_gate) { return IsOwn(now); }
     }
 
-    private bool IsOwn(DateTimeOffset now) => _lastOwnCycle is { } own && now - own <= OwnCycleWindow;
+    private bool IsOwn(TimeSpan now) => _lastOwnCycle is { } own && now - own <= OwnCycleWindow;
 
     /// <summary>
     /// True once per physical reseat of <paramref name="serial"/>: a removal then same-PID arrival, or a
@@ -263,7 +263,7 @@ internal sealed class QSeriesUsbSwitchTracker
     /// <see cref="OwnCycleWindow"/> of the service's own cycle, newer than <paramref name="notBefore"/>
     /// (the serial's last recorded cycle) and no older than <see cref="ReseatMaxAge"/>.
     /// </summary>
-    internal bool TakeReseat(string serial, DateTimeOffset notBefore, DateTimeOffset now)
+    internal bool TakeReseat(string serial, TimeSpan notBefore, TimeSpan now)
     {
         lock (_gate)
         {
@@ -289,7 +289,7 @@ internal sealed class QSeriesUsbSwitchTracker
     /// of <paramref name="now"/> with the cooler untouched; <paramref name="detail"/> names the switch for the log.
     /// A switch explains one transport change, so a true result consumes it.
     /// </summary>
-    internal bool TryGetPanelInitiatedSwitch(string serial, DateTimeOffset now, out string detail)
+    internal bool TryGetPanelInitiatedSwitch(string serial, TimeSpan now, out string detail)
     {
         detail = "";
         lock (_gate)

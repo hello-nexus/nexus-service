@@ -11,14 +11,16 @@ namespace Nexus.Service.Panel;
 /// <summary>
 /// The one place that decides whether the overlay host should be running and
 /// starts it when it is not: a 5 s tick plus a wake on every settings change.
-/// A host that will not stay up backs off to five minutes; anything that newly
-/// wants one (a pinned widget, a panel appearing) clears that.
+/// A host that will not stay up, or whose spawn fails after Start() returned
+/// true, backs off to five minutes; a host seen running for <see cref="StableAfter"/>
+/// and anything that newly wants one (a pinned widget, a panel appearing) clears that.
 /// </summary>
 public sealed class OverlaySupervisor : BackgroundService
 {
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MinBackoff = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan StableAfter = TimeSpan.FromSeconds(60);
 
     private readonly IOverlayHost _host;
     private readonly IConfigStore _store;
@@ -28,9 +30,10 @@ public sealed class OverlaySupervisor : BackgroundService
     private readonly Func<NexusSettings, bool>? _migrationCanAdvance;
     private readonly SemaphoreSlim _wake = new(0, 1);
     private TimeSpan _backoff = MinBackoff;
-    private DateTime _nextAttempt = DateTime.MinValue;
+    private TimeSpan _nextAttempt = TimeSpan.MinValue;
     private bool _wasDesired;
     private long? _pendingSinceMs;
+    private TimeSpan? _runningSince;
 
     /// <summary>Monotonic, so a wall-clock jump neither shortens nor stretches the migration bound.</summary>
     internal Func<long> MonoMs { get; set; } = () => Environment.TickCount64;
@@ -43,6 +46,20 @@ public sealed class OverlaySupervisor : BackgroundService
         _y70Present = y70Present;
         _streamsWanted = streamsWanted;
         _identifyActive = identifyActive;
+        // A host killed for the console moving to another user: decide now, not at the next tick.
+        if (host is PanelOverlayHostLauncher launcher) launcher.HostReaped += OnHostReaped;
+    }
+
+    private void OnHostReaped()
+    {
+        ResetBackoff();
+        Wake();
+    }
+
+    private void Wake()
+    {
+        try { _wake.Release(); }
+        catch (SemaphoreFullException) { }
     }
 
     public static bool LegacyPending(NexusSettings s)
@@ -61,13 +78,12 @@ public sealed class OverlaySupervisor : BackgroundService
         // Off the host's startup thread, so nothing here delays the bind.
         await Task.Yield();
 
-        void Wake() { try { _wake.Release(); } catch (SemaphoreFullException) { } }
         _store.OnChanged += Wake;
         try
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                try { Reconcile(DateTime.UtcNow); }
+                try { Reconcile(Nexus.Service.Common.HostClock.MonotonicNow(Nexus.Service.Common.HostClock.Instance)); }
                 catch (Exception ex) { ServiceLog.Error($"[overlay-supervisor] {ex.GetType().Name}: {ex.Message}"); }
                 try { await _wake.WaitAsync(Tick, stoppingToken).ConfigureAwait(false); }
                 catch (OperationCanceledException) { break; }
@@ -79,7 +95,7 @@ public sealed class OverlaySupervisor : BackgroundService
         }
     }
 
-    internal void Reconcile(DateTime now)
+    internal void Reconcile(TimeSpan now)
     {
         var settings = _store.Load();
         var desired = Desired(settings, _y70Present(), _streamsWanted(), MigrationWantsHost(settings), PerfOverlayWanted(settings));
@@ -94,7 +110,21 @@ public sealed class OverlaySupervisor : BackgroundService
             if (OperatingSystem.IsMacOS() && _host.IsRunning && _identifyActive?.Invoke() != true) _host.Stop();
             return;
         }
-        if (_host.IsRunning || now < _nextAttempt) return;
+        // Start() returns true once a spawn is in flight, so a spawn that fails later looks the same
+        // as one that worked. Only a host process observed running for a while proves the last start good.
+        if (_host.IsRunning)
+        {
+            if (_host.IsSpawning)
+            {
+                _runningSince = null;
+                return;
+            }
+            _runningSince ??= now;
+            if (now - _runningSince.Value >= StableAfter) ResetBackoff();
+            return;
+        }
+        _runningSince = null;
+        if (now < _nextAttempt) return;
 
         _nextAttempt = now + _backoff;
         // A host that declined (no console user yet) is retried at the base
@@ -124,6 +154,6 @@ public sealed class OverlaySupervisor : BackgroundService
     private void ResetBackoff()
     {
         _backoff = MinBackoff;
-        _nextAttempt = DateTime.MinValue;
+        _nextAttempt = TimeSpan.MinValue;
     }
 }

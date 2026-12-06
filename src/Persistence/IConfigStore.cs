@@ -42,6 +42,13 @@ public interface IConfigStore
     /// <summary>Force any pending settings write to run now.</summary>
     void FlushNow();
 
+    /// <summary>Like <see cref="FlushNow"/> but reports whether the document is durable; a store whose flush cannot fail keeps this default.</summary>
+    bool TryFlushNow()
+    {
+        FlushNow();
+        return true;
+    }
+
     /// <summary>Filesystem path of the active settings file (for diagnostics + tests).</summary>
     string SettingsPath { get; }
 

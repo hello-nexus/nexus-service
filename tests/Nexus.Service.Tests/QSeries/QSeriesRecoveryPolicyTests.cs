@@ -160,7 +160,7 @@ public class CycleBackoffTests
 public class UsbSwitchTrackerTests
 {
     private const string Panel = "0123456789ABCDEF";
-    private static readonly DateTimeOffset T0 = new(2026, 11, 29, 0, 36, 16, TimeSpan.Zero);
+    private static readonly TimeSpan T0 = TimeSpan.FromHours(100);
 
     private static string Link(int vid, int pid, string serial) =>
         $@"\\?\USB#VID_{vid:X4}&PID_{pid:X4}#{serial}#{{a5dcbf10-6530-11d2-901f-00c04fb951ed}}";
@@ -431,7 +431,7 @@ public class ClassifyAdbVisibilityTests
 
 public class PostRebootReenumTests
 {
-    private static readonly DateTimeOffset Now = new(2026, 11, 30, 5, 6, 0, TimeSpan.Zero);
+    private static readonly TimeSpan Now = TimeSpan.FromHours(100);
 
     [Fact]
     public void Retry_cooldown_is_waived_only_when_asked_and_the_run_cap_still_holds()
@@ -473,7 +473,7 @@ public class PostRebootReenumTests
     [Fact]
     public void Rolled_back_reboot_record_restores_the_prior_value_or_removes_it()
     {
-        var map = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal) { ["S"] = Now };
+        var map = new Dictionary<string, TimeSpan>(StringComparer.Ordinal) { ["S"] = Now };
         QSeriesPortWatcher.RestoreOrRemove(map, "S", Now.AddMinutes(-9));
         Assert.Equal(Now.AddMinutes(-9), map["S"]);
         QSeriesPortWatcher.RestoreOrRemove(map, "S", null);

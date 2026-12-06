@@ -241,6 +241,20 @@ public static class SupportBundleBuilder
             {
                 copy.Auth.ActiveCloudAccountId = accountAliases.GetValueOrDefault(active, blank);
             }
+            if (copy.Auth.LibraryOwnerAccountId is { } owner)
+            {
+                copy.Auth.LibraryOwnerAccountId = accountAliases.GetValueOrDefault(owner, blank);
+            }
+            if (copy.Auth.LibraryHeldFor is { } heldFor)
+            {
+                copy.Auth.LibraryHeldFor = accountAliases.GetValueOrDefault(heldFor, blank);
+            }
+        }
+        foreach (var assignment in copy.ProfileAssignments)
+        {
+            // A Windows SID and account name identify a person.
+            assignment.UserId = blank;
+            assignment.DisplayName = blank;
         }
         copy.HostDisplayName = string.IsNullOrEmpty(copy.HostDisplayName) ? "" : blank;
         copy.Steam.SteamId = string.IsNullOrEmpty(copy.Steam.SteamId) ? "" : blank;

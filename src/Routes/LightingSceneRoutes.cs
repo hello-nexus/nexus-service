@@ -156,6 +156,7 @@ public static class LightingSceneRoutes
                 {
                     Enabled = body.Enabled ?? current.Enabled,
                     Camera = body.Camera ?? current.Camera,
+                    ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(current.ExtensionData),
                 };
             });
             // A commit that changes nothing still ends the drag that drafted it.

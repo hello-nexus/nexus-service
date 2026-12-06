@@ -18,7 +18,7 @@ namespace Nexus.Service.QSeries;
 /// "tick stalled" is logged and a <see cref="TimeoutException"/> surfaces through the
 /// callers' existing failure handling.
 /// </summary>
-internal sealed class TimedAdbClient
+internal class TimedAdbClient
 {
     internal static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(15);
 
@@ -53,25 +53,25 @@ internal sealed class TimedAdbClient
         await Bounded<bool>(call, timeout, async t => { await run(t).ConfigureAwait(false); return true; }, ct)
             .ConfigureAwait(false);
 
-    public Task<List<DeviceData>> GetDevicesAsync(CancellationToken ct) =>
+    public virtual Task<List<DeviceData>> GetDevicesAsync(CancellationToken ct) =>
         Bounded("adb devices", CallTimeout, async t => (await _inner.GetDevicesAsync(t)).ToList(), ct);
 
-    public Task<string> ConnectAsync(string host, int port, CancellationToken ct) =>
+    public virtual Task<string> ConnectAsync(string host, int port, CancellationToken ct) =>
         Bounded("adb connect", CallTimeout, t => _inner.ConnectAsync(host, port, t), ct);
 
-    public Task ExecuteShellCommandAsync(DeviceData device, string command, IShellOutputReceiver receiver, CancellationToken ct) =>
+    public virtual Task ExecuteShellCommandAsync(DeviceData device, string command, IShellOutputReceiver receiver, CancellationToken ct) =>
         Bounded($"adb shell '{Truncate(command)}'", CallTimeout, t => _inner.ExecuteShellCommandAsync(device, command, receiver, t), ct);
 
-    public Task ExecuteShellCommandAsync(DeviceData device, string command, CancellationToken ct) =>
+    public virtual Task ExecuteShellCommandAsync(DeviceData device, string command, CancellationToken ct) =>
         Bounded($"adb shell '{Truncate(command)}'", CallTimeout, t => _inner.ExecuteShellCommandAsync(device, command, t), ct);
 
-    public Task RebootAsync(DeviceData device, CancellationToken ct) =>
+    public virtual Task RebootAsync(DeviceData device, CancellationToken ct) =>
         Bounded("adb reboot", CallTimeout, t => _inner.RebootAsync(device, t), ct);
 
-    public Task RemoveReverseForwardAsync(DeviceData device, string remote, CancellationToken ct) =>
+    public virtual Task RemoveReverseForwardAsync(DeviceData device, string remote, CancellationToken ct) =>
         Bounded("adb reverse --remove", CallTimeout, t => _inner.RemoveReverseForwardAsync(device, remote, t), ct);
 
-    public Task CreateReverseForwardAsync(DeviceData device, string remote, string local, bool allowRebind, CancellationToken ct) =>
+    public virtual Task CreateReverseForwardAsync(DeviceData device, string remote, string local, bool allowRebind, CancellationToken ct) =>
         Bounded("adb reverse", CallTimeout, t => _inner.CreateReverseForwardAsync(device, remote, local, allowRebind, t), ct);
 
     private static string Truncate(string s) => s.Length <= 40 ? s : s[..40];

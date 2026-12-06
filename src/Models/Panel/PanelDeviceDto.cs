@@ -6,6 +6,9 @@ namespace Nexus.Service.Models.Panel;
 /// <summary>Accent, font and background mode remembered for one skin.</summary>
 public sealed class PanelSkinOverride
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string? Accent { get; set; }
     public string? Font { get; set; }
     /// <summary>"solid", "shader", "media" or "skin"; null = the skin's default.</summary>
@@ -17,6 +20,9 @@ public sealed class PanelSkinOverride
 /// <summary>One colour stop of a panel's gauge gradient.</summary>
 public sealed class PanelGaugeGradientStop
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Position along the gauge scale, 0 (empty) to 1 (full).</summary>
     public double At { get; set; }
     /// <summary>#rrggbb, or the literal <c>accent</c> for a stop that follows the panel accent.</summary>
@@ -30,8 +36,14 @@ public sealed class PanelGaugeGradientStop
 /// across reconnects. If the device clears its storage, it shows up as a
 /// new record.
 /// </summary>
-public sealed class PanelDeviceRecord : IPanelPersonalization
+public sealed class PanelDeviceRecord : IPanelPersonalization, System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    /// <summary>Keys this build retired; a file that still carries one is not kept as unknown.</summary>
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => UnknownFields.Drop(ExtensionData, "highResolution", "backgroundEffectState", "backgroundEnabled", "backgroundFrost", "skinAccent", "skinFont", "skinMode", "skinVariant", "widgetBlur", "maxFps");
+
     public string Id { get; set; } = "";
     public string DisplayName { get; set; } = "";
     public PanelLayoutDto? Layout { get; set; }
@@ -312,6 +324,8 @@ public sealed class PanelDeviceRecord : IPanelPersonalization
 /// </summary>
 public interface IPanelPersonalization
 {
+    /// <summary>Fields a newer build wrote that this one does not know. A look copy merges them between two presets only: a record's may be hardware-bound and never travels in a look.</summary>
+    System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
     PanelLayoutDto? Layout { get; set; }
     string? ThemeMode { get; set; }
     string? AccentColor { get; set; }
@@ -362,6 +376,9 @@ public interface IPanelPersonalization
 /// </summary>
 public sealed class PanelPreset : IAppBoundPreset, IPanelPersonalization
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
     /// <summary>Apps that load this preset while they hold focus. An app
@@ -439,8 +456,13 @@ public sealed class PanelPresetNameBody
 /// from its own viewport on first connect; widget filtering and size
 /// constraints continue to switch on it unchanged.
 /// </summary>
-public sealed class PanelDeviceCapabilities
+public sealed class PanelDeviceCapabilities : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "dock", "supportsRenderScale");
+
     public string? Surface { get; set; }
     public string? Grid { get; set; }
     public bool? Touch { get; set; }
@@ -476,6 +498,9 @@ public sealed class PanelDeviceCapabilities
 /// </summary>
 public sealed class XeneonEdgeSettingsDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int? Brightness { get; set; }
     public int? Backlight { get; set; }
     public int? Contrast { get; set; }
@@ -584,6 +609,9 @@ public sealed class PanelDevicePatch
 /// <summary>CSS-px size of the kiosk window and its device pixel ratio.</summary>
 public sealed class KioskViewportDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int CssWidth { get; set; }
     public int CssHeight { get; set; }
     public double Dpr { get; set; } = 1;
@@ -596,6 +624,9 @@ public sealed class KioskViewportDto
 /// </summary>
 public sealed class DesktopImportDto
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int Version { get; set; } = 1;
     public double CellPx { get; set; }
     public string CellUnits { get; set; } = "device";

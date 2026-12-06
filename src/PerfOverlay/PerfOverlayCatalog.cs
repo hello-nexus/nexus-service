@@ -110,6 +110,7 @@ public sealed record PerfOverlaySensorKind(string Type, string Unit, string Temp
         ["Data"] = new("Data", "GB", "99.9", PerfOverlayFormats.Tenths, "DATA", false),
         ["SmallData"] = new("SmallData", "MB", "99999", PerfOverlayFormats.Whole, "DATA", false),
         ["Throughput"] = new("Throughput", "MB/s", "99.9", PerfOverlayFormats.Tenths, "RATE", false),
+        ["Rate"] = new("Rate", "MB/s", "99.9", PerfOverlayFormats.Tenths, "RATE", false),
         ["Flow"] = new("Flow", "L/h", "99.9", PerfOverlayFormats.Tenths, "FLOW", false),
         ["Frequency"] = new("Frequency", "Hz", "9999", PerfOverlayFormats.Whole, "FREQ", false),
     };
