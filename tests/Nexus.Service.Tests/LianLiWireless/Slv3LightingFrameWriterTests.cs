@@ -1410,7 +1410,7 @@ public class Slv3LightingFrameWriterTests
     }
 
     // A hub on the same manual clock as the writer (ticks), with the RX switchable to busy.
-    private static void SpellOn(Slv3Hub hub, Slv3TestHub.FakeSlv3Network net, ref long now)
+    internal static void SpellOn(Slv3Hub hub, Slv3TestHub.FakeSlv3Network net, ref long now)
     {
         net.RxBusy = true;
         for (var i = 0; i < 5; i++)
@@ -1690,158 +1690,262 @@ public class Slv3LightingFrameWriterTests
         Assert.False(writer.IsNextToUpload(intent, 1000));
     }
 
-    private static Slv3LightingFrameWriter.ChainRolling Playing() =>
-        new() { WindowFirstFrame = 500, OldWindowEndFrame = 480, OldWindowStretch = 1 };
+    private const long Tpm = TimeSpan.TicksPerMillisecond;
+    private const int RigLeds = 16;
 
-    private static Slv3LightingFrameWriter.ChainRolling RescueStep(Slv3LightingFrameWriter.ChainRolling st, double remaining, double age = 1_000, bool allowed = true, bool throttled = false, bool idle = true)
+    private sealed class ResendRig
     {
-        Slv3LightingFrameWriter.UpdateRescue(st, remaining, Slv3LightingFrameWriter.RescueLeadMs(450, 277), age, 277, allowed, throttled, idle);
-        return st;
-    }
+        public long Now = 1_000_000 * Tpm;
+        public Slv3Hub Hub = null!;
+        public Slv3TestHub.FakeSlv3Network Net = null!;
+        public Slv3TestHub.FakeTxTransport Tx = null!;
+        public Slv3LightingFrameWriter Writer = null!;
+        public Slv3LightingFrameWriter.ChainRolling St = null!;
+        public string Mac = "";
+        public long HubNow => Now / Tpm;
+        public Slv3DeviceWatch Watch => Hub.DeviceWatch;
 
-    [Fact]
-    public void The_rescue_lead_covers_a_render_the_upload_and_the_echo_and_fits_the_plan_margin()
-    {
-        var lead = Slv3LightingFrameWriter.RescueLeadMs(450, 277);
-        Assert.InRange(lead, 1_500, 2_100);
-        Assert.True(lead < 2_600);
-        Assert.Equal(Slv3LightingFrameWriter.RescueLeadMs(450, 200), Slv3LightingFrameWriter.RescueLeadMs(450, 100));
-    }
+        public void Advance(long ms) => Now += ms * Tpm;
 
-    [Fact]
-    public void A_rescue_waits_for_the_deadline_then_fires_once_without_the_revert_path()
-    {
-        var st = Playing();
-        Assert.False(RescueStep(st, 2_500).Rescue);
-        Assert.True(RescueStep(st, 1_500).Rescue);
-        st.Rescue = false;
-        Assert.False(RescueStep(st, 1_000).Rescue);
-        Assert.Equal(500, st.WindowFirstFrame);
-        Assert.Equal(0, st.DiagReverts);
-        Assert.False(st.ForceResend);
-        Assert.False(st.IntentPending);
-    }
-
-    [Fact]
-    public void A_healthy_chain_at_the_plan_floor_margin_is_not_rescued_while_the_echo_can_still_land()
-    {
-        var floorMargin = 1_000;
-        Assert.False(RescueStep(Playing(), floorMargin, age: 400).Rescue);
-        Assert.False(RescueStep(Playing(), floorMargin, age: 999).Rescue);
-        Assert.True(RescueStep(Playing(), floorMargin, age: 1_000).Rescue);
-    }
-
-    [Fact]
-    public void A_rescue_too_late_to_land_before_the_window_ends_is_skipped()
-    {
-        Assert.False(RescueStep(Playing(), 470, age: 1_000).Rescue);
-        Assert.True(RescueStep(Playing(), 480, age: 1_000).Rescue);
-        var pending = RescueStep(Playing(), 1_000);
-        Assert.True(pending.Rescue);
-        Assert.False(RescueStep(pending, 400).Rescue);
-    }
-
-    [Fact]
-    public void An_upload_nine_seconds_into_a_long_window_is_rescued_before_the_window_ends_once_it_is_a_second_old()
-    {
-        // Evidence plan: 60 frames at a 6x stretch, so one window is about 11.9 s and the old one ends 2 frames short of it.
-        var frameMs = 53 / 1.6 * 6;
-        var endMs = (60 - 2) * frameMs;
-        var st = Playing();
-        Assert.False(RescueStep(st, endMs - 9_000, age: 700).Rescue);
-        Assert.True(RescueStep(st, endMs - 10_000, age: 1_000).Rescue);
-    }
-
-    [Fact]
-    public void A_pending_rescue_is_cancelled_when_the_echo_arrives_or_a_guard_trips()
-    {
-        var st = RescueStep(Playing(), 1_500);
-        Assert.True(st.Rescue);
-        Assert.False(RescueStep(st, 1_400, age: -1).Rescue);
-        Assert.False(RescueStep(RescueStep(Playing(), 1_500), 1_400, throttled: true).Rescue);
-        Assert.False(RescueStep(RescueStep(Playing(), 1_500), 0).Rescue);
-        var reverted = RescueStep(Playing(), 1_500);
-        reverted.ForceResend = true;
-        Assert.False(RescueStep(reverted, 1_400).Rescue);
-    }
-
-    [Theory]
-    [InlineData(-1, true, false, true)]
-    [InlineData(1_000, false, false, true)]
-    [InlineData(1_000, true, true, true)]
-    [InlineData(1_000, true, false, false)]
-    public void No_rescue_without_an_unechoed_upload_during_a_busy_spell_for_a_deaf_chain_or_mid_upload(double age, bool allowed, bool throttled, bool idle)
-    {
-        Assert.False(RescueStep(Playing(), 1_500, age, allowed, throttled, idle).Rescue);
-    }
-
-    [Fact]
-    public void No_rescue_after_the_window_ended_or_without_a_known_old_window()
-    {
-        Assert.False(RescueStep(Playing(), 0).Rescue);
-        Assert.False(RescueStep(new Slv3LightingFrameWriter.ChainRolling(), 1_500).Rescue);
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public void A_replaced_window_ends_after_every_base_frame_of_it_even_when_it_looped_reduced(int divisor)
-    {
-        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
-        var st = new Slv3LightingFrameWriter.ChainRolling
+        // The chain echoed an earlier window and its newest upload went out at the given hub time.
+        public void SentUnechoed(long hubTime, string idx = "02080802")
         {
-            WindowFirstFrame = 1000, WindowFramesPlayed = Slv3LightingFrameWriter.WindowFrames, WindowStretchPlayed = 1,
-            UploadStretch = 1, UploadFirstFrame = 1020, UploadFrames = Slv3LightingFrameWriter.WindowFrames, UploadDivisor = divisor,
-            UploadResult = Slv3Hub.WindowUploadResult.Sent,
-            Upload = Task.FromResult(true),
-        };
-        writer.CollectUpload("AABBCCDDEEFF", st);
-        Assert.Equal(1000 + Slv3LightingFrameWriter.WindowFrames - 2, st.OldWindowEndFrame);
-        Assert.Equal(1, st.OldWindowStretch);
-        Assert.Equal(Slv3LightingFrameWriter.WindowFrames, st.WindowFramesPlayed);
-    }
-
-    [Fact]
-    public void Rescues_take_their_slot_by_earliest_deadline_and_do_not_touch_the_regular_order()
-    {
-        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
-        var chains = new Slv3LightingFrameWriter.ChainRolling[3];
-        for (var i = 0; i < chains.Length; i++)
-        {
-            chains[i] = new Slv3LightingFrameWriter.ChainRolling { Joinable = true, LastUploadStartMs = i - 100, OldWindowEndFrame = 500 - i };
-            writer._rolling["c" + i] = chains[i];
+            Watch.NoteSent(Mac, "02080801", hubTime - 10_000);
+            Watch.NoteReported(Mac, "02080801", hubTime - 9_900, _ => { });
+            Watch.NoteSent(Mac, idx, hubTime);
         }
-        chains[0].Rescue = true;
-        chains[2].Rescue = true;
-        Assert.True(writer.IsNextRescue(chains[2], 0));
-        Assert.False(writer.IsNextRescue(chains[0], 0));
-        Assert.True(writer.IsNextToUpload(chains[0], 0));
-        Assert.False(writer.IsNextToUpload(chains[1], 0));
-        chains[1].ForceResend = true;
-        writer.LastStartForced = false;
-        Assert.True(writer.IsNextToUpload(chains[1], 0));
-        Assert.False(writer.IsNextToUpload(chains[0], 0));
-    }
 
-    [Fact]
-    public void A_pending_rescue_keeps_priority_late_passes_when_it_starts_in_the_regular_slot()
-    {
-        Assert.True(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling { Rescue = true }));
-        Assert.True(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling { ForcePriority = true }));
-        Assert.False(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling()));
-    }
-
-    [Fact]
-    public void A_rescue_upload_does_not_count_toward_the_observed_upload_time()
-    {
-        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
-        var st = new Slv3LightingFrameWriter.ChainRolling
+        // True when this tick started a resend; it is awaited so its sends are on the fake TX.
+        public async Task<bool> Tick()
         {
-            UploadRescue = true, LastUploadStartMs = 0, UploadStretch = 1, UploadFrames = Slv3LightingFrameWriter.WindowFrames,
-            UploadResult = Slv3Hub.WindowUploadResult.Sent, Upload = Task.FromResult(true),
+            Writer.UpdateStoredResend(Mac, St);
+            if (St.Resend is null) return false;
+            await St.Resend!;
+            return true;
+        }
+
+        public void SpellOn() => Slv3LightingFrameWriterTests.SpellOn(Hub, Net, ref Now);
+    }
+
+    private static ResendRig NewResendRig()
+    {
+        var rig = new ResendRig();
+        var (hub, net, tx) = Slv3TestHub.CreateConnected(() => rig.Now / Tpm);
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, FanCount = 1 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        rig.Hub = hub;
+        rig.Net = net;
+        rig.Tx = tx;
+        rig.Mac = Convert.ToHexString(FanMac);
+        rig.Writer = new Slv3LightingFrameWriter(new LightingEngine(), hub, store, identify, new Slv3LightingDeviceProvider(hub, store, identify), () => rig.Now);
+        rig.St = new Slv3LightingFrameWriter.ChainRolling
+        {
+            WindowFirstFrame = 0,
+            WindowPayload = new byte[Slv3LightingFrameWriter.WindowFrames * RigLeds * 3],
+            WindowLedCount = RigLeds,
+            WindowDivisor = 1,
+            WindowFramesPlayed = Slv3LightingFrameWriter.WindowFrames,
+            WindowStretchPlayed = 1,
+            WindowInterval = Slv3LightingFrameWriter.WindowIntervalTicks,
         };
-        writer.CollectUpload("AABBCCDDEEFF", st);
-        Assert.Equal(0, st.DiagUploads);
-        Assert.Equal(0, st.DiagUpMsMax);
+        return rig;
+    }
+
+    private static long WindowPeriodMsOf(int frames, int stretch) => (long)(frames * (Slv3LightingFrameWriter.WindowIntervalTicks / 1.6) * stretch);
+
+    [Theory]
+    [InlineData(1_400, false)]
+    [InlineData(1_499, false)]
+    [InlineData(1_500, true)]
+    [InlineData(2_000, true)]
+    [InlineData(2_300, true)]
+    [InlineData(2_301, false)]
+    [InlineData(9_000, false)]
+    public async Task A_rescue_goes_out_at_once_only_when_the_newest_upload_is_unechoed_for_1500_to_2300_ms(int ageMs, bool fires)
+    {
+        var rig = NewResendRig();
+        rig.SentUnechoed(rig.HubNow - ageMs);
+
+        var sent = rig.Tx.SentFrames.Count;
+        var started = await rig.Tick();
+
+        Assert.Equal(fires, started);
+        Assert.Equal(fires, rig.Tx.SentFrames.Count > sent);
+        Assert.Equal(fires ? 1 : 0, rig.Watch.TakeRescueStats(rig.Mac).Rescues);
+    }
+
+    [Fact]
+    public async Task A_rescue_answers_one_upload_once_and_never_while_an_upload_is_in_flight_or_an_intent_is_pending()
+    {
+        var rig = NewResendRig();
+        rig.SentUnechoed(rig.HubNow - 1_600);
+        Assert.True(await rig.Tick());
+        Assert.False(await rig.Tick());
+
+        var busy = NewResendRig();
+        busy.SentUnechoed(busy.HubNow - 1_600);
+        busy.St.Upload = new TaskCompletionSource<bool>().Task;
+        Assert.False(await busy.Tick());
+
+        var intent = NewResendRig();
+        intent.SentUnechoed(intent.HubNow - 1_600);
+        intent.St.IntentPending = true;
+        Assert.False(await intent.Tick());
+
+        var echoed = NewResendRig();
+        echoed.SentUnechoed(echoed.HubNow - 1_600);
+        echoed.Watch.NoteReported(echoed.Mac, "02080802", echoed.HubNow, _ => { });
+        Assert.False(await echoed.Tick());
+    }
+
+    [Fact]
+    public async Task A_rescue_is_not_repeated_past_three_in_a_row_without_an_echo()
+    {
+        var rig = NewResendRig();
+        rig.SentUnechoed(rig.HubNow - 1_600);
+        for (var i = 0; i < Slv3DeviceWatch.MaxRescuesWithoutEcho; i++)
+        {
+            rig.Watch.NoteRescueStart(rig.Mac, rig.HubNow, "02080801", rig.HubNow - 1_600);
+        }
+        Assert.False(await rig.Tick());
+    }
+
+    [Fact]
+    public async Task A_rescue_whose_original_echoes_anyway_is_counted_spurious_and_one_the_chain_echoes_first_is_saved()
+    {
+        var spurious = NewResendRig();
+        spurious.SentUnechoed(spurious.HubNow - 1_600);
+        Assert.True(await spurious.Tick());
+        spurious.Watch.NoteReported(spurious.Mac, "02080802", spurious.HubNow, _ => { });
+        Assert.Equal((1, 0, 1, 0), spurious.Watch.TakeRescueStats(spurious.Mac));
+
+        var saved = NewResendRig();
+        saved.SentUnechoed(saved.HubNow - 1_600);
+        Assert.True(await saved.Tick());
+        Assert.True(saved.Watch.TryGetUnechoedNewest(saved.Mac, out _, out var rescueIdx, out _));
+        Assert.NotEqual("02080802", rescueIdx);
+        saved.Watch.NoteReported(saved.Mac, rescueIdx, saved.HubNow, _ => { });
+        Assert.Equal((1, 1, 0, 0), saved.Watch.TakeRescueStats(saved.Mac));
+    }
+
+    [Fact]
+    public async Task No_rescue_goes_out_while_the_tx_is_throttled_the_blind_resend_takes_over()
+    {
+        var rig = NewResendRig();
+        rig.SpellOn();
+        rig.SentUnechoed(rig.HubNow - 1_600);
+
+        Assert.True(await rig.Tick());
+
+        Assert.Equal(0, rig.Watch.TakeRescueStats(rig.Mac).Rescues);
+        Assert.Equal(1, rig.St.BlindSentInSpell);
+    }
+
+    [Fact]
+    public async Task A_blind_resend_fires_only_for_an_unechoed_chain_and_not_for_an_echoed_or_young_one()
+    {
+        var echoed = NewResendRig();
+        echoed.SpellOn();
+        echoed.SentUnechoed(echoed.HubNow - 5_000);
+        echoed.Watch.NoteReported(echoed.Mac, "02080802", echoed.HubNow, _ => { });
+        Assert.False(await echoed.Tick());
+
+        var young = NewResendRig();
+        young.SpellOn();
+        young.SentUnechoed(young.HubNow - 1_000);
+        Assert.False(await young.Tick());
+        Assert.False(young.St.UnechoedUncovered);
+
+        var unechoed = NewResendRig();
+        unechoed.SpellOn();
+        unechoed.SentUnechoed(unechoed.HubNow - 30_000);
+        Assert.True(await unechoed.Tick());
+    }
+
+    [Fact]
+    public async Task A_blind_resend_goes_out_at_most_once_per_window_period_for_as_long_as_the_spell_lasts_and_stops_with_it()
+    {
+        var rig = NewResendRig();
+        rig.SpellOn();
+        rig.SentUnechoed(rig.HubNow - 5_000);
+        var period = WindowPeriodMsOf(Slv3LightingFrameWriter.WindowFrames, 1);
+
+        Assert.True(await rig.Tick());
+        for (var i = 0; i < 5; i++)
+        {
+            rig.Advance(period / 6);
+            Assert.False(await rig.Tick());
+        }
+        rig.Advance(period / 6 + 50);
+        Assert.True(await rig.Tick());
+        Assert.Equal(2, rig.St.BlindSentInSpell);
+
+        rig.Net.RxBusy = false;
+        rig.Advance(1_000);
+        Assert.True(rig.Hub.PollTick());
+        Assert.False(rig.Hub.TxThrottled);
+        rig.Advance(period + 100);
+        Assert.False(await rig.Tick());
+        Assert.Equal(2, rig.St.BlindSentInSpell);
+    }
+
+    [Fact]
+    public async Task A_blind_resend_runs_the_full_late_passes_though_the_spell_throttles_uploads_and_is_no_regular_send()
+    {
+        var rig = NewResendRig();
+        rig.SpellOn();
+        rig.SentUnechoed(rig.HubNow - 5_000);
+        rig.Hub.TakeLatePassCounts(rig.Mac);
+        rig.Watch.Take(rig.Mac, rig.HubNow);
+
+        Assert.True(await rig.Tick());
+
+        Assert.Equal((1, 0), rig.Hub.TakeLatePassCounts(rig.Mac));
+        Assert.Equal(0, rig.Watch.Take(rig.Mac, rig.HubNow)!.Value.Sent);
+    }
+
+    private static Slv3LightingFrameWriter.ChainRolling Expired(ResendRig rig)
+    {
+        for (var i = 0; i < 8; i++)
+        {
+            var utc = 1_000_000.0 + i * 250;
+            rig.Writer._clock.Add((utc, 5_000 + 1.6002 * utc));
+        }
+        return rig.St;
+    }
+
+    [Fact]
+    public async Task A_held_chain_with_an_unechoed_newest_upload_is_not_covered_until_a_blind_resend_answers_it()
+    {
+        var rig = NewResendRig();
+        var st = Expired(rig);
+        rig.SpellOn();
+        rig.SentUnechoed(rig.HubNow - 5_000);
+
+        rig.Writer.UpdateStoredResend(rig.Mac, st);
+        Assert.True(st.UnechoedUncovered);
+        Assert.False(rig.Writer.ChainCovered(st, 1_001_000));
+        await st.Resend!;
+
+        rig.Writer.UpdateStoredResend(rig.Mac, st);
+        Assert.False(st.UnechoedUncovered);
+        Assert.True(rig.Writer.ChainCovered(st, 1_001_000));
+    }
+
+    [Fact]
+    public void A_held_chain_whose_newest_upload_echoed_stays_covered_past_its_window_end()
+    {
+        var rig = NewResendRig();
+        var st = Expired(rig);
+        rig.SpellOn();
+        rig.SentUnechoed(rig.HubNow - 5_000);
+        rig.Watch.NoteReported(rig.Mac, "02080802", rig.HubNow, _ => { });
+
+        rig.Writer.UpdateStoredResend(rig.Mac, st);
+
+        Assert.False(st.UnechoedUncovered);
+        Assert.True(rig.Writer.ChainCovered(st, 1_001_000));
     }
 }

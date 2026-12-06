@@ -572,6 +572,9 @@ public sealed partial class Slv3Hub : IDisposable
     internal bool TxThrottled =>
         Volatile.Read(ref _rxBusyStreak) > 0 && _nowMs() - Volatile.Read(ref _rxBusySinceMs) >= RxBusyThrottleAfterMs;
 
+    /// <summary>How long the current RX busy spell has run, or zero when there is none.</summary>
+    internal long RxBusyAgeMs => Volatile.Read(ref _rxBusyStreak) > 0 ? _nowMs() - Volatile.Read(ref _rxBusySinceMs) : 0;
+
     // L-Connect MasterDevice.ResetTx: consecutive TX failures (a reopen or a
     // connect attempt that gets no master MAC) -> UsbResetAnother written on the
     // RX handle, then the TX keeps reopening. Only a master MAC from the TX
@@ -3913,14 +3916,14 @@ public sealed partial class Slv3Hub : IDisposable
     internal long NowMs => _nowMs();
 
     public async Task<WindowUploadResult> SendRgbWindowResultAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false, bool rescue = false)
+        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false, bool rescue = false, bool blind = false)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
         var result = WindowUploadResult.Failed;
         try
         {
-            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priorityLatePasses, rescue).ConfigureAwait(false);
+            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priorityLatePasses, rescue, blind).ConfigureAwait(false);
             return result;
         }
         finally
@@ -3944,7 +3947,7 @@ public sealed partial class Slv3Hub : IDisposable
         _tx is { LastWriteTimedOut: true } ? Slv3UploadReason.TxTimeout : Slv3UploadReason.TxFail;
 
     private async Task<WindowUploadResult> SendRgbWindowCoreAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses, bool rescue)
+        string macHex, byte[] frames, int ledCount, int frameCount, double intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses, bool rescue, bool blind)
     {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
@@ -3953,8 +3956,8 @@ public sealed partial class Slv3Hub : IDisposable
         }
         var firstPassesWritten = false;
         var uploadCounted = true;
-        // Read once, so one upload is eased or not as a whole.
-        var throttled = TxThrottled;
+        // Read once, so one upload is eased or not as a whole. A blind resend is sent in full: the spell it answers is why it is needed.
+        var throttled = TxThrottled && !blind;
         var headerRepeats = throttled ? WindowHeaderRepeatsThrottled : WindowHeaderRepeats;
         BeginUpload();
         try
@@ -3987,7 +3990,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 NoteConfigChangedLocked();
                 firstPassesWritten = true;
-                DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info, blind: blind);
             }
             var lateCost = WindowLatePasses * (packets.Length - 1);
             var latePasses = 0;
@@ -4079,9 +4082,13 @@ public sealed partial class Slv3Hub : IDisposable
             }
             var windowIdxHex = Convert.ToHexString(windowIndex);
             DeviceWatch.NoteWindowDetail(macHex, windowIdxHex, packets.Length, lateState);
-            if (rescue)
+            if (blind)
             {
-                DeviceWatch.NoteRescueUpload(macHex, windowIdxHex);
+                DeviceWatch.NoteBlindUpload(macHex, windowIdxHex, _nowMs(), RxBusyAgeMs, ServiceLog.Info);
+            }
+            else if (rescue)
+            {
+                DeviceWatch.NoteRescueUpload(macHex, windowIdxHex, _nowMs(), ServiceLog.Info);
             }
             else if (priorityLatePasses)
             {
