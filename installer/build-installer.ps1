@@ -277,12 +277,24 @@ if ($Sign) {
 # this point may modify a payload file. The exe is the one just published, run from the
 # publish dir (the manifest logic lives in the service, not a second implementation here).
 $manifestPath = Join-Path $PublishDir "nexus-install-manifest.json"
+$manifestErr = Join-Path ([System.IO.Path]::GetTempPath()) ("nexus-manifest-err-" + [guid]::NewGuid().ToString("N") + ".txt")
 Remove-Item $manifestPath -Force -ErrorAction SilentlyContinue
-& (Join-Path $PublishDir "Nexus.exe") --write-install-manifest $PublishDir
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path $manifestPath)) {
-    throw "Writing the install manifest failed (exit $LASTEXITCODE). The installer would ship without an integrity check."
+# Nexus.exe is a GUI-subsystem exe, so a plain call does not wait and leaves $LASTEXITCODE stale.
+# Start-Process -Wait -PassThru gives the real exit code; the console output of a GUI exe is
+# lost, so the failure text comes back through the error file named as the last argument.
+$manifestProc = Start-Process -FilePath (Join-Path $PublishDir "Nexus.exe") `
+    -ArgumentList @("--write-install-manifest", "`"$PublishDir`"", "`"$manifestErr`"") `
+    -Wait -PassThru -NoNewWindow
+if ($manifestProc.ExitCode -ne 0 -or -not (Test-Path $manifestPath)) {
+    $detail = if (Test-Path $manifestErr) { Get-Content $manifestErr -Raw } else { "no error file written" }
+    throw "Writing the install manifest failed (exit $($manifestProc.ExitCode)): $detail"
 }
-Write-Host "Install manifest written: $manifestPath"
+Remove-Item $manifestErr -Force -ErrorAction SilentlyContinue
+$manifestJson = Get-Content $manifestPath -Raw | ConvertFrom-Json
+if (-not $manifestJson.files -or @($manifestJson.files | Where-Object { $_.path -eq "Nexus.exe" }).Count -ne 1) {
+    throw "The install manifest at $manifestPath does not parse or does not list Nexus.exe."
+}
+Write-Host "Install manifest written: $manifestPath ($(@($manifestJson.files).Count) files)"
 
 # Drive the installer's displayed version from the VERSION file so Nexus-Setup.exe
 # reports the real product version (e.g. 3.0.0-beta.1) instead of a stale literal.

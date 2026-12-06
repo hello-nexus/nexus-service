@@ -79,6 +79,9 @@ internal static class CommandLineEntry
 
         // Build step: inventory a publish dir into the install manifest the service verifies at
         // start. Runs after signing, so the hashes cover the final bytes. No service state touched.
+        // Nexus.exe is a GUI-subsystem exe on Windows: its console output is lost and a caller cannot
+        // wait on it without Start-Process, so an optional second argument names a file that receives
+        // the failure message.
         if (args.Length > 1 && args[0] == "--write-install-manifest")
         {
             try
@@ -90,6 +93,10 @@ internal static class CommandLineEntry
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"[install-integrity] manifest write failed: {ex.Message}");
+                if (args.Length > 2)
+                {
+                    try { File.WriteAllText(args[2], ex.ToString()); } catch { }
+                }
                 return 1;
             }
         }

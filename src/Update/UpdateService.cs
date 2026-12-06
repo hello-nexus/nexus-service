@@ -101,6 +101,10 @@ public sealed class UpdateService : BackgroundService
     // Summary of the files that failed the install-manifest check when no automatic repair is
     // left; null while the install verifies (or has no manifest). Surfaced on GET /update/status.
     private volatile string? _installDamage;
+#if WINDOWS
+    // A damage state was cleared this run: helpers must be told to drop the tray item.
+    private volatile bool _installDamageCleared;
+#endif
     private volatile bool _updateReady;
 
     // Set once a check succeeds. Gates the cold-boot short-retry so a transient
@@ -390,6 +394,9 @@ public sealed class UpdateService : BackgroundService
         // marker/installer the SYSTEM apply path would run.
         try { UpdateDownloader.EnsureSecureStagingDir(); } catch { }
 
+        // A damage state recorded by an earlier run stands until a verified-good check clears it.
+        _installDamage = InstallDamageStore.Default.Read();
+
         var marker = StagedInstallMarkerStore.Read();
         if (marker is null)
         {
@@ -488,24 +495,60 @@ public sealed class UpdateService : BackgroundService
 
     private static string InstallDir => AppContext.BaseDirectory;
 
+    /// <summary>Records the failure state durably: it lasts until a verified-good check clears it.</summary>
+    private void SetInstallDamage(string summary)
+    {
+        _installDamage = summary;
+#if WINDOWS
+        _installDamageCleared = false;
+#endif
+        InstallDamageStore.Default.Write(summary);
+    }
+
+    private void ClearInstallDamage()
+    {
+        if (_installDamage is null)
+        {
+            return;
+        }
+        Console.Error.WriteLine($"{IntegrityLog} install verified; clearing damage state");
+        _installDamage = null;
+#if WINDOWS
+        _installDamageCleared = true;
+#endif
+        InstallDamageStore.Default.Clear();
+    }
+
     /// <summary>
-    /// Start with no pending marker: existence + size of the web bundle and root binaries. Only
-    /// records a failure state (no reinstall: there is no staged installer to trust here).
+    /// Start with no pending marker. Normally existence + size of the web bundle and root
+    /// binaries. While a damage state is recorded, a full hash pass over every entry: only a
+    /// verified-good result clears it. Never reinstalls (no staged installer is trusted here). A
+    /// manifest left by a different build (a direct publish over an install) is skipped.
     /// </summary>
     private void RoutineIntegrityCheck()
     {
-        var v = InstallIntegrityPolicy.Evaluate(InstallDir, InstallVerifier.Scope.Routine, hash: false, requireManifest: false);
+        var wasDamaged = _installDamage is not null;
+        var v = InstallIntegrityPolicy.Evaluate(
+            InstallDir,
+            wasDamaged ? InstallVerifier.Scope.Full : InstallVerifier.Scope.Routine,
+            hash: wasDamaged,
+            requireManifest: false,
+            expectedVersion: BuildInfo.Version);
         switch (v.Status)
         {
             case InstallVerificationStatus.NoManifest:
                 Console.Error.WriteLine($"{IntegrityLog} no install manifest; skipping check");
                 break;
+            case InstallVerificationStatus.StaleManifest:
+                Console.Error.WriteLine($"{IntegrityLog} {v.Problems[0]}; skipping check");
+                break;
             case InstallVerificationStatus.Ok:
                 Console.Error.WriteLine($"{IntegrityLog} routine check ok ({v.FilesChecked} files)");
+                ClearInstallDamage();
                 break;
             default:
                 Console.Error.WriteLine($"{IntegrityLog} routine check FAILED: {v.Summary}");
-                _installDamage = v.Summary;
+                SetInstallDamage(v.Summary);
                 break;
         }
     }
@@ -515,51 +558,63 @@ public sealed class UpdateService : BackgroundService
     /// follows. Returns true when startup should continue with its existing handling (verified, or
     /// nothing to verify against and nothing to retry). Returns false when this method took over:
     /// it relaunched the staged installer, or recorded a failure.
+    ///
+    /// Telling "the install broke" from "there was never a manifest": this code only runs in builds
+    /// that ship one. After a finished install (<paramref name="versionAdvanced"/>) the running build
+    /// is the new, manifest-shipping one, so a missing or truncated manifest means the copy never
+    /// finished (it is written last), and it is a failure on Windows. When the version did not
+    /// advance the running build is the old one; a missing manifest there is just an install that
+    /// predates them, so it keeps the original boot-loop-guard behavior with no automatic reinstall,
+    /// and only an existing manifest that fails (a mixed file set) triggers a retry.
     /// </summary>
     private bool VerifyInstalledPayload(StagedInstallMarker marker, NexusSettings s, CancellationToken ct, bool versionAdvanced)
     {
         var onWindows = OperatingSystem.IsWindows();
-        // After a finished install the manifest (copied last) must exist on Windows. After an
-        // install that did not advance the running build is the old one, which may predate manifests.
         var v = InstallIntegrityPolicy.Evaluate(InstallDir, InstallVerifier.Scope.Full, hash: true,
             requireManifest: onWindows && versionAdvanced);
         var attempts = InstallAttemptStore.Default;
 
-        if (versionAdvanced && v.Status != InstallVerificationStatus.Failed)
+        if (v.Status != InstallVerificationStatus.Failed)
         {
-            Console.Error.WriteLine(v.Status == InstallVerificationStatus.Ok
-                ? $"{IntegrityLog} {marker.Version}: verified {v.FilesChecked} files"
-                : $"{IntegrityLog} {marker.Version}: no install manifest; skipping check");
-            attempts.Clear();
+            if (versionAdvanced)
+            {
+                Console.Error.WriteLine(v.Status == InstallVerificationStatus.Ok
+                    ? $"{IntegrityLog} {marker.Version}: verified {v.FilesChecked} files"
+                    : $"{IntegrityLog} {marker.Version}: no install manifest; skipping check");
+                attempts.Clear();
+                if (v.Status == InstallVerificationStatus.Ok)
+                {
+                    ClearInstallDamage();
+                }
+            }
             return true;
         }
 
-        // Not advanced: a payload that checks out (or a platform with no manifest) keeps the existing
-        // failed-install handling. Retry only a mixed payload, or an unverifiable one on Windows where
-        // the installer should have shipped a manifest.
-        var needsRepair = v.Status == InstallVerificationStatus.Failed
-            || (!versionAdvanced && onWindows && v.Status == InstallVerificationStatus.NoManifest);
-        if (!needsRepair)
-        {
-            return true;
-        }
-
-        var failure = v.Status == InstallVerificationStatus.Failed
-            ? v
-            : new InstallVerification(InstallVerificationStatus.Failed, new[] { $"running {BuildInfo.Version}, install of {marker.Version} did not complete" }, 1, 0);
-        Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: install incomplete: {failure.Summary}");
+        Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: install incomplete: {v.Summary}");
 
         var installerAvailable = CanApplyUpdates && File.Exists(marker.InstallerPath);
+        var downgrade = InstallIntegrityPolicy.WouldDowngrade(marker, BuildInfo.Version);
         var count = attempts.Get(marker.Version);
-        if (InstallIntegrityPolicy.Decide(failure, count, installerAvailable) == InstallDecision.Retry)
+        if (InstallIntegrityPolicy.Decide(v, count, installerAvailable, downgrade) == InstallDecision.Retry)
         {
-            var attempt = attempts.Increment(marker.Version);
-            Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: automatic reinstall attempt {attempt} of {InstallIntegrityPolicy.MaxAttempts}");
-            if (ApplyPendingInstall(marker, s, ct))
+            if (!attempts.TryIncrement(marker.Version, out var attempt))
             {
-                return false;
+                // Without a durable count the cap cannot hold across a reboot: count it as spent.
+                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: attempt counter not persisted; not retrying");
             }
-            Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: reinstall attempt {attempt} could not be launched");
+            else
+            {
+                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: automatic reinstall attempt {attempt} of {InstallIntegrityPolicy.MaxAttempts}");
+                if (ApplyPendingInstall(marker, s, ct))
+                {
+                    return false;
+                }
+                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: reinstall attempt {attempt} could not be launched");
+            }
+        }
+        else if (downgrade)
+        {
+            Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: staged installer is older than running {BuildInfo.Version}; not reinstalling");
         }
         else
         {
@@ -568,19 +623,14 @@ public sealed class UpdateService : BackgroundService
                 : $"{IntegrityLog} {marker.Version}: no staged installer to retry; giving up");
         }
 
-        // Out of attempts. Drop the marker so the next start does not loop, and surface the failure.
+        // No reinstall is running. Drop the marker so the next start does not loop, and record the
+        // failure durably. The attempt counter stays: it keeps a later start from trying again.
         StagedInstallMarkerStore.Delete();
-        if (v.Status == InstallVerificationStatus.Failed)
-        {
-            _installDamage = v.Summary;
+        SetInstallDamage(v.Summary);
 #if WINDOWS
-            Volatile.Write(ref _dismissUpdaterSplash, 1);
+        Volatile.Write(ref _dismissUpdaterSplash, 1);
 #endif
-            // The attempt counter stays: it is what keeps a later start from trying again.
-            return false;
-        }
-        // Unverifiable and not advanced: old files are intact as far as can be told. Existing failed handling.
-        return true;
+        return false;
     }
 
 #if WINDOWS
@@ -613,13 +663,16 @@ public sealed class UpdateService : BackgroundService
     /// </summary>
     private void AnnounceInstallDamageOnHelperConnect()
     {
-        if (_installDamage is null) return;
+        // Active=false only when a damage state was just cleared; a helper that outlived a service
+        // restart may still show the tray item.
+        if (_installDamage is null && !_installDamageCleared) return;
 
+        var active = _installDamage is not null;
         var toasted = 0;
         void Send(HelperConnection conn)
         {
-            try { TrayCommands.InstallProblemAsync(conn, true).ObserveFaults(); } catch { }
-            if (Interlocked.Exchange(ref toasted, 1) == 0)
+            try { TrayCommands.InstallProblemAsync(conn, active).ObserveFaults(); } catch { }
+            if (active && Interlocked.Exchange(ref toasted, 1) == 0)
             {
                 try
                 {

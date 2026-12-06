@@ -1254,6 +1254,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Update.StagedInstallMarker))]
 [JsonSerializable(typeof(Nexus.Service.Update.InstallManifestFile))]
 [JsonSerializable(typeof(Nexus.Service.Update.InstallAttemptRecord))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallDamageRecord))]
 
 // Conflict warning system - sidebar alarm for competing third-party apps.
 [JsonSerializable(typeof(Nexus.Service.Models.Conflicts.DetectedConflict))]

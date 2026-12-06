@@ -47,10 +47,15 @@ public sealed class InstallAttemptStore
         }
     }
 
-    /// <summary>Records one more attempt and returns the new total.</summary>
-    public int Increment(string version)
+    /// <summary>
+    /// Records one more attempt. False when the new count could not be persisted and read back:
+    /// the caller must then treat the attempt as spent and not retry, or the cap would not hold
+    /// across a reboot.
+    /// </summary>
+    public bool TryIncrement(string version, out int attempts)
     {
         var next = Get(version) + 1;
+        attempts = next;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
@@ -62,8 +67,9 @@ public sealed class InstallAttemptStore
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[install-integrity] attempt counter write failed: {ex.Message}");
+            return false;
         }
-        return next;
+        return Get(version) == next;
     }
 
     public void Clear()
@@ -87,31 +93,97 @@ public static class InstallIntegrityPolicy
     /// <summary>Automatic reinstall attempts per version, across reboots.</summary>
     public const int MaxAttempts = 2;
 
-    public static InstallDecision Decide(InstallVerification verification, int attemptsSoFar, bool installerAvailable)
+    /// <summary>
+    /// <paramref name="wouldDowngrade"/>: the staged installer is older than the running build, so
+    /// rerunning it would take the machine backwards. Never retried; straight to the failure state.
+    /// </summary>
+    public static InstallDecision Decide(InstallVerification verification, int attemptsSoFar, bool installerAvailable, bool wouldDowngrade = false)
     {
         if (verification.Status != InstallVerificationStatus.Failed)
         {
             return InstallDecision.Success;
         }
-        return installerAvailable && attemptsSoFar < MaxAttempts ? InstallDecision.Retry : InstallDecision.Failed;
+        return installerAvailable && !wouldDowngrade && attemptsSoFar < MaxAttempts ? InstallDecision.Retry : InstallDecision.Failed;
     }
+
+    /// <summary>True when rerunning the marker's installer over the running build would be a downgrade the user did not ask for. A channel switch (exact version) is asked for.</summary>
+    public static bool WouldDowngrade(StagedInstallMarker marker, string runningVersion) =>
+        !marker.ExactVersion && VersionCompare.IsNewer(runningVersion, marker.Version);
 
     /// <summary>
     /// Verifies <paramref name="installDir"/>. A missing manifest is a skip, except when
     /// <paramref name="requireManifest"/> (an install the installer just wrote always ships one, so
     /// its absence means the manifest, copied last, never arrived). A dev layout (wwwroot-dev) always skips.
     /// </summary>
-    public static InstallVerification Evaluate(string installDir, InstallVerifier.Scope scope, bool hash, bool requireManifest)
+    public static InstallVerification Evaluate(string installDir, InstallVerifier.Scope scope, bool hash, bool requireManifest, string? expectedVersion = null)
     {
         if (Directory.Exists(Path.Combine(installDir, "wwwroot-dev")))
         {
             return InstallVerification.NoManifest;
         }
-        var result = InstallVerifier.Verify(installDir, scope, hash);
+        var result = InstallVerifier.Verify(installDir, scope, hash, expectedVersion);
         if (result.Status == InstallVerificationStatus.NoManifest && requireManifest)
         {
             return new InstallVerification(InstallVerificationStatus.Failed, new[] { InstallManifest.FileName + " missing" }, 1, 0);
         }
         return result;
+    }
+}
+
+/// <summary>Persisted copy of the damage summary.</summary>
+public sealed class InstallDamageRecord
+{
+    [JsonPropertyName("detail")] public string Detail { get; set; } = "";
+}
+
+/// <summary>
+/// Damage state kept in the staging dir. It outlives the pending-install marker (deleted once
+/// attempts are spent) and is cleared only by a verified-good check, never by a restart.
+/// </summary>
+public sealed class InstallDamageStore
+{
+    public const string FileName = "install-damage.json";
+
+    private readonly string _path;
+
+    public InstallDamageStore(string directory) => _path = Path.Combine(directory, FileName);
+
+    public static InstallDamageStore Default => new(UpdateDownloader.StagingDir);
+
+    /// <summary>The recorded summary, or null when no damage is recorded. An unreadable record counts as damage.</summary>
+    public string? Read()
+    {
+        try
+        {
+            if (!File.Exists(_path))
+            {
+                return null;
+            }
+            var record = JsonSerializer.Deserialize(File.ReadAllBytes(_path), AppJsonContext.Default.InstallDamageRecord);
+            return string.IsNullOrEmpty(record?.Detail) ? "damage record unreadable" : record.Detail;
+        }
+        catch
+        {
+            return "damage record unreadable";
+        }
+    }
+
+    public void Write(string detail)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+            File.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(
+                new InstallDamageRecord { Detail = detail }, AppJsonContext.Default.InstallDamageRecord));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[install-integrity] damage record write failed: {ex.Message}");
+        }
+    }
+
+    public void Clear()
+    {
+        try { File.Delete(_path); } catch { }
     }
 }

@@ -52,12 +52,17 @@ public sealed class InstallIntegrityTests : IDisposable
         Put("old.dll.nexus-stale", "stale");
         Put("._junk", "fork");
         Put("cache/shaders/a.bin", "runtime");
+        Put("unins000.exe", "uninstaller");
+        Put("unins000.dat", "uninstall data");
+        Put("unins000.msg", "uninstall msgs");
+        Put("is-AB12C.tmp", "inno temp");
+        Put("tools/unins-helper.exe", "shipped tool, not Inno's");
 
         var manifest = InstallManifest.Generate(_dir, "1.2.3");
 
         Assert.Equal("1.2.3", manifest.Version);
         Assert.Equal(
-            new[] { "Nexus.exe", "openrgb/OpenRGB.exe", "tools/adb/adb.exe", "wwwroot/assets/app.js", "wwwroot/index.html" },
+            new[] { "Nexus.exe", "openrgb/OpenRGB.exe", "tools/adb/adb.exe", "tools/unins-helper.exe", "wwwroot/assets/app.js", "wwwroot/index.html" },
             manifest.Files.Select(f => f.Path).ToArray());
         var exe = manifest.Files.Single(f => f.Path == "Nexus.exe");
         Assert.Equal(9, exe.Size);
@@ -94,6 +99,25 @@ public sealed class InstallIntegrityTests : IDisposable
     {
         SeedPayload();
         Assert.Equal(InstallVerificationStatus.NoManifest, Full(_dir).Status);
+    }
+
+    [Fact]
+    public void Verify_manifest_for_another_build_is_stale_not_failed()
+    {
+        SeedPayload();
+        InstallManifest.WriteTo(_dir, "1.0.0");
+        File.Delete(Path.Combine(_dir, "wwwroot", "index.html"));
+
+        var stale = InstallVerifier.Verify(_dir, InstallVerifier.Scope.Routine, hash: false, expectedVersion: "2.0.0");
+        Assert.Equal(InstallVerificationStatus.StaleManifest, stale.Status);
+        Assert.Equal(0, stale.ProblemCount);
+
+        // The same manifest for the matching build still catches the missing file.
+        var matching = InstallVerifier.Verify(_dir, InstallVerifier.Scope.Routine, hash: false, expectedVersion: "1.0.0");
+        Assert.Equal(InstallVerificationStatus.Failed, matching.Status);
+
+        // StaleManifest is not a failure to the retry policy.
+        Assert.Equal(InstallDecision.Success, InstallIntegrityPolicy.Decide(stale, 0, installerAvailable: true));
     }
 
     [Fact]
@@ -252,8 +276,10 @@ public sealed class InstallIntegrityTests : IDisposable
     {
         var first = new InstallAttemptStore(_dir);
         Assert.Equal(0, first.Get("3.1.11"));
-        Assert.Equal(1, first.Increment("3.1.11"));
-        Assert.Equal(2, first.Increment("3.1.11"));
+        Assert.True(first.TryIncrement("3.1.11", out var one));
+        Assert.Equal(1, one);
+        Assert.True(first.TryIncrement("3.1.11", out var two));
+        Assert.Equal(2, two);
 
         // A fresh instance models a reboot: the count survives.
         var afterReboot = new InstallAttemptStore(_dir);
@@ -271,5 +297,49 @@ public sealed class InstallIntegrityTests : IDisposable
     {
         File.WriteAllText(Path.Combine(_dir, InstallAttemptStore.FileName), "{not json");
         Assert.Equal(InstallIntegrityPolicy.MaxAttempts, new InstallAttemptStore(_dir).Get("3.1.11"));
+    }
+
+    [Fact]
+    public void Attempt_counter_that_cannot_be_written_reports_failure_so_the_cap_holds()
+    {
+        // A directory squatting on the counter path makes the write fail.
+        Directory.CreateDirectory(Path.Combine(_dir, InstallAttemptStore.FileName));
+        var store = new InstallAttemptStore(_dir);
+
+        Assert.False(store.TryIncrement("3.1.11", out _));
+    }
+
+    [Theory]
+    [InlineData("3.1.12", "3.1.11", false, false)] // non-advanced: marker newer than running, rerun is right
+    [InlineData("3.1.11", "3.1.11", false, false)] // advanced, same version
+    [InlineData("3.1.10", "3.1.11", false, true)]  // running newer than the staged installer: a downgrade
+    [InlineData("3.1.10", "3.1.11", true, false)]  // channel switch is requested, not a surprise downgrade
+    public void WouldDowngrade_only_when_running_build_is_newer_and_not_a_channel_switch(string marker, string running, bool exact, bool expected)
+    {
+        var m = new StagedInstallMarker { Version = marker, ExactVersion = exact };
+        Assert.Equal(expected, InstallIntegrityPolicy.WouldDowngrade(m, running));
+    }
+
+    [Fact]
+    public void Decide_downgrade_goes_straight_to_failure_with_attempts_left()
+    {
+        Assert.Equal(InstallDecision.Failed, InstallIntegrityPolicy.Decide(Failed(), 0, installerAvailable: true, wouldDowngrade: true));
+        Assert.Equal(InstallDecision.Retry, InstallIntegrityPolicy.Decide(Failed(), 0, installerAvailable: true, wouldDowngrade: false));
+    }
+
+    [Fact]
+    public void Damage_record_persists_until_cleared_and_unreadable_counts_as_damage()
+    {
+        var store = new InstallDamageStore(_dir);
+        Assert.Null(store.Read());
+
+        store.Write("wwwroot/index.html missing");
+        Assert.Equal("wwwroot/index.html missing", new InstallDamageStore(_dir).Read());
+
+        store.Clear();
+        Assert.Null(store.Read());
+
+        File.WriteAllText(Path.Combine(_dir, InstallDamageStore.FileName), "{broken");
+        Assert.NotNull(store.Read());
     }
 }

@@ -38,8 +38,9 @@ public static class InstallManifest
     /// Files that exist in the publish dir but are not installed as-is: the ARM64 payload
     /// directory and the per-architecture PawnIOLib.dll (the installer picks one by OS
     /// architecture), the runtime cache the service writes beside the exe (a publish straight
-    /// into a live install dir would otherwise inventory it), plus installer leftovers and
-    /// macOS resource forks.
+    /// into a live install dir would otherwise inventory it), what Inno itself writes into the
+    /// install dir (the uninstaller and its data files, temp files), plus installer leftovers
+    /// and macOS resource forks.
     /// </summary>
     public static bool IsExcluded(string relativePath)
     {
@@ -50,6 +51,8 @@ public static class InstallManifest
             || p.StartsWith("cache/", StringComparison.OrdinalIgnoreCase)
             || string.Equals(p, "openrgb/PawnIOLib.dll", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("._", StringComparison.Ordinal)
+            || (!p.Contains('/') && name.StartsWith("unins", StringComparison.OrdinalIgnoreCase))
+            || (name.StartsWith("is-", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
             || name.Contains(".nexus-stale", StringComparison.OrdinalIgnoreCase);
     }
 

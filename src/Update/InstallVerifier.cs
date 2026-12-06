@@ -9,6 +9,8 @@ public enum InstallVerificationStatus
 {
     /// <summary>No manifest on disk (dev build, wwwroot-dev, or a platform that does not ship one).</summary>
     NoManifest,
+    /// <summary>A manifest exists but was written for a different build (a direct publish over an install leaves one behind), so it says nothing about these files.</summary>
+    StaleManifest,
     Ok,
     Failed,
 }
@@ -46,7 +48,7 @@ public static class InstallVerifier
     /// SHA-256 comparison on top of existence + size. An unreadable manifest is a failure, since a
     /// truncated copy of it is exactly what an interrupted install leaves.
     /// </summary>
-    public static InstallVerification Verify(string installDir, Scope scope, bool hash)
+    public static InstallVerification Verify(string installDir, Scope scope, bool hash, string? expectedVersion = null)
     {
         var manifestPath = Path.Combine(installDir, InstallManifest.FileName);
         if (!File.Exists(manifestPath))
@@ -66,6 +68,11 @@ public static class InstallVerifier
         if (manifest is null)
         {
             return new InstallVerification(InstallVerificationStatus.Failed, new[] { InstallManifest.FileName + " unreadable" }, 1, 0);
+        }
+
+        if (expectedVersion is not null && !string.Equals(manifest.Version, expectedVersion, StringComparison.OrdinalIgnoreCase))
+        {
+            return new InstallVerification(InstallVerificationStatus.StaleManifest, new[] { $"manifest is for {manifest.Version}, running {expectedVersion}" }, 0, 0);
         }
 
         var problems = new List<string>();

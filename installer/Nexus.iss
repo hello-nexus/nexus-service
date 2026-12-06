@@ -214,8 +214,12 @@ function NxCloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 function NxLastError(): Cardinal;
   external 'GetLastError@kernel32.dll stdcall';
-// Exclusive-open probe used by UnlockTarget (see there). Setup is 32-bit, so the
+// Exclusive-open probe and read-only clear used by UnlockTarget (see there). Setup is 32-bit, so the
 // handle fits a Cardinal.
+function NxGetFileAttributes(Name: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+function NxSetFileAttributes(Name: String; Attrs: Cardinal): Boolean;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
 function NxCreateFile(Name: String; Access, Share, Security, Disposition, Flags, Template: Cardinal): Cardinal;
   external 'CreateFileW@kernel32.dll stdcall';
 function NxCurrentProcess(): Cardinal;
@@ -1123,37 +1127,33 @@ end;
 // replaces that file. BeforeInstall on a wildcard entry fires per matched file;
 // CurrentFileName is that file's destination.
 //
-// How Inno replaces a file (Setup.Install.pas, InstallFile): it extracts the new
-// bytes to a temp file beside the destination, and only then deletes the old file
-// and renames the temp into place. So when the destination is unheld, leaving it
-// alone keeps the complete old file in place for the whole extraction, and the
-// name is absent only for the instant between Inno's delete and rename.
+// Constraint: an unheld file stays in place until Inno moves the new one over it.
+// Inno extracts to a temp file beside the destination and only then deletes the old
+// file and renames the temp into place (Setup.Install.pas, InstallFile), so leaving
+// the old file alone keeps it whole for the whole extraction.
 //
-// The case this hook exists for: Inno retries a locked destination's delete a few
-// times and then shows an Abort/Retry/Ignore box. OTA passes /SUPPRESSMSGBOXES,
-// which answers it with Abort - so one stuck file rolls back the WHOLE update. A
-// mapped PE refuses DeleteFile but permits a rename, so such a file is moved aside
-// and Inno writes into the freed name. SweepStaleFiles reaps the leftover.
-//
-// An earlier version deleted every destination up front. That also cleared locks,
-// but it left each file absent for its whole extraction, so an install killed
-// mid-copy (shutdown during a boot-time OTA) lost the file being written with no
-// way back. Now a file is touched here only when it is actually held:
-//   - probe with an exclusive read/write open. It fails for a mapped image and for
-//     any other open handle, which are exactly the files Inno's delete cannot take.
-//     If it succeeds, do nothing and let Inno replace the file itself.
-//   - if the probe fails, delete it (a probe can also fail for a read-only file,
-//     which a delete still clears), and where that is refused, rename it aside.
-//   - if neither works the file cannot be replaced at all: log it and let Inno
-//     take its normal course, rather than silently shipping a half-old install.
-// The rename-aside window (target absent until Inno writes it) remains for a held
-// file; the start-up integrity check against the install manifest covers it.
+// A file that IS held (a mapped image, or any handle without delete sharing) cannot
+// be deleted by Inno, which after its retries shows Abort/Retry/Ignore; OTA passes
+// /SUPPRESSMSGBOXES, which answers Abort and rolls back the whole update. Such a file
+// is the only one touched here:
+//   - probe with an exclusive read open (share mode none). It fails for a mapped image
+//     and for any other open handle, exactly the files Inno's delete cannot take.
+//   - a read-only attribute blocks DeleteFile but not that probe, so it is cleared
+//     first; only the attribute changes, not the file's content.
+//   - on a held file, try a delete, then rename it aside; SweepStaleFiles reaps it.
+//   - if neither works, log it and let Inno take its normal course.
+// A renamed-aside file leaves its name absent until Inno writes the new one; the
+// start-up integrity check against the install manifest covers an install killed there.
 function IsHeldOrMapped(const Target: String): Boolean;
 var
-  H: Cardinal;
+  H, Attrs: Cardinal;
 begin
-  // GENERIC_READ or GENERIC_WRITE, no sharing, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
-  H := NxCreateFile(Target, $C0000000, 0, 0, 3, $80, 0);
+  Attrs := NxGetFileAttributes(Target);
+  // FILE_ATTRIBUTE_READONLY
+  if (Attrs <> $FFFFFFFF) and ((Attrs and 1) <> 0) then
+    NxSetFileAttributes(Target, Attrs - 1);
+  // GENERIC_READ, no sharing, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
+  H := NxCreateFile(Target, $80000000, 0, 0, 3, $80, 0);
   Result := H = $FFFFFFFF;
   if not Result then
     NxCloseHandle(H);
