@@ -725,22 +725,33 @@ internal sealed class Slv3LinkDiag : IDisposable
         Flush(sb);
     }
 
+    private string _unwritten = "";
+
     private void Flush(StringBuilder sb)
     {
         sb.Clear();
         Drain(line => sb.Append(line).Append('\n'));
-        if (sb.Length == 0 || _dir is null)
+        var text = _unwritten + sb;
+        if (text.Length == 0 || _dir is null)
         {
             return;
         }
+        _unwritten = TryAppend(_dir, text, MaxFileBytes);
+    }
+
+    /// <summary>Appends with rotation; when the disk or a rotation move fails, returns the text so the next flush retries it instead of losing it. Held text is capped at one file's worth, newest kept.</summary>
+    internal static string TryAppend(string dir, string text, long maxFileBytes)
+    {
         try
         {
-            Directory.CreateDirectory(_dir);
-            AppendRotating(_dir, sb.ToString(), MaxFileBytes);
+            Directory.CreateDirectory(dir);
+            AppendRotating(dir, text, maxFileBytes);
+            return "";
         }
         catch
         {
             // a full or locked disk must not affect the link
+            return text.Length > maxFileBytes ? text[^(int)maxFileBytes..] : text;
         }
     }
 

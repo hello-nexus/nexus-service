@@ -335,6 +335,96 @@ public class SupportBundleLiteTests : IDisposable
     }
 
     [Fact]
+    public void Link_logs_ship_even_with_a_zero_budget()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var dir = Path.Combine(_root, "zero");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "lianli-link.log"), Stamp(now.AddHours(-1)) + " SUM a\n");
+        var bytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { LogsDirectory = dir, NowUtc = now, LogBudgetBytes = 0 });
+        using var zip = new ZipArchive(new MemoryStream(bytes));
+        Assert.NotNull(zip.GetEntry("logs/lianli-link.log"));
+    }
+
+    private static string Noise(Random rng, int lines, Func<int, string> stamp)
+    {
+        var buf = new byte[400];
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < lines; i++)
+        {
+            rng.NextBytes(buf);
+            sb.Append(stamp(i)).Append(" INF ").Append(Convert.ToBase64String(buf)).Append('\n');
+        }
+        return sb.ToString();
+    }
+
+    [Fact]
+    public void A_trimmed_stream_ships_one_contiguous_newest_span_and_marks_older_files_not_shipped()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var rng = new Random(3);
+        var files = new Dictionary<string, string>
+        {
+            ["nexus-service.log"] = Noise(rng, 1500, i => Stamp(now.AddHours(-20).AddMinutes(i))),
+            ["nexus-service-20261205-100000.log"] = Noise(rng, 300, i => Stamp(now.AddHours(-60).AddMinutes(i))),
+            ["nexus-service-20261201-100000.log"] = Noise(rng, 300, i => Stamp(now.AddHours(-120).AddMinutes(i))),
+        };
+        var entries = BundleDir(files, now, dir =>
+        {
+            File.SetLastWriteTimeUtc(Path.Combine(dir, "nexus-service-20261205-100000.log"), now.AddHours(-59));
+            File.SetLastWriteTimeUtc(Path.Combine(dir, "nexus-service-20261201-100000.log"), now.AddHours(-119));
+        }, maxBundle: 500_000);
+        var spans = entries["logs/included-spans.txt"];
+        Assert.True(entries["logs/nexus-service.log"].Length < files["nexus-service.log"].Length);
+        Assert.DoesNotContain("logs/nexus-service-20261205-100000.log", entries.Keys);
+        Assert.DoesNotContain("logs/nexus-service-20261201-100000.log", entries.Keys);
+        Assert.Contains("nexus-service-20261205-100000.log not shipped, compressed bundle ceiling", spans);
+        Assert.Contains("nexus-service-20261201-100000.log not shipped, compressed bundle ceiling", spans);
+    }
+
+    [Fact]
+    public void A_late_burst_that_compresses_worse_still_stays_under_the_ceiling()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var rng = new Random(4);
+        // Old content is highly repetitive; the newest third is random, so a head sample would overestimate the ratio.
+        var calm = string.Concat(Enumerable.Range(0, 6000).Select(i => Stamp(now.AddHours(-60).AddSeconds(i * 20)) + " INF steady state tick\n"));
+        var burst = Noise(rng, 1500, i => Stamp(now.AddHours(-10).AddSeconds(i)));
+        var dir = Path.Combine(_root, "burst");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "nexus-service.log"), calm + burst);
+        var bytes = SupportBundleBuilder.Build(new SupportBundleBuilder.Sources { LogsDirectory = dir, NowUtc = now, MaxBundleBytes = 400_000 });
+        Assert.True(bytes.Length <= 400_000, bytes.Length.ToString());
+        using var zip = new ZipArchive(new MemoryStream(bytes));
+        using var rd = new StreamReader(zip.GetEntry("logs/nexus-service.log")!.Open());
+        Assert.Contains(Stamp(now.AddHours(-10).AddSeconds(1499)), rd.ReadToEnd());
+    }
+
+    [Fact]
+    public void A_cap_dropped_service_archive_does_not_let_an_older_archive_ship_past_the_hole()
+    {
+        var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
+        var big = string.Concat(Enumerable.Range(0, 130_000).Select(i => Stamp(now.AddHours(-30).AddMilliseconds(i)) + " INF " + new string('x', 200) + "\n"));
+        var files = new Dictionary<string, string>
+        {
+            ["nexus-service.log"] = big,
+            ["nexus-service-20261205-100000.log"] = Stamp(now.AddHours(-50)) + " INF in window archive\n",
+            ["nexus-service-20261201-100000.log"] = Stamp(now.AddHours(-130)) + " INF old archive\n",
+        };
+        var entries = BundleDir(files, now, dir =>
+        {
+            File.SetLastWriteTimeUtc(Path.Combine(dir, "nexus-service-20261205-100000.log"), now.AddHours(-49));
+            File.SetLastWriteTimeUtc(Path.Combine(dir, "nexus-service-20261201-100000.log"), now.AddHours(-129));
+        });
+        var spans = entries["logs/included-spans.txt"];
+        Assert.DoesNotContain("logs/nexus-service-20261201-100000.log", entries.Keys);
+        Assert.Contains("nexus-service-20261201-100000.log not shipped", spans);
+        Assert.Contains("service log stream", spans);
+        Assert.Contains("SHORT", spans);
+        Assert.Contains("size cap of 28 MB", spans);
+    }
+
+    [Fact]
     public void A_link_log_last_written_before_the_window_is_skipped()
     {
         var now = new DateTime(2026, 12, 6, 12, 0, 0, DateTimeKind.Utc);
