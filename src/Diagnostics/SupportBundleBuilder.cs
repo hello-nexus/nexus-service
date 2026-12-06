@@ -186,10 +186,10 @@ public static class SupportBundleBuilder
         var seenStamp = false;
         var inWindow = false;
         string first = "", last = "";
+        var lineBuf = new byte[4096];
         while (reader.ReadLine() is { } line)
         {
-            var raw = Encoding.UTF8.GetBytes(line + "\n");
-            var size = raw.Length;
+            var size = Encoding.UTF8.GetByteCount(line) + 1;
             var m = LineTimestamp.Match(line);
             if (!inWindow)
             {
@@ -225,7 +225,13 @@ public static class SupportBundleBuilder
                         lastMarkRaw = bytes;
                     }
                 }
-                deflate.Write(raw, 0, size);
+                if (lineBuf.Length < size)
+                {
+                    lineBuf = new byte[size * 2];
+                }
+                Encoding.UTF8.GetBytes(line, 0, line.Length, lineBuf, 0);
+                lineBuf[size - 1] = (byte)'\n';
+                deflate.Write(lineBuf, 0, size);
                 bytes += size;
             }
             idx++;
@@ -266,6 +272,10 @@ public static class SupportBundleBuilder
         if (plan.CapCut)
         {
             writer.Write($"[support-bundle] newest {plan.Bytes} bytes of {plan.Candidate.Length}\n");
+        }
+        else if (plan.Trimmed)
+        {
+            writer.Write($"[support-bundle] newest lines only, from {plan.First}, to keep the bundle under its size ceiling\n");
         }
         else if (plan.SkipLines > 0)
         {
@@ -533,6 +543,8 @@ public static class SupportBundleBuilder
                 if (AddFile(zip, r, c.EntryName, c.Path, c.MustBeUnder, c.ExpectedPrefix) is { } span)
                 {
                     spans.Append(span).Append('\n');
+                    // A tail-cut archive lost its head, so an older archive would leave a hole.
+                    archiveBroken |= IsServiceStream(c.EntryName) && c.Length > CapFor(c.EntryName);
                 }
             }
             if (ms.Length + CeilingMargin / 2 > ceiling)

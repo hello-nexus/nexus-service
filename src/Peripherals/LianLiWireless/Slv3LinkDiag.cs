@@ -751,7 +751,13 @@ internal sealed class Slv3LinkDiag : IDisposable
         catch
         {
             // a full or locked disk must not affect the link
-            return text.Length > maxFileBytes ? text[^(int)maxFileBytes..] : text;
+            if (text.Length <= maxFileBytes)
+            {
+                return text;
+            }
+            var tail = text[^(int)maxFileBytes..];
+            var nl = tail.IndexOf('\n');
+            return nl >= 0 ? tail[(nl + 1)..] : tail;
         }
     }
 
