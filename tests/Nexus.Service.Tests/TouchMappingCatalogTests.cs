@@ -412,4 +412,110 @@ public sealed class TouchMappingCatalogTests
         Assert.Equal(IlitekY70Path, plan.DigitizerInterfacePath);
         Assert.Equal("y70-1", plan.PanelDisplayId);
     }
+
+    private const string Guid = "{4d1e55b2-f16f-11cf-88cb-001111000030}";
+
+    [Fact]
+    public void Decide_treats_col01_and_col02_of_a_non_composite_device_as_one_device()
+    {
+        // No USB instance id (walk failed): the HID-path fallback must merge
+        // the collections of one device. Single Y70, one collection on the
+        // panel and one mis-mapped: the sibling is healed, nothing is ambiguous.
+        var snapshot = Snapshot(
+            new List<TouchMapDisplayInfo> { new() { Id = "y70-1", MonitorInterfacePath = Y70MonitorPath } },
+            new List<TouchMapDigitizerInfo>
+            {
+                new() { InterfacePath = @"\\?\HID#VID_222A&PID_0001&Col01#7&2a3b4c5d&0&0000#" + Guid, AssociatedDisplayId = "y70-1" },
+                new() { InterfacePath = @"\\?\HID#VID_222A&PID_0001&Col02#7&2a3b4c5d&0&0001#" + Guid, AssociatedDisplayId = "primary-monitor" },
+            });
+
+        var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
+
+        Assert.Equal(TouchMappingOutcome.NeedsRepair, outcome);
+        var plan = Assert.Single(plans);
+        Assert.Contains("&Col02#", plan.DigitizerInterfacePath);
+    }
+
+    [Fact]
+    public void Decide_with_no_collection_on_the_panel_repairs_a_single_non_composite_device()
+    {
+        var snapshot = Snapshot(
+            new List<TouchMapDisplayInfo> { new() { Id = "y70-1", MonitorInterfacePath = Y70MonitorPath } },
+            new List<TouchMapDigitizerInfo>
+            {
+                new() { InterfacePath = @"\\?\HID#VID_222A&PID_0001&Col01#7&2a3b4c5d&0&0000#" + Guid, AssociatedDisplayId = "primary-monitor" },
+                new() { InterfacePath = @"\\?\HID#VID_222A&PID_0001&Col02#7&2a3b4c5d&0&0001#" + Guid, AssociatedDisplayId = "primary-monitor" },
+            });
+
+        var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
+
+        Assert.Equal(TouchMappingOutcome.NeedsRepair, outcome);
+        Assert.Equal(2, plans.Count);
+    }
+
+    [Fact]
+    public void Decide_keys_devices_by_usb_instance_id_when_the_walk_succeeds()
+    {
+        // Composite external monitor: its MI_00 and MI_01 HID children have
+        // different parent hashes but one USB device. Y70ti is a separate one.
+        var snapshot = Snapshot(
+            new List<TouchMapDisplayInfo>
+            {
+                new() { Id = "y70-1", MonitorInterfacePath = Y70MonitorPath },
+                new() { Id = "ext-1", MonitorInterfacePath = OtherMonitorPath },
+            },
+            new List<TouchMapDigitizerInfo>
+            {
+                new()
+                {
+                    InterfacePath = @"\\?\HID#VID_222A&PID_0001#a&238c6783&0&0000#" + Guid,
+                    UsbDeviceInstanceId = @"USB\VID_222A&PID_0001\a&238c6783&0&2",
+                    AssociatedDisplayId = "y70-1",
+                },
+                new()
+                {
+                    InterfacePath = @"\\?\HID#VID_222A&PID_0001&MI_00#9&32ea340d&0&0000#" + Guid,
+                    UsbDeviceInstanceId = @"USB\VID_222A&PID_0001\7&3529fcfe&0&3",
+                    AssociatedDisplayId = "ext-1",
+                },
+                new()
+                {
+                    InterfacePath = @"\\?\HID#VID_222A&PID_0001&MI_01#9&1f2e3d4c&0&0000#" + Guid,
+                    UsbDeviceInstanceId = @"USB\VID_222A&PID_0001\7&3529fcfe&0&3",
+                    AssociatedDisplayId = "ext-1",
+                },
+            });
+
+        var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
+
+        Assert.Equal(TouchMappingOutcome.AlreadyCorrect, outcome);
+        Assert.Empty(plans);
+    }
+
+    [Fact]
+    public void Decide_two_usb_devices_neither_on_the_panel_is_ambiguous_by_parent_key()
+    {
+        var snapshot = Snapshot(
+            new List<TouchMapDisplayInfo> { new() { Id = "y70-1", MonitorInterfacePath = Y70MonitorPath } },
+            new List<TouchMapDigitizerInfo>
+            {
+                new()
+                {
+                    InterfacePath = @"\\?\HID#VID_222A&PID_0001#a&238c6783&0&0000#" + Guid,
+                    UsbDeviceInstanceId = @"USB\VID_222A&PID_0001\a&238c6783&0&2",
+                    AssociatedDisplayId = "primary-monitor",
+                },
+                new()
+                {
+                    InterfacePath = @"\\?\HID#VID_222A&PID_0001&MI_00#9&32ea340d&0&0000#" + Guid,
+                    UsbDeviceInstanceId = @"USB\VID_222A&PID_0001\7&3529fcfe&0&3",
+                    AssociatedDisplayId = "ext-1",
+                },
+            });
+
+        var (outcome, plans) = TouchMappingDecision.Decide(snapshot);
+
+        Assert.Equal(TouchMappingOutcome.Ambiguous, outcome);
+        Assert.Empty(plans);
+    }
 }

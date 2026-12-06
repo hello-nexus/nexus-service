@@ -19,7 +19,8 @@ public enum TouchMappingPassResult
 }
 
 /// <summary>Detail is a short machine-readable reason, populated on Failed
-/// ("devnode-restart-failed", "verify-timeout"); empty otherwise.</summary>
+/// ("devnode-restart-failed", "verify-timeout") and Ambiguous
+/// ("ambiguous-digitizers"); empty otherwise.</summary>
 public sealed record TouchMappingPassOutcome(TouchMappingPassResult Result, string Detail = "", TimeSpan? RecheckAfter = null);
 
 /// <summary>

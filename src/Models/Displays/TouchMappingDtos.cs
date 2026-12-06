@@ -29,6 +29,12 @@ public sealed class TouchMapDigitizerInfo
     /// Empty when the walk fails or the digitizer has no such sibling.
     /// </summary>
     public List<string> CompanionHardwareIds { get; set; } = new();
+    /// <summary>
+    /// Instance id of the USB device node behind this digitizer (shared by all
+    /// its HID collections and interfaces). Empty when the walk fails; the
+    /// decision then derives a key from the HID path instead.
+    /// </summary>
+    public string UsbDeviceInstanceId { get; set; } = "";
 }
 
 /// <summary>

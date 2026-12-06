@@ -95,7 +95,7 @@ public static class TouchMappingDecision
             var allDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var candidate in candidates)
             {
-                var key = PhysicalDeviceKey(candidate.InterfacePath);
+                var key = PhysicalDeviceKey(candidate);
                 allDevices.Add(key);
                 if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal))
                     onPanelDevices.Add(key);
@@ -110,7 +110,7 @@ public static class TouchMappingDecision
             foreach (var candidate in candidates)
             {
                 if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal)) continue;
-                if (multipleDevices && !onPanelDevices.Contains(PhysicalDeviceKey(candidate.InterfacePath))) continue;
+                if (multipleDevices && !onPanelDevices.Contains(PhysicalDeviceKey(candidate))) continue;
 
                 plans.Add(new TouchMappingRepairPlan(
                     candidate.InterfacePath, display.Id, display.MonitorInterfacePath, TouchMappingTier.Catalog));
@@ -131,21 +131,23 @@ public static class TouchMappingDecision
     }
 
     /// <summary>
-    /// Identity of the physical HID device behind an interface path: the
-    /// VID/PID plus the instance id without its trailing collection index, so
-    /// the collections of one digitizer share a key and a second device with
-    /// the same VID/PID does not.
+    /// Identity of the physical device behind a digitizer: its USB device
+    /// instance id when the snapshot carries one, otherwise the HID path with
+    /// the interface/collection suffix cut and the trailing instance segment
+    /// dropped, so all collections of one device share a key and a second
+    /// device with the same VID/PID does not.
     /// </summary>
-    private static string PhysicalDeviceKey(string interfacePath)
+    private static string PhysicalDeviceKey(TouchMapDigitizerInfo digitizer)
     {
-        var parts = interfacePath.Split('#');
-        if (parts.Length < 3) return interfacePath;
+        if (!string.IsNullOrEmpty(digitizer.UsbDeviceInstanceId)) return digitizer.UsbDeviceInstanceId;
+        var parts = digitizer.InterfacePath.Split('#');
+        if (parts.Length < 3) return digitizer.InterfacePath;
         var instance = parts[2];
         var cut = instance.LastIndexOf('&');
         if (cut > 0) instance = instance.Substring(0, cut);
         var hardwareId = parts[1];
-        var miOrCol = hardwareId.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase);
-        if (miOrCol > 0) hardwareId = hardwareId.Substring(0, miOrCol);
+        var suffix = hardwareId.IndexOf('&', hardwareId.IndexOf("PID_", StringComparison.OrdinalIgnoreCase) + 1);
+        if (suffix > 0) hardwareId = hardwareId.Substring(0, suffix);
         return hardwareId + "#" + instance;
     }
 
