@@ -40,6 +40,16 @@ script's legacy `..\..\aot` default no longer exists:
 powershell -File installer\build-installer.ps1 -PublishDir "$env:ProgramFiles\Nexus"
 ```
 
+Before compiling (and after signing), the script runs
+`Nexus.exe --write-install-manifest <publish dir>`, which writes
+`nexus-install-manifest.json` (relative path, size, SHA-256 of every payload
+file) into the publish dir; `Nexus.iss` ships it as its last `[Files]` entry.
+The installed service checks the install against it at start (first start after
+an OTA: full hashes; later starts: existence and size of `wwwroot` and the root
+binaries) and reinstalls from the staged installer, at most twice per version,
+when files are missing. Local and CI builds both go through this script, so both
+include it. A build without a manifest (dev builds, `wwwroot-dev`) skips the check.
+
 Output: `installer\output\Nexus-Setup.exe` plus a `SHA256SUMS` next to it,
 with copies of both dropped at `%USERPROFILE%\nexus\`.
 Releases are published as a semver `vX.Y.Z` tag (matching `VERSION`) on

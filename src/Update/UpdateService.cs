@@ -98,6 +98,9 @@ public sealed class UpdateService : BackgroundService
     private volatile ChannelPreview? _preview;
 
     private volatile UpdateManifest? _latestManifest;
+    // Summary of the files that failed the install-manifest check when no automatic repair is
+    // left; null while the install verifies (or has no manifest). Surfaced on GET /update/status.
+    private volatile string? _installDamage;
     private volatile bool _updateReady;
 
     // Set once a check succeeds. Gates the cold-boot short-retry so a transient
@@ -146,26 +149,27 @@ public sealed class UpdateService : BackgroundService
         get
         {
             var snap = _status;
+            var damage = _installDamage;
             var justUpdated = Volatile.Read(ref _justUpdatedTo);
             if (justUpdated == "")
             {
-                return snap;
+                return damage is null ? snap : SnapWithJustUpdatedTo(snap, "", damage);
             }
 
             var elapsed = DateTime.UtcNow.Ticks - Volatile.Read(ref _justUpdatedToSetAtTicks);
             if (elapsed < JustUpdatedToTimeoutTicks)
             {
-                return SnapWithJustUpdatedTo(snap, justUpdated);
+                return SnapWithJustUpdatedTo(snap, justUpdated, damage);
             }
 
             // Window elapsed: clear so later reads skip the timeout check. Guard
             // against clobbering a newer value set between the read and here.
             Interlocked.CompareExchange(ref _justUpdatedTo, "", justUpdated);
-            return snap;
+            return damage is null ? snap : SnapWithJustUpdatedTo(snap, "", damage);
         }
     }
 
-    private static UpdateStatusResponse SnapWithJustUpdatedTo(UpdateStatusResponse snap, string justUpdated)
+    private static UpdateStatusResponse SnapWithJustUpdatedTo(UpdateStatusResponse snap, string justUpdated, string? installDamage)
     {
         return new UpdateStatusResponse
         {
@@ -184,6 +188,8 @@ public sealed class UpdateService : BackgroundService
             DownloadUrl = snap.DownloadUrl,
             CanAutoInstall = snap.CanAutoInstall,
             CanStage = snap.CanStage,
+            InstallDamaged = installDamage is not null,
+            InstallDamageDetail = installDamage ?? "",
         };
     }
 
@@ -204,6 +210,7 @@ public sealed class UpdateService : BackgroundService
         ApplyPendingOnStartup(stoppingToken);
 #if WINDOWS
         DismissUpdaterSplashOnHelperConnect();
+        AnnounceInstallDamageOnHelperConnect();
 #endif
 
         // ApplyPendingOnStartup no longer self-stops; fall through to the poll
@@ -386,6 +393,7 @@ public sealed class UpdateService : BackgroundService
         var marker = StagedInstallMarkerStore.Read();
         if (marker is null)
         {
+            RoutineIntegrityCheck();
             return;
         }
 
@@ -402,6 +410,13 @@ public sealed class UpdateService : BackgroundService
         // Install succeeded: at or beyond the marker's target, or exactly it for a channel switch.
         if (InstallSucceeded(marker, BuildInfo.Version))
         {
+            // The new exe is running, but an install killed mid-copy can still have left
+            // other files old or missing. Full hash check before calling it done.
+            if (!VerifyInstalledPayload(marker, s, ct, versionAdvanced: true))
+            {
+                return;
+            }
+
             // Ticks written before the string so any reader that observes the
             // non-empty string sees the already-committed ticks value.
             Volatile.Write(ref _justUpdatedToSetAtTicks, DateTime.UtcNow.Ticks);
@@ -437,7 +452,13 @@ public sealed class UpdateService : BackgroundService
         }
 
         // State is "attempted" (or any unrecognized value): the installer was
-        // launched but the version did not advance. Boot-loop guard.
+        // launched but the version did not advance. Retry it (capped) when the
+        // payload is mixed or cannot be checked, else the boot-loop guard below.
+        if (!VerifyInstalledPayload(marker, s, ct, versionAdvanced: false))
+        {
+            return;
+        }
+
         Console.Error.WriteLine($"[update] staged install of {marker.Version} did not advance version; treating as failed");
         StagedInstallMarkerStore.Delete();
 #if WINDOWS
@@ -463,6 +484,105 @@ public sealed class UpdateService : BackgroundService
         };
     }
 
+    private const string IntegrityLog = "[install-integrity]";
+
+    private static string InstallDir => AppContext.BaseDirectory;
+
+    /// <summary>
+    /// Start with no pending marker: existence + size of the web bundle and root binaries. Only
+    /// records a failure state (no reinstall: there is no staged installer to trust here).
+    /// </summary>
+    private void RoutineIntegrityCheck()
+    {
+        var v = InstallIntegrityPolicy.Evaluate(InstallDir, InstallVerifier.Scope.Routine, hash: false, requireManifest: false);
+        switch (v.Status)
+        {
+            case InstallVerificationStatus.NoManifest:
+                Console.Error.WriteLine($"{IntegrityLog} no install manifest; skipping check");
+                break;
+            case InstallVerificationStatus.Ok:
+                Console.Error.WriteLine($"{IntegrityLog} routine check ok ({v.FilesChecked} files)");
+                break;
+            default:
+                Console.Error.WriteLine($"{IntegrityLog} routine check FAILED: {v.Summary}");
+                _installDamage = v.Summary;
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Verifies the installed payload against the manifest after an install and decides what
+    /// follows. Returns true when startup should continue with its existing handling (verified, or
+    /// nothing to verify against and nothing to retry). Returns false when this method took over:
+    /// it relaunched the staged installer, or recorded a failure.
+    /// </summary>
+    private bool VerifyInstalledPayload(StagedInstallMarker marker, NexusSettings s, CancellationToken ct, bool versionAdvanced)
+    {
+        var onWindows = OperatingSystem.IsWindows();
+        // After a finished install the manifest (copied last) must exist on Windows. After an
+        // install that did not advance the running build is the old one, which may predate manifests.
+        var v = InstallIntegrityPolicy.Evaluate(InstallDir, InstallVerifier.Scope.Full, hash: true,
+            requireManifest: onWindows && versionAdvanced);
+        var attempts = InstallAttemptStore.Default;
+
+        if (versionAdvanced && v.Status != InstallVerificationStatus.Failed)
+        {
+            Console.Error.WriteLine(v.Status == InstallVerificationStatus.Ok
+                ? $"{IntegrityLog} {marker.Version}: verified {v.FilesChecked} files"
+                : $"{IntegrityLog} {marker.Version}: no install manifest; skipping check");
+            attempts.Clear();
+            return true;
+        }
+
+        // Not advanced: a payload that checks out (or a platform with no manifest) keeps the existing
+        // failed-install handling. Retry only a mixed payload, or an unverifiable one on Windows where
+        // the installer should have shipped a manifest.
+        var needsRepair = v.Status == InstallVerificationStatus.Failed
+            || (!versionAdvanced && onWindows && v.Status == InstallVerificationStatus.NoManifest);
+        if (!needsRepair)
+        {
+            return true;
+        }
+
+        var failure = v.Status == InstallVerificationStatus.Failed
+            ? v
+            : new InstallVerification(InstallVerificationStatus.Failed, new[] { $"running {BuildInfo.Version}, install of {marker.Version} did not complete" }, 1, 0);
+        Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: install incomplete: {failure.Summary}");
+
+        var installerAvailable = CanApplyUpdates && File.Exists(marker.InstallerPath);
+        var count = attempts.Get(marker.Version);
+        if (InstallIntegrityPolicy.Decide(failure, count, installerAvailable) == InstallDecision.Retry)
+        {
+            var attempt = attempts.Increment(marker.Version);
+            Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: automatic reinstall attempt {attempt} of {InstallIntegrityPolicy.MaxAttempts}");
+            if (ApplyPendingInstall(marker, s, ct))
+            {
+                return false;
+            }
+            Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: reinstall attempt {attempt} could not be launched");
+        }
+        else
+        {
+            Console.Error.WriteLine(installerAvailable
+                ? $"{IntegrityLog} {marker.Version}: {count} automatic attempts spent; giving up"
+                : $"{IntegrityLog} {marker.Version}: no staged installer to retry; giving up");
+        }
+
+        // Out of attempts. Drop the marker so the next start does not loop, and surface the failure.
+        StagedInstallMarkerStore.Delete();
+        if (v.Status == InstallVerificationStatus.Failed)
+        {
+            _installDamage = v.Summary;
+#if WINDOWS
+            Volatile.Write(ref _dismissUpdaterSplash, 1);
+#endif
+            // The attempt counter stays: it is what keeps a later start from trying again.
+            return false;
+        }
+        // Unverifiable and not advanced: old files are intact as far as can be told. Existing failed handling.
+        return true;
+    }
+
 #if WINDOWS
     /// <summary>
     /// The new service closes the splash once the install resolves; the helper's
@@ -485,15 +605,48 @@ public sealed class UpdateService : BackgroundService
         _ = Task.Delay(TimeSpan.FromMilliseconds(UpdaterSplashWindow.TimeoutMs)).ContinueWith(
             _ => _helperRegistry.Connected -= Send, TaskScheduler.Default);
     }
+
+    /// <summary>
+    /// Tells every helper (now and as each connects) to show the tray reinstall item, and raises
+    /// one toast per service run. The dashboard cannot load from a broken wwwroot, so the tray is
+    /// the reachable surface.
+    /// </summary>
+    private void AnnounceInstallDamageOnHelperConnect()
+    {
+        if (_installDamage is null) return;
+
+        var toasted = 0;
+        void Send(HelperConnection conn)
+        {
+            try { TrayCommands.InstallProblemAsync(conn, true).ObserveFaults(); } catch { }
+            if (Interlocked.Exchange(ref toasted, 1) == 0)
+            {
+                try
+                {
+                    TrayCommands.NoticeAsync(
+                        _helperRegistry,
+                        "Nexus needs to be reinstalled",
+                        "Some Nexus files are missing or damaged. Download the installer from hellonexus.com/download and run it to repair.",
+                        folderPath: null,
+                        urgent: true,
+                        severity: "act").ObserveFaults();
+                }
+                catch { }
+            }
+        }
+
+        _helperRegistry.Connected += Send;
+        foreach (var conn in _helperRegistry.GetAll()) Send(conn);
+    }
 #endif
 
-    private void ApplyPendingInstall(StagedInstallMarker marker, NexusSettings s, CancellationToken ct)
+    private bool ApplyPendingInstall(StagedInstallMarker marker, NexusSettings s, CancellationToken ct)
     {
         if (!CanApplyUpdates)
         {
             Console.Error.WriteLine($"[update] pending install of {marker.Version} skipped: this install cannot apply updates");
             StagedInstallMarkerStore.Delete();
-            return;
+            return false;
         }
 
         try
@@ -505,7 +658,7 @@ public sealed class UpdateService : BackgroundService
             {
                 Console.Error.WriteLine($"[update] pending installer not found at {marker.InstallerPath}; skipping auto-apply");
                 StagedInstallMarkerStore.Delete();
-                return;
+                return false;
             }
 
             // The marker.Sha256 was sourced from SHA256SUMS (required for the auto-stage
@@ -522,6 +675,7 @@ public sealed class UpdateService : BackgroundService
                 Sha256 = marker.Sha256,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenDashboard,
+                ExactVersion = marker.ExactVersion,
             });
 
 #if WINDOWS
@@ -560,6 +714,7 @@ public sealed class UpdateService : BackgroundService
             // Don't self-stop: the installer's `net stop` owns the stop. If the
             // installer can't proceed, the service keeps running the old version
             // instead of being left dead.
+            return true;
         }
         catch (Exception ex)
         {
@@ -582,6 +737,7 @@ public sealed class UpdateService : BackgroundService
                 CanAutoInstall = true,
                 CanStage = true,
             };
+            return false;
         }
     }
 

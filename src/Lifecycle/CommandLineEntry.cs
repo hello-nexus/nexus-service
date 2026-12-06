@@ -77,6 +77,23 @@ internal static class CommandLineEntry
         if (args.Length > 0 && (args[0] == FactoryReset.FinalizeFlag || args[0] == FactoryReset.RestartFlag))
             return FactoryReset.Finalize(args);
 
+        // Build step: inventory a publish dir into the install manifest the service verifies at
+        // start. Runs after signing, so the hashes cover the final bytes. No service state touched.
+        if (args.Length > 1 && args[0] == "--write-install-manifest")
+        {
+            try
+            {
+                var count = Nexus.Service.Update.InstallManifest.WriteTo(args[1], BuildInfo.Version);
+                Console.WriteLine($"[install-integrity] wrote {Nexus.Service.Update.InstallManifest.FileName}: {count} files");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[install-integrity] manifest write failed: {ex.Message}");
+                return 1;
+            }
+        }
+
         // Detached OTA finalizer (macOS): swaps the staged Nexus.app in and relaunches.
         if (args.Length > 0 && args[0] == Nexus.Service.Update.UnixUpdateApplier.MacSwapFlag)
             return Nexus.Service.Update.UnixUpdateApplier.FinalizeMacSwap(args);

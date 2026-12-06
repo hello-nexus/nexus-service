@@ -119,9 +119,14 @@ Type: filesandordirs; Name: "{app}\tools\gamesync"
 ; openrgb\PawnIOLib.dll and the openrgb-arm64 payload are split out below: the regular copy
 ; imports from the native kernel image, which an emulated x64 OpenRGB-headless.exe cannot load
 ; on an ARM64 OS, so ARM64 gets the user-mode-only stub in its place.
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "openrgb-arm64,openrgb\PawnIOLib.dll"; Flags: recursesubdirs createallsubdirs ignoreversion; BeforeInstall: UnlockTarget
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "openrgb-arm64,openrgb\PawnIOLib.dll,nexus-install-manifest.json"; Flags: recursesubdirs createallsubdirs ignoreversion; BeforeInstall: UnlockTarget
 Source: "{#PublishDir}\openrgb\PawnIOLib.dll"; DestDir: "{app}\openrgb"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget; Check: not IsArm64
 Source: "{#PublishDir}\openrgb-arm64\PawnIOLib.dll"; DestDir: "{app}\openrgb"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget; Check: IsArm64
+; The install manifest MUST stay the last [Files] entry: the service verifies the installed
+; payload against it at start, so a copy killed part-way leaves either the old manifest (which
+; disagrees with any new file already written) or none, never a manifest describing files that
+; were not copied. Written by build-installer.ps1 after signing.
+Source: "{#PublishDir}\nexus-install-manifest.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget
 
 [UninstallDelete]
 ; GPU shader-program and thumbnail caches the service writes beside the exe.
@@ -209,6 +214,10 @@ function NxCloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 function NxLastError(): Cardinal;
   external 'GetLastError@kernel32.dll stdcall';
+// Exclusive-open probe used by UnlockTarget (see there). Setup is 32-bit, so the
+// handle fits a Cardinal.
+function NxCreateFile(Name: String; Access, Share, Security, Disposition, Flags, Template: Cardinal): Cardinal;
+  external 'CreateFileW@kernel32.dll stdcall';
 function NxCurrentProcess(): Cardinal;
   external 'GetCurrentProcess@kernel32.dll stdcall';
 function NxIsWow64(Process: Cardinal; var Wow64: Cardinal): Boolean;
@@ -1114,15 +1123,42 @@ end;
 // replaces that file. BeforeInstall on a wildcard entry fires per matched file;
 // CurrentFileName is that file's destination.
 //
-// Inno retries a locked destination 4 times and then shows an Abort/Retry/Ignore
-// box. OTA passes /SUPPRESSMSGBOXES, which answers it with Abort - so one stuck
-// file rolls back the WHOLE update. Clearing the destination here keeps that
-// from ever being reachable:
-//   - delete it, which is what Inno would do anyway;
-//   - a mapped PE refuses DeleteFile with code 5 but permits a rename, so move
-//     it aside and let Inno write into the freed name. SweepStaleFiles reaps it.
+// How Inno replaces a file (Setup.Install.pas, InstallFile): it extracts the new
+// bytes to a temp file beside the destination, and only then deletes the old file
+// and renames the temp into place. So when the destination is unheld, leaving it
+// alone keeps the complete old file in place for the whole extraction, and the
+// name is absent only for the instant between Inno's delete and rename.
+//
+// The case this hook exists for: Inno retries a locked destination's delete a few
+// times and then shows an Abort/Retry/Ignore box. OTA passes /SUPPRESSMSGBOXES,
+// which answers it with Abort - so one stuck file rolls back the WHOLE update. A
+// mapped PE refuses DeleteFile but permits a rename, so such a file is moved aside
+// and Inno writes into the freed name. SweepStaleFiles reaps the leftover.
+//
+// An earlier version deleted every destination up front. That also cleared locks,
+// but it left each file absent for its whole extraction, so an install killed
+// mid-copy (shutdown during a boot-time OTA) lost the file being written with no
+// way back. Now a file is touched here only when it is actually held:
+//   - probe with an exclusive read/write open. It fails for a mapped image and for
+//     any other open handle, which are exactly the files Inno's delete cannot take.
+//     If it succeeds, do nothing and let Inno replace the file itself.
+//   - if the probe fails, delete it (a probe can also fail for a read-only file,
+//     which a delete still clears), and where that is refused, rename it aside.
 //   - if neither works the file cannot be replaced at all: log it and let Inno
 //     take its normal course, rather than silently shipping a half-old install.
+// The rename-aside window (target absent until Inno writes it) remains for a held
+// file; the start-up integrity check against the install manifest covers it.
+function IsHeldOrMapped(const Target: String): Boolean;
+var
+  H: Cardinal;
+begin
+  // GENERIC_READ or GENERIC_WRITE, no sharing, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
+  H := NxCreateFile(Target, $C0000000, 0, 0, 3, $80, 0);
+  Result := H = $FFFFFFFF;
+  if not Result then
+    NxCloseHandle(H);
+end;
+
 procedure UnlockTarget();
 var
   Target, Stale: String;
@@ -1142,6 +1178,9 @@ begin
     end;
   end;
   if not FileExists(Target) then exit;
+  // Unheld: Inno's own temp-write-then-replace keeps the old file whole until the
+  // new one is fully written.
+  if not IsHeldOrMapped(Target) then exit;
   if DeleteFile(Target) then exit;
 
   // Numbered fallbacks: a leftover aside-rename from an earlier attempt can

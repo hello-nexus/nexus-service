@@ -32,6 +32,10 @@ public sealed class UpdateStatusResponse
     public bool CanAutoInstall { get; set; }
     /// <summary>True when the latest release's hash is in SHA256SUMS, so the service can download it in the background ahead of the install.</summary>
     public bool CanStage { get; set; }
+    /// <summary>True when the installed files failed the start-up check against the install manifest and no automatic repair is left. The tray tells the user to reinstall.</summary>
+    public bool InstallDamaged { get; set; }
+    /// <summary>The first missing or mismatched files; empty unless <see cref="InstallDamaged"/>.</summary>
+    public string InstallDamageDetail { get; set; } = "";
 }
 
 /// <summary>GET /update/progress response.</summary>

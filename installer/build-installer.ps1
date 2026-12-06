@@ -270,6 +270,20 @@ if ($Sign) {
     Write-Host "Signing gate: every PE under $PublishDir is validly signed."
 }
 
+# Inventory the final payload (relative path, size, SHA-256) into nexus-install-manifest.json
+# inside the publish dir, which Nexus.iss ships as its last file. The installed service
+# verifies the install against it at start, so a copy that was killed part-way is detected
+# and repaired. It runs after signing so the hashes cover the signed bytes; nothing below
+# this point may modify a payload file. The exe is the one just published, run from the
+# publish dir (the manifest logic lives in the service, not a second implementation here).
+$manifestPath = Join-Path $PublishDir "nexus-install-manifest.json"
+Remove-Item $manifestPath -Force -ErrorAction SilentlyContinue
+& (Join-Path $PublishDir "Nexus.exe") --write-install-manifest $PublishDir
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $manifestPath)) {
+    throw "Writing the install manifest failed (exit $LASTEXITCODE). The installer would ship without an integrity check."
+}
+Write-Host "Install manifest written: $manifestPath"
+
 # Drive the installer's displayed version from the VERSION file so Nexus-Setup.exe
 # reports the real product version (e.g. 3.0.0-beta.1) instead of a stale literal.
 # VersionInfoVersion (the Details-tab File version) must be 4-part numeric, so the
