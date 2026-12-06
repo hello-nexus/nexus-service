@@ -496,8 +496,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // Hub-clock send time of the upload a rescue already answered, so one upload is rescued once.
         public long RescuedSentMs = long.MinValue;
         // Hub-clock time before which no blind resend goes out, and how many went out in the current busy spell.
-        public long NextBlindMs;
-        public int BlindSentInSpell;
+        public int BlindReportCount;
         // Hub-clock time the last spell ended with blind resends to report; zero when none is waiting.
         public long BlindEndMs;
         // The newest upload is unechoed past the rescue age and no blind resend has answered it, so a held chain is not covered.
@@ -530,16 +529,17 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         var hubNow = _hub.NowMs;
         if (_hub.TxThrottled)
         {
-            if (!watch.TryGetUnechoedNewest(macHex, out var unechoedSince, out _, out var blindAfter, out var everEchoed) || hubNow - unechoedSince < RescueMinAgeMs)
+            if (!watch.TryGetUnechoedNewest(macHex, out var unechoedSince, out _, out _, out var everEchoed) || hubNow - unechoedSince < RescueMinAgeMs)
             {
                 return;
             }
-            if (everEchoed && st.Resend is null && st.Upload is null && BlindMayStart(macHex, st, hubNow, unechoedSince))
+            if (everEchoed && st.Resend is null && st.Upload is null && BlindMayStart(macHex, hubNow, unechoedSince))
             {
                 StartBlindResend(macHex, st, hubNow);
             }
-            // A chain that never echoed, or has used its blind resends, is carried by live frames; one with a resend in flight keeps its window.
-            st.UnechoedUncovered = st.Resend is null && (!everEchoed || !blindAfter || st.BlindSentInSpell >= MaxBlindPerSpell);
+            // Echoes cannot be read in a spell, so a chain that has echoed before stays held and waits for its blind turn rather than
+            // crowding the live path; only a chain that never echoed is carried by live frames.
+            st.UnechoedUncovered = st.Resend is null && !everEchoed;
             return;
         }
         if (st.Resend is not null || st.Upload is not null || !watch.TryGetUnechoedRegular(macHex, out var sentMs, out var idx))
@@ -568,7 +568,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     // Hard bound on blind air: this much of the plan's air budget, less slack, shared by every chain.
-    private const double BlindAirPerSecond = WindowAirPerSecond * WindowAirUtilization - 10;
+    private const double BlindAirSlack = 10;
+    private const double BlindAirPerSecond = WindowAirPerSecond * WindowAirUtilization - BlindAirSlack;
     internal const int MaxBlindPerSpell = 2;
     private Task<bool>? _blindResend;
     private long _nextBlindStartMs;
@@ -583,20 +584,22 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     /// Whether this chain may start a blind resend now: none in flight on the hub, the shared spacing is over, the chain is
     /// within its per-spell and per-period limits, and no other eligible chain has been unechoed longer.
     /// </summary>
-    private bool BlindMayStart(string macHex, ChainRolling st, long hubNow, long sentMs)
+    private bool BlindMayStart(string macHex, long hubNow, long sentMs)
     {
-        if (_blindResend is { IsCompleted: false } || hubNow < _nextBlindStartMs || hubNow < st.NextBlindMs || st.BlindSentInSpell >= MaxBlindPerSpell)
+        var watch = _hub.DeviceWatch;
+        var spell = _hub.RxBusySpellId;
+        if (_blindResend is { IsCompleted: false } || hubNow < _nextBlindStartMs || hubNow < watch.NextBlindMs(macHex) || watch.BlindSentInSpell(macHex, spell) >= MaxBlindPerSpell)
         {
             return false;
         }
         foreach (var (otherMac, other) in _rolling)
         {
-            if (ReferenceEquals(other, st) || other.WindowPayload is null || other.WindowFirstFrame == long.MinValue || other.ForceResend || other.IntentPending
-                || other.Resend is not null || other.Upload is not null || other.BlindSentInSpell >= MaxBlindPerSpell || hubNow < other.NextBlindMs)
+            if (otherMac == macHex || other.WindowPayload is null || other.WindowFirstFrame == long.MinValue || other.ForceResend || other.IntentPending
+                || other.Resend is not null || other.Upload is not null || watch.BlindSentInSpell(otherMac, spell) >= MaxBlindPerSpell || hubNow < watch.NextBlindMs(otherMac))
             {
                 continue;
             }
-            if (_hub.DeviceWatch.TryGetUnechoedNewest(otherMac, out var otherSent, out _, out _, out var otherEchoed) && otherEchoed
+            if (watch.TryGetUnechoedNewest(otherMac, out var otherSent, out _, out _, out var otherEchoed) && otherEchoed
                 && hubNow - otherSent >= RescueMinAgeMs && otherSent < sentMs)
             {
                 return false;
@@ -609,8 +612,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     {
         var spacingMs = (long)(BlindCostPayloads(st) * 1000 / BlindAirPerSecond);
         _nextBlindStartMs = hubNow + spacingMs;
-        st.NextBlindMs = hubNow + Math.Max(spacingMs, (long)StoredWindowPeriodMs(st));
-        st.BlindSentInSpell++;
+        _hub.DeviceWatch.NoteBlindStart(macHex, _hub.RxBusySpellId, hubNow + Math.Max(spacingMs, (long)StoredWindowPeriodMs(st)));
         StartStoredResend(macHex, st, rescue: false, priority: false);
         _blindResend = st.Resend;
     }
@@ -644,6 +646,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     private bool _blindSpell;
+    private long _blindSpellId;
 
     /// <summary>Resets each chain's blind resend count when a spell starts and reports it once the spell is over and the first echoes are in.</summary>
     private void TrackBlindSpell()
@@ -655,15 +658,23 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             foreach (var (mac, st) in _rolling)
             {
                 ReportBlindSpell(mac, st);
-                st.BlindSentInSpell = 0;
             }
         }
         else if (!throttled && _blindSpell)
         {
-            foreach (var st in _rolling.Values)
+            foreach (var (mac, st) in _rolling)
             {
-                if (st.BlindSentInSpell > 0) st.BlindEndMs = Math.Max(1, now);
+                var sent = _hub.DeviceWatch.BlindSentInSpell(mac, _blindSpellId);
+                if (sent > 0)
+                {
+                    st.BlindReportCount = sent;
+                    st.BlindEndMs = Math.Max(1, now);
+                }
             }
+        }
+        if (throttled)
+        {
+            _blindSpellId = _hub.RxBusySpellId;
         }
         _blindSpell = throttled;
         if (throttled)
@@ -687,7 +698,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         st.BlindEndMs = 0;
         var unechoed = _hub.DeviceWatch.TryGetUnechoedNewest(macHex, out _, out var idx, out _, out _);
-        ServiceLog.Info($"[slv3-blind-resend] chain {macHex} spell ended, blind resends sent={st.BlindSentInSpell}, newest upload {(unechoed ? $"not echoed idx={idx}" : "echoed")}");
+        ServiceLog.Info($"[slv3-blind-resend] chain {macHex} spell ended, blind resends sent={st.BlindReportCount}, newest upload {(unechoed ? $"not echoed idx={idx}" : "echoed")}");
     }
 
     // While the RX reports busy a chain skips its upload turn until its window has no more than the deadline left. The

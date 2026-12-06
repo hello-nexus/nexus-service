@@ -93,6 +93,10 @@ internal sealed class Slv3DeviceWatch
         public readonly string[] BlindIdx = { "", "", "", "" };
         public readonly long[] BlindMs = new long[BlindRingSize];
         public int BlindNext;
+        // Blind resends sent in the busy spell with this identity, and the hub time before which the chain gets no more.
+        public long BlindSpellId = long.MinValue;
+        public int BlindSpellSent;
+        public long NextBlindMs;
         public long BlindWindowStartMs;
         public int BlindLines;
         // Set by a revert, not by a stall-end replay: only a revert earns late passes outside the air budget.
@@ -529,6 +533,40 @@ internal sealed class Slv3DeviceWatch
             sentMs = c.RingMs[slot];
             idx = c.Ring[slot];
             return true;
+        }
+    }
+
+    /// <summary>Blind resends sent to the chain in the busy spell <paramref name="spellId"/>.</summary>
+    internal int BlindSentInSpell(string mac, long spellId)
+    {
+        lock (_gate)
+        {
+            return _chains.TryGetValue(mac, out var c) && c.BlindSpellId == spellId ? c.BlindSpellSent : 0;
+        }
+    }
+
+    /// <summary>Hub time before which the chain gets no further blind resend.</summary>
+    internal long NextBlindMs(string mac)
+    {
+        lock (_gate)
+        {
+            return _chains.TryGetValue(mac, out var c) ? c.NextBlindMs : 0;
+        }
+    }
+
+    /// <summary>A blind resend to the chain is starting in the busy spell <paramref name="spellId"/>; the count restarts with a new spell.</summary>
+    internal void NoteBlindStart(string mac, long spellId, long nextBlindMs)
+    {
+        lock (_gate)
+        {
+            var c = For(mac);
+            if (c.BlindSpellId != spellId)
+            {
+                c.BlindSpellId = spellId;
+                c.BlindSpellSent = 0;
+            }
+            c.BlindSpellSent++;
+            c.NextBlindMs = nextBlindMs;
         }
     }
 

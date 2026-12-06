@@ -572,6 +572,9 @@ public sealed partial class Slv3Hub : IDisposable
     internal bool TxThrottled =>
         Volatile.Read(ref _rxBusyStreak) > 0 && _nowMs() - Volatile.Read(ref _rxBusySinceMs) >= RxBusyThrottleAfterMs;
 
+    /// <summary>Identity of the current RX busy streak (its start time); a throttle flicker inside one streak keeps it.</summary>
+    internal long RxBusySpellId => Volatile.Read(ref _rxBusySinceMs);
+
     /// <summary>How long the current RX busy spell has run, or zero when there is none.</summary>
     internal long RxBusyAgeMs => Volatile.Read(ref _rxBusyStreak) > 0 ? _nowMs() - Volatile.Read(ref _rxBusySinceMs) : 0;
 

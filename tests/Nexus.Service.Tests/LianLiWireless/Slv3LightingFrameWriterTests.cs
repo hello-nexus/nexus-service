@@ -1863,7 +1863,7 @@ public class Slv3LightingFrameWriterTests
         Assert.True(await rig.Tick());
 
         Assert.Equal(0, rig.Watch.TakeRescueStats(rig.Mac).Rescues);
-        Assert.Equal(1, rig.St.BlindSentInSpell);
+        Assert.Equal(1, rig.Watch.BlindSentInSpell(rig.Mac, rig.Hub.RxBusySpellId));
     }
 
     [Fact]
@@ -1902,13 +1902,19 @@ public class Slv3LightingFrameWriterTests
         Assert.False(await rig.Tick());
         rig.Advance(300);
         Assert.True(await rig.Tick());
-        Assert.Equal(2, rig.St.BlindSentInSpell);
+        Assert.Equal(2, rig.Watch.BlindSentInSpell(rig.Mac, rig.Hub.RxBusySpellId));
 
         rig.Advance(30_000);
         Assert.False(await rig.Tick());
-        Assert.Equal(2, rig.St.BlindSentInSpell);
-        // Out of resends, the chain is left to live frames.
-        Assert.True(rig.St.UnechoedUncovered);
+        Assert.Equal(2, rig.Watch.BlindSentInSpell(rig.Mac, rig.Hub.RxBusySpellId));
+        // Out of resends, a chain that has echoed before still stays held rather than moving to the live path.
+        Assert.False(rig.St.UnechoedUncovered);
+
+        // A chain state recreated inside the same spell does not get its cap back.
+        rig.St = NewStoredWindow(0);
+        rig.Writer._rolling[rig.Mac] = rig.St;
+        rig.Advance(30_000);
+        Assert.False(await rig.Tick());
 
         rig.Net.RxBusy = false;
         rig.Advance(1_000);
@@ -1916,7 +1922,7 @@ public class Slv3LightingFrameWriterTests
         Assert.False(rig.Hub.TxThrottled);
         rig.Advance(spacing + 100);
         Assert.False(await rig.Tick());
-        Assert.Equal(2, rig.St.BlindSentInSpell);
+        Assert.Equal(2, rig.Watch.BlindSentInSpell(rig.Mac, rig.Hub.RxBusySpellId));
     }
 
     [Fact]
@@ -1929,7 +1935,8 @@ public class Slv3LightingFrameWriterTests
 
         rig.Writer.UpdateStoredResend(rig.Mac2, rig.St2, ResendRig.NowUtcMs);
         Assert.Null(rig.St2.Resend);
-        Assert.True(rig.St2.UnechoedUncovered);
+        // Waiting for its turn, a chain that has echoed before stays held instead of crowding the live path.
+        Assert.False(rig.St2.UnechoedUncovered);
 
         Assert.True(await rig.Tick());
         rig.Writer.UpdateStoredResend(rig.Mac2, rig.St2, ResendRig.NowUtcMs);
@@ -1956,7 +1963,7 @@ public class Slv3LightingFrameWriterTests
         Assert.True(rig.Tx.SentFrames.Count > sent);
         Assert.True(rig.St.Resend!.Result);
         var period = WindowPeriodMsOf(Slv3LightingFrameWriter.WindowFrames, 3);
-        Assert.True(rig.St.NextBlindMs - rig.HubNow >= period - 1);
+        Assert.True(rig.Watch.NextBlindMs(rig.Mac) - rig.HubNow >= period - 1);
     }
 
     [Fact]
@@ -1999,7 +2006,52 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
-    public async Task A_resend_in_flight_blocks_the_freeze_preset_live_push_and_removal_paths_until_it_completes()
+    public async Task A_resend_in_flight_stops_tick_from_pushing_to_or_removing_the_chain_until_it_completes()
+    {
+        var now = 1_000_000 * Tpm;
+        var (hub, net, tx) = Slv3TestHub.CreateConnected(() => now / Tpm);
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 1, DevType = 2, FanCount = 0 });
+        Assert.True(hub.DriveTick());
+        var store = new InMemoryConfigStore();
+        var identify = new Np50IdentifyTracker();
+        var provider = new Slv3LightingDeviceProvider(hub, store, identify);
+        var engine = new LightingEngine();
+        var frames = provider.BuildFrames(0).ToArray();
+        foreach (var frame in frames) frame.Publish();
+        engine.UpdateDevices(frames);
+        var writer = new Slv3LightingFrameWriter(engine, hub, store, identify, provider, () => now);
+        SetStrimer(store, ls => ls.Mode = "rainbow");
+        writer.Tick();
+        var mac = Convert.ToHexString(FanMac);
+        Assert.True(RgbSyncFrames(tx).Count > 0);
+
+        var pending = new TaskCompletionSource<bool>();
+        var st = writer._rolling.TryGetValue(mac, out var existing) ? existing : (writer._rolling[mac] = new Slv3LightingFrameWriter.ChainRolling());
+        st.Resend = pending.Task;
+        // A chain the structures no longer list, with its own resend in flight, must survive the idle sweep too.
+        var gone = new Slv3LightingFrameWriter.ChainRolling { Resend = pending.Task };
+        writer._rolling["DEADBEEF0000"] = gone;
+
+        // A preset takes the chain off the rolling path, and a live push would follow an intent change.
+        SetStrimer(store, ls => ls.Mode = "static");
+        SetStrimer(store, ls => ls.Speed = 4);
+        now += 5_000 * Tpm;
+        var sent = RgbSyncFrames(tx).Count;
+        writer.Tick();
+        Assert.Equal(sent, RgbSyncFrames(tx).Count);
+        Assert.True(writer._rolling.ContainsKey("DEADBEEF0000"));
+        Assert.True(writer._rolling.ContainsKey(mac));
+
+        pending.SetResult(true);
+        await pending.Task;
+        now += 5_000 * Tpm;
+        writer.Tick();
+        Assert.False(writer._rolling.ContainsKey("DEADBEEF0000"));
+        Assert.True(RgbSyncFrames(tx).Count > sent);
+    }
+
+    [Fact]
+    public async Task A_resend_in_flight_blocks_the_freeze_path_until_it_completes()
     {
         var rig = NewResendRig();
         var pending = new TaskCompletionSource<bool>();
