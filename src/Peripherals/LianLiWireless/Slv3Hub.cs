@@ -761,8 +761,8 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
     private readonly Slv3AirLedger _air = new(PeakAirPerSecond);
-    // Payloads admitted uploads still have to write (burst and late passes), so a later admission leaves room for them.
-    private int _reservedAir;
+    // Admitted uploads that still have payloads to write; guarded by _lock.
+    private readonly List<AirTicket> _airTickets = new();
     // Admission waiters in arrival order; guarded by _lock. Planned uploads go before forced ones.
     private readonly List<AirWaiter> _airWaiters = new();
     private long _airWaiterSeq;
@@ -777,6 +777,11 @@ public sealed partial class Slv3Hub : IDisposable
     internal sealed class AirTicket
     {
         public int Left;
+        public int Total;
+        public int Burst;
+        public int Owed;
+        public long AdmittedAtMs;
+        public double PayloadMs;
     }
 
     /// <summary>Whether the air cap applies: window uploads queue for room and carry at most the packet limit. The writer turns it on while a chain is engaged and the plan fits, and off otherwise (so a plan that cannot fit does not starve its windows).</summary>
@@ -792,17 +797,21 @@ public sealed partial class Slv3Hub : IDisposable
     // Seeded so a restart does not replay the index a chain last reported.
     private byte _effectCounter = (byte)Environment.TickCount64;
 
-    // Time an admitted upload spent writing its payloads, late-pass gaps excluded: decays slowly and rises at once, so the plan prices slots by the slow writes.
-    private double _writeMs;
+    // Time one payload of an admitted upload takes to write, late-pass gaps excluded: decays slowly and rises at once, so admission and the plan follow the slow writes.
+    private double _payloadMs;
 
-    /// <summary>What writing one admitted window upload has taken lately, in ms; 0 until one was measured.</summary>
-    internal long WindowWriteMs => (long)Volatile.Read(ref _writeMs);
+    /// <summary>What writing one payload of a window upload has taken lately, in ms; 0 until one was measured.</summary>
+    internal double WindowPayloadMs => Volatile.Read(ref _payloadMs);
 
-    private void NoteUploadWriteTime(long ms)
+    private void NoteUploadWriteTime(long ms, int payloads)
     {
-        var current = Volatile.Read(ref _writeMs);
-        Volatile.Write(ref _writeMs, ms > current ? ms : current * 0.95 + ms * 0.05);
+        var sample = payloads > 0 ? ms / (double)payloads : 0;
+        var current = Volatile.Read(ref _payloadMs);
+        Volatile.Write(ref _payloadMs, sample > current ? sample : current * 0.95 + sample * 0.05);
     }
+
+    // How much later than planned an admitted upload's unwritten payloads may land (scheduling), when admission judges the next upload against them.
+    internal const int AirJitterMs = 50;
 
     internal Slv3DeviceWatch DeviceWatch { get; } = new();
 
@@ -4291,7 +4300,7 @@ public sealed partial class Slv3Hub : IDisposable
             }
             if (ticket is not null)
             {
-                NoteUploadWriteTime(Math.Max(_nowMs() - admittedAtMs - latePasses * WindowLateGapMs, 0));
+                NoteUploadWriteTime(Math.Max(_nowMs() - admittedAtMs - latePasses * WindowLateGapMs, 0), ticket.Total);
             }
             return WindowUploadResult.Sent;
         }
@@ -4553,7 +4562,10 @@ public sealed partial class Slv3Hub : IDisposable
         if (ticket is { Left: > 0 })
         {
             ticket.Left--;
-            _reservedAir = Math.Max(_reservedAir - 1, 0);
+            if (ticket.Left == 0)
+            {
+                _airTickets.Remove(ticket);
+            }
         }
         if (_pollSendsActive && _txStalledThisPoll)
         {
@@ -4626,24 +4638,21 @@ public sealed partial class Slv3Hub : IDisposable
                 {
                     var now = _nowMs();
                     var waited = Math.Max(now - enqueuedMs, steps * AirAdmitStepMs);
-                    var turn = IsAirTurnLocked(waiter);
-                    // What admitted uploads still hold is not on the air yet, so it cannot age out: wait for it to be written or dropped.
-                    var waitMs = !turn ? AirAdmitStepMs
-                        : _reservedAir > 0 && reserve + _reservedAir > UploadAirBudget ? AirAdmitStepMs
-                        : _air.AdmittedWaitMs(now, reserve + _reservedAir, UploadAirBudget);
-                    var stuck = waitMs > 0 && waited >= AirStuckGuardMs;
+                    var fits = IsAirTurnLocked(waiter) && UploadFitsLocked(now, burst, owed, reserve);
+                    var stuck = !fits && waited >= AirStuckGuardMs;
                     if (stuck)
                     {
                         ServiceLog.Warn($"[lianli-wireless] air admission waited {waited} ms without room (stuck clock or air); the upload goes ahead");
                     }
-                    if (waitMs <= 0 || stuck)
+                    if (fits || stuck)
                     {
                         _airWaiters.Remove(waiter);
                         _air.NoteWait(waited, forced);
-                        _reservedAir += reserve;
-                        return new AirTicket { Left = reserve };
+                        var ticket = new AirTicket { Left = reserve, Total = reserve, Burst = burst, Owed = owed, AdmittedAtMs = now, PayloadMs = WindowPayloadMs };
+                        _airTickets.Add(ticket);
+                        return ticket;
                     }
-                    delay = Math.Min(waitMs, AirAdmitStepMs);
+                    delay = AirAdmitStepMs;
                 }
                 await DelayAsync((int)delay).ConfigureAwait(false);
                 steps++;
@@ -4653,6 +4662,29 @@ public sealed partial class Slv3Hub : IDisposable
         {
             lock (_lock) _airWaiters.Remove(waiter);
         }
+    }
+
+    // Caller holds _lock. Whether the upload's planned payloads, laid next to the admitted ones already written and the unwritten rest of
+    // the other admitted uploads, keep every one-second window inside the upload budget. An unwritten payload lands no earlier than now and
+    // up to the jitter allowance later than planned; written ones count at their actual times.
+    private bool UploadFitsLocked(long now, int burst, int owed, int reserve)
+    {
+        var points = new List<(double Ms, int Count)>();
+        _air.AdmittedEntries(now, points);
+        foreach (var other in _airTickets)
+        {
+            for (var k = other.Total - other.Left; k < other.Total; k++)
+            {
+                var planned = other.AdmittedAtMs + Slv3AirSchedule.OffsetMs(k, other.Burst, other.Owed, other.PayloadMs, WindowLatePasses, WindowLateGapMs);
+                points.Add((Math.Max(planned, now) + AirJitterMs, 1));
+            }
+        }
+        var p = WindowPayloadMs;
+        for (var k = 0; k < reserve; k++)
+        {
+            points.Add((now + Slv3AirSchedule.OffsetMs(k, burst, owed, p, WindowLatePasses, WindowLateGapMs), 1));
+        }
+        return Slv3AirSchedule.Fits(points, UploadAirBudget);
     }
 
     // Caller holds _lock. Waiters go in arrival order, planned ones first: a forced upload (its chain's window is already lost) only takes a slot no planned upload is waiting for.
@@ -4685,8 +4717,8 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return;
         }
-        _reservedAir = Math.Max(_reservedAir - ticket.Left, 0);
         ticket.Left = 0;
+        _airTickets.Remove(ticket);
     }
 
     // Caller holds _lock. Without the cap the decision is the one made before the cap existed, on the pre-cap meter.

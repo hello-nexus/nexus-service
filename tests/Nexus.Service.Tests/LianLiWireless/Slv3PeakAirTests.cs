@@ -106,13 +106,24 @@ public partial class Slv3HubTests
     [InlineData(8, 950)]
     public async Task Rolling_uploads_of_many_chains_stay_under_the_peak_limit_and_every_upload_lands_with_its_late_passes(int chains, int spacingMs)
     {
-        var run = await RunRoundsAsync(chains, PeakAirChainLeds, spacingMs, rounds: 2);
-        Assert.True(run.Peak <= Slv3Hub.PeakAirPerSecond, $"peak {run.Peak}");
-        Assert.Equal(0, run.Over);
-        Assert.Equal(run.Uploads, run.Sent);
-        Assert.Equal(run.Uploads, run.LateDone);
-        // Admission never ran into its wait limit, so no upload was held past the point where its window would end.
-        Assert.True(run.WaitMaxMs < 1_500, $"longest wait {run.WaitMaxMs} ms");
+        var (hub, clock, macs) = CreateAirHub(chains);
+        var stepped = new SteppedClock(hub, clock);
+        var start = stepped.Now;
+        var uploads = new List<Task<Slv3Hub.WindowUploadResult>>();
+        for (var i = 0; i < chains * 2; i++)
+        {
+            var mac = macs[i % chains];
+            var frames = RandomWindow(PeakAirChainLeds, 30, i);
+            stepped.At(start + i * spacingMs, () => uploads.Add(stepped.Start(() => hub.SendRgbWindowResultAsync(mac, frames, PeakAirChainLeds, 30, 53, 100))));
+        }
+        await stepped.RunToAsync(start + chains * 2 * spacingMs);
+        await stepped.RunUntilIdleAsync(120_000);
+        var stats = hub.TakeAirStats();
+        Assert.All(await Task.WhenAll(uploads), r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r));
+        Assert.True(stats.Peak <= Slv3Hub.PeakAirPerSecond, $"peak {stats.Peak}");
+        Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
+        Assert.Equal(0, stats.Over);
+        Assert.Equal(chains * 2, macs.Sum(m => hub.TakeLatePassCounts(m).Done));
     }
 
     [Fact]

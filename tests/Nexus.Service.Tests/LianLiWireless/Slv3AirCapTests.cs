@@ -388,7 +388,7 @@ public partial class Slv3HubTests
 
     private static (Slv3Hub Hub, ManualClock Clock, List<string> Macs) CreateAirHub(int chains)
     {
-        var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
         var macs = new List<string>();
         for (var i = 0; i < chains; i++)
         {
@@ -398,6 +398,14 @@ public partial class Slv3HubTests
         }
         Assert.True(hub.DriveTick());
         hub.EnforcePeakAir = true;
+        // Each payload takes a couple of ms to hand to the TX, so an upload's writes span real time (its first frame advances the clock; later frames of the same payload do not).
+        tx.OnSend = frame =>
+        {
+            if (frame.Length > 1 && frame[0] == Slv3Protocol.UsbSendRf && frame[1] == 0)
+            {
+                lock (clock) clock.AdvanceMs(2);
+            }
+        };
         hub.TakeAirStats();
         return (hub, clock, macs);
     }
@@ -413,7 +421,7 @@ public partial class Slv3HubTests
         var writer = CreateWriterFor(hub);
         var plan = Slv3LightingFrameWriter.WindowPlan(BundleChainLeds.Length, BundleChainLeds.Sum(), capped: true, BundleChainLeds);
         Assert.True(plan.Feasible);
-        Assert.Equal(6, plan.Stretch);
+        Assert.Equal(5, plan.Stretch);
         var spacing = (long)(plan.CycleMs / BundleChainLeds.Length);
         var cycle = (long)plan.CycleMs;
         var start = stepped.Now;
@@ -476,6 +484,7 @@ public partial class Slv3HubTests
 
         Assert.All(plannedDone.Concat(forcedDone), r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r.Result));
         // Upload traffic never exceeds the budget in any one-second window, late passes included, and nothing else was on the air.
+        Assert.True(hub.WindowPayloadMs >= 1.5);
         Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
         Assert.True(stats.Peak <= Slv3Hub.UploadAirBudget, $"peak {stats.Peak}");
         Assert.Equal(0, stats.Over);
@@ -497,7 +506,11 @@ public partial class Slv3HubTests
         await stepped.SettleAsync();
         // One is admitted and writing; the other five queue for room.
         Assert.Equal(5, hub.AirQueued());
+        var begin = stepped.Now;
         await stepped.RunUntilIdleAsync(60_000);
+        // About one window between neighbours, so six uploads take about five windows plus one write span.
+        Assert.True(hub.WindowPayloadMs >= 1.5);
+        Assert.True(stepped.Now - begin <= 5 * 1_100 + 500, $"took {stepped.Now - begin} ms");
         var stats = hub.TakeAirStats();
         Assert.All(await Task.WhenAll(uploads), r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r));
         Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
@@ -560,10 +573,13 @@ public partial class Slv3HubTests
         }
         var stats = hub.TakeAirStats();
         Assert.All(await Task.WhenAll(uploads), r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r));
-        // Three uploads at one slot each, whatever else is on the air.
-        Assert.True(stepped.Now - begin <= 3 * 1_300, $"took {stepped.Now - begin} ms");
+        // The writes span real time, and still three uploads follow each other about one window apart, not one window plus the write span.
+        Assert.True(hub.WindowPayloadMs >= 1.5);
+        Assert.True(stepped.Now - begin <= 2 * 1_100 + 500, $"took {stepped.Now - begin} ms");
         Assert.True(stats.AdmittedPeak <= Slv3Hub.UploadAirBudget, $"admitted peak {stats.AdmittedPeak}");
-        Assert.True(stats.Peak <= Slv3Hub.UploadAirBudget + outsidePerSecond + 1, $"peak {stats.Peak}");
+        // The window is inclusive of both ends, so it can hold one more outside payload than the rate.
+        var outsideInWindow = (int)Math.Ceiling(1000.0 / interval) + 1;
+        Assert.True(stats.Peak <= Slv3Hub.UploadAirBudget + outsideInWindow, $"peak {stats.Peak}");
     }
 
     [Fact]
@@ -656,7 +672,7 @@ public partial class Slv3HubTests
         Assert.True(hub.AirCapEngaged);
         writer.ApplyWindowPlan(clock.NowMs());
         Assert.True(hub.EnforcePeakAir);
-        Assert.Equal(4, writer.PlanStretch);
+        Assert.Equal(3, writer.PlanStretch);
 
         lateGap.SetResult();
         Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await inFlight);

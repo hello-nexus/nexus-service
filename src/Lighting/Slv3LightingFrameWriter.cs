@@ -408,8 +408,6 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private int PendingTimeoutMs => 3 * WindowPeriodMs * Frames / WindowFrames;
     // The sizing without the air cap: first passes only, against a fixed per-second budget.
     private const double UncappedAirPerSecond = 100;
-    // Time an upload holds the air under the cap: it starts once the window before it has drained, and its late passes trail the burst.
-    private const double CappedAdmitWindowMs = 1000 + Slv3Hub.WindowLatePasses * Slv3Hub.WindowLateGapMs;
     // Air cost of one upload: header repeats plus two data passes, parts per LED measured on neonrain.
     private const double WindowHeaderCost = 8;
     private const double WindowPartsPerLed = 0.47;
@@ -758,28 +756,41 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     /// <summary>Frame stretch and ms per round of uploads, so the round stays under the air budget and inside one window.</summary>
-    internal static (int Stretch, double CycleMs, int Frames, bool Feasible) WindowPlan(int chains, int leds, bool capped = false, IReadOnlyList<int>? chainLeds = null, double writeMs = 0)
+    internal static (int Stretch, double CycleMs, int Frames, bool Feasible) WindowPlan(int chains, int leds, bool capped = false, IReadOnlyList<int>? chainLeds = null, double payloadMs = 0)
     {
-        var plan = WindowPlanFor(chains, leds, WindowFrames, capped, chainLeds, writeMs);
+        var plan = WindowPlanFor(chains, leds, WindowFrames, capped, chainLeds, payloadMs);
         // A plan that stretches (any chain count; a lone chain does from the LED count where one round outlasts a short window) rolls longer windows so uploads stay rare.
-        return plan.Stretch <= 1 ? plan : WindowPlanFor(chains, leds, LongWindowFrames, capped, chainLeds, writeMs);
+        return plan.Stretch <= 1 ? plan : WindowPlanFor(chains, leds, LongWindowFrames, capped, chainLeds, payloadMs);
     }
 
-    /// <summary>Time one upload occupies under the cap: the model's floor (its cost at the limit, or the window it needs drained when only a few fit per second) plus the measured time its writes take.</summary>
-    internal static double CappedSlotMs(double dataPackets, double writeMs = 0)
+    /// <summary>The spacing one upload takes under the cap, first payload to first payload: what admission enforces for an identical follower, or its cost at the limit, or the window it needs drained when only a few fit per second.</summary>
+    internal static double CappedSlotMs(double dataPackets, double payloadMs = 0)
     {
-        var cost = Slv3Hub.WindowUploadAirCost((int)Math.Ceiling(dataPackets));
+        var data = (int)Math.Ceiling(dataPackets);
+        var cost = Slv3Hub.WindowUploadAirCost(data);
         var perWindow = Math.Max(1, Slv3Hub.UploadAirBudget / cost);
-        return Math.Max(cost * 1000.0 / Slv3Hub.UploadAirBudget, CappedAdmitWindowMs / perWindow) + writeMs;
+        var pair = Slv3AirSchedule.PairSpacingMs(UploadBurst(data), UploadOwed(data), payloadMs, Slv3Hub.WindowLatePasses, Slv3Hub.WindowLateGapMs, Slv3Hub.UploadAirBudget, Slv3Hub.AirJitterMs);
+        return Math.Max(Math.Max(cost * 1000.0 / Slv3Hub.UploadAirBudget, Slv3AirLedger.WindowMs / (double)perWindow), pair);
     }
+
+    /// <summary>Time from admission to an upload's last payload.</summary>
+    internal static double CappedSpanMs(double dataPackets, double payloadMs = 0)
+    {
+        var data = (int)Math.Ceiling(dataPackets);
+        return Slv3AirSchedule.SpanMs(UploadBurst(data), UploadOwed(data), payloadMs, Slv3Hub.WindowLatePasses, Slv3Hub.WindowLateGapMs);
+    }
+
+    private static int UploadBurst(int data) => Slv3Hub.WindowHeaderRepeats + Slv3Hub.WindowDataPasses * data;
+
+    private static int UploadOwed(int data) => Slv3Hub.WindowLatePasses * data;
 
     // Parts per LED scale with the window length; a window must outlast a round by the same ratio at any length.
-    private static (int Stretch, double CycleMs, int Frames, bool Feasible) WindowPlanFor(int chains, int leds, int frames, bool capped, IReadOnlyList<int>? chainLeds, double writeMs)
+    private static (int Stretch, double CycleMs, int Frames, bool Feasible) WindowPlanFor(int chains, int leds, int frames, bool capped, IReadOnlyList<int>? chainLeds, double payloadMs)
     {
         var scale = frames / (double)WindowFrames;
         if (capped)
         {
-            return CappedPlanFor(chains, leds, frames, scale, chainLeds, writeMs);
+            return CappedPlanFor(chains, leds, frames, scale, chainLeds, payloadMs);
         }
         var airMs = (WindowHeaderCost * chains + WindowPartsPerLed * scale * leds) * 1000 / UncappedAirPerSecond;
         var cycleMs = Math.Max(Math.Max(WindowPeriodMs, airMs), MinRenderPeriodMs * chains);
@@ -793,20 +804,23 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
 
     // The plan while the air cap applies: each chain's upload is capped at the packet limit and takes its admission slot, and the round keeps one spare slot
     // for forced re-uploads. A window must outlast the round, a forced upload already in flight (it cannot be preempted), its own upload and the plan margin.
-    private static (int Stretch, double CycleMs, int Frames, bool Feasible) CappedPlanFor(int chains, int leds, int frames, double scale, IReadOnlyList<int>? chainLeds, double writeMs)
+    private static (int Stretch, double CycleMs, int Frames, bool Feasible) CappedPlanFor(int chains, int leds, int frames, double scale, IReadOnlyList<int>? chainLeds, double payloadMs)
     {
         // Each chain takes its own slot, so one large chain next to small ones is not averaged away.
         var roundMs = 0.0;
         var slotMs = 0.0;
+        var spanMs = 0.0;
         for (var i = 0; i < chains; i++)
         {
             var chainLedCount = chainLeds is { } known && known.Count == chains ? known[i] : (double)leds / chains;
-            var chainSlot = CappedSlotMs(Math.Min(WindowPartsPerLed / Slv3Hub.WindowDataPasses * scale * chainLedCount, Slv3Hub.MaxWindowDataPackets), writeMs);
+            var parts = Math.Min(WindowPartsPerLed / Slv3Hub.WindowDataPasses * scale * chainLedCount, Slv3Hub.MaxWindowDataPackets);
+            var chainSlot = CappedSlotMs(parts, payloadMs);
             roundMs += chainSlot;
             slotMs = Math.Max(slotMs, chainSlot);
+            spanMs = Math.Max(spanMs, CappedSpanMs(parts, payloadMs));
         }
         var cycleMs = Math.Max(Math.Max(WindowPeriodMs, roundMs + slotMs), MinRenderPeriodMs * chains);
-        var uploadMs = slotMs;
+        var uploadMs = spanMs;
         var stretch = Math.Clamp((int)Math.Ceiling(cycleMs / (WindowCycleMs * scale)), 1, MaxWindowStretch);
         // A long window must keep playing a while after its replacement lands, or one slow upload lets it run out.
         while (frames > WindowFrames && stretch < MaxWindowStretch && WindowMarginMs(stretch, frames, cycleMs + slotMs, uploadMs) < MinPlanMarginMs)
@@ -867,7 +881,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         if (_planChains == 0) return;
         _hub.EvaluateAirCap();
         var capped = _hub.AirCapEngaged;
-        var (stretch, cycleMs, frames, feasible) = WindowPlan(_planChains, _planLeds, capped, _planChainLeds, Math.Round(_hub.WindowWriteMs / 100.0) * 100);
+        var (stretch, cycleMs, frames, feasible) = WindowPlan(_planChains, _planLeds, capped, _planChainLeds, Math.Round(_hub.WindowPayloadMs * 2) / 2);
         // An infeasible plan clamps its round to what the window outlasts and does not budget an admission wait, so its uploads go
         // straight out (counted over the limit) instead of queueing past the point their windows would run out.
         _hub.EnforcePeakAir = capped && feasible;

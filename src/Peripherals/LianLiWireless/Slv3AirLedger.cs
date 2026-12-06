@@ -91,6 +91,16 @@ internal sealed class Slv3AirLedger
         return 1;
     }
 
+    /// <summary>The admitted payloads still inside the window, with the times they were written.</summary>
+    public void AdmittedEntries(long nowMs, List<(double Ms, int Count)> into)
+    {
+        Expire(nowMs);
+        foreach (var (ms, count) in _admitted)
+        {
+            into.Add((ms, count));
+        }
+    }
+
     /// <summary>Admitted window-upload payloads in the last window.</summary>
     public int AdmittedRecent(long nowMs)
     {
