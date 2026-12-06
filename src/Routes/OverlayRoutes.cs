@@ -21,7 +21,7 @@ public static class OverlayRoutes
         // Everything nexus-overlay reconciles against, in one read: a failed
         // read must leave the host's kiosks and widgets exactly as they are,
         // which per-setting reads could not express.
-        app.MapGet("/overlay/state", (HttpContext ctx, IConfigStore store, PanelDeviceRegistry registry, DisplayTopologyService topology, StreamedPanelCoordinator streams, DisplayIdentifyService identify, Nexus.Service.PerfOverlay.PerfOverlayEditing perfEditing, Nexus.Service.PerfOverlay.PerfOverlayFeed perfFeed, TokenService tokens) =>
+        app.MapGet("/overlay/state", (HttpContext ctx, IConfigStore store, PanelDeviceRegistry registry, DisplayTopologyService topology, StreamedPanelCoordinator streams, DisplayIdentifyService identify, Nexus.Service.PerfOverlay.PerfOverlayEditing perfEditing, Nexus.Service.PerfOverlay.PerfOverlayFeed perfFeed, TokenService tokens, Nexus.Service.Peripherals.Y70.IY70Provider y70) =>
         {
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
@@ -34,6 +34,7 @@ public static class OverlayRoutes
                 Y70Backdrop = registry.GetY70Backdrop(),
                 Y70CompatibilityRendering = s.Y70.CompatibilityRendering,
                 Y70KeepCursorOff = s.Y70.KeepCursorOff,
+                PanelScreenOff = y70.IsScreenOff,
                 Streams = streams.GetAssignments().Assignments,
                 Identify = identify.Current(),
                 PerfOverlay = PerfOverlayRoutes.State(s.PerfOverlay, perfEditing.Active, perfFeed.SensorTypeFor(s.PerfOverlay)),
