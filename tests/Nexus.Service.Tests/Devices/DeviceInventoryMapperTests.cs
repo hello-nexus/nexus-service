@@ -87,6 +87,16 @@ public class DeviceInventoryMapperTests
         Assert.Null(row.CountSource);
     }
 
+    [Fact]
+    public void Wireless_lancool217_is_one_lighting_row_despite_its_fan_count()
+    {
+        var row = Assert.Single(DeviceInventoryMapper.FromWireless(new Slv3State { Fans = new[] { Chain("AA", 1, 2, 65) } }));
+
+        Assert.Equal("lianli-wl:lancool-217", row.ModelKey);
+        Assert.Equal("LANCOOL 217", row.Model);
+        Assert.Equal("lighting", row.Category);
+    }
+
     [Theory]
     [InlineData(0x7750, "lianli-uni:sl")]
     [InlineData(0xA100, "lianli-uni:sl")]

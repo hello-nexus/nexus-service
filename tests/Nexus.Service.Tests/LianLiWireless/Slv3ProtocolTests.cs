@@ -488,6 +488,25 @@ public class Slv3ProtocolTests
     }
 
     [Theory]
+    [InlineData(64, false)]
+    [InlineData(65, true)]
+    [InlineData(66, false)]
+    [InlineData(1, false)]
+    [InlineData(0xFF, false)]
+    public void IsLancool217DevType_is_65_only(byte devType, bool expected)
+    {
+        Assert.Equal(expected, Slv3Protocol.IsLancool217DevType(devType));
+    }
+
+    [Fact]
+    public void Lancool217_record_stays_an_unknown_fan_family_for_cooling()
+    {
+        Assert.Equal(Slv3FanFamily.Unknown, Slv3Protocol.ClassifyFanFamily(1));
+        Assert.False(Slv3Protocol.IsStrimerDevType(Slv3Protocol.DevTypeLancool217));
+        Assert.False(Slv3Protocol.IsHydroShiftDevType(Slv3Protocol.DevTypeLancool217));
+    }
+
+    [Theory]
     [InlineData(0, false)]
     [InlineData(9, false)]
     [InlineData(10, true)]

@@ -19,9 +19,10 @@ internal static partial class CfgMgr32
     private const uint CM_GETIDLIST_FILTER_PRESENT = 0x00000100;
     private const uint CM_LOCATE_DEVNODE_NORMAL = 0x00000000;
 
-    // Devnode-parentage walk depth bound for HasUsbAncestor: a HID collection
-    // sits at most a few hops below its USB functional device or the root,
-    // this only guards against an unexpected devnode-tree cycle.
+    // Devnode-parentage walk depth bound shared by the ancestor walks
+    // (HasUsbAncestor, GetUsbHubSiblingInstanceIds, GetUsbDeviceInstanceId): a
+    // HID collection sits at most a few hops below its USB functional device
+    // or the root, this only guards against an unexpected devnode-tree cycle.
     private const int MaxAncestorWalkHops = 16;
 
     // Sibling-walk bound for GetUsbHubSiblingInstanceIds: a hub's child list
@@ -403,6 +404,42 @@ internal static partial class CfgMgr32
             child = sibling;
         }
         return result;
+    }
+
+    /// <summary>
+    /// Instance id of the USB device (the hub-port node, no "&amp;MI_"
+    /// segment) behind a HID interface: identical for every collection and
+    /// interface of one physical device, distinct for two devices sharing a
+    /// VID/PID. Empty on any walk failure.
+    /// </summary>
+    internal static string GetUsbDeviceInstanceId(string deviceInterfacePath)
+    {
+        var instanceId = GetInterfaceInstanceId(deviceInterfacePath);
+        if (instanceId.Length == 0 || LocateDevNode(instanceId, out var devInst) != CR_SUCCESS)
+        {
+            return "";
+        }
+        for (var hop = 0; hop < MaxAncestorWalkHops; hop++)
+        {
+            var currentId = hop == 0 ? instanceId : GetStringProperty(devInst, DEVPKEY_Device_InstanceId);
+            if (currentId.Length == 0)
+            {
+                return "";
+            }
+            var backslash = currentId.IndexOf('\\');
+            var enumerator = backslash > 0 ? currentId[..backslash] : currentId;
+            if (enumerator.Equals("USB", StringComparison.OrdinalIgnoreCase)
+                && currentId.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                return currentId;
+            }
+            if (CM_Get_Parent(out var parent, devInst, 0) != CR_SUCCESS)
+            {
+                return "";
+            }
+            devInst = parent;
+        }
+        return "";
     }
 
     internal static unsafe string GetInterfaceInstanceId(string deviceInterfacePath)

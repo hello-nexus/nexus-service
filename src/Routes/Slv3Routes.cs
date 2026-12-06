@@ -393,10 +393,10 @@ public static partial class Slv3Routes
 
     // A bound chain that can take an uploaded animation: a Strimer with a
     // known geometry, or a fan chain of a known family. A HydroShift II's
-    // pump ring does not fit the fan-family preset geometry.
+    // pump ring and a LANCOOL 217's case ring do not fit the fan-family preset geometry.
     private static LightingChain? LightingChainOf(Slv3FanInfo fan)
     {
-        if (!fan.BoundToUs || Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType))
+        if (!fan.BoundToUs || Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType) || Slv3Protocol.IsLancool217DevType((byte)fan.DevType))
         {
             return null;
         }

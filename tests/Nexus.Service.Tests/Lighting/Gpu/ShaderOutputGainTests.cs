@@ -122,6 +122,7 @@ public class ShaderOutputGainTests
     [Theory]
     [InlineData("breathing")]
     [InlineData("clockfill")]
+    [InlineData("progressbar")]
     [InlineData("aurora")]
     public void DirectTonemapCallSitesApplyGain(string key)
     {

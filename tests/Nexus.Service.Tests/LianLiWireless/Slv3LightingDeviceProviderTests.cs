@@ -120,6 +120,43 @@ public class Slv3LightingDeviceProviderTests
         Assert.Contains(resp.Devices, d => d.Id.EndsWith(":outer", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Lancool217_is_one_96_led_fixed_segment_not_two_unknown_fans()
+    {
+        var (hub, net, _) = Slv3TestHub.CreateConnected();
+        // A field-reported record: two fans with an unclassified fan type.
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3, DevType = 65, FanCount = 2, FansType = 1 });
+        Assert.True(hub.DriveTick());
+
+        var provider = new Slv3LightingDeviceProvider(hub, new InMemoryConfigStore(), new Np50IdentifyTracker());
+        var structure = Assert.Single(provider.GetStructures());
+
+        Assert.True(Slv3LightingDeviceProvider.IsLancool217Structure(structure));
+        Assert.True(Slv3LightingDeviceProvider.IsSingleSegmentStructure(structure));
+        Assert.False(Slv3LightingDeviceProvider.IsStrimerStructure(structure));
+        var segment = Assert.Single(structure.Segments);
+        Assert.Equal(96, segment.FrameLedCount);
+        Assert.False(segment.Resizable);
+        var zone = Assert.Single(structure.DefaultZones);
+        Assert.Equal($"{structure.DeviceId}:lancool217", zone.Id);
+        Assert.Equal("Lian Li Wireless - LANCOOL 217", zone.Name);
+        var card = Assert.Single(provider.GetAll().Devices);
+        Assert.Equal("ledstrip", card.IconType);
+        var frame = Assert.Single(provider.BuildFrames(0));
+        Assert.Equal(96, frame.LedCount);
+    }
+
+    [Fact]
+    public void Lancool217_exclusion_ignores_the_fan_count()
+    {
+        var (hub, net, _) = Slv3TestHub.CreateConnected();
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3, DevType = 65, FanCount = 0 });
+        Assert.True(hub.DriveTick());
+
+        var provider = new Slv3LightingDeviceProvider(hub, new InMemoryConfigStore(), new Np50IdentifyTracker());
+        Assert.Single(provider.GetStructures());
+    }
+
     private const string Strimer24PinKey = "product:lianli-lian-li-strimer-wireless-24-pin";
 
     [Fact]
