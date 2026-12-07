@@ -1477,6 +1477,23 @@ public sealed partial class Slv3Hub : IDisposable
         }
     }
 
+    // BoundAioKeys, but gives up after wait when the hub lock is busy (null).
+    private List<string>? BoundAioKeysWithin(IReadOnlyDictionary<string, Slv3AioScreen>? screens, TimeSpan wait)
+    {
+        if (!Monitor.TryEnter(_lock, wait))
+        {
+            return null;
+        }
+        try
+        {
+            return BoundAioKeys(screens);
+        }
+        finally
+        {
+            Monitor.Exit(_lock);
+        }
+    }
+
     // The AIOs SyncAioLocked drives: bound to us, with pump control or a saved screen.
     private List<string> BoundAioKeys(IReadOnlyDictionary<string, Slv3AioScreen>? screens)
     {
@@ -2375,7 +2392,7 @@ public sealed partial class Slv3Hub : IDisposable
                 }
                 continue;
             }
-            if (record.IsHydroShift && !HydroShiftFanSendDue(key, pwm))
+            if (record.IsHydroShift && !_stopFlush && !HydroShiftFanSendDue(key, pwm))
             {
                 continue;
             }
@@ -2387,7 +2404,7 @@ public sealed partial class Slv3Hub : IDisposable
             else
             {
                 var nowMs = _nowMs();
-                if (_unconfirmedPwm.TryGetValue(key, out var sent) && sent.Pwm.AsSpan().SequenceEqual(pwm)
+                if (!_stopFlush && _unconfirmedPwm.TryGetValue(key, out var sent) && sent.Pwm.AsSpan().SequenceEqual(pwm)
                     && nowMs - sent.SentMs < UnconfirmedPwmResendMs)
                 {
                     continue;
@@ -4457,7 +4474,12 @@ public sealed partial class Slv3Hub : IDisposable
     {
         RecentAirSendsLocked();
         _airSendsMs.Enqueue(_nowMs());
-        return WriteRfPayloadLocked(channel, rxType, payload);
+        var sent = WriteRfPayloadLocked(channel, rxType, payload);
+        if (_stopFlush && !sent)
+        {
+            _stopFailed++;
+        }
+        return sent;
     }
 
     // L-Connect SendRfData attempts every chunk whatever an earlier one returned. A write that
@@ -4567,6 +4589,84 @@ public sealed partial class Slv3Hub : IDisposable
             targets[port] = percent is null ? null : Math.Clamp(percent.Value, 0, 100);
         }
         return true;
+    }
+
+    /// <summary>True while Nexus holds a duty on this HydroShift II's pump.</summary>
+    public bool IsPumpDriven(string macHex)
+    {
+        if (!TryParseMac(macHex, out var mac))
+        {
+            return false;
+        }
+        lock (_lock)
+        {
+            return _aioControl.TryGetValue(Convert.ToHexString(mac), out var held) && held.Percent is not null;
+        }
+    }
+
+    // The stop write: set under _lock for the length of one duty-only pass.
+    private bool _stopFlush;
+    private int _stopFailed;
+
+    /// <summary>
+    /// Service stop, where no tick follows: sends the pending port and pump duties once, on the caller's thread,
+    /// without the rest of a tick (LCD, heartbeat, save-config, poll) and without the send throttles that would
+    /// silently skip an unchanged tuple (the HydroShift II fan retry window, the unconfirmed-resend window).
+    /// Takes the hub lock for the pass, waiting at most <c>wait</c>, so it runs between two ticks, never inside one.
+    /// <paramref name="setTargets"/> runs inside that one hold, so the target updates it makes (each also takes the lock) are
+    /// bounded by the same wait; it returns whether anything was driven, and false skips the pass. False when the lock stayed
+    /// busy (the targets are then still stored, late, for the next tick), the transmitter is closed or any frame failed to go out; a chain whose duty already matches what it reports sends nothing and counts as done.
+    /// </summary>
+    public bool FlushDutiesNow(TimeSpan wait, Func<bool>? setTargets = null)
+    {
+        var started = Environment.TickCount64;
+        var aio = _anyAioControlled || _anyAioBound;
+        var aioSensors = aio ? ReadAioSensors() : default;
+        var aioScreens = aio ? ReadAioScreens() : null;
+        // The bound AIO list is read under the hub lock, so it waits no longer than the pass itself does.
+        var boundKeys = aio ? BoundAioKeysWithin(aioScreens, wait) : null;
+        var aioScaled = boundKeys is null ? null : ScaleAios(boundKeys, aioScreens);
+        // Bounded: a tick that is stuck in a transmit timeout holds the lock, and the stop must not wait on it for good.
+        var left = wait - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
+        if (!Monitor.TryEnter(_lock, left > TimeSpan.Zero ? left : TimeSpan.Zero))
+        {
+            // The pass is lost, but the targets are not: stored late (this thread may wait on the lock, the caller's deadline does not)
+            // so the next tick before the process exits still sends them.
+            ServiceLog.Warn("[lianli-wireless] hub busy at stop; storing the safe duties for the next tick");
+            setTargets?.Invoke();
+            return false;
+        }
+        try
+        {
+            // The target setters take this lock again on this thread (it is reentrant), so they are bounded by the same wait.
+            if (setTargets is not null && !setTargets())
+            {
+                return true;
+            }
+            if (_tx is not { IsOpen: true })
+            {
+                return false;
+            }
+            _stopFlush = true;
+            _stopFailed = 0;
+            try
+            {
+                return RunPassLocked(() =>
+                {
+                    SyncPwmLocked();
+                    SyncAioLocked(aioSensors, aioScreens, aioScaled);
+                    return _stopFailed == 0;
+                });
+            }
+            finally
+            {
+                _stopFlush = false;
+            }
+        }
+        finally
+        {
+            Monitor.Exit(_lock);
+        }
     }
 
     /// <summary>

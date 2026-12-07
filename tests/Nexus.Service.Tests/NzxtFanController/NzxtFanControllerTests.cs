@@ -845,4 +845,33 @@ public class NzxtFanControllerTests
     }
 
     private static UsbDeviceEntry Entry(int vid, int pid) => new() { VendorId = vid, ProductId = pid };
+
+    [Fact]
+    public void HandBackForShutdown_writes_the_safe_duty_to_every_header_that_was_driven()
+    {
+        var (hub, hid) = Connected();
+        var provider = new NzxtFanControllerCoolingProvider(hub);
+        provider.SetFanSpeed(NzxtFanControllerCoolingProvider.FanId(0), 20);
+        provider.SetFanSpeed(NzxtFanControllerCoolingProvider.FanId(2), 35);
+        provider.ReleaseAll();
+        hid.Writes.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(new[] { ShutdownHandBack.SafeFanDuty }, DutyWrites(hid, 0));
+        Assert.Empty(DutyWrites(hid, 1));
+        Assert.Equal(new[] { ShutdownHandBack.SafeFanDuty }, DutyWrites(hid, 2));
+    }
+
+    [Fact]
+    public void HandBackForShutdown_leaves_an_undriven_controller_alone()
+    {
+        var (hub, hid) = Connected();
+        var provider = new NzxtFanControllerCoolingProvider(hub);
+        hid.Writes.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(hid.Writes);
+    }
 }

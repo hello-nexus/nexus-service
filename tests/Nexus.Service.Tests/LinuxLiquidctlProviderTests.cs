@@ -222,4 +222,44 @@ public class LinuxLiquidctlProviderTests
         var p = new LinuxLiquidctlProvider(() => KrakenJson, (_, _, _) => true, store);
         Assert.Equal(FanModes.Curve, Assert.Single(p.GetFanChannels()).Mode);
     }
+
+    [Fact]
+    public void HandBackForShutdown_puts_a_driven_pump_at_the_safe_pump_duty()
+    {
+        var calls = new List<(string addr, string chan, int duty)>();
+        var p = new LinuxLiquidctlProvider(() => KrakenJson, (a, c, d) => { calls.Add((a, c, d)); return true; });
+        p.DriveFanSpeed("liquidctl:dev-hidraw3:pump", 40);
+        calls.Clear();
+
+        p.HandBackForShutdown(System.TimeSpan.FromSeconds(1));
+
+        Assert.Equal(("/dev/hidraw3", "pump", ShutdownHandBack.SafePumpDuty), Assert.Single(calls));
+    }
+
+    [Fact]
+    public void HandBackForShutdown_puts_a_driven_fan_at_the_safe_fan_duty_and_skips_untouched_channels()
+    {
+        var calls = new List<(string addr, string chan, int duty)>();
+        var p = new LinuxLiquidctlProvider(() => CommanderJson, (a, c, d) => { calls.Add((a, c, d)); return true; });
+        p.GetFanChannels();
+        p.DriveFanSpeed("liquidctl:dev-hidraw5:fan1", 20);
+        calls.Clear();
+
+        p.HandBackForShutdown(System.TimeSpan.FromSeconds(1));
+
+        Assert.Equal(("/dev/hidraw5", "fan1", ShutdownHandBack.SafeFanDuty), Assert.Single(calls));
+    }
+
+    [Fact]
+    public void HandBackForShutdown_does_not_write_a_channel_a_write_never_reached()
+    {
+        var calls = new List<(string addr, string chan, int duty)>();
+        var p = new LinuxLiquidctlProvider(() => KrakenJson, (a, c, d) => { calls.Add((a, c, d)); return false; });
+        p.DriveFanSpeed("liquidctl:dev-hidraw3:pump", 40);
+        calls.Clear();
+
+        p.HandBackForShutdown(System.TimeSpan.FromSeconds(1));
+
+        Assert.Empty(calls);
+    }
 }

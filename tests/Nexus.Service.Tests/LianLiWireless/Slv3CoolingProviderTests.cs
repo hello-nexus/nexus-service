@@ -356,4 +356,120 @@ public class Slv3CoolingProviderTests
     // Persisted-manual-duty restore is covered by CurveEngineTests: bound
     // chains surface in GetFanChannels and the engine's presence-gated
     // replay applies the saved duty through SetFanSpeed.
+
+    private static byte[] FanMacBytes => Convert.FromHexString(Mac);
+
+    private static bool IsFrame(byte[] f, byte rfCmd) =>
+        f.Length >= 25 && f[0] == Slv3Protocol.UsbSendRf && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == rfCmd
+        && f.AsSpan(6, 6).SequenceEqual(FanMacBytes);
+
+    private static (Slv3Hub Hub, Slv3TestHub.FakeTxTransport Tx, Slv3CoolingProvider Provider) ConnectedChain()
+    {
+        var (hub, net, tx) = Slv3TestHub.CreateConnected();
+        net.Fans.Add(new Slv3TestHub.SimulatedFan { Mac = FanMacBytes, MasterMac = net.MasterMac, RxType = 1, DevType = 0, FanCount = 2, FansType = 1 });
+        Assert.True(hub.DriveTick());
+        return (hub, tx, new Slv3CoolingProvider(hub));
+    }
+
+    [Theory]
+    [InlineData(0, 127)]
+    [InlineData(35, Slv3Protocol.PwmFollowMotherboard)]
+    public void Stop_hand_back_puts_a_driven_chain_ports_bind_frame_on_the_wire_header_when_live_else_the_safe_duty(int headerPercent, int wirePort0)
+    {
+        var (hub, tx, provider) = ConnectedChain();
+        provider.SetFanSpeed($"lianli-wireless:{Mac}:port0", 20);
+        hub.DriveTick();
+        hub.State.MotherboardPwmPercent = headerPercent;
+        tx.SentFrames.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        var bind = Assert.Single(tx.SentFrames, f => IsFrame(f, Slv3Protocol.RfBind));
+        Assert.Equal(wirePort0, bind[21]);
+    }
+
+    [Fact]
+    public void Stop_hand_back_sends_the_frame_even_when_the_same_tuple_went_out_a_moment_ago()
+    {
+        var (hub, tx, provider) = ConnectedChain();
+        provider.SetFanSpeed($"lianli-wireless:{Mac}:port0", 20);
+        hub.DriveTick();
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+        tx.SentFrames.Clear();
+        provider.SetFanSpeed($"lianli-wireless:{Mac}:port0", 20);
+
+        // The same tuple again: a tick's resend window would hold it back, the stop write does not.
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Single(tx.SentFrames, f => IsFrame(f, Slv3Protocol.RfBind));
+    }
+
+    [Fact]
+    public void Stop_hand_back_leaves_an_undriven_chain_off_the_wire()
+    {
+        var (hub, tx, provider) = ConnectedChain();
+        tx.SentFrames.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.DoesNotContain(tx.SentFrames, f => IsFrame(f, Slv3Protocol.RfBind));
+        Assert.Null(hub.GetPortDuty(Mac, 0));
+    }
+
+    [Fact]
+    public void A_failed_stop_write_is_reported_by_the_flush()
+    {
+        var (hub, tx, provider) = ConnectedChain();
+        provider.SetFanSpeed($"lianli-wireless:{Mac}:port0", 20);
+        hub.DriveTick();
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+        provider.SetFanSpeed($"lianli-wireless:{Mac}:port0", 20);
+        tx.FailSends = true;
+
+        Assert.False(hub.FlushDutiesNow(TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public void Stop_hand_back_puts_a_driven_hydroshift_pump_and_fans_on_the_wire_at_the_safe_duties()
+    {
+        var (hub, net, tx) = Slv3TestHub.CreateConnected();
+        net.Fans.Add(new Slv3TestHub.SimulatedFan
+        {
+            Mac = FanMacBytes, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3, CoolantTempC = 31, PumpRpm = 2100,
+        });
+        Assert.True(hub.DriveTick());
+        hub.State.MotherboardPwmPercent = 0;
+        var provider = new Slv3CoolingProvider(hub);
+        provider.SetFanSpeed($"lianli-wireless:{Mac}:pump", 60);
+        provider.SetFanSpeed($"lianli-wireless:{Mac}:fans", 30);
+        Assert.Equal(60, hub.GetPumpDuty(Mac));
+        hub.DriveTick();
+        tx.SentFrames.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(ShutdownHandBack.SafePumpDuty, hub.GetPumpDuty(Mac));
+        var bind = Assert.Single(tx.SentFrames, f => IsFrame(f, Slv3Protocol.RfBind));
+        Assert.Equal(new byte[] { 127, 127, 127 }, bind[21..24]);
+        Assert.Contains(tx.SentFrames, f => IsFrame(f, Slv3Protocol.RfAioParams));
+    }
+
+    [Fact]
+    public void Stop_hand_back_leaves_an_undriven_hydroshift_alone()
+    {
+        var (hub, net, tx) = Slv3TestHub.CreateConnected();
+        net.Fans.Add(new Slv3TestHub.SimulatedFan
+        {
+            Mac = FanMacBytes, MasterMac = net.MasterMac, RxType = 1, DevType = 10, FanCount = 3, CoolantTempC = 31, PumpRpm = 2100,
+        });
+        Assert.True(hub.DriveTick());
+        hub.State.MotherboardPwmPercent = 0;
+        var provider = new Slv3CoolingProvider(hub);
+        tx.SentFrames.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Null(hub.GetPumpDuty(Mac));
+        Assert.Empty(tx.SentFrames);
+    }
 }

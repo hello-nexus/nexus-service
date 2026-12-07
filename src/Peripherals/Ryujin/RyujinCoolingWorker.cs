@@ -309,14 +309,18 @@ public sealed class RyujinCoolingWorker : BackgroundService
             AbortCheck = () => _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None : RyujinUploadAbort.ControlOff,
         };
         RyujinUploadResult result;
-        _hub.BeginAckCapture();
-        try
+        // The device is single-conversation: held for the whole upload so a stop's duty write cannot land between a chunk and its ack.
+        lock (_hub.Io)
         {
-            result = uploader.Upload(avi, (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, ""), ct);
-        }
-        finally
-        {
-            _hub.EndAckCapture();
+            _hub.BeginAckCapture();
+            try
+            {
+                result = uploader.Upload(avi, (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, ""), ct);
+            }
+            finally
+            {
+                _hub.EndAckCapture();
+            }
         }
         if (!result.Ok)
         {

@@ -266,6 +266,55 @@ public sealed class Slv3CoolingProvider : IFanControlProvider, ICoolingProvider
         }
     }
 
+    // Service stop: a duty is only a target until a tick sends it, and no tick follows, so the targets are set
+    // and sent here. A driven port goes back to the header when it measures above zero, else to the safe fan duty
+    // (the receiver stops a port on the follow-motherboard byte with no header signal, and a chain left on its
+    // last duty would hold a low one). A driven pump goes to the safe pump duty. Undriven ports are left alone.
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        if (!_hub.IsConnected) return;
+        // Every target update runs inside the hub's one bounded lock hold (FlushDutiesNow), never as a separate unbounded one.
+        var done = _hub.FlushDutiesNow(budget, () =>
+        {
+            var headerLive = _hub.State.MotherboardPwmPercent is > 0;
+            int? portTarget = headerLive ? null : ShutdownHandBack.SafeFanDuty;
+            var driven = false;
+            foreach (var fan in _hub.State.Fans)
+            {
+                if (Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType))
+                {
+                    if (_hub.IsPumpDriven(fan.Mac))
+                    {
+                        driven |= _hub.SetPumpDuty(fan.Mac, ShutdownHandBack.SafePumpDuty);
+                    }
+                    var radiatorDriven = false;
+                    for (var port = 0; port < Slv3Protocol.HydroShiftPumpPort; port++)
+                    {
+                        radiatorDriven |= _hub.GetPortDuty(fan.Mac, port) is not null;
+                    }
+                    if (radiatorDriven)
+                    {
+                        driven |= _hub.SetRadiatorFanDuty(fan.Mac, portTarget);
+                    }
+                    continue;
+                }
+                if (!HasFanPorts(fan)) continue;
+                for (var port = 0; port < EffectivePortCount(fan); port++)
+                {
+                    if (_hub.GetPortDuty(fan.Mac, port) is not null)
+                    {
+                        driven |= _hub.SetPortDuty(fan.Mac, port, portTarget);
+                    }
+                }
+            }
+            return driven;
+        });
+        if (!done)
+        {
+            ServiceLog.Warn("[lianli-wireless] shutdown hand-back did not complete (hub busy, transmitter closed or a frame failed)");
+        }
+    }
+
     // Neither RPM nor duty tracks a ramp reliably enough for a calibration
     // sweep to add value over the live telemetry already shown; matches the
     // wired hub / other first-party providers.

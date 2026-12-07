@@ -120,6 +120,32 @@ public sealed class Galahad2LcdAio : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Service stop: a pump Nexus drives is written <paramref name="safePwm"/> now, since no tick follows. The unit has
+    /// no mode to go back to, so the duty written here is what it keeps. Nothing is written when the pump was never driven.
+    /// </summary>
+    public bool HandBackForShutdown(int safePwm) => _hub.Exchange((device, report) =>
+    {
+        lock (_lock)
+        {
+            _pumpDuty = null;
+            if (!_driving)
+            {
+                return true;
+            }
+        }
+        LianLiAioProtocol.FillSetPumpPwm(report, safePwm);
+        if (!device.Write(report))
+        {
+            return false;
+        }
+        lock (_lock)
+        {
+            _driving = false;
+        }
+        return true;
+    }, true);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(TickMs));

@@ -796,4 +796,30 @@ public class RyujinCoolingTests
         public int Read(Span<byte> buffer, int timeoutMs) => 0;
         public void Dispose() { }
     }
+
+    [Fact]
+    public void Shutdown_hand_back_writes_the_safe_pump_duty_and_the_safe_fan_duty_at_once()
+    {
+        var (hub, provider, fake) = ConnectedWithDuty(60, 30);
+        provider.DriveFanSpeed("asus-ryujin-lcd:pump", 40);
+        provider.DriveFanSpeed("asus-ryujin-lcd:fan", 25);
+        hub.Flush();
+        fake.Writes.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(
+            new byte[] { 0xEC, 0x1A, 0x01, (byte)ShutdownHandBack.SafePumpDuty, (byte)ShutdownHandBack.SafeFanDuty },
+            Assert.Single(fake.Writes)[0..5]);
+    }
+
+    [Fact]
+    public void Shutdown_hand_back_writes_nothing_when_nothing_was_driven()
+    {
+        var (_, provider, fake) = ConnectedWithDuty();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(fake.Writes);
+    }
 }
