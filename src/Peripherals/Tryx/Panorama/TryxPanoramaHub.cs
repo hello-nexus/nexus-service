@@ -1237,6 +1237,7 @@ public sealed class TryxPanoramaHub : IDisposable
             {
                 State.CurrentMedia = wallpaperMedia;
                 State.CurrentMediaIsCustom = false;
+                _lastPresetMedia = wallpaperMedia;
                 _configStore.Update(s =>
                 {
                     s.Tryx.CurrentMedia = wallpaperMedia;
@@ -2194,11 +2195,66 @@ public sealed class TryxPanoramaHub : IDisposable
             State.CurrentMedia = deviceFileName;
             State.CurrentMediaIsCustom = true;
             State.ScreenEnabled = true;
+            _lastCustomMedia = deviceFileName;
             _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = true; });
             _slideshow.Rearm(deviceFileName, NowMs());
         }
         QueueDuration(deviceFileName);
         return true;
+    }
+
+    // In memory only: the last clip and built-in wallpaper this run put on the panel, so a Deck key can
+    // return to either. A restart falls back to the saved current media, then the first in the list.
+    private volatile string _lastCustomMedia = "";
+    private volatile string _lastPresetMedia = "";
+
+    /// <summary>Deck "screen" key: mode is on, off or toggle. False when no panel is connected.</summary>
+    public bool ApplyDeckScreen(string? mode)
+    {
+        if (!IsConnected) return false;
+        var enable = mode switch
+        {
+            "on" => true,
+            "off" => false,
+            _ => !State.ScreenEnabled,
+        };
+        return SetEnabled(enable);
+    }
+
+    /// <summary>Deck "source" key: target is gallery, presets or toggle (flips on the current kind).
+    /// <paramref name="itemId"/> is a clip name or preset id; absent or unknown falls back to the last one
+    /// shown, then the first in the list. False when no panel is connected or the target list is empty.</summary>
+    public bool ApplyDeckSource(string? target, string? itemId)
+    {
+        if (!IsConnected) return false;
+        var gallery = target switch
+        {
+            "gallery" => true,
+            "presets" => false,
+            _ => !State.CurrentMediaIsCustom,
+        };
+        if (gallery)
+        {
+            var clips = ListCustomMedia();
+            var name = !string.IsNullOrEmpty(itemId) && clips.Contains(itemId) ? itemId
+                : State.CurrentMediaIsCustom && clips.Contains(State.CurrentMedia) ? State.CurrentMedia
+                : clips.Contains(_lastCustomMedia) ? _lastCustomMedia
+                : clips.Count > 0 ? clips[0] : "";
+            return name.Length > 0 && SelectCustomMedia(name);
+        }
+        var presets = Nexus.Service.Routes.TryxRoutes.ResolveAvailablePresets(AvailableMediaIds);
+        string? presetId = null;
+        if (!string.IsNullOrEmpty(itemId) && TryxThumbnailCache.IsSafeDeviceName(itemId))
+        {
+            presetId = itemId;
+        }
+        else
+        {
+            var remembered = !State.CurrentMediaIsCustom && State.CurrentMedia.Length > 0 ? State.CurrentMedia : _lastPresetMedia;
+            presetId = presets.FirstOrDefault(p => TryxRkProtocol.PresetMediaFile(p.Id) == remembered)?.Id
+                ?? presets.FirstOrDefault()?.Id;
+        }
+        return presetId is not null && SetPreset(TryxRkProtocol.PresetMediaFile(presetId));
     }
 
     public void Dispose()

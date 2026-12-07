@@ -1157,7 +1157,8 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
             sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
-            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>()));
+            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>(),
+            sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>()));
         services.AddSingleton<Nexus.Service.Deck.IDeckActionExecutor>(sp =>
             sp.GetRequiredService<Nexus.Service.Deck.DeckActionExecutor>());
         // Global hotkeys: OS-level registration only (Carbon on macOS, the user

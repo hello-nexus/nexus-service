@@ -49,6 +49,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     private readonly AudioFilePlayer _audioPlayer;
     private readonly MediaLibrary _mediaLibrary;
     private readonly Nexus.Service.Panel.PanelDeviceRegistry _panels;
+    private readonly Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? _tryx;
     // The three ActivateLayoutPreset needs beyond what this class already
     // holds. RgbBridge is registered on the desktop platforms only, so it is
     // nullable here exactly as it is at the route and in AppPresetSwitcher.
@@ -84,8 +85,10 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         Nexus.Service.Lighting.Smart.SmartLightProvider smart,
         Nexus.Service.Lighting.Engine.LightingEngine engine,
         Nexus.Service.Panel.PanelDeviceRegistry panels,
-        FeatureGates? gates = null)
+        FeatureGates? gates = null,
+        Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? tryx = null)
     {
+        _tryx = tryx;
         _system = system;
         _lightingDevices = lightingDevices;
         _lighting = lighting;
@@ -583,6 +586,12 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 _store.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
                 // An open Settings page refetches on prefs, so its switch follows a hotkey press.
                 PanelTopics.BroadcastPrefs(_hub);
+                return;
+            case "tryxScreen":
+                _tryx?.ApplyDeckScreen(na.Mode);
+                return;
+            case "tryxSource":
+                _tryx?.ApplyDeckSource(na.Mode, na.Item);
                 return;
             case "y70Power":
                 _y70.SetToggle(!(na.On ?? true));

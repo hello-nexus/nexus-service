@@ -135,13 +135,14 @@ public sealed class DeckNexusAction
     /// <summary>
     /// rgbEffect | lightingBrightness | lightingPreset | fanProfile |
     /// coolingPreset | y70Power | y70Brightness | y70Rotation | toggleWindow |
-    /// lightingPowerToggle | lightingBrightnessStep | displayPreset | perfOverlayToggle.
+    /// lightingPowerToggle | lightingBrightnessStep | displayPreset | perfOverlayToggle |
+    /// tryxScreen | tryxSource.
     /// Op ids are the stored wire contract; nexus-web labels rgbEffect
     /// "Lighting effect" and fanProfile "Cooling mode".
     /// </summary>
     public string Op { get; set; } = "";
 
-    /// <summary>rgbEffect: animate | gif | screen. Absent means animate.</summary>
+    /// <summary>rgbEffect: animate | gif | screen. Absent means animate. tryxScreen: on | off | toggle. tryxSource: gallery | presets | toggle.</summary>
     public string? Mode { get; set; }
     /// <summary>rgbEffect, mode animate.</summary>
     public string? Effect { get; set; }
@@ -153,6 +154,8 @@ public sealed class DeckNexusAction
     public double? Value { get; set; }
     /// <summary>displayPreset: the panel device record id whose preset is activated.</summary>
     public string? DeviceId { get; set; }
+    /// <summary>tryxSource: a specific clip name (gallery) or preset id (presets); absent picks the last one shown.</summary>
+    public string? Item { get; set; }
     /// <summary>y70Power.</summary>
     public bool? On { get; set; }
     /// <summary>y70Rotation.</summary>
