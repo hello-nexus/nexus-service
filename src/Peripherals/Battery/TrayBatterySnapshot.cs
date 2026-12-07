@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace Nexus.Service.Peripherals.Battery;
 
@@ -17,6 +18,107 @@ public sealed class TrayBatteryRow
 public sealed class TrayBatteriesPayload
 {
     public List<TrayBatteryRow> Rows { get; set; } = new();
+
+    /// <summary>True when both carry the same rows in the same order.</summary>
+    public bool SameAs(TrayBatteriesPayload? other)
+    {
+        if (other is null || other.Rows.Count != Rows.Count)
+        {
+            return false;
+        }
+        for (var i = 0; i < Rows.Count; i++)
+        {
+            var a = Rows[i];
+            var b = other.Rows[i];
+            if (a.Name != b.Name || a.Percent != b.Percent || a.Charging != b.Charging)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+}
+
+/// <summary>
+/// Single-flight latest-value sender for the tray battery payload. Signals can arrive from several reader threads;
+/// one send runs at a time and the payload is rebuilt before each, so the last send to complete always carries the
+/// current state. A payload equal to the last one sent is skipped unless the signal forces it (a helper connecting).
+/// </summary>
+public sealed class TrayBatteryPublisher
+{
+    private readonly Func<TrayBatteriesPayload> _build;
+    private readonly Func<TrayBatteriesPayload, Task> _send;
+    private readonly object _gate = new();
+    private bool _sending;
+    private bool _again;
+    private bool _force;
+    private TrayBatteriesPayload? _last;
+
+    public TrayBatteryPublisher(Func<TrayBatteriesPayload> build, Func<TrayBatteriesPayload, Task> send)
+    {
+        _build = build;
+        _send = send;
+    }
+
+    public void Signal(bool force = false)
+    {
+        lock (_gate)
+        {
+            _force |= force;
+            if (_sending)
+            {
+                _again = true;
+                return;
+            }
+            _sending = true;
+        }
+        _ = Task.Run(Loop);
+    }
+
+    private async Task Loop()
+    {
+        while (true)
+        {
+            TrayBatteriesPayload? toSend = null;
+            try
+            {
+                var payload = _build();
+                lock (_gate)
+                {
+                    _again = false;
+                    if (_force || !payload.SameAs(_last))
+                    {
+                        toSend = payload;
+                        _last = payload;
+                    }
+                    _force = false;
+                }
+            }
+            catch (Exception)
+            {
+                // A build failure skips this pass; the next signal retries.
+            }
+            if (toSend is not null)
+            {
+                try
+                {
+                    await _send(toSend).ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Best-effort; a later change or reconnect re-sends.
+                }
+            }
+            lock (_gate)
+            {
+                if (!_again)
+                {
+                    _sending = false;
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// <summary>Builds and formats the tray battery text. English-free: device names, numbers and a charging mark.</summary>
@@ -24,7 +126,7 @@ public static class TrayBatterySnapshot
 {
     public const string Type = "batteries.snapshot";
 
-    /// <summary>Win32 NOTIFYICONDATA.szTip holds 128 UTF-16 units including the terminator.</summary>
+    /// <summary>Longest tooltip the Win32 NOTIFYICONDATA.szTip buffer takes, leaving room for its terminator.</summary>
     public const int MaxTipLength = 127;
 
     private const string TipTitle = "Nexus";
@@ -53,7 +155,7 @@ public static class TrayBatterySnapshot
         return payload;
     }
 
-    /// <summary>Submenu item text: "Name 61%", "Name 61% +", or just the name when there is no percent.</summary>
+    /// <summary>Submenu item text: name and percent, a trailing plus while charging, or just the name when there is no percent.</summary>
     public static string MenuText(TrayBatteryRow row) =>
         row.Percent is { } p
             ? $"{row.Name}  {p.ToString(CultureInfo.InvariantCulture)}%{(row.Charging ? " +" : "")}"

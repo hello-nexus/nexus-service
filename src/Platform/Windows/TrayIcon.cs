@@ -494,13 +494,13 @@ public static class TrayIcon
             }
 
             nid.hIcon = hIcon;
-            nid.szTip = _batteryTip ?? "Nexus";
             // ByValTStr fields must be non-null before marshaling.
             nid.szInfo = string.Empty;
             nid.szInfoTitle = string.Empty;
 
             lock (_sync)
             {
+                nid.szTip = _batteryTip ?? "Nexus";
                 _nid = nid;
                 _iconDataReady = true;
                 ApplyIconVisibilityNoThrow();
@@ -676,22 +676,33 @@ public static class TrayIcon
                     }
                     if (_getBatteries is not null)
                     {
+                        var batterySub = IntPtr.Zero;
+                        var batterySubOwned = false;
                         try
                         {
                             var rows = _getBatteries();
                             if (rows.Count >= 1)
                             {
-                                var sub = CreatePopupMenu();
+                                batterySub = CreatePopupMenu();
                                 foreach (var row in rows)
                                 {
                                     // Informational only: grayed, and no id since nothing handles a press.
-                                    AppendMenu(sub, MF_STRING | MF_GRAYED, 0, Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.MenuText(row));
+                                    AppendMenu(batterySub, MF_STRING | MF_GRAYED, 0, Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.MenuText(row));
                                 }
                                 AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
-                                AppendMenu(menu, MF_POPUP, sub, "Batteries");
+                                AppendMenu(menu, MF_POPUP, batterySub, "Batteries");
+                                // Once appended, the parent menu owns and destroys it.
+                                batterySubOwned = true;
                             }
                         }
-                        catch { /* omit submenu on any failure */ }
+                        catch
+                        {
+                            // Omit the submenu on any failure; free it if the parent never took it.
+                            if (batterySub != IntPtr.Zero && !batterySubOwned)
+                            {
+                                DestroyMenu(batterySub);
+                            }
+                        }
                     }
                     AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
                     AppendMenu(menu, MF_STRING, IDM_SHUTDOWN, "Shut down");

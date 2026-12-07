@@ -170,6 +170,24 @@ internal static class TrayBootstrap
                 PanelTopics.BroadcastPrefs(hub);
             });
 
+        // Interactive run: the tray lives in this process, so the snapshot goes straight to it.
+        var interactiveBatteryStore = app.Services.GetRequiredService<Nexus.Service.Peripherals.Battery.PeripheralBatteryStore>();
+        IReadOnlyList<Nexus.Service.Peripherals.Battery.TrayBatteryRow> interactiveBatteries = new List<Nexus.Service.Peripherals.Battery.TrayBatteryRow>();
+        TrayIcon.ConfigureBatteries(() => interactiveBatteries);
+        var interactiveBatteryPublisher = new Nexus.Service.Peripherals.Battery.TrayBatteryPublisher(
+            () => Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.Build(
+                interactiveBatteryStore.Readings(),
+                Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(store)),
+            payload =>
+            {
+                interactiveBatteries = payload.Rows;
+                TrayIcon.SetBatteryTip(Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.Tooltip(payload.Rows));
+                return Task.CompletedTask;
+            });
+        interactiveBatteryStore.Changed += () => interactiveBatteryPublisher.Signal();
+        store.OnChanged += () => interactiveBatteryPublisher.Signal();
+        interactiveBatteryPublisher.Signal(force: true);
+
         TrayIcon.SetVisible(store.Load().Monitoring.ShowWindowsTrayIcon);
 
         store.OnChanged += () =>
@@ -595,31 +613,15 @@ internal static class TrayBootstrap
 
         // Peripheral batteries for the tray tooltip and submenu: pushed on connect and on change only.
         var batteryStore = app.Services.GetRequiredService<Nexus.Service.Peripherals.Battery.PeripheralBatteryStore>();
-        void PushBatteries()
-        {
-            var enabled = Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(trayStore);
-            var payload = Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.Build(batteryStore.Readings(), enabled);
-            BatteriesCommands.PushSnapshotAsync(helperRegistry, payload).ObserveFaults();
-        }
-        void PushBatteriesQuietly()
-        {
-            try { PushBatteries(); }
-            catch (Exception ex) { Console.Error.WriteLine($"[battery-tray] push failed: {ex.Message}"); }
-        }
-        helperRegistry.Connected += _ => PushBatteriesQuietly();
-        batteryStore.Changed += PushBatteriesQuietly;
-        // The kill switch flips without a store change when nothing was read yet, so it re-pushes too.
-        var lastBatterySwitch = Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(trayStore);
-        trayStore.OnChanged += () =>
-        {
-            var now = Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(trayStore);
-            if (now == lastBatterySwitch)
-            {
-                return;
-            }
-            lastBatterySwitch = now;
-            PushBatteriesQuietly();
-        };
+        var batteryPublisher = new Nexus.Service.Peripherals.Battery.TrayBatteryPublisher(
+            () => Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.Build(
+                batteryStore.Readings(),
+                Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(trayStore)),
+            payload => BatteriesCommands.PushSnapshotAsync(helperRegistry, payload));
+        helperRegistry.Connected += _ => batteryPublisher.Signal(force: true);
+        batteryStore.Changed += () => batteryPublisher.Signal();
+        // The kill switch can flip with no store change, and the publisher skips an identical payload.
+        trayStore.OnChanged += () => batteryPublisher.Signal();
 
         pm.OnProfileSwitched += () =>
         {
