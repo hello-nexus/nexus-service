@@ -567,7 +567,7 @@ Nexus.Service.Lifecycle.BootTimer.Mark("after builder.Build()");
 // (and with it the SuperIO/SPD enumeration) as soon as the pipeline runs.
 if (!testHost)
 {
-    Nexus.Service.Lifecycle.StartupDelayGate.ArmForBootStart(
+    Nexus.Service.Lifecycle.StartupDelayGate.Default.ArmForBootStart(
         app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>()
             .Load().StartupDelaySeconds);
 }

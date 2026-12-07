@@ -524,7 +524,7 @@ public sealed class RgbBridge : IDisposable
 
         var pendingStart = Task.Run(async () =>
         {
-            await Nexus.Service.Lifecycle.StartupDelayGate.WaitAsync().ConfigureAwait(false);
+            await Nexus.Service.Lifecycle.StartupDelayGate.Default.WaitAsync().ConfigureAwait(false);
 
             // OpenRGB reaches DIMM RGB controllers over the SMBus through
             // PawnIO, and its detection runs exactly once - a bus probe that
@@ -992,6 +992,18 @@ public sealed class RgbBridge : IDisposable
 
     /// <summary>The latest queued background restore, for tests to await.</summary>
     internal Task PendingRestore { get; private set; } = Task.CompletedTask;
+
+    /// <summary>The deferred OpenRGB spawn the last <see cref="Activate"/> scheduled; it resets the loader-failure count.</summary>
+    internal Task PendingStart
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _pendingStart ?? Task.CompletedTask;
+            }
+        }
+    }
 
     private void OnStoreChangedRestoreOff()
     {

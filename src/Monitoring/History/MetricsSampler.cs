@@ -142,7 +142,7 @@ public sealed class MetricsSampler : IHostedService, IDisposable
             // has to clear it or sampling starts against unread sensors and
             // writes zero-valued history rows.
             _sensors.ReadyAsync(_stopCts.Token)
-                .WaitAsync(StartupReadyTimeout + Nexus.Service.Lifecycle.StartupDelayGate.Configured, _stopCts.Token)
+                .WaitAsync(StartupReadyTimeout + Nexus.Service.Lifecycle.StartupDelayGate.Default.Configured, _stopCts.Token)
                 .GetAwaiter().GetResult();
         }
         catch (OperationCanceledException)
