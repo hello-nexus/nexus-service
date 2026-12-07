@@ -48,16 +48,16 @@ public sealed class GameReportAccumulator
 {
     private sealed class Bucket
     {
-        public long Ms;
+        public long Slot;
         public double[] Sum = Array.Empty<double>();
         public int[] Count = Array.Empty<int>();
         public float[] Min = Array.Empty<float>();
         public float[] Max = Array.Empty<float>();
 
-        public static Bucket Of(long ms, float[] row)
+        public static Bucket Of(long slot, float[] row)
         {
             var n = row.Length;
-            var b = new Bucket { Ms = ms, Sum = new double[n], Count = new int[n], Min = new float[n], Max = new float[n] };
+            var b = new Bucket { Slot = slot, Sum = new double[n], Count = new int[n], Min = new float[n], Max = new float[n] };
             for (var i = 0; i < n; i++)
             {
                 b.Min[i] = float.PositiveInfinity;
@@ -87,6 +87,7 @@ public sealed class GameReportAccumulator
     private readonly List<GameReportBand> _away = new();
     private long? _awayStart;
     private long _lastMs;
+    private long _lastSlot = -1;
     private int _focusedRows;
 
     /// <summary>Samples added so far, merged or not.</summary>
@@ -99,7 +100,9 @@ public sealed class GameReportAccumulator
 
     public void Add(long ms, float[] row, bool focused)
     {
-        _buckets.Add(Bucket.Of(ms, row));
+        // A sample takes the next slot unless whole sample periods were missed (sleep, a stalled tick), so wall-clock jitter never collides two samples.
+        _lastSlot = _lastSlot < 0 ? 0 : _lastSlot + Math.Max(1, (long)Math.Round((ms - _lastMs) / (double)GameReportBuilder.SampleMs));
+        _buckets.Add(Bucket.Of(_lastSlot, row));
         RowCount++;
         _lastMs = ms;
         if (focused) _focusedRows++;
@@ -133,15 +136,14 @@ public sealed class GameReportAccumulator
     public GameReport Build(GameReportSummary head)
     {
         var ids = GameReportBuilder.SeriesIds;
-        var spanSec = Math.Max(0, (_lastMs - head.StartedUtcMs) / 1000) + 1;
-        var step = (int)Math.Max(1, (spanSec + GameReportBuilder.MaxSteps - 1) / GameReportBuilder.MaxSteps);
+        var spanSlots = Math.Max(0, _lastSlot) + 1;
+        var step = (int)Math.Max(1, (spanSlots + GameReportBuilder.MaxSteps - 1) / GameReportBuilder.MaxSteps);
         step = (step + RowsPerBucket - 1) / RowsPerBucket * RowsPerBucket;
-        var stepMs = step * 1000L;
-        var steps = (int)(Offset(_lastMs, head) / stepMs) + 1;
+        var steps = (int)(Math.Max(0, _lastSlot) / step) + 1;
         var report = new GameReport
         {
             Id = head.Id, GameKey = head.GameKey, GameName = head.GameName, Store = head.Store,
-            StartedUtcMs = head.StartedUtcMs, EndedUtcMs = head.EndedUtcMs, StepSec = step,
+            StartedUtcMs = head.StartedUtcMs, EndedUtcMs = head.EndedUtcMs, StepSec = step * GameReportBuilder.SampleMs / 1000,
         };
 
         var low1 = Array.IndexOf(ids, "fps.low1");
@@ -152,7 +154,7 @@ public sealed class GameReportAccumulator
             for (var k = 0; k < steps; k++) min[s, k] = float.PositiveInfinity;
         foreach (var b in _buckets)
         {
-            var k = (int)(Offset(b.Ms, head) / stepMs);
+            var k = (int)(b.Slot / step);
             for (var s = 0; s < ids.Length; s++)
             {
                 sum[s, k] += b.Sum[s];
@@ -178,9 +180,6 @@ public sealed class GameReportAccumulator
         report.MaxGpuTemp = Max(Array.IndexOf(ids, "gpu.temp"));
         return report;
     }
-
-    // Ticks land on whole seconds from the start with jitter either way; half a tick keeps an early one out of the previous step.
-    private static long Offset(long ms, GameReportSummary head) => Math.Max(0, ms - head.StartedUtcMs + 500);
 
     private double? Mean(int s)
     {
@@ -215,4 +214,7 @@ public static class GameReportBuilder
 
     /// <summary>A stored report holds at most this many steps, so a long run widens its step instead of growing the file.</summary>
     public const int MaxSteps = 1800;
+
+    /// <summary>The recorder's sampling period; a report step spans a whole number of these.</summary>
+    public const int SampleMs = 1000;
 }

@@ -87,7 +87,7 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
 
     private async Task PollLoopAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(GameReportBuilder.SampleMs));
         try
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))

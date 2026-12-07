@@ -174,6 +174,40 @@ public class GameReportTests
     }
 
     [Fact]
+    public void A_sleep_that_shifts_the_tick_phase_leaves_nulls_only_for_the_gap()
+    {
+        var rows = new List<float[]>();
+        var focused = new List<bool>();
+        for (var i = 0; i < 40; i++)
+        {
+            rows.Add(Row(100, 80, 70));
+            focused.Add(true);
+        }
+        // After the sleep the ticks sit almost half a period off the run's start, jittering either way.
+        var report = Build(Head(), rows, focused, i => 1_000_000 + (i < 10 ? i * 1000L : (i + 20) * 1000L + 400 + (i % 2 == 0 ? 15 : -15)));
+
+        var fps = report.Series["fps"];
+        Assert.Equal(60, fps.Length);
+        Assert.All(Enumerable.Range(10, 20), k => Assert.Null(fps[k]));
+        Assert.All(Enumerable.Range(0, 10).Concat(Enumerable.Range(30, 30)), k => Assert.Equal(100f, fps[k]));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void A_jittered_last_tick_on_a_step_boundary_stays_within_the_step_limit(int widths)
+    {
+        var acc = new GameReportAccumulator();
+        var n = GameReportBuilder.MaxSteps * widths + 1;
+        for (var i = 0; i < n; i++) acc.Add(1_000_000 + i * 1000L + (i == 0 ? 0 : i % 2 == 0 ? 15 : -15), Row(100, 80, 70), true);
+
+        var report = acc.Build(Head());
+
+        Assert.True(report.Series["fps"].Length <= GameReportBuilder.MaxSteps);
+        Assert.All(report.Series["fps"], v => Assert.Equal(100f, v));
+    }
+
+    [Fact]
     public void Recording_bounds_memory_and_the_saved_report_matches_the_unmerged_summary()
     {
         var n = GameReportBuilder.MaxSteps * 8 + 5;
