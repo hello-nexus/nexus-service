@@ -36,6 +36,8 @@ public class TlArgbSyncSizer
     private int _raiseAttempts;
     private long _raiseAtMs;
     private string? _chainSkipId;
+    private string? _reachedId;
+    private int _reachedTarget;
 
     public TlArgbSyncSizer(TlFanHub hub, IConfigStore store, IServiceProvider services, Func<long>? nowMs = null)
     {
@@ -57,13 +59,6 @@ public class TlArgbSyncSizer
     }
 
     internal static int LedsNeeded(int longestPortFans) => longestPortFans * TlFanProtocol.LedsPerFan;
-
-    /// <summary>The count to ask for: the need capped by the header's maximum, never below what it already carries.</summary>
-    internal static int TargetCount(int current, int needed, int max)
-    {
-        var target = max > 0 ? Math.Min(needed, max) : needed;
-        return Math.Max(current, target);
-    }
 
     /// <summary>Raises the chosen header when sync is on; false when nothing was requested.</summary>
     public virtual bool Ensure()
@@ -104,13 +99,20 @@ public class TlArgbSyncSizer
             return false;
         }
         var segment = structure.Segments[0];
-        var target = TargetCount(segment.LedCount, LedsNeeded(longest), segment.MaxLedCount);
+        var target = LedsNeeded(longest);
         var chained = settings.Devices.PortChains.ContainsKey(ZoneResolution.ChainKey(id, 0));
         lock (_gate)
         {
-            if (target <= segment.LedCount)
+            if (segment.LedCount >= target)
             {
                 ClearRaise();
+                _reachedId = id;
+                _reachedTarget = target;
+                return false;
+            }
+            // Reached once for this header and need: a later lowering is the user's choice.
+            if (_reachedId == id && _reachedTarget == target)
+            {
                 return false;
             }
             if (chained)
@@ -150,6 +152,8 @@ public class TlArgbSyncSizer
         {
             ClearRaise();
             _chainSkipId = null;
+            _reachedId = null;
+            _reachedTarget = 0;
         }
     }
 

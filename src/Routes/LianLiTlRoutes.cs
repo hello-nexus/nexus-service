@@ -28,26 +28,24 @@ public static partial class DevicesRoutes
     }
 
     /// <summary>
-    /// A header is checked against the list whenever it would be stored or sync
-    /// turns on over a stored one; turning sync off or clearing the header never
-    /// needs a listed one, since the stored header may have dropped out of it.
+    /// Only a header the request sets must be listed: the stored one may be
+    /// unlisted for a while (OpenRGB still scanning), and sync must still turn
+    /// on then; the sizer refuses to resize an unlisted header.
     /// </summary>
-    internal static string? ValidateSyncSource(bool? syncPatch, string? sourcePatch, string? stored, Func<IEnumerable<LianLiArgbSourceDto>> listed)
+    internal static string? ValidateSyncSource(string? sourcePatch, string? stored, Func<IEnumerable<LianLiArgbSourceDto>> listed)
     {
-        var effective = sourcePatch ?? stored;
-        var storing = !string.IsNullOrEmpty(sourcePatch) && sourcePatch != stored;
-        if ((storing || syncPatch == true) && !string.IsNullOrEmpty(effective))
+        if (string.IsNullOrEmpty(sourcePatch) || sourcePatch == stored)
         {
-            foreach (var source in listed())
-            {
-                if (source.Id == effective)
-                {
-                    return null;
-                }
-            }
-            return "ARGB sync source is not an addressable port";
+            return null;
         }
-        return null;
+        foreach (var source in listed())
+        {
+            if (source.Id == sourcePatch)
+            {
+                return null;
+            }
+        }
+        return "ARGB sync source is not an addressable port";
     }
 
     private static void MapLianLiTlEndpoints(WebApplication app)
@@ -113,7 +111,6 @@ public static partial class DevicesRoutes
             Nexus.Service.Sockets.MultiplexHub hub) =>
         {
             if (ValidateSyncSource(
-                    body.ArgbSync,
                     body.ArgbSyncSource,
                     store.Load().Devices.TlLighting.ArgbSyncSource,
                     () => ArgbHeaderSources(

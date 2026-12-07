@@ -47,16 +47,6 @@ public class TlArgbSyncSizerTests
     }
 
     [Theory]
-    [InlineData(60, 78, 120, 78)]
-    [InlineData(120, 78, 120, 120)]
-    [InlineData(78, 78, 120, 78)]
-    [InlineData(60, 78, 0, 78)]
-    [InlineData(60, 78, 70, 70)]
-    [InlineData(60, 78, 50, 60)]
-    public void TargetCount_raises_to_the_need_and_never_lowers(int current, int needed, int max, int expected)
-        => Assert.Equal(expected, TlArgbSyncSizer.TargetCount(current, needed, max));
-
-    [Theory]
     [InlineData(new[] { 1, 3, 0, 0 }, 3, 78)]
     [InlineData(new[] { 0, 0, 0, 0 }, 1, 26)]
     [InlineData(new[] { 2, 2, 4, 1 }, 4, 104)]
@@ -122,19 +112,29 @@ public class TlArgbSyncSizerTests
         _clock = 0;
         var sizer = Sizer();
         Assert.True(Run(sizer, Sync(), [1, 3, 0, 0], Structure(60)).Raised);
-        Assert.False(Run(sizer, Sync(), [1, 3, 0, 0], Structure(60)).Raised);
-        Run(sizer, Sync(on: false), [1, 3, 0, 0], Structure(60));
+        Assert.False(Run(sizer, Sync(), [1, 3, 0, 0], Structure(78)).Raised);
+        Run(sizer, Sync(on: false), [1, 3, 0, 0], Structure(78));
         Assert.True(Run(sizer, Sync(), [1, 3, 0, 0], Structure(60)).Raised);
     }
 
     [Fact]
-    public void A_header_that_reached_the_target_clears_the_memo()
+    public void A_manual_lowering_after_the_target_was_reached_sticks_while_sync_stays_on()
     {
         _clock = 0;
         var sizer = Sizer();
         Assert.True(Run(sizer, Sync(), [1, 3, 0, 0], Structure(60)).Raised);
         Assert.False(Run(sizer, Sync(), [1, 3, 0, 0], Structure(78)).Raised);
-        Assert.True(Run(sizer, Sync(), [1, 3, 0, 0], Structure(60)).Raised);
+        _clock += TlArgbSyncSizer.RetryAfterMs * 4;
+        Assert.False(Run(sizer, Sync(), [1, 3, 0, 0], Structure(60)).Raised);
+    }
+
+    [Fact]
+    public void A_longer_chain_after_the_target_was_reached_raises_again()
+    {
+        _clock = 0;
+        var sizer = Sizer();
+        Assert.False(Run(sizer, Sync(), [3, 0, 0, 0], Structure(120, max: 0)).Raised);
+        Assert.True(Run(sizer, Sync(), [5, 0, 0, 0], Structure(120, max: 0)).Raised);
     }
 
     [Fact]
@@ -210,20 +210,16 @@ public class TlArgbSyncSizerTests
     }
 
     [Theory]
-    [InlineData(null, "openrgb-1", null, true)]
-    [InlineData(null, "gone", null, false)]
-    [InlineData(false, "gone", null, false)]
-    [InlineData(true, "gone", null, false)]
-    [InlineData(true, null, "gone", false)]
-    [InlineData(true, null, "openrgb-1", true)]
-    [InlineData(false, null, "gone", true)]
-    [InlineData(null, "", "gone", true)]
-    [InlineData(true, "", "gone", true)]
-    [InlineData(null, "gone", "gone", true)]
-    public void Source_validation_covers_storing_and_turning_sync_on(bool? sync, string? patch, string? stored, bool ok)
+    [InlineData("openrgb-1", null, true)]
+    [InlineData("gone", null, false)]
+    [InlineData(null, "gone", true)]
+    [InlineData(null, "openrgb-1", true)]
+    [InlineData("", "gone", true)]
+    [InlineData("gone", "gone", true)]
+    public void Only_a_source_the_request_sets_must_be_listed(string? patch, string? stored, bool ok)
     {
         var listed = new[] { new LianLiArgbSourceDto { Id = "openrgb-1", Name = "Header 1" } };
-        var error = DevicesRoutes.ValidateSyncSource(sync, patch, stored, () => listed);
+        var error = DevicesRoutes.ValidateSyncSource(patch, stored, () => listed);
         Assert.Equal(ok, error is null);
     }
 
