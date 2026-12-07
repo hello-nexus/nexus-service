@@ -31,6 +31,9 @@ internal static class RyujinWhiteProtocol
     /// <summary>Slot Nexus uses. The vendor app applies slot 0 at every start, so Nexus stays off it.</summary>
     public const int DefaultSlot = 1;
 
+    public const byte ModePlayStored = 0x10;
+    public const byte ModeSlideshow = 0x1F;
+
     /// <summary>Bytes of the display status a read returns and a write carries, report id included.</summary>
     public const int StatusLength = 16;
 
