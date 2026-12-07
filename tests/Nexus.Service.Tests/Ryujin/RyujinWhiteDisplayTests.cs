@@ -567,6 +567,23 @@ public class RyujinWhiteDisplayTests
 
         Assert.DoesNotContain("hid 72", link.Events.Select(e => e.Length > 6 ? e[..6] : e));
         Assert.True(link.Events.Count(e => e == "hid 5D") >= 2);
+        Assert.False(display.Erased);
+        Assert.True(display.LeftBuiltIn);
+    }
+
+    [Fact]
+    public void A_switch_whose_list_was_never_acknowledged_does_not_claim_the_screen_moved()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, PlayListReplies = 0 };
+        var log = new List<string>();
+        var display = Build(link, log);
+
+        var result = display.Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.False(result.Erased);
+        Assert.False(display.LeftBuiltIn);
+        Assert.DoesNotContain(log, l => l.Contains("stays on the built-in animation"));
     }
 
     [Fact]
@@ -592,6 +609,7 @@ public class RyujinWhiteDisplayTests
         Assert.False(RyujinCoolingWorker.ScreenOnBuiltInAfterFailedPlay(false, display));
         Assert.True(RyujinCoolingWorker.ShouldPlayStored(true, RyujinCoolingWorker.ModeDefault, "", "stored:1:x"));
         Assert.False(RyujinCoolingWorker.ShouldPlayStored(false, RyujinCoolingWorker.ModeDefault, "stored:1:x", "stored:1:x"));
+        Assert.False(RyujinCoolingWorker.ShouldPlayStored(false, RyujinCoolingWorker.ModeImage, "", "stored:1:x"));
     }
 
     [Fact]
@@ -805,8 +823,9 @@ public class RyujinWhiteDisplayTests
             await worker.StartAsync(CancellationToken.None);
             Assert.True(SpinWait.SpinUntil(() => hub.Firmware.Length > 0, 10000));
             firmware = hub.Firmware;
-            readBack = hub.ReadBackBrightness;
             Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Any(w => w[1] == 0x9A), 10000));
+            // The firmware is published before the on-screen brightness; the first poll comes after both.
+            readBack = hub.ReadBackBrightness;
             await worker.StopAsync(CancellationToken.None);
         }
         finally

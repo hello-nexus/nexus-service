@@ -104,7 +104,7 @@ internal static class RyujinWhiteProtocol
         return true;
     }
 
-    /// <summary>The reply to <c>EC D0</c>: <c>EC 50 00 01 30 &lt;mode&gt; &lt;arg&gt; &lt;arg&gt; 01</c>. The upload acts on it: a stored-slot or slideshow mode makes it switch the screen away before an erase, so the byte meanings are inferred from the vendor log and the customer's capture.</summary>
+    /// <summary>The reply to <c>EC D0</c>: <c>EC 50 00 01 30 &lt;mode&gt; &lt;arg&gt; &lt;arg&gt; 01</c>. The upload acts on it: a stored-slot or slideshow mode makes it move the screen off the slot before erasing; byte meanings are inferred.</summary>
     public static bool TryParseDisplayMode(ReadOnlySpan<byte> report, out byte mode, out byte arg1, out byte arg2)
     {
         mode = arg1 = arg2 = 0;
