@@ -509,6 +509,16 @@ public sealed class UpdateService : BackgroundService
     /// be started again mid-shutdown; the installer then copies files and fails on the write-protected
     /// volume and registry, and Inno's rollback finishes a half-done job.
     /// </summary>
+    /// <summary>Reports a user-triggered install that was held back by an OS shutdown. The marker is left pending, never attempted.</summary>
+    private void DeferredByShutdown(string version)
+    {
+        SetProgressFailed("The system is shutting down; the update will install on the next start.", version);
+        UpdateStatusState("ready");
+#if WINDOWS
+        try { TrayCommands.CloseUpdaterWindowAsync(_helperRegistry).ObserveFaults(); } catch { }
+#endif
+    }
+
     private static bool DeferForOsShutdown(string what)
     {
         if (!OsShutdownGuard.IsShuttingDown(UpdateDownloader.StagingDir, out var reason))
@@ -639,8 +649,15 @@ public sealed class UpdateService : BackgroundService
             else
             {
                 Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: automatic reinstall attempt {attempt} of {InstallIntegrityPolicy.MaxAttempts}");
-                if (ApplyPendingInstall(marker, s, ct))
+                var outcome = ApplyPendingInstall(marker, s, ct);
+                if (outcome == OtaLaunchResult.Launched)
                 {
+                    return false;
+                }
+                if (outcome == OtaLaunchResult.Deferred)
+                {
+                    // Nothing ran: the attempt is not spent, the marker is as it was, no damage is recorded.
+                    attempts.Refund(marker.Version);
                     return false;
                 }
                 Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: reinstall attempt {attempt} could not be launched");
@@ -727,13 +744,13 @@ public sealed class UpdateService : BackgroundService
     }
 #endif
 
-    private bool ApplyPendingInstall(StagedInstallMarker marker, NexusSettings s, CancellationToken ct)
+    private OtaLaunchResult ApplyPendingInstall(StagedInstallMarker marker, NexusSettings s, CancellationToken ct)
     {
         if (!CanApplyUpdates)
         {
             Console.Error.WriteLine($"[update] pending install of {marker.Version} skipped: this install cannot apply updates");
             StagedInstallMarkerStore.Delete();
-            return false;
+            return OtaLaunchResult.Failed;
         }
 
         try
@@ -745,13 +762,14 @@ public sealed class UpdateService : BackgroundService
             {
                 Console.Error.WriteLine($"[update] pending installer not found at {marker.InstallerPath}; skipping auto-apply");
                 StagedInstallMarkerStore.Delete();
-                return false;
+                return OtaLaunchResult.Failed;
             }
 
             // The marker.Sha256 was sourced from SHA256SUMS (required for the auto-stage
             // path); re-verify before launching to detect staged-file tampering.
             UpdateIntegrity.VerifyAsync(marker.InstallerPath, marker.Sha256, ct).GetAwaiter().GetResult();
 
+            var priorStatus = _status;
             var reopenDashboard = marker.ReopenDashboard || s.Update.UpdateMode == "always";
 
             // Flip to "attempted" before launching so a crash here is not retried.
@@ -790,7 +808,15 @@ public sealed class UpdateService : BackgroundService
 
 #if WINDOWS
             var launched = UpdateInstaller.LaunchViaSchtasks(marker.InstallerPath, marker.Version);
-            if (!launched)
+            if (launched == OtaLaunchResult.Deferred)
+            {
+                // A shutdown landed after the outer check: put the marker and status back as they were.
+                StagedInstallMarkerStore.Write(marker);
+                _status = priorStatus;
+                Console.Error.WriteLine($"[update] launch of {marker.Version} deferred to the next normal start: OS shutting down");
+                return OtaLaunchResult.Deferred;
+            }
+            if (launched != OtaLaunchResult.Launched)
             {
                 throw new InvalidOperationException("schtasks /Run did not succeed.");
             }
@@ -801,7 +827,7 @@ public sealed class UpdateService : BackgroundService
             // Don't self-stop: the installer's `net stop` owns the stop. If the
             // installer can't proceed, the service keeps running the old version
             // instead of being left dead.
-            return true;
+            return OtaLaunchResult.Launched;
         }
         catch (Exception ex)
         {
@@ -824,7 +850,7 @@ public sealed class UpdateService : BackgroundService
                 CanAutoInstall = true,
                 CanStage = true,
             };
-            return false;
+            return OtaLaunchResult.Failed;
         }
     }
 
@@ -1376,6 +1402,11 @@ public sealed class UpdateService : BackgroundService
             await UpdateIntegrity.VerifyAsync(installerPath, manifest.Sha256!, ct).ConfigureAwait(false);
 
 #if WINDOWS
+            if (DeferForOsShutdown($"install of {manifest.Version}"))
+            {
+                DeferredByShutdown(manifest.Version);
+                return;
+            }
             StagedInstallMarkerStore.Write(new StagedInstallMarker
             {
                 Version = manifest.Version,
@@ -1402,7 +1433,19 @@ public sealed class UpdateService : BackgroundService
             catch { /* non-critical; installer proceeds regardless */ }
 
             var launched = UpdateInstaller.LaunchViaSchtasks(installerPath, manifest.Version);
-            if (!launched)
+            if (launched == OtaLaunchResult.Deferred)
+            {
+                // A shutdown landed between the check and the launch: leave the install pending, not attempted.
+                StagedInstallMarkerStore.Write(StagedInstallMarkerStore.AsPending(StagedInstallMarkerStore.Read() ?? new StagedInstallMarker
+                {
+                    Version = manifest.Version,
+                    InstallerPath = installerPath,
+                    Sha256 = manifest.Sha256 ?? "",
+                }));
+                DeferredByShutdown(manifest.Version);
+                return;
+            }
+            if (launched != OtaLaunchResult.Launched)
             {
                 throw new InvalidOperationException("schtasks /Run did not succeed.");
             }
@@ -1529,6 +1572,11 @@ public sealed class UpdateService : BackgroundService
             }
 
 #if WINDOWS
+            if (DeferForOsShutdown($"install of {manifest.Version}"))
+            {
+                DeferredByShutdown(manifest.Version);
+                return;
+            }
             StagedInstallMarkerStore.Write(new StagedInstallMarker
             {
                 Version = manifest.Version,
@@ -1556,7 +1604,19 @@ public sealed class UpdateService : BackgroundService
             catch { /* non-critical; installer proceeds regardless */ }
 
             var launched = UpdateInstaller.LaunchViaSchtasks(installerPath, manifest.Version);
-            if (!launched)
+            if (launched == OtaLaunchResult.Deferred)
+            {
+                // A shutdown landed between the check and the launch: leave the install pending, not attempted.
+                StagedInstallMarkerStore.Write(StagedInstallMarkerStore.AsPending(StagedInstallMarkerStore.Read() ?? new StagedInstallMarker
+                {
+                    Version = manifest.Version,
+                    InstallerPath = installerPath,
+                    Sha256 = manifest.Sha256 ?? "",
+                }));
+                DeferredByShutdown(manifest.Version);
+                return;
+            }
+            if (launched != OtaLaunchResult.Launched)
             {
                 throw new InvalidOperationException("schtasks /Run did not succeed.");
             }

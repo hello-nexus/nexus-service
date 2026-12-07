@@ -1152,8 +1152,8 @@ end;
 // fail as read-only media) Inno rolls back by deleting only files that did NOT exist
 // before the install. A destination that existed when Inno reached it is logged with
 // utDeleteFile_ExistedBeforeInstall and is left in place (as the new version, Inno keeps
-// no backup). Deleting a destination here made Inno count it as new, so the rollback
-// removed the whole payload. Leaving unheld files alone is what makes a rollback survivable.
+// no backup). Rule: deleting a destination here makes Inno count it as new, so a rollback
+// would remove it; leaving an unheld file alone is what keeps it through a rollback.
 function IsHeldOrMapped(const Target: String): Boolean;
 var
   H, Attrs: Cardinal;

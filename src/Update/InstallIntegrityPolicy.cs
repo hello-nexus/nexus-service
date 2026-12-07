@@ -72,6 +72,27 @@ public sealed class InstallAttemptStore
         return Get(version) == next;
     }
 
+    /// <summary>Gives back an attempt that was counted but never launched (a launch deferred by an OS shutdown).</summary>
+    public void Refund(string version)
+    {
+        var current = Get(version);
+        if (current <= 1)
+        {
+            Clear();
+            return;
+        }
+        try
+        {
+            File.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(
+                new InstallAttemptRecord { Version = version, Attempts = current - 1 },
+                AppJsonContext.Default.InstallAttemptRecord));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[install-integrity] attempt counter refund failed: {ex.Message}");
+        }
+    }
+
     public void Clear()
     {
         try { File.Delete(_path); } catch { }

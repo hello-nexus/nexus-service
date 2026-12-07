@@ -238,9 +238,12 @@ internal static class WindowsServiceHost
             case SERVICE_CONTROL_PRESHUTDOWN:
             case SERVICE_CONTROL_SHUTDOWN:
                 HostShutdown.IsOsShutdown = true;
-                // A service started again later in this same shutdown reads this to hold off the OTA installer.
+                ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
+                try { s_cts?.Cancel(); } catch { }
+                // After the cancel, so this disk write never delays the teardown's lights-off race. A
+                // service started again later in this same shutdown reads it to hold off the OTA installer.
                 OsShutdownGuard.Record(Nexus.Service.Update.UpdateDownloader.StagingDir);
-                goto case SERVICE_CONTROL_STOP;
+                return NO_ERROR;
             case SERVICE_CONTROL_STOP:
                 ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
                 try { s_cts?.Cancel(); } catch { }

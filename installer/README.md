@@ -388,18 +388,30 @@ Snapshot the VM first. After each case read `%ProgramData%\Nexus\logs\nexus-serv
    succeed and `install-attempts.json` to clear. Confirm no rollback ever lists `wwwroot\index.html`.
 4. Shutdown during OTA (the customer case): stage the installer with a pending marker, then run
    `shutdown /s /t 0` and boot again. Expect no `ota-install-*.log` created during the shutdown, a
-   service log line `[update] deferring install of <ver> to the next normal start: ...`, the marker
-   still pending afterwards, and the install applying on the next normal start. Repeat with
-   `shutdown /r /t 0`, and with a start forced during the shutdown (`sc start NexusService` from a
-   scheduled task at shutdown) to exercise the recorded-signal path
-   (`%ProgramData%\Nexus\updates\os-shutdown.json`).
+   service log line `[update] deferring install of <ver> to the next normal start: ...` if the
+   update path ran during the shutdown at all, the marker still pending afterwards, and the install
+   applying on the next normal start. Repeat with `shutdown /r /t 0`. To force a service start in
+   the middle of the shutdown (the recorded-signal path, `%ProgramData%\Nexus\updates\os-shutdown.json`),
+   register a scheduled task as SYSTEM with an event trigger on the System log, event id 1074
+   (the shutdown-initiated event), whose action is `sc start NexusService`; the service stopped
+   by the shutdown is started again if the SCM still accepts the start; if it refuses (shutdown already past that point), note the timing and use the GPO route. A computer-startup
+   GPO shutdown script that runs `sc start NexusService` is an alternative. Also run the
+   race: stage, `shutdown /s /t 0` at the same moment the service starts the install
+   (`POST /update/start` from a script right before), and expect a deferred launch that leaves
+   the marker `pending` and the status ready, never `attempted`.
 5. Retry deferral: kill an install (case 2), then shut down before the service restarts the
    installer. Expect the retry deferred with no attempt spent (`install-attempts.json` unchanged).
 6. Exhaustion: kill the installer on every attempt; after attempt 2 expect `giving up`,
    `installDamaged:true`, the tray item and one toast, and no third attempt after another reboot.
    Then install by hand and confirm the damage state clears on the next start.
-7. Fast Startup on: shut down with a pending marker and press power again within five minutes;
-   the first start may defer once (record inside the window) and must apply on the following one.
+7. Fast Startup (observation, no assumed outcome): with Fast Startup on, stage a pending marker,
+   shut down normally and power on again at once. Record what actually happens rather than
+   expecting a result: whether `os-shutdown.json` was written (session 0 may be hibernated and
+   get no preshutdown control), whether `ApplyPendingOnStartup` runs after the resume at all or
+   the service simply resumes, and whether the pending install is applied. `Environment.TickCount64`
+   includes hibernate time, so the same-boot test in `OsShutdownGuard` compares wall clock and
+   uptime deltas; log both values from a diagnostic build if the record looks wrongly honored.
+   Whatever happens, an install must never start while the volume is going read-only.
 8. Regression: locked-file case (a loaded DLL), a build with no manifest, a `wwwroot-dev` layout,
    a stale manifest from a direct publish.
 

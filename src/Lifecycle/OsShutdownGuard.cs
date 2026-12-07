@@ -29,8 +29,7 @@ public static class OsShutdownGuard
 {
     public const string FileName = "os-shutdown.json";
 
-    /// <summary>How long after a shutdown signal a start still counts as part of it. A shutdown ends in
-    /// seconds to a minute or two; this only bounds how long a stale record can defer an update.</summary>
+    /// <summary>How long after a shutdown signal a start still counts as part of it. It bounds how long a stale record can defer an update.</summary>
     public static readonly TimeSpan Window = TimeSpan.FromMinutes(5);
 
     // Wall-clock elapsed and uptime elapsed agree within this when both timestamps are from one boot.
@@ -39,7 +38,8 @@ public static class OsShutdownGuard
     /// <summary>True when <paramref name="record"/> was written within <paramref name="window"/> by the boot that is now running.</summary>
     public static bool IsInsideShutdown(OsShutdownRecord? record, DateTime nowUtc, long uptimeMs, TimeSpan window)
     {
-        if (record is null)
+        // A corrupt record must fail open (no deferral), not throw out of the caller.
+        if (record is null || record.UtcTicks < DateTime.MinValue.Ticks || record.UtcTicks > DateTime.MaxValue.Ticks)
         {
             return false;
         }

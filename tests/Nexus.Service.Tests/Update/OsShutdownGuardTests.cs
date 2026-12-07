@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Update;
 using Xunit;
 
 namespace Nexus.Service.Tests.Update;
@@ -26,7 +27,6 @@ public sealed class OsShutdownGuardTests : IDisposable
     [Fact]
     public void A_start_seconds_after_the_signal_in_the_same_boot_is_inside_the_shutdown()
     {
-        // The customer's timeline: signal at 22:57:44, service started again at 22:58:16 (32 s later).
         var record = RecordAt(uptimeMs: 3_600_000);
         Assert.True(OsShutdownGuard.IsInsideShutdown(record, Signal.AddSeconds(32), 3_600_000 + 32_000, Window));
     }
@@ -48,7 +48,6 @@ public sealed class OsShutdownGuardTests : IDisposable
     [Fact]
     public void A_new_boot_is_not_inside_the_old_shutdown()
     {
-        // Uptime went backwards: the machine rebooted after the signal.
         var record = RecordAt(3_600_000);
         Assert.False(OsShutdownGuard.IsInsideShutdown(record, Signal.AddSeconds(40), 25_000, Window));
     }
@@ -56,7 +55,6 @@ public sealed class OsShutdownGuardTests : IDisposable
     [Fact]
     public void A_new_boot_with_a_larger_uptime_is_told_apart_by_the_wall_clock_mismatch()
     {
-        // Signal at uptime 20 s; 40 s of wall time later a different boot reads 30 s of uptime, so only 10 s of uptime passed.
         var record = RecordAt(20_000);
         Assert.False(OsShutdownGuard.IsInsideShutdown(record, Signal.AddSeconds(60), 30_000, Window));
     }
@@ -98,5 +96,53 @@ public sealed class OsShutdownGuardTests : IDisposable
     public void ReportsStopped_never_leaves_a_restart_armed_during_an_os_shutdown(int exitCode, bool osShutdown, bool expected)
     {
         Assert.Equal(expected, HostShutdown.ReportsStopped(exitCode, osShutdown));
+    }
+
+    [Theory]
+    [InlineData(long.MaxValue)]
+    [InlineData(long.MinValue)]
+    [InlineData(-1L)]
+    public void A_record_with_out_of_range_ticks_fails_open(long ticks)
+    {
+        var record = new OsShutdownRecord { UtcTicks = ticks, UptimeMs = 1_000 };
+        Assert.False(OsShutdownGuard.IsInsideShutdown(record, Signal, 1_000, Window));
+    }
+
+    [Fact]
+    public void A_deferred_launch_leaves_the_same_install_pending()
+    {
+        var attempted = new StagedInstallMarker
+        {
+            Version = "3.1.14",
+            InstallerPath = "C:\\staging\\Nexus-Setup-v3.1.14.exe",
+            Sha256 = "abc",
+            State = StagedInstallMarkerStore.StateAttempted,
+            ReopenDashboard = true,
+            ExactVersion = true,
+        };
+
+        var pending = StagedInstallMarkerStore.AsPending(attempted);
+
+        Assert.Equal(StagedInstallMarkerStore.StatePending, pending.State);
+        Assert.Equal(attempted.Version, pending.Version);
+        Assert.Equal(attempted.InstallerPath, pending.InstallerPath);
+        Assert.Equal(attempted.Sha256, pending.Sha256);
+        Assert.True(pending.ReopenDashboard);
+        Assert.True(pending.ExactVersion);
+    }
+
+    [Fact]
+    public void A_deferred_retry_gives_the_attempt_back()
+    {
+        var store = new InstallAttemptStore(_dir);
+        Assert.True(store.TryIncrement("3.1.14", out _));
+        Assert.True(store.TryIncrement("3.1.14", out var two));
+        Assert.Equal(2, two);
+
+        store.Refund("3.1.14");
+        Assert.Equal(1, store.Get("3.1.14"));
+
+        store.Refund("3.1.14");
+        Assert.Equal(0, store.Get("3.1.14"));
     }
 }
