@@ -30,6 +30,7 @@ public sealed class DeckDeviceSettingTests : IDisposable
     {
         public string Family => "fake";
         public bool Present { get; set; } = true;
+        public bool SlowApply { get; set; }
         public Dictionary<string, string> Values { get; } = new()
         {
             ["brightness"] = "40", ["screen"] = "true", ["mode"] = "Static",
@@ -52,11 +53,18 @@ public sealed class DeckDeviceSettingTests : IDisposable
             },
         };
 
-        public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
+        public async Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
         {
-            Applied.Add((field, value));
-            Values[field] = value;
-            return Task.FromResult<string?>(null);
+            if (SlowApply)
+            {
+                await Task.Delay(5, ct);
+            }
+            lock (Applied)
+            {
+                Applied.Add((field, value));
+                Values[field] = value;
+            }
+            return null;
         }
     }
 
@@ -107,6 +115,28 @@ public sealed class DeckDeviceSettingTests : IDisposable
         var a = new StatefulAdapter();
         Assert.Null(await Run(a, Act("step", "brightness", value: step)));
         Assert.Equal(("brightness", expected), Assert.Single(a.Applied));
+    }
+
+    [Fact]
+    public async Task Concurrent_steps_on_one_field_all_land()
+    {
+        var a = new StatefulAdapter { SlowApply = true };
+        a.Values["brightness"] = "10";
+        var service = new DeviceSettingsService(new[] { a }, new MultiplexHub());
+        await Task.WhenAll(Enumerable.Range(0, 20).Select(_ =>
+            Task.Run(() => DeckDeviceSetting.RunAsync(service, Act("step", "brightness", value: 3), CancellationToken.None))));
+        Assert.Equal("70", a.Values["brightness"]);
+        Assert.Equal(20, a.Applied.Count);
+    }
+
+    [Fact]
+    public async Task Concurrent_toggles_on_one_field_alternate_and_end_where_the_count_says()
+    {
+        var a = new StatefulAdapter { SlowApply = true };
+        var service = new DeviceSettingsService(new[] { a }, new MultiplexHub());
+        await Task.WhenAll(Enumerable.Range(0, 9).Select(_ =>
+            Task.Run(() => DeckDeviceSetting.RunAsync(service, Act("toggle", "screen"), CancellationToken.None))));
+        Assert.Equal("false", a.Values["screen"]);
     }
 
     [Fact]
@@ -164,6 +194,8 @@ public sealed class DeckDeviceSettingTests : IDisposable
         {
             Pages = { new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "nexus", NexusAction = Act("toggle", "screen") } } } } },
         };
+        Assert.Single(DeckLayoutPolicy.PrivilegedActions(config));
+        config.Pages[0].Slots[0].Action!.NexusAction = new DeckNexusAction { Op = "tryxSource", Mode = "gallery" };
         Assert.Single(DeckLayoutPolicy.PrivilegedActions(config));
         config.Pages[0].Slots[0].Action!.NexusAction = new DeckNexusAction { Op = "lightingPreset", PresetId = "p" };
         Assert.Empty(DeckLayoutPolicy.PrivilegedActions(config));

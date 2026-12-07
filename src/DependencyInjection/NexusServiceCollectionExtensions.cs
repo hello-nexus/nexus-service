@@ -1137,11 +1137,13 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Audio.AudioFilePlayer>();
         services.AddSingleton<Nexus.Service.Audio.AudioMixerService>();
         services.AddSingleton<Nexus.Service.Activity.VolumeTargetResolver>();
+        // The Deck's device setting key and the device settings routes write through the
+        // adapter registry (the IDeviceSettingsAdapter singletons AddNexusMcp registers); the
+        // MCP tools keep their own instance so their consent filter stays on their path only.
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>();
         // Explicit factory, not convention: RgbBridge is registered on the
         // desktop platforms only, so the executor's layout-preset branch has to
         // resolve it optionally the way AppPresetSwitcher and the route do.
-        // Shared with the MCP device-settings tools: the adapters (registered with them) are resolved lazily as a list.
-        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>();
         services.AddSingleton(sp => new Nexus.Service.Deck.DeckActionExecutor(
             sp.GetRequiredService<Nexus.Service.Actions.SystemActions>(),
             sp.GetRequiredService<ILightingDeviceProvider>(),

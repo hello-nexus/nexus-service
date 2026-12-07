@@ -24,10 +24,12 @@ public static partial class DevicesRoutes
         app.MapPost("/devices/settings/{deviceId}/{field}", async (
             string deviceId, string field, DeviceSettingWriteRequest body, DeviceSettingsService settings, CancellationToken ct) =>
         {
-            var (target, error) = await settings.ResolveAsync(deviceId, ct);
+            var (target, failure, error) = await settings.ResolveAsync(deviceId, ct);
             if (target is null)
             {
-                return DeviceFail(StatusCodes.Status404NotFound, error!);
+                return DeviceFail(
+                    failure == DeviceSettingsService.ResolveFailure.Unavailable ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status404NotFound,
+                    error!);
             }
 
             var spec = DeviceSettingsService.FindField(target.Device, field);
@@ -42,10 +44,10 @@ public static partial class DevicesRoutes
                 return DeviceFail(StatusCodes.Status400BadRequest, problem);
             }
 
-            var failure = await settings.ApplyAsync(target, spec.Name, canonical, ct);
-            return failure is null
+            var applyError = await settings.ApplyAsync(target, spec.Name, canonical, ct);
+            return applyError is null
                 ? Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse)
-                : DeviceFail(StatusCodes.Status502BadGateway, failure);
+                : DeviceFail(StatusCodes.Status502BadGateway, applyError);
         });
     }
 }

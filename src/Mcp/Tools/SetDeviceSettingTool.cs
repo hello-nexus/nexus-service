@@ -56,10 +56,12 @@ public sealed class SetDeviceSettingTool : IMcpTool
             return McpToolExecutionResult.Error("'device', 'field' and 'value' are required.");
         }
 
-        var (target, resolveError) = await _settings.ResolveAsync(deviceId, ct);
+        var (target, failure, resolveError) = await _settings.ResolveAsync(deviceId, ct);
         if (target is null)
         {
-            return McpToolExecutionResult.Error(resolveError!);
+            return McpToolExecutionResult.Error(failure == DeviceSettingsService.ResolveFailure.Unavailable
+                ? $"{resolveError} Retry, or call list_device_settings."
+                : $"{resolveError} Call list_device_settings for the connected devices and their ids.");
         }
 
         var device = target.Device;

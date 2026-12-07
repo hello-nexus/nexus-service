@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
@@ -16,6 +17,11 @@ namespace Nexus.Service.Deck;
 /// </summary>
 internal static class DeckDeviceSetting
 {
+    // Key presses run concurrently, and toggle and step read the field before writing it, so two quick presses
+    // on one field would both start from the same value. One gate per device field; the key set is bounded by
+    // the devices and fields the registry describes.
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> FieldGates = new(StringComparer.Ordinal);
+
     /// <summary>Null on success, else why nothing was written.</summary>
     public static async Task<string?> RunAsync(DeviceSettingsService service, DeckNexusAction na, CancellationToken ct)
     {
@@ -24,13 +30,27 @@ internal static class DeckDeviceSetting
             return "Device setting key has no device or setting chosen.";
         }
 
-        var (target, error) = await service.ResolveAsync(na.DeviceId, ct);
+        var gate = FieldGates.GetOrAdd($"{na.DeviceId}\u0000{na.SettingId.ToLowerInvariant()}", _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await RunLockedAsync(service, na, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static async Task<string?> RunLockedAsync(DeviceSettingsService service, DeckNexusAction na, CancellationToken ct)
+    {
+        var (target, _, error) = await service.ResolveAsync(na.DeviceId!, ct);
         if (target is null)
         {
             return error;
         }
 
-        var spec = DeviceSettingsService.FindField(target.Device, na.SettingId);
+        var spec = DeviceSettingsService.FindField(target.Device, na.SettingId!);
         if (spec is null)
         {
             return $"'{target.Device.Name}' has no setting '{na.SettingId}'.";

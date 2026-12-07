@@ -17,6 +17,9 @@ namespace Nexus.Service.Mcp.DeviceSettings;
 /// </summary>
 public sealed class DeviceSettingsService
 {
+    /// <summary>Why a device could not be resolved: no present device has the id, or its family did not answer in time.</summary>
+    public enum ResolveFailure { None, NotFound, Unavailable }
+
     /// <summary>The adapter that owns a device and its current description.</summary>
     public sealed record Target(IDeviceSettingsAdapter Owner, McpDeviceSettingsDevice Device);
 
@@ -54,8 +57,8 @@ public sealed class DeviceSettingsService
     }
 
     /// <summary>Picks the owning adapter for <paramref name="deviceId"/> and describes the device.
-    /// Returns an error line (never throws) when no present device has that id.</summary>
-    public async Task<(Target? Target, string? Error)> ResolveAsync(string deviceId, CancellationToken ct)
+    /// Returns a neutral error line (never throws) when no present device has that id; each caller adds its own guidance.</summary>
+    public async Task<(Target? Target, ResolveFailure Failure, string? Error)> ResolveAsync(string deviceId, CancellationToken ct)
     {
         IDeviceSettingsAdapter? owner = null;
         var unavailable = new List<string>();
@@ -75,26 +78,25 @@ public sealed class DeviceSettingsService
 
         if (owner is null && unavailable.Count > 0)
         {
-            return (null, $"'{deviceId}' could not be checked ({string.Join("; ", unavailable)}). Retry, or call list_device_settings.");
+            return (null, ResolveFailure.Unavailable, $"'{deviceId}' could not be checked ({string.Join("; ", unavailable)}).");
         }
 
         if (owner is null)
         {
-            return (null, NoDevice(deviceId));
+            return (null, ResolveFailure.NotFound, NoDevice(deviceId));
         }
 
         var (described, describeError) = await DeviceSettingsAdapterCalls.RunAsync(owner, owner.Describe, ct);
         if (describeError is not null)
         {
-            return (null, $"Could not read '{deviceId}': {describeError}.");
+            return (null, ResolveFailure.Unavailable, $"Could not read '{deviceId}': {describeError}.");
         }
 
         var device = described!.FirstOrDefault(d => string.Equals(d.Id, deviceId, StringComparison.Ordinal));
-        return device is null ? (null, NoDevice(deviceId)) : (new Target(owner, device), null);
+        return device is null ? (null, ResolveFailure.NotFound, NoDevice(deviceId)) : (new Target(owner, device), ResolveFailure.None, null);
     }
 
-    private static string NoDevice(string deviceId) =>
-        $"No settable device '{deviceId}'. Call list_device_settings for the connected devices and their ids.";
+    private static string NoDevice(string deviceId) => $"No settable device '{deviceId}'.";
 
     /// <summary>Writes one already-canonical value through the family's dashboard write path and pings the
     /// pages that listen for a topic. Null on success, else the error text.</summary>

@@ -50,6 +50,26 @@ public class NexusServiceCollectionExtensionsTests
     }
 
     [Fact]
+    public async System.Threading.Tasks.Task Deck_executor_and_device_settings_resolve_with_the_real_adapter_graph()
+    {
+        // The executor's device setting key takes its adapters from the registrations AddNexusMcp makes,
+        // which Build() leaves out, so a rename or a missing dependency there would only show in the full host.
+        var services = new ServiceCollection();
+        services
+            .AddNexusCore().AddNexusSensors().AddNexusCooling().AddNexusBenchmarks().AddNexusLighting()
+            .AddNexusDevices().AddNexusPeripherals().AddNexusActivity().AddNexusNetwork().AddNexusLifecycle()
+            .AddNexusWeather().AddNexusPanel(servicePort: 9400).AddNexusLinuxDBus().AddNexusHelper().AddNexusMcp();
+        services.AddLogging();
+        services.AddHttpClient();
+        await using var sp = services.BuildServiceProvider();
+
+        var adapters = sp.GetServices<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>().Select(x => x.Family).OrderBy(x => x).ToList();
+        Assert.Equal(new[] { "cnvs", "display", "keeb", "lighting-device", "logitech-speaker", "qseries", "tryx" }, adapters);
+        Assert.NotNull(sp.GetRequiredService<Nexus.Service.Deck.IDeckActionExecutor>());
+        Assert.NotNull(sp.GetRequiredService<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>());
+    }
+
+    [Fact]
     public void Core_resolves_token_and_config_store()
     {
         var sp = Build();

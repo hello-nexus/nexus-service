@@ -2229,18 +2229,11 @@ public sealed class TryxPanoramaHub : IDisposable
                 : clips.Count > 0 ? clips[0] : "";
             return name.Length > 0 && SelectCustomMedia(name);
         }
-        var presets = Nexus.Service.Routes.TryxRoutes.ResolveAvailablePresets(AvailableMediaIds);
-        string? presetId = null;
-        if (!string.IsNullOrEmpty(itemId) && TryxThumbnailCache.IsSafeDeviceName(itemId))
-        {
-            presetId = itemId;
-        }
-        else
-        {
-            var remembered = !State.CurrentMediaIsCustom && State.CurrentMedia.Length > 0 ? State.CurrentMedia : _lastPresetMedia;
-            presetId = presets.FirstOrDefault(p => TryxRkProtocol.PresetMediaFile(p.Id) == remembered)?.Id
-                ?? presets.FirstOrDefault()?.Id;
-        }
+        var presets = TryxPresetCatalog.Resolve(AvailableMediaIds);
+        var remembered = !State.CurrentMediaIsCustom && State.CurrentMedia.Length > 0 ? State.CurrentMedia : _lastPresetMedia;
+        var presetId = presets.FirstOrDefault(p => p.Id == itemId).Id
+            ?? presets.FirstOrDefault(p => TryxRkProtocol.PresetMediaFile(p.Id) == remembered).Id
+            ?? presets.FirstOrDefault().Id;
         return presetId is not null && SetPreset(TryxRkProtocol.PresetMediaFile(presetId));
     }
 

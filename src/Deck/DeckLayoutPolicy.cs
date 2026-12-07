@@ -24,9 +24,10 @@ public static class DeckLayoutPolicy
         "openFile", "openFolder", "hotkey", "hotkeySwitch", "text", "playAudio",
     };
 
-    // A nexus action is privileged by its op, not its type: writing a device's own settings has no panel-safe route.
+    // A nexus action is privileged by its op, not its type: writing a device's own settings has no panel-safe route,
+    // and the Tryx source key runs through the service dispatch so it can remember the last clip and preset.
     private static bool IsPrivilegedNexusOp(DeckAction action) =>
-        action.Type == "nexus" && action.NexusAction?.Op == "deviceSetting";
+        action.Type == "nexus" && action.NexusAction?.Op is "deviceSetting" or "tryxSource";
 
     private static bool IsPrivilegedLaunchApp(DeckAction action, Func<string, bool>? isListed) =>
         action.Type == "launchApp" &&

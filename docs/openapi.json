@@ -4942,6 +4942,58 @@
         }
       }
     },
+    "/devices/settings": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/devices/settings/{deviceId}/{field}": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "field",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceSettingWriteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/devices/lighting-devices/all": {
       "get": {
         "tags": [
@@ -9800,6 +9852,28 @@
         }
       }
     },
+    "/deck/nexus-action": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeckNexusAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/hotkeys": {
       "get": {
         "tags": [
@@ -14037,14 +14111,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SharingResponse"
-                }
-              }
-            }
+            "description": "OK"
           }
         }
       }
@@ -14131,6 +14198,40 @@
           },
           {
             "name": "category",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/system/load-problems": {
+      "get": {
+        "tags": [
+          "Nexus"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/system/load-problems/{id}": {
+      "delete": {
+        "tags": [
+          "Nexus"
+        ],
+        "parameters": [
+          {
+            "name": "id",
             "in": "path",
             "required": true,
             "schema": {
@@ -18311,6 +18412,28 @@
         }
       }
     },
+    "/cloud/sync/library-decision": {
+      "post": {
+        "tags": [
+          "Nexus"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloudLibraryDecisionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/cloud/sync/resolve": {
       "post": {
         "tags": [
@@ -19930,6 +20053,33 @@
             ],
             "format": "int32"
           },
+          "viewportW": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "viewportH": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "dpr": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
           "totalWsMB": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
             "type": [
@@ -19993,6 +20143,17 @@
           },
           "includeAppData": {
             "type": "boolean"
+          }
+        }
+      },
+      "CloudLibraryDecisionBody": {
+        "type": "object",
+        "properties": {
+          "keep": {
+            "type": "boolean"
+          },
+          "accountId": {
+            "type": "string"
           }
         }
       },
@@ -20746,6 +20907,77 @@
       },
       "DeckAction": { },
       "DeckConfig": { },
+      "DeckNexusAction": {
+        "type": "object",
+        "properties": {
+          "op": {
+            "type": "string"
+          },
+          "mode": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "effect": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "presetId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "profile": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "value": {
+            "pattern": "^-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?$",
+            "type": [
+              "null",
+              "number",
+              "string"
+            ],
+            "format": "double"
+          },
+          "deviceId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "item": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "settingId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "on": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "orientation": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "DeepCoolMystiqueSensorDto": {
         "type": "object",
         "properties": {
@@ -21169,6 +21401,14 @@
               "string"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "DeviceSettingWriteRequest": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "$ref": "#/components/schemas/JsonElement"
           }
         }
       },
@@ -26365,6 +26605,21 @@
           },
           "activeId": {
             "type": "string"
+          },
+          "libraryDecisionAccountId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "libraryRestorePending": {
+            "type": "boolean"
+          },
+          "forAccountId": {
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "assignments": {
             "type": [
@@ -32061,46 +32316,6 @@
               "string"
             ],
             "format": "float"
-          }
-        }
-      },
-      "SharingResponse": {
-        "type": "object",
-        "properties": {
-          "primaryProfileId": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "sharedCategories": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "allCategories": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "counts": {
-            "type": "object",
-            "additionalProperties": {
-              "pattern": "^-?(?:0|[1-9]\\d*)$",
-              "type": [
-                "integer",
-                "string"
-              ],
-              "format": "int32"
-            }
-          },
-          "error": {
-            "type": "boolean"
-          },
-          "msg": {
-            "type": "string"
           }
         }
       },

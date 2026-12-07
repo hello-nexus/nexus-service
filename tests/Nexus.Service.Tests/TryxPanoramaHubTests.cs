@@ -915,6 +915,19 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void ApplyDeckSource_presets_with_an_unknown_id_falls_back_to_the_one_on_screen_then_the_first()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4");
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile("default_03"));
+        Assert.True(hub.ApplyDeckSource("presets", "default_99"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), hub.State.CurrentMedia);
+
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", "../escape"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), hub.State.CurrentMedia);
+    }
+
+    [Fact]
     public void ApplyDeckSource_toggle_flips_between_gallery_and_presets()
     {
         var (hub, _) = ConnectedDeckHub("a.mp4");

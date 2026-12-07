@@ -623,6 +623,20 @@ public static class DeckRoutes
             await activator.ActivateAsync(entry).ConfigureAwait(false);
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         }).AllowPanel();
+
+        // The desktop dashboard's own Deck widget has no panel record to dispatch through, so its press of one of
+        // these ops runs here, in the same executor a physical key uses. Desktop token only: a panel session
+        // reaches the same ops through /panel/deck/dispatch against its stored layout.
+        app.MapPost("/deck/nexus-action", async (DeckNexusAction body, IDeckActionExecutor executor, CancellationToken ct) =>
+        {
+            if (body.Op is not ("deviceSetting" or "tryxSource"))
+            {
+                return Results.Json(ApiResponse.Fail("op not supported here"), AppJsonContext.Default.ApiResponse, statusCode: 400);
+            }
+            await executor.ExecuteAsync(
+                new DeckAction { Type = "nexus", NexusAction = body }, "desktop", 0, "desktop:nexus-action", ct).ConfigureAwait(false);
+            return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
+        });
     }
 
     private static void BroadcastRecentsChanged(MultiplexHub hub, RecentAppsState state)
