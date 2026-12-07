@@ -173,14 +173,14 @@ internal static class TrayBootstrap
         // Interactive run: the tray lives in this process, so the snapshot goes straight to it.
         var interactiveBatteryStore = app.Services.GetRequiredService<Nexus.Service.Peripherals.Battery.PeripheralBatteryStore>();
         IReadOnlyList<Nexus.Service.Peripherals.Battery.TrayBatteryRow> interactiveBatteries = new List<Nexus.Service.Peripherals.Battery.TrayBatteryRow>();
-        TrayIcon.ConfigureBatteries(() => interactiveBatteries);
+        TrayIcon.ConfigureBatteries(() => System.Threading.Volatile.Read(ref interactiveBatteries));
         var interactiveBatteryPublisher = new Nexus.Service.Peripherals.Battery.TrayBatteryPublisher(
             () => Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.Build(
                 interactiveBatteryStore.Readings(),
                 Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(store)),
             payload =>
             {
-                interactiveBatteries = payload.Rows;
+                System.Threading.Volatile.Write(ref interactiveBatteries, payload.Rows);
                 TrayIcon.SetBatteryTip(Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.Tooltip(payload.Rows));
                 return Task.CompletedTask;
             });
