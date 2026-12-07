@@ -169,9 +169,19 @@ internal static class MacAppBootstrap
         var idleDim = app.Services.GetService<Nexus.Service.Lighting.IdleDim.IdleDimController>();
         idleDim?.Watch = new MacIdleDimWatch(idleDim);
 
+        string? shownLanguage = store.Load().Theme.Language;
         store.OnChanged += () =>
         {
             try { MacStatusBar.SetVisible(store.Load().Monitoring.ShowMacStatusBarIcon); }
+            catch { /* best-effort */ }
+            try
+            {
+                var language = store.Load().Theme.Language;
+                if (!string.Equals(System.Threading.Interlocked.Exchange(ref shownLanguage, language), language, StringComparison.Ordinal))
+                {
+                    MacStatusBar.RefreshMenuLanguage();
+                }
+            }
             catch { /* best-effort */ }
         };
 

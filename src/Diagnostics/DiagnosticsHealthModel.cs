@@ -363,7 +363,7 @@ public sealed class DiagnosticsHealthModel
         foreach (var drive in smart.Drives)
         {
             var reasons = drive.DetailedReasons
-                .Select(r => new HealthComponentReason(r.Code, MapReasonSeverity(r.Severity), r.Summary, r.Detail))
+                .Select(r => new HealthComponentReason(r.Code, MapReasonSeverity(r.Severity), r.Summary, r.Detail, r.Params))
                 .ToList();
             var status = MapDriveStatus(drive.Status);
             // A drive that reports no SMART (USB bridge, RAID-hidden) explains

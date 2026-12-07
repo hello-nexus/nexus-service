@@ -259,6 +259,27 @@ public sealed class DiagnosticsAlertService : BackgroundService
                 return ServiceText.Get("diag.noSmartSource", component.Name);
             case "gpu.thermalThrottle":
                 return ServiceText.Get("diag.gpuThrottle");
+            case "smart.reallocated" or "smart.uncorrectable" or "smart.commandTimeout" or "smart.pendingSectors" or "smart.offlineUncorrectable"
+                when Param("count") is { } smartCount:
+                return ServiceText.Get(reason.Code, smartCount);
+            case "smart.vendorHealth":
+                return Param("kind") switch
+                {
+                    "attribute" when Param("name") is { } attribute => ServiceText.Get("smart.vendorAttr", attribute),
+                    "predicts" => ServiceText.Get("smart.vendorPredicts"),
+                    "summary" => ServiceText.Get("smart.vendorSummary"),
+                    _ => reason.Summary,
+                };
+            case "nvme.criticalWarning":
+                return ServiceText.Get("nvme.criticalWarning");
+            case "nvme.spareLow":
+                return ServiceText.Get("nvme.spareLow");
+            case "nvme.wearHigh":
+                return ServiceText.Get(reason.Severity == HealthStatuses.Act ? "nvme.wearAct" : "nvme.wearWatch");
+            case "nvme.mediaErrors" when Param("count") is { } mediaErrors:
+                return ServiceText.Get("nvme.mediaErrors", mediaErrors);
+            case "storage.notResponding":
+                return ServiceText.Get("storage.notResponding", Param("name") ?? ServiceText.Get("storage.thisDrive"));
             case "memory.testFailed":
                 return ServiceText.Get("diag.memTestFailed");
             case "system.pnpProblems" when Param("count") is { } count:

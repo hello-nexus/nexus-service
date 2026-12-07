@@ -178,6 +178,53 @@ public class ServiceTextTests
     }
 
     [Fact]
+    public void Updater_splash_lines_fit_the_window()
+    {
+        // The splash is 330 px wide and draws each line on one row.
+        foreach (var locale in WebLocales)
+        {
+            Assert.True(ServiceText.For(locale, "splash.title").Length <= 30, $"{locale} splash.title");
+            Assert.True(ServiceText.For(locale, "splash.note").Length <= 50, $"{locale} splash.note");
+        }
+    }
+
+    [Fact]
+    public void Smart_findings_in_notices_follow_the_language()
+    {
+        var drive = new HealthComponent { Id = "d1", Kind = "storage", Name = "Samsung 980", Status = HealthStatuses.Watch };
+        HealthComponentReason R(string code, string severity, Dictionary<string, string>? p = null) => new(code, severity, "English summary", "d", p);
+        using (ServiceText.WithLanguage("pt-BR"))
+        {
+            Assert.Equal("Setores realocados: 12", DiagnosticsAlertService.NoticeText(drive, R("smart.reallocated", HealthStatuses.Watch, new() { ["count"] = "12" })));
+            Assert.Equal("Setores pendentes: 3", DiagnosticsAlertService.NoticeText(drive, R("smart.pendingSectors", HealthStatuses.Act, new() { ["count"] = "3" })));
+            Assert.Equal("O firmware da unidade prev\u00ea uma falha iminente", DiagnosticsAlertService.NoticeText(drive, R("smart.vendorHealth", HealthStatuses.Act, new() { ["kind"] = "predicts" })));
+            Assert.Equal("Temperature est\u00e1 no limite do fabricante ou abaixo dele", DiagnosticsAlertService.NoticeText(drive, R("smart.vendorHealth", HealthStatuses.Act, new() { ["kind"] = "attribute", ["name"] = "Temperature" })));
+            Assert.Equal("A unidade atingiu sua durabilidade nominal", DiagnosticsAlertService.NoticeText(drive, R("nvme.wearHigh", HealthStatuses.Act)));
+            Assert.Equal("A unidade est\u00e1 se aproximando de sua durabilidade nominal", DiagnosticsAlertService.NoticeText(drive, R("nvme.wearHigh", HealthStatuses.Watch)));
+            Assert.Equal("Erros de m\u00eddia relatados: 4", DiagnosticsAlertService.NoticeText(drive, R("nvme.mediaErrors", HealthStatuses.Watch, new() { ["count"] = "4" })));
+            Assert.Equal("Samsung 980 n\u00e3o est\u00e1 respondendo", DiagnosticsAlertService.NoticeText(drive, R("storage.notResponding", HealthStatuses.Watch, new() { ["name"] = "Samsung 980" })));
+            Assert.Equal("Esta unidade n\u00e3o est\u00e1 respondendo", DiagnosticsAlertService.NoticeText(drive, R("storage.notResponding", HealthStatuses.Watch)));
+            Assert.Equal("English summary", DiagnosticsAlertService.NoticeText(drive, R("smart.reallocated", HealthStatuses.Watch)));
+        }
+        using (ServiceText.WithLanguage("en"))
+        {
+            Assert.Equal("Reallocated sectors: 12", DiagnosticsAlertService.NoticeText(drive, R("smart.reallocated", HealthStatuses.Watch, new() { ["count"] = "12" })));
+        }
+    }
+
+    [Fact]
+    public void Classifier_findings_carry_the_params_the_notice_needs()
+    {
+        var input = new Nexus.Service.Diagnostics.Storage.SmartClassifierInput(
+            Nexus.Service.Diagnostics.Storage.StorageBusKind.Sata,
+            new[] { new Nexus.Service.Diagnostics.Storage.SmartAttributeSample(5, "Reallocated", 100, 100, 10, 7) },
+            null, null, true);
+        var result = Nexus.Service.Diagnostics.Storage.SmartClassifier.Classify(input);
+        Assert.Contains(result.Reasons, r => r.Code == "smart.reallocated" && r.Params?["count"] == "7");
+        Assert.Contains(result.Reasons, r => r.Code == "smart.vendorHealth" && r.Params?["kind"] == "predicts");
+    }
+
+    [Fact]
     public void Alert_sentence_is_formatted_in_english_and_portuguese()
     {
         var rule = new SensorAlertRule { Low = 20, RaiseAfterSeconds = 5, Sensor = new SensorRef { Name = "Battery", Type = "Level" } };

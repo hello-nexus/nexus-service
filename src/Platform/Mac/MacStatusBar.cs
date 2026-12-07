@@ -307,6 +307,7 @@ internal static class MacStatusBar
             AddMethod(targetClass, "openDevices:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OpenDevicesImpl, "v@:@");
             AddMethod(targetClass, "quitApp:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&QuitImpl, "v@:@");
             AddMethod(targetClass, "showStatusItem:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&ShowStatusItemImpl, "v@:@");
+            AddMethod(targetClass, "refreshMenu:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&RefreshMenuImpl, "v@:@");
             AddMethod(targetClass, "hideStatusItem:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&HideStatusItemImpl, "v@:@");
             // NSAppleEventManager callback signature is
             //   - (void)handleReopen:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply
@@ -418,7 +419,21 @@ internal static class MacStatusBar
             }
         }
 
-        // Build menu
+        BuildMenu();
+
+        // Explicitly make the status item visible. NSStatusItem is nominally
+        // visible by default when created, but on some macOS sessions the
+        // button stays hidden until setVisible:YES is called directly. Do it
+        // unconditionally here so the icon always shows on first startup; the
+        // caller's SetVisible(false) afterwards will hide it if the user has
+        // the toggle disabled.
+        IntPtr selSetVisible = SelRegister("setVisible:");
+        MsgSendVoidBool(_statusItem, selSetVisible, true);
+    }
+
+    /// <summary>Builds the menu in the current UI language and attaches it to the status item. Main thread only.</summary>
+    private static void BuildMenu()
+    {
         _menu = MsgSend(MsgSend(_classNSMenu, _selAlloc), _selInit);
         AddMenuItem(_menu, ServiceText.Get("tray.open"), "openDashboard:");
         AddMenuItem(_menu, ServiceText.Get("tray.settings"), "openSettings:");
@@ -429,15 +444,32 @@ internal static class MacStatusBar
         AddMenuItem(_menu, ServiceText.Get("tray.quit"), "quitApp:");
 
         MsgSend(_statusItem, _selSetMenu, _menu);
+    }
 
-        // Explicitly make the status item visible. NSStatusItem is nominally
-        // visible by default when created, but on some macOS sessions the
-        // button stays hidden until setVisible:YES is called directly. Do it
-        // unconditionally here so the icon always shows on first startup; the
-        // caller's SetVisible(false) afterwards will hide it if the user has
-        // the toggle disabled.
-        IntPtr selSetVisible = SelRegister("setVisible:");
-        MsgSendVoidBool(_statusItem, selSetVisible, true);
+    /// <summary>Rebuilds the menu after the UI language changed. AppKit work is posted to the main thread, like <see cref="SetVisible"/>.</summary>
+    public static void RefreshMenuLanguage()
+    {
+        if (!_initialized || !IsSupported)
+        {
+            return;
+        }
+        try
+        {
+            IntPtr sel = SelRegister("refreshMenu:");
+            IntPtr selPerform = SelRegister("performSelectorOnMainThread:withObject:waitUntilDone:");
+            MsgSend_Perform(_targetObj, selPerform, sel, IntPtr.Zero, false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[mac-status-bar] refresh menu failed: {ex.Message}");
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void RefreshMenuImpl(IntPtr self, IntPtr cmd, IntPtr sender)
+    {
+        try { BuildMenu(); }
+        catch (Exception ex) { Console.Error.WriteLine($"[mac-status-bar] Refresh callback failed: {ex.Message}"); }
     }
 
     private static void AddMenuItem(IntPtr menu, string title, string selectorName)
