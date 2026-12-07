@@ -465,9 +465,21 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 ForgetStoredFile();
             }
+            NoteScreenAfterFailedUpload();
             RecordFailure(sha, $"{ex.GetType().Name}: {ex.Message}");
             return false;
         }
+    }
+
+    /// <summary>The upload moved the screen to the built-in animation and could not put the previous media back, so the applied mode is the built-in one.</summary>
+    private void NoteScreenAfterFailedUpload()
+    {
+        if (_uploadDisplay is not { LeftBuiltIn: true })
+        {
+            return;
+        }
+        _appliedMode = ModeDefault;
+        _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
     }
 
     private void RecordFailure(string sha, string message, string reason = ReasonFailed)
@@ -564,6 +576,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 ForgetStoredFile();
             }
+            NoteScreenAfterFailedUpload();
             switch (result.Abort)
             {
                 case RyujinUploadAbort.ControlOff:

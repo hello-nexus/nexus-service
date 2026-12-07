@@ -8,6 +8,12 @@ namespace Nexus.Service.Peripherals.Ryujin;
 
 internal enum RyujinWhiteWrite { Failed, Mismatch, Ok }
 
+/// <summary>The reply to <c>EC D0</c>; for a stored GIF it is mode 0x10, arg1 1, arg2 the slot.</summary>
+internal readonly record struct RyujinDisplayMode(byte Mode, byte Arg1, byte Arg2)
+{
+    public bool PlaysSlot(int slot) => Mode == RyujinWhiteProtocol.ModePlayStored && Arg1 == 0x01 && Arg2 == slot;
+}
+
 /// <summary>
 /// The White Edition's screen, one request at a time: every command waits for the reply the cooler gives, and
 /// the stored-GIF upload waits for each event before the next step. Runs on the cooler worker's thread, the
@@ -109,22 +115,26 @@ internal sealed class RyujinWhiteDisplay
         return RyujinWhiteWrite.Ok;
     }
 
-    /// <summary>Logs the display mode the cooler is in (<c>EC D0</c>) without changing it. What its bytes mean is inferred, so nothing acts on them.</summary>
-    public void LogMode()
+    /// <summary>Reads <c>EC D0</c> and logs it; null when the cooler gives no mode report.</summary>
+    public RyujinDisplayMode? ReadMode()
     {
         Drain();
         if (!Send(RyujinWhiteProtocol.EncodeDisplayModeRead()))
         {
-            return;
+            return null;
         }
         var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x50, ReplyTimeoutMs);
         if (reply is not null && RyujinWhiteProtocol.TryParseDisplayMode(reply, out byte mode, out byte a, out byte b))
         {
-            _info($"[asus-ryujin-cooling] display mode left as found: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply)}");
-            return;
+            _info($"[asus-ryujin-cooling] display mode: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply)}");
+            return new RyujinDisplayMode(mode, a, b);
         }
         Fail("display mode read (EC D0) got no EC 50 reply");
+        return null;
     }
+
+    /// <summary>Logs the display mode the cooler is in without changing it.</summary>
+    public void LogMode() => ReadMode();
 
     /// <summary>Reads the firmware string (<c>EC 82</c>); null when the cooler gives none.</summary>
     public string? ReadFirmware()
@@ -175,9 +185,14 @@ internal sealed class RyujinWhiteDisplay
     /// </summary>
     public RyujinUploadResult Upload(byte[] gif, int slot, uint nexusStoredKb, Action<int, int>? progress, CancellationToken ct)
     {
+        _switchedFrom = null;
+        _leftBuiltIn = false;
+        bool ok = false;
         try
         {
-            return UploadCore(gif, slot, nexusStoredKb, progress, ct);
+            var result = UploadCore(gif, slot, nexusStoredKb, progress, ct);
+            ok = result.Ok;
+            return result;
         }
         finally
         {
@@ -186,6 +201,61 @@ internal sealed class RyujinWhiteDisplay
                 _inFile = false;
                 CloseFile();
             }
+            if (!ok && _switchedFrom is { } before)
+            {
+                RestorePrevious(before, slot);
+            }
+        }
+    }
+
+    private RyujinDisplayMode? _switchedFrom;
+    private bool _leftBuiltIn;
+
+    /// <summary>True when the last upload moved the screen to the built-in animation and left it there (a failed upload that could not put the previous media back, or a success the caller has not yet played).</summary>
+    public bool LeftBuiltIn => _leftBuiltIn;
+
+    /// <summary>The firmware refuses to erase the slot on screen, so a slot that is playing, or a mode whose slot is unknown, is left for the built-in animation before the erase.</summary>
+    private bool EnsureSlotNotPlaying(int slot)
+    {
+        var mode = ReadMode();
+        bool playing = mode is not { } m || m.PlaysSlot(slot) || m.Mode == RyujinWhiteProtocol.ModeSlideshow;
+        if (!playing)
+        {
+            return true;
+        }
+        _info($"[ryujin-upload] slot {slot} may be on screen (mode {(mode is { } x ? $"0x{x.Mode:X2}" : "unknown")}); switching to the built-in animation before erasing it");
+        if (!PlayDefault())
+        {
+            return false;
+        }
+        _switchedFrom = mode ?? new RyujinDisplayMode(0, 0, 0);
+        _leftBuiltIn = true;
+        return true;
+    }
+
+    /// <summary>After a failed upload: plays the media that was on screen when it still exists, and says so in the log when it does not.</summary>
+    private void RestorePrevious(RyujinDisplayMode before, int slot)
+    {
+        try
+        {
+            if (before.Mode == RyujinWhiteProtocol.ModePlayStored && before.Arg1 == 0x01)
+            {
+                if (before.Arg2 == slot && _erased)
+                {
+                    _warn($"[ryujin-upload] the media that was playing (slot {slot}) was erased by the failed upload; the screen stays on the built-in animation");
+                    return;
+                }
+                if (PlayStored(before.Arg2))
+                {
+                    _leftBuiltIn = false;
+                }
+                return;
+            }
+            _warn($"[ryujin-upload] the previous display mode 0x{before.Mode:X2} cannot be restored; the screen stays on the built-in animation");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _warn($"[ryujin-upload] restoring the previous media failed: {ex.Message}");
         }
     }
 
@@ -233,6 +303,10 @@ internal sealed class RyujinWhiteDisplay
             return Fail("space", 0, clock, $"not enough free space on the cooler ({freeBefore} KB free, file is {fileKb} KB); nothing was erased");
         }
 
+        if (!EnsureSlotNotPlaying(slot))
+        {
+            return Fail("mode", 0, clock, "the screen could not be moved off the slot before erasing it");
+        }
         if (!Send(RyujinWhiteProtocol.EncodeSelectFile(slot)) || !WaitReply(0x72))
         {
             return Fail("select", 0, clock, "the cooler did not accept the file slot");
