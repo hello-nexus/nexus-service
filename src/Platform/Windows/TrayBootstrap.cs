@@ -148,7 +148,7 @@ internal static class TrayBootstrap
                     {
                         return;
                     }
-                    if (!LibraryProfileView.TrySwitch(pm, libraryStore, id))
+                    if (!LibraryProfileView.TrySwitch(pm, libraryStore, id, "tray"))
                     {
                         return;
                     }
@@ -825,7 +825,7 @@ internal static class TrayBootstrap
                     Console.Error.WriteLine($"[profiles-switch] refused: profile {p.Id} is assigned to another user");
                     return;
                 }
-                if (!LibraryProfileView.TrySwitch(pm, trayStore, p.Id)) return;
+                if (!LibraryProfileView.TrySwitch(pm, trayStore, p.Id, "helper")) return;
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);

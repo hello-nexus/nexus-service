@@ -156,7 +156,7 @@ public static class ProfileRoutes
                         AppJsonContext.Default.ProfileAssignedToOtherResponse,
                         statusCode: StatusCodes.Status403Forbidden);
                 }
-                pm.SwitchProfile(id);
+                pm.SwitchProfile(id, "route");
                 var s = store.Load();
                 var prefs = new Preferences
                 {

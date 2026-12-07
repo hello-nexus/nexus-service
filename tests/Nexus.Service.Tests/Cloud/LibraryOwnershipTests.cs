@@ -437,13 +437,13 @@ public sealed class LibraryOwnershipTests : IDisposable
         await LoginAsync("acct-a");
 
         Assert.Empty(LibraryProfileView.Visible(_profiles, _store).Profiles);
-        Assert.False(LibraryProfileView.TrySwitch(_profiles, _store, other));
+        Assert.False(LibraryProfileView.TrySwitch(_profiles, _store, other, "test"));
         Assert.Equal(before, _profiles.GetManifest().ActiveProfileId);
 
         await _sync.ResolveLibraryDecisionAsync(keep: true, "acct-a", CancellationToken.None);
 
         Assert.NotEmpty(LibraryProfileView.Visible(_profiles, _store).Profiles);
-        Assert.True(LibraryProfileView.TrySwitch(_profiles, _store, other));
+        Assert.True(LibraryProfileView.TrySwitch(_profiles, _store, other, "test"));
     }
 
     [Fact]
