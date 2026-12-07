@@ -2862,6 +2862,10 @@ public sealed partial class Slv3Hub : IDisposable
         {
             return false;
         }
+        if (Slv3RxProbe.Shared.ResetDue())
+        {
+            return BeginRxRecoveryLocked("slv3-probe periodic reset", resetViaTx: true);
+        }
         // <=10 records/page - request ceil(count/10) pages so a device list that
         // spans more than one page (up to MaxSlot chains plus non-fan devices)
         // isn't truncated to the first 10. Dropped records vanish from the list,
@@ -2895,6 +2899,10 @@ public sealed partial class Slv3Hub : IDisposable
             return HandleGetDevFailureLocked();
         }
         _rxFailStreak = 0;
+        if (Slv3RxProbe.Shared.ResetPending && replyKind == Slv3ReplyKind.Ok && reply.Length == Slv3Protocol.PageLength * pageCount)
+        {
+            Slv3RxProbe.Shared.NoteCleanPage(_nowMs(), $"uploads={_uploadsInFlight} txPayloads5s={_txPayloads.Sum(_nowMs(), 5)}");
+        }
         EndRxBusySpellLocked(replay: true);
         _rxRecoveries = 0;
         _nextRxRecoveryMs = 0;
@@ -3275,6 +3283,7 @@ public sealed partial class Slv3Hub : IDisposable
         _nextRxRecoveryMs = nowMs + RecoveryBackoffFor(_rxRecoveries);
         State.LinkStatus = Slv3LinkStatus.Recovering;
         var reset = resetViaTx && _tx is { IsOpen: true } && _tx.RfSend(Slv3Protocol.BuildResetAnother());
+        Slv3RxProbe.Shared.NoteResetStart(nowMs, $"reason={reason} uploads={_uploadsInFlight} txPayloads5s={_txPayloads.Sum(nowMs, 5)}");
         ServiceLog.Warn($"[lianli-wireless] {reason}, {(reset ? "resetting RX via TX" : "reopening RX")} ({_rxRecoveries})");
         try { _rx?.Dispose(); } catch { /* best effort */ }
         _rx = null;

@@ -110,6 +110,8 @@ public sealed class Slv3Transport : ISlv3Transport
     // The drain's short read timeout is set and the normal one is not back yet; retried on every poll whatever the A/B arm.
     private bool _readTimeoutShort;
     private bool _restoreFailLogged;
+    // Dev probe: the plan of the device-list poll whose reply the next RfRead collects (null outside a probe poll).
+    private Slv3PollPlan? _probePlan;
 
     public Slv3Transport(string devicePath, Slv3DongleRole role)
     {
@@ -183,8 +185,10 @@ public sealed class Slv3Transport : ISlv3Transport
                 // Only device-list polls: the RX also gets UsbResetAnother, which is no poll.
                 if (buffer.Length > 0 && buffer[0] == Slv3Protocol.UsbSendRf)
                 {
+                    var plan = Slv3RxProbe.Shared.PlanPoll(DateTime.UtcNow);
+                    _probePlan = plan.HalfRead || plan.Count ? plan : null;
                     var drainStart = System.Diagnostics.Stopwatch.GetTimestamp();
-                    var restored = DrainRxLocked();
+                    var restored = DrainRxLocked(plan.ForcedDrain);
                     LastSendDrainMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(drainStart).TotalMilliseconds;
                     if (!restored)
                     {
@@ -216,13 +220,13 @@ public sealed class Slv3Transport : ISlv3Transport
 
     // A read that stopped on a leading 00 packet leaves the rest of a page on the dongle.
     // False when the normal read timeout could not be restored.
-    private bool DrainRxLocked()
+    private bool DrainRxLocked(bool? forcedDrain)
     {
         if (_readTimeoutShort && !RestoreReadTimeoutLocked())
         {
             return false;
         }
-        var enabled = _rxDrain.ShouldDrain(DateTime.UtcNow);
+        var enabled = _rxDrain.ShouldDrain(DateTime.UtcNow, forcedDrain);
         var drained = 0;
         var failed = false;
         if (enabled)
@@ -243,6 +247,26 @@ public sealed class Slv3Transport : ISlv3Transport
         }
         _rxDrain.NotePoll(Environment.TickCount64, drained, enabled);
         return !failed;
+    }
+
+    // Dev probe mode B: after a zero reply, read with the drain timeout until the pipe is empty and log what was there.
+    private void CountLeftoversLocked(long poll, byte[] first)
+    {
+        var timeout = DrainTimeoutMs;
+        if (!Slv3WinUsbInterop.WinUsb_SetPipePolicy(_winUsbHandle, Slv3Protocol.ReadPipeId,
+            Slv3WinUsbInterop.PIPE_TRANSFER_TIMEOUT, sizeof(uint), ref timeout))
+        {
+            return;
+        }
+        Slv3RxProbe.Shared.CountLeftovers(poll, first, () =>
+        {
+            var extra = new byte[Slv3Protocol.UsbPacketSize];
+            return Slv3WinUsbInterop.WinUsb_ReadPipe(_winUsbHandle, Slv3Protocol.ReadPipeId, extra, (uint)extra.Length, out var n, IntPtr.Zero) && n > 0
+                ? extra
+                : null;
+        });
+        _readTimeoutShort = true;
+        RestoreReadTimeoutLocked();
     }
 
     private bool RestoreReadTimeoutLocked()
@@ -275,6 +299,8 @@ public sealed class Slv3Transport : ISlv3Transport
         var offset = 0;
         lock (_ioLock)
         {
+            var plan = _probePlan;
+            _probePlan = null;
             while (offset < expectedLen)
             {
                 var chunk = new byte[Slv3Protocol.UsbPacketSize];
@@ -289,6 +315,19 @@ public sealed class Slv3Transport : ISlv3Transport
                     var noData = Math.Min((int)read, expectedLen);
                     Array.Copy(chunk, result, noData);
                     offset = noData;
+                    if (plan is { Count: true } countPlan)
+                    {
+                        CountLeftoversLocked(countPlan.Poll, chunk);
+                    }
+                    break;
+                }
+                if (plan is { } half && Slv3RxProbe.StopAfterFirstPacket(half.HalfRead, offset, chunk[0]))
+                {
+                    // Dev probe: the rest of this page stays on the dongle.
+                    var firstLen = Math.Min((int)read, expectedLen);
+                    Array.Copy(chunk, 0, result, 0, firstLen);
+                    offset = firstLen;
+                    Slv3RxProbe.Shared.NoteHalfRead(half.Poll);
                     break;
                 }
                 var copyLen = Math.Min((int)read, expectedLen - offset);

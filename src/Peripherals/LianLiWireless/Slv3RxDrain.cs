@@ -32,10 +32,10 @@ internal sealed class Slv3RxDrain
 
     internal static bool IsEnabledAt(DateTime utcNow) => !AlternateByUtcHour || utcNow.Hour % 2 == 0;
 
-    /// <summary>Whether this poll should drain; logs on the first call and at every flip.</summary>
-    internal bool ShouldDrain(DateTime utcNow)
+    /// <summary>Whether this poll should drain; logs on the first call and at every flip. A forced arm (the dev probe) replaces the hourly A/B.</summary>
+    internal bool ShouldDrain(DateTime utcNow, bool? forced = null)
     {
-        var enabled = IsEnabledAt(utcNow);
+        var enabled = forced ?? IsEnabledAt(utcNow);
         string? flushed = null;
         string? flip = null;
         lock (_gate)
@@ -49,7 +49,7 @@ internal sealed class Slv3RxDrain
                 }
                 ResetPeriod();
                 _lastEnabled = enabled;
-                flip = $"[slv3-rx-drain] {(enabled ? "on" : "off")} (hour ab)";
+                flip = $"[slv3-rx-drain] {(enabled ? "on" : "off")} ({(forced.HasValue ? "probe" : "hour ab")})";
             }
         }
         if (flushed != null)
