@@ -307,6 +307,27 @@ public static partial class DevicesRoutes
         return copy;
     }
 
+    /// <summary>
+    /// Builds the list and stamps it with the active profile it was read under. ActiveProfileId
+    /// takes the manager's lock, which SwitchProfile holds from the store swap to the id change,
+    /// so equal reads on both sides of a build mean everything it read belongs to that profile.
+    /// A straddled build is redone; null when none held still.
+    /// </summary>
+    internal static GetLightingDevicesResponse? ReadUnderStableProfile(Func<string> activeProfileId, Func<GetLightingDevicesResponse> build)
+    {
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var before = activeProfileId();
+            var all = build();
+            if (before == activeProfileId())
+            {
+                all.ActiveProfileId = before;
+                return all;
+            }
+        }
+        return null;
+    }
+
     private static void MapLightingDevicesEndpoints(WebApplication app)
     {
         // Renames are layered on here, not inside the provider, so only what the
@@ -318,46 +339,39 @@ public static partial class DevicesRoutes
             Nexus.Service.Lighting.LightingWriteHealth writeHealth,
             Nexus.Service.Persistence.ProfileManager profiles) =>
         {
-            // ActiveProfileId takes the manager's lock, which SwitchProfile holds from the
-            // store swap to the id change, so equal reads on both sides mean the layouts
-            // below belong to that profile. A straddled build is redone.
-            string activeId;
-            GetLightingDevicesResponse all;
-            var attempts = 0;
-            do
+            var all = ReadUnderStableProfile(() => profiles.ActiveProfileId, () =>
             {
-                activeId = profiles.ActiveProfileId;
-                all = ld.GetAll();
-                all.ActiveProfileId = activeId;
-                attempts++;
-            } while (attempts < 3 && activeId != profiles.ActiveProfileId);
-            Dictionary<string, string> names = new();
-            store.Read(s => names = Nexus.Service.Lighting.LightingDeviceNames.Merge(s.Lighting.DeviceNames, s.Cooling.FanNames));
-            var lighting = store.Load().Lighting;
-            Nexus.Service.Lighting.LightingDeviceNames.Apply(all.Devices, names);
-            Nexus.Service.Lighting.Engine.DeviceFrameIndex.Apply(all.Devices, engine.Devices);
-            writeHealth.Apply(all.Devices);
-            foreach (var device in all.Devices)
-            {
-                device.LedColors = null;
-                device.LedColorStrip = null;
-                if (!locks.TryGet(device.Id, out var leds)) continue;
-                device.LedColors = new List<LedColorEntry>(leds.Length);
-                foreach (var led in leds)
-                    device.LedColors.Add(new LedColorEntry { Index = led.Index, Color = $"#{led.R:x2}{led.G:x2}{led.B:x2}" });
-                Nexus.Service.Lighting.Engine.DeviceFrame? frame = null;
-                foreach (var f in engine.Devices)
+                var all = ld.GetAll();
+                Dictionary<string, string> names = new();
+                store.Read(s => names = Nexus.Service.Lighting.LightingDeviceNames.Merge(s.Lighting.DeviceNames, s.Cooling.FanNames));
+                var lighting = store.Load().Lighting;
+                Nexus.Service.Lighting.LightingDeviceNames.Apply(all.Devices, names);
+                Nexus.Service.Lighting.Engine.DeviceFrameIndex.Apply(all.Devices, engine.Devices);
+                writeHealth.Apply(all.Devices);
+                foreach (var device in all.Devices)
                 {
-                    if (f.Id == device.Id) { frame = f; break; }
+                    device.LedColors = null;
+                    device.LedColorStrip = null;
+                    if (!locks.TryGet(device.Id, out var leds)) continue;
+                    device.LedColors = new List<LedColorEntry>(leds.Length);
+                    foreach (var led in leds)
+                        device.LedColors.Add(new LedColorEntry { Index = led.Index, Color = $"#{led.R:x2}{led.G:x2}{led.B:x2}" });
+                    Nexus.Service.Lighting.Engine.DeviceFrame? frame = null;
+                    foreach (var f in engine.Devices)
+                    {
+                        if (f.Id == device.Id) { frame = f; break; }
+                    }
+                    device.LedColorStrip = Nexus.Service.Lighting.LedColorStrip.Build(
+                        leds, frame?.LedCount ?? device.LedCount, frame?.LedU, frame?.LedV, frame?.LedDisabled);
                 }
-                device.LedColorStrip = Nexus.Service.Lighting.LedColorStrip.Build(
-                    leds, frame?.LedCount ?? device.LedCount, frame?.LedU, frame?.LedV, frame?.LedDisabled);
-            }
-            all.Groups = lighting.DeviceGroups;
-            // Sanitized on the way out too, so a layout word another build
-            // stored reads as the default rather than reaching the page.
-            all.Stacks = Nexus.Service.Common.DeviceGroupList.SanitizeStacks(lighting.DeviceStacks);
-            return all;
+                all.Groups = lighting.DeviceGroups;
+                // Sanitized on the way out too, so a layout word another build
+                // stored reads as the default rather than reaching the page.
+                all.Stacks = Nexus.Service.Common.DeviceGroupList.SanitizeStacks(lighting.DeviceStacks);
+                return all;
+            });
+            // A list that never held still across a switch is refused rather than stamped with either profile.
+            return all is null ? Results.StatusCode(503) : Results.Ok(all);
         }).AllowPanel();
 
         // Whole-list replace: the page owns group order and membership, so a

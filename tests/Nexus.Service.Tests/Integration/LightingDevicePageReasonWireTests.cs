@@ -109,12 +109,19 @@ public sealed class LightingDevicePageReasonWireTests : IClassFixture<DevicePage
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer", _factory.Services.GetRequiredService<TokenService>().Token);
 
-        profiles.SwitchProfile(first);
-        Assert.Equal(first, await ReadActiveProfileId(client));
+        try
+        {
+            profiles.SwitchProfile(first);
+            Assert.Equal(first, await ReadActiveProfileId(client));
 
-        profiles.SwitchProfile(other.Id);
+            profiles.SwitchProfile(other.Id);
 
-        Assert.Equal(other.Id, await ReadActiveProfileId(client));
+            Assert.Equal(other.Id, await ReadActiveProfileId(client));
+        }
+        finally
+        {
+            profiles.SwitchProfile(first);
+        }
     }
 
     private static async Task<string?> ReadActiveProfileId(HttpClient client)
@@ -123,5 +130,30 @@ public sealed class LightingDevicePageReasonWireTests : IClassFixture<DevicePage
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
         return doc.RootElement.GetProperty("activeProfileId").GetString();
+    }
+
+    [Fact]
+    public void ReadUnderStableProfile_RebuildsABuildThatStraddledASwitch()
+    {
+        var ids = new Queue<string>(["default", "ghost", "ghost", "ghost"]);
+        var builds = 0;
+
+        var res = Nexus.Service.Routes.DevicesRoutes.ReadUnderStableProfile(
+            () => ids.Dequeue(), () => { builds++; return new GetLightingDevicesResponse { IsInit = true }; });
+
+        Assert.NotNull(res);
+        Assert.Equal(2, builds);
+        Assert.Equal("ghost", res!.ActiveProfileId);
+    }
+
+    [Fact]
+    public void ReadUnderStableProfile_GivesUpWhenTheProfileNeverHoldsStill()
+    {
+        var n = 0;
+
+        var res = Nexus.Service.Routes.DevicesRoutes.ReadUnderStableProfile(
+            () => $"p{n++}", () => new GetLightingDevicesResponse());
+
+        Assert.Null(res);
     }
 }
