@@ -137,7 +137,7 @@ public static class DeckIconDefaults
                     "y70Power" => "Monitor",
                     "y70Brightness" => "Monitor",
                     "y70Rotation" => "Monitor",
-                    "tryxScreen" => "Monitor",
+                    "deviceSetting" => "Sliders",
                     "tryxSource" => "Images",
                     _ => "Zap",
                 };

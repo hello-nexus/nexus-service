@@ -218,6 +218,18 @@ public class DeckActionConverterTests
     }
 
     [Fact]
+    public void Nexus_DeviceSetting_ActionSurvivesRoundTrip()
+    {
+        var json = "{\"type\":\"nexus\",\"action\":{\"op\":\"deviceSetting\",\"deviceId\":\"tryx\",\"settingId\":\"brightness\",\"mode\":\"step\",\"value\":-10,\"item\":\"Wave\",\"on\":true}}";
+        var b = RoundTrip(Deserialize(json));
+        var n = b.NexusAction!;
+        Assert.Equal(("deviceSetting", "tryx", "brightness", "step"), (n.Op, n.DeviceId, n.SettingId, n.Mode));
+        Assert.Equal(-10, n.Value);
+        Assert.Equal("Wave", n.Item);
+        Assert.True(n.On);
+    }
+
+    [Fact]
     public void Nexus_ActionObject_SurvivesRoundTrip()
     {
         var json = "{\"type\":\"nexus\",\"action\":{\"op\":\"rgbEffect\",\"mode\":\"animate\",\"effect\":\"rainbow\",\"presetId\":\"p1\",\"profile\":\"silent\",\"value\":42,\"on\":true,\"orientation\":\"portrait\"}}";

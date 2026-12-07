@@ -50,6 +50,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     private readonly MediaLibrary _mediaLibrary;
     private readonly Nexus.Service.Panel.PanelDeviceRegistry _panels;
     private readonly Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? _tryx;
+    private readonly Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService? _deviceSettings;
     // The three ActivateLayoutPreset needs beyond what this class already
     // holds. RgbBridge is registered on the desktop platforms only, so it is
     // nullable here exactly as it is at the route and in AppPresetSwitcher.
@@ -86,9 +87,11 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         Nexus.Service.Lighting.Engine.LightingEngine engine,
         Nexus.Service.Panel.PanelDeviceRegistry panels,
         FeatureGates? gates = null,
-        Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? tryx = null)
+        Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub? tryx = null,
+        Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService? deviceSettings = null)
     {
         _tryx = tryx;
+        _deviceSettings = deviceSettings;
         _system = system;
         _lightingDevices = lightingDevices;
         _lighting = lighting;
@@ -206,7 +209,11 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 }
                 return DispatchOutcome.Ok;
             case "nexus":
-                if (action.NexusAction is not null)
+                if (action.NexusAction is { Op: "deviceSetting" } setting)
+                {
+                    await DispatchDeviceSettingAsync(setting, ct).ConfigureAwait(false);
+                }
+                else if (action.NexusAction is not null)
                 {
                     DispatchNexus(action.NexusAction);
                 }
@@ -511,6 +518,19 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         }
     }
 
+    private async Task DispatchDeviceSettingAsync(DeckNexusAction na, CancellationToken ct)
+    {
+        if (_deviceSettings is null)
+        {
+            return;
+        }
+        var error = await DeckDeviceSetting.RunAsync(_deviceSettings, na, ct).ConfigureAwait(false);
+        if (error is not null)
+        {
+            ServiceLog.Warn($"[streamdeck] device setting {na.DeviceId}/{na.SettingId}: {error}");
+        }
+    }
+
     private void DispatchNexus(DeckNexusAction na)
     {
         switch (na.Op)
@@ -586,9 +606,6 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 _store.Update(s => s.PerfOverlay.Enabled = !s.PerfOverlay.Enabled);
                 // An open Settings page refetches on prefs, so its switch follows a hotkey press.
                 PanelTopics.BroadcastPrefs(_hub);
-                return;
-            case "tryxScreen":
-                _tryx?.ApplyDeckScreen(na.Mode);
                 return;
             case "tryxSource":
                 _tryx?.ApplyDeckSource(na.Mode, na.Item);

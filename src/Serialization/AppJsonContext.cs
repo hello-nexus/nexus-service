@@ -789,6 +789,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(FirmwareVersionResponse))]
 [JsonSerializable(typeof(GetCnvsSettingsResponse))]
 [JsonSerializable(typeof(SetCnvsSettingsBody))]
+[JsonSerializable(typeof(DeviceSettingWriteRequest))]
 [JsonSerializable(typeof(UpdateBody))]
 [JsonSerializable(typeof(CheckForUpdateResponse))]
 [JsonSerializable(typeof(UpdateResponse))]

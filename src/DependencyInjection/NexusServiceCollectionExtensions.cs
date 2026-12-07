@@ -1140,6 +1140,8 @@ public static class NexusServiceCollectionExtensions
         // Explicit factory, not convention: RgbBridge is registered on the
         // desktop platforms only, so the executor's layout-preset branch has to
         // resolve it optionally the way AppPresetSwitcher and the route do.
+        // Shared with the MCP device-settings tools: the adapters (registered with them) are resolved lazily as a list.
+        services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>();
         services.AddSingleton(sp => new Nexus.Service.Deck.DeckActionExecutor(
             sp.GetRequiredService<Nexus.Service.Actions.SystemActions>(),
             sp.GetRequiredService<ILightingDeviceProvider>(),
@@ -1158,7 +1160,8 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
             sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
             sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>(),
-            sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>()));
+            sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>(),
+            sp.GetRequiredService<Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService>()));
         services.AddSingleton<Nexus.Service.Deck.IDeckActionExecutor>(sp =>
             sp.GetRequiredService<Nexus.Service.Deck.DeckActionExecutor>());
         // Global hotkeys: OS-level registration only (Carbon on macOS, the user

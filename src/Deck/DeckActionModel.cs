@@ -136,13 +136,13 @@ public sealed class DeckNexusAction
     /// rgbEffect | lightingBrightness | lightingPreset | fanProfile |
     /// coolingPreset | y70Power | y70Brightness | y70Rotation | toggleWindow |
     /// lightingPowerToggle | lightingBrightnessStep | displayPreset | perfOverlayToggle |
-    /// tryxScreen | tryxSource.
+    /// tryxSource | deviceSetting.
     /// Op ids are the stored wire contract; nexus-web labels rgbEffect
     /// "Lighting effect" and fanProfile "Cooling mode".
     /// </summary>
     public string Op { get; set; } = "";
 
-    /// <summary>rgbEffect: animate | gif | screen. Absent means animate. tryxScreen: on | off | toggle. tryxSource: gallery | presets | toggle.</summary>
+    /// <summary>rgbEffect: animate | gif | screen. Absent means animate. tryxSource: gallery | presets | toggle. deviceSetting: set | toggle | step, absent means set.</summary>
     public string? Mode { get; set; }
     /// <summary>rgbEffect, mode animate.</summary>
     public string? Effect { get; set; }
@@ -150,13 +150,15 @@ public sealed class DeckNexusAction
     public string? PresetId { get; set; }
     /// <summary>fanProfile: off | silent | balanced | turbo | max | custom.</summary>
     public string? Profile { get; set; }
-    /// <summary>lightingBrightness (0..1), y70Brightness (0..100), lightingBrightnessStep (signed fraction of full scale added to the master level).</summary>
+    /// <summary>lightingBrightness (0..1), y70Brightness (0..100), lightingBrightnessStep (signed fraction of full scale added to the master level). deviceSetting: the int value to set, or the signed step.</summary>
     public double? Value { get; set; }
-    /// <summary>displayPreset: the panel device record id whose preset is activated.</summary>
+    /// <summary>displayPreset: the panel device record id whose preset is activated. deviceSetting: the settings device id.</summary>
     public string? DeviceId { get; set; }
-    /// <summary>tryxSource: a specific clip name (gallery) or preset id (presets); absent picks the last one shown.</summary>
+    /// <summary>tryxSource: a specific clip name (gallery) or preset id (presets); absent picks the last one shown. deviceSetting, enum field: the option to set.</summary>
     public string? Item { get; set; }
-    /// <summary>y70Power.</summary>
+    /// <summary>deviceSetting: the field name within the device's own settings (see GET /devices/settings).</summary>
+    public string? SettingId { get; set; }
+    /// <summary>y70Power. deviceSetting, bool field, mode set: the value.</summary>
     public bool? On { get; set; }
     /// <summary>y70Rotation.</summary>
     public string? Orientation { get; set; }

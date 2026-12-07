@@ -2208,19 +2208,6 @@ public sealed class TryxPanoramaHub : IDisposable
     private volatile string _lastCustomMedia = "";
     private volatile string _lastPresetMedia = "";
 
-    /// <summary>Deck "screen" key: mode is on, off or toggle. False when no panel is connected.</summary>
-    public bool ApplyDeckScreen(string? mode)
-    {
-        if (!IsConnected) return false;
-        var enable = mode switch
-        {
-            "on" => true,
-            "off" => false,
-            _ => !State.ScreenEnabled,
-        };
-        return SetEnabled(enable);
-    }
-
     /// <summary>Deck "source" key: target is gallery, presets or toggle (flips on the current kind).
     /// <paramref name="itemId"/> is a clip name or preset id; absent or unknown falls back to the last one
     /// shown, then the first in the list. False when no panel is connected or the target list is empty.</summary>

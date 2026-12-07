@@ -703,6 +703,79 @@ public sealed class DeckActionExecutorTests : IDisposable
             new Nexus.Service.Lifecycle.FeatureGates(_store));
     }
 
+    private sealed class ScreenAdapter : Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter
+    {
+        public string Family => "fake";
+        public bool Screen { get; set; } = true;
+        public bool Present { get; set; } = true;
+        public bool Owns(string deviceId) => deviceId == "tryx";
+        public IReadOnlyList<Nexus.Service.Models.Mcp.McpDeviceSettingsDevice> Describe() => !Present
+            ? System.Array.Empty<Nexus.Service.Models.Mcp.McpDeviceSettingsDevice>()
+            : new[]
+            {
+                new Nexus.Service.Models.Mcp.McpDeviceSettingsDevice
+                {
+                    Id = "tryx", Name = "Tryx Panorama", Family = Family,
+                    Fields = { new Nexus.Service.Models.Mcp.McpDeviceSettingField(Nexus.Service.Mcp.McpCapability.Devices) { Name = "screen", Type = "bool", Value = Screen ? "true" : "false" } },
+                },
+            };
+        public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
+        {
+            Screen = value == "true";
+            return Task.FromResult<string?>(null);
+        }
+    }
+
+    private DeckActionExecutor BuildExecutorWithDeviceSettings(ScreenAdapter adapter)
+    {
+        var system = new Nexus.Service.Actions.SystemActions(
+            _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
+            new ServiceCollection().BuildServiceProvider());
+        return new DeckActionExecutor(
+            system, _lightingDevices, _lighting, _fans, _store, _y70, new DisplayBrightnessController(_displayProvider), _media, new MultiplexHub(),
+            new Lazy<Nexus.Service.Deck.IDeckSurfaceControl>(() => _deckSurface),
+            new Nexus.Service.Audio.AudioFilePlayer(),
+            _mediaLibrary, bridge: null, _smart, _engine,
+            new Nexus.Service.Panel.PanelDeviceRegistry(_store),
+            deviceSettings: new Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService(new[] { adapter }, null));
+    }
+
+    private static DeckAction ScreenToggle() => new()
+    {
+        Type = "nexus",
+        NexusAction = new DeckNexusAction { Op = "deviceSetting", DeviceId = "tryx", SettingId = "screen", Mode = "toggle" },
+    };
+
+    [Fact]
+    public async Task Nexus_DeviceSetting_TogglesThroughTheAdapterRegistry()
+    {
+        var adapter = new ScreenAdapter();
+        var executor = BuildExecutorWithDeviceSettings(adapter);
+        await executor.ExecuteAsync(ScreenToggle(), "dev", 0, "dev:0", CancellationToken.None);
+        Assert.False(adapter.Screen);
+        await executor.ExecuteAsync(ScreenToggle(), "dev", 0, "dev:0", CancellationToken.None);
+        Assert.True(adapter.Screen);
+        Assert.Equal(("ok", (string?)null), executor.LastOutcome);
+    }
+
+    [Fact]
+    public async Task Nexus_DeviceSetting_WithTheDeviceGoneDoesNotThrowOrWrite()
+    {
+        var adapter = new ScreenAdapter { Present = false };
+        var executor = BuildExecutorWithDeviceSettings(adapter);
+        await executor.ExecuteAsync(ScreenToggle(), "dev", 0, "dev:0", CancellationToken.None);
+        Assert.True(adapter.Screen);
+        Assert.Equal("ok", executor.LastOutcome.Outcome);
+    }
+
+    [Fact]
+    public async Task Nexus_TryxSourceAndDeviceSetting_NoOpWhenTheServicesAreAbsent()
+    {
+        await Run(new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "tryxSource", Mode = "gallery" } });
+        await Run(ScreenToggle());
+        Assert.Equal("ok", _executor.LastOutcome.Outcome);
+    }
+
     [Fact]
     public async Task Nexus_Y70Power_InvertsOnIntoTheToggleCall()
     {
