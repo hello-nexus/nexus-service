@@ -283,4 +283,29 @@ public class AppUsageStoreSegmentFormatTests : IDisposable
 
         Assert.True(AppTickCodec.HasMagic(File.ReadAllBytes(seg)));
     }
+
+    [Fact]
+    public void FailedConversion_NeverWipesTheLegacyDay_AndRetriesNextOpen()
+    {
+        Snapshot before;
+        using (var store = Open())
+        {
+            store.Append(Ticks("cpu", 20), null);
+            before = Capture(store, "cpu");
+        }
+        var legacy = ToLegacy(File.ReadAllBytes(KindSeg("cpu")), "cpu");
+        File.WriteAllBytes(KindSeg("cpu"), legacy);
+        // A directory squatting on the temp name makes the conversion fail.
+        Directory.CreateDirectory(KindSeg("cpu") + ".tmp");
+
+        using (var store = Open())
+        {
+            store.Append(new[] { Tick(Base + 500, "cpu", ("alpha.exe", 33, null)) }, null);
+        }
+        Assert.Equal(legacy, File.ReadAllBytes(KindSeg("cpu")));
+
+        Directory.Delete(KindSeg("cpu") + ".tmp");
+        using var recovered = Open();
+        AssertSame(before, Capture(recovered, "cpu"));
+    }
 }

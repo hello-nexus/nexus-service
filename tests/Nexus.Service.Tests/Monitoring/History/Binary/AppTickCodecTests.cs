@@ -224,4 +224,18 @@ public class AppTickCodecTests
         Assert.False(AppTickCodec.HasMagic(header.AsSpan(0, 7)));
         Assert.False(AppTickCodec.HasMagic(new byte[16]));
     }
+
+    [Fact]
+    public void GarbageBodyLengthVarint_IsRejectedWithoutThrowing()
+    {
+        var file = new List<byte>(Header());
+        file.AddRange(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01 });
+        file.AddRange(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+        var pos = AppTickCodec.MagicBytes;
+
+        var ok = new AppTickCodec.State().TryDecode(file.ToArray(), ref pos, false, false, out _, new List<AppTickEntry>());
+
+        Assert.False(ok);
+        Assert.Equal(AppTickCodec.MagicBytes, pos);
+    }
 }

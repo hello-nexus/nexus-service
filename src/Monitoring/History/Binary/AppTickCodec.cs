@@ -26,7 +26,7 @@ internal static class AppTickCodec
 
     public const int MagicBytes = 8;
 
-    /// <summary>Records between keyframes: 60 s at the 5 s per-app cadence.</summary>
+    /// <summary>Records between keyframes; bounds how far a reader decodes forward to resync.</summary>
     public const int KeyframeTicks = 12;
 
     public static bool HasMagic(ReadOnlySpan<byte> file) =>
@@ -98,13 +98,14 @@ internal static class AppTickCodec
             }
         }
 
-        /// <summary>Decodes the record at <paramref name="pos"/>; false (state untouched past the last good record) on a torn or corrupt record.</summary>
+        /// <summary>Decodes the record at <paramref name="pos"/>; false on a torn or corrupt record, after which the state is spent and the caller stops decoding.</summary>
         public bool TryDecode(ReadOnlySpan<byte> file, ref int pos, bool hasGpu, bool hasVram, out long ts, List<AppTickEntry> entries)
         {
             ts = 0;
             entries.Clear();
             var p = pos;
-            if (!TryReadVarint(file, ref p, out var bodyLength) || bodyLength == 0 || (ulong)(file.Length - p) < bodyLength + 4)
+            if (!TryReadVarint(file, ref p, out var bodyLength) || file.Length - p < 4
+                || bodyLength == 0 || bodyLength > (ulong)(file.Length - p - 4))
             {
                 return false;
             }

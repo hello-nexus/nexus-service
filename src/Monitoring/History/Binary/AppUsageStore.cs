@@ -31,8 +31,8 @@ namespace Nexus.Service.Monitoring.History.Binary;
 /// tick records (see WriteTicks), and every query does a linear scan over
 /// the days it touches, translating each record's per-day local app id back
 /// to the global id via that day's AppLocalIdMap. Query windows are bounded
-/// by MetricsHistory.RetentionDays (7 days), and even a fully-saturated day
-/// segment is a few MB, so this trades a small amount of read-side CPU for
+/// by MetricsHistory.RetentionDays, and a compressed day segment stays small,
+/// so this trades a small amount of read-side CPU for
 /// a format an order of magnitude simpler than a sorted per-app block table
 /// - see AppUsageStorageEstimateTests for the measured footprint. A scan
 /// reads each day file once into a pooled buffer and walks its records in
@@ -142,20 +142,31 @@ internal sealed class AppUsageStore : IDisposable
     }
 
     // Rewrites an uncompressed day segment in the compressed format through a temp file and rename; a crash leaves one complete version.
-    private static void ConvertLegacySegment(string segPath, SegmentFormat format)
+    // False when the file is still uncompressed afterwards, so the caller must not append to it.
+    private static bool ConvertLegacySegment(string segPath, SegmentFormat format)
     {
         byte[] bytes;
         try
         {
+            Span<byte> head = stackalloc byte[AppTickCodec.MagicBytes];
+            int read;
+            using (var probe = new FileStream(segPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                read = probe.ReadAtLeast(head, head.Length, throwOnEndOfStream: false);
+            }
+            if (read == 0 || AppTickCodec.HasMagic(head[..read]))
+            {
+                return true;
+            }
             bytes = File.ReadAllBytes(segPath);
         }
-        catch (IOException)
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         {
-            return;
+            return true;
         }
-        if (bytes.Length == 0 || AppTickCodec.HasMagic(bytes))
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return;
+            return false;
         }
         var recordWidth = RecordWidthOf(format);
         var output = new List<byte>(bytes.Length / 3 + AppTickCodec.MagicBytes);
@@ -175,12 +186,27 @@ internal sealed class AppUsageStore : IDisposable
             state.Encode(output, format is SegmentFormat.Gpu or SegmentFormat.Vram, format == SegmentFormat.Gpu, cursor.Ts, entries);
         }
         var tmp = segPath + ".tmp";
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        try
         {
-            fs.Write(CollectionsMarshal.AsSpan(output));
-            fs.Flush(flushToDisk: true);
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(CollectionsMarshal.AsSpan(output));
+                fs.Flush(flushToDisk: true);
+            }
+            File.Move(tmp, segPath, overwrite: true);
+            return true;
         }
-        File.Move(tmp, segPath, overwrite: true);
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                File.Delete(tmp);
+            }
+            catch (Exception d) when (d is IOException or UnauthorizedAccessException)
+            {
+            }
+            return false;
+        }
     }
 
     private static AppTickEntry ReadFixedEntry(ReadOnlySpan<byte> e, SegmentFormat format)
@@ -448,6 +474,11 @@ internal sealed class AppUsageStore : IDisposable
         writer.IdMap.Flush();
 
         var segPath = SegPath(kind, day);
+        // A day whose conversion failed stays uncompressed and unwritten this session; appending would truncate it.
+        if (writer.CleanLength < 0 && !ConvertLegacySegment(segPath, format))
+        {
+            return;
+        }
         using var fs = new FileStream(segPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
         if (fs.Length != writer.CleanLength)
         {
@@ -462,6 +493,20 @@ internal sealed class AppUsageStore : IDisposable
             writer.CleanLength = clean;
             writer.Codec.ForceKeyframe();
         }
+        try
+        {
+            AppendRecords(fs, writer, format, resolvedTicks, totalBytes);
+        }
+        catch
+        {
+            // The codec state already advanced past what reached disk: revalidate the file and restart from a keyframe.
+            writer.CleanLength = -1;
+            throw;
+        }
+    }
+
+    private static void AppendRecords(FileStream fs, SegmentWriter writer, SegmentFormat format, List<(long Ts, List<PendingEntry> Apps)> resolvedTicks, int totalBytes)
+    {
         var output = new List<byte>(totalBytes / 3 + AppTickCodec.MagicBytes);
         if (writer.CleanLength == 0)
         {
@@ -502,7 +547,7 @@ internal sealed class AppUsageStore : IDisposable
             var bytes = buffer.AsSpan(0, read);
             if (!AppTickCodec.HasMagic(bytes))
             {
-                // Only a torn magic header reaches here (legacy files are converted at open); nothing after it is readable.
+                // A torn magic header; legacy files are converted before any append.
                 return 0;
             }
             var state = new AppTickCodec.State();
