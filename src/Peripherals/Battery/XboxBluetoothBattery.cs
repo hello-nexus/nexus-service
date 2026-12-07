@@ -13,15 +13,7 @@ public readonly record struct BluetoothBatteryNode(string InstanceId, Guid Conta
 /// <summary>A positive match of a controller to its Bluetooth battery node, and which rule made it.</summary>
 public readonly record struct BluetoothBatteryMatch(BluetoothBatteryNode Node, string Source);
 
-/// <summary>
-/// Selection logic for the exact battery level Windows keeps on a Bluetooth controller's device node (the value Settings shows
-/// under Bluetooth and devices), which Windows.Gaming.Input does not report faithfully over Bluetooth. The percent is
-/// DEVPKEY {104EA319-6EE2-4701-BD47-8DDBF425BBE5} pid 2 on the BTHLE or BTHENUM device node (frudrel/XboxBatteryTray,
-/// XboxBatteryTray.cs lines 519, 565 to 590, 596 to 603). A controller is tied to that node only through the device container:
-/// every devnode of one physical device shares DEVPKEY_Device_ContainerId, so the controller's HID node and its Bluetooth node
-/// carry the same container id. Nothing is matched by name, and an ambiguous case yields no match (the caller keeps the coarse
-/// Windows.Gaming.Input step). The Win32 reads live in WindowsDevnodes; this part is pure.
-/// </summary>
+/// <summary>Ties an Xbox controller to the Bluetooth node holding its battery percent through the shared device container, never by name; pure, the Win32 reads are in WindowsDevnodes.</summary>
 public static class XboxBluetoothBattery
 {
     public const string SourceContainer = "bluetooth-container";
@@ -143,6 +135,19 @@ public static class XboxBluetoothBattery
         return found is { } hit ? new BluetoothBatteryMatch(hit, source) : null;
     }
 
+    /// <summary>The container match, only while a Microsoft HID node of that container is present (the link is live), so a stale Bluetooth battery never shows for a cabled pad.</summary>
+    public static BluetoothBatteryMatch? MatchLiveContainer(Guid containerId, IReadOnlyList<XboxHidNode> hidNodes, IReadOnlyList<BluetoothBatteryNode> nodes)
+    {
+        foreach (var hid in hidNodes)
+        {
+            if (hid.ContainerId == containerId)
+            {
+                return MatchContainer(containerId, nodes);
+            }
+        }
+        return null;
+    }
+
     /// <summary>
     /// Match by product id when the controller's own node is unknown: the HID nodes with this Microsoft product id, kept to the
     /// containers that hold a Bluetooth battery node. Exact only when one controller of this product id is attached and one such
@@ -163,7 +168,7 @@ public static class XboxBluetoothBattery
         return containers.Count == 1 ? MatchContainer(containers[0], nodes, SourceContainerByProduct) : null;
     }
 
-    /// <summary>The instance id with the Bluetooth address digits after DEV_ cut to their last four, so a support log never carries the full address.</summary>
+    /// <summary>The instance id with every Bluetooth address run (12 hex digits, as in DEV_ and BLUETOOTHDEVICE_ segments and the repeated last segment; the last group of a service GUID is left alone) cut to its last four digits, so a support log never carries a full address.</summary>
     public static string MaskAddress(string instanceId)
     {
         var chars = instanceId.ToCharArray();
@@ -175,7 +180,7 @@ public static class XboxBluetoothBattery
                 run++;
                 continue;
             }
-            if (run >= 12 && i - run >= 4 && string.Compare(instanceId, i - run - 4, "DEV_", 0, 4, StringComparison.OrdinalIgnoreCase) == 0)
+            if (run == 12 && (i - run == 0 || chars[i - run - 1] != '-'))
             {
                 for (var j = i - run; j < i - 4; j++)
                 {

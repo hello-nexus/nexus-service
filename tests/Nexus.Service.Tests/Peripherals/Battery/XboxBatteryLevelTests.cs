@@ -80,6 +80,16 @@ public class XboxBatteryLevelTests
         }
     }
 
+    [Theory]
+    [InlineData(true, "en", "Xbox Level below 30% (now Low)")]
+    [InlineData(true, "de", "Xbox Level unter 30% (jetzt Niedrig)")]
+    [InlineData(false, "en", "Xbox Level below 30% (now 55%)")]
+    public void Alert_text_names_the_step_for_a_coarse_sensor(bool coarse, string language, string expected)
+    {
+        var rule = new Nexus.Service.Persistence.SensorAlertRule { Low = 30, RaiseAfterSeconds = 0, Sensor = new Nexus.Service.Persistence.SensorRef { Name = "Xbox Level", Type = "Level" } };
+        Assert.Equal(expected, Nexus.Service.Diagnostics.Alerts.SensorAlertText.Describe(rule, "below", 55, "%", false, "", language, coarse));
+    }
+
     [Fact]
     public void Exact_entry_keeps_the_percent_text()
     {

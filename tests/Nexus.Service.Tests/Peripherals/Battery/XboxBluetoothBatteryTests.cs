@@ -125,11 +125,22 @@ public class XboxBluetoothBatteryTests
     }
 
     [Theory]
-    [InlineData(@"BTHLE\DEV_C83F26112233\7&1&0&C83F26112233", @"BTHLE\DEV_********2233\7&1&0&C83F26112233")]
-    [InlineData(@"BTHENUM\DEV_C83F26112233\8&1", @"BTHENUM\DEV_********2233\8&1")]
+    [InlineData(@"BTHLE\DEV_C83F26112233\7&1&0&C83F26112233", @"BTHLE\DEV_********2233\7&1&0&********2233")]
+    [InlineData(@"BTHENUM\DEV_C83F26112233\8&1&0&BLUETOOTHDEVICE_C83F26112233", @"BTHENUM\DEV_********2233\8&1&0&BLUETOOTHDEVICE_********2233")]
     [InlineData(@"HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&0b13\a&1", @"HID\{00001124-0000-1000-8000-00805f9b34fb}_VID&0002045e_PID&0b13\a&1")]
-    public void Address_is_masked_in_the_log(string id, string expected)
+    public void Address_is_masked_everywhere_in_the_log(string id, string expected)
     {
-        Assert.Equal(expected, XboxBluetoothBattery.MaskAddress(id));
+        var masked = XboxBluetoothBattery.MaskAddress(id);
+        Assert.Equal(expected, masked);
+        Assert.DoesNotContain("C83F2611", masked);
+    }
+
+    [Fact]
+    public void Live_container_match_needs_a_present_hid_node()
+    {
+        var nodes = new List<BluetoothBatteryNode> { Node(@"BTHLE\DEV_A\1", PadA, 83) };
+        Assert.Equal(83, XboxBluetoothBattery.MatchLiveContainer(PadA, new[] { PadAHid }, nodes)!.Value.Node.Percent);
+        Assert.Null(XboxBluetoothBattery.MatchLiveContainer(PadA, new[] { PadBHid }, nodes));
+        Assert.Null(XboxBluetoothBattery.MatchLiveContainer(PadA, new List<XboxHidNode>(), nodes));
     }
 }
