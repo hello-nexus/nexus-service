@@ -811,6 +811,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(OpenRgbManualDevicesResponse))]
 [JsonSerializable(typeof(OpenRgbZonesResponse))]
 [JsonSerializable(typeof(SetOpenRgbZoneSizeBody))]
+[JsonSerializable(typeof(DpiStagesResponse))]
+[JsonSerializable(typeof(SetDpiStagesBody))]
 [JsonSerializable(typeof(AddQmkDeviceBody))]
 [JsonSerializable(typeof(AddE131DeviceBody))]
 [JsonSerializable(typeof(RemoveManualDeviceBody))]

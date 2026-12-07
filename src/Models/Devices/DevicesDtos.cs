@@ -672,6 +672,40 @@ public sealed class SetOpenRgbZoneSizeBody
     public int LedCount { get; set; }
 }
 
+public sealed class DpiStageDto
+{
+    public int Dpi { get; set; }
+    /// <summary><c>#rrggbb</c>.</summary>
+    public string Color { get; set; } = "#00ffff";
+}
+
+public sealed class SetDpiStagesBody
+{
+    public List<DpiStageDto>? Stages { get; set; }
+}
+
+/// <summary>Host-kept DPI stages of one mouse. See the DPI stages HTTP contract.</summary>
+public sealed class DpiStagesResponse : ApiResponse
+{
+    public string DeviceId { get; set; } = "";
+    /// <summary>The daemon keeps host DPI for this mouse and the mouse has no stages of its own; the UI shows the section only then.</summary>
+    public bool Editable { get; set; }
+    public int MinDpi { get; set; }
+    public int MaxDpi { get; set; }
+    public int StepDpi { get; set; }
+    public int MaxStages { get; set; }
+    /// <summary>Zero-based stage the mouse is on, -1 unknown.</summary>
+    public int CurrentStage { get; set; } = -1;
+    /// <summary>True when a user list is stored.</summary>
+    public bool Custom { get; set; }
+    public List<DpiStageDto> Stages { get; set; } = new();
+    public List<DpiStageDto> Defaults { get; set; } = new();
+    /// <summary>Stages a mouse reports itself; read only, non-empty only when <see cref="Editable"/> is false.</summary>
+    public List<DpiStageDto> OwnStages { get; set; } = new();
+    /// <summary>Set on PUT and reset: false when the daemon did not take the list yet; the service retries on its own.</summary>
+    public bool? Applied { get; set; }
+}
+
 public sealed class QmkDeviceDto
 {
     public string Name { get; set; } = "";

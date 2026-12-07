@@ -2130,6 +2130,22 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
 
     /// <summary>Devices OpenRGB cannot auto-detect and only finds through a user registration in its own config; written into the daemon's OpenRGB.json at launch.</summary>
     public OpenRgbManualDevices OpenRgbManualDevices { get; set; } = new();
+
+    /// <summary>
+    /// User DPI stages per OpenRGB device stable id, for mice that refuse the stage properties so the stages live here.
+    /// Absence of a key means the daemon-reported default stages apply.
+    /// </summary>
+    public Dictionary<string, List<MouseDpiStageEntry>> OpenRgbMouseDpiStages { get; set; } = new();
+}
+
+/// <summary>One stored DPI stage: the DPI and the <c>#rrggbb</c> color of the DPI indicator dots.</summary>
+public sealed class MouseDpiStageEntry
+{
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    public int Dpi { get; set; }
+    public string Color { get; set; } = "#00ffff";
 }
 
 /// <summary>

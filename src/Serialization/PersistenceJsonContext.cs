@@ -69,6 +69,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(OpenRgbManualDevices))]
 [JsonSerializable(typeof(QmkOpenRgbDeviceEntry))]
 [JsonSerializable(typeof(E131DeviceEntry))]
+[JsonSerializable(typeof(MouseDpiStageEntry))]
+[JsonSerializable(typeof(List<MouseDpiStageEntry>))]
+[JsonSerializable(typeof(Dictionary<string, List<MouseDpiStageEntry>>))]
 [JsonSerializable(typeof(Dictionary<string, OpenRgbDetectorExclusion>))]
 // Zones model - device partitions and segment-local LED overrides.
 [JsonSerializable(typeof(ZoneDef))]

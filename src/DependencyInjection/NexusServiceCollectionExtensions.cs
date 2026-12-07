@@ -802,6 +802,12 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.IOpenRgbWriteHealthTransport
                     ?? new Nexus.Service.Lighting.Rgb.NoOpenRgbWriteHealthTransport()));
             services.AddHostedService<Nexus.Service.Lighting.Rgb.OpenRgbWriteHealthWorker>();
+            services.AddSingleton(sp => new Nexus.Service.Lighting.Rgb.MouseDpiStageService(
+                () => sp.GetRequiredService<Nexus.Service.Lighting.Rgb.RgbBridge>().Devices,
+                sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Lighting.Rgb.IRgbController>() as Nexus.Service.Lighting.Rgb.IOpenRgbDpiTransport
+                    ?? new Nexus.Service.Lighting.Rgb.NoOpenRgbDpiTransport()));
+            services.AddHostedService<Nexus.Service.Lighting.Rgb.MouseDpiStageWorker>();
             // The conflict catalog is Windows-only; elsewhere the poll would enumerate processes for nothing.
             if (OperatingSystem.IsWindows())
             {

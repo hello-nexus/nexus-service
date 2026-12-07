@@ -23,6 +23,7 @@ public static partial class DevicesRoutes
         MapLightingDevicesEndpoints(app);
         MapZoneEndpoints(app);
         MapOpenRgbManualDeviceEndpoints(app);
+        MapOpenRgbDpiStageEndpoints(app);
         MapMappingEndpoints(app);
         MapSmartLightsEndpoints(app);
         MapHomeAssistantEndpoints(app);

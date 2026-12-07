@@ -26,7 +26,7 @@ namespace Nexus.Service.Lighting.Rgb;
 ///
 /// AOT: pure System.Net.Sockets + ArrayPool, zero reflection.
 /// </summary>
-public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, IOpenRgbWriteHealthTransport
+public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, IOpenRgbWriteHealthTransport, IOpenRgbDpiTransport
 {
     private const string ClientName = "nexus";
     private const uint ClientFlags = OpenRgbProtocol.ClientFlagSupportsRgbController
@@ -613,6 +613,80 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         catch (IOException)
         {
             return failed;
+        }
+    }
+
+    public async Task<OpenRgbDpiInfoResult> GetDpiInfoAsync(int address, CancellationToken ct = default)
+    {
+        var failed = new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.Failed, null);
+        var session = Volatile.Read(ref _session);
+        if (session is null || session.Closed || !session.Ready)
+        {
+            return failed;
+        }
+        try
+        {
+            await WaitRequestLockAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var (body, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusDpiGetInfo, (uint)address,
+                    null, OpenRgbProtocol.PacketId.NexusDpiGetInfo, replyOnly: false, ct).ConfigureAwait(false);
+                if (status == OpenRgbProtocol.StatusInvalidId)
+                {
+                    return new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.UnknownController, null);
+                }
+                if (status == OpenRgbProtocol.StatusUnsupported)
+                {
+                    return new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.Unsupported, null);
+                }
+                if (status != OpenRgbProtocol.StatusOk || body is null || !NexusDpiProtocol.TryParseInfo(body, out var info))
+                {
+                    return failed;
+                }
+                return new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.Ok, info);
+            }
+            finally
+            {
+                _requestLock.Release();
+            }
+        }
+        catch (IOException)
+        {
+            return failed;
+        }
+    }
+
+    public async Task<OpenRgbDpiOutcome> SetDpiStagesAsync(int address, IReadOnlyList<DpiStage> stages, CancellationToken ct = default)
+    {
+        var session = Volatile.Read(ref _session);
+        if (session is null || session.Closed || !session.Ready)
+        {
+            return OpenRgbDpiOutcome.Failed;
+        }
+        try
+        {
+            await WaitRequestLockAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusDpiSetStages, (uint)address,
+                    NexusDpiProtocol.BuildSetStagesBody(stages), reply: null, replyOnly: false, ct).ConfigureAwait(false);
+                return status switch
+                {
+                    OpenRgbProtocol.StatusOk => OpenRgbDpiOutcome.Ok,
+                    OpenRgbProtocol.StatusUnsupported => OpenRgbDpiOutcome.Unsupported,
+                    OpenRgbProtocol.StatusInvalidData => OpenRgbDpiOutcome.InvalidData,
+                    OpenRgbProtocol.StatusInvalidId => OpenRgbDpiOutcome.UnknownController,
+                    _ => OpenRgbDpiOutcome.Failed,
+                };
+            }
+            finally
+            {
+                _requestLock.Release();
+            }
+        }
+        catch (IOException)
+        {
+            return OpenRgbDpiOutcome.Failed;
         }
     }
 
