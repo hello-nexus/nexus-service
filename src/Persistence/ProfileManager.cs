@@ -199,9 +199,12 @@ public sealed partial class ProfileManager : IDisposable
             }
 
             var bootActive = ActiveEntryForLog();
-            var bootLighting = _store.Load().Lighting;
+            if (redoneSwap)
+            {
+                bootNotes += " note=library swap finished at boot";
+            }
             ServiceLog.Info(FormatBootLine(bootActive?.Name, bootActive?.Id, _manifest.Profiles.Count,
-                $"{bootLighting.Sync}/{bootLighting.Animate.Effect}", bootNotes));
+                DescribeLighting(_store.Load().Lighting), bootNotes));
 
             // Every settings mutation marks the active profile dirty so the
             // background flush picks it up. Without this, lighting/cooling/
@@ -708,14 +711,38 @@ public sealed partial class ProfileManager : IDisposable
     /// <summary>Caller holds _lock.</summary>
     private ProfileEntry? ActiveEntryForLog() => _manifest.Profiles.FirstOrDefault(p => p.Id == _manifest.ActiveProfileId);
 
+    /// <summary>Same dispatch as AutoRestoreOnStart: Sync is the mode, and in animate mode it is the effect name. Never throws.</summary>
+    internal static string DescribeLighting(LightingSettings? l)
+    {
+        try
+        {
+            var sync = l?.Sync ?? "";
+            return sync.ToLowerInvariant() switch
+            {
+                "" => "none",
+                "static" => $"static/{l!.Static?.Effect ?? "none"}",
+                "media" => $"media/{l!.LastMediaId}",
+                "music" or "screen" or "none" or "gif" => sync.ToLowerInvariant(),
+                _ => $"animate/{sync}",
+            };
+        }
+        catch (Exception)
+        {
+            return "none";
+        }
+    }
+
+    private static string LogName(string? name) =>
+        name is null ? "none" : new string(name.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+
     private static void LogSwitch(ProfileEntry? from, ProfileEntry? to, string source) =>
         ServiceLog.Info(FormatSwitchLine(from?.Name, from?.Id, to?.Name, to?.Id, source));
 
     internal static string FormatSwitchLine(string? fromName, string? fromId, string? toName, string? toId, string source) =>
-        $"[profiles] switch {fromName ?? "none"} ({fromId ?? "none"}) -> {toName ?? "none"} ({toId ?? "none"}) source={source}";
+        $"[profiles] switch {LogName(fromName)} ({fromId ?? "none"}) -> {LogName(toName)} ({toId ?? "none"}) source={source}";
 
     internal static string FormatBootLine(string? name, string? id, int count, string lighting, string notes) =>
-        $"[profiles] boot active={name ?? "none"} ({id ?? "none"}) profiles={count} lighting={lighting}{notes}";
+        $"[profiles] boot active={LogName(name)} ({id ?? "none"}) profiles={count} lighting={lighting}{notes}";
 
     public void SwitchProfile(string profileId, string source = "unspecified")
     {

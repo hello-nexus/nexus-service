@@ -29,8 +29,32 @@ public class ProfileLogLineTests
     [Fact]
     public void Boot_line_carries_active_count_lighting_and_notes()
     {
-        var line = ProfileManager.FormatBootLine("Default", "d1", 3, "animate/rainbow", " note=manifest unreadable, list rebuilt");
+        var line = ProfileManager.FormatBootLine("Default", "d1", 3, "animate/rainbowWave", " note=manifest unreadable, list rebuilt");
 
-        Assert.Equal("[profiles] boot active=Default (d1) profiles=3 lighting=animate/rainbow note=manifest unreadable, list rebuilt", line);
+        Assert.Equal("[profiles] boot active=Default (d1) profiles=3 lighting=animate/rainbowWave note=manifest unreadable, list rebuilt", line);
+    }
+
+    [Fact]
+    public void Names_with_control_characters_stay_on_one_line()
+    {
+        var line = ProfileManager.FormatSwitchLine("A\nB", "a1", "C\r\nD", "b2", "route");
+
+        Assert.Equal("[profiles] switch A B (a1) -> C  D (b2) source=route", line);
+    }
+
+    [Fact]
+    public void Lighting_description_follows_the_restore_dispatch()
+    {
+        Assert.Equal("static/fixed", ProfileManager.DescribeLighting(new LightingSettings { Sync = "static", Static = new StaticSettings { Effect = "fixed" } }));
+        Assert.Equal("media/m1", ProfileManager.DescribeLighting(new LightingSettings { Sync = "media", LastMediaId = "m1" }));
+        Assert.Equal("music", ProfileManager.DescribeLighting(new LightingSettings { Sync = "music" }));
+        Assert.Equal("animate/rainbowWave", ProfileManager.DescribeLighting(new LightingSettings { Sync = "rainbowWave" }));
+    }
+
+    [Fact]
+    public void Lighting_description_never_throws_on_missing_sections()
+    {
+        Assert.Equal("none", ProfileManager.DescribeLighting(null));
+        Assert.Equal("static/none", ProfileManager.DescribeLighting(new LightingSettings { Sync = "static", Static = null! }));
     }
 }
