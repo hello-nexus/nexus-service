@@ -145,6 +145,9 @@ public class RyujinWhiteDisplayTests
         public int ClockTickPerModeRead { get; init; } = 1000;
         public int ModeReads { get; private set; }
         public int UnreadableModeReads { get; init; }
+        public bool FailModeWriteAfterSwitch { get; init; }
+        public bool IdleReadsAdvanceClock { get; init; }
+        public List<int> IdleReadTimeouts { get; } = new();
         private bool _afterSwitch;
         private int _unreadableLeft = -1;
         private byte[]? _pendingMode;
@@ -160,6 +163,11 @@ public class RyujinWhiteDisplayTests
         public bool WriteReport(byte[] report)
         {
             HidWrites.Add(report);
+            if (report[1] == 0xD0 && FailModeWriteAfterSwitch && _afterSwitch)
+            {
+                Events.Add("hid D0");
+                return false;
+            }
             Events.Add($"hid {report[1]:X2}{(report[1] is 0x73 or 0x72 or 0x71 or 0x7F or 0x5C ? report[2].ToString("X2") : "")}");
             switch (report[1])
             {
@@ -275,6 +283,11 @@ public class RyujinWhiteDisplayTests
         {
             if (_inbound.Count == 0)
             {
+                if (IdleReadsAdvanceClock && timeoutMs > 0)
+                {
+                    IdleReadTimeouts.Add(timeoutMs);
+                    ClockMs += timeoutMs;
+                }
                 return 0;
             }
             var report = _inbound.Dequeue();
@@ -656,7 +669,8 @@ public class RyujinWhiteDisplayTests
         Assert.Equal(5, link.Events.Count(e => e == "hid D0") - 1);
         Assert.DoesNotContain("hid 72", link.Events.Select(e => e.Length > 6 ? e[..6] : e));
         Assert.Contains(log, l => l.Contains("2000 ms after the switch"));
-        Assert.Equal(new byte[] { 0x10, 0x01, 0x01 }, link.Mode);
+        Assert.Equal(new[] { "hid 5D", "hid 51" }, link.Events.TakeLast(2));
+        Assert.Equal(2, link.Events.Count(e => e == "hid 5D"));
     }
 
     [Fact]
@@ -668,6 +682,35 @@ public class RyujinWhiteDisplayTests
 
         Assert.True(result.Ok, result.Message);
         Assert.Equal(3, link.Events.Count(e => e == "hid D0") - 1);
+    }
+
+    [Fact]
+    public void A_link_failure_while_polling_stops_after_the_first_poll_and_restores()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, FailModeWriteAfterSwitch = true };
+        var log = new List<string>();
+
+        var result = Build(link, log).Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.False(result.Erased);
+        Assert.Equal(2, link.Events.Count(e => e == "hid D0"));
+        Assert.Single(log, l => l.Contains("HID write of EC D0 failed"));
+        Assert.DoesNotContain("hid 72", link.Events.Select(e => e.Length > 6 ? e[..6] : e));
+        Assert.Equal(new[] { "hid 5D", "hid 51" }, link.Events.TakeLast(2));
+    }
+
+    [Fact]
+    public void Polls_are_spaced_by_the_interval_through_a_blocking_read_and_the_deadline_still_holds()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, PollsUntilApplied = 10000, ClockTickPerModeRead = 5, IdleReadsAdvanceClock = true };
+
+        var result = Build(link, new List<string>()).Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Equal(RyujinWhiteDisplay.SlotLeaveTimeoutMs / RyujinWhiteDisplay.SlotLeavePollIntervalMs, link.Events.Count(e => e == "hid D0") - 1);
+        Assert.All(link.IdleReadTimeouts.Where(t => t > 0).Take(10), t => Assert.Equal(RyujinWhiteDisplay.SlotLeavePollIntervalMs - 5, t));
+        Assert.InRange(link.ClockMs, RyujinWhiteDisplay.SlotLeaveTimeoutMs, RyujinWhiteDisplay.SlotLeaveTimeoutMs + 100);
     }
 
     [Fact]

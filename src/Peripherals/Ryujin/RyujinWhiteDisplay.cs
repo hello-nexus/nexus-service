@@ -63,6 +63,9 @@ internal sealed class RyujinWhiteDisplay
     /// <summary>How long the cooler has, from the acknowledged switch to the built-in animation, to report a mode that no longer plays the slot; the firmware acknowledges the switch before it applies it.</summary>
     public const int SlotLeaveTimeoutMs = 2000;
 
+    /// <summary>Spacing of the mode polls; caps the traffic the cooler sees while it applies the switch.</summary>
+    public const int SlotLeavePollIntervalMs = 50;
+
     private readonly Stopwatch _wall = Stopwatch.StartNew();
 
     private long Now() => ElapsedMs?.Invoke() ?? _wall.ElapsedMilliseconds;
@@ -131,6 +134,9 @@ internal sealed class RyujinWhiteDisplay
     /// <summary>Reads <c>EC D0</c> and logs it; null when the cooler gives no mode report.</summary>
     public RyujinDisplayMode? ReadMode() => ReadMode(ReplyTimeoutMs, true);
 
+    private bool _linkFailed;
+
+    /// <summary>A poll (<paramref name="log"/> false) leaves a missing or rejected reply to its own log line; a link failure is always logged and flagged.</summary>
     private RyujinDisplayMode? ReadMode(int timeoutMs, bool log)
     {
         Drain();
@@ -147,7 +153,10 @@ internal sealed class RyujinWhiteDisplay
             }
             return new RyujinDisplayMode(mode, a, b);
         }
-        Fail(reply is null ? "display mode read (EC D0) got no EC 50 reply" : $"display mode read (EC D0) got an EC 50 reply the parser rejected: {Hex(reply)}");
+        if (log && !_linkFailed)
+        {
+            Fail(reply is null ? "display mode read (EC D0) got no EC 50 reply" : $"display mode read (EC D0) got an EC 50 reply the parser rejected: {Hex(reply)}");
+        }
         return null;
     }
 
@@ -171,6 +180,7 @@ internal sealed class RyujinWhiteDisplay
     public bool PlayDefault() => SendModeChange(RyujinWhiteProtocol.EncodePlayDefault(), "the built-in animation");
 
     private bool _listAcked;
+    private bool _defaultAcked;
 
     private bool SendModeChange(byte[][] frames, string what)
     {
@@ -255,6 +265,7 @@ internal sealed class RyujinWhiteDisplay
         _switched = true;
         _previous = mode;
         bool played = PlayDefault();
+        _defaultAcked = played;
         _leftBuiltIn = _listAcked;
         if (!played)
         {
@@ -263,14 +274,17 @@ internal sealed class RyujinWhiteDisplay
         return WaitUntilOffSlot(slot);
     }
 
-    /// <summary>Polls <c>EC D0</c>, each poll waiting for the previous reply, until the mode no longer plays the slot or <see cref="SlotLeaveTimeoutMs"/> has passed since the switch was acknowledged.</summary>
+    /// <summary>Polls <c>EC D0</c>, each poll waiting for the previous reply and for <see cref="SlotLeavePollIntervalMs"/>, until the mode no longer plays the slot, the link fails, or <see cref="SlotLeaveTimeoutMs"/> has passed since the switch was acknowledged.</summary>
     private bool WaitUntilOffSlot(int slot)
     {
+        _linkFailed = false;
         long start = Now();
         int polls = 0;
+        var idle = new byte[RyujinCoolingProtocol.ReportLength];
         while (true)
         {
-            long remaining = SlotLeaveTimeoutMs - (Now() - start);
+            long pollStart = Now() - start;
+            long remaining = SlotLeaveTimeoutMs - pollStart;
             if (remaining <= 0)
             {
                 break;
@@ -279,17 +293,31 @@ internal sealed class RyujinWhiteDisplay
             var mode = ReadMode((int)Math.Min(ReplyTimeoutMs, remaining), false);
             long elapsed = Now() - start;
             _info($"[ryujin-upload] slot {slot} leave poll {polls} at {elapsed} ms: {(mode is { } m ? $"mode 0x{m.Mode:X2} args 0x{m.Arg1:X2} 0x{m.Arg2:X2}" : "no readable mode")}");
+            if (_linkFailed)
+            {
+                _warn($"[ryujin-upload] the link failed while waiting for slot {slot} to leave the screen; nothing was erased");
+                return false;
+            }
             if (mode is { } seen && !seen.MayPlaySlot(slot))
             {
                 _info($"[ryujin-upload] the cooler left slot {slot} after {elapsed} ms and {polls} polls");
                 return true;
+            }
+            // Blocks on the pipe, so any report that arrives meanwhile is read at once.
+            long wait = Math.Min(pollStart + SlotLeavePollIntervalMs, SlotLeaveTimeoutMs) - elapsed;
+            if (wait > 0 && _link.ReadReport(idle, (int)wait) < 0)
+            {
+                _linkFailed = true;
+                Fail("HID read failed, the cooler may have gone");
+                _warn($"[ryujin-upload] the link failed while waiting for slot {slot} to leave the screen; nothing was erased");
+                return false;
             }
         }
         _warn($"[ryujin-upload] slot {slot} was still on screen, or the mode unreadable, {SlotLeaveTimeoutMs} ms after the switch to the built-in animation ({polls} polls); nothing was erased");
         return false;
     }
 
-    private string StayNote => _leftBuiltIn ? "; the screen stays on the built-in animation" : "";
+    private string StayNote => !_leftBuiltIn ? "" : _defaultAcked ? "; the screen stays on the built-in animation" : "; the screen may be on the built-in animation";
 
     /// <summary>After a failed upload: plays the media that was on screen when it still exists, and says so in the log when it does not.</summary>
     private void RestorePrevious(int slot)
@@ -492,6 +520,7 @@ internal sealed class RyujinWhiteDisplay
         {
             return true;
         }
+        _linkFailed = true;
         Fail($"HID write of EC {report[1]:X2} failed (Win32 error {_link.LastWriteError})");
         return false;
     }
@@ -530,6 +559,7 @@ internal sealed class RyujinWhiteDisplay
             int n = _link.ReadReport(buffer, Math.Min(left, ReadSliceMs));
             if (n < 0)
             {
+                _linkFailed = true;
                 Fail("HID read failed, the cooler may have gone");
                 return null;
             }
