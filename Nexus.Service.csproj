@@ -456,20 +456,13 @@
            Text="macOS publish requires PublishAot=true. Non-AOT macOS builds are not shipped. Drop any -p:PublishAot=false override and re-run." />
   </Target>
 
-  <!-- Both Apple linkers fail this link on an Xcode 26 toolchain: ld-prime
-       asserts "too many large addends" (dotnet/runtime#119380, fixed only in
-       .NET 11's object writer) and its ld_classic asserts in dylibToOrdinal.
-       CI's runner toolchain still links fine with ld_classic, so that stays
-       the default; a machine with Homebrew lld links with ld64.lld instead,
-       and -p:NexusMacLdPath overrides the probe outright. -->
-  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) AND '$(NexusMacLdPath)' == '' AND '$(GITHUB_ACTIONS)' != 'true'">
-    <NexusMacLdPath Condition="Exists('/opt/homebrew/opt/lld/bin/ld64.lld')">/opt/homebrew/opt/lld/bin/ld64.lld</NexusMacLdPath>
-    <NexusMacLdPath Condition="'$(NexusMacLdPath)' == '' AND Exists('/usr/local/opt/lld/bin/ld64.lld')">/usr/local/opt/lld/bin/ld64.lld</NexusMacLdPath>
-  </PropertyGroup>
+  <!-- With the global.json SDK's ILCompiler, Apple's default linker (ld 27106.1,
+       Xcode 27.2; older ld-prime asserts) links this and Homebrew ld64.lld segfaults on the object's __eh_frame. CI's runner
+       keeps ld_classic; -p:NexusMacLdPath picks a linker outright. -->
   <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) AND '$(NexusMacLdPath)' != ''">
     <LinkerArg Include="--ld-path=&quot;$(NexusMacLdPath)&quot;" />
   </ItemGroup>
-  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) AND '$(NexusMacLdPath)' == ''">
+  <ItemGroup Condition="$(RuntimeIdentifier.StartsWith('osx')) AND '$(NexusMacLdPath)' == '' AND '$(GITHUB_ACTIONS)' == 'true'">
     <LinkerArg Include="-Wl,-ld_classic" />
   </ItemGroup>
 
@@ -1138,7 +1131,13 @@
     </PropertyGroup>
     <Message Text="Publishing nexus-overlay (desktop widget host) -&gt; $(_OverlayPublishDir)" Importance="high" />
     <!-- The overlay's ILC output carries nexus-overlay.pdb; never copy it into publish. -->
-    <Exec Command="dotnet publish &quot;$(_OverlayProject)&quot; -c Release -r win-x64 --self-contained true -p:CopyOutputSymbolsToPublishDirectory=false -o &quot;$(_OverlayPublishDirArg)&quot;" />
+    <!-- The dotnet running this build, not PATH's: global.json pins an SDK a
+         machine-wide dotnet may lack. -->
+    <PropertyGroup>
+      <_OverlayDotnet>$(DOTNET_HOST_PATH)</_OverlayDotnet>
+      <_OverlayDotnet Condition="'$(_OverlayDotnet)' == ''">dotnet</_OverlayDotnet>
+    </PropertyGroup>
+    <Exec Command="&quot;$(_OverlayDotnet)&quot; publish &quot;$(_OverlayProject)&quot; -c Release -r win-x64 --self-contained true -p:CopyOutputSymbolsToPublishDirectory=false -o &quot;$(_OverlayPublishDirArg)&quot;" />
     <Error Condition="!Exists('$(_OverlayPublishDir)nexus-overlay.exe')"
            Text="Overlay publish completed without the host EXE at $(_OverlayPublishDir)nexus-overlay.exe. Desktop widgets will not run." />
     <Error Condition="!Exists('$(_OverlayPublishDir)WebView2Loader.dll')"
