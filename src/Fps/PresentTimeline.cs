@@ -65,6 +65,29 @@ internal sealed class PresentTimeline
         return n;
     }
 
+    /// <summary>
+    /// Copies the presents newer than <paramref name="afterTicks"/> and no older than <paramref name="minTicks"/>, oldest first,
+    /// preceded by the present before the first of them so every copied present has a frame time; returns how many, anchor included.
+    /// A full <paramref name="dest"/> keeps the newest.
+    /// </summary>
+    public int CopySince(long afterTicks, long minTicks, Span<long> dest)
+    {
+        if (_count == 0 || dest.Length < 2)
+            return 0;
+        var floor = Math.Max(afterTicks + 1, minTicks);
+        var first = _count;
+        while (first > 0 && At(first - 1) >= floor)
+            first--;
+        if (first == _count)
+            return 0;
+        var anchor = Math.Max(0, first - 1);
+        anchor = Math.Max(anchor, _count - dest.Length);
+        var n = _count - anchor;
+        for (var i = 0; i < n; i++)
+            dest[i] = At(anchor + i);
+        return n;
+    }
+
     private long At(int index) => _ticks[(_next - _count + index + _ticks.Length * 2) % _ticks.Length];
 
     private void InsertLate(long ticks)

@@ -397,6 +397,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.OverlayStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.OverlayIdentifyDto))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFeedResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFramesResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayPresetBody))]

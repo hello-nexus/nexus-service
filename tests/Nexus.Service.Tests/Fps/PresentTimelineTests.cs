@@ -92,4 +92,37 @@ public class PresentTimelineTests
         t.Add(5);
         Assert.Equal(new long[] { 5 }, Window(t));
     }
+
+    private static long[] Since(PresentTimeline t, long after, long min = 0, int capacity = 16)
+    {
+        var dest = new long[capacity];
+        var n = t.CopySince(after, min, dest);
+        return dest[..n];
+    }
+
+    [Fact]
+    public void Since_returns_the_newer_presents_after_the_one_before_them()
+    {
+        var t = new PresentTimeline(16);
+        for (var i = 1; i <= 5; i++) t.Add(i * 10);
+        Assert.Equal(new long[] { 30, 40, 50 }, Since(t, 30));
+        Assert.Empty(Since(t, 50));
+    }
+
+    [Fact]
+    public void Since_from_zero_is_bounded_by_the_oldest_allowed_stamp()
+    {
+        var t = new PresentTimeline(16);
+        for (var i = 1; i <= 5; i++) t.Add(i * 10);
+        Assert.Equal(new long[] { 20, 30, 40, 50 }, Since(t, 0, min: 30));
+        Assert.Equal(new long[] { 10, 20, 30, 40, 50 }, Since(t, 0));
+    }
+
+    [Fact]
+    public void Since_keeps_the_newest_when_the_destination_is_full()
+    {
+        var t = new PresentTimeline(16);
+        for (var i = 1; i <= 8; i++) t.Add(i * 10);
+        Assert.Equal(new long[] { 60, 70, 80 }, Since(t, 0, capacity: 3));
+    }
 }

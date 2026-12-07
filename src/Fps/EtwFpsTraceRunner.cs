@@ -16,6 +16,9 @@ internal interface IFpsTraceRunner
     /// <summary>Stops the named logger. Idempotent; never throws.</summary>
     void Stop(string sessionName);
 
+    /// <summary>Hands the named logger's partly filled buffers to the consumer now. Never throws.</summary>
+    void Flush(string sessionName);
+
     /// <summary>Stops leaked loggers under the Nexus-Fps- prefix, except this
     /// process's own at or above the current capture's sequence number.</summary>
     void SweepStale(string currentSessionName);
@@ -98,6 +101,16 @@ internal sealed class EtwFpsTraceRunner : IFpsTraceRunner
 
     public void Stop(string sessionName) => StopByName(sessionName);
 
+    // A real-time logger otherwise delivers a buffer only when it fills or its
+    // one-second flush timer fires, so presents reach us in 1 s batches.
+    public void Flush(string sessionName)
+    {
+        var properties = new EventTraceProperties();
+        properties.Wnode.BufferSize = (uint)Marshal.SizeOf<EventTraceProperties>();
+        try { _ = ControlTrace(0, sessionName, ref properties, EventTraceControlFlush); }
+        catch { }
+    }
+
     // An ETW logger is a kernel object that outlives the process that made it,
     // so a hard kill or a crash strands one under the dead pid's name. Windows
     // caps loggers at 64 and a full table fails session creation with a bare
@@ -163,6 +176,7 @@ internal sealed class EtwFpsTraceRunner : IFpsTraceRunner
     }
 
     private const uint EventTraceControlStop = 1;
+    private const uint EventTraceControlFlush = 3;
 
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint ControlTrace(

@@ -94,6 +94,13 @@ public static class PerfOverlayRoutes
                 return Results.Unauthorized();
             return Results.Json(feed.Read(), AppJsonContext.Default.PerfOverlayFeedResponse);
         });
+
+        app.MapGet("/overlay/perf/frames", (HttpContext ctx, long? after, PerfOverlayFeed feed, TokenService tokens) =>
+        {
+            if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+            return Results.Json(feed.ReadFrames(after ?? 0), AppJsonContext.Default.PerfOverlayFramesResponse);
+        });
     }
 
     /// <summary>The problem with a built-in's new name, or null: a missing name is an error and only an explicit empty one clears it.</summary>

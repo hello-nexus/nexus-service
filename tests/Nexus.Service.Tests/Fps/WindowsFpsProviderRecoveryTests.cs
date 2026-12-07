@@ -66,6 +66,10 @@ public class WindowsFpsProviderRecoveryTests
 
         public void SweepStale(string currentSessionName) { }
 
+        private int _flushes;
+        public void Flush(string sessionName) => Interlocked.Increment(ref _flushes);
+        public int Flushes => Volatile.Read(ref _flushes);
+
         // Simulates `logman stop`: the logger ends and Run returns without a cancel.
         public void KillExternally(string sessionName)
         {
@@ -273,6 +277,51 @@ public class WindowsFpsProviderRecoveryTests
             time.Advance(60 * 60 * 24 * 365);
             provider.SetDemand("t", true);
             Assert.Empty(provider.GetComponent().Sensors);
+        }
+    }
+
+    [Fact]
+    public void A_live_read_returns_each_new_present_once_with_its_frame_time()
+    {
+        var (runner, _, provider) = Create();
+        using (provider)
+        {
+            provider.SetDemand("t", true);
+            Assert.True(FeedUntilCounted(runner, provider));
+            Assert.True(provider.TryReadFramesSince(0, TimeSpan.MaxValue, out var first));
+            Assert.NotEmpty(first!.FrameMs);
+            Assert.All(first.FrameMs, ms => Assert.InRange(ms, 16.6f, 16.7f));
+
+            var next = first.Cursor + TimeSpan.TicksPerSecond / 60;
+            runner.OnPresent!(1234, next);
+            runner.OnPresent!(1234, next + TimeSpan.TicksPerSecond / 20);
+            Assert.True(provider.TryReadFramesSince(first.Cursor, TimeSpan.MaxValue, out var second));
+            Assert.Equal(2, second!.FrameMs.Length);
+            Assert.InRange(second.FrameMs[1], 49.9f, 50.1f);
+            Assert.Equal(next + TimeSpan.TicksPerSecond / 20, second.Cursor);
+        }
+    }
+
+    [Fact]
+    public void Live_reads_flush_the_logger_until_they_stop()
+    {
+        var (runner, time, provider) = Create();
+        using (provider)
+        {
+            provider.SetDemand("t", true);
+            Assert.True(FeedUntilCounted(runner, provider));
+            Assert.Equal(0, runner.Flushes);
+
+            provider.TryReadFramesSince(0, TimeSpan.FromSeconds(10), out _);
+            Assert.True(WaitFor(() => runner.Flushes >= 3));
+
+            time.Advance(5);
+            Assert.True(WaitFor(() =>
+            {
+                var before = runner.Flushes;
+                Thread.Sleep(100);
+                return runner.Flushes == before;
+            }));
         }
     }
 }
