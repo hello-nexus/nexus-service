@@ -32,6 +32,9 @@ internal static class TlFanProtocol
 
     public const int PortCount = 4;
 
+    // Addressable LEDs one fan plays from the motherboard sync cable.
+    public const int LedsPerFan = 26;
+
     // Each port owns a block of group numbers; the first addresses the fans' top
     // halves and the second their bottom halves.
     private const int GroupsPerPortBlock = 8;
