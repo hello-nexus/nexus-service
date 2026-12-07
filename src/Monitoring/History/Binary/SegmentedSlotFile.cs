@@ -79,7 +79,9 @@ internal sealed class SegmentedSlotFile : ISlotFile
     private readonly LinkedList<Block> _cache = new();
     private readonly MemoryStream _pendingJournal = new();
     private FileStream? _journal;
-    private long _newestBlockStart = long.MinValue;
+    // Start of the block the latest write landed in: older open blocks are complete, newer ones (a clock that ran ahead) are left open.
+    private long _lastWrittenStart = long.MinValue;
+    private long _lastDropFloorSec = long.MinValue;
     private long _pruneFloorSec;
     private bool _bulk;
     private bool _disposed;
@@ -201,10 +203,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
         body.CopyTo(block.Data.AsSpan(slot * BodyLength, BodyLength));
         block.Present[slot] = true;
         block.Dirty = true;
-        if (start > _newestBlockStart)
-        {
-            _newestBlockStart = start;
-        }
+        _lastWrittenStart = start;
     }
 
     private Block OpenForWrite(long start)
@@ -294,7 +293,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
         var toSeal = new List<Block>();
         foreach (var block in _open.Values)
         {
-            if (includeNewest || block.Start < _newestBlockStart)
+            if (includeNewest || block.Start < _lastWrittenStart)
             {
                 toSeal.Add(block);
             }
@@ -390,10 +389,11 @@ internal sealed class SegmentedSlotFile : ISlotFile
 
     private void DropExpiredFiles()
     {
-        if (_pruneFloorSec == RingFile.UnwrittenStamp)
+        if (_pruneFloorSec == RingFile.UnwrittenStamp || _pruneFloorSec == _lastDropFloorSec)
         {
             return;
         }
+        _lastDropFloorSec = _pruneFloorSec;
         var expiredFiles = new HashSet<long>();
         var expiredStarts = new List<long>();
         foreach (var (start, r) in _index)
@@ -434,7 +434,8 @@ internal sealed class SegmentedSlotFile : ISlotFile
             _open.Clear();
             _cache.Clear();
             _pendingJournal.SetLength(0);
-            _newestBlockStart = long.MinValue;
+            _lastWrittenStart = long.MinValue;
+            _lastDropFloorSec = long.MinValue;
             _pruneFloorSec = RingFile.UnwrittenStamp;
         }
     }
@@ -810,7 +811,6 @@ internal sealed class SegmentedSlotFile : ISlotFile
             foreach (var (start, offset, length) in entries)
             {
                 _index[start] = new BlockRef(fileIndex, offset, length);
-                _newestBlockStart = Math.Max(_newestBlockStart, start);
             }
             if (entries.Count == 0)
             {
@@ -874,7 +874,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
             BinaryPrimitives.WriteInt32LittleEndian(e[16..], entries[i].Length);
             BinaryPrimitives.WriteUInt32LittleEndian(e[20..], Crc32.Compute(e[..20]));
         }
-        if (File.Exists(idxPath) && new FileInfo(idxPath).Length == bytes.Length)
+        if (File.Exists(idxPath) && File.ReadAllBytes(idxPath).AsSpan().SequenceEqual(bytes))
         {
             return;
         }

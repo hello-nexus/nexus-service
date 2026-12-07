@@ -49,6 +49,13 @@ public class SegmentedSlotFileTests : IDisposable
         return b;
     }
 
+    private static byte[] ReadBody(SegmentedSlotFile f, long key)
+    {
+        var body = new byte[BodyLength];
+        Assert.True(f.TryReadSlot(key, body));
+        return body;
+    }
+
     private static void WriteRange(SegmentedSlotFile f, long from, long toExclusive)
     {
         for (var k = from; k < toExclusive; k++)
@@ -750,5 +757,51 @@ public class SegmentedSlotFileTests : IDisposable
         using var f = Open();
 
         Assert.Empty(Directory.GetFiles(_dir, "*.tmp"));
+    }
+
+    [Fact]
+    public void FutureStampedBlock_DoesNotMakeEveryFlushResealTheCurrentBlock()
+    {
+        long SegBytes() => Directory.EnumerateFiles(_dir, "*.seg").Sum(f => new FileInfo(f).Length);
+
+        using var f = Open();
+        f.WriteSlot(50 * KeysPerFile, Body(1));
+        f.Flush();
+        var sizes = new List<long>();
+        for (var i = 0; i < 6; i++)
+        {
+            f.WriteSlot(1_000 + i, Body(i));
+            f.Flush();
+            sizes.Add(SegBytes());
+        }
+
+        Assert.Equal(sizes[2], sizes[^1]);
+        Assert.Equal(Body(5), ReadBody(f, 1_005));
+    }
+
+    [Fact]
+    public void IdxEntryWithABadCrcOfTheSameLength_IsRewrittenAtOpen()
+    {
+        using (var f = Open())
+        {
+            WriteRange(f, 0, KeysPerBlock * 2 + 5);
+            f.Flush();
+        }
+        var idx = Directory.EnumerateFiles(_dir, "0.idx").Single();
+        var bytes = File.ReadAllBytes(idx);
+        bytes[^1] ^= 0xFF;
+        File.WriteAllBytes(idx, bytes);
+
+        using (var f = Open())
+        {
+            AssertRange(f, 0, KeysPerBlock * 2 + 5);
+        }
+
+        var fixedBytes = File.ReadAllBytes(idx);
+        for (var p = 0; p < fixedBytes.Length; p += SegmentedSlotFile.IdxEntryBytes)
+        {
+            var e = fixedBytes.AsSpan(p, SegmentedSlotFile.IdxEntryBytes);
+            Assert.Equal(Crc32.Compute(e[..20]), BinaryPrimitives.ReadUInt32LittleEndian(e[20..]));
+        }
     }
 }
