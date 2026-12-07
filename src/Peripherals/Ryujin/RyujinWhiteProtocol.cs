@@ -105,7 +105,7 @@ internal static class RyujinWhiteProtocol
     public static bool TryParseDisplayMode(ReadOnlySpan<byte> report, out byte mode, out byte arg1, out byte arg2)
     {
         mode = arg1 = arg2 = 0;
-        if (report.Length < 8 || report[0] != Id || report[1] != 0x50)
+        if (report.Length < 8 || report[0] != Id || report[1] != 0x50 || report[2] != 0x00 || report[4] != 0x30)
         {
             return false;
         }

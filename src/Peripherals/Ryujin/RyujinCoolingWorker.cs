@@ -300,6 +300,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 else
                 {
                     _failedPlay = target;
+                    if (uploaded && _uploadDisplay is { LeftBuiltIn: true })
+                    {
+                        _appliedMode = ModeDefault;
+                        _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
+                    }
                 }
             }
             return uploadRan;
