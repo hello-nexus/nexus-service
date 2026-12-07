@@ -29,8 +29,12 @@ public static class HostShutdown
     /// <summary>Cap on Program.FastServiceShutdown's parallel teardown set for a
     /// stop that is not the OS going down (tray quit, /service/stop, an OTA
     /// install, a GPU-change restart). Each of those is followed by a service
-    /// that comes back, so the stop stays snappy.</summary>
-    public static readonly TimeSpan FastTeardownBudget = TimeSpan.FromMilliseconds(1_500);
+    /// that comes back, so the stop stays snappy: the set ends as soon as its
+    /// last step does, and the cap only matters when one is slow. Sized so the
+    /// OpenRGB daemon still gets its graceful exit, which hands devices back to
+    /// hardware mode, after the lights-off and its own kill tail are paid for.
+    /// The installer waits <see cref="StopWaitBound"/> for the stop, so this adds nothing it notices.</summary>
+    public static readonly TimeSpan FastTeardownBudget = TimeSpan.FromMilliseconds(4_000);
 
     /// <summary>Cap on the same set when the OS is going down. Higher because the
     /// OS-shutdown-only work is the slowest in it: the Q-series keyevent execs a

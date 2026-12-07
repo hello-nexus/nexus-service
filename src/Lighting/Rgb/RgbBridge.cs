@@ -573,11 +573,12 @@ public sealed class RgbBridge : IDisposable
     }
 
     /// <summary>
-    /// Longest the daemon gets, from the start of a stop, to finish its pending device writes and exit
-    /// before it is killed. A caller with a hard cap of its own gets less: <see cref="DaemonStopBudget"/>
-    /// derives that from what a missed deadline still costs.
+    /// Longest the daemon gets, from the start of a stop, to finish its pending device writes, hand its devices
+    /// back to hardware mode and exit before it is killed. The daemon runs that controller cleanup inside the
+    /// drain budget it is sent, and its own in-flight cap is longer, so this stays below that cap. A caller with a
+    /// hard cap of its own gets less: <see cref="DaemonStopBudget"/> derives that from what a missed deadline still costs.
     /// </summary>
-    internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(750);
+    internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(2000);
     // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
     internal static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
     // The least budget worth sending; the daemon's own floor is the same.
@@ -596,14 +597,24 @@ public sealed class RgbBridge : IDisposable
         // A caller with a hard cap of its own passes what is left of it, so the sequence fits whatever the daemon does.
         var limit = deadline is { } d && d < DaemonExitDeadline ? d : DaemonExitDeadline;
         var started = Stopwatch.StartNew();
-        return _proc.StopGracefulAsync(!graceful ? null : ct =>
-            _controller.RequestGracefulExitAsync(() =>
+        return _proc.StopGracefulAsync(!graceful ? null : async ct =>
+        {
+            // A dropped connection to a live daemon is not a reason to kill it: the request needs a session, and a
+            // restart that follows a refused rescan or settings write often arrives after the session closed.
+            if (!_controller.IsConnected)
+            {
+                try
+                { await _controller.TryConnectAsync(ct).ConfigureAwait(false); }
+                catch { }
+            }
+            return await _controller.RequestGracefulExitAsync(() =>
             {
                 // Evaluated right before the packet is written, so the send lock and a busy client thread
                 // have already taken their share of the deadline.
                 var budget = limit - started.Elapsed - DaemonExitMargin;
                 return budget > DaemonDrainFloor ? budget : DaemonDrainFloor;
-            }, ct), limit);
+            }, ct).ConfigureAwait(false);
+        }, limit);
     }
 
     /// <summary>
