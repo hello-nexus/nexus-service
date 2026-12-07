@@ -242,11 +242,11 @@ public sealed class DiagnosticsAlertService : BackgroundService
     private bool UsesFahrenheit() => string.Equals(_store.Load().Units.MonitoringTempUnit, "f", StringComparison.OrdinalIgnoreCase);
 
     internal static string NoticeTitle(HealthComponent component) =>
-        component.Id == "cooling:thermal-guard" ? ServiceText.Get("diag.thermalGuardName") : component.Name;
+        component.Id == DiagnosticsHealthModel.ThermalGuardComponentId ? ServiceText.Get("diag.thermalGuardName") : component.Name;
 
     /// <summary>
-    /// The notice sentence in the user's UI language, chosen by reason code. A code with no entry here
-    /// (the SMART evaluator's own findings, for one) keeps the English summary the health model wrote.
+    /// The notice sentence in the user's UI language, chosen by reason code. A code with no entry here,
+    /// or a SMART reason missing its parameter, keeps the English summary the health model wrote.
     /// </summary>
     internal static string NoticeText(HealthComponent component, HealthComponentReason? reason, bool fahrenheit = false)
     {

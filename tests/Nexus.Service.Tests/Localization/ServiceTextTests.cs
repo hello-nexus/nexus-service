@@ -37,7 +37,6 @@ public class ServiceTextTests
     // Words that are the same in English and the locale (a shared loanword or a proper noun).
     private static readonly HashSet<(string Locale, string Key)> SameAsEnglish = new()
     {
-        ("fr", "tray.batteries"),
     };
 
     private static readonly Regex Placeholder = new(@"\{[0-9a-z]+\}", RegexOptions.Compiled);
@@ -99,18 +98,18 @@ public class ServiceTextTests
     }
 
     [Theory]
-    [InlineData("pt-BR", "Baterias")]
-    [InlineData("pt-br", "Baterias")]
-    [InlineData("pt_BR", "Baterias")]
-    [InlineData("pt-PT", "Baterias")]
-    [InlineData("de-AT", "Akkus")]
-    [InlineData("zh-HK", "Batteries")]
-    [InlineData("xx", "Batteries")]
-    [InlineData("", "Batteries")]
-    [InlineData(null, "Batteries")]
+    [InlineData("pt-BR", "Configurações")]
+    [InlineData("pt-br", "Configurações")]
+    [InlineData("pt_BR", "Configurações")]
+    [InlineData("pt-PT", "Definições")]
+    [InlineData("de-AT", "Einstellungen")]
+    [InlineData("zh-HK", "Settings")]
+    [InlineData("xx", "Settings")]
+    [InlineData("", "Settings")]
+    [InlineData(null, "Settings")]
     public void Unknown_or_regional_language_resolves_to_the_nearest_table_or_English(string? language, string expected)
     {
-        Assert.Equal(expected, ServiceText.For(language, "tray.batteries"));
+        Assert.Equal(expected, ServiceText.For(language, "tray.settings"));
     }
 
     [Fact]

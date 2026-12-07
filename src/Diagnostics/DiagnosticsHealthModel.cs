@@ -78,6 +78,8 @@ internal static class ReasonParams
 /// </summary>
 public sealed class DiagnosticsHealthModel
 {
+    internal const string ThermalGuardComponentId = "cooling:thermal-guard";
+
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan EventWindow = TimeSpan.FromDays(30);
 
@@ -470,7 +472,7 @@ public sealed class DiagnosticsHealthModel
         var summary = $"Thermal guard tripped, peak {trip.PeakC:0} C";
         components.Add(new HealthComponent
         {
-            Id = "cooling:thermal-guard",
+            Id = ThermalGuardComponentId,
             Kind = "cooling",
             Name = "CPU thermal guard",
             Status = severity,
