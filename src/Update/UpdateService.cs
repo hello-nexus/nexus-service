@@ -98,6 +98,13 @@ public sealed class UpdateService : BackgroundService
     private volatile ChannelPreview? _preview;
 
     private volatile UpdateManifest? _latestManifest;
+    // Summary of the files that failed the install-manifest check when no automatic repair is
+    // left; null while the install verifies (or has no manifest). Surfaced on GET /update/status.
+    private volatile string? _installDamage;
+#if WINDOWS
+    // A damage state was cleared this run: helpers must be told to drop the tray item.
+    private volatile bool _installDamageCleared;
+#endif
     private volatile bool _updateReady;
 
     // Set once a check succeeds. Gates the cold-boot short-retry so a transient
@@ -146,26 +153,27 @@ public sealed class UpdateService : BackgroundService
         get
         {
             var snap = _status;
+            var damage = _installDamage;
             var justUpdated = Volatile.Read(ref _justUpdatedTo);
             if (justUpdated == "")
             {
-                return snap;
+                return damage is null ? snap : SnapWithJustUpdatedTo(snap, "", damage);
             }
 
             var elapsed = DateTime.UtcNow.Ticks - Volatile.Read(ref _justUpdatedToSetAtTicks);
             if (elapsed < JustUpdatedToTimeoutTicks)
             {
-                return SnapWithJustUpdatedTo(snap, justUpdated);
+                return SnapWithJustUpdatedTo(snap, justUpdated, damage);
             }
 
             // Window elapsed: clear so later reads skip the timeout check. Guard
             // against clobbering a newer value set between the read and here.
             Interlocked.CompareExchange(ref _justUpdatedTo, "", justUpdated);
-            return snap;
+            return damage is null ? snap : SnapWithJustUpdatedTo(snap, "", damage);
         }
     }
 
-    private static UpdateStatusResponse SnapWithJustUpdatedTo(UpdateStatusResponse snap, string justUpdated)
+    private static UpdateStatusResponse SnapWithJustUpdatedTo(UpdateStatusResponse snap, string justUpdated, string? installDamage)
     {
         return new UpdateStatusResponse
         {
@@ -184,6 +192,8 @@ public sealed class UpdateService : BackgroundService
             DownloadUrl = snap.DownloadUrl,
             CanAutoInstall = snap.CanAutoInstall,
             CanStage = snap.CanStage,
+            InstallDamaged = installDamage is not null,
+            InstallDamageDetail = installDamage ?? "",
         };
     }
 
@@ -204,6 +214,7 @@ public sealed class UpdateService : BackgroundService
         ApplyPendingOnStartup(stoppingToken);
 #if WINDOWS
         DismissUpdaterSplashOnHelperConnect();
+        AnnounceInstallDamageOnHelperConnect();
 #endif
 
         // ApplyPendingOnStartup no longer self-stops; fall through to the poll
@@ -383,7 +394,17 @@ public sealed class UpdateService : BackgroundService
         // marker/installer the SYSTEM apply path would run.
         try { UpdateDownloader.EnsureSecureStagingDir(); } catch { }
 
+        // A damage state recorded by an earlier run stands until a verified-good check clears it.
+        _installDamage = InstallDamageStore.Default.Read();
+
         var marker = StagedInstallMarkerStore.Read();
+        // Every start gets one integrity pass. The marker paths that install or retry verify on
+        // their own below; the rest (no marker, a dev build, a staged update still waiting) would
+        // otherwise never re-check, and a damage state could not clear after a manual reinstall.
+        if (!MarkerPathVerifiesInstall(marker, BuildInfo.Version))
+        {
+            RoutineIntegrityCheck();
+        }
         if (marker is null)
         {
             return;
@@ -402,6 +423,13 @@ public sealed class UpdateService : BackgroundService
         // Install succeeded: at or beyond the marker's target, or exactly it for a channel switch.
         if (InstallSucceeded(marker, BuildInfo.Version))
         {
+            // The new exe is running, but an install killed mid-copy can still have left
+            // other files old or missing. Full hash check before calling it done.
+            if (!VerifyInstalledPayload(marker, s, ct, versionAdvanced: true))
+            {
+                return;
+            }
+
             // Ticks written before the string so any reader that observes the
             // non-empty string sees the already-committed ticks value.
             Volatile.Write(ref _justUpdatedToSetAtTicks, DateTime.UtcNow.Ticks);
@@ -429,7 +457,12 @@ public sealed class UpdateService : BackgroundService
 
             if (s.Update.UpdateMode == "always")
             {
-                // Downloaded and verified but not yet launched. Apply it now.
+                // Downloaded and verified but not yet launched. Apply it now, unless the OS is going
+                // down: the marker stays pending and the next normal start applies it.
+                if (DeferForOsShutdown($"install of {marker.Version}"))
+                {
+                    return;
+                }
                 ApplyPendingInstall(marker, s, ct);
             }
             // notify/download: staged installer waits for POST /update/start.
@@ -437,7 +470,13 @@ public sealed class UpdateService : BackgroundService
         }
 
         // State is "attempted" (or any unrecognized value): the installer was
-        // launched but the version did not advance. Boot-loop guard.
+        // launched but the version did not advance. Retry it (capped) when the
+        // payload is mixed or cannot be checked, else the boot-loop guard below.
+        if (!VerifyInstalledPayload(marker, s, ct, versionAdvanced: false))
+        {
+            return;
+        }
+
         Console.Error.WriteLine($"[update] staged install of {marker.Version} did not advance version; treating as failed");
         StagedInstallMarkerStore.Delete();
 #if WINDOWS
@@ -463,6 +502,217 @@ public sealed class UpdateService : BackgroundService
         };
     }
 
+    private const string IntegrityLog = "[install-integrity]";
+
+    /// <summary>
+    /// True (and logged) when the OS is shutting down, so no installer may be launched. A service can
+    /// be started again mid-shutdown; the installer then copies files and fails on the write-protected
+    /// volume and registry, and Inno's rollback finishes a half-done job.
+    /// </summary>
+    /// <summary>Reports a user-triggered install that was held back by an OS shutdown. The marker is left pending, never attempted.</summary>
+    private void DeferredByShutdown(string version)
+    {
+        SetProgressFailed("The system is shutting down; the update will install on the next start.", version);
+        UpdateStatusState("ready");
+#if WINDOWS
+        try { TrayCommands.CloseUpdaterWindowAsync(_helperRegistry).ObserveFaults(); } catch { }
+#endif
+    }
+
+    private static bool DeferForOsShutdown(string what)
+    {
+        if (!OsShutdownGuard.IsShuttingDown(UpdateDownloader.StagingDir, out var reason))
+        {
+            return false;
+        }
+        Console.Error.WriteLine($"[update] deferring {what} to the next normal start: {reason}");
+        return true;
+    }
+
+    private static string InstallDir => AppContext.BaseDirectory;
+
+    /// <summary>
+    /// After a verified install, deletes what interrupted or held-file installs left in the install
+    /// dir (each killed copy can leave a temp file the size of Nexus.exe). The installer sweeps
+    /// too, but only when the next install runs.
+    /// </summary>
+    private static void SweepInstallerLeftovers()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        try
+        {
+            var n = InstallManifest.SweepInstallerLeftovers(InstallDir);
+            if (n > 0)
+            {
+                ServiceLog.Info($"{IntegrityLog} removed {n} installer leftover file(s)");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"{IntegrityLog} leftover sweep failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Records the failure state durably: it lasts until a verified-good check clears it.</summary>
+    private void SetInstallDamage(string summary)
+    {
+        _installDamage = summary;
+#if WINDOWS
+        _installDamageCleared = false;
+#endif
+        InstallDamageStore.Default.Write(summary);
+    }
+
+    private void ClearInstallDamage()
+    {
+        if (_installDamage is null)
+        {
+            return;
+        }
+        ServiceLog.Info($"{IntegrityLog} install verified; clearing damage state");
+        _installDamage = null;
+#if WINDOWS
+        _installDamageCleared = true;
+#endif
+        InstallDamageStore.Default.Clear();
+    }
+
+    /// <summary>
+    /// Start with no pending marker. Normally existence + size of the web bundle and root
+    /// binaries. While a damage state is recorded, a full hash pass over every entry: only a
+    /// verified-good result clears it. Never reinstalls (no staged installer is trusted here). A
+    /// manifest left by a different build (a direct publish over an install) is skipped.
+    /// </summary>
+    private void RoutineIntegrityCheck()
+    {
+        var wasDamaged = _installDamage is not null;
+        var v = InstallIntegrityPolicy.Evaluate(
+            InstallDir,
+            wasDamaged ? InstallVerifier.Scope.Full : InstallVerifier.Scope.Routine,
+            hash: wasDamaged,
+            requireManifest: false,
+            expectedVersion: BuildInfo.Version);
+        switch (v.Status)
+        {
+            case InstallVerificationStatus.NoManifest:
+                ServiceLog.Info($"{IntegrityLog} no install manifest; skipping check");
+                break;
+            case InstallVerificationStatus.StaleManifest:
+                ServiceLog.Info($"{IntegrityLog} {v.Problems[0]}; skipping check");
+                break;
+            case InstallVerificationStatus.Ok:
+                ServiceLog.Info($"{IntegrityLog} routine check ok ({v.FilesChecked} files)");
+                ClearInstallDamage();
+                SweepInstallerLeftovers();
+                break;
+            default:
+                Console.Error.WriteLine($"{IntegrityLog} routine check FAILED: {v.Summary}");
+                SetInstallDamage(v.Summary);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Verifies the installed payload against the manifest after an install and decides what
+    /// follows. Returns true when startup should continue with its existing handling (verified, or
+    /// nothing to verify against and nothing to retry). Returns false when this method took over:
+    /// it relaunched the staged installer, or recorded a failure.
+    ///
+    /// Telling "the install broke" from "there was never a manifest": this code only runs in builds
+    /// that ship one. After a finished install (<paramref name="versionAdvanced"/>) the running build
+    /// is the new, manifest-shipping one, so a missing or truncated manifest means the copy never
+    /// finished (it is written last), and it is a failure on Windows. When the version did not
+    /// advance the running build is the old one; a missing manifest there is just an install that
+    /// predates them, so it keeps the original boot-loop-guard behavior with no automatic reinstall,
+    /// and only an existing manifest that fails (a mixed file set) triggers a retry.
+    /// </summary>
+    private bool VerifyInstalledPayload(StagedInstallMarker marker, NexusSettings s, CancellationToken ct, bool versionAdvanced)
+    {
+        var onWindows = OperatingSystem.IsWindows();
+        var v = InstallIntegrityPolicy.Evaluate(InstallDir, InstallVerifier.Scope.Full, hash: true,
+            requireManifest: onWindows && versionAdvanced);
+        var attempts = InstallAttemptStore.Default;
+
+        if (v.Status != InstallVerificationStatus.Failed)
+        {
+            if (v.Status == InstallVerificationStatus.Ok)
+            {
+                // Name the build the manifest describes: when the version did not advance that is
+                // the old install, not the staged one.
+                ServiceLog.Info($"{IntegrityLog} {v.ManifestVersion}: verified {v.FilesChecked} files");
+                ClearInstallDamage();
+                SweepInstallerLeftovers();
+            }
+            else if (versionAdvanced)
+            {
+                ServiceLog.Info($"{IntegrityLog} {marker.Version}: no install manifest; skipping check");
+            }
+            if (versionAdvanced)
+            {
+                attempts.Clear();
+            }
+            return true;
+        }
+
+        Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: install incomplete: {v.Summary}");
+
+        var installerAvailable = CanApplyUpdates && File.Exists(marker.InstallerPath);
+        var downgrade = InstallIntegrityPolicy.WouldDowngrade(marker, BuildInfo.Version);
+        var count = attempts.Get(marker.Version);
+        if (InstallIntegrityPolicy.Decide(v, count, installerAvailable, downgrade) == InstallDecision.Retry)
+        {
+            // Deferring spends no attempt, keeps the marker and records no damage: the next normal
+            // start verifies again and retries then.
+            if (DeferForOsShutdown($"reinstall of {marker.Version}"))
+            {
+                return false;
+            }
+            if (!attempts.TryIncrement(marker.Version, out var attempt))
+            {
+                // Without a durable count the cap cannot hold across a reboot: count it as spent.
+                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: attempt counter not persisted; not retrying");
+            }
+            else
+            {
+                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: automatic reinstall attempt {attempt} of {InstallIntegrityPolicy.MaxAttempts}");
+                var outcome = ApplyPendingInstall(marker, s, ct);
+                if (outcome == OtaLaunchResult.Launched)
+                {
+                    return false;
+                }
+                if (outcome == OtaLaunchResult.Deferred)
+                {
+                    // Nothing ran: the attempt is not spent, the marker is as it was, no damage is recorded.
+                    attempts.Refund(marker.Version);
+                    return false;
+                }
+                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: reinstall attempt {attempt} could not be launched");
+            }
+        }
+        else if (downgrade)
+        {
+            Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: staged installer is older than running {BuildInfo.Version}; not reinstalling");
+        }
+        else
+        {
+            Console.Error.WriteLine(installerAvailable
+                ? $"{IntegrityLog} {marker.Version}: {count} automatic attempts spent; giving up"
+                : $"{IntegrityLog} {marker.Version}: no staged installer to retry; giving up");
+        }
+
+        // No reinstall is running. Drop the marker so the next start does not loop, and record the
+        // failure durably. The attempt counter stays: it keeps a later start from trying again.
+        StagedInstallMarkerStore.Delete();
+        SetInstallDamage(v.Summary);
+#if WINDOWS
+        Volatile.Write(ref _dismissUpdaterSplash, 1);
+#endif
+        return false;
+    }
+
 #if WINDOWS
     /// <summary>
     /// The new service closes the splash once the install resolves; the helper's
@@ -485,15 +735,51 @@ public sealed class UpdateService : BackgroundService
         _ = Task.Delay(TimeSpan.FromMilliseconds(UpdaterSplashWindow.TimeoutMs)).ContinueWith(
             _ => _helperRegistry.Connected -= Send, TaskScheduler.Default);
     }
+
+    /// <summary>
+    /// Tells every helper (now and as each connects) to show the tray reinstall item, and raises
+    /// one toast per service run. The dashboard cannot load from a broken wwwroot, so the tray is
+    /// the reachable surface.
+    /// </summary>
+    private void AnnounceInstallDamageOnHelperConnect()
+    {
+        // Active=false only when a damage state was just cleared; a helper that outlived a service
+        // restart may still show the tray item.
+        if (_installDamage is null && !_installDamageCleared) return;
+
+        var active = _installDamage is not null;
+        var toasted = 0;
+        void Send(HelperConnection conn)
+        {
+            try { TrayCommands.InstallProblemAsync(conn, active).ObserveFaults(); } catch { }
+            if (active && Interlocked.Exchange(ref toasted, 1) == 0)
+            {
+                try
+                {
+                    TrayCommands.NoticeAsync(
+                        _helperRegistry,
+                        "Nexus needs to be reinstalled",
+                        "Some Nexus files are missing or damaged. Download the installer from hellonexus.com/download and run it to repair.",
+                        folderPath: null,
+                        urgent: true,
+                        severity: "act").ObserveFaults();
+                }
+                catch { }
+            }
+        }
+
+        _helperRegistry.Connected += Send;
+        foreach (var conn in _helperRegistry.GetAll()) Send(conn);
+    }
 #endif
 
-    private void ApplyPendingInstall(StagedInstallMarker marker, NexusSettings s, CancellationToken ct)
+    private OtaLaunchResult ApplyPendingInstall(StagedInstallMarker marker, NexusSettings s, CancellationToken ct)
     {
         if (!CanApplyUpdates)
         {
             Console.Error.WriteLine($"[update] pending install of {marker.Version} skipped: this install cannot apply updates");
             StagedInstallMarkerStore.Delete();
-            return;
+            return OtaLaunchResult.Failed;
         }
 
         try
@@ -505,13 +791,14 @@ public sealed class UpdateService : BackgroundService
             {
                 Console.Error.WriteLine($"[update] pending installer not found at {marker.InstallerPath}; skipping auto-apply");
                 StagedInstallMarkerStore.Delete();
-                return;
+                return OtaLaunchResult.Failed;
             }
 
             // The marker.Sha256 was sourced from SHA256SUMS (required for the auto-stage
             // path); re-verify before launching to detect staged-file tampering.
             UpdateIntegrity.VerifyAsync(marker.InstallerPath, marker.Sha256, ct).GetAwaiter().GetResult();
 
+            var priorStatus = _status;
             var reopenDashboard = marker.ReopenDashboard || s.Update.UpdateMode == "always";
 
             // Flip to "attempted" before launching so a crash here is not retried.
@@ -522,6 +809,7 @@ public sealed class UpdateService : BackgroundService
                 Sha256 = marker.Sha256,
                 State = StagedInstallMarkerStore.StateAttempted,
                 ReopenDashboard = reopenDashboard,
+                ExactVersion = marker.ExactVersion,
             });
 
 #if WINDOWS
@@ -549,7 +837,15 @@ public sealed class UpdateService : BackgroundService
 
 #if WINDOWS
             var launched = UpdateInstaller.LaunchViaSchtasks(marker.InstallerPath, marker.Version);
-            if (!launched)
+            if (launched == OtaLaunchResult.Deferred)
+            {
+                // A shutdown landed after the outer check: put the marker and status back as they were.
+                StagedInstallMarkerStore.Write(marker);
+                _status = priorStatus;
+                Console.Error.WriteLine($"[update] launch of {marker.Version} deferred to the next normal start: OS shutting down");
+                return OtaLaunchResult.Deferred;
+            }
+            if (launched != OtaLaunchResult.Launched)
             {
                 throw new InvalidOperationException("schtasks /Run did not succeed.");
             }
@@ -560,6 +856,7 @@ public sealed class UpdateService : BackgroundService
             // Don't self-stop: the installer's `net stop` owns the stop. If the
             // installer can't proceed, the service keeps running the old version
             // instead of being left dead.
+            return OtaLaunchResult.Launched;
         }
         catch (Exception ex)
         {
@@ -582,6 +879,7 @@ public sealed class UpdateService : BackgroundService
                 CanAutoInstall = true,
                 CanStage = true,
             };
+            return OtaLaunchResult.Failed;
         }
     }
 
@@ -699,6 +997,14 @@ public sealed class UpdateService : BackgroundService
     /// channel switch may target an older version, so it needs the exact version;
     /// a normal update succeeds at or beyond its target.
     /// </summary>
+    /// <summary>True when startup handling of this marker runs its own full verification (a finished or attempted install), so the routine pass would be redundant.</summary>
+    internal static bool MarkerPathVerifiesInstall(StagedInstallMarker? marker, string buildVersion) =>
+        marker is not null
+        && !DropsMarkerSilently(marker, buildVersion)
+        && (InstallSucceeded(marker, buildVersion)
+            || marker.State != StagedInstallMarkerStore.StatePending
+            || marker.ExactVersion);
+
     /// <summary>True on a dev-stamped build when the marker names a version other than the running one.</summary>
     internal static bool DropsMarkerSilently(StagedInstallMarker marker, string buildVersion) =>
         buildVersion.Contains("-dev", StringComparison.OrdinalIgnoreCase)
@@ -1125,6 +1431,11 @@ public sealed class UpdateService : BackgroundService
             await UpdateIntegrity.VerifyAsync(installerPath, manifest.Sha256!, ct).ConfigureAwait(false);
 
 #if WINDOWS
+            if (DeferForOsShutdown($"install of {manifest.Version}"))
+            {
+                DeferredByShutdown(manifest.Version);
+                return;
+            }
             StagedInstallMarkerStore.Write(new StagedInstallMarker
             {
                 Version = manifest.Version,
@@ -1151,7 +1462,19 @@ public sealed class UpdateService : BackgroundService
             catch { /* non-critical; installer proceeds regardless */ }
 
             var launched = UpdateInstaller.LaunchViaSchtasks(installerPath, manifest.Version);
-            if (!launched)
+            if (launched == OtaLaunchResult.Deferred)
+            {
+                // A shutdown landed between the check and the launch: leave the install pending, not attempted.
+                StagedInstallMarkerStore.Write(StagedInstallMarkerStore.AsPending(StagedInstallMarkerStore.Read() ?? new StagedInstallMarker
+                {
+                    Version = manifest.Version,
+                    InstallerPath = installerPath,
+                    Sha256 = manifest.Sha256 ?? "",
+                }));
+                DeferredByShutdown(manifest.Version);
+                return;
+            }
+            if (launched != OtaLaunchResult.Launched)
             {
                 throw new InvalidOperationException("schtasks /Run did not succeed.");
             }
@@ -1278,6 +1601,11 @@ public sealed class UpdateService : BackgroundService
             }
 
 #if WINDOWS
+            if (DeferForOsShutdown($"install of {manifest.Version}"))
+            {
+                DeferredByShutdown(manifest.Version);
+                return;
+            }
             StagedInstallMarkerStore.Write(new StagedInstallMarker
             {
                 Version = manifest.Version,
@@ -1305,7 +1633,19 @@ public sealed class UpdateService : BackgroundService
             catch { /* non-critical; installer proceeds regardless */ }
 
             var launched = UpdateInstaller.LaunchViaSchtasks(installerPath, manifest.Version);
-            if (!launched)
+            if (launched == OtaLaunchResult.Deferred)
+            {
+                // A shutdown landed between the check and the launch: leave the install pending, not attempted.
+                StagedInstallMarkerStore.Write(StagedInstallMarkerStore.AsPending(StagedInstallMarkerStore.Read() ?? new StagedInstallMarker
+                {
+                    Version = manifest.Version,
+                    InstallerPath = installerPath,
+                    Sha256 = manifest.Sha256 ?? "",
+                }));
+                DeferredByShutdown(manifest.Version);
+                return;
+            }
+            if (launched != OtaLaunchResult.Launched)
             {
                 throw new InvalidOperationException("schtasks /Run did not succeed.");
             }

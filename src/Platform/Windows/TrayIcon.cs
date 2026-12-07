@@ -40,6 +40,7 @@ public static class TrayIcon
     private const int IDM_SHUTDOWN = 3;
     private const int IDM_OPEN_DEVICES = 4;
     private const int IDM_PERF_OVERLAY = 5;
+    private const int IDM_INSTALL_PROBLEM = 6;
     // Profile command ids occupy [IDM_PROFILE_BASE, IDM_PROFILE_BASE + count).
     // 0x100 stays well clear of the fixed IDM_* ids above.
     private const int IDM_PROFILE_BASE = 0x100;
@@ -265,6 +266,15 @@ public static class TrayIcon
         _isPerfOverlayEnabled = isEnabled;
         _onTogglePerfOverlay = onToggle;
     }
+
+    // Set by the service when the installed files fail their integrity check. The
+    // dashboard cannot render then, so the tray is the surface that stays reachable.
+    private static volatile bool _installProblem;
+
+    /// <summary>Show or remove the damaged-install menu item, which opens the download page.</summary>
+    public static void SetInstallProblem(bool active) => _installProblem = active;
+
+    private const string InstallProblemUrl = "https://hellonexus.com/download";
 
     public static void Show(int servicePort, Action onExit, Action? onTogglePanel = null, Func<bool>? isPanelRunning = null)
     {
@@ -606,6 +616,11 @@ public static class TrayIcon
                     // in Settings flow through without restarting the service.
                     ApplyImmersiveTheme();
                     var menu = CreatePopupMenu();
+                    if (_installProblem)
+                    {
+                        AppendMenu(menu, MF_STRING, IDM_INSTALL_PROBLEM, "Nexus is damaged: reinstall");
+                        AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
+                    }
                     AppendMenu(menu, MF_STRING, IDM_OPEN_APP, "Open");
                     AppendMenu(menu, MF_STRING, IDM_OPEN_SETTINGS, "Settings");
                     AppendMenu(menu, MF_STRING, IDM_OPEN_DEVICES, "Devices");
@@ -751,6 +766,18 @@ public static class TrayIcon
                 else if (id == IDM_OPEN_DEVICES)
                 {
                     OpenLocalWindow(servicePort: 0, path: "/system/devices");
+                }
+                else if (id == IDM_INSTALL_PROBLEM)
+                {
+                    try
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = InstallProblemUrl,
+                            UseShellExecute = true,
+                        });
+                    }
+                    catch { }
                 }
                 else if (id == IDM_PERF_OVERLAY)
                 {

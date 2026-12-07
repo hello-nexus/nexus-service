@@ -1091,6 +1091,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayPairNoticePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayNoticePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayUpdateReadyPayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayInstallProblemPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayOpenDashboardPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayShowUpdaterWindowPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayCloseUpdaterWindowPayload))]
@@ -1251,6 +1252,10 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Persistence.UpdatePrefs))]
 [JsonSerializable(typeof(Nexus.Service.Persistence.UpdatePrefsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Update.StagedInstallMarker))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallManifestFile))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallAttemptRecord))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallDamageRecord))]
+[JsonSerializable(typeof(Nexus.Service.Lifecycle.OsShutdownRecord))]
 
 // Conflict warning system - sidebar alarm for competing third-party apps.
 [JsonSerializable(typeof(Nexus.Service.Models.Conflicts.DetectedConflict))]

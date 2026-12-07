@@ -230,7 +230,8 @@ internal static class WindowsUserHelper
             Platform.Windows.TrayIcon.ShowUpdateReadyBalloon,
             () => Platform.Windows.TrayIcon.OpenLocalWindow(),
             ShowUpdaterWindow,
-            CloseUpdaterWindow).Register(handlerRegistry);
+            CloseUpdaterWindow,
+            Platform.Windows.TrayIcon.SetInstallProblem).Register(handlerRegistry);
         new ConflictNoticeHandler(p => ShowConflictLaunchNotice(p, outbound)).Register(handlerRegistry);
         new AstralNoticeHandler(p => ShowAstralNotice(p, outbound)).Register(handlerRegistry);
         // Runs in the user session, so this set lands on the clipboard the

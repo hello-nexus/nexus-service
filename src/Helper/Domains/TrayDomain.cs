@@ -57,6 +57,12 @@ public sealed class TrayUpdateReadyPayload
     public string Version { get; set; } = "";
 }
 
+/// <summary>Payload for <c>trayIcon.installProblem</c>. Service-to-helper. Active adds a persistent tray menu item that opens the download page; inactive removes it.</summary>
+public sealed class TrayInstallProblemPayload
+{
+    public bool Active { get; set; }
+}
+
 /// <summary>Payload for <c>trayIcon.openDashboard</c>. Service-to-helper. No fields required.</summary>
 public sealed class TrayOpenDashboardPayload
 {
@@ -169,6 +175,21 @@ public static class TrayCommands
             ct: ct);
     }
 
+    /// <summary>Sets the damaged-install tray state on every helper's tray icon.</summary>
+    public static Task InstallProblemAsync(HelperRegistry registry, bool active, CancellationToken ct = default)
+    {
+        return registry.SendToAllAsync(conn => InstallProblemAsync(conn, active, ct));
+    }
+
+    public static Task InstallProblemAsync(HelperConnection conn, bool active, CancellationToken ct = default)
+    {
+        return conn.SendAsync(
+            type: "trayIcon.installProblem",
+            payload: new TrayInstallProblemPayload { Active = active },
+            payloadType: AppJsonContext.Default.TrayInstallProblemPayload,
+            ct: ct);
+    }
+
     public static Task OpenDashboardAsync(HelperRegistry registry, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
@@ -218,6 +239,7 @@ public sealed class TrayHandler
     private readonly Action _openDashboard;
     private readonly Action<string, string> _showUpdaterWindow;
     private readonly Action _closeUpdaterWindow;
+    private readonly Action<bool> _setInstallProblem;
     // Deduplicates balloon: skip if the version was already notified.
     private string? _notifiedVersion;
 
@@ -229,7 +251,8 @@ public sealed class TrayHandler
         Action<string> showUpdateReady,
         Action openDashboard,
         Action<string, string> showUpdaterWindow,
-        Action closeUpdaterWindow)
+        Action closeUpdaterWindow,
+        Action<bool> setInstallProblem)
     {
         _setVisible = setVisible;
         _showPairNotice = showPairNotice;
@@ -239,6 +262,7 @@ public sealed class TrayHandler
         _openDashboard = openDashboard;
         _showUpdaterWindow = showUpdaterWindow;
         _closeUpdaterWindow = closeUpdaterWindow;
+        _setInstallProblem = setInstallProblem;
     }
 
     public void Register(HelperHandlerRegistry registry)
@@ -305,6 +329,17 @@ public sealed class TrayHandler
             if (p is not null)
             {
                 _showUpdaterWindow(p.FromVersion ?? "", p.ToVersion ?? "");
+            }
+            return Task.FromResult(env.Ok());
+        });
+
+        registry.Register("trayIcon.installProblem", (env, _) =>
+        {
+            if (env.Payload is null) return Task.FromResult(env.Ok());
+            var p = JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.TrayInstallProblemPayload);
+            if (p is not null)
+            {
+                _setInstallProblem(p.Active);
             }
             return Task.FromResult(env.Ok());
         });
