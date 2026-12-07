@@ -109,7 +109,7 @@ public sealed class DiagnosticsAlertService : BackgroundService
     public void RaiseSimulated(IReadOnlyList<HealthComponent> components)
     {
         var notifications = _store.Load().Diagnostics.Notifications;
-        foreach (var notice in EvaluateNotifications(components, notifications, new Dictionary<string, DateTime>(StringComparer.Ordinal), DateTime.UtcNow))
+        foreach (var notice in EvaluateNotifications(components, notifications, new Dictionary<string, DateTime>(StringComparer.Ordinal), DateTime.UtcNow, UsesFahrenheit()))
         {
             try
             {
@@ -174,7 +174,7 @@ public sealed class DiagnosticsAlertService : BackgroundService
         IReadOnlyList<DiagnosticsAlertNotice> due;
         lock (_lastNotifiedUtc)
         {
-            due = EvaluateNotifications(health.Components, notifications, _lastNotifiedUtc, now);
+            due = EvaluateNotifications(health.Components, notifications, _lastNotifiedUtc, now, UsesFahrenheit());
         }
         foreach (var notice in due)
         {
@@ -201,7 +201,8 @@ public sealed class DiagnosticsAlertService : BackgroundService
         IReadOnlyList<HealthComponent> components,
         DiagnosticsNotifications notifications,
         IDictionary<string, DateTime> lastNotifiedUtc,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        bool fahrenheit = false)
     {
         if (!notifications.Enabled)
         {
@@ -233,10 +234,12 @@ public sealed class DiagnosticsAlertService : BackgroundService
             var reason = component.Reasons.FirstOrDefault(r => r.Severity == component.Status)
                 ?? component.Reasons.FirstOrDefault();
             lastNotifiedUtc[component.Id] = nowUtc;
-            notices.Add(new DiagnosticsAlertNotice(NoticeTitle(component), NoticeText(component, reason), component.Kind ?? ""));
+            notices.Add(new DiagnosticsAlertNotice(NoticeTitle(component), NoticeText(component, reason, fahrenheit), component.Kind ?? ""));
         }
         return notices;
     }
+
+    private bool UsesFahrenheit() => string.Equals(_store.Load().Units.MonitoringTempUnit, "f", StringComparison.OrdinalIgnoreCase);
 
     internal static string NoticeTitle(HealthComponent component) =>
         component.Id == "cooling:thermal-guard" ? ServiceText.Get("diag.thermalGuardName") : component.Name;
@@ -245,7 +248,7 @@ public sealed class DiagnosticsAlertService : BackgroundService
     /// The notice sentence in the user's UI language, chosen by reason code. A code with no entry here
     /// (the SMART evaluator's own findings, for one) keeps the English summary the health model wrote.
     /// </summary>
-    internal static string NoticeText(HealthComponent component, HealthComponentReason? reason)
+    internal static string NoticeText(HealthComponent component, HealthComponentReason? reason, bool fahrenheit = false)
     {
         if (reason is null)
         {
@@ -295,8 +298,9 @@ public sealed class DiagnosticsAlertService : BackgroundService
             case "cooling.fanStall":
             case "cooling.pumpStall":
                 return ServiceText.Get(reason.Severity == HealthStatuses.Act ? "diag.fanStalled" : "diag.fanSuspect", component.Name);
-            case "cooling.thermalGuardTrip" when Param("peakC") is { } peak:
-                return ServiceText.Get("diag.thermalGuard", peak);
+            case "cooling.thermalGuardTrip" when double.TryParse(Param("peakC"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var peakC):
+                // Whole degrees in the user's unit, like the health summary, so no decimal separator is involved.
+                return ServiceText.Get("diag.thermalGuard", (fahrenheit ? peakC * 9 / 5 + 32 : peakC).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + (fahrenheit ? " \u00b0F" : " \u00b0C"));
             default:
                 return string.IsNullOrEmpty(reason.Summary) ? ServiceText.Get("diag.needsAttention") : reason.Summary;
         }

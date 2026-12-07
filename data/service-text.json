@@ -28,7 +28,7 @@
   "alert.delay": " for {0} s",
   "alert.endedAbove": "{0} was above {1} (peak {2}), back to normal",
   "alert.endedBelow": "{0} was below {1} (lowest {2}), back to normal",
-  "alert.pushTitle": "Sensor alert on {pc}",
+  "alert.pushTitle": "Sensor alert on {0}",
   "diag.needsAttention": "Needs attention.",
   "diag.noSmartSource": "SMART data cannot be read for {0}",
   "diag.gpuThrottle": "GPU is hardware throttling",
@@ -41,7 +41,7 @@
   "diag.sysNoSource": "System health cannot be read on this system",
   "diag.fanStalled": "{0} reports 0 RPM while driven",
   "diag.fanSuspect": "{0} reports 0 RPM at low duty",
-  "diag.thermalGuard": "Thermal guard tripped, peak {0} °C",
+  "diag.thermalGuard": "Thermal guard tripped, peak {0}",
   "diag.thermalGuardName": "CPU thermal guard",
   "astral.title": "ROG Astral shutdown",
   "astral.critical": "{0}: shutting down in {1} s because a pin reached its critical current.",
@@ -89,7 +89,9 @@
   "nvme.wearWatch": "Drive is approaching its rated endurance",
   "nvme.mediaErrors": "Media errors reported: {0}",
   "storage.notResponding": "{0} is not responding",
-  "storage.thisDrive": "This drive"
+  "storage.thisDrive": "This drive",
+  "alert.title": "Sensor alert",
+  "tray.installProblem": "Nexus is damaged: reinstall"
  },
  "de": {
   "tray.open": "Öffnen",
@@ -120,7 +122,7 @@
   "alert.delay": " für {0} s",
   "alert.endedAbove": "{0} lag über {1} (Spitze {2}), wieder normal",
   "alert.endedBelow": "{0} lag unter {1} (Tiefstwert {2}), wieder normal",
-  "alert.pushTitle": "Sensoralarm auf {pc}",
+  "alert.pushTitle": "Sensoralarm auf {0}",
   "diag.needsAttention": "Erfordert Aufmerksamkeit.",
   "diag.noSmartSource": "SMART-Daten für {0} können nicht gelesen werden",
   "diag.gpuThrottle": "Die GPU wird per Hardware gedrosselt",
@@ -133,7 +135,7 @@
   "diag.sysNoSource": "Der Systemzustand kann auf diesem System nicht gelesen werden",
   "diag.fanStalled": "{0} meldet 0 U/min trotz Ansteuerung",
   "diag.fanSuspect": "{0} meldet 0 U/min bei niedriger Last",
-  "diag.thermalGuard": "Thermoschutz ausgelöst, Spitze {0} °C",
+  "diag.thermalGuard": "Thermoschutz ausgelöst, Spitze {0}",
   "diag.thermalGuardName": "CPU-Thermoschutz",
   "astral.title": "ROG-Astral-Abschaltung",
   "astral.critical": "{0}: Abschaltung in {1} s, weil ein Pin den kritischen Strom erreicht hat.",
@@ -181,7 +183,9 @@
   "nvme.wearWatch": "Das Laufwerk nähert sich seiner Nenn-Lebensdauer",
   "nvme.mediaErrors": "Gemeldete Medienfehler: {0}",
   "storage.notResponding": "{0} reagiert nicht",
-  "storage.thisDrive": "Dieses Laufwerk"
+  "storage.thisDrive": "Dieses Laufwerk",
+  "alert.title": "Sensoralarm",
+  "tray.installProblem": "Nexus ist beschädigt: neu installieren"
  },
  "pt-BR": {
   "tray.open": "Abrir",
@@ -212,7 +216,7 @@
   "alert.delay": " por {0} s",
   "alert.endedAbove": "{0} esteve acima de {1} (pico de {2}), de volta ao normal",
   "alert.endedBelow": "{0} esteve abaixo de {1} (mínimo de {2}), de volta ao normal",
-  "alert.pushTitle": "Alerta de sensor em {pc}",
+  "alert.pushTitle": "Alerta de sensor em {0}",
   "diag.needsAttention": "Requer atenção.",
   "diag.noSmartSource": "Não foi possível ler os dados SMART de {0}",
   "diag.gpuThrottle": "A GPU está sofrendo limitação por hardware",
@@ -225,7 +229,7 @@
   "diag.sysNoSource": "Não é possível ler a saúde do sistema neste sistema",
   "diag.fanStalled": "{0} informa 0 RPM mesmo sendo acionado",
   "diag.fanSuspect": "{0} informa 0 RPM em baixa rotação",
-  "diag.thermalGuard": "Proteção térmica acionada, pico de {0} °C",
+  "diag.thermalGuard": "Proteção térmica acionada, pico de {0}",
   "diag.thermalGuardName": "Proteção térmica da CPU",
   "astral.title": "Desligamento do ROG Astral",
   "astral.critical": "{0}: desligando em {1} s porque um pino atingiu a corrente crítica.",
@@ -273,7 +277,9 @@
   "nvme.wearWatch": "A unidade está se aproximando de sua durabilidade nominal",
   "nvme.mediaErrors": "Erros de mídia relatados: {0}",
   "storage.notResponding": "{0} não está respondendo",
-  "storage.thisDrive": "Esta unidade"
+  "storage.thisDrive": "Esta unidade",
+  "alert.title": "Alerta de sensor",
+  "tray.installProblem": "O Nexus está danificado: reinstale"
  },
  "pt": {
   "tray.open": "Abrir",
@@ -304,7 +310,7 @@
   "alert.delay": " durante {0} s",
   "alert.endedAbove": "{0} esteve acima de {1} (pico de {2}), de volta ao normal",
   "alert.endedBelow": "{0} esteve abaixo de {1} (mínimo de {2}), de volta ao normal",
-  "alert.pushTitle": "Alerta de sensor em {pc}",
+  "alert.pushTitle": "Alerta de sensor em {0}",
   "diag.needsAttention": "Requer atenção.",
   "diag.noSmartSource": "Não é possível ler os dados SMART de {0}",
   "diag.gpuThrottle": "A GPU está a sofrer limitação por hardware",
@@ -317,7 +323,7 @@
   "diag.sysNoSource": "Não é possível ler o estado do sistema neste sistema",
   "diag.fanStalled": "{0} indica 0 RPM apesar de ser acionado",
   "diag.fanSuspect": "{0} indica 0 RPM com rotação baixa",
-  "diag.thermalGuard": "Proteção térmica acionada, pico de {0} °C",
+  "diag.thermalGuard": "Proteção térmica acionada, pico de {0}",
   "diag.thermalGuardName": "Proteção térmica do CPU",
   "astral.title": "Encerramento do ROG Astral",
   "astral.critical": "{0}: a encerrar em {1} s porque um pino atingiu a corrente crítica.",
@@ -365,7 +371,9 @@
   "nvme.wearWatch": "A unidade está a aproximar-se da sua durabilidade nominal",
   "nvme.mediaErrors": "Erros de suporte comunicados: {0}",
   "storage.notResponding": "{0} não está a responder",
-  "storage.thisDrive": "Esta unidade"
+  "storage.thisDrive": "Esta unidade",
+  "alert.title": "Alerta de sensor",
+  "tray.installProblem": "O Nexus está danificado: reinstale"
  },
  "es": {
   "tray.open": "Abrir",
@@ -396,7 +404,7 @@
   "alert.delay": " durante {0} s",
   "alert.endedAbove": "{0} estuvo por encima de {1} (pico de {2}), de vuelta a la normalidad",
   "alert.endedBelow": "{0} estuvo por debajo de {1} (mínimo de {2}), de vuelta a la normalidad",
-  "alert.pushTitle": "Alerta de sensor en {pc}",
+  "alert.pushTitle": "Alerta de sensor en {0}",
   "diag.needsAttention": "Requiere atención.",
   "diag.noSmartSource": "No se pueden leer los datos SMART de {0}",
   "diag.gpuThrottle": "La GPU está limitada por hardware",
@@ -409,7 +417,7 @@
   "diag.sysNoSource": "No se puede leer el estado del sistema en este sistema",
   "diag.fanStalled": "{0} informa 0 RPM aunque está en marcha",
   "diag.fanSuspect": "{0} informa 0 RPM con poca potencia",
-  "diag.thermalGuard": "Protección térmica activada, pico de {0} °C",
+  "diag.thermalGuard": "Protección térmica activada, pico de {0}",
   "diag.thermalGuardName": "Protección térmica de la CPU",
   "astral.title": "Apagado de ROG Astral",
   "astral.critical": "{0}: apagando en {1} s porque un pin alcanzó la corriente crítica.",
@@ -457,7 +465,9 @@
   "nvme.wearWatch": "La unidad se acerca a su resistencia nominal",
   "nvme.mediaErrors": "Errores de medio notificados: {0}",
   "storage.notResponding": "{0} no responde",
-  "storage.thisDrive": "Esta unidad"
+  "storage.thisDrive": "Esta unidad",
+  "alert.title": "Alerta de sensor",
+  "tray.installProblem": "Nexus está dañado: reinstalar"
  },
  "fr": {
   "tray.open": "Ouvrir",
@@ -488,7 +498,7 @@
   "alert.delay": " pendant {0} s",
   "alert.endedAbove": "{0} était au-dessus de {1} (pic de {2}), retour à la normale",
   "alert.endedBelow": "{0} était en dessous de {1} (minimum de {2}), retour à la normale",
-  "alert.pushTitle": "Alerte de capteur sur {pc}",
+  "alert.pushTitle": "Alerte de capteur sur {0}",
   "diag.needsAttention": "Nécessite votre attention.",
   "diag.noSmartSource": "Impossible de lire les données SMART de {0}",
   "diag.gpuThrottle": "Le GPU est limité par le matériel",
@@ -501,7 +511,7 @@
   "diag.sysNoSource": "L'état du système ne peut pas être lu sur ce système",
   "diag.fanStalled": "{0} indique 0 tr/min alors qu'il est commandé",
   "diag.fanSuspect": "{0} indique 0 tr/min à faible régime",
-  "diag.thermalGuard": "Protection thermique déclenchée, pic de {0} °C",
+  "diag.thermalGuard": "Protection thermique déclenchée, pic de {0}",
   "diag.thermalGuardName": "Protection thermique du CPU",
   "astral.title": "Arrêt de ROG Astral",
   "astral.critical": "{0} : arrêt dans {1} s car une broche a atteint le courant critique.",
@@ -549,7 +559,9 @@
   "nvme.wearWatch": "Le disque approche de son endurance nominale",
   "nvme.mediaErrors": "Erreurs de support signalées : {0}",
   "storage.notResponding": "{0} ne répond pas",
-  "storage.thisDrive": "Ce disque"
+  "storage.thisDrive": "Ce disque",
+  "alert.title": "Alerte de capteur",
+  "tray.installProblem": "Nexus est endommagé : réinstaller"
  },
  "it": {
   "tray.open": "Apri",
@@ -580,7 +592,7 @@
   "alert.delay": " per {0} s",
   "alert.endedAbove": "{0} era sopra {1} (picco {2}), tornato alla normalità",
   "alert.endedBelow": "{0} era sotto {1} (minimo {2}), tornato alla normalità",
-  "alert.pushTitle": "Avviso sensore su {pc}",
+  "alert.pushTitle": "Avviso sensore su {0}",
   "diag.needsAttention": "Richiede attenzione.",
   "diag.noSmartSource": "Impossibile leggere i dati SMART di {0}",
   "diag.gpuThrottle": "La GPU è limitata dall'hardware",
@@ -593,7 +605,7 @@
   "diag.sysNoSource": "Lo stato del sistema non può essere letto su questo sistema",
   "diag.fanStalled": "{0} indica 0 RPM pur essendo comandata",
   "diag.fanSuspect": "{0} indica 0 RPM a basso regime",
-  "diag.thermalGuard": "Protezione termica attivata, picco di {0} °C",
+  "diag.thermalGuard": "Protezione termica attivata, picco di {0}",
   "diag.thermalGuardName": "Protezione termica della CPU",
   "astral.title": "Arresto di ROG Astral",
   "astral.critical": "{0}: arresto tra {1} s perché un pin ha raggiunto la corrente critica.",
@@ -641,7 +653,9 @@
   "nvme.wearWatch": "L'unità si sta avvicinando alla resistenza nominale",
   "nvme.mediaErrors": "Errori del supporto segnalati: {0}",
   "storage.notResponding": "{0} non risponde",
-  "storage.thisDrive": "Questa unità"
+  "storage.thisDrive": "Questa unità",
+  "alert.title": "Avviso sensore",
+  "tray.installProblem": "Nexus è danneggiato: reinstalla"
  },
  "nl": {
   "tray.open": "Openen",
@@ -672,7 +686,7 @@
   "alert.delay": " gedurende {0} s",
   "alert.endedAbove": "{0} was boven {1} (piek {2}), weer normaal",
   "alert.endedBelow": "{0} was onder {1} (laagste {2}), weer normaal",
-  "alert.pushTitle": "Sensormelding op {pc}",
+  "alert.pushTitle": "Sensormelding op {0}",
   "diag.needsAttention": "Vraagt om aandacht.",
   "diag.noSmartSource": "SMART-gegevens van {0} kunnen niet worden gelezen",
   "diag.gpuThrottle": "De GPU wordt door hardware afgeknepen",
@@ -685,7 +699,7 @@
   "diag.sysNoSource": "De systeemstatus kan op dit systeem niet worden gelezen",
   "diag.fanStalled": "{0} meldt 0 RPM terwijl het wordt aangestuurd",
   "diag.fanSuspect": "{0} meldt 0 RPM bij laag vermogen",
-  "diag.thermalGuard": "Thermische beveiliging geactiveerd, piek {0} °C",
+  "diag.thermalGuard": "Thermische beveiliging geactiveerd, piek {0}",
   "diag.thermalGuardName": "Thermische CPU-beveiliging",
   "astral.title": "ROG Astral-uitschakeling",
   "astral.critical": "{0}: uitschakeling over {1} s omdat een pin de kritieke stroom bereikte.",
@@ -733,7 +747,9 @@
   "nvme.wearWatch": "De schijf nadert zijn nominale levensduur",
   "nvme.mediaErrors": "Gemelde mediafouten: {0}",
   "storage.notResponding": "{0} reageert niet",
-  "storage.thisDrive": "Deze schijf"
+  "storage.thisDrive": "Deze schijf",
+  "alert.title": "Sensormelding",
+  "tray.installProblem": "Nexus is beschadigd: opnieuw installeren"
  },
  "pl": {
   "tray.open": "Otwórz",
@@ -764,7 +780,7 @@
   "alert.delay": " przez {0} s",
   "alert.endedAbove": "{0} było powyżej {1} (szczyt {2}), wróciło do normy",
   "alert.endedBelow": "{0} było poniżej {1} (minimum {2}), wróciło do normy",
-  "alert.pushTitle": "Alert czujnika na {pc}",
+  "alert.pushTitle": "Alert czujnika na {0}",
   "diag.needsAttention": "Wymaga uwagi.",
   "diag.noSmartSource": "Nie można odczytać danych SMART dla {0}",
   "diag.gpuThrottle": "GPU jest ograniczane sprzętowo",
@@ -777,7 +793,7 @@
   "diag.sysNoSource": "Nie można odczytać stanu systemu w tym systemie",
   "diag.fanStalled": "{0} zgłasza 0 obr./min mimo sterowania",
   "diag.fanSuspect": "{0} zgłasza 0 obr./min przy niskim wysterowaniu",
-  "diag.thermalGuard": "Ochrona termiczna zadziałała, szczyt {0} °C",
+  "diag.thermalGuard": "Ochrona termiczna zadziałała, szczyt {0}",
   "diag.thermalGuardName": "Ochrona termiczna CPU",
   "astral.title": "Wyłączenie ROG Astral",
   "astral.critical": "{0}: wyłączenie za {1} s, ponieważ pin osiągnął prąd krytyczny.",
@@ -825,7 +841,9 @@
   "nvme.wearWatch": "Dysk zbliża się do nominalnej wytrzymałości",
   "nvme.mediaErrors": "Zgłoszone błędy nośnika: {0}",
   "storage.notResponding": "{0} nie odpowiada",
-  "storage.thisDrive": "Ten dysk"
+  "storage.thisDrive": "Ten dysk",
+  "alert.title": "Alert czujnika",
+  "tray.installProblem": "Nexus jest uszkodzony: zainstaluj ponownie"
  },
  "ru": {
   "tray.open": "Открыть",
@@ -856,7 +874,7 @@
   "alert.delay": " в течение {0} с",
   "alert.endedAbove": "{0} было выше {1} (пик {2}), снова в норме",
   "alert.endedBelow": "{0} было ниже {1} (минимум {2}), снова в норме",
-  "alert.pushTitle": "Оповещение датчика на {pc}",
+  "alert.pushTitle": "Оповещение датчика на {0}",
   "diag.needsAttention": "Требует внимания.",
   "diag.noSmartSource": "Не удаётся прочитать данные SMART для {0}",
   "diag.gpuThrottle": "Графический процессор аппаратно ограничен",
@@ -869,7 +887,7 @@
   "diag.sysNoSource": "Состояние системы не удаётся прочитать в этой системе",
   "diag.fanStalled": "{0} сообщает 0 об/мин при включённом управлении",
   "diag.fanSuspect": "{0} сообщает 0 об/мин при низкой мощности",
-  "diag.thermalGuard": "Тепловая защита сработала, пик {0} °C",
+  "diag.thermalGuard": "Тепловая защита сработала, пик {0}",
   "diag.thermalGuardName": "Тепловая защита ЦП",
   "astral.title": "Выключение ROG Astral",
   "astral.critical": "{0}: выключение через {1} с, так как контакт достиг критического тока.",
@@ -917,7 +935,9 @@
   "nvme.wearWatch": "Диск приближается к номинальному ресурсу",
   "nvme.mediaErrors": "Сообщено ошибок носителя: {0}",
   "storage.notResponding": "{0} не отвечает",
-  "storage.thisDrive": "Этот диск"
+  "storage.thisDrive": "Этот диск",
+  "alert.title": "Оповещение датчика",
+  "tray.installProblem": "Nexus повреждён: переустановите"
  },
  "tr": {
   "tray.open": "Aç",
@@ -948,7 +968,7 @@
   "alert.delay": " {0} sn boyunca",
   "alert.endedAbove": "{0}, {1} üzerindeydi (tepe {2}), normale döndü",
   "alert.endedBelow": "{0}, {1} altındaydı (en düşük {2}), normale döndü",
-  "alert.pushTitle": "{pc} üzerinde sensör uyarısı",
+  "alert.pushTitle": "{0} üzerinde sensör uyarısı",
   "diag.needsAttention": "Dikkat gerekiyor.",
   "diag.noSmartSource": "{0} için SMART verileri okunamıyor",
   "diag.gpuThrottle": "GPU donanımsal olarak kısılıyor",
@@ -961,7 +981,7 @@
   "diag.sysNoSource": "Bu sistemde sistem sağlığı okunamıyor",
   "diag.fanStalled": "{0} sürülürken 0 RPM bildiriyor",
   "diag.fanSuspect": "{0} düşük görev oranında 0 RPM bildiriyor",
-  "diag.thermalGuard": "Termal koruma devreye girdi, tepe {0} °C",
+  "diag.thermalGuard": "Termal koruma devreye girdi, tepe {0}",
   "diag.thermalGuardName": "CPU termal koruması",
   "astral.title": "ROG Astral kapatması",
   "astral.critical": "{0}: bir pin kritik akıma ulaştığı için {1} sn içinde kapanıyor.",
@@ -1009,7 +1029,9 @@
   "nvme.wearWatch": "Sürücü anma dayanıklılığına yaklaşıyor",
   "nvme.mediaErrors": "Bildirilen ortam hataları: {0}",
   "storage.notResponding": "{0} yanıt vermiyor",
-  "storage.thisDrive": "Bu sürücü"
+  "storage.thisDrive": "Bu sürücü",
+  "alert.title": "Sensör uyarısı",
+  "tray.installProblem": "Nexus hasarlı: yeniden yükleyin"
  },
  "cs": {
   "tray.open": "Otevřít",
@@ -1040,7 +1062,7 @@
   "alert.delay": " po dobu {0} s",
   "alert.endedAbove": "{0} bylo nad {1} (špička {2}), zpět v normálu",
   "alert.endedBelow": "{0} bylo pod {1} (minimum {2}), zpět v normálu",
-  "alert.pushTitle": "Upozornění senzoru na {pc}",
+  "alert.pushTitle": "Upozornění senzoru na {0}",
   "diag.needsAttention": "Vyžaduje pozornost.",
   "diag.noSmartSource": "Data SMART pro {0} nelze přečíst",
   "diag.gpuThrottle": "GPU je hardwarově omezována",
@@ -1053,7 +1075,7 @@
   "diag.sysNoSource": "Stav systému nelze v tomto systému přečíst",
   "diag.fanStalled": "{0} hlásí 0 ot./min při řízení",
   "diag.fanSuspect": "{0} hlásí 0 ot./min při nízkém výkonu",
-  "diag.thermalGuard": "Tepelná ochrana se spustila, špička {0} °C",
+  "diag.thermalGuard": "Tepelná ochrana se spustila, špička {0}",
   "diag.thermalGuardName": "Tepelná ochrana CPU",
   "astral.title": "Vypnutí ROG Astral",
   "astral.critical": "{0}: vypnutí za {1} s, protože pin dosáhl kritického proudu.",
@@ -1101,7 +1123,9 @@
   "nvme.wearWatch": "Disk se blíží jmenovité životnosti",
   "nvme.mediaErrors": "Nahlášené chyby média: {0}",
   "storage.notResponding": "{0} neodpovídá",
-  "storage.thisDrive": "Tento disk"
+  "storage.thisDrive": "Tento disk",
+  "alert.title": "Upozornění senzoru",
+  "tray.installProblem": "Nexus je poškozen: přeinstalujte"
  },
  "ja": {
   "tray.open": "開く",
@@ -1132,7 +1156,7 @@
   "alert.delay": "（{0} 秒間）",
   "alert.endedAbove": "{0} は {1} を上回っていました（ピーク {2}）。正常に戻りました",
   "alert.endedBelow": "{0} は {1} を下回っていました（最低 {2}）。正常に戻りました",
-  "alert.pushTitle": "{pc} のセンサーアラート",
+  "alert.pushTitle": "{0} のセンサーアラート",
   "diag.needsAttention": "確認が必要です。",
   "diag.noSmartSource": "{0} の SMART データを読み取れません",
   "diag.gpuThrottle": "GPU がハードウェアによりスロットリングされています",
@@ -1145,7 +1169,7 @@
   "diag.sysNoSource": "このシステムではシステムの状態を読み取れません",
   "diag.fanStalled": "{0} は駆動中にもかかわらず 0 RPM を報告しています",
   "diag.fanSuspect": "{0} は低デューティで 0 RPM を報告しています",
-  "diag.thermalGuard": "サーマルガードが作動しました（ピーク {0} °C）",
+  "diag.thermalGuard": "サーマルガードが作動しました（ピーク {0}）",
   "diag.thermalGuardName": "CPU サーマルガード",
   "astral.title": "ROG Astral のシャットダウン",
   "astral.critical": "{0}: ピンが臨界電流に達したため、{1} 秒後にシャットダウンします。",
@@ -1193,7 +1217,9 @@
   "nvme.wearWatch": "ドライブが定格の書き込み耐久性に近づいています",
   "nvme.mediaErrors": "報告されたメディアエラー数: {0}",
   "storage.notResponding": "{0} が応答していません",
-  "storage.thisDrive": "このドライブ"
+  "storage.thisDrive": "このドライブ",
+  "alert.title": "センサーアラート",
+  "tray.installProblem": "Nexus が破損しています: 再インストールしてください"
  },
  "ko": {
   "tray.open": "열기",
@@ -1224,7 +1250,7 @@
   "alert.delay": " ({0}초 동안)",
   "alert.endedAbove": "{0}이(가) {1}보다 높았습니다(최고 {2}). 정상으로 돌아왔습니다",
   "alert.endedBelow": "{0}이(가) {1}보다 낮았습니다(최저 {2}). 정상으로 돌아왔습니다",
-  "alert.pushTitle": "{pc}의 센서 알림",
+  "alert.pushTitle": "{0}의 센서 알림",
   "diag.needsAttention": "확인이 필요합니다.",
   "diag.noSmartSource": "{0}의 SMART 데이터를 읽을 수 없습니다",
   "diag.gpuThrottle": "GPU가 하드웨어에 의해 스로틀링되고 있습니다",
@@ -1237,7 +1263,7 @@
   "diag.sysNoSource": "이 시스템에서는 시스템 상태를 읽을 수 없습니다",
   "diag.fanStalled": "{0}이(가) 구동 중인데도 0 RPM을 보고합니다",
   "diag.fanSuspect": "{0}이(가) 낮은 듀티에서 0 RPM을 보고합니다",
-  "diag.thermalGuard": "열 보호가 작동했습니다(최고 {0} °C)",
+  "diag.thermalGuard": "열 보호가 작동했습니다(최고 {0})",
   "diag.thermalGuardName": "CPU 열 보호",
   "astral.title": "ROG Astral 종료",
   "astral.critical": "{0}: 핀이 임계 전류에 도달하여 {1}초 후 종료됩니다.",
@@ -1285,7 +1311,9 @@
   "nvme.wearWatch": "드라이브가 정격 내구성에 가까워지고 있습니다",
   "nvme.mediaErrors": "보고된 미디어 오류: {0}",
   "storage.notResponding": "{0}이(가) 응답하지 않습니다",
-  "storage.thisDrive": "이 드라이브"
+  "storage.thisDrive": "이 드라이브",
+  "alert.title": "센서 알림",
+  "tray.installProblem": "Nexus가 손상되었습니다: 다시 설치하세요"
  },
  "zh-CN": {
   "tray.open": "打开",
@@ -1316,7 +1344,7 @@
   "alert.delay": " 持续 {0} 秒",
   "alert.endedAbove": "{0} 曾高于 {1}（峰值 {2}），已恢复正常",
   "alert.endedBelow": "{0} 曾低于 {1}（最低 {2}），已恢复正常",
-  "alert.pushTitle": "{pc} 上的传感器警报",
+  "alert.pushTitle": "{0} 上的传感器警报",
   "diag.needsAttention": "需要注意。",
   "diag.noSmartSource": "无法读取 {0} 的 SMART 数据",
   "diag.gpuThrottle": "GPU 正被硬件限速",
@@ -1329,7 +1357,7 @@
   "diag.sysNoSource": "此系统无法读取系统健康状态",
   "diag.fanStalled": "{0} 在被驱动时报告 0 RPM",
   "diag.fanSuspect": "{0} 在低占空比时报告 0 RPM",
-  "diag.thermalGuard": "热保护已触发，峰值 {0} °C",
+  "diag.thermalGuard": "热保护已触发，峰值 {0}",
   "diag.thermalGuardName": "CPU 热保护",
   "astral.title": "ROG Astral 关机",
   "astral.critical": "{0}：因引脚达到临界电流，将在 {1} 秒后关机。",
@@ -1377,7 +1405,9 @@
   "nvme.wearWatch": "驱动器正接近额定寿命",
   "nvme.mediaErrors": "已报告的介质错误：{0}",
   "storage.notResponding": "{0} 没有响应",
-  "storage.thisDrive": "此驱动器"
+  "storage.thisDrive": "此驱动器",
+  "alert.title": "传感器警报",
+  "tray.installProblem": "Nexus 已损坏：请重新安装"
  },
  "zh-TW": {
   "tray.open": "開啟",
@@ -1408,7 +1438,7 @@
   "alert.delay": " 持續 {0} 秒",
   "alert.endedAbove": "{0} 曾高於 {1}（峰值 {2}），已恢復正常",
   "alert.endedBelow": "{0} 曾低於 {1}（最低 {2}），已恢復正常",
-  "alert.pushTitle": "{pc} 上的感測器警示",
+  "alert.pushTitle": "{0} 上的感測器警示",
   "diag.needsAttention": "需要注意。",
   "diag.noSmartSource": "無法讀取 {0} 的 SMART 資料",
   "diag.gpuThrottle": "GPU 正受到硬體降頻",
@@ -1421,7 +1451,7 @@
   "diag.sysNoSource": "此系統無法讀取系統健康狀態",
   "diag.fanStalled": "{0} 在被驅動時回報 0 RPM",
   "diag.fanSuspect": "{0} 在低負載比時回報 0 RPM",
-  "diag.thermalGuard": "熱保護已觸發，峰值 {0} °C",
+  "diag.thermalGuard": "熱保護已觸發，峰值 {0}",
   "diag.thermalGuardName": "CPU 熱保護",
   "astral.title": "ROG Astral 關機",
   "astral.critical": "{0}：因針腳達到臨界電流，將在 {1} 秒後關機。",
@@ -1469,7 +1499,9 @@
   "nvme.wearWatch": "磁碟機正接近額定壽命",
   "nvme.mediaErrors": "已回報的媒體錯誤：{0}",
   "storage.notResponding": "{0} 沒有回應",
-  "storage.thisDrive": "此磁碟機"
+  "storage.thisDrive": "此磁碟機",
+  "alert.title": "感測器警示",
+  "tray.installProblem": "Nexus 已損毀：請重新安裝"
  },
  "fur": {
   "tray.open": "Vierç",
@@ -1500,7 +1532,7 @@
   "alert.delay": " par {0} s",
   "alert.endedAbove": "{0} al jere parsore di {1} (picje {2}), tornât normâl",
   "alert.endedBelow": "{0} al jere sot di {1} (minim {2}), tornât normâl",
-  "alert.pushTitle": "Avîs dal sensôr su {pc}",
+  "alert.pushTitle": "Avîs dal sensôr su {0}",
   "diag.needsAttention": "Al covente atenzion.",
   "diag.noSmartSource": "Impussibil lei i dâts SMART di {0}",
   "diag.gpuThrottle": "La GPU e je limitade dal hardware",
@@ -1513,7 +1545,7 @@
   "diag.sysNoSource": "Lo stât dal sisteme nol pues jessi let su chest sisteme",
   "diag.fanStalled": "{0} al segnale 0 RPM ancje se al è comandât",
   "diag.fanSuspect": "{0} al segnale 0 RPM a bas regjim",
-  "diag.thermalGuard": "Protezion termiche ativade, picje {0} °C",
+  "diag.thermalGuard": "Protezion termiche ativade, picje {0}",
   "diag.thermalGuardName": "Protezion termiche de CPU",
   "astral.title": "Distudament di ROG Astral",
   "astral.critical": "{0}: distudament tra {1} s parcè che un pin al à ragjunt la corint critiche.",
@@ -1561,6 +1593,8 @@
   "nvme.wearWatch": "Il disc si sta cjapant dongje a la resistence nominâl",
   "nvme.mediaErrors": "Erôrs dal supuart segnalâts: {0}",
   "storage.notResponding": "{0} nol rispuint",
-  "storage.thisDrive": "Chest disc"
+  "storage.thisDrive": "Chest disc",
+  "alert.title": "Avîs dal sensôr",
+  "tray.installProblem": "Nexus al è dainât: torne a instalâ"
  }
 }

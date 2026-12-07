@@ -10,8 +10,24 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Localization;
 
+[CollectionDefinition("ServiceTextGlobal", DisableParallelization = true)]
+public class ServiceTextGlobalCollection;
+
+// These tests swap the process-wide language source, so no other test class may run beside them.
+[Collection("ServiceTextGlobal")]
 public class ServiceTextTests
 {
+    private static IDisposable Lang(string language)
+    {
+        ServiceText.UseLanguageSource(() => language);
+        return new Reset();
+    }
+
+    private sealed class Reset : IDisposable
+    {
+        public void Dispose() => ServiceText.UseLanguageSource(null);
+    }
+
     // The locale files nexus-web ships (src/locales/*.json); the service table must cover the same set.
     private static readonly string[] WebLocales =
     {
@@ -76,8 +92,8 @@ public class ServiceTextTests
             foreach (var key in ServiceText.Keys)
             {
                 var text = ServiceText.For(locale, key);
-                Assert.DoesNotContain('—', text);
-                Assert.DoesNotContain('–', text);
+                Assert.DoesNotContain('\u2014', text);
+                Assert.DoesNotContain('\u2013', text);
             }
         }
     }
@@ -178,6 +194,31 @@ public class ServiceTextTests
     }
 
     [Fact]
+    public void Thermal_guard_notice_uses_the_users_unit_in_whole_degrees()
+    {
+        var cpu = new HealthComponent { Id = "cooling:thermal-guard", Kind = "cooling", Name = "CPU thermal guard", Status = HealthStatuses.Act };
+        var trip = new HealthComponentReason("cooling.thermalGuardTrip", HealthStatuses.Act, "Thermal guard tripped, peak 95 C", "d",
+            new Dictionary<string, string> { ["peakC"] = "95.3" });
+        using (Lang("en"))
+        {
+            Assert.Equal("Thermal guard tripped, peak 95 \u00b0C", DiagnosticsAlertService.NoticeText(cpu, trip, fahrenheit: false));
+            Assert.Equal("Thermal guard tripped, peak 204 \u00b0F", DiagnosticsAlertService.NoticeText(cpu, trip, fahrenheit: true));
+        }
+        using (Lang("pt-BR"))
+        {
+            Assert.Equal("Prote\u00e7\u00e3o t\u00e9rmica da CPU", DiagnosticsAlertService.NoticeTitle(cpu));
+        }
+    }
+
+    [Fact]
+    public void Push_title_takes_the_pc_name_as_an_indexed_argument()
+    {
+        Assert.Equal("Sensor alert on DESKTOP-1", ServiceText.For("en", "alert.pushTitle", "DESKTOP-1"));
+        Assert.Equal("Alerta de sensor em DESKTOP-1", ServiceText.For("pt-BR", "alert.pushTitle", "DESKTOP-1"));
+        Assert.DoesNotContain("{pc}", ServiceText.For("fur", "alert.pushTitle", "X"));
+    }
+
+    [Fact]
     public void Updater_splash_lines_fit_the_window()
     {
         // The splash is 330 px wide and draws each line on one row.
@@ -193,7 +234,7 @@ public class ServiceTextTests
     {
         var drive = new HealthComponent { Id = "d1", Kind = "storage", Name = "Samsung 980", Status = HealthStatuses.Watch };
         HealthComponentReason R(string code, string severity, Dictionary<string, string>? p = null) => new(code, severity, "English summary", "d", p);
-        using (ServiceText.WithLanguage("pt-BR"))
+        using (Lang("pt-BR"))
         {
             Assert.Equal("Setores realocados: 12", DiagnosticsAlertService.NoticeText(drive, R("smart.reallocated", HealthStatuses.Watch, new() { ["count"] = "12" })));
             Assert.Equal("Setores pendentes: 3", DiagnosticsAlertService.NoticeText(drive, R("smart.pendingSectors", HealthStatuses.Act, new() { ["count"] = "3" })));
@@ -206,7 +247,7 @@ public class ServiceTextTests
             Assert.Equal("Esta unidade n\u00e3o est\u00e1 respondendo", DiagnosticsAlertService.NoticeText(drive, R("storage.notResponding", HealthStatuses.Watch)));
             Assert.Equal("English summary", DiagnosticsAlertService.NoticeText(drive, R("smart.reallocated", HealthStatuses.Watch)));
         }
-        using (ServiceText.WithLanguage("en"))
+        using (Lang("en"))
         {
             Assert.Equal("Reallocated sectors: 12", DiagnosticsAlertService.NoticeText(drive, R("smart.reallocated", HealthStatuses.Watch, new() { ["count"] = "12" })));
         }
@@ -228,11 +269,11 @@ public class ServiceTextTests
     public void Alert_sentence_is_formatted_in_english_and_portuguese()
     {
         var rule = new SensorAlertRule { Low = 20, RaiseAfterSeconds = 5, Sensor = new SensorRef { Name = "Battery", Type = "Level" } };
-        using (ServiceText.WithLanguage("en"))
+        using (Lang("en"))
         {
             Assert.Equal("Battery Level below 20% for 5 s (now 10%)", SensorAlertText.Describe(rule, "below", 10, "%", fahrenheit: false));
         }
-        using (ServiceText.WithLanguage("pt-BR"))
+        using (Lang("pt-BR"))
         {
             Assert.Equal("Battery Level abaixo de 20% por 5 s (agora 10%)", SensorAlertText.Describe(rule, "below", 10, "%", fahrenheit: false));
         }
@@ -243,17 +284,17 @@ public class ServiceTextTests
     {
         var rule = new SensorAlertRule { High = 90, RaiseAfterSeconds = 0, Sensor = new SensorRef { Name = "CPU Package", Type = "Temperature" } };
         var ended = new EndedAlert(DateTimeOffset.UnixEpoch, 95, 90, "above");
-        using (ServiceText.WithLanguage("en"))
+        using (Lang("en"))
         {
             Assert.Equal("CPU Package Temperature above 90 °C (now 95 °C)", SensorAlertText.Describe(rule, "above", 95, "°C", fahrenheit: false));
             Assert.Equal("CPU Package Temperature was above 90 °C (peak 95 °C), back to normal", SensorAlertText.DescribeEnded(rule, ended, fahrenheit: false, "", "°C"));
         }
-        using (ServiceText.WithLanguage("pt-BR"))
+        using (Lang("pt-BR"))
         {
             Assert.Equal("CPU Package Temperature acima de 90 °C (agora 95 °C)", SensorAlertText.Describe(rule, "above", 95, "°C", fahrenheit: false));
             Assert.Equal("CPU Package Temperature esteve acima de 90 °C (pico de 95 °C), de volta ao normal", SensorAlertText.DescribeEnded(rule, ended, fahrenheit: false, "", "°C"));
         }
-        using (ServiceText.WithLanguage("de"))
+        using (Lang("de"))
         {
             Assert.Equal("CPU Package Temperature über 90 °C (jetzt 95 °C)", SensorAlertText.Describe(rule, "above", 95, "°C", fahrenheit: false));
         }
@@ -265,13 +306,13 @@ public class ServiceTextTests
         var component = new HealthComponent { Id = "gpu", Kind = "gpu", Name = "GPU", Status = HealthStatuses.Watch };
         var throttle = new HealthComponentReason("gpu.thermalThrottle", HealthStatuses.Watch, "GPU is hardware throttling", "d");
         var smart = new HealthComponentReason("storage.someSmartFinding", HealthStatuses.Watch, "Reallocated sectors rising", "d");
-        using (ServiceText.WithLanguage("pt-BR"))
+        using (Lang("pt-BR"))
         {
             Assert.Equal("A GPU está sofrendo limitação por hardware", DiagnosticsAlertService.NoticeText(component, throttle));
             Assert.Equal("Reallocated sectors rising", DiagnosticsAlertService.NoticeText(component, smart));
             Assert.Equal("Requer atenção.", DiagnosticsAlertService.NoticeText(component, null));
         }
-        using (ServiceText.WithLanguage("en"))
+        using (Lang("en"))
         {
             Assert.Equal("GPU is hardware throttling", DiagnosticsAlertService.NoticeText(component, throttle));
         }
@@ -285,7 +326,7 @@ public class ServiceTextTests
             new Dictionary<string, string> { ["count"] = "2" });
         var fan = new HealthComponent { Id = "cooling:f1", Kind = "cooling", Name = "Fan 1", Status = HealthStatuses.Act };
         var stall = new HealthComponentReason("cooling.fanStall", HealthStatuses.Act, "Fan 1 reports 0 RPM while driven", "d");
-        using (ServiceText.WithLanguage("pt-BR"))
+        using (Lang("pt-BR"))
         {
             Assert.Equal("2 dispositivo(s) com problema no Gerenciador de Dispositivos", DiagnosticsAlertService.NoticeText(system, pnp));
             Assert.Equal("Fan 1 informa 0 RPM mesmo sendo acionado", DiagnosticsAlertService.NoticeText(fan, stall));

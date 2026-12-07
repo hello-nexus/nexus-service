@@ -16,6 +16,8 @@ public sealed class LinuxTrayHost : IDisposable
     private readonly string _url;
     private readonly Action _onQuit;
     private readonly int _pid = Environment.ProcessId;
+    // dbusmenu layout revision: hosts cache the layout until this moves and a LayoutUpdated signal arrives.
+    private uint _layoutRevision = 1;
 
     private const int MenuRoot = 0;
     private const int MenuOpenDashboard = 1;
@@ -49,6 +51,34 @@ public sealed class LinuxTrayHost : IDisposable
         catch (Exception ex)
         {
             Console.Error.WriteLine($"[tray] watcher registration failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>The UI language changed: bump the layout revision and tell the host to fetch the menu again.</summary>
+    public void NotifyLanguageChanged()
+    {
+        var revision = System.Threading.Interlocked.Increment(ref _layoutRevision);
+        try
+        {
+            var msg = new DBusMessage
+            {
+                Type = DBusMessageType.Signal,
+                Flags = 1,
+                Serial = _dbus.NextSerial(),
+                Path = "/MenuBar",
+                Interface = "com.canonical.dbusmenu",
+                Member = "LayoutUpdated",
+                Signature = "ui",
+            };
+            var w = new DBusWriter();
+            w.WriteUInt32(revision);
+            w.WriteInt32(MenuRoot);
+            msg.Body = w.ToArray();
+            _dbus.SendMessage(msg);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[tray] layout update signal failed: {ex.Message}");
         }
     }
 
@@ -185,7 +215,7 @@ public sealed class LinuxTrayHost : IDisposable
                 case "GetLayout":
                     return _dbus.MakeReply(msg, "u(ia{sv}av)", w =>
                     {
-                        w.WriteUInt32(1u);
+                        w.WriteUInt32(System.Threading.Volatile.Read(ref _layoutRevision));
                         w.AlignTo(8);
                         w.WriteInt32(MenuRoot);
                         w.OpenArray(alignment: 8);

@@ -79,7 +79,7 @@ public sealed class SensorAlertPushSender
             {
                 Entry = EntryId(key),
                 Urgent = notice.Urgent,
-                Title = SentryCoordinator.Fill(ServiceText.Get("alert.pushTitle"), _pairing.MachineName, SentryCoordinator.MaxTitleLength),
+                Title = SentryCoordinator.Truncate(ServiceText.Get("alert.pushTitle", _pairing.MachineName), SentryCoordinator.MaxTitleLength),
                 Body = SentryCoordinator.Truncate(notice.Text, SentryCoordinator.MaxBodyLength),
                 Targets = targets
                     .Take(MaxTargets)

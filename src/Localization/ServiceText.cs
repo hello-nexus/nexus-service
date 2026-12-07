@@ -22,37 +22,19 @@ public static class ServiceText
     private static readonly object Gate = new();
     private static Dictionary<string, Dictionary<string, string>>? _table;
     private static volatile Func<string?>? _languageSource;
-    private static readonly System.Threading.AsyncLocal<string?> Override = new();
 
     /// <summary>Where the current UI language comes from: the settings store in the service, a pushed value in the user-session helper.</summary>
     public static void UseLanguageSource(Func<string?>? source) => _languageSource = source;
 
-    /// <summary>Pins the language for the current async flow until disposed, ahead of the source. Lets a caller render one message in a chosen language without touching the shared setting.</summary>
-    public static IDisposable WithLanguage(string? language)
-    {
-        var previous = Override.Value;
-        Override.Value = language ?? Fallback;
-        return new Restore(previous);
-    }
-
-    private sealed class Restore(string? previous) : IDisposable
-    {
-        public void Dispose() => Override.Value = previous;
-    }
-
     /// <summary>The locale codes that have a table, English first.</summary>
-    public static IReadOnlyCollection<string> Languages => Table().Keys;
+    internal static IReadOnlyCollection<string> Languages => Table().Keys;
 
     /// <summary>Every key of the English table, which is the complete key set.</summary>
-    public static IReadOnlyCollection<string> Keys => Table()[Fallback].Keys;
+    internal static IReadOnlyCollection<string> Keys => Table()[Fallback].Keys;
 
     /// <summary>The saved UI language mapped to a locale that has a table, English when it has none.</summary>
     public static string Current()
     {
-        if (Override.Value is { } pinned)
-        {
-            return Resolve(pinned);
-        }
         string? saved = null;
         try { saved = _languageSource?.Invoke(); }
         catch { /* a failing source reads as unset */ }

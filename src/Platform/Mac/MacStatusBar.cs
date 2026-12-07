@@ -434,6 +434,21 @@ internal static class MacStatusBar
     /// <summary>Builds the menu in the current UI language and attaches it to the status item. Main thread only.</summary>
     private static void BuildMenu()
     {
+        // The refresh runs from a posted selector, and the strings and separator below are autoreleased: scope a pool.
+        IntPtr pool = objc_autoreleasePoolPush();
+        try
+        {
+            BuildMenuCore();
+        }
+        finally
+        {
+            objc_autoreleasePoolPop(pool);
+        }
+    }
+
+    private static void BuildMenuCore()
+    {
+        var previous = _menu;
         _menu = MsgSend(MsgSend(_classNSMenu, _selAlloc), _selInit);
         AddMenuItem(_menu, ServiceText.Get("tray.open"), "openDashboard:");
         AddMenuItem(_menu, ServiceText.Get("tray.settings"), "openSettings:");
@@ -444,6 +459,11 @@ internal static class MacStatusBar
         AddMenuItem(_menu, ServiceText.Get("tray.quit"), "quitApp:");
 
         MsgSend(_statusItem, _selSetMenu, _menu);
+        // The status item dropped its hold on the old menu when the new one was set; release ours.
+        if (previous != IntPtr.Zero)
+        {
+            MsgSend(previous, _selRelease);
+        }
     }
 
     /// <summary>Rebuilds the menu after the UI language changed. AppKit work is posted to the main thread, like <see cref="SetVisible"/>.</summary>
@@ -481,6 +501,8 @@ internal static class MacStatusBar
         item = MsgSend(item, _selInitWithTitleActionKey, titleNs, sel, emptyKey);
         MsgSend(item, _selSetTarget, _targetObj);
         MsgSend(menu, _selAddItem, item);
+        // The menu holds the item now; drop the reference alloc gave us.
+        MsgSend(item, _selRelease);
     }
 
     private static IntPtr NsString(string s)

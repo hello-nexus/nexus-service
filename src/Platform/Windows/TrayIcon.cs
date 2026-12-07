@@ -619,7 +619,7 @@ public static class TrayIcon
                     var menu = CreatePopupMenu();
                     if (_installProblem)
                     {
-                        AppendMenu(menu, MF_STRING, IDM_INSTALL_PROBLEM, "Nexus is damaged: reinstall");
+                        AppendMenu(menu, MF_STRING, IDM_INSTALL_PROBLEM, ServiceText.Get("tray.installProblem"));
                         AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
                     }
                     AppendMenu(menu, MF_STRING, IDM_OPEN_APP, ServiceText.Get("tray.open"));
@@ -1064,7 +1064,7 @@ public static class TrayIcon
     private static string? _noticeFolderPath;
     private static string? _noticeWindowPath;
 
-    // NOTIFYICONDATAW szInfo and szInfoTitle hold 256 and 64 units including the terminator.
+    // NOTIFYICONDATAW szInfo and szInfoTitle are fixed buffers that include the terminator; these leave room for it.
     private const int BalloonTextMax = 255;
     private const int BalloonTitleMax = 63;
 
