@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Linq;
 using System.Threading;
 using Nexus.Service.Models.Sensors;
+using Nexus.Service.Peripherals.Battery;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
@@ -436,7 +437,9 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                 }
             }
         }
-        if (found is null && !string.IsNullOrEmpty(reference.Name))
+        // Peripheral battery sensors all share one name and type, so a name match would re-target another device.
+        var byNameAllowed = !(reference.Id?.StartsWith(PeripheralBatteryStore.IdPrefix, StringComparison.Ordinal) ?? false);
+        if (found is null && byNameAllowed && !string.IsNullOrEmpty(reference.Name))
         {
             for (var i = 0; i < list.Count; i++)
             {
