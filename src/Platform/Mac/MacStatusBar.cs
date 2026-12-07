@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Nexus.Service.Localization;
 
 namespace Nexus.Service.Platform.Mac;
 
@@ -419,13 +420,13 @@ internal static class MacStatusBar
 
         // Build menu
         _menu = MsgSend(MsgSend(_classNSMenu, _selAlloc), _selInit);
-        AddMenuItem(_menu, "Open", "openDashboard:");
-        AddMenuItem(_menu, "Settings", "openSettings:");
-        AddMenuItem(_menu, "Devices", "openDevices:");
+        AddMenuItem(_menu, ServiceText.Get("tray.open"), "openDashboard:");
+        AddMenuItem(_menu, ServiceText.Get("tray.settings"), "openSettings:");
+        AddMenuItem(_menu, ServiceText.Get("tray.devices"), "openDevices:");
         // Separator
         IntPtr sep = MsgSend(_classNSMenuItem, _selSeparatorItem);
         MsgSend(_menu, _selAddItem, sep);
-        AddMenuItem(_menu, "Quit Nexus", "quitApp:");
+        AddMenuItem(_menu, ServiceText.Get("tray.quit"), "quitApp:");
 
         MsgSend(_statusItem, _selSetMenu, _menu);
 

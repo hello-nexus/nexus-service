@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using Nexus.Service.Localization;
 using Nexus.Service.Platform.Linux.DBus;
 
 namespace Nexus.Service.Platform.Linux;
@@ -191,22 +192,22 @@ public sealed class LinuxTrayHost : IDisposable
                         WriteDictEntry(w, "children-display", "s", ww => ww.WriteString("submenu"));
                         w.CloseArray();
                         w.OpenArray(alignment: 1);
-                        WriteMenuItemVariant(w, MenuOpenDashboard, "Open Dashboard", false);
-                        WriteMenuItemVariant(w, MenuSettings, "Settings", false);
-                        WriteMenuItemVariant(w, MenuDevices, "Devices", false);
+                        WriteMenuItemVariant(w, MenuOpenDashboard, ServiceText.Get("tray.openDashboard"), false);
+                        WriteMenuItemVariant(w, MenuSettings, ServiceText.Get("tray.settings"), false);
+                        WriteMenuItemVariant(w, MenuDevices, ServiceText.Get("tray.devices"), false);
                         WriteMenuItemVariant(w, MenuSeparator, "", true);
-                        WriteMenuItemVariant(w, MenuQuit, "Quit Nexus", false);
+                        WriteMenuItemVariant(w, MenuQuit, ServiceText.Get("tray.quit"), false);
                         w.CloseArray();
                     });
                 case "GetGroupProperties":
                     return _dbus.MakeReply(msg, "a(ia{sv})", w =>
                     {
                         w.OpenArray(alignment: 8);
-                        WriteMenuItemStruct(w, MenuOpenDashboard, "Open Dashboard", false);
-                        WriteMenuItemStruct(w, MenuSettings, "Settings", false);
-                        WriteMenuItemStruct(w, MenuDevices, "Devices", false);
+                        WriteMenuItemStruct(w, MenuOpenDashboard, ServiceText.Get("tray.openDashboard"), false);
+                        WriteMenuItemStruct(w, MenuSettings, ServiceText.Get("tray.settings"), false);
+                        WriteMenuItemStruct(w, MenuDevices, ServiceText.Get("tray.devices"), false);
                         WriteMenuItemStruct(w, MenuSeparator, "", true);
-                        WriteMenuItemStruct(w, MenuQuit, "Quit Nexus", false);
+                        WriteMenuItemStruct(w, MenuQuit, ServiceText.Get("tray.quit"), false);
                         w.CloseArray();
                     });
                 case "AboutToShow":

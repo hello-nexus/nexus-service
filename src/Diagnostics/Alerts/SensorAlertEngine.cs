@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using Nexus.Service.Localization;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
@@ -1563,8 +1564,9 @@ internal static class SensorAlertText
     {
         var below = direction == "below";
         var threshold = (below ? rule.Low : rule.High) ?? 0;
-        var delay = rule.RaiseAfterSeconds > 0 ? $" for {rule.RaiseAfterSeconds} s" : "";
-        return $"{DisplayName(rule)} {(below ? "below" : "above")} {Format(threshold, rule.Sensor.Type, units, fahrenheit)}{delay} (now {Format(value, rule.Sensor.Type, units, fahrenheit)})";
+        var delay = rule.RaiseAfterSeconds > 0 ? ServiceText.Get("alert.delay", rule.RaiseAfterSeconds) : "";
+        return ServiceText.Get(below ? "alert.below" : "alert.above",
+            DisplayName(rule), Format(threshold, rule.Sensor.Type, units, fahrenheit), delay, Format(value, rule.Sensor.Type, units, fahrenheit));
     }
 
     /// <summary>The sentence for a finished alert that still waits for the user.</summary>
@@ -1572,7 +1574,8 @@ internal static class SensorAlertText
     {
         var type = rule.Sensor.Type;
         var below = ended.Direction == "below";
-        return $"{DisplayName(rule)} was {(below ? "below" : "above")} {Format(ended.Threshold, type, units, fahrenheit)} (peak {Format(ended.Peak, type, units, fahrenheit)}), back to normal";
+        return ServiceText.Get(below ? "alert.endedBelow" : "alert.endedAbove",
+            DisplayName(rule), Format(ended.Threshold, type, units, fahrenheit), Format(ended.Peak, type, units, fahrenheit));
     }
 
     internal static string Format(double value, string type, string units, bool fahrenheit)

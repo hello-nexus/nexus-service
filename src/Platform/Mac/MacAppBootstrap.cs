@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Localization;
 using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Platform.Mac;
@@ -82,7 +83,7 @@ internal static class MacAppBootstrap
             try
             {
                 var body = notice.FolderPath is { } folder
-                    ? $"{notice.Text} Saved to {AbbreviateHome(folder)}."
+                    ? $"{notice.Text} {ServiceText.Get("notice.savedTo", AbbreviateHome(folder))}"
                     : notice.Text;
                 Nexus.Service.Notifications.NotificationGate.SendOrHold(() => MacNotify.Send(notice.Title, body));
             }

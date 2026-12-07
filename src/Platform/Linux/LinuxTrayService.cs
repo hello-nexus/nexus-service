@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Localization;
 using Nexus.Service.Diagnostics;
 using Nexus.Service.Panel;
 using Nexus.Service.Platform.Linux.DBus;
@@ -171,8 +172,8 @@ public sealed class LinuxTrayService : IHostedService
     }
 
     private void OnPairAttention(PanelPhonePairingService.PairAttentionNotice notice)
-        => LinuxNotify.Send("Nexus pairing request",
-            $"{(string.IsNullOrWhiteSpace(notice.DeviceLabel) ? "A device" : notice.DeviceLabel)} wants to pair.");
+        => LinuxNotify.Send(ServiceText.Get("balloon.pairTitle"),
+            ServiceText.Get("notice.pairLinux", string.IsNullOrWhiteSpace(notice.DeviceLabel) ? ServiceText.Get("notice.pairDeviceFallback") : notice.DeviceLabel));
 
     // Transfer landed with no dashboard subscribed to the WS toast - the Linux
     // analog of the Windows tray balloon / macOS banner. notify-send has no
@@ -180,7 +181,7 @@ public sealed class LinuxTrayService : IHostedService
     private void OnTransferAttention(TransferAttentionNotice notice)
     {
         var body = notice.FolderPath is { Length: > 0 } folder
-            ? $"{notice.Text} Saved to {AbbreviateHome(folder)}."
+            ? $"{notice.Text} {ServiceText.Get("notice.savedTo", AbbreviateHome(folder))}"
             : notice.Text;
         LinuxNotify.Send(notice.Title, body);
     }

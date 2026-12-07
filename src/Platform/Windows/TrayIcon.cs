@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Threading;
+using Nexus.Service.Localization;
 
 namespace Nexus.Service.Platform.Windows;
 
@@ -621,15 +622,15 @@ public static class TrayIcon
                         AppendMenu(menu, MF_STRING, IDM_INSTALL_PROBLEM, "Nexus is damaged: reinstall");
                         AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
                     }
-                    AppendMenu(menu, MF_STRING, IDM_OPEN_APP, "Open");
-                    AppendMenu(menu, MF_STRING, IDM_OPEN_SETTINGS, "Settings");
-                    AppendMenu(menu, MF_STRING, IDM_OPEN_DEVICES, "Devices");
+                    AppendMenu(menu, MF_STRING, IDM_OPEN_APP, ServiceText.Get("tray.open"));
+                    AppendMenu(menu, MF_STRING, IDM_OPEN_SETTINGS, ServiceText.Get("tray.settings"));
+                    AppendMenu(menu, MF_STRING, IDM_OPEN_DEVICES, ServiceText.Get("tray.devices"));
                     if (_isPerfOverlayEnabled is not null)
                     {
                         var perfEnabled = false;
                         try { perfEnabled = _isPerfOverlayEnabled(); }
                         catch { /* unchecked on any read failure */ }
-                        AppendMenu(menu, MF_STRING | (perfEnabled ? MF_CHECKED : MF_UNCHECKED), IDM_PERF_OVERLAY, "Performance overlay");
+                        AppendMenu(menu, MF_STRING | (perfEnabled ? MF_CHECKED : MF_UNCHECKED), IDM_PERF_OVERLAY, ServiceText.Get("tray.perfOverlay"));
                     }
                     var profilesPos = -1;
                     _profileMenuIds.Clear();
@@ -650,14 +651,14 @@ public static class TrayIcon
                                 }
                                 // Leading, not trailing: an absent Profiles submenu must not leave a doubled rule above "Shut down".
                                 AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
-                                AppendMenu(menu, MF_POPUP, sub, "Profiles");
+                                AppendMenu(menu, MF_POPUP, sub, ServiceText.Get("tray.profiles"));
                                 profilesPos = GetMenuItemCount(menu) - 1;
                             }
                         }
                         catch { /* omit submenu on any fetch failure */ }
                     }
                     AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
-                    AppendMenu(menu, MF_STRING, IDM_SHUTDOWN, "Shut down");
+                    AppendMenu(menu, MF_STRING, IDM_SHUTDOWN, ServiceText.Get("tray.shutDown"));
                     var glyphBitmaps = AttachMenuGlyphs(menu, profilesPos);
                     SetForegroundWindow(hwnd);
                     TrackPopupMenu(menu, 0, pt.X, pt.Y, 0, hwnd, IntPtr.Zero);
@@ -1041,9 +1042,9 @@ public static class TrayIcon
     public static void ShowPairBalloon(string deviceLabel)
     {
         var text = string.IsNullOrWhiteSpace(deviceLabel)
-            ? "A phone wants to connect. Click to review."
-            : $"{deviceLabel} wants to connect. Click to review.";
-        ModifyBalloon("Nexus pairing request", text, BalloonKind.Pair, folderPath: null);
+            ? ServiceText.Get("balloon.pairPhone")
+            : ServiceText.Get("balloon.pairDevice", deviceLabel);
+        ModifyBalloon(ServiceText.Get("balloon.pairTitle"), text, BalloonKind.Pair, folderPath: null);
     }
 
     /// <summary>
@@ -1063,6 +1064,10 @@ public static class TrayIcon
     private static string? _noticeFolderPath;
     private static string? _noticeWindowPath;
 
+    // NOTIFYICONDATAW szInfo and szInfoTitle hold 256 and 64 units including the terminator.
+    private const int BalloonTextMax = 255;
+    private const int BalloonTitleMax = 63;
+
     /// <summary>
     /// Generic one-shot balloon (incoming transfers, future notices). Same
     /// best-effort semantics as <see cref="ShowPairBalloon"/>: no-op while the
@@ -1076,7 +1081,8 @@ public static class TrayIcon
         // platforms' notifications (macOS osascript) have no click action.
         if (folder is not null)
         {
-            text = $"{text} Click to open the folder.";
+            var hint = ServiceText.Get("balloon.clickFolder");
+            text = $"{ServiceText.Clip(text, BalloonTextMax - hint.Length - 1)} {hint}";
         }
         ModifyBalloon(title, text, BalloonKind.Notice, folder, notWhileKind: BalloonKind.Pair,
             windowPath: string.IsNullOrEmpty(windowPath) ? null : windowPath, infoFlags: InfoFlagsFor(severity));
@@ -1090,8 +1096,8 @@ public static class TrayIcon
     public static void ShowUpdateReadyBalloon(string version)
     {
         ModifyBalloon(
-            $"Nexus {version} is ready",
-            "Click to install the update.",
+            ServiceText.Get("balloon.updateTitle", version),
+            ServiceText.Get("balloon.updateText"),
             BalloonKind.UpdateReady,
             folderPath: null,
             notWhileKind: BalloonKind.Pair);
@@ -1138,8 +1144,8 @@ public static class TrayIcon
             {
                 var nid = _nid;
                 nid.uFlags = NIF_INFO;
-                nid.szInfo = text ?? string.Empty;
-                nid.szInfoTitle = title ?? string.Empty;
+                nid.szInfo = ServiceText.Clip(text, BalloonTextMax);
+                nid.szInfoTitle = ServiceText.Clip(title, BalloonTitleMax);
                 nid.dwInfoFlags = infoFlags;
                 Shell_NotifyIcon(NIM_MODIFY, ref nid);
             }
