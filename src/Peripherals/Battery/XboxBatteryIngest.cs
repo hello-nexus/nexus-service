@@ -67,7 +67,7 @@ public sealed class XboxBatteryIngest
     private void LogRawOnChange(string key, XboxBatteryEntry entry)
     {
         var wireless = entry.Wireless is { } w ? (w ? "wireless" : "wired") : "unknown";
-        var raw = $"remaining={entry.RemainingMilliwattHours?.ToString() ?? "null"}mWh full={entry.FullChargeMilliwattHours?.ToString() ?? "null"}mWh status={entry.Status} link={wireless} vid={entry.VendorId:X4} pid={entry.ProductId:X4} level={entry.Level}";
+        var raw = $"remaining={entry.RemainingMilliwattHours?.ToString() ?? "null"}mWh full={entry.FullChargeMilliwattHours?.ToString() ?? "null"}mWh status={entry.Status} link={wireless} vid={entry.VendorId:X4} pid={entry.ProductId:X4} level={entry.Level} source={(entry.Source.Length == 0 ? "unknown" : entry.Source)} bluetoothLink={entry.OnBluetooth?.ToString() ?? "unknown"} bluetoothBattery={entry.BluetoothPercent?.ToString() ?? "null"}";
         if (_rawLogged.TryGetValue(key, out var last) && last == raw)
         {
             return;
