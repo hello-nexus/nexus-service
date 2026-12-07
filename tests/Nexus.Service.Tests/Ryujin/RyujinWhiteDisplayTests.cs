@@ -140,6 +140,15 @@ public class RyujinWhiteDisplayTests
         public bool AnswerMode { get; init; } = true;
         public bool RefuseSelect { get; init; }
         public bool IgnoreModeChange { get; init; }
+        public int PollsUntilApplied { get; init; }
+        public long ClockMs { get; private set; }
+        public int ClockTickPerModeRead { get; init; } = 1000;
+        public int ModeReads { get; private set; }
+        public int UnreadableModeReads { get; init; }
+        private bool _afterSwitch;
+        private int _unreadableLeft = -1;
+        private byte[]? _pendingMode;
+        private int _pollsLeft;
         public bool SilentModeSet { get; init; }
         public string? ErasePolicyStatus { get; init; }
         public string? RawModeReply { get; init; }
@@ -180,7 +189,22 @@ public class RyujinWhiteDisplayTests
                         ErasedSlots.Add(_selected);
                     }
                     break;
-                case 0xD0 when AnswerMode:
+                case 0xD0:
+                    ClockMs += ClockTickPerModeRead;
+                    ModeReads++;
+                    if (!AnswerMode)
+                    {
+                        break;
+                    }
+                    if (_pendingMode is not null && _pollsLeft-- <= 0)
+                    {
+                        Mode = _pendingMode;
+                        _pendingMode = null;
+                    }
+                    if (_afterSwitch && _unreadableLeft-- > 0)
+                    {
+                        break;
+                    }
                     Queue(RawModeReply ?? $"EC 50 00 01 30 {Mode[0]:X2} {Mode[1]:X2} {Mode[2]:X2} 01");
                     break;
                 case 0x73 when report[2] == 0xFF:
@@ -199,9 +223,23 @@ public class RyujinWhiteDisplayTests
                     Queue("EC 5C 00");
                     break;
                 case 0x51:
+                    _afterSwitch = true;
+                    if (_unreadableLeft < 0)
+                    {
+                        _unreadableLeft = UnreadableModeReads;
+                    }
                     if (!IgnoreModeChange)
                     {
-                        Mode = new[] { report[2], report[3], report[4] };
+                        var next = new[] { report[2], report[3], report[4] };
+                        if (PollsUntilApplied > 0)
+                        {
+                            _pendingMode = next;
+                            _pollsLeft = PollsUntilApplied;
+                        }
+                        else
+                        {
+                            Mode = next;
+                        }
                     }
                     if (!SilentModeSet)
                     {
@@ -266,6 +304,7 @@ public class RyujinWhiteDisplayTests
             CommitEventTimeoutMs = 50,
             DiskEventTimeoutMs = 20,
             AbortCheck = abort,
+            ElapsedMs = (link as WhiteLink) is { } white ? () => white.ClockMs : null,
         };
 
     private static byte[] Gif(int length)
@@ -515,7 +554,7 @@ public class RyujinWhiteDisplayTests
 
         Assert.False(result.Ok);
         Assert.False(result.Erased);
-        Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 5D", "hid 51", "hid D0", "hid 5D", "hid 51" }, link.Events);
+        Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 5D", "hid 51", "hid D0", "hid D0", "hid 5D", "hid 51" }, link.Events);
         Assert.Empty(link.ErasedSlots);
     }
 
@@ -584,6 +623,51 @@ public class RyujinWhiteDisplayTests
         Assert.False(result.Erased);
         Assert.False(display.LeftBuiltIn);
         Assert.DoesNotContain(log, l => l.Contains("stays on the built-in animation"));
+    }
+
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 3)]
+    public void A_switch_the_cooler_applies_after_some_polls_lets_the_upload_proceed_and_logs_the_latency(int pollsUntilApplied, int expectedPolls)
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, PollsUntilApplied = pollsUntilApplied, ClockTickPerModeRead = 300 };
+        var log = new List<string>();
+
+        var result = Build(link, log).Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(expectedPolls, link.Events.Count(e => e == "hid D0") - 1);
+        Assert.Contains(log, l => l.Contains($"left slot 1 after") && l.Contains($"{expectedPolls} polls"));
+        Assert.Equal(new[] { 1 }, link.ErasedSlots);
+    }
+
+    [Fact]
+    public void A_switch_never_applied_fails_at_the_deadline_with_nothing_erased_and_the_previous_media_back()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, PollsUntilApplied = 1000, ClockTickPerModeRead = 400 };
+        var log = new List<string>();
+        var display = Build(link, log);
+
+        var result = display.Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.False(result.Erased);
+        Assert.Empty(link.ErasedSlots);
+        Assert.Equal(5, link.Events.Count(e => e == "hid D0") - 1);
+        Assert.DoesNotContain("hid 72", link.Events.Select(e => e.Length > 6 ? e[..6] : e));
+        Assert.Contains(log, l => l.Contains("2000 ms after the switch"));
+        Assert.Equal(new byte[] { 0x10, 0x01, 0x01 }, link.Mode);
+    }
+
+    [Fact]
+    public void Unreadable_replies_while_polling_are_polled_through_and_do_not_pass_the_deadline()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, UnreadableModeReads = 2, ClockTickPerModeRead = 300 };
+
+        var result = Build(link, new List<string>()).Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.True(result.Ok, result.Message);
+        Assert.Equal(3, link.Events.Count(e => e == "hid D0") - 1);
     }
 
     [Fact]

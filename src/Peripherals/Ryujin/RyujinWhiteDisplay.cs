@@ -57,6 +57,16 @@ internal sealed class RyujinWhiteDisplay
     /// <summary>How long the disk refresh event may take; it is not needed to read the figures, so its absence is only logged.</summary>
     public int DiskEventTimeoutMs { get; init; } = 1500;
 
+    /// <summary>Time source for the slot-leave wait, in milliseconds; null uses a stopwatch.</summary>
+    public Func<long>? ElapsedMs { get; init; }
+
+    /// <summary>How long the cooler has, from the acknowledged switch to the built-in animation, to report a mode that no longer plays the slot; the firmware acknowledges the switch before it applies it.</summary>
+    public const int SlotLeaveTimeoutMs = 2000;
+
+    private readonly Stopwatch _wall = Stopwatch.StartNew();
+
+    private long Now() => ElapsedMs?.Invoke() ?? _wall.ElapsedMilliseconds;
+
     /// <summary>Checked before each chunk; anything but None stops the upload with that reason.</summary>
     public Func<RyujinUploadAbort>? AbortCheck { get; init; }
 
@@ -119,17 +129,22 @@ internal sealed class RyujinWhiteDisplay
     }
 
     /// <summary>Reads <c>EC D0</c> and logs it; null when the cooler gives no mode report.</summary>
-    public RyujinDisplayMode? ReadMode()
+    public RyujinDisplayMode? ReadMode() => ReadMode(ReplyTimeoutMs, true);
+
+    private RyujinDisplayMode? ReadMode(int timeoutMs, bool log)
     {
         Drain();
         if (!Send(RyujinWhiteProtocol.EncodeDisplayModeRead()))
         {
             return null;
         }
-        var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x50, ReplyTimeoutMs);
+        var reply = WaitMatch(r => r.Length > 1 && r[0] == RyujinCoolingProtocol.ReportId && r[1] == 0x50, timeoutMs);
         if (reply is not null && RyujinWhiteProtocol.TryParseDisplayMode(reply, out byte mode, out byte a, out byte b))
         {
-            _info($"[asus-ryujin-cooling] display mode: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply)}");
+            if (log)
+            {
+                _info($"[asus-ryujin-cooling] display mode: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply)}");
+            }
             return new RyujinDisplayMode(mode, a, b);
         }
         Fail(reply is null ? "display mode read (EC D0) got no EC 50 reply" : $"display mode read (EC D0) got an EC 50 reply the parser rejected: {Hex(reply)}");
@@ -225,7 +240,7 @@ internal sealed class RyujinWhiteDisplay
 
     /// <summary>
     /// The firmware refuses to erase the slot on screen. When it may be playing (or the mode is unreadable) the
-    /// screen goes to the built-in animation, and a second mode read must confirm the slot is off screen before
+    /// screen goes to the built-in animation, and polled mode reads must confirm the slot is off screen before
     /// anything is selected or erased.
     /// </summary>
     private bool EnsureSlotNotPlaying(int slot)
@@ -245,11 +260,32 @@ internal sealed class RyujinWhiteDisplay
         {
             return false;
         }
-        if (ReadMode() is { } after && !after.MayPlaySlot(slot))
+        return WaitUntilOffSlot(slot);
+    }
+
+    /// <summary>Polls <c>EC D0</c>, each poll waiting for the previous reply, until the mode no longer plays the slot or <see cref="SlotLeaveTimeoutMs"/> has passed since the switch was acknowledged.</summary>
+    private bool WaitUntilOffSlot(int slot)
+    {
+        long start = Now();
+        int polls = 0;
+        while (true)
         {
-            return true;
+            long remaining = SlotLeaveTimeoutMs - (Now() - start);
+            if (remaining <= 0)
+            {
+                break;
+            }
+            polls++;
+            var mode = ReadMode((int)Math.Min(ReplyTimeoutMs, remaining), false);
+            long elapsed = Now() - start;
+            _info($"[ryujin-upload] slot {slot} leave poll {polls} at {elapsed} ms: {(mode is { } m ? $"mode 0x{m.Mode:X2} args 0x{m.Arg1:X2} 0x{m.Arg2:X2}" : "no readable mode")}");
+            if (mode is { } seen && !seen.MayPlaySlot(slot))
+            {
+                _info($"[ryujin-upload] the cooler left slot {slot} after {elapsed} ms and {polls} polls");
+                return true;
+            }
         }
-        _warn($"[ryujin-upload] slot {slot} is still on screen after switching to the built-in animation, or the mode could not be read; nothing was erased");
+        _warn($"[ryujin-upload] slot {slot} was still on screen, or the mode unreadable, {SlotLeaveTimeoutMs} ms after the switch to the built-in animation ({polls} polls); nothing was erased");
         return false;
     }
 
