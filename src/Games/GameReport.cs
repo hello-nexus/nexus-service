@@ -115,7 +115,7 @@ public sealed class GameReportAccumulator
         if (_buckets.Count > GameReportBuilder.MaxSteps * 2) Halve();
     }
 
-    // Whole elapsed periods (with early-jitter tolerance) name the tick; a very late tick shares the next slot instead of shifting later samples.
+    // Periods elapsed since an anchor at the earliest tick phase (with early-jitter tolerance) name the tick; a very late tick shares the next slot instead of shifting later samples.
     private long SlotFor(long ms)
     {
         const int period = GameReportBuilder.SampleMs;
