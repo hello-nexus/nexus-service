@@ -47,5 +47,28 @@ public static class XboxBatteryMapping
         return percent == 0 ? null : percent;
     }
 
+    public const string NeutralName = "Game controller";
+
+    /// <summary>
+    /// Display name for a controller. Windows localizes the generic "HID-compliant game controller" for any pad that has no
+    /// device-specific name, so a Microsoft pad gets a model name by product id (Elite and Adaptive; any other Microsoft pad is
+    /// the plain Xbox name), and another vendor keeps its own name unless that is the generic HID one. The store key comes from
+    /// the controller id, never the name, so a rename does not move the sensor.
+    /// </summary>
+    public static string DisplayName(int vendorId, int productId, string? windowsName)
+    {
+        if (vendorId == MicrosoftVendorId)
+        {
+            return productId switch
+            {
+                0x02E3 or 0x0B00 or 0x0B05 or 0x0B22 => "Xbox Elite Wireless Controller",
+                0x0B0A => "Xbox Adaptive Controller",
+                _ => DefaultName,
+            };
+        }
+        var name = windowsName?.Trim() ?? "";
+        return name.Length == 0 || name.Contains("HID", StringComparison.OrdinalIgnoreCase) ? NeutralName : name;
+    }
+
     public static string StoreKey(string id) => "xbox-" + id;
 }
