@@ -351,10 +351,8 @@ public class OpenRgbControllerTimeoutTests
         Assert.True(await releasingController.TryConnectAsync());
         await releasingController.RequestGracefulExitAsync(() => TimeSpan.FromMilliseconds(750), new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token, release: true);
 
-        Assert.Equal(4, plain.GracefulExitBody!.Length);
-        Assert.Equal(8, releasing.GracefulExitBody!.Length);
-        Assert.Equal(750u, BinaryPrimitives.ReadUInt32LittleEndian(releasing.GracefulExitBody));
-        Assert.Equal(OpenRgbProtocol.GracefulExitFlagRelease, BinaryPrimitives.ReadUInt32LittleEndian(releasing.GracefulExitBody.AsSpan(4)));
+        Assert.Equal(new byte[] { 0xEE, 0x02, 0x00, 0x00 }, plain.GracefulExitBody!);
+        Assert.Equal(new byte[] { 0xEE, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00 }, releasing.GracefulExitBody!);
     }
 
     [Fact]
