@@ -425,8 +425,11 @@ public sealed class FpsSettings : System.Text.Json.Serialization.IJsonOnDeserial
 
     void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "holdBackgroundNetwork");
 
-    /// <summary>When false, capture stops entirely: no fps history series, no game sessions, no upload. Reads of existing history continue to work.</summary>
+    /// <summary>When false, fps history sessions stop being recorded and uploaded; reads of existing history continue to work. Game reports have their own switch, <see cref="SessionReportsEnabled"/>.</summary>
     public bool TrackingEnabled { get; set; } = InstallDefaults.Fps.TrackingEnabled;
+
+    /// <summary>Records one report per game run (launch to exit) with the hardware readings of that run; independent of TrackingEnabled.</summary>
+    public bool SessionReportsEnabled { get; set; } = InstallDefaults.Fps.SessionReportsEnabled;
 }
 
 /// <summary>
@@ -2779,6 +2782,9 @@ public sealed class TlLightingSettings
 
     /// <summary>The fans play the motherboard ARGB header through the controller's sync cable instead of the saved look.</summary>
     public bool ArgbSync { get; set; }
+
+    /// <summary>The motherboard header feeding the sync cable, sized to carry the longest fan chain; null until picked.</summary>
+    public string? ArgbSyncSource { get; set; }
 }
 
 public sealed class StrimerLightingSettings

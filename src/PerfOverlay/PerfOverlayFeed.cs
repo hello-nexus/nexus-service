@@ -94,6 +94,23 @@ public sealed class PerfOverlayFeed
         }
     }
 
+    /// <summary>Presents of the last <see cref="LiveWindow"/> the first poll gets; later polls get only newer ones.</summary>
+    public static readonly TimeSpan LiveWindow = TimeSpan.FromSeconds(10);
+
+    /// <summary>The presents since <paramref name="cursor"/> while a frame-time graph is shown; empty otherwise.</summary>
+    public PerfOverlayFramesResponse ReadFrames(long cursor)
+    {
+        bool graph;
+        lock (_readGate)
+        {
+            var compiled = Current();
+            graph = compiled.Enabled && compiled.Needs.FrameGraph;
+        }
+        if (!graph || !_fps.TryReadFramesSince(cursor, LiveWindow, out var frames) || frames is null)
+            return new PerfOverlayFramesResponse();
+        return new PerfOverlayFramesResponse { Cursor = frames.Cursor, Ago = frames.AgoMs, Ms = frames.FrameMs };
+    }
+
     private PerfOverlayFeedResponse ReadLocked()
     {
         var compiled = Current();
@@ -179,8 +196,6 @@ public sealed class PerfOverlayFeed
             PerfOverlayCatalog.FrametimeId => Math.Round(pacing.FrameMs, 2),
             _ => null,
         },
-        // The graph's point for this tick: the worst frame of the last second, so a stutter stays a spike.
-        Peak = pacing is not null && id == PerfOverlayCatalog.FrametimeId ? Round(pacing.PeakMs, 2) : null,
     };
 
     /// <summary>Which sources the configured items need.</summary>

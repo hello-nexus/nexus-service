@@ -59,6 +59,12 @@ public sealed class RyujinCoolingHub : IDisposable
     /// <summary>Released when a duty is waiting to be written, so the worker sends it at once.</summary>
     public SemaphoreSlim Wake { get; } = new(0);
 
+    // One conversation with the device at a time: a poll, an upload or a flush holds it from first write to last read.
+    private readonly object _io = new();
+
+    /// <summary>Held by the worker across a stored-media upload, which writes and reads the device outside Poll and Send. Its keepalive polls re-enter it on the same thread.</summary>
+    internal object Io => _io;
+
     internal Func<long> NowMs { get; set; } = () => Environment.TickCount64;
 
     public bool IsConnected => _connected;
@@ -197,9 +203,38 @@ public sealed class RyujinCoolingHub : IDisposable
     /// <summary>
     /// Writes the wanted duty if one is waiting and both channels are known. A channel nobody is
     /// driving and the cooler has not reported waits for its first duty reply; the safe duty is
-    /// never written for it. Worker thread only.
+    /// never written for it. Worker thread; the stop thread uses <see cref="FlushForShutdown"/>.
     /// </summary>
     public bool Flush()
+    {
+        lock (_io)
+        {
+            return FlushCore();
+        }
+    }
+
+    /// <summary>
+    /// Service stop: <see cref="Flush"/> from a thread other than the worker. The device is single-conversation, so it
+    /// takes the same lock as a poll or an upload and never writes between a request and its reply; false when the
+    /// worker still holds it after <paramref name="wait"/> (a long upload), and the duty is then not written.
+    /// </summary>
+    public bool FlushForShutdown(TimeSpan wait)
+    {
+        if (!Monitor.TryEnter(_io, wait))
+        {
+            return false;
+        }
+        try
+        {
+            return FlushCore();
+        }
+        finally
+        {
+            Monitor.Exit(_io);
+        }
+    }
+
+    private bool FlushCore()
     {
         IHidDevice? device;
         int pump;
@@ -260,9 +295,17 @@ public sealed class RyujinCoolingHub : IDisposable
     /// <summary>
     /// One status request and one duty request, each with its reply read outside any lock.
     /// False only when a write fails or the device reads as gone; a silent device is not a failure.
-    /// Worker thread only.
+    /// Worker thread, or the stop thread through <see cref="FlushForShutdown"/> alone.
     /// </summary>
     public bool Poll(Func<IReadOnlyList<byte[]>>? sensorFrames = null)
+    {
+        lock (_io)
+        {
+            return PollCore(sensorFrames);
+        }
+    }
+
+    private bool PollCore(Func<IReadOnlyList<byte[]>>? sensorFrames)
     {
         IHidDevice? device;
         lock (_stateLock)
@@ -297,6 +340,14 @@ public sealed class RyujinCoolingHub : IDisposable
     /// device answered so a stale reply cannot be mistaken for the next poll's. Worker thread only.
     /// </summary>
     public bool Send(IReadOnlyList<byte[]> frames)
+    {
+        lock (_io)
+        {
+            return SendCore(frames);
+        }
+    }
+
+    private bool SendCore(IReadOnlyList<byte[]> frames)
     {
         IHidDevice? device;
         lock (_stateLock)

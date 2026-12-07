@@ -28,6 +28,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
     private bool _pumpSw;
     private bool _pumpWritten;
     private bool _fanSw;
+    private bool _fanWritten;
     private int _pumpCommanded = RyujinCoolingProtocol.PumpDutyFloor;
     private int _fanCommanded;
 
@@ -180,6 +181,34 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
         _hub.Request(RyujinCoolingProtocol.SafeDuty, null, "disconnect");
     }
 
+    /// <summary>
+    /// Service stop, where the worker's own disconnect path never runs: the pump goes to the safe duty and a
+    /// fan Nexus wrote to goes to the safe fan duty, written now rather than queued for a tick that never comes.
+    /// </summary>
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        bool pump;
+        bool fan;
+        lock (_ctrlLock)
+        {
+            pump = _pumpWritten || _hub.PumpMoved;
+            fan = _fanWritten;
+            _pumpWritten = false;
+            _fanWritten = false;
+            _pumpSw = false;
+            _fanSw = false;
+        }
+        if ((!pump && !fan) || !_hub.IsConnected)
+        {
+            return;
+        }
+        _hub.Request(pump ? RyujinCoolingProtocol.SafeDuty : null, fan ? ShutdownHandBack.SafeFanDuty : null, "shutdown");
+        if (!_hub.FlushForShutdown(budget))
+        {
+            ServiceLog.Warn("[asus-ryujin-cooling] shutdown hand-back write failed or the cooler stayed busy");
+        }
+    }
+
     // A ramp to 0% would stall the pump, so neither channel is calibrated.
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
         IReadOnlyList<string> fanIds,
@@ -253,6 +282,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             if (fan is { } f)
             {
                 _fanSw = true;
+                _fanWritten = true;
                 _fanCommanded = f;
             }
             pumpOut = _pumpSw ? _pumpCommanded : null;

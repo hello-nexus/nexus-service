@@ -78,6 +78,8 @@ internal static class ReasonParams
 /// </summary>
 public sealed class DiagnosticsHealthModel
 {
+    internal const string ThermalGuardComponentId = "cooling:thermal-guard";
+
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan EventWindow = TimeSpan.FromDays(30);
 
@@ -363,7 +365,7 @@ public sealed class DiagnosticsHealthModel
         foreach (var drive in smart.Drives)
         {
             var reasons = drive.DetailedReasons
-                .Select(r => new HealthComponentReason(r.Code, MapReasonSeverity(r.Severity), r.Summary, r.Detail))
+                .Select(r => new HealthComponentReason(r.Code, MapReasonSeverity(r.Severity), r.Summary, r.Detail, r.Params))
                 .ToList();
             var status = MapDriveStatus(drive.Status);
             // A drive that reports no SMART (USB bridge, RAID-hidden) explains
@@ -470,7 +472,7 @@ public sealed class DiagnosticsHealthModel
         var summary = $"Thermal guard tripped, peak {trip.PeakC:0} C";
         components.Add(new HealthComponent
         {
-            Id = "cooling:thermal-guard",
+            Id = ThermalGuardComponentId,
             Kind = "cooling",
             Name = "CPU thermal guard",
             Status = severity,
@@ -582,7 +584,8 @@ public sealed class DiagnosticsHealthModel
         {
             reasons.Add(new HealthComponentReason("system.pnpProblems", HealthStatuses.Watch,
                 $"{pnp.Devices.Count} device(s) reporting a Device Manager problem",
-                "Windows Device Manager reports a fault on at least one device. Devices you disabled yourself are not counted."));
+                "Windows Device Manager reports a fault on at least one device. Devices you disabled yourself are not counted.",
+                new Dictionary<string, string> { ["count"] = ReasonParams.Num(pnp.Devices.Count) }));
         }
 
         components.Add(new HealthComponent

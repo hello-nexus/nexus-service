@@ -31,6 +31,9 @@ public sealed class KrakenCoolingProvider : IFanControlProvider, ICoolingProvide
     private bool _pumpSw;
     private int _fanCommanded;
     private int _pumpCommanded = KrakenProtocol.PumpDutyFloor;
+    // A release only stops Nexus resending and the cooler holds the last curve, so what was ever written needs a safe duty at stop.
+    private bool _fanWritten;
+    private bool _pumpWritten;
 
     public KrakenCoolingProvider(KrakenHub hub)
     {
@@ -179,6 +182,29 @@ public sealed class KrakenCoolingProvider : IFanControlProvider, ICoolingProvide
         }
     }
 
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        bool fan;
+        bool pump;
+        lock (_ctrlLock)
+        {
+            fan = _fanWritten;
+            pump = _pumpWritten;
+        }
+        if (!_hub.IsConnected)
+        {
+            return;
+        }
+        if (pump && !_hub.SetPumpDuty(ShutdownHandBack.SafePumpDuty))
+        {
+            ServiceLog.Warn("[nzxt-kraken-cooling] shutdown pump hand-back returned false");
+        }
+        if (fan && !_hub.SetFanDuty(ShutdownHandBack.SafeFanDuty))
+        {
+            ServiceLog.Warn("[nzxt-kraken-cooling] shutdown fan hand-back returned false");
+        }
+    }
+
     // Calibration ramps duty to 0, which would stall the pump; neither channel is calibrated.
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
         IReadOnlyList<string> fanIds,
@@ -270,6 +296,7 @@ public sealed class KrakenCoolingProvider : IFanControlProvider, ICoolingProvide
         lock (_ctrlLock)
         {
             _fanSw = true;
+            _fanWritten = true;
             _fanCommanded = duty;
         }
         if (!_hub.SetFanDuty(duty))
@@ -288,6 +315,7 @@ public sealed class KrakenCoolingProvider : IFanControlProvider, ICoolingProvide
         lock (_ctrlLock)
         {
             _pumpSw = true;
+            _pumpWritten = true;
             _pumpCommanded = duty;
         }
         if (!_hub.SetPumpDuty(duty))

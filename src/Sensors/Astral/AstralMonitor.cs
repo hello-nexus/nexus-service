@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Nexus.Service.Localization;
 using Nexus.Service.Diagnostics;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Persistence;
@@ -257,9 +258,9 @@ public sealed class AstralMonitor : IDisposable
         var seconds = Math.Max(0, (int)Math.Round((d.EndsAt - now).TotalSeconds));
         return d.Critical
             ? new DiagnosticsAlertNotice(
-                "ROG Astral shutdown", $"{card.Name}: shutting down in {seconds} s because a pin reached its critical current.", CountdownKind)
+                ServiceText.Get("astral.title"), ServiceText.Get("astral.critical", card.Name, seconds), CountdownKind)
             : new DiagnosticsAlertNotice(
-                "ROG Astral shutdown", $"{card.Name}: shutting down in {seconds} s because a pin stayed over its current limit. Cancel to stop it.",
+                ServiceText.Get("astral.title"), ServiceText.Get("astral.over", card.Name, seconds),
                 CountdownKind, card.CountdownId);
     }
 

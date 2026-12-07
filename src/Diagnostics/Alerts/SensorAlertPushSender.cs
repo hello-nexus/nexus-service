@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Tasks;
+using Nexus.Service.Localization;
 using Nexus.Service.Cloud;
 using Nexus.Service.Models.Sentry;
 using Nexus.Service.Panel;
@@ -78,7 +79,7 @@ public sealed class SensorAlertPushSender
             {
                 Entry = EntryId(key),
                 Urgent = notice.Urgent,
-                Title = SentryCoordinator.Fill("Sensor alert on {pc}", _pairing.MachineName, SentryCoordinator.MaxTitleLength),
+                Title = SentryCoordinator.Truncate(ServiceText.Get("alert.pushTitle", _pairing.MachineName), SentryCoordinator.MaxTitleLength),
                 Body = SentryCoordinator.Truncate(notice.Text, SentryCoordinator.MaxBodyLength),
                 Targets = targets
                     .Take(MaxTargets)

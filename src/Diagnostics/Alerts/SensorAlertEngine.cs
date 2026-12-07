@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using Nexus.Service.Localization;
 using Nexus.Service.Models.Sensors;
 using Nexus.Service.Peripherals.Battery;
 using Nexus.Service.Persistence;
@@ -90,7 +91,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
     private readonly DateTimeOffset _wall0;
     private readonly TimeSpan? _startupHold;
     // The boot startup delay holds the hardware walk, so the fast SMART retry window must outlast it.
-    private TimeSpan SmartRetryWindow => SmartEmptyRetryWindow + (_startupHold ?? Nexus.Service.Lifecycle.StartupDelayGate.Configured);
+    private TimeSpan SmartRetryWindow => SmartEmptyRetryWindow + (_startupHold ?? Nexus.Service.Lifecycle.StartupDelayGate.Default.Configured);
     private readonly object _lock = new();
     private readonly Dictionary<string, SensorAlertRuntime> _states = new(StringComparer.Ordinal);
     private readonly List<SensorAlertHistoryEntry> _history = new();
@@ -517,7 +518,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
     }
 
     /// <summary>Copies of the rules and the temperature unit, taken under the store's lock so a route mutation never races the walk.</summary>
-    private sealed record Snap(List<SensorAlertRule> Rules, bool Fahrenheit, Nexus.Service.Monitoring.FanNameOverlay? Overlay = null, IReadOnlySet<string>? Excluded = null)
+    private sealed record Snap(List<SensorAlertRule> Rules, bool Fahrenheit, Nexus.Service.Monitoring.FanNameOverlay? Overlay = null, IReadOnlySet<string>? Excluded = null, string Language = ServiceText.Fallback)
     {
         /// <summary>Whether the rule is stepped: switched on and not a fan Cooling keeps out. The stored flag stays untouched so a rule echoed back by the route never writes the ignore list.</summary>
         public bool On(SensorAlertRule rule) => rule.Enabled && Excluded?.Contains(rule.Id) != true;
@@ -545,6 +546,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         var rules = new List<SensorAlertRule>();
         var builtInRules = new List<SensorAlertRule>();
         var fahrenheit = false;
+        var language = ServiceText.Fallback;
         HashSet<string>? excluded = null;
         var fanChannels = Volatile.Read(ref _fanChannels);
         Dictionary<string, string> fanNames = new();
@@ -578,6 +580,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                 }
             }
             fahrenheit = string.Equals(s.Units.MonitoringTempUnit, "f", StringComparison.OrdinalIgnoreCase);
+            language = ServiceText.Resolve(s.Theme.Language);
         });
         // Built-ins first, in the Cooling chart's order.
         builtInRules.Sort((a, b) =>
@@ -586,7 +589,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
             return byKind != 0 ? byKind : string.Compare(a.Id, b.Id, StringComparison.OrdinalIgnoreCase);
         });
         builtInRules.AddRange(rules);
-        return new Snap(builtInRules, fahrenheit, _fans is null ? null : Nexus.Service.Monitoring.FanNameOverlay.Build(Volatile.Read(ref _fanChannels), fanNames), excluded);
+        return new Snap(builtInRules, fahrenheit, _fans is null ? null : Nexus.Service.Monitoring.FanNameOverlay.Build(Volatile.Read(ref _fanChannels), fanNames), excluded, language);
     }
 
     /// <summary>The configured rules, as copies: the built-ins of every device seen since startup (one missing now reads unavailable), then the user's.</summary>
@@ -833,7 +836,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         {
             return;
         }
-        var settled = _time.GetElapsedTime(_stamp0) >= PendingSettle + (_startupHold ?? Nexus.Service.Lifecycle.StartupDelayGate.Configured);
+        var settled = _time.GetElapsedTime(_stamp0) >= PendingSettle + (_startupHold ?? Nexus.Service.Lifecycle.StartupDelayGate.Default.Configured);
         var fresh = new List<string>();
         lock (_pendingApplied)
         {
@@ -1141,7 +1144,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         }
         if ((effect & SensorAlertEffect.Raised) != 0)
         {
-            notices.Add((BuildNotice(snap.Display(rule), st, fahrenheit), rule.NotifyDesktop, "alert:" + rule.Id, rule.NotifyMobile));
+            notices.Add((BuildNotice(snap.Display(rule), st, fahrenheit, snap.Language), rule.NotifyDesktop, "alert:" + rule.Id, rule.NotifyMobile));
         }
         if ((effect & SensorAlertEffect.Cleared) != 0)
         {
@@ -1444,13 +1447,13 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                 if (st.Phase == SensorAlertStates.Active && !st.Acknowledged)
                 {
                     var severity = rule.Severity == SensorAlertRules.Act ? HealthStatuses.Act : HealthStatuses.Watch;
-                    var text = SensorAlertText.Describe(rule, st.Direction, st.Value ?? st.Extreme ?? 0, st.Units, fahrenheit, st.Source);
+                    var text = SensorAlertText.Describe(rule, st.Direction, st.Value ?? st.Extreme ?? 0, st.Units, fahrenheit, st.Source, snap.Language);
                     result.Add(Component(rule, severity, "alerts.sensorThreshold", text, $"ruleId={rule.Id} category={rule.Sensor.Category} direction={st.Direction}",
                         ThresholdParams(rule, st)));
                 }
                 else if (st.Ended is { } ended && wall - ended.EndedUtc < SensorAlertRules.EndedLinger)
                 {
-                    var text = SensorAlertText.DescribeEnded(rule, ended, fahrenheit, st.Source, st.Units);
+                    var text = SensorAlertText.DescribeEnded(rule, ended, fahrenheit, st.Source, st.Units, snap.Language);
                     result.Add(Component(rule, HealthStatuses.Watch, "alerts.sensorThresholdEnded", text, $"ruleId={rule.Id} category={rule.Sensor.Category} direction={ended.Direction}",
                         EndedParams(rule, ended, st.Units, st.Source)));
                 }
@@ -1522,10 +1525,10 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         return p;
     }
 
-    private static DiagnosticsAlertNotice BuildNotice(SensorAlertRule rule, SensorAlertRuntime st, bool fahrenheit) =>
+    private static DiagnosticsAlertNotice BuildNotice(SensorAlertRule rule, SensorAlertRuntime st, bool fahrenheit, string language) =>
         new(
-            "Sensor alert",
-            SensorAlertText.Describe(rule, st.Direction, st.Value ?? st.Extreme ?? 0, st.Units, fahrenheit, st.Source),
+            ServiceText.For(language, "alert.title"),
+            SensorAlertText.Describe(rule, st.Direction, st.Value ?? st.Extreme ?? 0, st.Units, fahrenheit, st.Source, language),
             NoticeKind,
             Urgent: rule.Severity == SensorAlertRules.Act,
             Severity: rule.Severity);
@@ -1567,20 +1570,24 @@ internal static class SensorAlertText
             : $"{sensor.Name} {sensor.Type}";
 
     /// <summary>The toast sentence: name, direction, limit, hold time and the current reading.</summary>
-    internal static string Describe(SensorAlertRule rule, string? direction, double value, string units, bool fahrenheit, string source = "")
+    internal static string Describe(SensorAlertRule rule, string? direction, double value, string units, bool fahrenheit, string source = "", string? language = null)
     {
+        language ??= ServiceText.Current();
         var below = direction == "below";
         var threshold = (below ? rule.Low : rule.High) ?? 0;
-        var delay = rule.RaiseAfterSeconds > 0 ? $" for {rule.RaiseAfterSeconds} s" : "";
-        return $"{DisplayName(rule)} {(below ? "below" : "above")} {Format(threshold, rule.Sensor.Type, units, fahrenheit)}{delay} (now {Format(value, rule.Sensor.Type, units, fahrenheit)})";
+        var delay = rule.RaiseAfterSeconds > 0 ? ServiceText.For(language, "alert.delay", rule.RaiseAfterSeconds) : "";
+        return ServiceText.For(language, below ? "alert.below" : "alert.above",
+            DisplayName(rule), Format(threshold, rule.Sensor.Type, units, fahrenheit), delay, Format(value, rule.Sensor.Type, units, fahrenheit));
     }
 
     /// <summary>The sentence for a finished alert that still waits for the user.</summary>
-    internal static string DescribeEnded(SensorAlertRule rule, EndedAlert ended, bool fahrenheit, string source, string units)
+    internal static string DescribeEnded(SensorAlertRule rule, EndedAlert ended, bool fahrenheit, string source, string units, string? language = null)
     {
+        language ??= ServiceText.Current();
         var type = rule.Sensor.Type;
         var below = ended.Direction == "below";
-        return $"{DisplayName(rule)} was {(below ? "below" : "above")} {Format(ended.Threshold, type, units, fahrenheit)} (peak {Format(ended.Peak, type, units, fahrenheit)}), back to normal";
+        return ServiceText.For(language, below ? "alert.endedBelow" : "alert.endedAbove",
+            DisplayName(rule), Format(ended.Threshold, type, units, fahrenheit), Format(ended.Peak, type, units, fahrenheit));
     }
 
     internal static string Format(double value, string type, string units, bool fahrenheit)

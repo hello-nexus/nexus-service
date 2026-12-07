@@ -8,6 +8,7 @@ using Nexus.Service.Models.Sensors;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors.Astral;
 using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.Hardware.Gpu;
 
 namespace Nexus.Service.Sensors;
 
@@ -151,6 +152,16 @@ public sealed class LibreHardwareSensorProvider : ISensorProvider, IDisposable
     private static IReadOnlyList<GpuBoard> BoardsOfThisMachine(IReadOnlyList<GpuReadout> gpus) =>
         Portable.Value ? Array.Empty<GpuBoard>() : GpuBoardPartners.BoardsOf(gpus);
 
+    public int? GetNvidiaAdapterIndex(string gpuId)
+    {
+        if (!_lhm.OpenTask.IsCompletedSuccessfully)
+        {
+            return null;
+        }
+        var hw = FindHardware(HardwareType.GpuNvidia).FirstOrDefault(h => h.Identifier.ToString() == gpuId);
+        return hw is INvidiaAdapter { AdapterIndex: >= 0 } adapter ? adapter.AdapterIndex : null;
+    }
+
     public IReadOnlyList<GpuReadout> GetGpus()
     {
         _lhm.Update();
@@ -166,8 +177,10 @@ public sealed class LibreHardwareSensorProvider : ISensorProvider, IDisposable
             if (hw.HardwareType == HardwareType.GpuNvidia)
             {
                 var hwIdentifier = hw.Identifier.ToString();
-                _astral.AppendSensors(hwIdentifier, hwIdentifier, hw.Name, mapped);
-                displayName = _astral.EnrichName(hwIdentifier, hw.Name);
+                var adapter = hw as INvidiaAdapter;
+                Func<int> adapterIndex = () => adapter?.AdapterIndex ?? -1;
+                _astral.AppendSensors(hwIdentifier, hw, adapterIndex, hw.Name, mapped);
+                displayName = _astral.EnrichName(hwIdentifier, hw, adapterIndex, hw.Name);
                 var powerLimit = _nvmlPowerLimits.WattsFor(hw.Name);
                 if (powerLimit > 0)
                 {
