@@ -82,7 +82,7 @@ public static class MetricsHistory
     /// picks the first step wide enough to keep its point count under the
     /// requested maxPoints (see MetricsDecimation.StepSecondsFor).</summary>
     public static readonly IReadOnlyList<int> StepLadderSeconds =
-        new[] { 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600 };
+        new[] { 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400 };
 
     /// <summary>Sanitizes an LHM-style hardware identifier (e.g.
     /// "/gpu-nvidia/0") into a wire-safe series id fragment ("gpu-nvidia-0"):
