@@ -20,9 +20,9 @@ internal sealed class FpsRingStore : IDisposable
     private readonly ISlotFile _ring;
     private readonly object _writeLock = new();
 
-    public FpsRingStore(string path, long capacity, long initialPruneFloorSec)
+    public FpsRingStore(string path, long capacity, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
-        _ring = SlotFiles.Open(path, BodyLength, "h", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, initialPruneFloorSec);
+        _ring = SlotFiles.Open(path, BodyLength, "h", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, initialPruneFloorSec, context);
     }
 
     public long PruneFloorSec => _ring.PruneFloorSec;
@@ -107,9 +107,9 @@ internal sealed class FpsMinuteRollupRing : IDisposable
 
     private readonly ISlotFile _ring;
 
-    public FpsMinuteRollupRing(string path, long minuteCapacity, long initialPruneFloorSec)
+    public FpsMinuteRollupRing(string path, long minuteCapacity, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
-        _ring = SlotFiles.Open(path, BodyLength, "iih", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(initialPruneFloorSec));
+        _ring = SlotFiles.Open(path, BodyLength, "iih", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(initialPruneFloorSec), context);
     }
 
     public bool RaisePruneFloor(long cutoffSec)

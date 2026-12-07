@@ -43,12 +43,14 @@ internal sealed class SensorSeriesRingStore : IDisposable
     private readonly long _minuteCapacity;
     private long _pruneFloorSec;
     private long _longFloorSec;
+    private readonly SlotStoreContext? _context;
     private Dictionary<string, SeriesRings> _rings = new(StringComparer.Ordinal);
 
-    public SensorSeriesRingStore(string dir, long secondCapacity, long minuteCapacity, long initialPruneFloorSec, long initialLongFloorSec)
+    public SensorSeriesRingStore(string dir, long secondCapacity, long minuteCapacity, long initialPruneFloorSec, long initialLongFloorSec, SlotStoreContext? context = null)
     {
         Directory.CreateDirectory(dir);
         _dir = dir;
+        _context = context;
         _secondCapacity = secondCapacity;
         _minuteCapacity = minuteCapacity;
         _pruneFloorSec = initialPruneFloorSec;
@@ -76,9 +78,9 @@ internal sealed class SensorSeriesRingStore : IDisposable
 
     private void Open(string id, Dictionary<string, SeriesRings> into)
     {
-        var second = SlotFiles.Open(Path.Combine(_dir, id + ".ring"), SecondBodyLength, "f", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, _pruneFloorSec);
+        var second = SlotFiles.Open(Path.Combine(_dir, id + ".ring"), SecondBodyLength, "f", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, _pruneFloorSec, _context);
         var minute = SlotFiles.Open(
-            Path.Combine(_dir, id + ".min"), MinuteBodyLength, "qif", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(_longFloorSec));
+            Path.Combine(_dir, id + ".min"), MinuteBodyLength, "qif", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(_longFloorSec), _context);
         into[id] = new SeriesRings(second, minute, Path.Combine(_dir, id + ".ring"), Path.Combine(_dir, id + ".min"), () => !Volatile.Read(ref _rings).ContainsKey(id));
     }
 

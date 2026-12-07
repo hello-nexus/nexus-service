@@ -67,9 +67,9 @@ internal sealed class ScalarMinuteRollupRing : IDisposable
 
     private readonly ISlotFile _ring;
 
-    public ScalarMinuteRollupRing(string path, long minuteCapacity, long initialPruneFloorSec)
+    public ScalarMinuteRollupRing(string path, long minuteCapacity, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
-        _ring = SlotFiles.Open(path, BodyLength, "iihiihqiqqiqiihqiqqiq", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(initialPruneFloorSec));
+        _ring = SlotFiles.Open(path, BodyLength, "iihiihqiqqiqiihqiqqiq", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(initialPruneFloorSec), context);
     }
 
     public bool RaisePruneFloor(long cutoffSec)

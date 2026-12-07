@@ -34,15 +34,15 @@ internal static class SlotFiles
 
     /// <summary>Opens the segmented store; if the legacy ring cannot be migrated this session (rename refused), serves the ring itself and retries on the next start.</summary>
     public static ISlotFile Open(
-        string legacyRingPath, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec)
+        string legacyRingPath, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
         if (File.Exists(Path.Combine(legacyRingPath + ".hist", ReadyMarker)))
         {
-            return OpenSegmented(legacyRingPath, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
+            return OpenSegmented(legacyRingPath, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec, context);
         }
         try
         {
-            return OpenSegmented(legacyRingPath, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
+            return OpenSegmented(legacyRingPath, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec, context);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -56,7 +56,7 @@ internal static class SlotFiles
     }
 
     private static SegmentedSlotFile OpenSegmented(
-        string legacyRingPath, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec)
+        string legacyRingPath, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec, SlotStoreContext? context)
     {
         var dir = legacyRingPath + ".hist";
         var ready = Path.Combine(dir, ReadyMarker);
@@ -89,7 +89,7 @@ internal static class SlotFiles
             }
         }
         DeleteLegacy(legacyRingPath);
-        return new SegmentedSlotFile(dir, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
+        return new SegmentedSlotFile(dir, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec, context);
     }
 
     // Set once a move exhausts its retries, so later rings in the process skip the retry delay.

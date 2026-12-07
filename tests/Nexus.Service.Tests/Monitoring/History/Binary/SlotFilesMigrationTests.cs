@@ -76,7 +76,7 @@ public class SlotFilesMigrationTests : IDisposable
         Assert.Equal(want.Select(w => w.Key), rows.Select(r => r.Key));
         for (var i = 0; i < want.Count; i++)
         {
-            Assert.Equal(want[i].Value, rows[i].Body);
+            Assert.Equal(want[i].Value, rows[i].Body.ToArray());
         }
     }
 

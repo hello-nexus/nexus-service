@@ -357,7 +357,7 @@ internal sealed unsafe class RingFile : ISlotFile
         _accessor.Flush();
     }
 
-    public System.Collections.Generic.List<(long Key, byte[] Body)> Enumerate(long fromKey, long toKey) =>
+    public System.Collections.Generic.List<(long Key, ArraySegment<byte> Body)> Enumerate(long fromKey, long toKey) =>
         RingFileScan.EnumerateRing(this, fromKey, toKey);
 
     public void Dispose()

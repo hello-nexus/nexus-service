@@ -19,7 +19,7 @@ public class SegmentedSlotFileTests : IDisposable
     private const int KeysPerBlock = 120;
     private const int BlocksPerFile = 2;
     private const int KeysPerFile = KeysPerBlock * BlocksPerFile;
-    private const int JournalFrameBytes = 8 + BodyLength + 4;
+    private const int JournalFrameBytes = SlotJournal.FrameOverheadBytes + BodyLength;
 
     private readonly string _root;
     private readonly string _dir;
@@ -125,7 +125,7 @@ public class SegmentedSlotFileTests : IDisposable
         using var again = Open();
         var rows = again.Enumerate(0, KeysPerBlock * 3 - 1);
         Assert.Equal(KeysPerBlock * 3, rows.Count);
-        Assert.All(rows, r => Assert.Equal(same, r.Body));
+        Assert.All(rows, r => Assert.Equal(same, r.Body.ToArray()));
         var sealedBytes = Directory.GetFiles(_dir, "*.seg").Sum(f => new FileInfo(f).Length);
         Assert.InRange(sealedBytes, 1, KeysPerBlock * 2 * BodyLength / 8);
     }
@@ -156,7 +156,7 @@ public class SegmentedSlotFileTests : IDisposable
         }
 
         using var again = Open();
-        var rows = again.Enumerate(0, KeysPerBlock * 2).ToDictionary(r => r.Key, r => r.Body);
+        var rows = again.Enumerate(0, KeysPerBlock * 2).ToDictionary(r => r.Key, r => r.Body.ToArray());
         Assert.Equal(7, rows.Count);
         Assert.Equal(zero, rows[0]);
         Assert.Equal(zero, rows[1]);
@@ -191,7 +191,7 @@ public class SegmentedSlotFileTests : IDisposable
         Assert.Equal(keys, rows.Select(r => r.Key));
         for (var i = 0; i < keys.Length; i++)
         {
-            Assert.Equal(Body(i % 3 == 0 ? 7 : keys[i]), rows[i].Body);
+            Assert.Equal(Body(i % 3 == 0 ? 7 : keys[i]), rows[i].Body.ToArray());
         }
     }
 
@@ -212,7 +212,7 @@ public class SegmentedSlotFileTests : IDisposable
         Assert.Equal(KeysPerBlock * 2, rows.Count);
         foreach (var (key, body) in rows)
         {
-            Assert.Equal(Body(key / 25), body);
+            Assert.Equal(Body(key / 25), body.ToArray());
         }
     }
 
@@ -366,6 +366,130 @@ public class SegmentedSlotFileTests : IDisposable
         using var crashed = new SegmentedSlotFile(copy, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp);
         AssertRange(crashed, 0, KeysPerBlock * 2 + 20);
         Assert.False(crashed.TryReadSlot(KeysPerBlock * 5, new byte[BodyLength]));
+    }
+
+    private SegmentedSlotFile OpenShared(SlotStoreContext ctx, string root, string name) =>
+        new(Path.Combine(root, name), BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp, ctx);
+
+    private string CopyTree(string source, string name)
+    {
+        var copy = Path.Combine(_root, name);
+        foreach (var dir in Directory.GetDirectories(source, "*", SearchOption.AllDirectories).Prepend(source))
+        {
+            Directory.CreateDirectory(Path.Combine(copy, Path.GetRelativePath(source, dir)));
+        }
+        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+        {
+            File.Copy(file, Path.Combine(copy, Path.GetRelativePath(source, file)));
+        }
+        return copy;
+    }
+
+    [Fact]
+    public void SharedJournal_CrashAfterOneCommit_RecoversEveryFile()
+    {
+        var live = Path.Combine(_root, "live");
+        string copy;
+        using (var ctx = new SlotStoreContext(live, 1 << 20))
+        {
+            var files = new[] { "a", "b", "c" }.Select(n => OpenShared(ctx, live, n)).ToArray();
+            for (var i = 0; i < files.Length; i++)
+            {
+                WriteRange(files[i], i * 1000, i * 1000 + KeysPerBlock + 20);
+                files[i].Flush();
+            }
+            ctx.Journal.Commit();
+            Assert.Single(Directory.GetFiles(live, "*.journal"));
+            Assert.False(File.Exists(Path.Combine(live, "a", "journal")));
+            copy = CopyTree(live, "crashed");
+            foreach (var f in files)
+            {
+                f.Dispose();
+            }
+        }
+
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        for (var i = 0; i < 3; i++)
+        {
+            using var f = OpenShared(ctx2, copy, new[] { "a", "b", "c" }[i]);
+            AssertRange(f, i * 1000, i * 1000 + KeysPerBlock + 20);
+        }
+    }
+
+    [Fact]
+    public void SharedJournal_SealRewritesOnceAndKeepsOpenBlocksOfEveryFile()
+    {
+        var live = Path.Combine(_root, "live");
+        string copy;
+        using (var ctx = new SlotStoreContext(live, 1 << 20))
+        {
+            using var a = OpenShared(ctx, live, "a");
+            using var b = OpenShared(ctx, live, "b");
+            WriteRange(a, 0, KeysPerBlock * 2 + 5);
+            WriteRange(b, 0, 10);
+            a.Flush();
+            b.Flush();
+            ctx.Journal.Commit();
+            Assert.NotEmpty(Directory.GetFiles(Path.Combine(live, "a"), "*.seg"));
+            copy = CopyTree(live, "crashed");
+        }
+
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        using var a2 = OpenShared(ctx2, copy, "a");
+        using var b2 = OpenShared(ctx2, copy, "b");
+        AssertRange(a2, 0, KeysPerBlock * 2 + 5);
+        AssertRange(b2, 0, 10);
+    }
+
+    [Fact]
+    public void SharedJournal_CorruptedFrameDropsThatFrameAndEveryLaterOne()
+    {
+        var live = Path.Combine(_root, "live");
+        string copy;
+        using (var ctx = new SlotStoreContext(live, 1 << 20))
+        {
+            using var a = OpenShared(ctx, live, "a");
+            using var b = OpenShared(ctx, live, "b");
+            WriteRange(a, 0, 5);
+            WriteRange(b, 0, 5);
+            a.Flush();
+            b.Flush();
+            ctx.Journal.Commit();
+            copy = CopyTree(live, "crashed");
+        }
+
+        var journal = Path.Combine(copy, SlotJournal.FileName);
+        var bytes = File.ReadAllBytes(journal);
+        Assert.Equal(10 * JournalFrameBytes, bytes.Length);
+        // Frames 0..4 are file a, 5..9 file b; corrupt b's second frame.
+        bytes[(7 * JournalFrameBytes) - 3] ^= 0xFF;
+        File.WriteAllBytes(journal, bytes);
+
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        using var a2 = OpenShared(ctx2, copy, "a");
+        using var b2 = OpenShared(ctx2, copy, "b");
+        AssertRange(a2, 0, 5);
+        AssertRange(b2, 0, 1);
+        Assert.False(b2.TryReadSlot(1, new byte[BodyLength]));
+        Assert.False(b2.TryReadSlot(2, new byte[BodyLength]));
+        Assert.Equal(6 * JournalFrameBytes, new FileInfo(journal).Length);
+    }
+
+    [Fact]
+    public void DecodedBlockCache_EvictsLeastRecentlyUsedPastTheByteBudget()
+    {
+        var owner = new object();
+        SegmentedSlotFile.Block Make(long start) => new() { Start = start, Data = new byte[100], Present = new bool[20] };
+        var cache = new DecodedBlockCache(250);
+        cache.Add(owner, Make(0));
+        cache.Add(owner, Make(1));
+        Assert.True(cache.TryGet(owner, 0, out _));
+        cache.Add(owner, Make(2));
+        Assert.True(cache.TryGet(owner, 0, out _));
+        Assert.False(cache.TryGet(owner, 1, out _));
+        Assert.True(cache.TryGet(owner, 2, out _));
+        cache.RemoveOwner(owner);
+        Assert.False(cache.TryGet(owner, 0, out _));
     }
 
     [Fact]
@@ -592,7 +716,7 @@ public class SegmentedSlotFileTests : IDisposable
             Assert.False(File.Exists(Seg(0)));
             Assert.True(File.Exists(Seg(1)));
             Assert.Empty(f.Enumerate(long.MinValue, 299));
-            Assert.Equal(Body(300), f.Enumerate(300, 300).Single().Body);
+            Assert.Equal(Body(300), f.Enumerate(300, 300).Single().Body.ToArray());
             Assert.False(f.TryReadSlot(250, new byte[BodyLength]));
         }
 

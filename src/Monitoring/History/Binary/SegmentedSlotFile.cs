@@ -16,8 +16,8 @@ internal interface ISlotFile : IDisposable
 
     bool TryReadSlot(long key, Span<byte> body);
 
-    /// <summary>Every readable slot with key in [fromKey, toKey], ascending by key.</summary>
-    List<(long Key, byte[] Body)> Enumerate(long fromKey, long toKey);
+    /// <summary>Every readable slot with key in [fromKey, toKey], ascending by key; bodies are read-only views that stay valid after the call.</summary>
+    List<(long Key, ArraySegment<byte> Body)> Enumerate(long fromKey, long toKey);
 
     void Flush();
 
@@ -46,13 +46,13 @@ internal interface ISlotFile : IDisposable
 /// the same start supersedes an earlier one.</para>
 ///
 /// <para><b>Crash safety.</b> Writes since the last seal live in memory and
-/// in <c>journal</c> (<c>key i64 | body | crc u32</c> frames), fsynced on
-/// every <see cref="Flush"/>. A block is sealed (appended and fsynced, then
-/// indexed) once a newer block has data, after which the journal is rewritten
-/// through a temp file and rename. On open, idx entries are checked against
-/// the segment's length, blocks past the last entry are recovered or the torn
-/// tail truncated, and journal frames replay up to the first bad crc. A block
-/// that fails its crc on read is treated as absent.</para>
+/// in the store's <see cref="SlotJournal"/>, fsynced once per store commit
+/// (a file without a shared context commits on its own <see cref="Flush"/>).
+/// A block is sealed (appended and fsynced, then indexed) once a newer block
+/// has data, after which the journal is rewritten. On open, idx entries are
+/// checked against the segment's length, blocks past the last entry are
+/// recovered or the torn tail truncated, and journal frames replay up to the
+/// first bad crc. A block that fails its crc on read is treated as absent.</para>
 ///
 /// <para><b>Concurrency.</b> One writer; readers may call concurrently. All
 /// state is guarded by one lock.</para>
@@ -65,8 +65,6 @@ internal sealed class SegmentedSlotFile : ISlotFile
     private const byte BlockVersion = 1;
     private const int BlockHeaderBytes = 4 + 1 + 1 + 2 + 8 + 4 + 4;
     internal const int IdxEntryBytes = 24;
-    private const int DecodedCacheBlocks = 3;
-    private const string JournalName = "journal";
 
     private readonly object _gate = new();
     private readonly string _dir;
@@ -76,9 +74,10 @@ internal sealed class SegmentedSlotFile : ISlotFile
 
     private readonly SortedDictionary<long, BlockRef> _index = new();
     private readonly Dictionary<long, Block> _open = new();
-    private readonly LinkedList<Block> _cache = new();
-    private readonly MemoryStream _pendingJournal = new();
-    private FileStream? _journal;
+    private readonly SlotStoreContext _context;
+    private readonly bool _ownsContext;
+    private byte[] _pending = new byte[1024];
+    private int _pendingLength;
     // Start of the block the latest write landed in: older open blocks are sealed, newer ones (a clock that ran ahead) are left open.
     private long _lastWrittenStart = long.MinValue;
     private long _lastDropFloorSec = long.MinValue;
@@ -105,7 +104,8 @@ internal sealed class SegmentedSlotFile : ISlotFile
     }
 
     /// <param name="layout">One char per body field: q (8 bytes), i or f (4), h (2), b (1).</param>
-    public SegmentedSlotFile(string dir, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec)
+    public SegmentedSlotFile(
+        string dir, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
         if (keysPerBlock <= 0 || keysPerBlock % KeyframeKeys != 0)
         {
@@ -131,8 +131,55 @@ internal sealed class SegmentedSlotFile : ISlotFile
         {
             File.Delete(tmp);
         }
+        _ownsContext = context is null;
+        _context = context ?? new SlotStoreContext(dir, SlotStoreContext.DefaultCacheBytes, "journal");
+        JournalHash = _context.Journal.HashOf(dir);
         LoadIndex();
-        ReplayJournal();
+        _context.Journal.Register(this);
+    }
+
+    internal ulong JournalHash { get; }
+
+    internal void ReplayFrame(long key, ReadOnlySpan<byte> body)
+    {
+        if (key >= _pruneFloorSec)
+        {
+            Put(key, body);
+        }
+    }
+
+    // Appends the file's queued frames to the journal buffer.
+    internal void DrainPending(ref byte[] buffer, ref int length)
+    {
+        lock (_gate)
+        {
+            SlotJournal.EnsureCapacity(ref buffer, length, _pendingLength);
+            _pending.AsSpan(0, _pendingLength).CopyTo(buffer.AsSpan(length));
+            length += _pendingLength;
+            _pendingLength = 0;
+        }
+    }
+
+    // Appends a frame for every present slot of the open blocks and drops the queue they cover.
+    internal void EmitOpenFrames(ref byte[] buffer, ref int length)
+    {
+        lock (_gate)
+        {
+            _pendingLength = 0;
+            var starts = new List<long>(_open.Keys);
+            starts.Sort();
+            foreach (var start in starts)
+            {
+                var block = _open[start];
+                for (var i = 0; i < _keysPerBlock; i++)
+                {
+                    if (block.Present[i])
+                    {
+                        SlotJournal.WriteFrame(ref buffer, ref length, JournalHash, start + i, block.Data.AsSpan(i * BodyLength, BodyLength));
+                    }
+                }
+            }
+        }
     }
 
     private static int[] ParseLayout(string layout)
@@ -183,14 +230,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
             Put(key, body);
             if (!_bulk)
             {
-                Span<byte> head = stackalloc byte[8];
-                BinaryPrimitives.WriteInt64LittleEndian(head, key);
-                _pendingJournal.Write(head);
-                _pendingJournal.Write(body);
-                var crc = FrameCrc(head, body);
-                Span<byte> tail = stackalloc byte[4];
-                BinaryPrimitives.WriteUInt32LittleEndian(tail, crc);
-                _pendingJournal.Write(tail);
+                SlotJournal.WriteFrame(ref _pending, ref _pendingLength, JournalHash, key, body);
             }
         }
     }
@@ -213,7 +253,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
             return block;
         }
         block = TryLoadSealed(start) is { } sealedBlock ? Copy(sealedBlock) : NewBlock(start);
-        DropCached(start);
+        _context.Cache.Remove(this, start);
         _open[start] = block;
         return block;
     }
@@ -232,21 +272,18 @@ internal sealed class SegmentedSlotFile : ISlotFile
         Present = (bool[])b.Present.Clone(),
     };
 
-    /// <summary>Fsyncs the journal, then seals every complete block and drops files below the prune floor.</summary>
+    /// <summary>Seals every complete block and drops files below the prune floor; commits the journal when this file owns it, otherwise the store's commit does.</summary>
     public void Flush()
     {
         lock (_gate)
         {
             ThrowIfDisposed();
-            if (_pendingJournal.Length > 0)
-            {
-                var journal = JournalStream();
-                journal.Write(_pendingJournal.GetBuffer(), 0, (int)_pendingJournal.Length);
-                journal.Flush(flushToDisk: true);
-                _pendingJournal.SetLength(0);
-            }
             SealComplete(includeNewest: false);
             DropExpiredFiles();
+        }
+        if (_ownsContext)
+        {
+            _context.Journal.Commit();
         }
     }
 
@@ -284,7 +321,11 @@ internal sealed class SegmentedSlotFile : ISlotFile
                 }
             }
             _bulk = false;
-            RewriteJournal();
+            _context.Journal.RequestRewrite();
+        }
+        if (_ownsContext)
+        {
+            _context.Journal.Commit();
         }
     }
 
@@ -309,13 +350,13 @@ internal sealed class SegmentedSlotFile : ISlotFile
             {
                 AppendBlock(block);
                 block.Dirty = false;
-                AddCached(block);
+                _context.Cache.Add(this, block);
             }
             _open.Remove(block.Start);
         }
         if (!_bulk)
         {
-            RewriteJournal();
+            _context.Journal.RequestRewrite();
         }
     }
 
@@ -347,46 +388,6 @@ internal sealed class SegmentedSlotFile : ISlotFile
         idx.Flush(flushToDisk: !_bulk);
     }
 
-    // The journal is replaced through rename so a crash leaves either the old frames or the new ones.
-    private void RewriteJournal()
-    {
-        // The rewrite re-emits every present slot of the open blocks, so queued frames are either covered or belong to sealed blocks.
-        _pendingJournal.SetLength(0);
-        _journal?.Dispose();
-        _journal = null;
-        var path = Path.Combine(_dir, JournalName);
-        var tmp = path + ".tmp";
-        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-        {
-            Span<byte> head = stackalloc byte[8];
-            Span<byte> tail = stackalloc byte[4];
-            var starts = new List<long>(_open.Keys);
-            starts.Sort();
-            foreach (var start in starts)
-            {
-                var block = _open[start];
-                for (var i = 0; i < _keysPerBlock; i++)
-                {
-                    if (!block.Present[i])
-                    {
-                        continue;
-                    }
-                    var body = block.Data.AsSpan(i * BodyLength, BodyLength);
-                    BinaryPrimitives.WriteInt64LittleEndian(head, start + i);
-                    BinaryPrimitives.WriteUInt32LittleEndian(tail, FrameCrc(head, body));
-                    fs.Write(head);
-                    fs.Write(body);
-                    fs.Write(tail);
-                }
-            }
-            fs.Flush(flushToDisk: true);
-        }
-        File.Move(tmp, path, overwrite: true);
-    }
-
-    private FileStream JournalStream() =>
-        _journal ??= new FileStream(Path.Combine(_dir, JournalName), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-
     private void DropExpiredFiles()
     {
         if (_pruneFloorSec == RingFile.UnwrittenStamp || _pruneFloorSec == _lastDropFloorSec)
@@ -407,7 +408,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
         foreach (var start in expiredStarts)
         {
             _index.Remove(start);
-            DropCached(start);
+            _context.Cache.Remove(this, start);
         }
         foreach (var fileIndex in expiredFiles)
         {
@@ -421,8 +422,6 @@ internal sealed class SegmentedSlotFile : ISlotFile
         lock (_gate)
         {
             ThrowIfDisposed();
-            _journal?.Dispose();
-            _journal = null;
             foreach (var f in Directory.EnumerateFiles(_dir))
             {
                 if (Path.GetFileName(f) != SlotFiles.ReadyMarker)
@@ -432,11 +431,19 @@ internal sealed class SegmentedSlotFile : ISlotFile
             }
             _index.Clear();
             _open.Clear();
-            _cache.Clear();
-            _pendingJournal.SetLength(0);
+            _context.Cache.RemoveOwner(this);
+            _pendingLength = 0;
             _lastWrittenStart = long.MinValue;
             _lastDropFloorSec = long.MinValue;
             _pruneFloorSec = RingFile.UnwrittenStamp;
+        }
+        if (_ownsContext)
+        {
+            _context.Journal.Reset();
+        }
+        else
+        {
+            _context.Journal.RequestRewrite();
         }
     }
 
@@ -466,9 +473,8 @@ internal sealed class SegmentedSlotFile : ISlotFile
         }
     }
 
-    public List<(long Key, byte[] Body)> Enumerate(long fromKey, long toKey)
+    public List<(long Key, ArraySegment<byte> Body)> Enumerate(long fromKey, long toKey)
     {
-        var result = new List<(long Key, byte[] Body)>();
         lock (_gate)
         {
             if (_pruneFloorSec != RingFile.UnwrittenStamp && fromKey < _pruneFloorSec)
@@ -477,57 +483,92 @@ internal sealed class SegmentedSlotFile : ISlotFile
             }
             if (toKey < fromKey)
             {
-                return result;
+                return new List<(long, ArraySegment<byte>)>();
             }
             // Saturate so a whole-range query (long.MinValue..long.MaxValue) cannot overflow the block arithmetic.
             var firstStart = fromKey <= long.MinValue / 2 ? long.MinValue : BlockStart(fromKey);
             var lastStart = toKey >= long.MaxValue / 2 ? long.MaxValue : BlockStart(toKey);
-            var starts = new SortedSet<long>();
-            foreach (var start in _index.Keys)
-            {
-                if (start >= firstStart && start <= lastStart)
-                {
-                    starts.Add(start);
-                }
-            }
-            foreach (var start in _open.Keys)
-            {
-                if (start >= firstStart && start <= lastStart)
-                {
-                    starts.Add(start);
-                }
-            }
+            var starts = CollectStarts(firstStart, lastStart);
+            var capacity = 0L;
             foreach (var start in starts)
             {
-                var block = _open.TryGetValue(start, out var open) ? open : TryLoadSealed(start);
+                var (first, last) = RangeInBlock(start, fromKey, toKey);
+                capacity += last - first + 1;
+            }
+            var result = new List<(long Key, ArraySegment<byte> Body)>((int)Math.Min(capacity, int.MaxValue / 2));
+            foreach (var start in starts)
+            {
+                var isOpen = _open.TryGetValue(start, out var block);
+                block ??= TryLoadSealed(start);
                 if (block is null)
                 {
                     continue;
                 }
-                var lo = fromKey <= start ? 0 : (int)(fromKey - start);
-                var hi = toKey >= start + _keysPerBlock - 1 ? _keysPerBlock - 1 : (int)(toKey - start);
+                var (lo, hi) = RangeInBlock(start, fromKey, toKey);
+                var data = block.Data;
+                var shift = 0;
+                if (isOpen)
+                {
+                    // Open blocks keep mutating after the lock is released, so the rows get one private copy; sealed blocks are immutable.
+                    data = block.Data.AsSpan(lo * BodyLength, (hi - lo + 1) * BodyLength).ToArray();
+                    shift = lo;
+                }
                 for (var i = lo; i <= hi; i++)
                 {
                     if (block.Present[i])
                     {
-                        result.Add((start + i, block.Data.AsSpan(i * BodyLength, BodyLength).ToArray()));
+                        result.Add((start + i, new ArraySegment<byte>(data, (i - shift) * BodyLength, BodyLength)));
                     }
                 }
             }
+            return result;
         }
-        return result;
+    }
+
+    private (int Lo, int Hi) RangeInBlock(long start, long fromKey, long toKey) =>
+        (fromKey <= start ? 0 : (int)(fromKey - start),
+            toKey >= start + _keysPerBlock - 1 ? _keysPerBlock - 1 : (int)(toKey - start));
+
+    private List<long> CollectStarts(long firstStart, long lastStart)
+    {
+        var starts = new List<long>();
+        var narrow = firstStart != long.MinValue && lastStart != long.MaxValue
+            && (lastStart - firstStart) / _keysPerBlock <= 2L * (_index.Count + _open.Count);
+        if (narrow)
+        {
+            for (var start = firstStart; start <= lastStart; start += _keysPerBlock)
+            {
+                if (_open.ContainsKey(start) || _index.ContainsKey(start))
+                {
+                    starts.Add(start);
+                }
+            }
+            return starts;
+        }
+        var set = new SortedSet<long>();
+        foreach (var start in _index.Keys)
+        {
+            if (start >= firstStart && start <= lastStart)
+            {
+                set.Add(start);
+            }
+        }
+        foreach (var start in _open.Keys)
+        {
+            if (start >= firstStart && start <= lastStart)
+            {
+                set.Add(start);
+            }
+        }
+        starts.AddRange(set);
+        return starts;
     }
 
     private Block? TryLoadSealed(long start)
     {
-        for (var node = _cache.First; node is not null; node = node.Next)
+        if (_context.Cache.TryGet(this, start, out var cached))
         {
-            if (node.Value.Start == start)
-            {
-                _cache.Remove(node);
-                _cache.AddFirst(node);
-                return node.Value;
-            }
+            return cached;
         }
         if (!_index.TryGetValue(start, out var r))
         {
@@ -547,31 +588,9 @@ internal sealed class SegmentedSlotFile : ISlotFile
         var block = TryDecode(bytes, start);
         if (block is not null)
         {
-            AddCached(block);
+            _context.Cache.Add(this, block);
         }
         return block;
-    }
-
-    private void AddCached(Block block)
-    {
-        DropCached(block.Start);
-        _cache.AddFirst(block);
-        while (_cache.Count > DecodedCacheBlocks)
-        {
-            _cache.RemoveLast();
-        }
-    }
-
-    private void DropCached(long start)
-    {
-        for (var node = _cache.First; node is not null; node = node.Next)
-        {
-            if (node.Value.Start == start)
-            {
-                _cache.Remove(node);
-                return;
-            }
-        }
     }
 
     // ----- codec -----
@@ -887,47 +906,6 @@ internal sealed class SegmentedSlotFile : ISlotFile
         File.Move(tmp, idxPath, overwrite: true);
     }
 
-    private void ReplayJournal()
-    {
-        var path = Path.Combine(_dir, JournalName);
-        if (!File.Exists(path))
-        {
-            return;
-        }
-        var bytes = File.ReadAllBytes(path);
-        var frame = 8 + BodyLength + 4;
-        var pos = 0;
-        while (pos + frame <= bytes.Length)
-        {
-            var head = bytes.AsSpan(pos, 8);
-            var body = bytes.AsSpan(pos + 8, BodyLength);
-            if (FrameCrc(head, body) != BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(pos + 8 + BodyLength)))
-            {
-                break;
-            }
-            var key = BinaryPrimitives.ReadInt64LittleEndian(head);
-            if (key >= _pruneFloorSec)
-            {
-                Put(key, body);
-            }
-            pos += frame;
-        }
-        if (pos < bytes.Length)
-        {
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite);
-            fs.SetLength(pos);
-            fs.Flush(flushToDisk: true);
-        }
-    }
-
-    private static uint FrameCrc(ReadOnlySpan<byte> head, ReadOnlySpan<byte> body)
-    {
-        Span<byte> buffer = stackalloc byte[8 + body.Length];
-        head.CopyTo(buffer);
-        body.CopyTo(buffer[8..]);
-        return Crc32.Compute(buffer);
-    }
-
     // ----- helpers -----
 
     internal long BlockStartOf(long key) => BlockStart(key);
@@ -965,16 +943,17 @@ internal sealed class SegmentedSlotFile : ISlotFile
             {
                 return;
             }
-            if (_pendingJournal.Length > 0)
-            {
-                var journal = JournalStream();
-                journal.Write(_pendingJournal.GetBuffer(), 0, (int)_pendingJournal.Length);
-                journal.Flush(flushToDisk: true);
-                _pendingJournal.SetLength(0);
-            }
-            _journal?.Dispose();
-            _journal = null;
             _disposed = true;
+        }
+        _context.Cache.RemoveOwner(this);
+        if (_ownsContext)
+        {
+            _context.Journal.Commit();
+            _context.Dispose();
+        }
+        else
+        {
+            _context.Journal.Detach(this);
         }
     }
 

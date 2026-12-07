@@ -58,9 +58,9 @@ internal sealed class ScalarRingStore : IDisposable
     // serialize through this lock.
     private readonly object _writeLock = new();
 
-    public ScalarRingStore(string path, long capacity, long initialPruneFloorSec)
+    public ScalarRingStore(string path, long capacity, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
-        _ring = SlotFiles.Open(path, BodyLength, "qqqqhhh", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, initialPruneFloorSec);
+        _ring = SlotFiles.Open(path, BodyLength, "qqqqhhh", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, initialPruneFloorSec, context);
     }
 
     public long PruneFloorSec => _ring.PruneFloorSec;

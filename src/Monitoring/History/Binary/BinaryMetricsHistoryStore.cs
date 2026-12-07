@@ -68,6 +68,7 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
     // EntityCapacity storage/ram components.
     private const int TempBucketEntityCapacity = EntityCapacity * 2 + 1;
 
+    private readonly SlotStoreContext _slotContext;
     private readonly SuperBlock _superBlock;
     private readonly ScalarRingStore _scalars;
     private readonly ScalarMinuteRollupRing _scalarRollup;
@@ -118,20 +119,22 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
         const long minuteCapacity = LegacyRetentionDays * 1440L;
         const long tempBucketCapacity = MetricsHistory.TempRetentionDays * 86_400L / TempBucketTier.SecondsPerBucket;
 
+        _slotContext = new SlotStoreContext(dbDir, SlotStoreContext.DefaultCacheBytes);
         _superBlock = SuperBlock.CreateOrOpen(Path.Combine(dbDir, SuperBlockFileName), secondCapacity);
         _longFloorPath = Path.Combine(dbDir, LongFloorFileName);
         _longFloorSec = LoadLongFloor(_superBlock.PruneFloorSec);
-        _scalars = new ScalarRingStore(Path.Combine(dbDir, ScalarsFileName), secondCapacity, _superBlock.PruneFloorSec);
-        _scalarRollup = new ScalarMinuteRollupRing(Path.Combine(dbDir, ScalarsMinuteFileName), minuteCapacity, _superBlock.PruneFloorSec);
-        _fps = new FpsRingStore(Path.Combine(dbDir, FpsFileName), secondCapacity, _superBlock.PruneFloorSec);
-        _fpsRollup = new FpsMinuteRollupRing(Path.Combine(dbDir, FpsMinuteFileName), minuteCapacity, _superBlock.PruneFloorSec);
-        _gpus = new GpuRingStore(Path.Combine(dbDir, "gpu"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec);
-        _fans = new FanRingStore(Path.Combine(dbDir, "fan"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec);
-        _tempComponents = new TempComponentRingStore(Path.Combine(dbDir, "tempcomponent"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec);
+        _scalars = new ScalarRingStore(Path.Combine(dbDir, ScalarsFileName), secondCapacity, _superBlock.PruneFloorSec, _slotContext);
+        _scalarRollup = new ScalarMinuteRollupRing(Path.Combine(dbDir, ScalarsMinuteFileName), minuteCapacity, _superBlock.PruneFloorSec, _slotContext);
+        _fps = new FpsRingStore(Path.Combine(dbDir, FpsFileName), secondCapacity, _superBlock.PruneFloorSec, _slotContext);
+        _fpsRollup = new FpsMinuteRollupRing(Path.Combine(dbDir, FpsMinuteFileName), minuteCapacity, _superBlock.PruneFloorSec, _slotContext);
+        _gpus = new GpuRingStore(Path.Combine(dbDir, "gpu"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec, _slotContext);
+        _fans = new FanRingStore(Path.Combine(dbDir, "fan"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec, _slotContext);
+        _tempComponents = new TempComponentRingStore(Path.Combine(dbDir, "tempcomponent"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec, _slotContext);
         _sensorSeries = new SensorSeriesRingStore(
-            Path.Combine(dbDir, "sensorseries"), SensorSeriesRawDays * 86_400L, MetricsHistory.TempRetentionDays * 1440L, _superBlock.PruneFloorSec, _longFloorSec);
+            Path.Combine(dbDir, "sensorseries"), SensorSeriesRawDays * 86_400L, MetricsHistory.TempRetentionDays * 1440L, _superBlock.PruneFloorSec, _longFloorSec, _slotContext);
         _tempBuckets = new TempBucketStore(
-            Path.Combine(dbDir, "tempbucket"), tempBucketCapacity, TempBucketEntityCapacity, _longFloorSec);
+            Path.Combine(dbDir, "tempbucket"), tempBucketCapacity, TempBucketEntityCapacity, _longFloorSec, _slotContext);
+        _slotContext.Journal.DiscardUnclaimed();
         _apps = new AppUsageStore(Path.Combine(dbDir, "apps"), gpuId => _gpus.TryGetIndex(gpuId));
         _privacy = new PrivacyLog(Path.Combine(dbDir, "privacy.log"));
         _events = new MonitoringEventLog(Path.Combine(dbDir, "events.log"));
@@ -186,6 +189,19 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
             return;
         }
 
+        try
+        {
+            AppendLocked(samples, pruneCutoffSec);
+        }
+        finally
+        {
+            // One fsync covers every file's flush above.
+            _slotContext.Journal.Commit();
+        }
+    }
+
+    private void AppendLocked(IReadOnlyList<MetricSample> samples, long? pruneCutoffSec)
+    {
         lock (_resetLock)
         {
             // Drops samples a buffer upstream (MetricsSampleBuffer) is
@@ -542,6 +558,7 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
             count += _sensorSeries.Clear();
             count += _tempBuckets.Clear();
             count += _apps.ClearAll();
+            _slotContext.Journal.Commit();
             return count;
         }
     }
@@ -552,6 +569,7 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
         {
             _fps.Clear();
             _fpsRollup.Clear();
+            _slotContext.Journal.Commit();
             return 2;
         }
     }
@@ -611,6 +629,7 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
 
     public void Dispose()
     {
+        _slotContext.Journal.Commit();
         _scalars.Dispose();
         _fps.Dispose();
         _scalarRollup.Dispose();
@@ -620,6 +639,7 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
         _tempComponents.Dispose();
         _sensorSeries.Dispose();
         _tempBuckets.Dispose();
+        _slotContext.Dispose();
         _apps.Dispose();
         _superBlock.Dispose();
     }

@@ -49,6 +49,7 @@ internal sealed class GpuRingStore : IDisposable
     private const int MinuteBodyLength = TempMaxOffset + sizeof(short);
 
     private readonly string _dir;
+    private readonly SlotStoreContext? _context;
     private readonly long _secondCapacity;
     private readonly long _minuteCapacity;
     private readonly EntityRegistry _registry;
@@ -56,10 +57,11 @@ internal sealed class GpuRingStore : IDisposable
     private ISlotFile[] _minuteRings = Array.Empty<ISlotFile>();
     private long _pruneFloorSec;
 
-    public GpuRingStore(string dir, long secondCapacity, long minuteCapacity, int entityCapacity, long initialPruneFloorSec)
+    public GpuRingStore(string dir, long secondCapacity, long minuteCapacity, int entityCapacity, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
         Directory.CreateDirectory(dir);
         _dir = dir;
+        _context = context;
         _secondCapacity = secondCapacity;
         _minuteCapacity = minuteCapacity;
         _pruneFloorSec = initialPruneFloorSec;
@@ -85,13 +87,13 @@ internal sealed class GpuRingStore : IDisposable
             var nextSecond = new ISlotFile[second.Length + 1];
             Array.Copy(second, nextSecond, second.Length);
             nextSecond[i] = SlotFiles.Open(
-                Path.Combine(_dir, $"{i}.ring"), SecondBodyLength, "hh", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, _pruneFloorSec);
+                Path.Combine(_dir, $"{i}.ring"), SecondBodyLength, "hh", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, _pruneFloorSec, _context);
             second = nextSecond;
 
             var nextMinute = new ISlotFile[minute.Length + 1];
             Array.Copy(minute, nextMinute, minute.Length);
             nextMinute[i] = SlotFiles.Open(
-                Path.Combine(_dir, $"{i}.min"), MinuteBodyLength, "iihiih", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(_pruneFloorSec));
+                Path.Combine(_dir, $"{i}.min"), MinuteBodyLength, "iihiih", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(_pruneFloorSec), _context);
             minute = nextMinute;
         }
         Volatile.Write(ref _minuteRings, minute);
@@ -304,7 +306,7 @@ internal sealed class GpuRingStore : IDisposable
     }
 
     private static Dictionary<long, MetricPoint> Slots(
-        IReadOnlyList<(long Ts, byte[] Body)> rows, int fieldOffset, long fromSec, long toSec, int stepSeconds) =>
+        IReadOnlyList<(long Ts, ArraySegment<byte> Body)> rows, int fieldOffset, long fromSec, long toSec, int stepSeconds) =>
         MetricsDecimation.Decimate(
                 rows.Select(r => new MetricSamplePoint(r.Ts, FixedPointCodec.UnscaleX10(BinaryPrimitives.ReadInt16LittleEndian(r.Body.AsSpan(fieldOffset))))),
                 fromSec, toSec, stepSeconds)
