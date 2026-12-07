@@ -315,9 +315,22 @@ public static partial class DevicesRoutes
         app.MapGet("/devices/lighting-devices/all", (ILightingDeviceProvider ld, Nexus.Service.Persistence.IConfigStore store,
             [Microsoft.AspNetCore.Mvc.FromServices] Nexus.Service.Lighting.LedColorLockTracker locks,
             Nexus.Service.Lighting.Engine.LightingEngine engine,
-            Nexus.Service.Lighting.LightingWriteHealth writeHealth) =>
+            Nexus.Service.Lighting.LightingWriteHealth writeHealth,
+            Nexus.Service.Persistence.ProfileManager profiles) =>
         {
-            var all = ld.GetAll();
+            // ActiveProfileId takes the manager's lock, which SwitchProfile holds from the
+            // store swap to the id change, so equal reads on both sides mean the layouts
+            // below belong to that profile. A straddled build is redone.
+            string activeId;
+            GetLightingDevicesResponse all;
+            var attempts = 0;
+            do
+            {
+                activeId = profiles.ActiveProfileId;
+                all = ld.GetAll();
+                all.ActiveProfileId = activeId;
+                attempts++;
+            } while (attempts < 3 && activeId != profiles.ActiveProfileId);
             Dictionary<string, string> names = new();
             store.Read(s => names = Nexus.Service.Lighting.LightingDeviceNames.Merge(s.Lighting.DeviceNames, s.Cooling.FanNames));
             var lighting = store.Load().Lighting;

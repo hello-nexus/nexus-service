@@ -95,4 +95,33 @@ public sealed class LightingDevicePageReasonWireTests : IClassFixture<DevicePage
         Assert.False(lightingPage!.Value.TryGetProperty("devicePageReason", out _));
         Assert.Equal("firmware", devicePage!.Value.GetProperty("devicePageReason").GetString());
     }
+
+    [Fact]
+    public async Task LightingDevicesAll_CarriesTheActiveProfileId()
+    {
+        // The test host skips AppBootstrap.InitializeProfiles, so the manager starts without a library.
+        var profiles = _factory.Services.GetRequiredService<ProfileManager>();
+        profiles.Initialize();
+        var first = profiles.ActiveProfileId;
+        var other = profiles.CreateProfile("Wire switch target");
+        Assert.NotEqual(first, other.Id);
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", _factory.Services.GetRequiredService<TokenService>().Token);
+
+        profiles.SwitchProfile(first);
+        Assert.Equal(first, await ReadActiveProfileId(client));
+
+        profiles.SwitchProfile(other.Id);
+
+        Assert.Equal(other.Id, await ReadActiveProfileId(client));
+    }
+
+    private static async Task<string?> ReadActiveProfileId(HttpClient client)
+    {
+        var res = await client.GetAsync("/devices/lighting-devices/all");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("activeProfileId").GetString();
+    }
 }
