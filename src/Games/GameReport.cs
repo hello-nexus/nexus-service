@@ -145,7 +145,10 @@ public sealed class GameReportAccumulator
         foreach (var b in _buckets)
         {
             var window = b.Slot / width * width;
-            if (merged.Count > 0 && merged[^1].Slot == window) merged[^1].Absorb(b);
+            if (merged.Count > 0 && merged[^1].Slot == window)
+            {
+                merged[^1].Absorb(b);
+            }
             else
             {
                 b.Slot = window;
