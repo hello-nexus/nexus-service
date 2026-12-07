@@ -181,7 +181,7 @@ public sealed class XboxBatteryPusher : IDisposable
                 byId[id] = new XboxBatteryEntry
                 {
                     Id = id,
-                    Name = XboxBatteryMapping.DisplayName(controller.HardwareVendorId, controller.HardwareProductId, controller.DisplayName),
+                    Name = XboxBatteryMapping.DisplayName(controller.HardwareProductId),
                     Percent = percent.Value,
                     Charging = report.Status == BatteryStatus.Charging,
                 };
