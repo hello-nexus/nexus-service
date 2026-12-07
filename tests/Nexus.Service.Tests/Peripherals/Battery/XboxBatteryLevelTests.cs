@@ -8,12 +8,12 @@ public class XboxBatteryLevelTests
 {
     // 100, 700 and 1000 of 1000 are the capacities Windows reported for a pad over a dongle (HeyOkay/HaloBattery issue 596).
     [Theory]
-    [InlineData(100, 1000, 0, "Critical", 10)]
-    [InlineData(400, 1000, 1, "Low", 40)]
-    [InlineData(700, 1000, 2, "Medium", 70)]
+    [InlineData(100, 1000, 0, "Critical", 20)]
+    [InlineData(400, 1000, 1, "Low", 55)]
+    [InlineData(700, 1000, 2, "Medium", 85)]
     [InlineData(1000, 1000, 3, "Full", 100)]
-    [InlineData(50, 500, 0, "Critical", 10)]
-    [InlineData(430, 1000, 1, "Low", 40)]
+    [InlineData(50, 500, 0, "Critical", 20)]
+    [InlineData(430, 1000, 1, "Low", 55)]
     [InlineData(900, 1000, 3, "Full", 100)]
     public void Scaled_report_lands_in_its_step(int remaining, int full, int level, string label, int nominal)
     {
@@ -21,6 +21,16 @@ public class XboxBatteryLevelTests
         Assert.Equal(level, XboxBatteryMapping.Level(percent));
         Assert.Equal(label, XboxBatteryMapping.LevelLabel(level));
         Assert.Equal(nominal, XboxBatteryMapping.NominalPercent(level));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void A_step_is_its_own_nominal_percent_band(int level)
+    {
+        Assert.Equal(level, XboxBatteryMapping.Level(XboxBatteryMapping.NominalPercent(level)));
     }
 
     [Theory]
@@ -43,14 +53,31 @@ public class XboxBatteryLevelTests
         var store = new PeripheralBatteryStore();
         var ingest = new XboxBatteryIngest(store, () => true, BatteryTestLog.Create(out _));
         var payload = new XboxBatterySnapshotPayload();
-        payload.Controllers.Add(new XboxBatteryEntry { Id = "ab12cd34", Name = "Xbox Wireless Controller", Percent = 10, Level = 0 });
+        payload.Controllers.Add(new XboxBatteryEntry { Id = "ab12cd34", Name = "Xbox Wireless Controller", Percent = 20, Level = 0 });
         ingest.Apply(payload);
 
         var sensor = store.Components().Single().Sensors.Single(s => s.Name == "Level");
         Assert.Equal("Critical", sensor.Formatted);
-        Assert.Equal(10f, sensor.Value);
+        Assert.Equal(20f, sensor.Value);
+        Assert.True(sensor.Coarse);
         var reading = store.Readings().Single();
         Assert.Equal("Critical", reading.Level);
+    }
+
+    [Fact]
+    public void Coarse_word_follows_the_service_language()
+    {
+        Nexus.Service.Localization.ServiceText.UseLanguageSource(() => "de");
+        try
+        {
+            var store = new PeripheralBatteryStore();
+            store.Update(PeripheralBatteryStore.SourceXbox, "xbox-ab", "Xbox", percent: 55f, level: "Low");
+            Assert.Equal("Niedrig", store.Components().Single().Sensors.Single(s => s.Name == "Level").Formatted);
+        }
+        finally
+        {
+            Nexus.Service.Localization.ServiceText.UseLanguageSource(null);
+        }
     }
 
     [Fact]
@@ -58,7 +85,9 @@ public class XboxBatteryLevelTests
     {
         var store = new PeripheralBatteryStore();
         store.Update(PeripheralBatteryStore.SourceLogitech, "k", "Mouse", percent: 63f);
-        Assert.Equal("63%", store.Components().Single().Sensors.Single(s => s.Name == "Level").Formatted);
+        var sensor = store.Components().Single().Sensors.Single(s => s.Name == "Level");
+        Assert.Equal("63%", sensor.Formatted);
+        Assert.Null(sensor.Coarse);
     }
 
     [Fact]
@@ -98,5 +127,30 @@ public class XboxBatteryLevelTests
         Assert.Equal(2, lines.Count);
         Assert.Contains("remaining=100mWh full=1000mWh status=Discharging link=wireless vid=045E pid=0B12 level=0", lines[0]);
         Assert.Contains("remaining=700mWh", lines[1]);
+    }
+
+    [Fact]
+    public void Source_and_matched_node_are_logged_and_pruned_on_removal()
+    {
+        var store = new PeripheralBatteryStore();
+        var log = BatteryTestLog.Create(out var dir);
+        var ingest = new XboxBatteryIngest(store, () => true, log);
+        var entry = new XboxBatteryEntry
+        {
+            Id = "ab12cd34", Name = "Xbox Wireless Controller", Percent = 63, Level = -1, Source = "bluetooth-container",
+            BluetoothPercent = 63, BluetoothNode = @"BTHLE\DEV_********2233\7&1",
+        };
+        var one = new XboxBatterySnapshotPayload { Controllers = { entry } };
+        ingest.Apply(one);
+        ingest.Apply(new XboxBatterySnapshotPayload());
+        ingest.Apply(one);
+
+        var lines = System.IO.File.ReadAllLines(System.IO.Path.Combine(dir, PeripheralBatteryLog.FileName))
+            .Where(l => l.Contains("raw report")).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Contains("source=bluetooth-container", lines[0]);
+        Assert.Contains("bluetoothBattery=63", lines[0]);
+        Assert.Contains(@"bluetoothNode=BTHLE\DEV_********2233\7&1", lines[0]);
+        Assert.Equal("63%", store.Components().Single().Sensors.Single(s => s.Name == "Level").Formatted);
     }
 }

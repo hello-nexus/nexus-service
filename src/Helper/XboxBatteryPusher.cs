@@ -146,33 +146,54 @@ public sealed class XboxBatteryPusher : IDisposable
         });
     }
 
-    // The exact level Windows keeps on the controller's Bluetooth device node. Property reads only, same answer in any session.
-    // onBluetooth is null when the node chain could not be walked; the sole-candidate fallback runs only then.
-    private static (bool? OnBluetooth, int? Percent) ReadBluetooth(RawGameController controller, int wirelessCount, ref List<BluetoothBatteryCandidate>? candidates)
+    /// <summary>
+    /// Ties a controller to the Bluetooth node that holds its battery through the shared device container, never by name. Property
+    /// reads only (same answer in any session), done once per snapshot and only when some Bluetooth node has a battery at all.
+    /// </summary>
+    private sealed class BluetoothLookup
     {
-        try
+        private readonly List<RawGameController> _controllers;
+        private List<BluetoothBatteryNode>? _nodes;
+        private List<XboxHidNode>? _hid;
+
+        public BluetoothLookup(List<RawGameController> controllers) => _controllers = controllers;
+
+        public BluetoothBatteryMatch? Find(RawGameController controller)
         {
-            var instanceId = XboxBluetoothBattery.InstanceIdFromInterfacePath(controller.NonRoamableId);
-            if (instanceId is not null)
+            try
             {
-                var chain = Nexus.Service.Platform.Windows.WindowsDevnodes.ReadBluetoothChain(instanceId);
-                if (chain.Count > 0)
+                _nodes ??= Nexus.Service.Platform.Windows.WindowsDevnodes.ReadBluetoothBatteryNodes();
+                if (_nodes.Count == 0)
                 {
-                    var (onBluetooth, percent, _) = XboxBluetoothBattery.Pick(chain);
-                    return (onBluetooth, percent);
+                    return null;
                 }
+                // The controller's own node, when its id converts to a device instance id: a direct container match.
+                var instanceId = XboxBluetoothBattery.InstanceIdFromInterfacePath(controller.NonRoamableId);
+                if (instanceId is not null)
+                {
+                    var container = Nexus.Service.Platform.Windows.WindowsDevnodes.ReadContainerIdOf(instanceId);
+                    if (container != Guid.Empty)
+                    {
+                        return XboxBluetoothBattery.MatchContainer(container, _nodes);
+                    }
+                }
+                var productId = controller.HardwareProductId;
+                var sameProduct = 0;
+                foreach (var other in _controllers)
+                {
+                    if (other.HardwareProductId == productId)
+                    {
+                        sameProduct++;
+                    }
+                }
+                _hid ??= Nexus.Service.Platform.Windows.WindowsDevnodes.ReadMicrosoftHidNodes();
+                return XboxBluetoothBattery.MatchProduct(productId, sameProduct, _hid, _nodes);
             }
-            if (!controller.IsWireless)
+            catch (Exception ex)
             {
-                return (null, null);
+                Console.Error.WriteLine($"[xbox-battery] matching the Bluetooth battery failed: {ex.Message}");
+                return null;
             }
-            candidates ??= Nexus.Service.Platform.Windows.WindowsDevnodes.ReadBluetoothBatteryCandidates();
-            return XboxBluetoothBattery.PickSole(candidates, wirelessCount) is { } sole ? (true, sole.Battery) : (null, null);
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[xbox-battery] reading the Bluetooth battery failed: {ex.Message}");
-            return (null, null);
         }
     }
 
@@ -204,28 +225,14 @@ public sealed class XboxBatteryPusher : IDisposable
                 Console.Error.WriteLine($"[xbox-battery] reading a controller failed: {ex.Message}");
             }
         }
-        var wirelessCount = 0;
-        foreach (var controller in xbox)
-        {
-            try
-            {
-                if (controller.IsWireless)
-                {
-                    wirelessCount++;
-                }
-            }
-            catch (Exception)
-            {
-                // Counted as not wireless.
-            }
-        }
-        List<BluetoothBatteryCandidate>? candidates = null;
+        var lookup = new BluetoothLookup(xbox);
         foreach (var controller in xbox)
         {
             try
             {
                 var report = controller.TryGetBatteryReport();
-                var (onBluetooth, bluetooth) = ReadBluetooth(controller, wirelessCount, ref candidates);
+                var match = lookup.Find(controller);
+                int? bluetooth = match?.Node.Percent;
                 int percent;
                 int level;
                 string source;
@@ -233,7 +240,7 @@ public sealed class XboxBatteryPusher : IDisposable
                 {
                     percent = exact;
                     level = -1;
-                    source = XboxBluetoothBattery.SourceBluetooth;
+                    source = match!.Value.Source;
                 }
                 else
                 {
@@ -266,7 +273,7 @@ public sealed class XboxBatteryPusher : IDisposable
                     ProductId = controller.HardwareProductId,
                     Source = source,
                     BluetoothPercent = bluetooth,
-                    OnBluetooth = onBluetooth,
+                    BluetoothNode = match is { } m ? XboxBluetoothBattery.MaskAddress(m.Node.InstanceId) : "",
                 };
             }
             catch (Exception ex)

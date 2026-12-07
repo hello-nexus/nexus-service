@@ -170,72 +170,63 @@ internal static partial class WindowsDevnodes
         return chain;
     }
 
-    // DEVPKEY of the percent Windows keeps on a Bluetooth device node (what Settings shows), and IsConnected.
+    // DEVPKEY of the percent Windows keeps on a Bluetooth device node (what Settings shows), and DEVPKEY_Device_ContainerId.
     private static readonly Guid BluetoothBatteryFmtid = new("104EA319-6EE2-4701-BD47-8DDBF425BBE5");
-    private static readonly Guid BluetoothConnectedFmtid = new("83DA6326-97A6-4088-9453-A1923F573B29");
+    private static readonly Guid ContainerIdFmtid = new("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c");
+    private const uint DevPropTypeGuid = 0xD;
 
-    /// <summary>
-    /// The devnode chain of a controller (itself, then up to eight parents) with the Bluetooth battery byte of each node that has
-    /// one. Read-only property reads, so the user's session and SYSTEM see the same values. Empty when the node cannot be located.
-    /// </summary>
-    public static List<Nexus.Service.Peripherals.Battery.BluetoothBatteryNode> ReadBluetoothChain(string instanceId)
+    /// <summary>Present BTHLE and BTHENUM device nodes that carry a battery percent, each with its container id. Read-only property reads.</summary>
+    public static List<Nexus.Service.Peripherals.Battery.BluetoothBatteryNode> ReadBluetoothBatteryNodes()
     {
-        var chain = new List<Nexus.Service.Peripherals.Battery.BluetoothBatteryNode>();
-        if (CM_Locate_DevNode(out var current, instanceId, 0) != 0)
-        {
-            return chain;
-        }
-        unsafe
-        {
-            char* buffer = stackalloc char[260];
-            for (var i = 0; i < 9; i++)
-            {
-                if (CM_Get_Device_ID(current, buffer, 260, 0) != 0)
-                {
-                    break;
-                }
-                chain.Add(new(new string(buffer), ReadBluetoothBatteryByte(current)));
-                if (CM_Get_Parent(out var parent, current, 0) != 0)
-                {
-                    break;
-                }
-                current = parent;
-            }
-        }
-        return chain;
-    }
-
-    /// <summary>Present Bluetooth device nodes that carry a battery byte, for the single-controller fallback.</summary>
-    public static List<Nexus.Service.Peripherals.Battery.BluetoothBatteryCandidate> ReadBluetoothBatteryCandidates()
-    {
-        var result = new List<Nexus.Service.Peripherals.Battery.BluetoothBatteryCandidate>();
+        var result = new List<Nexus.Service.Peripherals.Battery.BluetoothBatteryNode>();
         foreach (var enumerator in new[] { "BTHLE", "BTHENUM" })
         {
-            foreach (var device in EnumeratePresent(enumerator: enumerator, pnpName: true))
+            foreach (var device in EnumeratePresent(enumerator: enumerator, idsOnly: true))
             {
-                if (CM_Locate_DevNode(out var devInst, device.InstanceId, 0) != 0 || ReadBluetoothBatteryByte(devInst) is not { } battery)
+                if (CM_Locate_DevNode(out var devInst, device.InstanceId, 0) != 0
+                    || ReadProperty(devInst, BluetoothBatteryFmtid, 2) is not { } raw
+                    || Nexus.Service.Peripherals.Battery.XboxBluetoothBattery.DecodePercent(raw.Type, raw.Data) is not { } percent)
                 {
                     continue;
                 }
-                var connected = ReadFirstByte(devInst, BluetoothConnectedFmtid, 15) is { } flag && flag != 0;
-                result.Add(new(device.InstanceId, device.Name, connected, battery));
+                result.Add(new(device.InstanceId, ReadContainerId(devInst), percent));
             }
         }
         return result;
     }
 
-    private static int? ReadBluetoothBatteryByte(uint devInst) => ReadFirstByte(devInst, BluetoothBatteryFmtid, 2);
+    /// <summary>Present HID devnodes of Microsoft controllers (either vendor id spelling), each with its container id.</summary>
+    public static List<Nexus.Service.Peripherals.Battery.XboxHidNode> ReadMicrosoftHidNodes()
+    {
+        var result = new List<Nexus.Service.Peripherals.Battery.XboxHidNode>();
+        foreach (var device in EnumeratePresent(enumerator: "HID", idsOnly: true))
+        {
+            if (Nexus.Service.Peripherals.Battery.XboxBluetoothBattery.TryParseMicrosoftProductId(device.InstanceId, out _)
+                && CM_Locate_DevNode(out var devInst, device.InstanceId, 0) == 0)
+            {
+                result.Add(new(device.InstanceId, ReadContainerId(devInst)));
+            }
+        }
+        return result;
+    }
 
-    private static int? ReadFirstByte(uint devInst, Guid fmtid, uint pid)
+    /// <summary>The container id of a present devnode, or an empty guid when it cannot be located or read.</summary>
+    public static Guid ReadContainerIdOf(string instanceId)
+        => CM_Locate_DevNode(out var devInst, instanceId, 0) == 0 ? ReadContainerId(devInst) : Guid.Empty;
+
+    private static Guid ReadContainerId(uint devInst)
+        => ReadProperty(devInst, ContainerIdFmtid, 2) is { Type: DevPropTypeGuid, Data.Length: 16 } raw ? new Guid(raw.Data) : Guid.Empty;
+
+    private static (uint Type, byte[] Data)? ReadProperty(uint devInst, Guid fmtid, uint pid)
     {
         var key = new DevPropKey { Fmtid = fmtid, Pid = pid };
         var buffer = new byte[16];
         var size = (uint)buffer.Length;
-        if (CM_Get_DevNode_Property(devInst, ref key, out _, buffer, ref size, 0) != 0 || size < 1)
+        if (CM_Get_DevNode_Property(devInst, ref key, out var type, buffer, ref size, 0) != 0 || size < 1 || size > buffer.Length)
         {
             return null;
         }
-        return buffer[0];
+        return (type, buffer[..(int)size]);
     }
 
     /// <summary>The present USB devnode whose instance id ends in the adb serial, or null.</summary>

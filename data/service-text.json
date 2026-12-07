@@ -90,7 +90,11 @@
   "storage.notResponding": "{0} is not responding",
   "storage.thisDrive": "This drive",
   "alert.title": "Sensor alert",
-  "tray.installProblem": "Nexus is damaged: reinstall"
+  "tray.installProblem": "Nexus is damaged: reinstall",
+  "battery.level.critical": "Critical",
+  "battery.level.low": "Low",
+  "battery.level.medium": "Medium",
+  "battery.level.full": "Full"
  },
  "de": {
   "tray.open": "Öffnen",
@@ -183,7 +187,11 @@
   "storage.notResponding": "{0} reagiert nicht",
   "storage.thisDrive": "Dieses Laufwerk",
   "alert.title": "Sensoralarm",
-  "tray.installProblem": "Nexus ist beschädigt: neu installieren"
+  "tray.installProblem": "Nexus ist beschädigt: neu installieren",
+  "battery.level.critical": "Kritisch",
+  "battery.level.low": "Niedrig",
+  "battery.level.medium": "Mittel",
+  "battery.level.full": "Voll"
  },
  "pt-BR": {
   "tray.open": "Abrir",
@@ -276,7 +284,11 @@
   "storage.notResponding": "{0} não está respondendo",
   "storage.thisDrive": "Esta unidade",
   "alert.title": "Alerta de sensor",
-  "tray.installProblem": "O Nexus está danificado: reinstale"
+  "tray.installProblem": "O Nexus está danificado: reinstale",
+  "battery.level.critical": "Crítica",
+  "battery.level.low": "Baixa",
+  "battery.level.medium": "Média",
+  "battery.level.full": "Cheia"
  },
  "pt": {
   "tray.open": "Abrir",
@@ -369,7 +381,11 @@
   "storage.notResponding": "{0} não está a responder",
   "storage.thisDrive": "Esta unidade",
   "alert.title": "Alerta de sensor",
-  "tray.installProblem": "O Nexus está danificado: reinstale"
+  "tray.installProblem": "O Nexus está danificado: reinstale",
+  "battery.level.critical": "Crítica",
+  "battery.level.low": "Baixa",
+  "battery.level.medium": "Média",
+  "battery.level.full": "Cheia"
  },
  "es": {
   "tray.open": "Abrir",
@@ -462,7 +478,11 @@
   "storage.notResponding": "{0} no responde",
   "storage.thisDrive": "Esta unidad",
   "alert.title": "Alerta de sensor",
-  "tray.installProblem": "Nexus está dañado: reinstalar"
+  "tray.installProblem": "Nexus está dañado: reinstalar",
+  "battery.level.critical": "Crítica",
+  "battery.level.low": "Baja",
+  "battery.level.medium": "Media",
+  "battery.level.full": "Llena"
  },
  "fr": {
   "tray.open": "Ouvrir",
@@ -555,7 +575,11 @@
   "storage.notResponding": "{0} ne répond pas",
   "storage.thisDrive": "Ce disque",
   "alert.title": "Alerte de capteur",
-  "tray.installProblem": "Nexus est endommagé : réinstaller"
+  "tray.installProblem": "Nexus est endommagé : réinstaller",
+  "battery.level.critical": "Critique",
+  "battery.level.low": "Faible",
+  "battery.level.medium": "Moyenne",
+  "battery.level.full": "Pleine"
  },
  "it": {
   "tray.open": "Apri",
@@ -648,7 +672,11 @@
   "storage.notResponding": "{0} non risponde",
   "storage.thisDrive": "Questa unità",
   "alert.title": "Avviso sensore",
-  "tray.installProblem": "Nexus è danneggiato: reinstalla"
+  "tray.installProblem": "Nexus è danneggiato: reinstalla",
+  "battery.level.critical": "Critica",
+  "battery.level.low": "Bassa",
+  "battery.level.medium": "Media",
+  "battery.level.full": "Piena"
  },
  "nl": {
   "tray.open": "Openen",
@@ -741,7 +769,11 @@
   "storage.notResponding": "{0} reageert niet",
   "storage.thisDrive": "Deze schijf",
   "alert.title": "Sensormelding",
-  "tray.installProblem": "Nexus is beschadigd: opnieuw installeren"
+  "tray.installProblem": "Nexus is beschadigd: opnieuw installeren",
+  "battery.level.critical": "Kritiek",
+  "battery.level.low": "Laag",
+  "battery.level.medium": "Gemiddeld",
+  "battery.level.full": "Vol"
  },
  "pl": {
   "tray.open": "Otwórz",
@@ -834,7 +866,11 @@
   "storage.notResponding": "{0} nie odpowiada",
   "storage.thisDrive": "Ten dysk",
   "alert.title": "Alert czujnika",
-  "tray.installProblem": "Nexus jest uszkodzony: zainstaluj ponownie"
+  "tray.installProblem": "Nexus jest uszkodzony: zainstaluj ponownie",
+  "battery.level.critical": "Krytyczny",
+  "battery.level.low": "Niski",
+  "battery.level.medium": "Średni",
+  "battery.level.full": "Pełny"
  },
  "ru": {
   "tray.open": "Открыть",
@@ -927,7 +963,11 @@
   "storage.notResponding": "{0} не отвечает",
   "storage.thisDrive": "Этот диск",
   "alert.title": "Оповещение датчика",
-  "tray.installProblem": "Nexus повреждён: переустановите"
+  "tray.installProblem": "Nexus повреждён: переустановите",
+  "battery.level.critical": "Критический",
+  "battery.level.low": "Низкий",
+  "battery.level.medium": "Средний",
+  "battery.level.full": "Полный"
  },
  "tr": {
   "tray.open": "Aç",
@@ -1020,7 +1060,11 @@
   "storage.notResponding": "{0} yanıt vermiyor",
   "storage.thisDrive": "Bu sürücü",
   "alert.title": "Sensör uyarısı",
-  "tray.installProblem": "Nexus hasarlı: yeniden yükleyin"
+  "tray.installProblem": "Nexus hasarlı: yeniden yükleyin",
+  "battery.level.critical": "Kritik",
+  "battery.level.low": "Düşük",
+  "battery.level.medium": "Orta",
+  "battery.level.full": "Dolu"
  },
  "cs": {
   "tray.open": "Otevřít",
@@ -1113,7 +1157,11 @@
   "storage.notResponding": "{0} neodpovídá",
   "storage.thisDrive": "Tento disk",
   "alert.title": "Upozornění senzoru",
-  "tray.installProblem": "Nexus je poškozen: přeinstalujte"
+  "tray.installProblem": "Nexus je poškozen: přeinstalujte",
+  "battery.level.critical": "Kritická",
+  "battery.level.low": "Nízká",
+  "battery.level.medium": "Střední",
+  "battery.level.full": "Plná"
  },
  "ja": {
   "tray.open": "開く",
@@ -1206,7 +1254,11 @@
   "storage.notResponding": "{0} が応答していません",
   "storage.thisDrive": "このドライブ",
   "alert.title": "センサーアラート",
-  "tray.installProblem": "Nexus が破損しています: 再インストールしてください"
+  "tray.installProblem": "Nexus が破損しています: 再インストールしてください",
+  "battery.level.critical": "危険",
+  "battery.level.low": "低",
+  "battery.level.medium": "中",
+  "battery.level.full": "満充電"
  },
  "ko": {
   "tray.open": "열기",
@@ -1299,7 +1351,11 @@
   "storage.notResponding": "{0}이(가) 응답하지 않습니다",
   "storage.thisDrive": "이 드라이브",
   "alert.title": "센서 알림",
-  "tray.installProblem": "Nexus가 손상되었습니다: 다시 설치하세요"
+  "tray.installProblem": "Nexus가 손상되었습니다: 다시 설치하세요",
+  "battery.level.critical": "위험",
+  "battery.level.low": "낮음",
+  "battery.level.medium": "보통",
+  "battery.level.full": "가득"
  },
  "zh-CN": {
   "tray.open": "打开",
@@ -1392,7 +1448,11 @@
   "storage.notResponding": "{0} 没有响应",
   "storage.thisDrive": "此驱动器",
   "alert.title": "传感器警报",
-  "tray.installProblem": "Nexus 已损坏：请重新安装"
+  "tray.installProblem": "Nexus 已损坏：请重新安装",
+  "battery.level.critical": "严重不足",
+  "battery.level.low": "低",
+  "battery.level.medium": "中",
+  "battery.level.full": "满"
  },
  "zh-TW": {
   "tray.open": "開啟",
@@ -1485,7 +1545,11 @@
   "storage.notResponding": "{0} 沒有回應",
   "storage.thisDrive": "此磁碟機",
   "alert.title": "感測器警示",
-  "tray.installProblem": "Nexus 已損毀：請重新安裝"
+  "tray.installProblem": "Nexus 已損毀：請重新安裝",
+  "battery.level.critical": "嚴重不足",
+  "battery.level.low": "低",
+  "battery.level.medium": "中",
+  "battery.level.full": "滿"
  },
  "fur": {
   "tray.open": "Vierç",
@@ -1578,6 +1642,10 @@
   "storage.notResponding": "{0} nol rispuint",
   "storage.thisDrive": "Chest disc",
   "alert.title": "Avîs dal sensôr",
-  "tray.installProblem": "Nexus al è dainât: torne a instalâ"
+  "tray.installProblem": "Nexus al è dainât: torne a instalâ",
+  "battery.level.critical": "Critic",
+  "battery.level.low": "Bas",
+  "battery.level.medium": "Medi",
+  "battery.level.full": "Plen"
  }
 }

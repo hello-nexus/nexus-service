@@ -40,14 +40,14 @@ public sealed class XboxBatteryEntry
     public int VendorId { get; set; }
     public int ProductId { get; set; }
 
-    /// <summary>Where the percent came from, <c>bluetooth</c> (device property, exact) or <c>wgi</c> (Windows.Gaming.Input, four steps); empty from an older helper.</summary>
+    /// <summary>Where the percent came from: <c>bluetooth-container</c> or <c>bluetooth-container-pid</c> (device property, exact, matched through the device container), or <c>wgi</c> (Windows.Gaming.Input, four steps); empty from an older helper.</summary>
     public string Source { get; set; } = "";
 
-    /// <summary>The raw Bluetooth battery byte for the support log, null when not read.</summary>
+    /// <summary>The raw Bluetooth battery percent for the support log, null when not matched.</summary>
     public int? BluetoothPercent { get; set; }
 
-    /// <summary>Whether the controller's device node chain includes a Bluetooth node, null when it could not be walked.</summary>
-    public bool? OnBluetooth { get; set; }
+    /// <summary>Instance id of the matched Bluetooth node with the address masked, for the support log; empty when not matched.</summary>
+    public string BluetoothNode { get; set; } = "";
 }
 
 /// <summary>Maps a Windows.Gaming.Input battery report onto a percent and a charging flag.</summary>
@@ -70,7 +70,9 @@ public static class XboxBatteryMapping
         return percent == 0 ? null : percent;
     }
 
-    private static readonly int[] LevelPercents = { 10, 40, 70, 100 };
+    // The top of each band: a step never claims a lower charge than it may have, so an alert rule on a threshold fires only
+    // when the band lies wholly below it. Level(NominalPercent(step)) is the step itself.
+    private static readonly int[] LevelPercents = { 20, 55, 85, 100 };
     private static readonly string[] LevelLabels = { "Critical", "Low", "Medium", "Full" };
 
     /// <summary>
