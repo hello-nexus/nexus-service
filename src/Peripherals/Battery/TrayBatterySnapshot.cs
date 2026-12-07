@@ -79,19 +79,26 @@ public sealed class TrayBatteryPublisher
     {
         while (true)
         {
+            // Cleared before the build, so a signal that lands during it schedules another pass.
+            bool force;
+            lock (_gate)
+            {
+                _again = false;
+                force = _force;
+                _force = false;
+            }
             TrayBatteriesPayload? toSend = null;
             try
             {
                 var payload = _build();
+                bool differs;
                 lock (_gate)
                 {
-                    _again = false;
-                    if (_force || !payload.SameAs(_last))
-                    {
-                        toSend = payload;
-                        _last = payload;
-                    }
-                    _force = false;
+                    differs = !payload.SameAs(_last);
+                }
+                if (force || differs)
+                {
+                    toSend = payload;
                 }
             }
             catch (Exception)
@@ -100,13 +107,26 @@ public sealed class TrayBatteryPublisher
             }
             if (toSend is not null)
             {
+                var sent = false;
                 try
                 {
                     await _send(toSend).ConfigureAwait(false);
+                    sent = true;
                 }
                 catch (Exception)
                 {
-                    // Best-effort; a later change or reconnect re-sends.
+                    // Best-effort; the unchanged last-sent payload lets the next signal retry.
+                }
+                lock (_gate)
+                {
+                    if (sent)
+                    {
+                        _last = toSend;
+                    }
+                    else
+                    {
+                        _force |= force;
+                    }
                 }
             }
             lock (_gate)

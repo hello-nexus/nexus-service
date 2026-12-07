@@ -54,4 +54,15 @@ public class SensorAlertEngineBatteryResolveTests
         Assert.True(sample.Valid);
         Assert.Equal("battery/ups/level", healed);
     }
+
+    [Fact]
+    public void A_non_peripheral_rule_never_heals_onto_a_peripheral_battery()
+    {
+        var peripheral = Level(PeripheralBatteryStore.IdPrefix + "logitech-b/level", "UPS", 90f);
+
+        var sample = SensorAlertEngine.Resolve(new[] { peripheral }, Rule("battery/ups/level", "UPS"), out var healed);
+
+        Assert.False(sample.Valid);
+        Assert.Null(healed);
+    }
 }

@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Linq;
 using Nexus.Service.Peripherals.Battery;
 using Xunit;
@@ -129,6 +131,8 @@ public class TrayBatterySnapshotTests
 
 public class TrayBatteryPublisherTests
 {
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
+
     private static TrayBatteriesPayload Payload(params (string Name, int? Percent)[] rows)
     {
         var p = new TrayBatteriesPayload();
@@ -139,13 +143,7 @@ public class TrayBatteryPublisherTests
         return p;
     }
 
-    private static async Task Settle(System.Func<bool> done)
-    {
-        for (var i = 0; i < 200 && !done(); i++)
-        {
-            await Task.Delay(10);
-        }
-    }
+    private static Task Within(Task t) => t.WaitAsync(Wait);
 
     [Fact]
     public void SameAs_compares_rows_by_value_and_order()
@@ -156,50 +154,175 @@ public class TrayBatteryPublisherTests
         Assert.False(Payload().SameAs(null));
     }
 
-    [Fact]
-    public async Task Identical_payloads_are_sent_once_and_force_resends()
+    // Records completed sends; tests await a send count through a completion source, never a timer.
+    private sealed class Probe
     {
-        var sent = new List<TrayBatteriesPayload>();
-        var publisher = new TrayBatteryPublisher(() => Payload(("A", 5)), p => { lock (sent) { sent.Add(p); } return Task.CompletedTask; });
+        private readonly object _lock = new();
+        private readonly List<(int Count, TaskCompletionSource Done)> _waiters = new();
+        public readonly List<int> Sent = new();
+        public volatile int Percent = 1;
+        public Func<Task>? DuringBuild;
+        public Func<int, Task>? OnSend;
+
+        public TrayBatteryPublisher Publisher()
+        {
+            return new TrayBatteryPublisher(
+                () =>
+                {
+                    // The value is read first, so a change made while the build is held is missed by this pass.
+                    var read = Percent;
+                    DuringBuild?.Invoke().GetAwaiter().GetResult();
+                    return Payload(("A", read));
+                },
+                async p =>
+                {
+                    var v = p.Rows[0].Percent!.Value;
+                    if (OnSend is not null)
+                    {
+                        await OnSend(v);
+                    }
+                    lock (_lock)
+                    {
+                        Sent.Add(v);
+                        foreach (var w in _waiters.Where(w => Sent.Count >= w.Count).ToList())
+                        {
+                            w.Done.TrySetResult();
+                            _waiters.Remove(w);
+                        }
+                    }
+                });
+        }
+
+        public Task Reached(int count)
+        {
+            lock (_lock)
+            {
+                if (Sent.Count >= count)
+                {
+                    return Task.CompletedTask;
+                }
+                var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Add((count, tcs));
+                return tcs.Task;
+            }
+        }
+    }
+
+    private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    [Fact]
+    public async Task Identical_payloads_are_not_resent_and_force_resends()
+    {
+        var probe = new Probe();
+        var publisher = probe.Publisher();
 
         publisher.Signal();
-        await Settle(() => sent.Count == 1);
-        publisher.Signal();
-        publisher.Signal();
-        await Task.Delay(100);
-        Assert.Single(sent);
+        await Within(probe.Reached(1));
 
+        // A second build of the same payload must not send; its build is observed through a signal.
+        var built = Signal();
+        probe.DuringBuild = () =>
+        {
+            built.TrySetResult();
+            return Task.CompletedTask;
+        };
+        publisher.Signal();
+        await Within(built.Task);
+        probe.DuringBuild = null;
         publisher.Signal(force: true);
-        await Settle(() => sent.Count == 2);
-        Assert.Equal(2, sent.Count);
+        await Within(probe.Reached(2));
+
+        Assert.Equal(new[] { 1, 1 }, probe.Sent);
     }
 
     [Fact]
-    public async Task A_signal_during_a_slow_send_rebuilds_so_the_last_send_is_current()
+    public async Task A_signal_during_the_build_is_not_lost()
     {
-        var current = 1;
-        var gate = new TaskCompletionSource();
-        var sent = new List<int>();
-        var publisher = new TrayBatteryPublisher(
-            () => Payload(("A", current)),
-            async p =>
+        var probe = new Probe();
+        var inBuild = Signal();
+        var release = Signal();
+        var first = true;
+        probe.DuringBuild = async () =>
+        {
+            if (!first)
             {
-                lock (sent) { sent.Add(p.Rows[0].Percent!.Value); }
-                if (sent.Count == 1)
-                {
-                    await gate.Task;
-                }
-            });
+                return;
+            }
+            first = false;
+            inBuild.TrySetResult();
+            await release.Task;
+        };
+        var publisher = probe.Publisher();
 
         publisher.Signal();
-        await Settle(() => sent.Count == 1);
-        current = 2;
+        await Within(inBuild.Task);
+        // The first build already holds the old value; the change and its signal land mid-build.
+        probe.Percent = 2;
         publisher.Signal();
-        publisher.Signal();
-        gate.SetResult();
-        await Settle(() => sent.Count == 2);
-        await Task.Delay(50);
+        release.SetResult();
+        await Within(probe.Reached(2));
 
-        Assert.Equal(new[] { 1, 2 }, sent);
+        Assert.Equal(new[] { 1, 2 }, probe.Sent);
+    }
+
+    [Fact]
+    public async Task A_failed_send_does_not_make_the_same_payload_skip_later()
+    {
+        var probe = new Probe();
+        var failed = Signal();
+        var fail = true;
+        probe.OnSend = _ =>
+        {
+            if (fail)
+            {
+                failed.TrySetResult();
+                throw new InvalidOperationException("pipe down");
+            }
+            return Task.CompletedTask;
+        };
+        var publisher = probe.Publisher();
+
+        publisher.Signal();
+        await Within(failed.Task);
+        fail = false;
+        publisher.Signal();
+        await Within(probe.Reached(1));
+
+        Assert.Equal(new[] { 1 }, probe.Sent);
+    }
+
+    [Fact]
+    public async Task Two_sends_never_overlap()
+    {
+        var probe = new Probe();
+        var active = 0;
+        var maxActive = 0;
+        var inSend = Signal();
+        var release = Signal();
+        var gated = true;
+        probe.OnSend = async _ =>
+        {
+            var now = Interlocked.Increment(ref active);
+            maxActive = Math.Max(maxActive, now);
+            if (gated)
+            {
+                gated = false;
+                inSend.TrySetResult();
+                await release.Task;
+            }
+            Interlocked.Decrement(ref active);
+        };
+        var publisher = probe.Publisher();
+
+        publisher.Signal();
+        await Within(inSend.Task);
+        probe.Percent = 2;
+        publisher.Signal();
+        publisher.Signal();
+        release.SetResult();
+        await Within(probe.Reached(2));
+
+        Assert.Equal(1, maxActive);
+        Assert.Equal(new[] { 1, 2 }, probe.Sent);
     }
 }

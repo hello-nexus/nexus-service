@@ -450,6 +450,11 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                 {
                     continue;
                 }
+                // Never adopt a peripheral battery by name: they all share one name and type.
+                if (s.Id.StartsWith(PeripheralBatteryStore.IdPrefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
                 // When the rule records its device, never cross-match or heal onto a different device's same-named sensor.
                 if (hasParent && s.Parent.Name != reference.ParentName)
                 {
