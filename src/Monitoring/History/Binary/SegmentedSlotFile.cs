@@ -64,7 +64,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
     private const uint BlockMagic = 0x4B42584E; // "NXBK"
     private const byte BlockVersion = 1;
     private const int BlockHeaderBytes = 4 + 1 + 1 + 2 + 8 + 4 + 4;
-    private const int IdxEntryBytes = 24;
+    internal const int IdxEntryBytes = 24;
     private const int DecodedCacheBlocks = 3;
     private const string JournalName = "journal";
 
@@ -351,6 +351,8 @@ internal sealed class SegmentedSlotFile : ISlotFile
     // The journal is replaced through rename so a crash leaves either the old frames or the new ones.
     private void RewriteJournal()
     {
+        // The rewrite re-emits every present slot of the open blocks, so queued frames are either covered or belong to sealed blocks.
+        _pendingJournal.SetLength(0);
         _journal?.Dispose();
         _journal = null;
         var path = Path.Combine(_dir, JournalName);

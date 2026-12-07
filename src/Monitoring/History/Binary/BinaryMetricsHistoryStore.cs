@@ -97,12 +97,16 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
     private readonly object _resetLock = new();
     private long _resetAtUtcSec = long.MinValue;
 
+    /// <summary>Directory holding every history file this store owns.</summary>
+    internal string DbDir { get; }
+
     public BinaryMetricsHistoryStore() : this(ResolveDefaultDataDir()) { }
 
     /// <param name="retentionDays">Live retention in days; defaults to the user's setting (MetricsHistory.RetentionDays).</param>
     public BinaryMetricsHistoryStore(string dbDir, Func<int>? retentionDays = null)
     {
         _retentionDays = retentionDays ?? (() => MetricsHistory.RetentionDays);
+        DbDir = dbDir;
         Directory.CreateDirectory(dbDir);
         // Segmented stores grow with their data; these are the legacy ring sizes, kept as the super block's identity so its prune floors survive the format change.
         const long secondCapacity = LegacyRetentionDays * 86_400L;

@@ -700,6 +700,30 @@ public class SegmentedSlotFileTests : IDisposable
     }
 
     [Fact]
+    public void SealAll_NonBulk_LeavesNoJournalFramesForSealedBlocks()
+    {
+        using (var f = Open())
+        {
+            WriteRange(f, 0, KeysPerBlock + 10);
+            f.SealAll();
+        }
+        var segBytes = Directory.GetFiles(_dir, "*.seg").Select(p => (p, Len: new FileInfo(p).Length)).ToList();
+        var idxBytes = Directory.GetFiles(_dir, "*.idx").Select(p => new FileInfo(p).Length).ToList();
+
+        var journal = Path.Combine(_dir, "journal");
+        Assert.True(!File.Exists(journal) || new FileInfo(journal).Length == 0);
+
+        using (var again = Open())
+        {
+            AssertRange(again, 0, KeysPerBlock + 10);
+        }
+
+        Assert.True(!File.Exists(journal) || new FileInfo(journal).Length == 0);
+        Assert.Equal(segBytes, Directory.GetFiles(_dir, "*.seg").Select(p => (p, Len: new FileInfo(p).Length)).ToList());
+        Assert.Equal(idxBytes, Directory.GetFiles(_dir, "*.idx").Select(p => new FileInfo(p).Length).ToList());
+    }
+
+    [Fact]
     public void Constructor_RejectsBadGeometry()
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => new SegmentedSlotFile(_dir, BodyLength, Layout, 100, 2, RingFile.UnwrittenStamp));
