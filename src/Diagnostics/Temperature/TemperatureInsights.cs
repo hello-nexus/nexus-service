@@ -36,11 +36,14 @@ public static class TemperatureInsights
     /// number.</summary>
     public const int NativeBucketMinutes = MetricsHistory.TempBucketMinutes;
 
-    /// <summary>Days of temperature history retained; mirrors
-    /// MetricsHistory.TempRetentionDays (the temp_buckets rollup's own
-    /// retention) so callers outside Monitoring.History don't need that
-    /// namespace just for this one number.</summary>
-    public const int RetentionDays = MetricsHistory.TempRetentionDays;
+    /// <summary>Days of temperature history retained; mirrors MetricsHistory.LongRetentionDays so callers outside Monitoring.History do not need that namespace.</summary>
+    public static int RetentionDays => MetricsHistory.LongRetentionDays;
+
+    /// <summary>Widest temperature window in hours: every retained day.</summary>
+    public static int MaxWindowHours => MaxWindowHoursFor(MetricsHistory.RetentionDays);
+
+    /// <summary>Widest window for a retention setting; temperature buckets keep at least the temperature floor.</summary>
+    public static int MaxWindowHoursFor(int retentionDays) => Math.Max(retentionDays, MetricsHistory.TempRetentionDays) * 24;
 
     // A single above-threshold bucket can be a noisy sample, not sustained
     // heat; requiring more than one in a row filters that out.
@@ -73,7 +76,10 @@ public static class TemperatureInsights
         <= 24 => 5,
         <= 72 => 15,
         <= 168 => 30,
-        _ => 60,
+        <= 336 => 60,
+        <= 720 => 120,
+        <= 2160 => 360,
+        _ => 1440,
     };
 
     /// <summary>

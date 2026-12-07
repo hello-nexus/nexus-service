@@ -41,6 +41,9 @@ public static class MetricsHistory
     /// day-by-day review); load/net/fan stay at RetentionDays.</summary>
     public const int TempRetentionDays = 90;
 
+    /// <summary>Days the long tiers (temperature buckets, tracked-sensor minutes) keep: the larger of the retention setting and the temperature floor.</summary>
+    public static int LongRetentionDays => System.Math.Max(RetentionDays, TempRetentionDays);
+
     /// <summary>Bucket width (minutes) of the temp_buckets rollup - wider than
     /// the metric_minutes/gpu_minutes/fan_minutes rollup so a
     /// TempRetentionDays-wide query scans proportionally fewer rows, since no

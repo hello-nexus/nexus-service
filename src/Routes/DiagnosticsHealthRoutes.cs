@@ -48,14 +48,11 @@ public static class DiagnosticsHealthRoutes
     private const int MaxIncidentDays = 30;
 
     private const int MinTemperatureHours = 1;
-    // get_temperature_history (Nexus.Service.Mcp.Tools.GetTemperatureHistoryTool)
-    // reuses this so its own window cap never exceeds the route's.
-    internal const int MaxTemperatureHours = 336;
+    // get_temperature_history reuses this so its window cap never exceeds the route's.
+    internal static int MaxTemperatureHours => TemperatureInsights.MaxWindowHours;
     private const int DefaultTemperatureHours = 168;
 
-    // Defensive backstop only: TemperatureInsights.TierWidthMinutesFor already
-    // bounds each series well under this cap for every window up to MaxTemperatureHours.
-    // get_temperature_history reuses this value too, for the same reason.
+    // Backstop: TierWidthMinutesFor already keeps each series under this cap up to a 365 day window.
     internal const int MaxPointsPerSeries = 600;
 
     public static void MapDiagnosticsHealthEndpoints(this WebApplication app)

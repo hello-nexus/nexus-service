@@ -165,11 +165,11 @@ public sealed class HistoryDiagnosticsToolsTests : IDisposable
     public async Task GetTemperatureHistory_hours_beyond_the_route_cap_excludes_data_outside_it()
     {
         var store = new InMemoryMetricsHistoryStore();
-        // Older than MaxHours (336h/14d) but well inside the store's own retention.
-        store.Append(new[] { CpuTempSample(DateTime.UtcNow.AddHours(-400), 55) }, null);
+        // Older than MaxHours by a day.
+        store.Append(new[] { CpuTempSample(DateTime.UtcNow.AddHours(-(GetTemperatureHistoryTool.MaxHours + 24)), 55) }, null);
         var tool = new GetTemperatureHistoryTool(store, new FakeScreenTimeStore());
 
-        var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { hours = 1000 }), CancellationToken.None);
+        var result = await tool.ExecuteAsync(JsonSerializer.SerializeToElement(new { hours = GetTemperatureHistoryTool.MaxHours + 1000 }), CancellationToken.None);
 
         Assert.False(result.IsError);
         using var doc = JsonDocument.Parse(result.Text);
@@ -181,12 +181,38 @@ public sealed class HistoryDiagnosticsToolsTests : IDisposable
     [InlineData(24)]
     [InlineData(72)]
     [InlineData(168)]
-    [InlineData(GetTemperatureHistoryTool.MaxHours)]
+    [InlineData(336)]
+    [InlineData(720)]
+    [InlineData(2160)]
+    [InlineData(4380)]
+    [InlineData(8760)]
     public void GetTemperatureHistory_tiering_keeps_merged_buckets_within_the_route_point_backstop(int hours)
     {
         var maxPossibleBuckets = hours * 60 / TemperatureInsights.TierWidthMinutesFor(hours);
 
         Assert.True(maxPossibleBuckets <= DiagnosticsHealthRoutes.MaxPointsPerSeries);
+    }
+
+    [Theory]
+    [InlineData(7, 2160)]
+    [InlineData(30, 2160)]
+    [InlineData(90, 2160)]
+    [InlineData(182, 4368)]
+    [InlineData(365, 8760)]
+    public void MaxWindowHoursFor_follows_retention_with_the_temperature_floor(int retentionDays, int expectedHours)
+    {
+        Assert.Equal(expectedHours, TemperatureInsights.MaxWindowHoursFor(retentionDays));
+        Assert.True(720 <= TemperatureInsights.MaxWindowHoursFor(30));
+        Assert.True(TemperatureInsights.MaxWindowHoursFor(365) * 60 / TemperatureInsights.TierWidthMinutesFor(TemperatureInsights.MaxWindowHoursFor(365))
+            <= DiagnosticsHealthRoutes.MaxPointsPerSeries);
+    }
+
+    [Fact]
+    public void LongRetentionDays_is_the_larger_of_retention_and_the_temperature_floor()
+    {
+        Assert.Equal(Math.Max(MetricsHistory.RetentionDays, MetricsHistory.TempRetentionDays), MetricsHistory.LongRetentionDays);
+        Assert.Equal(MetricsHistory.LongRetentionDays, TemperatureInsights.RetentionDays);
+        Assert.Equal(MetricsHistory.LongRetentionDays * 24, DiagnosticsHealthRoutes.MaxTemperatureHours);
     }
 
     [Fact]
