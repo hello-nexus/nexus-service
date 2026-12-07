@@ -275,11 +275,16 @@ public sealed class RgbBridge : IDisposable
     // The newest list a refresh fetched, installed or not, so the shutdown skip covers it before it is published.
     private volatile IReadOnlyList<RgbDevice> _fetchedList = Array.Empty<RgbDevice>();
 
+    // A frame set a refresh published but whose list it could not commit (a reconnect landed in
+    // between). Announced with the next committed list, even if that one's frames are identical.
+    // Only touched inside the refresh semaphore.
+    private bool _deviceSetAnnouncePending;
+
     private volatile PhysicalState _phys = PhysicalState.Empty;
 
     // Dedup + heartbeat, mirroring Slv3LightingFrameWriter's _lastSent /
     // _lastPushTicks. A frame identical to the last one pushed is skipped, but
-    // every device except a save-only one (see _physSaveOnly) is re-pushed at
+    // every device except a save-only one (see PhysicalState.SaveOnly) is re-pushed at
     // least every HeartbeatMs regardless, so a
     // device that silently lost state - direct-mode timeout, USB
     // re-enumeration, another OpenRGB client writing over us - still self-heals
@@ -2238,7 +2243,7 @@ public sealed class RgbBridge : IDisposable
             {
                 devices = await _controller.GetDevicesAsync().ConfigureAwait(false);
                 PinFallbackIds(devices);
-                _fetchedList = devices;
+                NoteFetchedList(devices, connectionGen);
             }
             catch (Exception ex)
             {
@@ -2260,7 +2265,7 @@ public sealed class RgbBridge : IDisposable
                 {
                     devices = await _controller.GetDevicesAsync().ConfigureAwait(false);
                     PinFallbackIds(devices);
-                    _fetchedList = devices;
+                    NoteFetchedList(devices, connectionGen);
                     refetched = true;
                 }
                 catch (Exception ex)
@@ -2463,7 +2468,8 @@ public sealed class RgbBridge : IDisposable
             var setChanged = PublishFrames(framesList, settingsSnapshot);
 
             // Last: every reader of the published list finds frames and buffers built from it.
-            if (TryCommitList(finalList, connectionGen))
+            var committed = TryCommitList(finalList, connectionGen);
+            if (committed)
             {
                 Interlocked.Exchange(ref _listCommitted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
                 if (_store.Load().Devices.OffSavedLightingDevices.Count > 0)
@@ -2476,14 +2482,31 @@ public sealed class RgbBridge : IDisposable
                     ZoneResizeApplied?.Invoke();
                 }
             }
-            if (setChanged)
+            if (!committed)
             {
+                _deviceSetAnnouncePending |= setChanged;
+            }
+            else if (setChanged || _deviceSetAnnouncePending)
+            {
+                _deviceSetAnnouncePending = false;
                 DeviceSetChanged?.Invoke();
             }
         }
         finally
         {
             _refreshSemaphore.Release();
+        }
+    }
+
+    /// <summary>Records a fetched list for the shutdown skip unless the bridge reconnected since the fetch began.</summary>
+    private void NoteFetchedList(IReadOnlyList<RgbDevice> devices, int connectionGen)
+    {
+        lock (_lock)
+        {
+            if (connectionGen == _connectionGen)
+            {
+                _fetchedList = devices;
+            }
         }
     }
 
@@ -2631,6 +2654,7 @@ public sealed class RgbBridge : IDisposable
             }
             if (PublishFrames(framesList, settingsSnapshot))
             {
+                _deviceSetAnnouncePending = false;
                 DeviceSetChanged?.Invoke();
             }
         }
