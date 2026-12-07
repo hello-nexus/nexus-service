@@ -64,7 +64,7 @@ public static class MonitoringHistoryRoutes
     private const int MaxMaxAppPoints = 2000;
 
     private const int MinEventsLimit = 1;
-    private const int MaxEventsLimit = 2000;
+    private const int MaxEventsLimit = 10000;
     private const int DefaultEventsLimit = 500;
     internal const int MaxCustomEventLabelLength = 120;
 

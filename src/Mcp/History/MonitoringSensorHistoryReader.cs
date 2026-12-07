@@ -61,7 +61,7 @@ public sealed class MonitoringSensorHistoryReader
     // decide whether a dynamic (gpu/fan/temp) id has ever been recorded
     // recently enough to call "known" - there is no persistent per-entity
     // registry to check against the way the deleted sample store had.
-    private static readonly TimeSpan DiscoveryWindow = TimeSpan.FromHours(24);
+    private static TimeSpan DiscoveryWindow => TimeSpan.FromDays(MetricsHistory.RetentionDays);
     private const int DiscoveryStepSeconds = 3600;
 
     // Resolution used internally for Summarize's own decimated queries;
