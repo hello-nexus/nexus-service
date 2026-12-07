@@ -137,7 +137,7 @@ public class RyujinWhiteDisplayTests
         public bool AnswerStatus { get; init; } = true;
         public int LastBulkError { get; init; }
         public byte[] Mode { get; set; } = { 0x14, 0x00, 0x00 };
-        public bool AnswerMode { get; init; } = true;
+        public bool AnswerMode { get; set; } = true;
         public bool RefuseSelect { get; init; }
         public bool IgnoreModeChange { get; init; }
         public int PollsUntilApplied { get; init; }
@@ -146,6 +146,10 @@ public class RyujinWhiteDisplayTests
         public int ModeReads { get; private set; }
         public int UnreadableModeReads { get; init; }
         public bool FailModeWriteAfterSwitch { get; init; }
+        public int StrayReports { get; init; }
+        public bool FailOnlyFirstModeWrite { get; init; }
+        private int _failedWrites;
+        private int _strays;
         public bool IdleReadsAdvanceClock { get; init; }
         public List<int> IdleReadTimeouts { get; } = new();
         private bool _afterSwitch;
@@ -163,7 +167,7 @@ public class RyujinWhiteDisplayTests
         public bool WriteReport(byte[] report)
         {
             HidWrites.Add(report);
-            if (report[1] == 0xD0 && FailModeWriteAfterSwitch && _afterSwitch)
+            if (report[1] == 0xD0 && FailModeWriteAfterSwitch && _afterSwitch && (!FailOnlyFirstModeWrite || _failedWrites++ == 0))
             {
                 Events.Add("hid D0");
                 return false;
@@ -281,6 +285,12 @@ public class RyujinWhiteDisplayTests
 
         public int ReadReport(Span<byte> buffer, int timeoutMs)
         {
+            if (_inbound.Count == 0 && _afterSwitch && timeoutMs > 0 && _strays < StrayReports)
+            {
+                _strays++;
+                ClockMs += 5;
+                Queue("EC 99 00");
+            }
             if (_inbound.Count == 0)
             {
                 if (IdleReadsAdvanceClock && timeoutMs > 0)
@@ -711,6 +721,31 @@ public class RyujinWhiteDisplayTests
         Assert.Equal(RyujinWhiteDisplay.SlotLeaveTimeoutMs / RyujinWhiteDisplay.SlotLeavePollIntervalMs, link.Events.Count(e => e == "hid D0") - 1);
         Assert.All(link.IdleReadTimeouts.Where(t => t > 0).Take(10), t => Assert.Equal(RyujinWhiteDisplay.SlotLeavePollIntervalMs - 5, t));
         Assert.InRange(link.ClockMs, RyujinWhiteDisplay.SlotLeaveTimeoutMs, RyujinWhiteDisplay.SlotLeaveTimeoutMs + 100);
+    }
+
+    [Fact]
+    public void A_stray_report_during_the_wait_does_not_cut_the_poll_interval_short()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, PollsUntilApplied = 10000, ClockTickPerModeRead = 5, IdleReadsAdvanceClock = true, StrayReports = 20 };
+
+        Assert.False(Build(link, new List<string>()).Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
+
+        Assert.Equal(RyujinWhiteDisplay.SlotLeaveTimeoutMs / RyujinWhiteDisplay.SlotLeavePollIntervalMs, link.Events.Count(e => e == "hid D0") - 1);
+    }
+
+    [Fact]
+    public void A_link_failure_does_not_silence_a_later_mode_read_on_the_same_instance()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, FailModeWriteAfterSwitch = true, FailOnlyFirstModeWrite = true };
+        var log = new List<string>();
+        var display = Build(link, log);
+        Assert.False(display.Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
+
+        link.AnswerMode = false;
+        log.Clear();
+        Assert.Null(display.ReadMode());
+
+        Assert.Contains(log, l => l.Contains("got no EC 50 reply"));
     }
 
     [Fact]

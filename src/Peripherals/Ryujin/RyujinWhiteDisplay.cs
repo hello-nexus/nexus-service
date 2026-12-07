@@ -139,6 +139,7 @@ internal sealed class RyujinWhiteDisplay
     /// <summary>A poll (<paramref name="log"/> false) leaves a missing or rejected reply to its own log line; a link failure is always logged and flagged.</summary>
     private RyujinDisplayMode? ReadMode(int timeoutMs, bool log)
     {
+        _linkFailed = false;
         Drain();
         if (!Send(RyujinWhiteProtocol.EncodeDisplayModeRead()))
         {
@@ -295,7 +296,6 @@ internal sealed class RyujinWhiteDisplay
             _info($"[ryujin-upload] slot {slot} leave poll {polls} at {elapsed} ms: {(mode is { } m ? $"mode 0x{m.Mode:X2} args 0x{m.Arg1:X2} 0x{m.Arg2:X2}" : "no readable mode")}");
             if (_linkFailed)
             {
-                _warn($"[ryujin-upload] the link failed while waiting for slot {slot} to leave the screen; nothing was erased");
                 return false;
             }
             if (mode is { } seen && !seen.MayPlaySlot(slot))
@@ -303,14 +303,21 @@ internal sealed class RyujinWhiteDisplay
                 _info($"[ryujin-upload] the cooler left slot {slot} after {elapsed} ms and {polls} polls");
                 return true;
             }
-            // Blocks on the pipe, so any report that arrives meanwhile is read at once.
-            long wait = Math.Min(pollStart + SlotLeavePollIntervalMs, SlotLeaveTimeoutMs) - elapsed;
-            if (wait > 0 && _link.ReadReport(idle, (int)wait) < 0)
+            // The blocking read returns early when a report arrives, so it repeats until the interval has passed.
+            long until = Math.Min(pollStart + SlotLeavePollIntervalMs, SlotLeaveTimeoutMs);
+            while (Now() - start < until)
             {
-                _linkFailed = true;
-                Fail("HID read failed, the cooler may have gone");
-                _warn($"[ryujin-upload] the link failed while waiting for slot {slot} to leave the screen; nothing was erased");
-                return false;
+                int n = _link.ReadReport(idle, (int)(until - (Now() - start)));
+                if (n < 0)
+                {
+                    _linkFailed = true;
+                    Fail("HID read failed, the cooler may have gone");
+                    return false;
+                }
+                if (n > 0)
+                {
+                    Note("<-", idle.AsSpan(0, n).ToArray());
+                }
             }
         }
         _warn($"[ryujin-upload] slot {slot} was still on screen, or the mode unreadable, {SlotLeaveTimeoutMs} ms after the switch to the built-in animation ({polls} polls); nothing was erased");
