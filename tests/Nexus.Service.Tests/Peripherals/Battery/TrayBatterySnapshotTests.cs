@@ -126,3 +126,80 @@ public class TrayBatterySnapshotTests
         Assert.Equal(4, raised);
     }
 }
+
+public class TrayBatteryPublisherTests
+{
+    private static TrayBatteriesPayload Payload(params (string Name, int? Percent)[] rows)
+    {
+        var p = new TrayBatteriesPayload();
+        foreach (var (name, percent) in rows)
+        {
+            p.Rows.Add(new TrayBatteryRow { Name = name, Percent = percent });
+        }
+        return p;
+    }
+
+    private static async Task Settle(System.Func<bool> done)
+    {
+        for (var i = 0; i < 200 && !done(); i++)
+        {
+            await Task.Delay(10);
+        }
+    }
+
+    [Fact]
+    public void SameAs_compares_rows_by_value_and_order()
+    {
+        Assert.True(Payload(("A", 5), ("B", null)).SameAs(Payload(("A", 5), ("B", null))));
+        Assert.False(Payload(("A", 5)).SameAs(Payload(("A", 6))));
+        Assert.False(Payload(("A", 5)).SameAs(Payload(("A", 5), ("B", 1))));
+        Assert.False(Payload().SameAs(null));
+    }
+
+    [Fact]
+    public async Task Identical_payloads_are_sent_once_and_force_resends()
+    {
+        var sent = new List<TrayBatteriesPayload>();
+        var publisher = new TrayBatteryPublisher(() => Payload(("A", 5)), p => { lock (sent) { sent.Add(p); } return Task.CompletedTask; });
+
+        publisher.Signal();
+        await Settle(() => sent.Count == 1);
+        publisher.Signal();
+        publisher.Signal();
+        await Task.Delay(100);
+        Assert.Single(sent);
+
+        publisher.Signal(force: true);
+        await Settle(() => sent.Count == 2);
+        Assert.Equal(2, sent.Count);
+    }
+
+    [Fact]
+    public async Task A_signal_during_a_slow_send_rebuilds_so_the_last_send_is_current()
+    {
+        var current = 1;
+        var gate = new TaskCompletionSource();
+        var sent = new List<int>();
+        var publisher = new TrayBatteryPublisher(
+            () => Payload(("A", current)),
+            async p =>
+            {
+                lock (sent) { sent.Add(p.Rows[0].Percent!.Value); }
+                if (sent.Count == 1)
+                {
+                    await gate.Task;
+                }
+            });
+
+        publisher.Signal();
+        await Settle(() => sent.Count == 1);
+        current = 2;
+        publisher.Signal();
+        publisher.Signal();
+        gate.SetResult();
+        await Settle(() => sent.Count == 2);
+        await Task.Delay(50);
+
+        Assert.Equal(new[] { 1, 2 }, sent);
+    }
+}
