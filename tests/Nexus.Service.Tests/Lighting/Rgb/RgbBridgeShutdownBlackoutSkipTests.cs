@@ -97,7 +97,6 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         Assert.Equal(3, _bridge.PhysicalBufferCount);
         _controller.RaiseDetecting(false);
         await WaitAsync(() => !_bridge.DeviceListIsSettling && _engine.Devices.Length >= 3, 20, "device list settles with 3 engine devices");
-        Assert.False(_bridge.DeviceListIsSettling);
     }
 
     // Names the state at the deadline so a red run says which wait stalled: the poll
@@ -251,7 +250,7 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
             Clone(d[1], 12),
         };
         await WaitAsync(() => _bridge.Devices.Count == 3 && _bridge.Devices[0].Name == "DRAM", 30, "reordered list adopted with DRAM first");
-        await WaitAsync(() => _engine.Devices.Length >= 3 && _bridge.PhysicalBufferCount >= 3, 20, "engine devices and physical buffers rebuilt to 3");
+        await WaitAsync(() => OnlyAddressesAtOrAbove(10), 20, "every engine frame and physical buffer on the new addresses");
         while (_controller.PushedAddresses.TryTake(out _)) { }
 
         PaintAndPush(90);
@@ -260,6 +259,115 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
 
         Assert.Equal(new[] { 10 }, _controller.PushedAddresses.Distinct().ToArray());
         Assert.Equal("pushed 1/1", report.ToString());
+    }
+
+    private bool OnlyAddressesAtOrAbove(int floor) =>
+        _engine.Devices.Length >= 3
+        && _engine.Devices.All(f => f.PhysicalIndex >= floor)
+        && _bridge.PhysicalBufferCount >= 3
+        && _bridge.PhysicalBufferAddresses.All(a => a >= floor);
+
+    // Publishes the same three controllers renumbered so the Gigabyte ones land on addresses the first list gave to
+    // other devices (the address sequence must differ or the poll sees no change), and returns the first list. Devices commits last, so once it shows the new list no refresh is mid-flight.
+    private async Task<RgbDevice[]> AdoptPermutedListAsync()
+    {
+        var first = _controller.Devices.ToArray();
+        _controller.Devices = new[] { Clone(first[2], 0), Clone(first[0], 2), Clone(first[1], 3) };
+        await WaitAsync(() => _bridge.Devices.Count == 3 && _bridge.Devices[0].Name == "DRAM", 30, "permuted list adopted with DRAM first");
+        return first;
+    }
+
+    [Fact]
+    public async Task A_published_list_always_has_its_frames_and_buffers_already_in_place()
+    {
+        await ActivateAsync();
+        var d = _controller.Devices;
+        _controller.Devices = new[] { Clone(d[2], 10), Clone(d[0], 11), Clone(d[1], 12) };
+
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (_bridge.Devices.Count != 3 || _bridge.Devices[0].Address != 10)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the reordered list was never published");
+            await Task.Delay(1);
+        }
+
+        Assert.True(OnlyAddressesAtOrAbove(10), "the list was published before its frames or buffers");
+    }
+
+    [Fact]
+    public async Task The_frame_set_is_announced_only_once_its_device_list_is_published()
+    {
+        await ActivateAsync();
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<(int FirstAddress, bool Matches)>();
+        _bridge.DeviceSetChanged += () => seen.Enqueue((_bridge.Devices[0].Address, OnlyAddressesAtOrAbove(_bridge.Devices[0].Address >= 10 ? 10 : 0)));
+        var d = _controller.Devices;
+        _controller.Devices = new[] { Clone(d[2], 10), Clone(d[0], 11), Clone(d[1], 12) };
+
+        await WaitAsync(() => seen.Any(e => e.FirstAddress == 10), 30, "the reordered set announced");
+
+        Assert.All(seen.Where(e => e.FirstAddress == 10), e => Assert.True(e.Matches));
+    }
+
+    [Fact]
+    public async Task Buffers_swapped_in_for_a_new_list_are_judged_by_that_lists_skip_set_alone()
+    {
+        await ActivateAsync();
+        var first = await AdoptPermutedListAsync();
+        _bridge.BeginShutdownBlank();
+        while (_controller.PushedAddresses.TryTake(out _)) { }
+
+        // The middle of a refresh: buffers rebuilt for the first list again, the permuted list still published.
+        _bridge.SyncPhysicalBuffers(first);
+        PaintAndPush(70);
+        PaintAndPush(30);
+
+        // In the first list 0 and 1 are the Gigabyte controllers; in the permuted list they are 2 and 3.
+        Assert.Equal(new[] { DramAddress }, _controller.PushedAddresses.Distinct().ToArray());
+    }
+
+    [Fact]
+    public async Task A_blackout_counts_and_pushes_per_the_skip_set_of_the_buffers_it_writes()
+    {
+        await ActivateAsync();
+        var first = await AdoptPermutedListAsync();
+        _bridge.BeginShutdownBlank();
+        while (_controller.PushedAddresses.TryTake(out _)) { }
+        _bridge.SyncPhysicalBuffers(first);
+
+        var report = await _bridge.BlackoutSettledAsync(Until(5));
+
+        Assert.Equal(new[] { DramAddress }, _controller.PushedAddresses.Distinct().ToArray());
+        Assert.Equal("pushed 1/1", report.ToString());
+    }
+
+    [Fact]
+    public async Task No_push_reaches_a_gigabyte_address_of_either_list_while_the_list_is_reordered_under_load()
+    {
+        await ActivateAsync();
+        _bridge.BeginShutdownBlank();
+        while (_controller.PushedAddresses.TryTake(out _)) { }
+        using var stop = new CancellationTokenSource();
+        var painter = Task.Run(async () =>
+        {
+            var level = (byte)1;
+            while (!stop.IsCancellationRequested)
+            {
+                PaintAndPush(level++);
+                await Task.Delay(1);
+            }
+        });
+
+        var d = _controller.Devices;
+        _controller.Devices = new[] { Clone(d[2], 10), Clone(d[0], 11), Clone(d[1], 12) };
+        await WaitAsync(() => OnlyAddressesAtOrAbove(10) && _bridge.Devices[0].Address == 10, 30, "reordered list adopted");
+        await Task.Delay(100);
+        stop.Cancel();
+        await painter;
+
+        // 0 and 1 are the Gigabyte controllers of the first list, 11 and 12 of the second.
+        var pushed = _controller.PushedAddresses.Distinct().ToArray();
+        Assert.Empty(pushed.Intersect(new[] { MotherboardAddress, GpuAddress, 11, 12 }));
+        Assert.Subset(new HashSet<int> { DramAddress, 10 }, new HashSet<int>(pushed));
     }
 
     private static RgbDevice Clone(RgbDevice d, int address) => new()
