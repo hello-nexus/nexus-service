@@ -29,6 +29,16 @@ public sealed class XboxBatteryEntry
     /// <summary>Coarse level 0 (critical) to 3 (full) when the source only has four steps, or -1 for an exact percent.</summary>
     public int Level { get; set; } = -1;
     public bool Charging { get; set; }
+
+    /// <summary>Raw report values for the support log only; null when Windows left them out.</summary>
+    public int? RemainingMilliwattHours { get; set; }
+    public int? FullChargeMilliwattHours { get; set; }
+    public string Status { get; set; } = "";
+
+    /// <summary>The controller's own wireless flag, null when it could not be read.</summary>
+    public bool? Wireless { get; set; }
+    public int VendorId { get; set; }
+    public int ProductId { get; set; }
 }
 
 /// <summary>Maps a Windows.Gaming.Input battery report onto a percent and a charging flag.</summary>

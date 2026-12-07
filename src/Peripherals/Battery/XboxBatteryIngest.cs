@@ -14,6 +14,7 @@ public sealed class XboxBatteryIngest
     private readonly Func<bool> _enabled;
     private readonly PeripheralBatteryLog _log;
     private readonly HashSet<string> _rejectedLogged = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _rawLogged = new(StringComparer.Ordinal);
 
     public XboxBatteryIngest(PeripheralBatteryStore store, Func<bool> enabled, PeripheralBatteryLog log)
     {
@@ -42,6 +43,7 @@ public sealed class XboxBatteryIngest
             }
             var key = XboxBatteryMapping.StoreKey(entry.Id);
             present.Add(key);
+            LogRawOnChange(key, entry);
             var known = _store.Contains(key);
             _store.Update(
                 PeripheralBatteryStore.SourceXbox,
@@ -61,9 +63,23 @@ public sealed class XboxBatteryIngest
         }
     }
 
+    // The raw report, so a support bundle shows whether the controller sent a fixed step or a real capacity, and over what link.
+    private void LogRawOnChange(string key, XboxBatteryEntry entry)
+    {
+        var wireless = entry.Wireless is { } w ? (w ? "wireless" : "wired") : "unknown";
+        var raw = $"remaining={entry.RemainingMilliwattHours?.ToString() ?? "null"}mWh full={entry.FullChargeMilliwattHours?.ToString() ?? "null"}mWh status={entry.Status} link={wireless} vid={entry.VendorId:X4} pid={entry.ProductId:X4} level={entry.Level}";
+        if (_rawLogged.TryGetValue(key, out var last) && last == raw)
+        {
+            return;
+        }
+        _rawLogged[key] = raw;
+        _log.Write("xbox", $"raw report for '{entry.Name}' {raw}");
+    }
+
     /// <summary>The helper went away or another user's helper took over: nothing it reported is current.</summary>
     public void Clear()
     {
         _store.RemoveSource(PeripheralBatteryStore.SourceXbox);
+        _rawLogged.Clear();
     }
 }

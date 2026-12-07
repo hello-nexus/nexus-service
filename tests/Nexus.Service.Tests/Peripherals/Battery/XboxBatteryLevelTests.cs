@@ -70,4 +70,33 @@ public class XboxBatteryLevelTests
         Assert.True(rows[0].Coarse);
         Assert.Equal("Xbox  ~70%", TrayBatterySnapshot.MenuText(rows[0]));
     }
+
+    [Fact]
+    public void Raw_report_is_logged_once_per_change()
+    {
+        var store = new PeripheralBatteryStore();
+        var log = BatteryTestLog.Create(out var dir);
+        var ingest = new XboxBatteryIngest(store, () => true, log);
+        XboxBatterySnapshotPayload Snapshot(int remaining) => new()
+        {
+            Controllers =
+            {
+                new XboxBatteryEntry
+                {
+                    Id = "ab12cd34", Name = "Xbox Wireless Controller", Percent = 10, Level = 0,
+                    RemainingMilliwattHours = remaining, FullChargeMilliwattHours = 1000, Status = "Discharging",
+                    Wireless = true, VendorId = 0x045E, ProductId = 0x0B12,
+                },
+            },
+        };
+        ingest.Apply(Snapshot(100));
+        ingest.Apply(Snapshot(100));
+        ingest.Apply(Snapshot(700));
+
+        var lines = System.IO.File.ReadAllLines(System.IO.Path.Combine(dir, PeripheralBatteryLog.FileName))
+            .Where(l => l.Contains("raw report")).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.Contains("remaining=100mWh full=1000mWh status=Discharging link=wireless vid=045E pid=0B12 level=0", lines[0]);
+        Assert.Contains("remaining=700mWh", lines[1]);
+    }
 }
