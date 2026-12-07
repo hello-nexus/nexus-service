@@ -146,6 +146,36 @@ public sealed class XboxBatteryPusher : IDisposable
         });
     }
 
+    // The exact level Windows keeps on the controller's Bluetooth device node. Property reads only, same answer in any session.
+    // onBluetooth is null when the node chain could not be walked; the sole-candidate fallback runs only then.
+    private static (bool? OnBluetooth, int? Percent) ReadBluetooth(RawGameController controller, int wirelessCount, ref List<BluetoothBatteryCandidate>? candidates)
+    {
+        try
+        {
+            var instanceId = XboxBluetoothBattery.InstanceIdFromInterfacePath(controller.NonRoamableId);
+            if (instanceId is not null)
+            {
+                var chain = Nexus.Service.Platform.Windows.WindowsDevnodes.ReadBluetoothChain(instanceId);
+                if (chain.Count > 0)
+                {
+                    var (onBluetooth, percent, _) = XboxBluetoothBattery.Pick(chain);
+                    return (onBluetooth, percent);
+                }
+            }
+            if (!controller.IsWireless)
+            {
+                return (null, null);
+            }
+            candidates ??= Nexus.Service.Platform.Windows.WindowsDevnodes.ReadBluetoothBatteryCandidates();
+            return XboxBluetoothBattery.PickSole(candidates, wirelessCount) is { } sole ? (true, sole.Battery) : (null, null);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[xbox-battery] reading the Bluetooth battery failed: {ex.Message}");
+            return (null, null);
+        }
+    }
+
     private static XboxBatterySnapshotPayload BuildSnapshot()
     {
         var byId = new Dictionary<string, XboxBatteryEntry>(StringComparer.Ordinal);
@@ -159,39 +189,84 @@ public sealed class XboxBatteryPusher : IDisposable
             Console.Error.WriteLine($"[xbox-battery] listing controllers failed: {ex.Message}");
             return new XboxBatterySnapshotPayload();
         }
+        var xbox = new List<RawGameController>();
         foreach (var controller in controllers)
         {
             try
             {
-                if (controller.HardwareVendorId != XboxBatteryMapping.MicrosoftVendorId)
+                if (controller.HardwareVendorId == XboxBatteryMapping.MicrosoftVendorId)
                 {
-                    continue;
+                    xbox.Add(controller);
                 }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[xbox-battery] reading a controller failed: {ex.Message}");
+            }
+        }
+        var wirelessCount = 0;
+        foreach (var controller in xbox)
+        {
+            try
+            {
+                if (controller.IsWireless)
+                {
+                    wirelessCount++;
+                }
+            }
+            catch (Exception)
+            {
+                // Counted as not wireless.
+            }
+        }
+        List<BluetoothBatteryCandidate>? candidates = null;
+        foreach (var controller in xbox)
+        {
+            try
+            {
                 var report = controller.TryGetBatteryReport();
-                if (report is null || report.Status == BatteryStatus.NotPresent)
+                var (onBluetooth, bluetooth) = ReadBluetooth(controller, wirelessCount, ref candidates);
+                int percent;
+                int level;
+                string source;
+                if (bluetooth is { } exact)
                 {
-                    continue;
+                    percent = exact;
+                    level = -1;
+                    source = XboxBluetoothBattery.SourceBluetooth;
                 }
-                var percent = XboxBatteryMapping.Percent(report.RemainingCapacityInMilliwattHours, report.FullChargeCapacityInMilliwattHours);
-                if (percent is null)
+                else
                 {
-                    continue;
+                    if (report is null || report.Status == BatteryStatus.NotPresent)
+                    {
+                        continue;
+                    }
+                    var scaled = XboxBatteryMapping.Percent(report.RemainingCapacityInMilliwattHours, report.FullChargeCapacityInMilliwattHours);
+                    if (scaled is null)
+                    {
+                        continue;
+                    }
+                    level = XboxBatteryMapping.Level(scaled.Value);
+                    percent = XboxBatteryMapping.NominalPercent(level);
+                    source = XboxBluetoothBattery.SourceWgi;
                 }
-                var level = XboxBatteryMapping.Level(percent.Value);
                 var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(controller.NonRoamableId)), 0, 4).ToLowerInvariant();
                 byId[id] = new XboxBatteryEntry
                 {
                     Id = id,
                     Name = XboxBatteryMapping.DisplayName(controller.HardwareProductId),
-                    Percent = XboxBatteryMapping.NominalPercent(level),
+                    Percent = percent,
                     Level = level,
-                    Charging = report.Status == BatteryStatus.Charging,
-                    RemainingMilliwattHours = report.RemainingCapacityInMilliwattHours,
-                    FullChargeMilliwattHours = report.FullChargeCapacityInMilliwattHours,
-                    Status = report.Status.ToString(),
+                    Charging = report?.Status == BatteryStatus.Charging,
+                    RemainingMilliwattHours = report?.RemainingCapacityInMilliwattHours,
+                    FullChargeMilliwattHours = report?.FullChargeCapacityInMilliwattHours,
+                    Status = report?.Status.ToString() ?? "",
                     Wireless = controller.IsWireless,
                     VendorId = controller.HardwareVendorId,
                     ProductId = controller.HardwareProductId,
+                    Source = source,
+                    BluetoothPercent = bluetooth,
+                    OnBluetooth = onBluetooth,
                 };
             }
             catch (Exception ex)

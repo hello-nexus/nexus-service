@@ -39,6 +39,15 @@ public sealed class XboxBatteryEntry
     public bool? Wireless { get; set; }
     public int VendorId { get; set; }
     public int ProductId { get; set; }
+
+    /// <summary>Where the percent came from, <c>bluetooth</c> (device property, exact) or <c>wgi</c> (Windows.Gaming.Input, four steps); empty from an older helper.</summary>
+    public string Source { get; set; } = "";
+
+    /// <summary>The raw Bluetooth battery byte for the support log, null when not read.</summary>
+    public int? BluetoothPercent { get; set; }
+
+    /// <summary>Whether the controller's device node chain includes a Bluetooth node, null when it could not be walked.</summary>
+    public bool? OnBluetooth { get; set; }
 }
 
 /// <summary>Maps a Windows.Gaming.Input battery report onto a percent and a charging flag.</summary>
