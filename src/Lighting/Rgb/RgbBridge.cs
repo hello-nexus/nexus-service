@@ -169,6 +169,7 @@ public sealed class RgbBridge : IDisposable
     // A re-detect asked for while a pass was running, which a rescan would skip; replayed on COMPLETE. Guarded by _lock.
     private string? _deferredRedetectReason;
     private bool _deferredDetectorsChanged;
+    private bool _deferredRedetectRelease;
     // Completed and replaced on every committed list, so a USB arrival can wait for the device to show up.
     private TaskCompletionSource _listCommitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _refreshPending;           // 0 = idle, 1 = refresh scheduled/running
@@ -393,7 +394,7 @@ public sealed class RgbBridge : IDisposable
         if (string.Equals(handlerId, Nexus.Service.Devices.Handlers.SmbusDramHandler.HandlerId, StringComparison.OrdinalIgnoreCase))
         {
             ServiceLog.Info($"[rgb-bridge] SMBus DRAM detectors {(enabled ? "re-enabled" : "disabled")}: Nexus Control for the memory device turned {(enabled ? "on" : "off")}");
-            Redetect("smbus-dram-gate", detectorsChanged: true);
+            Redetect("smbus-dram-gate", detectorsChanged: true, release: !enabled);
             return;
         }
         if (NativeDetectorClaims.AffectsDetectors(handlerId) && _proc.NativeDetectorSetChanged())
@@ -581,6 +582,8 @@ public sealed class RgbBridge : IDisposable
     internal static readonly TimeSpan DaemonExitDeadline = TimeSpan.FromMilliseconds(2000);
     // What the daemon leaves itself below the deadline, so its own exit lands before the kill.
     internal static readonly TimeSpan DaemonExitMargin = TimeSpan.FromMilliseconds(250);
+    // Longest a stop spends restoring a dropped session before it gives up and kills the daemon.
+    internal static readonly TimeSpan ExitReconnectBound = TimeSpan.FromMilliseconds(300);
     // The least budget worth sending; the daemon's own floor is the same.
     internal static readonly TimeSpan DaemonDrainFloor = TimeSpan.FromMilliseconds(50);
     // Covers the stop task's other steps: waiting for a deferred spawn, the process kill and the socket close.
@@ -589,10 +592,11 @@ public sealed class RgbBridge : IDisposable
     /// <summary>
     /// Stops the daemon so the device writes it already holds still reach the hardware: freeze frame
     /// output and ask it to drain the frames it holds, finish its controller writes and exit; it is killed
-    /// only if it has not exited by <see cref="DaemonExitDeadline"/>. Waiting for the frames' ACKs first would
+    /// only if it has not exited by <see cref="DaemonExitDeadline"/>. <paramref name="release"/> also has it hand
+    /// every device back to hardware mode, and is set only where devices leave Nexus control while the PC keeps running, and on uninstall. Waiting for the frames' ACKs first would
     /// spend the budget on a controller whose write blocks the daemon's packet handler. Never throws.
     /// </summary>
-    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonAsync(bool graceful = true, TimeSpan? deadline = null)
+    internal Task<OpenRgbProcessManager.GracefulStopOutcome> StopDaemonAsync(bool graceful = true, TimeSpan? deadline = null, bool release = false)
     {
         // A caller with a hard cap of its own passes what is left of it, so the sequence fits whatever the daemon does.
         var limit = deadline is { } d && d < DaemonExitDeadline ? d : DaemonExitDeadline;
@@ -601,10 +605,13 @@ public sealed class RgbBridge : IDisposable
         {
             // A dropped connection to a live daemon is not a reason to kill it: the request needs a session, and a
             // restart that follows a refused rescan or settings write often arrives after the session closed.
+            // Bounded well under the deadline: a wedged daemon that also dropped the session must still be killed promptly.
             if (!_controller.IsConnected)
             {
+                using var reconnect = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                reconnect.CancelAfter(ExitReconnectBound);
                 try
-                { await _controller.TryConnectAsync(ct).ConfigureAwait(false); }
+                { await _controller.ReconnectForExitAsync(reconnect.Token).ConfigureAwait(false); }
                 catch { }
             }
             return await _controller.RequestGracefulExitAsync(() =>
@@ -613,8 +620,8 @@ public sealed class RgbBridge : IDisposable
                 // have already taken their share of the deadline.
                 var budget = limit - started.Elapsed - DaemonExitMargin;
                 return budget > DaemonDrainFloor ? budget : DaemonDrainFloor;
-            }, ct).ConfigureAwait(false);
-        }, limit);
+            }, ct, release).ConfigureAwait(false);
+        }, limit, release);
     }
 
     /// <summary>
@@ -622,7 +629,7 @@ public sealed class RgbBridge : IDisposable
     /// subprocess (<see cref="StopDaemonAsync"/>). Nothing new is written to hardware here - a caller
     /// that needs the devices dark awaits <see cref="BlackoutAsync"/> first.
     /// </summary>
-    public void Deactivate()
+    public void Deactivate(bool release = false)
     {
         Action<ReadOnlyMemory<byte>>? frameHandler;
         Action? deviceListHandler;
@@ -689,7 +696,7 @@ public sealed class RgbBridge : IDisposable
             // OpenRGB drives DIMM RGB over the SMBus shared with SPD hubs and PMICs; the last
             // queued frame must land before the daemon goes, or a kill can cut a transaction.
             // Stop before disconnect: the exit (or the kill behind its deadline) is what frees a request parked on a silent daemon.
-            await StopDaemonAsync().ConfigureAwait(false);
+            await StopDaemonAsync(release: release).ConfigureAwait(false);
             try
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
@@ -1276,7 +1283,7 @@ public sealed class RgbBridge : IDisposable
     /// connection, the daemon refuses, or the previous pass never completed
     /// (a wedged pass makes every later rescan a no-op).
     /// </summary>
-    private void Redetect(string reason, bool detectorsChanged)
+    private void Redetect(string reason, bool detectorsChanged, bool release = false)
     {
         if (RefuseRestartDuringShutdown(reason))
         {
@@ -1298,7 +1305,7 @@ public sealed class RgbBridge : IDisposable
         var requested = Interlocked.Read(ref _redetectRequestedTicks);
         if (!_controller.IsConnected || (requested != 0 && DateTime.UtcNow.Ticks - requested > DetectionStallLimit.Ticks))
         {
-            BounceSubprocess(reason);
+            BounceSubprocess(reason, release);
             return;
         }
         if (DetectionInProgress())
@@ -1309,6 +1316,7 @@ public sealed class RgbBridge : IDisposable
             {
                 _deferredRedetectReason = reason;
                 _deferredDetectorsChanged |= detectorsChanged;
+                _deferredRedetectRelease |= release;
             }
             ServiceLog.Info($"[rgb-bridge] re-detect ({reason}) deferred until the running detection completes");
             return;
@@ -1335,20 +1343,20 @@ public sealed class RgbBridge : IDisposable
                     if (detectors is null || !await _controller.SetSettingsAsync("Detectors", detectors).ConfigureAwait(false))
                     {
                         ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}): daemon did not take the detector settings, restarting it");
-                        BounceSubprocess(reason);
+                        BounceSubprocess(reason, release);
                         return;
                     }
                 }
                 if (!await _controller.RescanAsync().ConfigureAwait(false))
                 {
                     ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}): rescan refused, restarting the daemon");
-                    BounceSubprocess(reason);
+                    BounceSubprocess(reason, release);
                 }
             }
             catch (Exception ex)
             {
                 ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}) failed: {ex.Message}; restarting the daemon");
-                BounceSubprocess(reason);
+                BounceSubprocess(reason, release);
             }
         });
     }
@@ -1455,12 +1463,15 @@ public sealed class RgbBridge : IDisposable
         DisarmSettleStall();
         string? deferred;
         bool deferredDetectors;
+        bool deferredRelease;
         lock (_lock)
         {
             deferred = _deferredRedetectReason;
             deferredDetectors = _deferredDetectorsChanged;
+            deferredRelease = _deferredRedetectRelease;
             _deferredRedetectReason = null;
             _deferredDetectorsChanged = false;
+            _deferredRedetectRelease = false;
         }
         if (!IsActive)
         {
@@ -1468,7 +1479,7 @@ public sealed class RgbBridge : IDisposable
         }
         if (deferred is not null && !OsShuttingDown())
         {
-            Redetect(deferred, deferredDetectors);
+            Redetect(deferred, deferredDetectors, deferredRelease);
             return;
         }
         ScheduleRefresh();
@@ -1496,7 +1507,7 @@ public sealed class RgbBridge : IDisposable
         }
     }
 
-    private void BounceSubprocess(string reason)
+    private void BounceSubprocess(string reason, bool release = false)
     {
         if (RefuseRestartDuringShutdown(reason))
         {
@@ -1558,7 +1569,9 @@ public sealed class RgbBridge : IDisposable
         _ = Task.Run(async () =>
         {
             // A daemon that is wedged, or whose devices just re-enumerated after sleep, has no writes worth waiting for.
-            await StopDaemonAsync(graceful: reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume")).ConfigureAwait(false);
+            await StopDaemonAsync(graceful: reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume"), release: release).ConfigureAwait(false);
+            // Failures counted against the old daemon (a reconnect during its exit, a refused write) say nothing about the new one.
+            Interlocked.Exchange(ref _daemonFailures, 0);
             try
             { await _controller.DisconnectAsync().ConfigureAwait(false); }
             catch { }
@@ -1576,6 +1589,7 @@ public sealed class RgbBridge : IDisposable
             {
                 _deferredRedetectReason = null;
                 _deferredDetectorsChanged = false;
+                _deferredRedetectRelease = false;
             }
             ServiceLog.Info($"[rgb-bridge] bounce ({reason}): daemon restarted, reconnecting");
             await EnsureConnectedAsync().ConfigureAwait(false);
@@ -2984,7 +2998,7 @@ public sealed class RgbBridge : IDisposable
         _store.Update(s => OpenRgbDetectorExclusions.Apply(s, delta));
         ServiceLog.Info($"[rgb-bridge] detector exclusions changed (+{delta.Add.Count}/-{delta.Remove.Count}), applying");
         Interlocked.Exchange(ref _lastBounceTicks, DateTime.UtcNow.Ticks);
-        Redetect("detector-exclusions", detectorsChanged: true);
+        Redetect("detector-exclusions", detectorsChanged: true, release: delta.Add.Count > 0);
     }
 
     /// <summary>Drops the dedup baseline so the next frame always pushes, e.g. when a device re-enters control.</summary>
@@ -3471,16 +3485,19 @@ public sealed class RgbBridge : IDisposable
         // A COMPLETE can be missed (session dropped mid-pass, or connected after it).
         string? deferred;
         bool deferredDetectors;
+        bool deferredRelease;
         lock (_lock)
         {
             deferred = _deferredRedetectReason;
             deferredDetectors = _deferredDetectorsChanged;
+            deferredRelease = _deferredRedetectRelease;
             _deferredRedetectReason = null;
             _deferredDetectorsChanged = false;
+            _deferredRedetectRelease = false;
         }
         if (deferred is not null && !OsShuttingDown())
         {
-            Redetect(deferred, deferredDetectors);
+            Redetect(deferred, deferredDetectors, deferredRelease);
             return;
         }
         // A full fetch holds the socket for one request per controller; waiting
@@ -3984,7 +4001,7 @@ public sealed class RgbBridge : IDisposable
 
             _disposed = true;
         }
-        Deactivate();
+        Deactivate(release: DaemonReleaseMarker.TryConsume());
         // The process exits right after disposal; without the join the drain and the kill race it.
         AwaitShutdown(DaemonExitDeadline + StopTaskSlack);
     }

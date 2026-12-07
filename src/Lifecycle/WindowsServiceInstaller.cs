@@ -290,6 +290,10 @@ internal static class WindowsServiceInstaller
         var serviceExe = OwnNexusExe.RegisteredServiceExe();
         var ownExes = OwnNexusExe.Known(serviceExe);
 
+        // Covers a direct --uninstall run; the Inno uninstaller already wrote it before its own net stop.
+        try
+        { File.WriteAllText(Lighting.Rgb.DaemonReleaseMarker.PathFor(Persistence.NexusDataPaths.NexusRoot()), "1"); }
+        catch (Exception ex) { Log($"WARN release marker write failed: {ex.Message}"); }
         Log("stopping NexusService");
         StopServiceKeepingFlash();
 

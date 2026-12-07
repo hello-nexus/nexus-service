@@ -339,6 +339,40 @@ public class OpenRgbControllerTimeoutTests
     }
 
     [Fact]
+    public async Task GracefulExit_asks_for_a_release_only_when_told_to()
+    {
+        await using var plain = new FakeDaemon(answerHandshake: true, answerRequests: true);
+        await using var plainController = new OpenRgbController(port: plain.Port);
+        Assert.True(await plainController.TryConnectAsync());
+        await plainController.RequestGracefulExitAsync(() => TimeSpan.FromMilliseconds(750), new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token);
+
+        await using var releasing = new FakeDaemon(answerHandshake: true, answerRequests: true);
+        await using var releasingController = new OpenRgbController(port: releasing.Port);
+        Assert.True(await releasingController.TryConnectAsync());
+        await releasingController.RequestGracefulExitAsync(() => TimeSpan.FromMilliseconds(750), new CancellationTokenSource(TimeSpan.FromSeconds(3)).Token, release: true);
+
+        Assert.Equal(4, plain.GracefulExitBody!.Length);
+        Assert.Equal(8, releasing.GracefulExitBody!.Length);
+        Assert.Equal(750u, BinaryPrimitives.ReadUInt32LittleEndian(releasing.GracefulExitBody));
+        Assert.Equal(OpenRgbProtocol.GracefulExitFlagRelease, BinaryPrimitives.ReadUInt32LittleEndian(releasing.GracefulExitBody.AsSpan(4)));
+    }
+
+    [Fact]
+    public async Task Reconnect_for_exit_does_not_announce_a_device_list_change()
+    {
+        await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        var announced = 0;
+        controller.DeviceListChanged += () => Interlocked.Increment(ref announced);
+
+        Assert.True(await controller.ReconnectForExitAsync());
+        await Task.Delay(200);
+
+        Assert.True(controller.IsConnected);
+        Assert.Equal(0, announced);
+    }
+
+    [Fact]
     public async Task GracefulExit_an_older_daemon_answers_unsupported()
     {
         await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true) { GracefulExitStatus = OpenRgbProtocol.StatusUnsupported };

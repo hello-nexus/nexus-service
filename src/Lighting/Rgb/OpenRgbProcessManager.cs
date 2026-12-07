@@ -776,11 +776,11 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// Stops the subprocess after giving it <paramref name="deadline"/> to finish its pending device writes.
     /// <paramref name="requestExit"/> asks the daemon to do that and returns whether its exit is coming
     /// (<see cref="GracefulExitRequest.Drained"/> or <see cref="GracefulExitRequest.Exiting"/>); it runs
-    /// under the deadline token. Respawning is latched off first, so the exit is not mistaken for a crash.
+    /// under the deadline token; <paramref name="release"/> only labels the log, the request itself carries it. Respawning is latched off first, so the exit is not mistaken for a crash.
     /// The kill of <see cref="Stop"/> always runs afterwards: whatever the daemon did, the process is
     /// gone and its files are free when this returns. Never throws.
     /// </summary>
-    public async Task<GracefulStopOutcome> StopGracefulAsync(Func<CancellationToken, Task<GracefulExitRequest>>? requestExit, TimeSpan deadline)
+    public async Task<GracefulStopOutcome> StopGracefulAsync(Func<CancellationToken, Task<GracefulExitRequest>>? requestExit, TimeSpan deadline, bool release = false)
     {
         Process? proc;
         CancellationTokenSource? cts;
@@ -835,7 +835,7 @@ public sealed class OpenRgbProcessManager : IDisposable
 
         if (outcome != GracefulStopOutcome.NotRunning)
         {
-            ServiceLog.Info($"[openrgb-proc] graceful stop {outcome}{(outcome == GracefulStopOutcome.Exited ? $" code={exitCode}" : "")} after {sw.ElapsedMilliseconds}ms");
+            ServiceLog.Info($"[openrgb-proc] graceful stop{(release ? " (release)" : "")} {outcome}{(outcome == GracefulStopOutcome.Exited ? $" code={exitCode}" : "")} after {sw.ElapsedMilliseconds}ms");
         }
         StopCaptured(proc);
         // A daemon that gave up its drain exits mid-transaction and can leave the SMBus mutex abandoned; the kill

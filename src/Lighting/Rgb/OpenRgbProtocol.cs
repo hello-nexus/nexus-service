@@ -67,6 +67,13 @@ public static class OpenRgbProtocol
     }
 
     /// <summary>
+    /// Opt-in flags word appended after the drain budget in the graceful-exit body; a body without it is the
+    /// drain-only exit. PLACEHOLDER layout and bit until the fork reports its field: the service already sends it only
+    /// where devices leave Nexus control while the PC keeps running, and on uninstall.
+    /// </summary>
+    internal const uint GracefulExitFlagRelease = 1u;
+
+    /// <summary>
     /// Write the 16-byte header into the start of <paramref name="buffer"/>.
     /// </summary>
     public static void WriteHeader(Span<byte> buffer, uint deviceIndex, PacketId packetId, uint dataSize)

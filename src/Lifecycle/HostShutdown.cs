@@ -31,8 +31,9 @@ public static class HostShutdown
     /// install, a GPU-change restart). Each of those is followed by a service
     /// that comes back, so the stop stays snappy: the set ends as soon as its
     /// last step does, and the cap only matters when one is slow. Sized so the
-    /// OpenRGB daemon still gets its graceful exit, which hands devices back to
-    /// hardware mode, after the lights-off and its own kill tail are paid for.
+    /// OpenRGB daemon still gets its graceful exit (its pending writes and, on an
+    /// uninstall, the release of every device) after the fan hand-back and its own
+    /// kill tail are paid for.
     /// The installer waits <see cref="StopWaitBound"/> for the stop, so this adds nothing it notices.</summary>
     public static readonly TimeSpan FastTeardownBudget = TimeSpan.FromMilliseconds(4_000);
 

@@ -1129,7 +1129,7 @@ static void FastServiceShutdown(WebApplication app)
                         ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
                         : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
                     var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
-                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline).ConfigureAwait(false);
+                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
                 }
             }
             catch { }
