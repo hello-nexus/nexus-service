@@ -95,7 +95,7 @@ public sealed class GameReportAccumulator
     public int RowCount { get; private set; }
 
     /// <summary>Sample slots each merged bucket spans.</summary>
-    internal int RowsPerBucket { get; private set; } = 1;
+    internal int SlotsPerBucket { get; private set; } = 1;
 
     internal int BucketCount => _buckets.Count;
 
@@ -131,12 +131,16 @@ public sealed class GameReportAccumulator
             _firstMs = ms - (_lastSlot + 1) * period;
             return _lastSlot + 1;
         }
-        return Math.Max(_lastSlot, slot);
+        if (slot <= _lastSlot) return _lastSlot;
+        // The anchor follows the earliest-arriving ticks, so a phase shift after sleep settles instead of straddling a boundary.
+        var offset = ms - _firstMs - slot * period;
+        if (offset < 0) _firstMs += offset;
+        return slot;
     }
 
     private void Halve()
     {
-        var width = RowsPerBucket * 2;
+        var width = SlotsPerBucket * 2;
         var merged = new List<Bucket>((_buckets.Count + 1) / 2);
         foreach (var b in _buckets)
         {
@@ -149,7 +153,7 @@ public sealed class GameReportAccumulator
             }
         }
         _buckets = merged;
-        RowsPerBucket = width;
+        SlotsPerBucket = width;
     }
 
     /// <summary>
@@ -162,7 +166,7 @@ public sealed class GameReportAccumulator
         var ids = GameReportBuilder.SeriesIds;
         var spanSlots = Math.Max(0, _lastSlot) + 1;
         var step = (int)Math.Max(1, (spanSlots + GameReportBuilder.MaxSteps - 1) / GameReportBuilder.MaxSteps);
-        step = (step + RowsPerBucket - 1) / RowsPerBucket * RowsPerBucket;
+        step = (step + SlotsPerBucket - 1) / SlotsPerBucket * SlotsPerBucket;
         var steps = (int)(Math.Max(0, _lastSlot) / step) + 1;
         var report = new GameReport
         {

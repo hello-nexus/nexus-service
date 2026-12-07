@@ -207,6 +207,20 @@ public class GameReportTests
     }
 
     [Fact]
+    public void After_a_sleep_ticks_near_a_slot_boundary_leave_no_recurring_gaps()
+    {
+        var acc = new GameReportAccumulator();
+        for (var i = 0; i < 40; i++)
+            acc.Add(1_000_000 + (i < 10 ? i * 1000L : (i + 20) * 1000L + 740 + (i % 2 == 0 ? 15 : -15)), Row(100, 80, 70), true);
+
+        var fps = acc.Build(Head()).Series["fps"];
+
+        Assert.Equal(40, fps.Count(v => v is not null));
+        Assert.Equal(fps.Length - 40, fps.Count(v => v is null));
+        Assert.All(fps.Skip(fps.Length - 30), v => Assert.Equal(100f, v));
+    }
+
+    [Fact]
     public void A_stall_of_most_of_a_period_costs_one_step_and_a_clock_step_back_continues_the_run()
     {
         var acc = new GameReportAccumulator();
@@ -223,7 +237,7 @@ public class GameReportTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    public void A_jittered_last_tick_on_a_step_boundary_stays_within_the_step_limit(int widths)
+    public void A_run_one_slot_past_a_step_boundary_stays_within_the_step_limit(int widths)
     {
         var acc = new GameReportAccumulator();
         var n = GameReportBuilder.MaxSteps * widths + 1;
@@ -249,11 +263,11 @@ public class GameReportTests
         }
         Assert.True(acc.BucketCount <= GameReportBuilder.MaxSteps * 2);
         Assert.Equal(n, acc.RowCount);
-        Assert.True(acc.RowsPerBucket > 1);
+        Assert.True(acc.SlotsPerBucket > 1);
 
         var report = acc.Build(Head());
         Assert.True(report.Series["fps"].Length <= GameReportBuilder.MaxSteps);
-        Assert.Equal(0, report.StepSec % acc.RowsPerBucket);
+        Assert.Equal(0, report.StepSec % acc.SlotsPerBucket);
         Assert.Equal(Math.Round(sum / n, 1), report.AvgFps);
         Assert.Equal(129, report.MaxCpuTemp);
         Assert.Equal(30, report.Series["fps.low1"][0]);
