@@ -44,7 +44,7 @@ public class BinaryMetricsHistoryStoreTests : IDisposable
         using var store = new BinaryMetricsHistoryStore(_dir);
 
         Assert.True(File.Exists(Path.Combine(_dir, "super")));
-        Assert.True(File.Exists(Path.Combine(_dir, "scalars.ring")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "scalars.ring.hist")));
     }
 
     [Fact]

@@ -58,7 +58,9 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
     private const int EntityCapacity = 32;
 
     /// <summary>Days of per-second tracked-sensor rows kept (see SensorSeriesRingStore).</summary>
-    internal const int SensorSeriesRawDays = 2;
+    internal static int SensorSeriesRawDays => MetricsHistory.RetentionDays;
+
+    private const int LegacyRetentionDays = 7;
 
     // TempBucketStore's registry spans three domains in one namespace: the
     // single fixed "cpu" key, up to EntityCapacity gpus, and up to
@@ -88,6 +90,8 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
     // current as what the rings themselves already hide, never behind it.
     private long? _sourceFloorSec;
 
+    private readonly Func<int> _retentionDays;
+
     // Serializes Append against ResetAll (see the class doc); also guards
     // _resetAtUtcSec, which drops samples the buffer replays after a reset.
     private readonly object _resetLock = new();
@@ -95,12 +99,15 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
 
     public BinaryMetricsHistoryStore() : this(ResolveDefaultDataDir()) { }
 
-    public BinaryMetricsHistoryStore(string dbDir)
+    /// <param name="retentionDays">Live retention in days; defaults to the user's setting (MetricsHistory.RetentionDays).</param>
+    public BinaryMetricsHistoryStore(string dbDir, Func<int>? retentionDays = null)
     {
+        _retentionDays = retentionDays ?? (() => MetricsHistory.RetentionDays);
         Directory.CreateDirectory(dbDir);
-        var secondCapacity = MetricsHistory.RetentionDays * 86_400L;
-        var minuteCapacity = MetricsHistory.RetentionDays * 1440L;
-        var tempBucketCapacity = MetricsHistory.TempRetentionDays * 86_400L / TempBucketTier.SecondsPerBucket;
+        // Segmented stores grow with their data; these are the legacy ring sizes, kept as the super block's identity so its prune floors survive the format change.
+        const long secondCapacity = LegacyRetentionDays * 86_400L;
+        const long minuteCapacity = LegacyRetentionDays * 1440L;
+        const long tempBucketCapacity = MetricsHistory.TempRetentionDays * 86_400L / TempBucketTier.SecondsPerBucket;
 
         _superBlock = SuperBlock.CreateOrOpen(Path.Combine(dbDir, SuperBlockFileName), secondCapacity);
         _scalars = new ScalarRingStore(Path.Combine(dbDir, ScalarsFileName), secondCapacity, _superBlock.PruneFloorSec);
@@ -110,11 +117,8 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
         _gpus = new GpuRingStore(Path.Combine(dbDir, "gpu"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec);
         _fans = new FanRingStore(Path.Combine(dbDir, "fan"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec);
         _tempComponents = new TempComponentRingStore(Path.Combine(dbDir, "tempcomponent"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec);
-        // The raw tier only has to back narrow-step queries (a step under a
-        // minute only arises for windows of about a day or less), so it keeps
-        // two days; the minute tier keeps TempRetentionDays.
         _sensorSeries = new SensorSeriesRingStore(
-            Path.Combine(dbDir, "sensorseries"), SensorSeriesRawDays * 86_400L, MetricsHistory.TempRetentionDays * 1440L, _superBlock.PruneFloorSec);
+            Path.Combine(dbDir, "sensorseries"), SensorSeriesRawDays * 86_400L, MetricsHistory.TempRetentionDays * 1440L, _superBlock.PruneFloorSec, _retentionDays);
         _tempBuckets = new TempBucketStore(
             Path.Combine(dbDir, "tempbucket"), tempBucketCapacity, TempBucketEntityCapacity, ComputeTempBucketFloorSec(_superBlock.PruneFloorSec));
         _apps = new AppUsageStore(Path.Combine(dbDir, "apps"), gpuId => _gpus.TryGetIndex(gpuId));
@@ -128,10 +132,13 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
     // gap between the two retention windows. The RingFile.UnwrittenStamp
     // sentinel (meaning "never pruned") passes through unchanged rather than
     // underflowing.
-    private static long ComputeTempBucketFloorSec(long scalarPruneFloorSec) =>
+    private long ComputeTempBucketFloorSec(long scalarPruneFloorSec) =>
         scalarPruneFloorSec == RingFile.UnwrittenStamp
             ? RingFile.UnwrittenStamp
-            : scalarPruneFloorSec - (MetricsHistory.TempRetentionDays - MetricsHistory.RetentionDays) * 86_400L;
+            : scalarPruneFloorSec - LongTierExtraDays(_retentionDays()) * 86_400L;
+
+    /// <summary>Days the temperature bucket and tracked-sensor minute tiers keep beyond the raw retention.</summary>
+    internal static int LongTierExtraDays(int retentionDays) => Math.Max(0, MetricsHistory.TempRetentionDays - retentionDays);
 
     public void Append(IReadOnlyList<MetricSample> samples, long? pruneCutoffSec)
     {

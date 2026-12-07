@@ -40,8 +40,8 @@ internal sealed class TempComponentRingStore : IDisposable
     private readonly long _secondCapacity;
     private readonly long _minuteCapacity;
     private readonly TempComponentRegistry _registry;
-    private RingFile[] _secondRings = Array.Empty<RingFile>();
-    private RingFile[] _minuteRings = Array.Empty<RingFile>();
+    private ISlotFile[] _secondRings = Array.Empty<ISlotFile>();
+    private ISlotFile[] _minuteRings = Array.Empty<ISlotFile>();
     private long _pruneFloorSec;
 
     public TempComponentRingStore(string dir, long secondCapacity, long minuteCapacity, int entityCapacity, long initialPruneFloorSec)
@@ -69,16 +69,16 @@ internal sealed class TempComponentRingStore : IDisposable
         while (second.Length <= upToIndexInclusive)
         {
             var i = second.Length;
-            var nextSecond = new RingFile[second.Length + 1];
+            var nextSecond = new ISlotFile[second.Length + 1];
             Array.Copy(second, nextSecond, second.Length);
-            nextSecond[i] = RingFile.CreateOrOpen(
-                Path.Combine(_dir, $"{i}.ring"), _secondCapacity, SecondBodyLength, _pruneFloorSec);
+            nextSecond[i] = SlotFiles.Open(
+                Path.Combine(_dir, $"{i}.ring"), SecondBodyLength, "h", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, _pruneFloorSec);
             second = nextSecond;
 
-            var nextMinute = new RingFile[minute.Length + 1];
+            var nextMinute = new ISlotFile[minute.Length + 1];
             Array.Copy(minute, nextMinute, minute.Length);
-            nextMinute[i] = RingFile.CreateOrOpen(
-                Path.Combine(_dir, $"{i}.min"), _minuteCapacity, MinuteBodyLength, MinuteTier.ToPruneFloorIndex(_pruneFloorSec));
+            nextMinute[i] = SlotFiles.Open(
+                Path.Combine(_dir, $"{i}.min"), MinuteBodyLength, "iih", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(_pruneFloorSec));
             minute = nextMinute;
         }
         Volatile.Write(ref _minuteRings, minute);

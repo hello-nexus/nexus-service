@@ -39,7 +39,7 @@ internal sealed class TempBucketStore : IDisposable
     private readonly string _dir;
     private readonly long _bucketCapacity;
     private readonly TempComponentRegistry _registry;
-    private RingFile[] _rings = Array.Empty<RingFile>();
+    private ISlotFile[] _rings = Array.Empty<ISlotFile>();
     private long _pruneFloorSec;
 
     public TempBucketStore(string dir, long bucketCapacity, int entityCapacity, long initialPruneFloorSec)
@@ -62,10 +62,10 @@ internal sealed class TempBucketStore : IDisposable
         while (rings.Length <= upToIndexInclusive)
         {
             var i = rings.Length;
-            var next = new RingFile[rings.Length + 1];
+            var next = new ISlotFile[rings.Length + 1];
             Array.Copy(rings, next, rings.Length);
-            next[i] = RingFile.CreateOrOpen(
-                Path.Combine(_dir, $"{i}.ring"), _bucketCapacity, BodyLength, TempBucketTier.ToPruneFloorIndex(_pruneFloorSec));
+            next[i] = SlotFiles.Open(
+                Path.Combine(_dir, $"{i}.ring"), BodyLength, "iih", SlotFiles.BucketKeysPerBlock, SlotFiles.BucketBlocksPerFile, TempBucketTier.ToPruneFloorIndex(_pruneFloorSec));
             rings = next;
         }
         Volatile.Write(ref _rings, rings);

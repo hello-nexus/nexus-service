@@ -41,27 +41,34 @@ internal sealed class SensorSeriesRingStore : IDisposable
     private readonly string _dir;
     private readonly long _secondCapacity;
     private readonly long _minuteCapacity;
-    private readonly int _minuteRetentionExtraDays;
     private long _pruneFloorSec;
+    private readonly Func<int> _retentionDays;
     private Dictionary<string, SeriesRings> _rings = new(StringComparer.Ordinal);
 
-    public SensorSeriesRingStore(string dir, long secondCapacity, long minuteCapacity, long initialPruneFloorSec)
+    public SensorSeriesRingStore(string dir, long secondCapacity, long minuteCapacity, long initialPruneFloorSec, Func<int>? retentionDays = null)
     {
+        _retentionDays = retentionDays ?? (() => MetricsHistory.RetentionDays);
         Directory.CreateDirectory(dir);
         _dir = dir;
         _secondCapacity = secondCapacity;
         _minuteCapacity = minuteCapacity;
-        _minuteRetentionExtraDays = MetricsHistory.TempRetentionDays - MetricsHistory.RetentionDays;
         _pruneFloorSec = initialPruneFloorSec;
-        foreach (var file in Directory.EnumerateFiles(dir, "*.ring"))
+        foreach (var id in StoredIds(dir))
         {
-            var id = Path.GetFileNameWithoutExtension(file);
             if (IsSafeId(id) && _rings.Count < MaxSeries)
             {
                 Open(id, _rings);
             }
         }
     }
+
+    // Series on disk: legacy "<id>.ring" files not yet migrated and "<id>.ring.hist" directories.
+    private static IEnumerable<string> StoredIds(string dir) =>
+        Directory.EnumerateFiles(dir, "*.ring").Select(Path.GetFileNameWithoutExtension)
+            .Concat(Directory.EnumerateDirectories(dir, "*.ring.hist").Select(d => Path.GetFileName(d)[..^".ring.hist".Length]))
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
     /// <summary>Rule ids are guids; anything else could escape the directory.</summary>
     internal static bool IsSafeId(string id) =>
@@ -71,13 +78,13 @@ internal sealed class SensorSeriesRingStore : IDisposable
     // ring, so shift the minute floor back by the gap, leaving the
     // never-pruned sentinel alone.
     private long MinuteFloorSec(long cutoffSec) =>
-        cutoffSec == RingFile.UnwrittenStamp ? cutoffSec : cutoffSec - _minuteRetentionExtraDays * 86_400L;
+        cutoffSec == RingFile.UnwrittenStamp ? cutoffSec : cutoffSec - BinaryMetricsHistoryStore.LongTierExtraDays(_retentionDays()) * 86_400L;
 
     private void Open(string id, Dictionary<string, SeriesRings> into)
     {
-        var second = RingFile.CreateOrOpen(Path.Combine(_dir, id + ".ring"), _secondCapacity, SecondBodyLength, _pruneFloorSec);
-        var minute = RingFile.CreateOrOpen(
-            Path.Combine(_dir, id + ".min"), _minuteCapacity, MinuteBodyLength, MinuteTier.ToPruneFloorIndex(MinuteFloorSec(_pruneFloorSec)));
+        var second = SlotFiles.Open(Path.Combine(_dir, id + ".ring"), SecondBodyLength, "f", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, _pruneFloorSec);
+        var minute = SlotFiles.Open(
+            Path.Combine(_dir, id + ".min"), MinuteBodyLength, "qif", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(MinuteFloorSec(_pruneFloorSec)));
         into[id] = new SeriesRings(second, minute, Path.Combine(_dir, id + ".ring"), Path.Combine(_dir, id + ".min"), () => !Volatile.Read(ref _rings).ContainsKey(id));
     }
 
@@ -206,7 +213,7 @@ internal sealed class SensorSeriesRingStore : IDisposable
         return result;
     }
 
-    private static void AddRaw(List<SensorSeriesDecimatedSlot> output, string id, RingFile ring, long fromSec, long toSec, int stepSeconds)
+    private static void AddRaw(List<SensorSeriesDecimatedSlot> output, string id, ISlotFile ring, long fromSec, long toSec, int stepSeconds)
     {
         var rows = RingFileScan.Enumerate(ring, fromSec, toSec);
         var points = MetricsDecimation.Decimate(
@@ -218,7 +225,7 @@ internal sealed class SensorSeriesRingStore : IDisposable
         }
     }
 
-    private static void AddRollup(List<SensorSeriesDecimatedSlot> output, string id, RingFile ring, long fromSec, long toSec, int stepSeconds)
+    private static void AddRollup(List<SensorSeriesDecimatedSlot> output, string id, ISlotFile ring, long fromSec, long toSec, int stepSeconds)
     {
         var first = MinuteTier.ToIndex(MinuteTier.FloorToMinuteSec(fromSec));
         var last = MinuteTier.ToIndex(MinuteTier.FloorToMinuteSec(toSec));
@@ -254,7 +261,7 @@ internal sealed class SensorSeriesRingStore : IDisposable
         Volatile.Write(ref _rings, next);
         // Unmaps now when no query holds the rings. A mapped file cannot be removed on Windows, so a failed delete is retried by the last reader.
         rings.Retire();
-        if (!(TryDelete(Path.Combine(_dir, id + ".ring")) & TryDelete(Path.Combine(_dir, id + ".min"))))
+        if (!(SlotFiles.Delete(Path.Combine(_dir, id + ".ring")) & SlotFiles.Delete(Path.Combine(_dir, id + ".min"))))
         {
             rings.DeleteWhenReleased();
         }
@@ -297,11 +304,18 @@ internal sealed class SensorSeriesRingStore : IDisposable
         {
             Delete(id);
         }
-        foreach (var file in Directory.EnumerateFiles(_dir).Where(f => Path.GetExtension(f) is ".ring" or ".min").ToList())
+        foreach (var entry in Directory.EnumerateFileSystemEntries(_dir).ToList())
         {
-            if (!liveIds.Contains(Path.GetFileNameWithoutExtension(file)))
+            var name = Path.GetFileName(entry);
+            var dot = name.IndexOf('.');
+            if (dot > 0 && !liveIds.Contains(name[..dot]) && (name.EndsWith(".ring", StringComparison.Ordinal) || name.EndsWith(".min", StringComparison.Ordinal)))
             {
-                TryDelete(file);
+                SlotFiles.Delete(Path.Combine(_dir, name));
+            }
+            else if (dot > 0 && !liveIds.Contains(name[..dot]) && name.Contains(".hist", StringComparison.Ordinal))
+            {
+                var legacy = name[..name.IndexOf(".hist", StringComparison.Ordinal)];
+                SlotFiles.Delete(Path.Combine(_dir, legacy));
             }
         }
     }
@@ -315,15 +329,15 @@ internal sealed class SensorSeriesRingStore : IDisposable
     }
 
     /// <summary>One series' two rings, unmapped when the owner and every in-flight query have let go.</summary>
-    private sealed class SeriesRings(RingFile second, RingFile minute, string secondPath, string minutePath, Func<bool> isOrphaned)
+    private sealed class SeriesRings(ISlotFile second, ISlotFile minute, string secondPath, string minutePath, Func<bool> isOrphaned)
     {
         private int _refs = 1;
         private volatile bool _deleteFiles;
 
-        public RingFile Second { get; } = second;
-        public RingFile Minute { get; } = minute;
+        public ISlotFile Second { get; } = second;
+        public ISlotFile Minute { get; } = minute;
 
-        public void Deconstruct(out RingFile secondRing, out RingFile minuteRing)
+        public void Deconstruct(out ISlotFile secondRing, out ISlotFile minuteRing)
         {
             secondRing = Second;
             minuteRing = Minute;
@@ -377,8 +391,8 @@ internal sealed class SensorSeriesRingStore : IDisposable
             // A series recreated under the same id since the delete owns those paths now.
             if (isOrphaned())
             {
-                TryDelete(secondPath);
-                TryDelete(minutePath);
+                SlotFiles.Delete(secondPath);
+                SlotFiles.Delete(minutePath);
             }
         }
     }

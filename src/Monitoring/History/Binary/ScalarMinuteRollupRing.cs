@@ -65,11 +65,11 @@ internal sealed class ScalarMinuteRollupRing : IDisposable
     private const int DiskWriteMaxOffset = DiskWriteCntOffset + sizeof(int);
     internal const int BodyLength = DiskWriteMaxOffset + sizeof(long);
 
-    private readonly RingFile _ring;
+    private readonly ISlotFile _ring;
 
     public ScalarMinuteRollupRing(string path, long minuteCapacity, long initialPruneFloorSec)
     {
-        _ring = RingFile.CreateOrOpen(path, minuteCapacity, BodyLength, MinuteTier.ToPruneFloorIndex(initialPruneFloorSec));
+        _ring = SlotFiles.Open(path, BodyLength, "iihiihqiqqiqiihqiqqiq", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(initialPruneFloorSec));
     }
 
     public bool RaisePruneFloor(long cutoffSec)

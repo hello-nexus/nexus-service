@@ -21,7 +21,10 @@ namespace Nexus.Service.Monitoring.History.Binary;
 /// </summary>
 internal static class RingFileScan
 {
-    public static List<(long Key, byte[] Body)> Enumerate(RingFile ring, long fromKey, long toKey)
+    public static List<(long Key, byte[] Body)> Enumerate(ISlotFile ring, long fromKey, long toKey) =>
+        ring.Enumerate(fromKey, toKey);
+
+    internal static List<(long Key, byte[] Body)> EnumerateRing(RingFile ring, long fromKey, long toKey)
     {
         var result = new List<(long Key, byte[] Body)>();
         if (toKey < fromKey)

@@ -10,9 +10,29 @@ namespace Nexus.Service.Monitoring.History;
 /// </summary>
 public static class MetricsHistory
 {
-    /// <summary>Days of 1Hz metric_seconds/gpu_seconds/fan_seconds rows kept
-    /// in metrics.db before pruning.</summary>
-    public const int RetentionDays = 7;
+    /// <summary>History retention choices offered in Settings, in days.</summary>
+    public static readonly IReadOnlyList<int> RetentionChoicesDays = new[] { 7, 30, 90, 182, 365 };
+
+    public const int DefaultRetentionDays = 90;
+
+    /// <summary>Source of the user's retention setting; set once at startup.</summary>
+    public static System.Func<int>? RetentionProvider { get; set; }
+
+    /// <summary>Days of history every 1 s series, rollup and per-app tier keeps; always one of RetentionChoicesDays.</summary>
+    public static int RetentionDays => NormalizeRetentionDays(RetentionProvider?.Invoke() ?? DefaultRetentionDays);
+
+    /// <summary>Maps any stored value onto a valid choice; unknown values fall back to the default.</summary>
+    public static int NormalizeRetentionDays(int days)
+    {
+        foreach (var choice in RetentionChoicesDays)
+        {
+            if (choice == days)
+            {
+                return days;
+            }
+        }
+        return DefaultRetentionDays;
+    }
 
     /// <summary>Days of temp_buckets rollup rows (cpu/gpu/storage/ram
     /// temperature, one row per component per bucket) kept before pruning.

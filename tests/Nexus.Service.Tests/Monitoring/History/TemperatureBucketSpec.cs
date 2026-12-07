@@ -174,7 +174,7 @@ public abstract class TemperatureBucketSpec : IDisposable
             new MetricSample(ninetyOneDaysAgo, 10, null, null, null, 41, Array.Empty<GpuReading>(), Array.Empty<FanReading>()),
         }, null);
 
-        var sevenDayCutoff = nowSec - MetricsHistory.RetentionDays * 86_400L;
+        var sevenDayCutoff = nowSec - 7 * 86_400L;
         Store.Append(Array.Empty<MetricSample>(), pruneCutoffSec: sevenDayCutoff);
 
         // The 7-day tier has neither row left - both predate it.
@@ -230,5 +230,5 @@ public abstract class TemperatureBucketSpec : IDisposable
 public sealed class BinaryTemperatureBucketSpecTests : TemperatureBucketSpec
 {
     protected override IMetricsHistoryStore CreateStore(string dir) =>
-        new BinaryMetricsHistoryStore(dir);
+        new BinaryMetricsHistoryStore(dir, () => 7);
 }

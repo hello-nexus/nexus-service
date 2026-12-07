@@ -564,6 +564,8 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Monitoring.History.MetricsSampleBuffer>();
         services.AddSingleton<Nexus.Service.Monitoring.History.IMetricsHistoryStore>(sp =>
         {
+            var retentionConfig = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            Nexus.Service.Monitoring.History.MetricsHistory.RetentionProvider = () => retentionConfig.Load().Monitoring.HistoryRetentionDays;
             try
             {
                 var store = new Nexus.Service.Monitoring.History.Binary.BinaryMetricsHistoryStore();

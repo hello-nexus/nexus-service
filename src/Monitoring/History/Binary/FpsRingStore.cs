@@ -17,12 +17,12 @@ internal sealed class FpsRingStore : IDisposable
     private const int BodyLength = sizeof(short);
     private const short NullFps = short.MinValue;
 
-    private readonly RingFile _ring;
+    private readonly ISlotFile _ring;
     private readonly object _writeLock = new();
 
     public FpsRingStore(string path, long capacity, long initialPruneFloorSec)
     {
-        _ring = RingFile.CreateOrOpen(path, capacity, BodyLength, initialPruneFloorSec);
+        _ring = SlotFiles.Open(path, BodyLength, "h", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, initialPruneFloorSec);
     }
 
     public long PruneFloorSec => _ring.PruneFloorSec;
@@ -59,41 +59,11 @@ internal sealed class FpsRingStore : IDisposable
             return result;
         }
 
-        Span<byte> body = stackalloc byte[BodyLength];
-        if (RangeExceedsCapacity(fromSec, toSec, _ring.Capacity))
+        foreach (var (ts, body) in RingFileScan.Enumerate(_ring, fromSec, toSec))
         {
-            for (long index = 0; index < _ring.Capacity; index++)
-            {
-                if (_ring.TryReadSlotAtIndex(index, body, out var ts) && ts >= fromSec && ts <= toSec)
-                {
-                    result.Add((ts, Unscale(BinaryPrimitives.ReadInt16LittleEndian(body))));
-                }
-            }
-            result.Sort((a, b) => a.Item1.CompareTo(b.Item1));
-        }
-        else
-        {
-            for (var ts = fromSec; ts <= toSec; ts++)
-            {
-                if (_ring.TryReadSlot(ts, body))
-                {
-                    result.Add((ts, Unscale(BinaryPrimitives.ReadInt16LittleEndian(body))));
-                }
-            }
+            result.Add((ts, Unscale(BinaryPrimitives.ReadInt16LittleEndian(body))));
         }
         return result;
-    }
-
-    private static bool RangeExceedsCapacity(long fromSec, long toSec, long capacity)
-    {
-        try
-        {
-            checked { return toSec - fromSec + 1 >= capacity; }
-        }
-        catch (OverflowException)
-        {
-            return true;
-        }
     }
 
     public IReadOnlyList<(long Slot, double? Avg, double? Max)> QueryDecimatedRaw(long fromSec, long toSec, int stepSeconds)
@@ -135,11 +105,11 @@ internal sealed class FpsMinuteRollupRing : IDisposable
     private const int MaxOffset = CntOffset + sizeof(int);
     private const int BodyLength = MaxOffset + sizeof(short);
 
-    private readonly RingFile _ring;
+    private readonly ISlotFile _ring;
 
     public FpsMinuteRollupRing(string path, long minuteCapacity, long initialPruneFloorSec)
     {
-        _ring = RingFile.CreateOrOpen(path, minuteCapacity, BodyLength, MinuteTier.ToPruneFloorIndex(initialPruneFloorSec));
+        _ring = SlotFiles.Open(path, BodyLength, "iih", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(initialPruneFloorSec));
     }
 
     public bool RaisePruneFloor(long cutoffSec)

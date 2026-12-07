@@ -64,8 +64,8 @@ public class FanRingStoreTests : IDisposable
         store.Append(new[] { FanSample(0, new FanReading("fan-0", "A", 1000, 40)) });
         store.Append(new[] { FanSample(0, new FanReading("fan-1", "B", 2000, 60)) });
 
-        Assert.True(File.Exists(Path.Combine(_dir, "0.ring")));
-        Assert.True(File.Exists(Path.Combine(_dir, "1.ring")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "0.ring.hist")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "1.ring.hist")));
 
         var readings = store.Query(0, 0)[0];
         Assert.Contains(readings, r => r.FanId == "fan-0" && r.Rpm == 1000);

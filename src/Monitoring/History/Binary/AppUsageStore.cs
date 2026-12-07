@@ -98,6 +98,7 @@ internal sealed class AppUsageStore : IDisposable
     {
         public SegmentWriter(AppLocalIdMap idMap) { IdMap = idMap; }
         public AppLocalIdMap IdMap { get; }
+        public AppTickCodec.State Codec { get; } = new();
         // Byte length verified clean (every record through it passes its
         // bounds/Crc check); negative until validated.
         public long CleanLength { get; set; } = -1;
@@ -130,6 +131,92 @@ internal sealed class AppUsageStore : IDisposable
         foreach (var name in KindDirNames)
         {
             Directory.CreateDirectory(Path.Combine(dir, name));
+        }
+        foreach (var kind in AllKinds)
+        {
+            foreach (var file in Directory.GetFiles(KindDir(kind), "*.seg"))
+            {
+                ConvertLegacySegment(file, FormatOf(kind));
+            }
+        }
+    }
+
+    // Rewrites an uncompressed day segment in the compressed format through a temp file and rename; a crash leaves one complete version.
+    private static void ConvertLegacySegment(string segPath, SegmentFormat format)
+    {
+        byte[] bytes;
+        try
+        {
+            bytes = File.ReadAllBytes(segPath);
+        }
+        catch (IOException)
+        {
+            return;
+        }
+        if (bytes.Length == 0 || AppTickCodec.HasMagic(bytes))
+        {
+            return;
+        }
+        var recordWidth = RecordWidthOf(format);
+        var output = new List<byte>(bytes.Length / 3 + AppTickCodec.MagicBytes);
+        Span<byte> magic = stackalloc byte[AppTickCodec.MagicBytes];
+        AppTickCodec.WriteMagic(magic);
+        output.AddRange(magic.ToArray());
+        var state = new AppTickCodec.State();
+        var entries = new List<AppTickEntry>();
+        var cursor = new SegmentCursor(bytes, recordWidth);
+        while (cursor.MoveNext())
+        {
+            entries.Clear();
+            for (var i = 0; i < cursor.Count; i++)
+            {
+                entries.Add(ReadFixedEntry(cursor.Entries.Slice(i * recordWidth, recordWidth), format));
+            }
+            state.Encode(output, format is SegmentFormat.Gpu or SegmentFormat.Vram, format == SegmentFormat.Gpu, cursor.Ts, entries);
+        }
+        var tmp = segPath + ".tmp";
+        using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+        {
+            fs.Write(CollectionsMarshal.AsSpan(output));
+            fs.Flush(flushToDisk: true);
+        }
+        File.Move(tmp, segPath, overwrite: true);
+    }
+
+    private static AppTickEntry ReadFixedEntry(ReadOnlySpan<byte> e, SegmentFormat format)
+    {
+        var localId = BinaryPrimitives.ReadUInt16LittleEndian(e);
+        return format switch
+        {
+            SegmentFormat.Simple => new AppTickEntry(localId, 0, BinaryPrimitives.ReadInt32LittleEndian(e[2..]), 0),
+            SegmentFormat.Gpu => new AppTickEntry(localId, BinaryPrimitives.ReadUInt16LittleEndian(e[2..]),
+                BinaryPrimitives.ReadInt16LittleEndian(e[4..]), BinaryPrimitives.ReadInt32LittleEndian(e[6..])),
+            SegmentFormat.Vram => new AppTickEntry(localId, BinaryPrimitives.ReadUInt16LittleEndian(e[2..]),
+                BinaryPrimitives.ReadInt32LittleEndian(e[4..]), 0),
+            _ => new AppTickEntry(localId, 0, BinaryPrimitives.ReadInt64LittleEndian(e[2..]), 0),
+        };
+    }
+
+    private static void WriteFixedEntry(Span<byte> entry, SegmentFormat format, AppTickEntry e)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(entry, e.LocalId);
+        switch (format)
+        {
+            case SegmentFormat.Simple:
+                BinaryPrimitives.WriteInt32LittleEndian(entry[2..], (int)e.Value);
+                break;
+            case SegmentFormat.Gpu:
+                BinaryPrimitives.WriteUInt16LittleEndian(entry[2..], e.GpuIndex);
+                BinaryPrimitives.WriteInt16LittleEndian(entry[4..], (short)e.Value);
+                BinaryPrimitives.WriteInt32LittleEndian(entry[6..], e.Vram);
+                break;
+            case SegmentFormat.Vram:
+                BinaryPrimitives.WriteUInt16LittleEndian(entry[2..], e.GpuIndex);
+                BinaryPrimitives.WriteInt32LittleEndian(entry[4..], (int)e.Value);
+                break;
+            default:
+                BinaryPrimitives.WriteInt64LittleEndian(entry[2..], e.Value);
+                break;
         }
     }
 
@@ -360,79 +447,47 @@ internal sealed class AppUsageStore : IDisposable
         // segment record pointing past the map).
         writer.IdMap.Flush();
 
-        var buffer = ArrayPool<byte>.Shared.Rent(totalBytes);
-        try
+        var segPath = SegPath(kind, day);
+        using var fs = new FileStream(segPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+        if (fs.Length != writer.CleanLength)
         {
-            var pos = 0;
-            foreach (var (ts, apps) in resolvedTicks)
+            // Unvalidated, or changed underneath the writer: a torn trailing
+            // record must go before new records land after it, and the next
+            // record must be a keyframe since the delta state is unknown.
+            var clean = ComputeCleanLength(fs, format);
+            if (clean != fs.Length)
             {
-                pos += EncodeTick(buffer.AsSpan(pos), format, ts, apps);
+                fs.SetLength(clean);
             }
-
-            var segPath = SegPath(kind, day);
-            using var fs = new FileStream(segPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
-            if (fs.Length != writer.CleanLength)
-            {
-                // Unvalidated, or changed underneath the writer: a torn
-                // trailing record must go before new records land after it.
-                var clean = ComputeCleanLength(fs, recordWidth);
-                if (clean != fs.Length)
-                {
-                    fs.SetLength(clean);
-                }
-                writer.CleanLength = clean;
-            }
-            fs.Seek(0, SeekOrigin.End);
-            fs.Write(buffer, 0, pos);
-            fs.Flush(flushToDisk: true);
-            writer.CleanLength = fs.Length;
+            writer.CleanLength = clean;
+            writer.Codec.ForceKeyframe();
         }
-        finally
+        var output = new List<byte>(totalBytes / 3 + AppTickCodec.MagicBytes);
+        if (writer.CleanLength == 0)
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            Span<byte> magic = stackalloc byte[AppTickCodec.MagicBytes];
+            AppTickCodec.WriteMagic(magic);
+            output.AddRange(magic.ToArray());
         }
-    }
-
-    private static int EncodeTick(Span<byte> buf, SegmentFormat format, long ts, List<PendingEntry> apps)
-    {
-        var recordWidth = RecordWidthOf(format);
-        var bodyLength = TickHeaderBytes + apps.Count * recordWidth;
-        BinaryPrimitives.WriteInt64LittleEndian(buf, ts);
-        BinaryPrimitives.WriteUInt16LittleEndian(buf[8..], (ushort)apps.Count);
-
-        var pos = TickHeaderBytes;
-        foreach (var e in apps)
+        var entries = new List<AppTickEntry>();
+        foreach (var (ts, apps) in resolvedTicks)
         {
-            var entry = buf.Slice(pos, recordWidth);
-            BinaryPrimitives.WriteUInt16LittleEndian(entry, e.LocalId);
-            switch (format)
+            entries.Clear();
+            foreach (var e in apps)
             {
-                case SegmentFormat.Simple:
-                    BinaryPrimitives.WriteInt32LittleEndian(entry[2..], (int)e.Value);
-                    break;
-                case SegmentFormat.Gpu:
-                    BinaryPrimitives.WriteUInt16LittleEndian(entry[2..], e.GpuIndex);
-                    BinaryPrimitives.WriteInt16LittleEndian(entry[4..], (short)e.Value);
-                    BinaryPrimitives.WriteInt32LittleEndian(entry[6..], e.Vram);
-                    break;
-                case SegmentFormat.Vram:
-                    BinaryPrimitives.WriteUInt16LittleEndian(entry[2..], e.GpuIndex);
-                    BinaryPrimitives.WriteInt32LittleEndian(entry[4..], (int)e.Value);
-                    break;
-                default:
-                    BinaryPrimitives.WriteInt64LittleEndian(entry[2..], e.Value);
-                    break;
+                entries.Add(new AppTickEntry(e.LocalId, e.GpuIndex, e.Value, e.Vram));
             }
-            pos += recordWidth;
+            writer.Codec.Encode(output, format is SegmentFormat.Gpu or SegmentFormat.Vram, format == SegmentFormat.Gpu, ts, entries);
         }
-
-        BinaryPrimitives.WriteUInt32LittleEndian(buf[bodyLength..], Crc32.Compute(buf[..bodyLength]));
-        return bodyLength + TickCrcBytes;
+        fs.Seek(0, SeekOrigin.End);
+        fs.Write(CollectionsMarshal.AsSpan(output));
+        fs.Flush(flushToDisk: true);
+        writer.CleanLength = fs.Length;
     }
 
     // Reads the whole open segment and returns the byte length through the
     // last record that passes its bounds/Crc check.
-    private static long ComputeCleanLength(FileStream fs, int recordWidth)
+    private static long ComputeCleanLength(FileStream fs, SegmentFormat format)
     {
         var length = checked((int)fs.Length);
         if (length == 0)
@@ -444,11 +499,19 @@ internal sealed class AppUsageStore : IDisposable
         {
             fs.Seek(0, SeekOrigin.Begin);
             var read = ReadFully(fs, buffer, length);
-            var cursor = new SegmentCursor(buffer.AsSpan(0, read), recordWidth);
-            while (cursor.MoveNext())
+            var bytes = buffer.AsSpan(0, read);
+            if (!AppTickCodec.HasMagic(bytes))
+            {
+                // Only a torn magic header reaches here (legacy files are converted at open); nothing after it is readable.
+                return 0;
+            }
+            var state = new AppTickCodec.State();
+            var entries = new List<AppTickEntry>();
+            var pos = AppTickCodec.MagicBytes;
+            while (state.TryDecode(bytes, ref pos, format is SegmentFormat.Gpu or SegmentFormat.Vram, format == SegmentFormat.Gpu, out _, entries))
             {
             }
-            return cursor.Position;
+            return pos;
         }
         finally
         {
@@ -733,14 +796,42 @@ internal sealed class AppUsageStore : IDisposable
             }
 
             var context = new DayContext(format, recordWidth, idMap);
-            var cursor = new SegmentCursor(buffer.AsSpan(0, length), recordWidth);
-            while (cursor.MoveNext())
+            var bytes = buffer.AsSpan(0, length);
+            if (!AppTickCodec.HasMagic(bytes))
             {
-                if (cursor.Ts < fromSec || cursor.Ts > toSec)
+                var cursor = new SegmentCursor(bytes, recordWidth);
+                while (cursor.MoveNext())
+                {
+                    if (cursor.Ts < fromSec || cursor.Ts > toSec)
+                    {
+                        continue;
+                    }
+                    visitor.OnTick(in context, cursor.Ts, cursor.Entries, cursor.Count);
+                }
+                return;
+            }
+            var state = new AppTickCodec.State();
+            var entries = new List<AppTickEntry>();
+            var scratch = Array.Empty<byte>();
+            var pos = AppTickCodec.MagicBytes;
+            var hasGpu = format is SegmentFormat.Gpu or SegmentFormat.Vram;
+            var hasVram = format == SegmentFormat.Gpu;
+            while (state.TryDecode(bytes, ref pos, hasGpu, hasVram, out var ts, entries))
+            {
+                if (ts < fromSec || ts > toSec)
                 {
                     continue;
                 }
-                visitor.OnTick(in context, cursor.Ts, cursor.Entries, cursor.Count);
+                var needed = entries.Count * recordWidth;
+                if (scratch.Length < needed)
+                {
+                    scratch = new byte[Math.Max(needed, scratch.Length * 2)];
+                }
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    WriteFixedEntry(scratch.AsSpan(i * recordWidth, recordWidth), format, entries[i]);
+                }
+                visitor.OnTick(in context, ts, scratch.AsSpan(0, needed), entries.Count);
             }
         }
         catch (IOException)
