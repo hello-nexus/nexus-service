@@ -520,14 +520,35 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
 
     private async Task DispatchDeviceSettingAsync(DeckNexusAction na, CancellationToken ct)
     {
-        if (_deviceSettings is null)
+        var result = await ExecuteNexusWithResultAsync(na, ct).ConfigureAwait(false);
+        if (result.Error is not null)
         {
-            return;
+            ServiceLog.Warn($"[streamdeck] device setting {na.DeviceId}/{na.SettingId}: {result.Error}");
         }
-        var error = await DeckDeviceSetting.RunAsync(_deviceSettings, na, ct).ConfigureAwait(false);
-        if (error is not null)
+    }
+
+    /// <summary>
+    /// Runs a device setting or Tryx source press and reports how it ended, for the dashboard route that has to
+    /// answer the caller. The physical key and panel dispatch path use the same call and only log the failure.
+    /// </summary>
+    internal async Task<DeckDeviceSettingResult> ExecuteNexusWithResultAsync(DeckNexusAction na, CancellationToken ct)
+    {
+        switch (na.Op)
         {
-            ServiceLog.Warn($"[streamdeck] device setting {na.DeviceId}/{na.SettingId}: {error}");
+            case "deviceSetting":
+                return _deviceSettings is null
+                    ? new(DeckDeviceSettingFailure.Unavailable, "Device settings are not available.")
+                    : await DeckDeviceSetting.RunWithResultAsync(_deviceSettings, na, ct).ConfigureAwait(false);
+            case "tryxSource":
+                if (_tryx is not { IsConnected: true })
+                {
+                    return new(DeckDeviceSettingFailure.Unavailable, "No Tryx Panorama is connected.");
+                }
+                return _tryx.ApplyDeckSource(na.Mode, na.Item)
+                    ? new(DeckDeviceSettingFailure.None, null)
+                    : new(DeckDeviceSettingFailure.WriteFailed, "The panel did not switch source: the library is empty or the panel refused it.");
+            default:
+                return new(DeckDeviceSettingFailure.Rejected, "op not supported here");
         }
     }
 

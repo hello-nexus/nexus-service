@@ -27,6 +27,7 @@ public class DeviceSettingsRoutesTests
     {
         public string Family => "fake";
         public bool OwnsThrows { get; set; }
+        public string? ApplyFailure { get; set; }
         public bool ScreenOn { get; set; } = true;
         public int Brightness { get; set; } = 40;
         public List<string> Applied { get; } = new();
@@ -50,6 +51,7 @@ public class DeviceSettingsRoutesTests
 
         public Task<string?> ApplyAsync(string deviceId, string field, string value, CancellationToken ct)
         {
+            if (ApplyFailure is not null) return Task.FromResult<string?>(ApplyFailure);
             Applied.Add($"{field}={value}");
             if (field == "screen") ScreenOn = value == "true";
             if (field == "brightness") Brightness = int.Parse(value);
@@ -184,22 +186,44 @@ public class DeviceSettingsRoutesTests
         }
     }
 
-    [Fact]
-    public async Task Deck_nexus_action_is_a_no_op_for_a_missing_device_and_refuses_other_ops()
+    [Theory]
+    [InlineData("""{"op":"deviceSetting","deviceId":"missing","settingId":"screen","mode":"toggle"}""", HttpStatusCode.NotFound)]
+    [InlineData("""{"op":"deviceSetting","deviceId":"dev-1","settingId":"nope","mode":"toggle"}""", HttpStatusCode.NotFound)]
+    [InlineData("""{"op":"deviceSetting","deviceId":"dev-1","settingId":"brightness","mode":"set"}""", HttpStatusCode.BadRequest)]
+    [InlineData("""{"op":"deviceSetting"}""", HttpStatusCode.NotFound)]
+    [InlineData("""{"op":"tryxSource","mode":"gallery"}""", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("""{"op":"lightingPreset"}""", HttpStatusCode.BadRequest)]
+    [InlineData("""{"op":"y70Power"}""", HttpStatusCode.BadRequest)]
+    [InlineData("""{"op":""}""", HttpStatusCode.BadRequest)]
+    public async Task Deck_nexus_action_answers_a_press_that_wrote_nothing_with_the_matching_status(string body, HttpStatusCode expected)
     {
         var (factory, client) = Boot();
         using (factory)
         {
-            var gone = await client.PostAsync("/deck/nexus-action", Json(
-                """{"op":"deviceSetting","deviceId":"missing","settingId":"screen","mode":"toggle"}"""));
-            Assert.Equal(HttpStatusCode.OK, gone.StatusCode);
+            var res = await client.PostAsync("/deck/nexus-action", Json(body));
+            Assert.Equal(expected, res.StatusCode);
+            Assert.Contains("\"error\":true", await res.Content.ReadAsStringAsync());
             Assert.Empty(_adapter.Applied);
+        }
+    }
 
-            foreach (var op in new[] { "lightingPreset", "y70Power", "toggleWindow", "" })
-            {
-                var res = await client.PostAsync("/deck/nexus-action", Json($$"""{"op":"{{op}}"}"""));
-                Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
-            }
+    [Fact]
+    public async Task Deck_nexus_action_reports_a_device_that_could_not_be_checked_as_503_and_a_refused_write_as_502()
+    {
+        var (factory, client) = Boot();
+        using (factory)
+        {
+            _adapter.OwnsThrows = true;
+            var unavailable = await client.PostAsync("/deck/nexus-action", Json(
+                """{"op":"deviceSetting","deviceId":"dev-1","settingId":"screen","mode":"toggle"}"""));
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, unavailable.StatusCode);
+
+            _adapter.OwnsThrows = false;
+            _adapter.ApplyFailure = "device busy";
+            var refused = await client.PostAsync("/deck/nexus-action", Json(
+                """{"op":"deviceSetting","deviceId":"dev-1","settingId":"screen","mode":"toggle"}"""));
+            Assert.Equal(HttpStatusCode.BadGateway, refused.StatusCode);
+            Assert.Contains("device busy", await refused.Content.ReadAsStringAsync());
         }
     }
 }

@@ -161,6 +161,24 @@ public sealed class DeckDeviceSettingTests : IDisposable
     }
 
     [Fact]
+    public async Task Unknown_devices_and_fields_never_add_a_gate()
+    {
+        var a = new StatefulAdapter();
+        for (var i = 0; i < 20; i++)
+        {
+            await Run(a, new DeckNexusAction { Op = "deviceSetting", DeviceId = $"ghost-{i}", SettingId = "screen", Mode = "toggle" });
+            await Run(a, new DeckNexusAction { Op = "deviceSetting", DeviceId = "dev-1", SettingId = $"ghost-{i}", Mode = "toggle" });
+        }
+        for (var i = 0; i < 20; i++)
+        {
+            Assert.False(DeckDeviceSetting.HasGate($"ghost-{i}", "screen"));
+            Assert.False(DeckDeviceSetting.HasGate("dev-1", $"ghost-{i}"));
+        }
+        Assert.Null(await Run(a, Act("toggle", "screen")));
+        Assert.True(DeckDeviceSetting.HasGate("dev-1", "screen"));
+    }
+
+    [Fact]
     public async Task A_missing_device_or_field_is_a_returned_error_not_a_throw()
     {
         var a = new StatefulAdapter { Present = false };
@@ -195,8 +213,9 @@ public sealed class DeckDeviceSettingTests : IDisposable
             Pages = { new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "nexus", NexusAction = Act("toggle", "screen") } } } } },
         };
         Assert.Single(DeckLayoutPolicy.PrivilegedActions(config));
+        // The Tryx source key only selects media, so a panel session may author it; dispatch is execution, not authoring.
         config.Pages[0].Slots[0].Action!.NexusAction = new DeckNexusAction { Op = "tryxSource", Mode = "gallery" };
-        Assert.Single(DeckLayoutPolicy.PrivilegedActions(config));
+        Assert.Empty(DeckLayoutPolicy.PrivilegedActions(config));
         config.Pages[0].Slots[0].Action!.NexusAction = new DeckNexusAction { Op = "lightingPreset", PresetId = "p" };
         Assert.Empty(DeckLayoutPolicy.PrivilegedActions(config));
     }
