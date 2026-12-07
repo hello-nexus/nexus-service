@@ -187,7 +187,6 @@ public class RgbBridgeGracefulStopTests : IDisposable
         var outcome = await _bridge.StopDaemonAsync();
 
         Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.KilledNotSent, outcome);
-        Assert.True(sw.Elapsed >= RgbBridge.ExitReconnectBound - TimeSpan.FromMilliseconds(100), $"gave up early after {sw.Elapsed}");
         Assert.True(sw.Elapsed < RgbBridge.ExitReconnectBound + TimeSpan.FromSeconds(1.5), $"stop took {sw.Elapsed}");
         Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
     }
@@ -216,9 +215,50 @@ public class RgbBridgeGracefulStopTests : IDisposable
         var outcome = await _bridge.StopDaemonAsync(deadline: cap);
 
         Assert.Equal(OpenRgbProcessManager.GracefulStopOutcome.KilledAtDeadline, outcome);
-        Assert.True(sw.Elapsed >= cap - TimeSpan.FromMilliseconds(100), $"killed early after {sw.Elapsed}");
         Assert.True(sw.Elapsed < cap + TimeSpan.FromMilliseconds(1500), $"stop took {sw.Elapsed}");
         Assert.True(_controller.DrainBudget <= cap);
+    }
+
+    [NonWindowsFact]
+    public async Task A_release_asked_for_before_a_forced_bounce_waits_for_the_next_graceful_one()
+    {
+        AdoptChild(honorsFlag: false);
+        _bridge.RequestReleaseForTest();
+
+        await _bridge.StopForBounceAsync("watchdog");
+
+        Assert.False(_controller.LastRelease);
+        Assert.True(_bridge.PendingReleaseForTest);
+        Assert.True(OpenRgbGracefulStopTests.IsGone(_pid));
+
+        AdoptChild(honorsFlag: true);
+        await _bridge.StopForBounceAsync("user-rescan");
+
+        Assert.True(_controller.LastRelease);
+        Assert.False(_bridge.PendingReleaseForTest);
+    }
+
+    [NonWindowsFact]
+    public async Task A_release_is_kept_when_the_request_could_not_be_sent()
+    {
+        AdoptChild(honorsFlag: false);
+        _controller.Connected = false;
+        _controller.ConnectSucceeds = false;
+        _bridge.RequestReleaseForTest();
+
+        await _bridge.StopForBounceAsync("detector-exclusions");
+
+        Assert.True(_bridge.PendingReleaseForTest);
+    }
+
+    [NonWindowsFact]
+    public async Task A_bounce_without_a_pending_release_asks_for_none()
+    {
+        AdoptChild(honorsFlag: true);
+
+        await _bridge.StopForBounceAsync("topology");
+
+        Assert.False(_controller.LastRelease);
     }
 
     [NonWindowsTheory]

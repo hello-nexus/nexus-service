@@ -169,7 +169,9 @@ public sealed class RgbBridge : IDisposable
     // A re-detect asked for while a pass was running, which a rescan would skip; replayed on COMPLETE. Guarded by _lock.
     private string? _deferredRedetectReason;
     private bool _deferredDetectorsChanged;
-    private bool _deferredRedetectRelease;
+    // A release asked for by a device leaving Nexus control. Sticky: it survives a re-detect that is skipped or
+    // deferred and a bounce that lands first, and clears only when a stop that carried it was sent or a rescan took it.
+    private int _pendingRelease;
     // Completed and replaced on every committed list, so a USB arrival can wait for the device to show up.
     private TaskCompletionSource _listCommitted = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _refreshPending;           // 0 = idle, 1 = refresh scheduled/running
@@ -1285,6 +1287,10 @@ public sealed class RgbBridge : IDisposable
     /// </summary>
     private void Redetect(string reason, bool detectorsChanged, bool release = false)
     {
+        if (release)
+        {
+            Volatile.Write(ref _pendingRelease, 1);
+        }
         if (RefuseRestartDuringShutdown(reason))
         {
             return;
@@ -1316,7 +1322,6 @@ public sealed class RgbBridge : IDisposable
             {
                 _deferredRedetectReason = reason;
                 _deferredDetectorsChanged |= detectorsChanged;
-                _deferredRedetectRelease |= release;
             }
             ServiceLog.Info($"[rgb-bridge] re-detect ({reason}) deferred until the running detection completes");
             return;
@@ -1347,7 +1352,12 @@ public sealed class RgbBridge : IDisposable
                         return;
                     }
                 }
-                if (!await _controller.RescanAsync().ConfigureAwait(false))
+                if (await _controller.RescanAsync().ConfigureAwait(false))
+                {
+                    // The daemon closes every controller on a rescan, which hands them back.
+                    Volatile.Write(ref _pendingRelease, 0);
+                }
+                else
                 {
                     ServiceLog.Warn($"[rgb-bridge] re-detect ({reason}): rescan refused, restarting the daemon");
                     BounceSubprocess(reason, release);
@@ -1463,15 +1473,12 @@ public sealed class RgbBridge : IDisposable
         DisarmSettleStall();
         string? deferred;
         bool deferredDetectors;
-        bool deferredRelease;
         lock (_lock)
         {
             deferred = _deferredRedetectReason;
             deferredDetectors = _deferredDetectorsChanged;
-            deferredRelease = _deferredRedetectRelease;
             _deferredRedetectReason = null;
             _deferredDetectorsChanged = false;
-            _deferredRedetectRelease = false;
         }
         if (!IsActive)
         {
@@ -1479,7 +1486,7 @@ public sealed class RgbBridge : IDisposable
         }
         if (deferred is not null && !OsShuttingDown())
         {
-            Redetect(deferred, deferredDetectors, deferredRelease);
+            Redetect(deferred, deferredDetectors);
             return;
         }
         ScheduleRefresh();
@@ -1509,6 +1516,10 @@ public sealed class RgbBridge : IDisposable
 
     private void BounceSubprocess(string reason, bool release = false)
     {
+        if (release)
+        {
+            Volatile.Write(ref _pendingRelease, 1);
+        }
         if (RefuseRestartDuringShutdown(reason))
         {
             return;
@@ -1569,7 +1580,7 @@ public sealed class RgbBridge : IDisposable
         _ = Task.Run(async () =>
         {
             // A daemon that is wedged, or whose devices just re-enumerated after sleep, has no writes worth waiting for.
-            await StopDaemonAsync(graceful: reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume"), release: release).ConfigureAwait(false);
+            await StopForBounceAsync(reason).ConfigureAwait(false);
             // Failures counted against the old daemon (a reconnect during its exit, a refused write) say nothing about the new one.
             Interlocked.Exchange(ref _daemonFailures, 0);
             try
@@ -1589,12 +1600,31 @@ public sealed class RgbBridge : IDisposable
             {
                 _deferredRedetectReason = null;
                 _deferredDetectorsChanged = false;
-                _deferredRedetectRelease = false;
             }
             ServiceLog.Info($"[rgb-bridge] bounce ({reason}): daemon restarted, reconnecting");
             await EnsureConnectedAsync().ConfigureAwait(false);
         });
     }
+
+    /// <summary>
+    /// The daemon stop of a bounce. A forced stop (wedged daemon, resume) cannot ask for anything and leaves a pending
+    /// release for the next stop that can; a graceful one carries it, and it is spent once the request reached the daemon.
+    /// </summary>
+    internal async Task StopForBounceAsync(string reason)
+    {
+        var graceful = reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume");
+        var carry = graceful && Volatile.Read(ref _pendingRelease) != 0;
+        var outcome = await StopDaemonAsync(graceful, release: carry).ConfigureAwait(false);
+        if (carry && outcome is OpenRgbProcessManager.GracefulStopOutcome.Exited or OpenRgbProcessManager.GracefulStopOutcome.KilledAtDeadline)
+        {
+            Volatile.Write(ref _pendingRelease, 0);
+        }
+    }
+
+    /// <summary>Test seam: ask for a release the way a device leaving Nexus control does.</summary>
+    internal void RequestReleaseForTest() => Volatile.Write(ref _pendingRelease, 1);
+
+    internal bool PendingReleaseForTest => Volatile.Read(ref _pendingRelease) != 0;
 
     /// <summary>One connect/refresh failure; past the threshold and outside the floor and per-window cap, bounces the daemon.</summary>
     private void RecordDaemonFailure(string what, string detail)
@@ -3485,19 +3515,16 @@ public sealed class RgbBridge : IDisposable
         // A COMPLETE can be missed (session dropped mid-pass, or connected after it).
         string? deferred;
         bool deferredDetectors;
-        bool deferredRelease;
         lock (_lock)
         {
             deferred = _deferredRedetectReason;
             deferredDetectors = _deferredDetectorsChanged;
-            deferredRelease = _deferredRedetectRelease;
             _deferredRedetectReason = null;
             _deferredDetectorsChanged = false;
-            _deferredRedetectRelease = false;
         }
         if (deferred is not null && !OsShuttingDown())
         {
-            Redetect(deferred, deferredDetectors, deferredRelease);
+            Redetect(deferred, deferredDetectors);
             return;
         }
         // A full fetch holds the socket for one request per controller; waiting

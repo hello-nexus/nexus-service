@@ -896,6 +896,8 @@ if (!testHost)
     Nexus.Service.Lifecycle.BootTimer.Mark("after PanelOverlayHostLauncher.CleanupOrphans");
     Nexus.Service.Lighting.Rgb.OpenRgbProcessManager.CleanupOrphans();
     Nexus.Service.Lifecycle.BootTimer.Mark("after OpenRgbProcessManager.CleanupOrphans");
+    // An uninstall that kept the data leaves its release marker behind; it must never reach a later stop.
+    Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.Discard();
 
     // Lock the SDK-app roots so a non-admin user can't plant a widget the
     // service serves (prod / LocalSystem only; no-op for an interactive dev run).
@@ -1129,7 +1131,7 @@ static void FastServiceShutdown(WebApplication app)
                         ? Nexus.Service.Lifecycle.HostShutdown.OsShutdownTeardownBudget
                         : Nexus.Service.Lifecycle.HostShutdown.FastTeardownBudget;
                     var deadline = Nexus.Service.Lighting.Rgb.DaemonStopBudget.Deadline(cap, sw.Elapsed, Nexus.Service.Lighting.Rgb.RgbBridge.DaemonExitDeadline);
-                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
+                    await rgb.StopDaemonAsync(graceful: deadline is not null, deadline: deadline, release: deadline is not null && Nexus.Service.Lighting.Rgb.DaemonReleaseMarker.TryConsume()).ConfigureAwait(false);
                 }
             }
             catch { }

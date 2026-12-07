@@ -361,13 +361,21 @@ public class OpenRgbControllerTimeoutTests
         await using var daemon = new FakeDaemon(answerHandshake: true, answerRequests: true);
         await using var controller = new OpenRgbController(port: daemon.Port);
         var announced = 0;
-        controller.DeviceListChanged += () => Interlocked.Increment(ref announced);
+        var announcedByConnect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        controller.DeviceListChanged += () =>
+        {
+            Interlocked.Increment(ref announced);
+            announcedByConnect.TrySetResult();
+        };
 
         Assert.True(await controller.ReconnectForExitAsync());
-        await Task.Delay(200);
-
         Assert.True(controller.IsConnected);
-        Assert.Equal(0, announced);
+
+        // Events leave in order on one queue: once the announcing connect's event has arrived, a reconnect-for-exit event would already have.
+        await controller.DisconnectAsync();
+        Assert.True(await controller.TryConnectAsync());
+        await announcedByConnect.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, announced);
     }
 
     [Fact]
