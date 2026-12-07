@@ -139,6 +139,9 @@ public class RyujinWhiteDisplayTests
         public byte[] Mode { get; set; } = { 0x14, 0x00, 0x00 };
         public bool AnswerMode { get; init; } = true;
         public bool RefuseSelect { get; init; }
+        public bool IgnoreModeChange { get; init; }
+        public int PlayListReplies { get; init; } = int.MaxValue;
+        private int _playLists;
         public List<int> ErasedSlots { get; } = new();
         private int _selected;
 
@@ -193,11 +196,17 @@ public class RyujinWhiteDisplayTests
                     Queue("EC 5C 00");
                     break;
                 case 0x51:
-                    Mode = new[] { report[2], report[3], report[4] };
+                    if (!IgnoreModeChange)
+                    {
+                        Mode = new[] { report[2], report[3], report[4] };
+                    }
                     Queue("EC 51 00");
                     break;
                 case 0x5D:
-                    Queue("EC 5D 00");
+                    if (_playLists++ < PlayListReplies)
+                    {
+                        Queue("EC 5D 00");
+                    }
                     break;
             }
             return true;
@@ -382,7 +391,7 @@ public class RyujinWhiteDisplayTests
 
         Assert.False(result.Ok);
         Assert.Contains("not ready", result.Message);
-        Assert.True(result.Erased);
+        Assert.False(result.Erased);
         Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 7201", "hid 7301", "hid 73FF" }, link.Events);
         Assert.Contains(log, l => l.Contains("EE 13 10 01") && l.Contains("last reports"));
     }
@@ -395,32 +404,42 @@ public class RyujinWhiteDisplayTests
         var result = Build(link, new List<string>()).Upload(Gif(5000), 1, 0, null, CancellationToken.None);
 
         Assert.True(result.Ok, result.Message);
-        Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 5D", "hid 51", "hid 7201", "hid 7301", "hid 7F02", "chunk", "chunk", "hid 73FF", "hid 7101", "hid F1" }, link.Events);
+        Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 5D", "hid 51", "hid D0", "hid 7201", "hid 7301", "hid 7F02", "chunk", "chunk", "hid 73FF", "hid 7101", "hid F1" }, link.Events);
         Assert.Equal(Report("EC 51 14 00"), link.HidWrites[4]);
         Assert.Equal(new[] { 1 }, link.ErasedSlots);
     }
 
     [Fact]
-    public void A_slot_that_is_not_on_screen_is_erased_without_touching_the_screen()
-    {
-        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x00 } };
-
-        Assert.True(Build(link, new List<string>()).Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
-
-        Assert.DoesNotContain("hid 51", link.Events);
-        Assert.Equal(new byte[] { 0x10, 0x01, 0x00 }, link.Mode);
-    }
-
-    [Fact]
-    public void A_mode_that_cannot_be_read_is_treated_as_possibly_playing_the_slot()
+    public void A_mode_that_cannot_be_read_is_not_assumed_safe_and_no_select_is_sent_when_the_switch_cannot_be_confirmed()
     {
         var link = new WhiteLink { AnswerMode = false, Mode = new byte[] { 0x10, 0x01, 0x01 } };
 
         var result = Build(link, new List<string>()).Upload(Gif(5000), 1, 0, null, CancellationToken.None);
 
-        Assert.True(result.Ok, result.Message);
+        Assert.False(result.Ok);
+        Assert.False(result.Erased);
         Assert.Contains("hid 51", link.Events);
+        Assert.DoesNotContain("hid 72", link.Events.Select(e => e.Length > 6 ? e[..6] : e));
+        Assert.Empty(link.ErasedSlots);
     }
+
+    [Fact]
+    public void A_failed_upload_after_an_unreadable_mode_says_the_mode_was_unknown()
+    {
+        var link = new WhiteLink { AnswerMode = false, FailChunk = true };
+        var log = new List<string>();
+
+        Assert.False(Build(link, log).Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
+
+        Assert.Contains(log, l => l.Contains("mode before the upload was unknown"));
+        Assert.DoesNotContain(log, l => l.Contains("0x00 cannot be restored"));
+    }
+
+    [Theory]
+    [InlineData("EC 50 01 01 30 10 01 00 01")]
+    [InlineData("EC 50 00 01 31 10 01 00 01")]
+    public void A_mode_reply_with_a_nonzero_status_or_another_layout_is_not_parsed(string hex) =>
+        Assert.False(RyujinWhiteProtocol.TryParseDisplayMode(Report(hex), out _, out _, out _));
 
     [Fact]
     public void A_failed_upload_that_erased_the_playing_slot_leaves_the_built_in_animation_and_says_so()
@@ -448,6 +467,7 @@ public class RyujinWhiteDisplayTests
 
         Assert.False(result.Ok);
         Assert.False(result.Erased);
+        Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 5D", "hid 51", "hid D0", "hid 7201", "hid 5D", "hid 51" }, link.Events);
         Assert.Equal(new byte[] { 0x10, 0x01, 0x01 }, link.Mode);
         Assert.False(display.LeftBuiltIn);
         Assert.Empty(link.ErasedSlots);
@@ -468,13 +488,56 @@ public class RyujinWhiteDisplayTests
     }
 
     [Fact]
-    public void A_slot_other_than_the_one_uploaded_to_is_never_erased()
+    public void A_slot_that_is_not_on_screen_is_erased_without_touching_the_screen_and_no_other_slot_is_erased()
     {
         var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x00 } };
 
         Assert.True(Build(link, new List<string>()).Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
 
+        Assert.DoesNotContain("hid 51", link.Events);
+        Assert.Equal(new byte[] { 0x10, 0x01, 0x00 }, link.Mode);
         Assert.Equal(new[] { 1 }, link.ErasedSlots);
+    }
+
+    [Fact]
+    public void A_switch_the_mode_read_does_not_confirm_sends_no_select_and_puts_the_previous_media_back()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, IgnoreModeChange = true };
+        var display = Build(link, new List<string>());
+
+        var result = display.Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.False(result.Erased);
+        Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 5D", "hid 51", "hid D0", "hid 5D", "hid 51" }, link.Events);
+        Assert.Empty(link.ErasedSlots);
+    }
+
+    [Fact]
+    public void A_refused_erase_after_a_confirmed_switch_is_not_an_erase_and_the_previous_slot_plays_again()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, SlotNotReady = true };
+        var display = Build(link, new List<string>());
+
+        var result = display.Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.False(result.Erased);
+        Assert.False(display.Erased);
+        Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 5D", "hid 51", "hid D0", "hid 7201", "hid 7301", "hid 73FF", "hid 5D", "hid 51" }, link.Events);
+        Assert.Equal(new byte[] { 0x10, 0x01, 0x01 }, link.Mode);
+        Assert.False(display.LeftBuiltIn);
+    }
+
+    [Fact]
+    public void A_restore_the_cooler_does_not_answer_leaves_the_built_in_animation_flagged()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, SlotNotReady = true, PlayListReplies = 1 };
+        var display = Build(link, new List<string>());
+
+        Assert.False(display.Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
+
+        Assert.True(display.LeftBuiltIn);
     }
 
     [Fact]

@@ -8,10 +8,13 @@ namespace Nexus.Service.Peripherals.Ryujin;
 
 internal enum RyujinWhiteWrite { Failed, Mismatch, Ok }
 
-/// <summary>The reply to <c>EC D0</c>; for a stored GIF it is mode 0x10, arg1 1, arg2 the slot.</summary>
+/// <summary>The reply to <c>EC D0</c>; for a stored GIF arg2 is the slot.</summary>
 internal readonly record struct RyujinDisplayMode(byte Mode, byte Arg1, byte Arg2)
 {
     public bool PlaysSlot(int slot) => Mode == RyujinWhiteProtocol.ModePlayStored && Arg1 == 0x01 && Arg2 == slot;
+
+    /// <summary>A slideshow may include any slot and its list is not readable, so it counts as possibly playing it.</summary>
+    public bool MayPlaySlot(int slot) => PlaysSlot(slot) || Mode == RyujinWhiteProtocol.ModeSlideshow;
 }
 
 /// <summary>
@@ -185,7 +188,8 @@ internal sealed class RyujinWhiteDisplay
     /// </summary>
     public RyujinUploadResult Upload(byte[] gif, int slot, uint nexusStoredKb, Action<int, int>? progress, CancellationToken ct)
     {
-        _switchedFrom = null;
+        _switched = false;
+        _previous = null;
         _leftBuiltIn = false;
         bool ok = false;
         try
@@ -201,25 +205,29 @@ internal sealed class RyujinWhiteDisplay
                 _inFile = false;
                 CloseFile();
             }
-            if (!ok && _switchedFrom is { } before)
+            if (!ok && _switched)
             {
-                RestorePrevious(before, slot);
+                RestorePrevious(slot);
             }
         }
     }
 
-    private RyujinDisplayMode? _switchedFrom;
+    private bool _switched;
+    private RyujinDisplayMode? _previous;
     private bool _leftBuiltIn;
 
-    /// <summary>True when the last upload moved the screen to the built-in animation and left it there (a failed upload that could not put the previous media back, or a success the caller has not yet played).</summary>
+    /// <summary>True when the last upload moved the screen to the built-in animation and it is still there: a failed upload that could not put the previous media back, or a success the caller has not yet played.</summary>
     public bool LeftBuiltIn => _leftBuiltIn;
 
-    /// <summary>The firmware refuses to erase the slot on screen, so a slot that is playing, or a mode whose slot is unknown, is left for the built-in animation before the erase.</summary>
+    /// <summary>
+    /// The firmware refuses to erase the slot on screen. When it may be playing (or the mode is unreadable) the
+    /// screen goes to the built-in animation, and a second mode read must confirm the slot is off screen before
+    /// anything is selected or erased.
+    /// </summary>
     private bool EnsureSlotNotPlaying(int slot)
     {
         var mode = ReadMode();
-        bool playing = mode is not { } m || m.PlaysSlot(slot) || m.Mode == RyujinWhiteProtocol.ModeSlideshow;
-        if (!playing)
+        if (mode is { } known && !known.MayPlaySlot(slot))
         {
             return true;
         }
@@ -228,16 +236,27 @@ internal sealed class RyujinWhiteDisplay
         {
             return false;
         }
-        _switchedFrom = mode ?? new RyujinDisplayMode(0, 0, 0);
+        _switched = true;
+        _previous = mode;
         _leftBuiltIn = true;
-        return true;
+        if (ReadMode() is { } after && !after.MayPlaySlot(slot))
+        {
+            return true;
+        }
+        _warn($"[ryujin-upload] slot {slot} is still on screen after switching to the built-in animation, or the mode could not be read; nothing was erased");
+        return false;
     }
 
     /// <summary>After a failed upload: plays the media that was on screen when it still exists, and says so in the log when it does not.</summary>
-    private void RestorePrevious(RyujinDisplayMode before, int slot)
+    private void RestorePrevious(int slot)
     {
         try
         {
+            if (_previous is not { } before)
+            {
+                _warn("[ryujin-upload] the display mode before the upload was unknown; the screen stays on the built-in animation");
+                return;
+            }
             if (before.Mode == RyujinWhiteProtocol.ModePlayStored && before.Arg1 == 0x01)
             {
                 if (before.Arg2 == slot && _erased)
@@ -262,7 +281,7 @@ internal sealed class RyujinWhiteDisplay
     private bool _inFile;
     private bool _erased;
 
-    /// <summary>True once the begin command of the last upload was sent, so the slot may be erased; stays set when the upload threw.</summary>
+    /// <summary>True once the begin command of the last upload was sent, so the slot may be erased; stays set when the upload threw, and is cleared when the cooler refused the erase.</summary>
     public bool Erased => _erased;
 
     /// <summary>Best effort: leaves the file operation, whatever state the transfer was in.</summary>
@@ -321,6 +340,11 @@ internal sealed class RyujinWhiteDisplay
         var begun = WaitEvent(RyujinWhiteProtocol.EventFile, FileEventTimeoutMs);
         if (begun is not { Status: 0x00, Arg: 0x01 })
         {
+            if (begun is { Status: not 0x00 })
+            {
+                // The firmware refused the erase, so the slot still holds its file.
+                _erased = false;
+            }
             string why = begun is null ? "no erase event (EE 13)" : $"the slot is not ready (EE 13 {begun.Value.Status:X2} {begun.Value.Arg:X2})";
             return Fail("erase", 0, clock, why);
         }
