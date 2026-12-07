@@ -155,9 +155,12 @@ internal sealed class RyujinWhiteDisplay
 
     public bool PlayDefault() => SendModeChange(RyujinWhiteProtocol.EncodePlayDefault(), "the built-in animation");
 
+    private bool _listAcked;
+
     private bool SendModeChange(byte[][] frames, string what)
     {
         Drain();
+        _listAcked = false;
         foreach (var frame in frames)
         {
             if (!Send(frame))
@@ -170,6 +173,7 @@ internal sealed class RyujinWhiteDisplay
                 Fail($"EC {cmd:X2} for {what} got no reply");
                 return false;
             }
+            _listAcked = true;
         }
         _info($"[asus-ryujin-cooling] display mode set to {what}");
         return true;
@@ -232,11 +236,12 @@ internal sealed class RyujinWhiteDisplay
             return true;
         }
         _info($"[ryujin-upload] slot {slot} may be on screen (mode {(mode is { } x ? $"0x{x.Mode:X2}" : "unknown")}); switching to the built-in animation before erasing it");
-        // Recorded before the command: a failure after the list was acknowledged may already have switched the screen.
+        // Recorded before the command so a failure partway still restores; the screen counts as moved once the list is acknowledged.
         _switched = true;
         _previous = mode;
-        _leftBuiltIn = true;
-        if (!PlayDefault())
+        bool played = PlayDefault();
+        _leftBuiltIn = _listAcked;
+        if (!played)
         {
             return false;
         }
@@ -248,6 +253,8 @@ internal sealed class RyujinWhiteDisplay
         return false;
     }
 
+    private string StayNote => _leftBuiltIn ? "; the screen stays on the built-in animation" : "";
+
     /// <summary>After a failed upload: plays the media that was on screen when it still exists, and says so in the log when it does not.</summary>
     private void RestorePrevious(int slot)
     {
@@ -255,14 +262,14 @@ internal sealed class RyujinWhiteDisplay
         {
             if (_previous is not { } before)
             {
-                _warn("[ryujin-upload] the display mode before the upload was unknown; the screen stays on the built-in animation");
+                _warn($"[ryujin-upload] the display mode before the upload was unknown{StayNote}");
                 return;
             }
             if (before.Mode == RyujinWhiteProtocol.ModePlayStored && before.Arg1 == 0x01)
             {
                 if (before.Arg2 == slot && _erased)
                 {
-                    _warn($"[ryujin-upload] the media that was playing (slot {slot}) was erased by the failed upload; the screen stays on the built-in animation");
+                    _warn($"[ryujin-upload] the media that was playing (slot {slot}) was erased by the failed upload{StayNote}");
                     return;
                 }
                 if (PlayStored(before.Arg2))
@@ -271,7 +278,7 @@ internal sealed class RyujinWhiteDisplay
                 }
                 return;
             }
-            _warn($"[ryujin-upload] the previous display mode 0x{before.Mode:X2} cannot be restored; the screen stays on the built-in animation");
+            _warn($"[ryujin-upload] the previous display mode 0x{before.Mode:X2} cannot be restored{StayNote}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -350,7 +357,9 @@ internal sealed class RyujinWhiteDisplay
             {
                 _warn($"[ryujin-upload] erase event carried status 0x{other.Status:X2}, not a known refusal; the slot is treated as erased");
             }
-            string why = begun is null ? "no erase event (EE 13)" : $"the slot is not ready (EE 13 {begun.Value.Status:X2} {begun.Value.Arg:X2})";
+            string why = begun is null ? "no erase event (EE 13)"
+                : begun.Value.Status == RyujinWhiteProtocol.StatusSlotNotReady ? $"the slot is not ready (EE 13 {begun.Value.Status:X2} {begun.Value.Arg:X2})"
+                : $"the erase event carried status 0x{begun.Value.Status:X2} (EE 13 {begun.Value.Status:X2} {begun.Value.Arg:X2})";
             return Fail("erase", 0, clock, why);
         }
         if (!Send(RyujinWhiteProtocol.EncodeStoredSize(gif.Length)))
