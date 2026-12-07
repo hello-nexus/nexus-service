@@ -42,17 +42,17 @@ internal sealed class SensorSeriesRingStore : IDisposable
     private readonly long _secondCapacity;
     private readonly long _minuteCapacity;
     private long _pruneFloorSec;
-    private readonly Func<int> _retentionDays;
+    private long _longFloorSec;
     private Dictionary<string, SeriesRings> _rings = new(StringComparer.Ordinal);
 
-    public SensorSeriesRingStore(string dir, long secondCapacity, long minuteCapacity, long initialPruneFloorSec, Func<int>? retentionDays = null)
+    public SensorSeriesRingStore(string dir, long secondCapacity, long minuteCapacity, long initialPruneFloorSec, long initialLongFloorSec)
     {
-        _retentionDays = retentionDays ?? (() => MetricsHistory.RetentionDays);
         Directory.CreateDirectory(dir);
         _dir = dir;
         _secondCapacity = secondCapacity;
         _minuteCapacity = minuteCapacity;
         _pruneFloorSec = initialPruneFloorSec;
+        _longFloorSec = initialLongFloorSec;
         foreach (var id in StoredIds(dir))
         {
             if (IsSafeId(id) && _rings.Count < MaxSeries)
@@ -74,17 +74,11 @@ internal sealed class SensorSeriesRingStore : IDisposable
     internal static bool IsSafeId(string id) =>
         id.Length is > 0 and <= 64 && id.All(c => char.IsAsciiLetterOrDigit(c) || c == '-');
 
-    // Minute rings retain longer than the raw floor the store hands every
-    // ring, so shift the minute floor back by the gap, leaving the
-    // never-pruned sentinel alone.
-    private long MinuteFloorSec(long cutoffSec) =>
-        cutoffSec == RingFile.UnwrittenStamp ? cutoffSec : cutoffSec - BinaryMetricsHistoryStore.LongTierExtraDays(_retentionDays()) * 86_400L;
-
     private void Open(string id, Dictionary<string, SeriesRings> into)
     {
         var second = SlotFiles.Open(Path.Combine(_dir, id + ".ring"), SecondBodyLength, "f", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, _pruneFloorSec);
         var minute = SlotFiles.Open(
-            Path.Combine(_dir, id + ".min"), MinuteBodyLength, "qif", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(MinuteFloorSec(_pruneFloorSec)));
+            Path.Combine(_dir, id + ".min"), MinuteBodyLength, "qif", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(_longFloorSec));
         into[id] = new SeriesRings(second, minute, Path.Combine(_dir, id + ".ring"), Path.Combine(_dir, id + ".min"), () => !Volatile.Read(ref _rings).ContainsKey(id));
     }
 
@@ -155,14 +149,18 @@ internal sealed class SensorSeriesRingStore : IDisposable
         rings.Minute.WriteSlot(MinuteTier.ToIndex(minuteFloorSec), body);
     }
 
-    public bool RaisePruneFloor(long cutoffSec)
+    public bool RaisePruneFloor(long cutoffSec, long longFloorSec)
     {
         var changed = false;
         if (cutoffSec > _pruneFloorSec)
         {
             _pruneFloorSec = cutoffSec;
         }
-        var minuteFloorIndex = MinuteTier.ToPruneFloorIndex(MinuteFloorSec(cutoffSec));
+        if (longFloorSec > _longFloorSec)
+        {
+            _longFloorSec = longFloorSec;
+        }
+        var minuteFloorIndex = MinuteTier.ToPruneFloorIndex(_longFloorSec);
         foreach (var (second, minute) in Volatile.Read(ref _rings).Values)
         {
             if (cutoffSec > second.PruneFloorSec)

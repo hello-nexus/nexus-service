@@ -50,6 +50,7 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
     private const string ScalarsMinuteFileName = "scalars.min";
     private const string FpsFileName = "fps.ring";
     private const string FpsMinuteFileName = "fps.min";
+    private const string LongFloorFileName = "longtier.floor";
 
     // Real hardware never comes close to this many distinct GPUs, fan
     // channels, or storage/ram temperature components; the cap only exists
@@ -92,6 +93,10 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
 
     private readonly Func<int> _retentionDays;
 
+    // Prune floor of the temp-bucket and tracked-sensor minute tiers; persisted so a retention change or restart never moves it back.
+    private readonly string _longFloorPath;
+    private long _longFloorSec;
+
     // Serializes Append against ResetAll (see the class doc); also guards
     // _resetAtUtcSec, which drops samples the buffer replays after a reset.
     private readonly object _resetLock = new();
@@ -114,6 +119,8 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
         const long tempBucketCapacity = MetricsHistory.TempRetentionDays * 86_400L / TempBucketTier.SecondsPerBucket;
 
         _superBlock = SuperBlock.CreateOrOpen(Path.Combine(dbDir, SuperBlockFileName), secondCapacity);
+        _longFloorPath = Path.Combine(dbDir, LongFloorFileName);
+        _longFloorSec = LoadLongFloor(_superBlock.PruneFloorSec);
         _scalars = new ScalarRingStore(Path.Combine(dbDir, ScalarsFileName), secondCapacity, _superBlock.PruneFloorSec);
         _scalarRollup = new ScalarMinuteRollupRing(Path.Combine(dbDir, ScalarsMinuteFileName), minuteCapacity, _superBlock.PruneFloorSec);
         _fps = new FpsRingStore(Path.Combine(dbDir, FpsFileName), secondCapacity, _superBlock.PruneFloorSec);
@@ -122,24 +129,48 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
         _fans = new FanRingStore(Path.Combine(dbDir, "fan"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec);
         _tempComponents = new TempComponentRingStore(Path.Combine(dbDir, "tempcomponent"), secondCapacity, minuteCapacity, EntityCapacity, _superBlock.PruneFloorSec);
         _sensorSeries = new SensorSeriesRingStore(
-            Path.Combine(dbDir, "sensorseries"), SensorSeriesRawDays * 86_400L, MetricsHistory.TempRetentionDays * 1440L, _superBlock.PruneFloorSec, _retentionDays);
+            Path.Combine(dbDir, "sensorseries"), SensorSeriesRawDays * 86_400L, MetricsHistory.TempRetentionDays * 1440L, _superBlock.PruneFloorSec, _longFloorSec);
         _tempBuckets = new TempBucketStore(
-            Path.Combine(dbDir, "tempbucket"), tempBucketCapacity, TempBucketEntityCapacity, ComputeTempBucketFloorSec(_superBlock.PruneFloorSec));
+            Path.Combine(dbDir, "tempbucket"), tempBucketCapacity, TempBucketEntityCapacity, _longFloorSec);
         _apps = new AppUsageStore(Path.Combine(dbDir, "apps"), gpuId => _gpus.TryGetIndex(gpuId));
         _privacy = new PrivacyLog(Path.Combine(dbDir, "privacy.log"));
         _events = new MonitoringEventLog(Path.Combine(dbDir, "events.log"));
         _sourceFloorSec = _superBlock.SourceFloorSec;
     }
 
-    // The temp-bucket tier keeps MetricsHistory.TempRetentionDays instead of
-    // the RetentionDays scalarPruneFloorSec encodes, so shift it back by the
-    // gap between the two retention windows. The RingFile.UnwrittenStamp
-    // sentinel (meaning "never pruned") passes through unchanged rather than
-    // underflowing.
-    private long ComputeTempBucketFloorSec(long scalarPruneFloorSec) =>
-        scalarPruneFloorSec == RingFile.UnwrittenStamp
+    // First run on this layout seeds from the floor the legacy rings were pruned at, shifted back by the legacy gap to the long tier.
+    private long LoadLongFloor(long superFloorSec)
+    {
+        try
+        {
+            var bytes = File.ReadAllBytes(_longFloorPath);
+            if (bytes.Length == sizeof(long))
+            {
+                return BitConverter.ToInt64(bytes);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        var seeded = superFloorSec == RingFile.UnwrittenStamp
             ? RingFile.UnwrittenStamp
-            : scalarPruneFloorSec - LongTierExtraDays(_retentionDays()) * 86_400L;
+            : superFloorSec - (MetricsHistory.TempRetentionDays - LegacyRetentionDays) * 86_400L;
+        PersistLongFloor(seeded);
+        return seeded;
+    }
+
+    private void PersistLongFloor(long floorSec)
+    {
+        var tmp = _longFloorPath + ".tmp";
+        try
+        {
+            File.WriteAllBytes(tmp, BitConverter.GetBytes(floorSec));
+            File.Move(tmp, _longFloorPath, overwrite: true);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     /// <summary>Days the temperature bucket and tracked-sensor minute tiers keep beyond the raw retention.</summary>
     internal static int LongTierExtraDays(int retentionDays) => Math.Max(0, MetricsHistory.TempRetentionDays - retentionDays);
@@ -197,13 +228,20 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
                 changed |= _gpus.RaisePruneFloor(cutoff);
                 changed |= _fans.RaisePruneFloor(cutoff);
                 changed |= _tempComponents.RaisePruneFloor(cutoff);
-                changed |= _sensorSeries.RaisePruneFloor(cutoff);
+                var longCutoff = cutoff == RingFile.UnwrittenStamp ? cutoff : cutoff - LongTierExtraDays(_retentionDays()) * 86_400L;
+                if (longCutoff > _longFloorSec)
+                {
+                    _longFloorSec = longCutoff;
+                    PersistLongFloor(longCutoff);
+                    changed = true;
+                }
+                changed |= _sensorSeries.RaisePruneFloor(cutoff, _longFloorSec);
 
                 var newSourceFloor = Math.Max(_sourceFloorSec ?? long.MinValue, cutoff);
                 var sourceFloorChanged = newSourceFloor != _sourceFloorSec;
                 _sourceFloorSec = newSourceFloor;
 
-                changed |= _tempBuckets.RaisePruneFloor(ComputeTempBucketFloorSec(cutoff));
+                changed |= _tempBuckets.RaisePruneFloor(_longFloorSec);
 
                 if (changed || sourceFloorChanged)
                 {
