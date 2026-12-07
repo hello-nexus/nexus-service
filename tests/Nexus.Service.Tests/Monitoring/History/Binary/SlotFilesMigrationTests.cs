@@ -67,7 +67,7 @@ public class SlotFilesMigrationTests : IDisposable
     }
 
     private SegmentedSlotFile OpenSeg(long floor = RingFile.UnwrittenStamp) =>
-        SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, floor);
+        (SegmentedSlotFile)SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, floor);
 
     private static void AssertMatches(Dictionary<long, byte[]> expected, SegmentedSlotFile seg, long floor = long.MinValue)
     {
@@ -265,5 +265,39 @@ public class SlotFilesMigrationTests : IDisposable
     public void Delete_WithNothingOnDisk_Succeeds()
     {
         Assert.True(SlotFiles.Delete(_ring));
+    }
+
+    [Fact]
+    public void FailedPublish_KeepsServingTheLegacyRing_AndMigratesOnTheNextOpen()
+    {
+        var expected = BuildLegacy(capacity: 300, from: 0, toExclusive: 250);
+        // A file squatting on the target name makes the rename fail on every attempt.
+        File.WriteAllText(Hist, "x");
+
+        using (var ring = SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp))
+        {
+            foreach (var (key, body) in expected)
+            {
+                var read = new byte[BodyLength];
+                Assert.True(ring.TryReadSlot(key, read));
+                Assert.Equal(body, read);
+            }
+            ring.WriteSlot(250, Body(250));
+            ring.Flush();
+        }
+        Assert.True(File.Exists(_ring));
+
+        File.Delete(Hist);
+        using var migrated = SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp);
+        Assert.False(File.Exists(_ring));
+        Assert.Equal(Body(250), Read(migrated, 250));
+        Assert.Equal(expected[100], Read(migrated, 100));
+    }
+
+    private static byte[] Read(ISlotFile f, long key)
+    {
+        var body = new byte[BodyLength];
+        Assert.True(f.TryReadSlot(key, body));
+        return body;
     }
 }

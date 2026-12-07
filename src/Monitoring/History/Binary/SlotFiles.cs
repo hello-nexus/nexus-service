@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 
 namespace Nexus.Service.Monitoring.History.Binary;
 
@@ -15,21 +16,42 @@ internal static class SlotFiles
 {
     public const string ReadyMarker = "ready";
 
-    /// <summary>Keys per sealed block and blocks per segment file for a 1 s series: hourly blocks, daily files.</summary>
+    /// <summary>Block and file geometry for 1 s keyed series.</summary>
     public const int SecondKeysPerBlock = 3600;
     public const int SecondBlocksPerFile = 24;
 
-    /// <summary>Minute-keyed rollups: daily blocks, 30-day files.</summary>
+    /// <summary>Block and file geometry for minute-keyed rollups.</summary>
     public const int MinuteKeysPerBlock = 1440;
     public const int MinuteBlocksPerFile = 30;
 
-    /// <summary>Temperature buckets: 300 buckets per block (a multiple of the keyframe interval), 30 blocks per file.</summary>
+    /// <summary>Block and file geometry for temperature buckets; keys per block stays a multiple of the keyframe interval.</summary>
     public const int BucketKeysPerBlock = 300;
     public const int BucketBlocksPerFile = 30;
 
     private const int LegacyEnvelopeBytes = 20;
+    private const int MoveAttempts = 4;
+    private const int MoveRetryDelayMs = 250;
 
-    public static SegmentedSlotFile Open(
+    /// <summary>Opens the segmented store; if the legacy ring cannot be migrated this session (rename refused), serves the ring itself and retries on the next start.</summary>
+    public static ISlotFile Open(
+        string legacyRingPath, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec)
+    {
+        try
+        {
+            return OpenSegmented(legacyRingPath, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            var legacy = TryOpenLegacy(legacyRingPath, bodyLength, initialPruneFloorSec);
+            if (legacy is null)
+            {
+                throw;
+            }
+            return legacy;
+        }
+    }
+
+    private static SegmentedSlotFile OpenSegmented(
         string legacyRingPath, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec)
     {
         var dir = legacyRingPath + ".hist";
@@ -45,17 +67,61 @@ internal static class SlotFiles
             {
                 Directory.Delete(dir, recursive: true);
             }
-            Directory.CreateDirectory(tmp);
             if (File.Exists(legacyRingPath))
             {
-                using var imported = new SegmentedSlotFile(tmp, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
-                Import(legacyRingPath, bodyLength, initialPruneFloorSec, imported);
+                Directory.CreateDirectory(tmp);
+                using (var imported = new SegmentedSlotFile(tmp, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec))
+                {
+                    Import(legacyRingPath, bodyLength, initialPruneFloorSec, imported);
+                }
+                WriteMarker(Path.Combine(tmp, ReadyMarker));
+                MoveIntoPlace(tmp, dir);
             }
-            WriteMarker(Path.Combine(tmp, ReadyMarker));
-            Directory.Move(tmp, dir);
+            else
+            {
+                // Nothing to import, so nothing a crash could half-publish: a directory without the marker is simply rebuilt.
+                Directory.CreateDirectory(dir);
+                WriteMarker(ready);
+            }
         }
         DeleteLegacy(legacyRingPath);
         return new SegmentedSlotFile(dir, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
+    }
+
+    private static void MoveIntoPlace(string tmp, string dir)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Directory.Move(tmp, dir);
+                return;
+            }
+            catch (Exception e) when (attempt < MoveAttempts && e is IOException or UnauthorizedAccessException)
+            {
+                // On Windows an antivirus scan or the search indexer can briefly hold handles on the freshly written files.
+                Thread.Sleep(MoveRetryDelayMs);
+            }
+        }
+    }
+
+    // The ring as-is when it has the size this layout expects; null when there is nothing safe to serve.
+    private static RingFile? TryOpenLegacy(string legacyRingPath, int bodyLength, long pruneFloorSec)
+    {
+        try
+        {
+            var stride = bodyLength + LegacyEnvelopeBytes;
+            var info = new FileInfo(legacyRingPath);
+            if (!info.Exists || info.Length == 0 || info.Length % stride != 0)
+            {
+                return null;
+            }
+            return RingFile.CreateOrOpen(legacyRingPath, info.Length / stride, bodyLength, pruneFloorSec);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Deletes a series' segmented directory and any legacy ring left beside it.</summary>
