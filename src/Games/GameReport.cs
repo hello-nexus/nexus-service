@@ -88,20 +88,20 @@ public sealed class GameReportAccumulator
     private long? _awayStart;
     private long _lastMs;
     private long _lastSlot = -1;
+    private long _firstMs;
     private int _focusedRows;
 
     /// <summary>Samples added so far, merged or not.</summary>
     public int RowCount { get; private set; }
 
-    /// <summary>Samples each stored bucket stands for.</summary>
+    /// <summary>Sample slots each merged bucket spans.</summary>
     internal int RowsPerBucket { get; private set; } = 1;
 
     internal int BucketCount => _buckets.Count;
 
     public void Add(long ms, float[] row, bool focused)
     {
-        // A sample takes the next slot unless whole sample periods were missed (sleep, a stalled tick), so wall-clock jitter never collides two samples.
-        _lastSlot = _lastSlot < 0 ? 0 : _lastSlot + Math.Max(1, (long)Math.Round((ms - _lastMs) / (double)GameReportBuilder.SampleMs));
+        _lastSlot = SlotFor(ms);
         _buckets.Add(Bucket.Of(_lastSlot, row));
         RowCount++;
         _lastMs = ms;
@@ -115,21 +115,45 @@ public sealed class GameReportAccumulator
         if (_buckets.Count > GameReportBuilder.MaxSteps * 2) Halve();
     }
 
+    // Whole elapsed periods (with early-jitter tolerance) name the tick; a very late tick shares the next slot instead of shifting later samples.
+    private long SlotFor(long ms)
+    {
+        const int period = GameReportBuilder.SampleMs;
+        if (_lastSlot < 0)
+        {
+            _firstMs = ms;
+            return 0;
+        }
+        var slot = (ms - _firstMs + period / 4) / period;
+        if (slot < _lastSlot - 1)
+        {
+            // The wall clock stepped back; continue from the last slot.
+            _firstMs = ms - (_lastSlot + 1) * period;
+            return _lastSlot + 1;
+        }
+        return Math.Max(_lastSlot, slot);
+    }
+
     private void Halve()
     {
+        var width = RowsPerBucket * 2;
         var merged = new List<Bucket>((_buckets.Count + 1) / 2);
-        for (var i = 0; i < _buckets.Count; i += 2)
+        foreach (var b in _buckets)
         {
-            var b = _buckets[i];
-            if (i + 1 < _buckets.Count) b.Absorb(_buckets[i + 1]);
-            merged.Add(b);
+            var window = b.Slot / width * width;
+            if (merged.Count > 0 && merged[^1].Slot == window) merged[^1].Absorb(b);
+            else
+            {
+                b.Slot = window;
+                merged.Add(b);
+            }
         }
         _buckets = merged;
-        RowsPerBucket *= 2;
+        RowsPerBucket = width;
     }
 
     /// <summary>
-    /// Builds the report. A step spans enough seconds to fit <see cref="GameReportBuilder.MaxSteps"/> over the run's real time
+    /// Builds the report. A step spans enough sample slots to fit <see cref="GameReportBuilder.MaxSteps"/> over the run
     /// (a multiple of the merge width); steps average their samples, except the 1% low, which keeps its lowest.
     /// A step with no samples (the machine slept) has no reading, and away bands use the real sample times.
     /// </summary>

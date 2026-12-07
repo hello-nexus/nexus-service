@@ -192,6 +192,34 @@ public class GameReportTests
         Assert.All(Enumerable.Range(0, 10).Concat(Enumerable.Range(30, 30)), k => Assert.Equal(100f, fps[k]));
     }
 
+    [Fact]
+    public void A_late_tick_and_its_catch_up_do_not_shift_later_samples()
+    {
+        var acc = new GameReportAccumulator();
+        var times = new long[] { 0, 1000, 2000, 4600, 5000, 6000, 7000 };
+        foreach (var t in times) acc.Add(1_000_000 + t, Row(100, 80, 70), true);
+
+        var fps = acc.Build(Head()).Series["fps"];
+
+        Assert.Equal(8, fps.Length);
+        Assert.Null(fps[3]);
+        Assert.Equal(100f, fps[7]);
+    }
+
+    [Fact]
+    public void A_stall_of_most_of_a_period_costs_one_step_and_a_clock_step_back_continues_the_run()
+    {
+        var acc = new GameReportAccumulator();
+        var times = new long[] { 0, 1000, 2000, 3000, 4800, 5000, 6000, 3_000, 4_000 };
+        foreach (var t in times) acc.Add(1_000_000 + t, Row(100, 80, 70), true);
+
+        var fps = acc.Build(Head()).Series["fps"];
+
+        Assert.Equal(9, fps.Length);
+        Assert.Null(fps[4]);
+        Assert.All(new[] { 0, 1, 2, 3, 5, 6, 7, 8 }, k => Assert.Equal(100f, fps[k]));
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
@@ -199,7 +227,7 @@ public class GameReportTests
     {
         var acc = new GameReportAccumulator();
         var n = GameReportBuilder.MaxSteps * widths + 1;
-        for (var i = 0; i < n; i++) acc.Add(1_000_000 + i * 1000L + (i == 0 ? 0 : i % 2 == 0 ? 15 : -15), Row(100, 80, 70), true);
+        for (var i = 0; i < n; i++) acc.Add(1_000_000 + i * 1000L + (i == 0 ? 0 : i % 2 == 0 ? -15 : 15), Row(100, 80, 70), true);
 
         var report = acc.Build(Head());
 
