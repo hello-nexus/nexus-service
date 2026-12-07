@@ -16,7 +16,7 @@ public enum PeripheralBatteryState
 }
 
 /// <summary>One device's last report, as the tray snapshot reads it.</summary>
-public sealed record PeripheralBatteryReading(string Name, float? Percent, bool? Charging, PeripheralBatteryState State);
+public sealed record PeripheralBatteryReading(string Name, float? Percent, bool? Charging, PeripheralBatteryState State, string? Level = null);
 
 /// <summary>
 /// In-memory home of every peripheral battery reading (headsets, mice, keyboards, controllers). Readers write
@@ -38,7 +38,8 @@ public sealed class PeripheralBatteryStore
         string Name,
         float? Percent,
         bool? Charging,
-        PeripheralBatteryState State);
+        PeripheralBatteryState State,
+        string? Level);
 
     private readonly object _lock = new();
     private Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
@@ -62,7 +63,7 @@ public sealed class PeripheralBatteryStore
     /// Creates or updates one device. A null <paramref name="percent"/> or <paramref name="charging"/> keeps what the
     /// device last reported. Any state other than Connected marks the readings stale and keeps their values.
     /// </summary>
-    public void Update(string source, string key, string name, float? percent = null, bool? charging = null, PeripheralBatteryState state = PeripheralBatteryState.Connected)
+    public void Update(string source, string key, string name, float? percent = null, bool? charging = null, PeripheralBatteryState state = PeripheralBatteryState.Connected, string? level = null)
     {
         bool changed;
         lock (_lock)
@@ -75,7 +76,8 @@ public sealed class PeripheralBatteryStore
                 name,
                 percent ?? prior?.Percent,
                 charging ?? prior?.Charging,
-                state);
+                state,
+                level);
             changed = prior != entry;
             next[key] = entry;
             _entries = next;
@@ -167,7 +169,7 @@ public sealed class PeripheralBatteryStore
         return snapshot.Values
             .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(e => e.Key, StringComparer.Ordinal)
-            .Select(e => new PeripheralBatteryReading(e.Name, e.Percent, e.Charging, e.State))
+            .Select(e => new PeripheralBatteryReading(e.Name, e.Percent, e.Charging, e.State, e.Level))
             .ToList();
     }
 
@@ -204,7 +206,7 @@ public sealed class PeripheralBatteryStore
                 Value = percent,
                 Units = "%",
                 TheoreticalMaximum = 100f,
-                Formatted = FormatPercent(percent),
+                Formatted = e.Level ?? FormatPercent(percent),
                 Parent = parent,
                 Stale = stale,
             });

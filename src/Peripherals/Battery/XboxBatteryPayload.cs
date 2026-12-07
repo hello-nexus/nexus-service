@@ -23,7 +23,11 @@ public sealed class XboxBatteryEntry
     /// <summary>Short hash of the controller's non-roamable id; the id itself never leaves the helper.</summary>
     public string Id { get; set; } = "";
     public string Name { get; set; } = "";
+    /// <summary>The percent to publish. For a coarse reading (<see cref="Level"/> 0 to 3) it is the level's nominal percent, not a measurement.</summary>
     public int Percent { get; set; }
+
+    /// <summary>Coarse level 0 (critical) to 3 (full) when the source only has four steps, or -1 for an exact percent.</summary>
+    public int Level { get; set; } = -1;
     public bool Charging { get; set; }
 }
 
@@ -46,6 +50,22 @@ public static class XboxBatteryMapping
         var percent = (int)Math.Clamp(Math.Round(remaining * 100.0 / full), 0, 100);
         return percent == 0 ? null : percent;
     }
+
+    private static readonly int[] LevelPercents = { 10, 40, 70, 100 };
+    private static readonly string[] LevelLabels = { "Critical", "Low", "Medium", "Full" };
+
+    /// <summary>
+    /// Xbox controllers report four battery steps over GIP, and Windows scales them onto fixed capacities of a 1000 mWh pack
+    /// (a critical report is 100 of 1000 and reads 10 percent however fresh the batteries are). Buckets the scaled percent
+    /// back into its step so it is never shown as a measurement.
+    /// </summary>
+    public static int Level(int percent) => percent <= 20 ? 0 : percent <= 55 ? 1 : percent <= 85 ? 2 : 3;
+
+    /// <summary>The percent a step stands for, for bars and low-battery alerts.</summary>
+    public static int NominalPercent(int level) => LevelPercents[Math.Clamp(level, 0, 3)];
+
+    /// <summary>The word for a step, or null for an exact reading (level outside 0 to 3).</summary>
+    public static string? LevelLabel(int level) => level is >= 0 and <= 3 ? LevelLabels[level] : null;
 
     /// <summary>
     /// Display name for a Microsoft controller (the pusher skips every other vendor). Windows localizes the generic "HID-compliant

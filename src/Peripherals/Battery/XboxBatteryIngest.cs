@@ -48,10 +48,11 @@ public sealed class XboxBatteryIngest
                 key,
                 entry.Name.Length == 0 ? XboxBatteryMapping.DefaultName : entry.Name,
                 percent: entry.Percent,
-                charging: entry.Charging);
+                charging: entry.Charging,
+                level: XboxBatteryMapping.LevelLabel(entry.Level));
             if (!known)
             {
-                _log.Write("xbox", $"controller '{entry.Name}' reported {entry.Percent}% charging {entry.Charging}");
+                _log.Write("xbox", $"controller '{entry.Name}' reported {XboxBatteryMapping.LevelLabel(entry.Level) ?? entry.Percent + "%"} charging {entry.Charging}");
             }
         }
         foreach (var key in _store.KeysFor(PeripheralBatteryStore.SourceXbox).Where(k => !present.Contains(k)))
