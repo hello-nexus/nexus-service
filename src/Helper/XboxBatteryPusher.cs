@@ -177,12 +177,14 @@ public sealed class XboxBatteryPusher : IDisposable
                 {
                     continue;
                 }
+                var level = XboxBatteryMapping.Level(percent.Value);
                 var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(controller.NonRoamableId)), 0, 4).ToLowerInvariant();
                 byId[id] = new XboxBatteryEntry
                 {
                     Id = id,
                     Name = XboxBatteryMapping.DisplayName(controller.HardwareProductId),
-                    Percent = percent.Value,
+                    Percent = XboxBatteryMapping.NominalPercent(level),
+                    Level = level,
                     Charging = report.Status == BatteryStatus.Charging,
                 };
             }

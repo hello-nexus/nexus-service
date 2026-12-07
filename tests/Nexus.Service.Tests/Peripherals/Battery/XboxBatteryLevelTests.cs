@@ -1,0 +1,73 @@
+using System.Linq;
+using Nexus.Service.Peripherals.Battery;
+using Xunit;
+
+namespace Nexus.Service.Tests.Peripherals.Battery;
+
+public class XboxBatteryLevelTests
+{
+    // 100, 700 and 1000 of 1000 are the capacities Windows reported for a pad over a dongle (HeyOkay/HaloBattery issue 596).
+    [Theory]
+    [InlineData(100, 1000, 0, "Critical", 10)]
+    [InlineData(400, 1000, 1, "Low", 40)]
+    [InlineData(700, 1000, 2, "Medium", 70)]
+    [InlineData(1000, 1000, 3, "Full", 100)]
+    [InlineData(50, 500, 0, "Critical", 10)]
+    [InlineData(430, 1000, 1, "Low", 40)]
+    [InlineData(900, 1000, 3, "Full", 100)]
+    public void Scaled_report_lands_in_its_step(int remaining, int full, int level, string label, int nominal)
+    {
+        var percent = XboxBatteryMapping.Percent(remaining, full)!.Value;
+        Assert.Equal(level, XboxBatteryMapping.Level(percent));
+        Assert.Equal(label, XboxBatteryMapping.LevelLabel(level));
+        Assert.Equal(nominal, XboxBatteryMapping.NominalPercent(level));
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(4)]
+    public void Exact_readings_have_no_label(int level)
+    {
+        Assert.Null(XboxBatteryMapping.LevelLabel(level));
+    }
+
+    [Fact]
+    public void Default_entry_is_exact()
+    {
+        Assert.Equal(-1, new XboxBatteryEntry().Level);
+    }
+
+    [Fact]
+    public void Coarse_entry_publishes_the_word_and_the_nominal_percent()
+    {
+        var store = new PeripheralBatteryStore();
+        var ingest = new XboxBatteryIngest(store, () => true, BatteryTestLog.Create(out _));
+        var payload = new XboxBatterySnapshotPayload();
+        payload.Controllers.Add(new XboxBatteryEntry { Id = "ab12cd34", Name = "Xbox Wireless Controller", Percent = 10, Level = 0 });
+        ingest.Apply(payload);
+
+        var sensor = store.Components().Single().Sensors.Single(s => s.Name == "Level");
+        Assert.Equal("Critical", sensor.Formatted);
+        Assert.Equal(10f, sensor.Value);
+        var reading = store.Readings().Single();
+        Assert.Equal("Critical", reading.Level);
+    }
+
+    [Fact]
+    public void Exact_entry_keeps_the_percent_text()
+    {
+        var store = new PeripheralBatteryStore();
+        store.Update(PeripheralBatteryStore.SourceLogitech, "k", "Mouse", percent: 63f);
+        Assert.Equal("63%", store.Components().Single().Sensors.Single(s => s.Name == "Level").Formatted);
+    }
+
+    [Fact]
+    public void Tray_marks_a_coarse_row_with_a_tilde()
+    {
+        var rows = TrayBatterySnapshot.Build(
+            new[] { new PeripheralBatteryReading("Xbox", 70f, false, PeripheralBatteryState.Connected, "Medium") },
+            true).Rows;
+        Assert.True(rows[0].Coarse);
+        Assert.Equal("Xbox  ~70%", TrayBatterySnapshot.MenuText(rows[0]));
+    }
+}

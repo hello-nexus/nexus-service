@@ -12,6 +12,9 @@ public sealed class TrayBatteryRow
     public string Name { get; set; } = "";
     public int? Percent { get; set; }
     public bool Charging { get; set; }
+
+    /// <summary>True when <see cref="Percent"/> is the nominal value of a coarse step, shown with a tilde.</summary>
+    public bool Coarse { get; set; }
 }
 
 /// <summary>Service-to-helper push (batteries.snapshot) feeding the Windows tray tooltip and Batteries submenu.</summary>
@@ -30,7 +33,7 @@ public sealed class TrayBatteriesPayload
         {
             var a = Rows[i];
             var b = other.Rows[i];
-            if (a.Name != b.Name || a.Percent != b.Percent || a.Charging != b.Charging)
+            if (a.Name != b.Name || a.Percent != b.Percent || a.Charging != b.Charging || a.Coarse != b.Coarse)
             {
                 return false;
             }
@@ -170,6 +173,7 @@ public static class TrayBatterySnapshot
                 Name = r.Name,
                 Percent = live ? (int)Math.Clamp(MathF.Round(r.Percent!.Value), 1f, 100f) : null,
                 Charging = live && r.Charging == true,
+                Coarse = live && r.Level is not null,
             });
         }
         return payload;
@@ -178,7 +182,7 @@ public static class TrayBatterySnapshot
     /// <summary>Submenu item text: name and percent, a trailing plus while charging, or just the name when there is no percent.</summary>
     public static string MenuText(TrayBatteryRow row) =>
         row.Percent is { } p
-            ? $"{row.Name}  {p.ToString(CultureInfo.InvariantCulture)}%{(row.Charging ? " +" : "")}"
+            ? $"{row.Name}  {(row.Coarse ? "~" : "")}{p.ToString(CultureInfo.InvariantCulture)}%{(row.Charging ? " +" : "")}"
             : row.Name;
 
     /// <summary>
