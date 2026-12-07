@@ -566,7 +566,7 @@ public class SupportBundleLiteTests : IDisposable
         }
     }
 
-    [Fact]
+    [NonWindowsFact]
     public void Sysfs_topology_walks_the_hub_chain_up_to_the_root_hub_and_hashes_serials()
     {
         Sys("usb1", "1d6b", "0002", "xHCI Host Controller", "480");
