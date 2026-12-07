@@ -83,6 +83,8 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly Dictionary<string, Slv3KnownChain> _knownChains = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Slv3BindingLog> _bindingLogs = new(StringComparer.Ordinal);
     internal const long BindingLogIntervalMs = 60_000;
+    internal const long IdentityLogIntervalMs = 60_000;
+    private readonly Dictionary<string, Slv3IdentityLog> _identityLogs = new(StringComparer.Ordinal);
 
     // A validated record can still carry a corrupted MAC, so a new chain is
     // listed only once enough polls within the confirm window repeat it.
@@ -998,6 +1000,7 @@ public sealed partial class Slv3Hub : IDisposable
         DeviceWatch.Clear(_nowMs(), ServiceLog.Info);
         _unconfirmedChains.Clear();
         _bindingLogs.Clear();
+        _identityLogs.Clear();
         _intents.Clear();
         _unboundHere.Clear();
         _pollRecords = new List<Slv3DeviceRecord>();
@@ -2942,6 +2945,7 @@ public sealed partial class Slv3Hub : IDisposable
                     _unconfirmedChains.Remove(key);
                     var what = record.IsStrimer ? $"Strimer dev_type {record.DevType}"
                         : record.IsHydroShift ? $"HydroShift II dev_type {record.DevType}, {record.FanCount} fan(s)"
+                        : record.IsLancool217 ? $"LANCOOL 217 dev_type {record.DevType}, {record.FanCount} fan(s)"
                         : $"{record.FanCount} fan(s), {record.Family}";
                     ServiceLog.Info($"[lianli-wireless] chain {key} appeared ({what}, {DescribeBinding(record, _masterMac)})");
                     Nexus.Service.Diagnostics.DeviceIncidentLog.Shared.Note(Slv3LightingDeviceProvider.DeviceIdFor(key), "lianli-wireless", Nexus.Service.Diagnostics.DeviceEventKind.Connect);
@@ -2958,6 +2962,10 @@ public sealed partial class Slv3Hub : IDisposable
                     }
                 }
                 _knownChains[key] = new Slv3KnownChain(record, nowMs, _devicePolls, _blindTotalMs);
+                if (TraceIdentityLocked(key, record, nowMs) is { } identityLine)
+                {
+                    ServiceLog.Info(identityLine);
+                }
                 Diag.OnSeen(key, nowMs, reply.AsSpan(offset, Slv3Protocol.RecordLength), record.RxType, record.Channel);
                 Reception.OnChainHeard(key);
                 DeviceWatch.NoteReported(key, Convert.ToHexString(record.EffectIndex), nowMs, ServiceLog.Info);
@@ -3065,6 +3073,7 @@ public sealed partial class Slv3Hub : IDisposable
                 _conflictCounts.Remove(key);
                 _ownedSlotSightings.Remove(key);
                 _bindingLogs.Remove(key);
+                _identityLogs.Remove(key);
                 _unconfirmedPwm.Remove(key);
                 _hydroShiftFansDriven.Remove(key);
                 _hydroShiftFanSends.Remove(key);
@@ -3362,6 +3371,42 @@ public sealed partial class Slv3Hub : IDisposable
         }
         _bindingLogs[key] = new Slv3BindingLog(nowMs, 0);
         return line;
+    }
+
+    // Rate limited because a starving beacon flaps these fields.
+    internal string? TraceIdentityLocked(string key, Slv3DeviceRecord record, long nowMs)
+    {
+        if (!_identityLogs.TryGetValue(key, out var log))
+        {
+            _identityLogs[key] = new Slv3IdentityLog(nowMs, record, record, 0);
+            return $"[lianli-wireless] chain {key} identity {DescribeIdentity(record)}";
+        }
+        var suppressed = log.Suppressed + (IdentityFieldsEqual(log.Seen, record) ? 0 : 1);
+        if (IdentityFieldsEqual(log.Logged, record) || nowMs - log.LastMs < IdentityLogIntervalMs)
+        {
+            _identityLogs[key] = log with { Seen = record, Suppressed = suppressed };
+            return null;
+        }
+        var after = suppressed > 1 ? $" after {suppressed - 1} suppressed change(s)" : "";
+        _identityLogs[key] = new Slv3IdentityLog(nowMs, record, record, 0);
+        return $"[lianli-wireless] chain {key} identity {DescribeIdentity(record)}{after}";
+    }
+
+    // The fields DescribeIdentity prints; everything else it shows derives from these.
+    private static bool IdentityFieldsEqual(Slv3DeviceRecord a, Slv3DeviceRecord b) =>
+        a.RxType == b.RxType && a.DevType == b.DevType && a.FanCount == b.FanCount
+        && a.FansType.AsSpan().SequenceEqual(b.FansType);
+
+    internal static string DescribeIdentity(Slv3DeviceRecord record)
+    {
+        var leds = record.IsStrimer
+            ? Slv3LightingDeviceProvider.StrimerLedCountFor(record.DevType).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : record.IsHydroShift
+                ? "n/a"
+                : record.IsLancool217
+                    ? $"{Slv3Protocol.Lancool217Leds} (fixed case ring)"
+                    : $"{record.FanCount * Slv3Protocol.LedsPerFanFor(record.Family)} ({Slv3Protocol.LedsPerFanFor(record.Family)} per fan{(record.Family == Slv3FanFamily.Unknown ? ", default for an unrecognized type" : "")})";
+        return $"slot {record.RxType} dev_type {record.DevType} fans_type {Convert.ToHexString(record.FansType)} effective {record.EffectiveFanType} family {record.Family} fans {record.FanCount} leds {leds}";
     }
 
     internal static bool BindingChanged(Slv3DeviceRecord before, Slv3DeviceRecord after) =>
@@ -4758,6 +4803,8 @@ public sealed partial class Slv3Hub : IDisposable
     private readonly record struct Slv3Unconfirmed(long FirstPoll, long LastPoll, int Sightings);
 
     private readonly record struct Slv3BindingLog(long LastMs, int Unlogged);
+
+    private readonly record struct Slv3IdentityLog(long LastMs, Slv3DeviceRecord Logged, Slv3DeviceRecord Seen, int Suppressed);
 
     // SwitchSeq is the cmdSeq of the last RF_AioSwitchWireless sent; 0 = none in flight.
     private sealed class Slv3AioControl

@@ -52,8 +52,8 @@ internal enum Slv3UploadKind : byte
 internal sealed class Slv3LinkDiag : IDisposable
 {
     internal const string FileName = "lianli-link.log";
-    internal const long MaxFileBytes = 1L * 1024 * 1024;
-    internal const int RotatedFiles = 3;
+    internal const long MaxFileBytes = 4L * 1024 * 1024;
+    internal const int RotatedFiles = 8;
     internal const int ChainRingSize = 128;
     internal const int ReplyRingSize = 256;
     internal const int UploadRingSize = 48;
@@ -725,22 +725,39 @@ internal sealed class Slv3LinkDiag : IDisposable
         Flush(sb);
     }
 
+    private string _unwritten = "";
+
     private void Flush(StringBuilder sb)
     {
         sb.Clear();
         Drain(line => sb.Append(line).Append('\n'));
-        if (sb.Length == 0 || _dir is null)
+        var text = _unwritten + sb;
+        if (text.Length == 0 || _dir is null)
         {
             return;
         }
+        _unwritten = TryAppend(_dir, text, MaxFileBytes);
+    }
+
+    /// <summary>Appends with rotation; when the disk or a rotation move fails, returns the text so the next flush retries it instead of losing it. Held text is capped at one file's worth, newest kept.</summary>
+    internal static string TryAppend(string dir, string text, long maxFileBytes)
+    {
         try
         {
-            Directory.CreateDirectory(_dir);
-            AppendRotating(_dir, sb.ToString(), MaxFileBytes);
+            Directory.CreateDirectory(dir);
+            AppendRotating(dir, text, maxFileBytes);
+            return "";
         }
         catch
         {
             // a full or locked disk must not affect the link
+            if (text.Length <= maxFileBytes)
+            {
+                return text;
+            }
+            var tail = text[^(int)maxFileBytes..];
+            var nl = tail.IndexOf('\n');
+            return nl >= 0 ? tail[(nl + 1)..] : tail;
         }
     }
 

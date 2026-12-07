@@ -26,14 +26,38 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         public void RaiseDetecting(bool detecting) => DetectionStateChanged?.Invoke(detecting);
 
         public IReadOnlyList<RgbDevice> Devices { get; set; } = Array.Empty<RgbDevice>();
-        public async Task<IReadOnlyList<int>> GetControllerAddressesAsync(CancellationToken ct = default) =>
-            (await GetDevicesAsync(ct)).Select(d => d.Address).ToList();
+        public Task<IReadOnlyList<int>> GetControllerAddressesAsync(CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<int>>(Devices.Select(d => d.Address).ToList());
+
+        // A refresh parks here, after it fetched its list and before it installs it, until the test releases it.
+        public TaskCompletionSource? SetDirectGate { get; set; }
+        public TaskCompletionSource SetDirectArrived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Every list fetch parks here once armed.
+        public TaskCompletionSource? FetchGate { get; set; }
+        public TaskCompletionSource FetchArrived { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task<bool> RescanAsync(CancellationToken ct = default) => Task.FromResult(true);
         public Task<bool> SetSettingsAsync(string key, string valueJson, CancellationToken ct = default) => Task.FromResult(true);
         public Task<bool> TryConnectAsync(CancellationToken ct = default) { Connected = true; return Task.FromResult(true); }
         public Task DisconnectAsync() => Task.CompletedTask;
-        public Task<IReadOnlyList<RgbDevice>> GetDevicesAsync(CancellationToken ct = default) => Task.FromResult(Devices);
-        public Task SetDirectModeAsync(RgbDevice device, CancellationToken ct = default) { ModeSetAddresses.Add(device.Address); return Task.CompletedTask; }
+        public async Task<IReadOnlyList<RgbDevice>> GetDevicesAsync(CancellationToken ct = default)
+        {
+            if (FetchGate is { } gate)
+            {
+                FetchArrived.TrySetResult();
+                await gate.Task;
+            }
+            return Devices;
+        }
+
+        public async Task SetDirectModeAsync(RgbDevice device, CancellationToken ct = default)
+        {
+            ModeSetAddresses.Add(device.Address);
+            if (SetDirectGate is { } gate)
+            {
+                SetDirectArrived.TrySetResult();
+                await gate.Task;
+            }
+        }
 
         public Task PushFrameAsync(int address, ReadOnlyMemory<RgbColor> colors, CancellationToken ct = default)
         {
@@ -97,7 +121,6 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
         Assert.Equal(3, _bridge.PhysicalBufferCount);
         _controller.RaiseDetecting(false);
         await WaitAsync(() => !_bridge.DeviceListIsSettling && _engine.Devices.Length >= 3, 20, "device list settles with 3 engine devices");
-        Assert.False(_bridge.DeviceListIsSettling);
     }
 
     // Names the state at the deadline so a red run says which wait stalled: the poll
@@ -251,7 +274,7 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
             Clone(d[1], 12),
         };
         await WaitAsync(() => _bridge.Devices.Count == 3 && _bridge.Devices[0].Name == "DRAM", 30, "reordered list adopted with DRAM first");
-        await WaitAsync(() => _engine.Devices.Length >= 3 && _bridge.PhysicalBufferCount >= 3, 20, "engine devices and physical buffers rebuilt to 3");
+        await WaitAsync(() => OnlyAddressesAtOrAbove(10), 20, "every engine frame and physical buffer on the new addresses");
         while (_controller.PushedAddresses.TryTake(out _)) { }
 
         PaintAndPush(90);
@@ -260,6 +283,189 @@ public class RgbBridgeShutdownBlackoutSkipTests : IDisposable
 
         Assert.Equal(new[] { 10 }, _controller.PushedAddresses.Distinct().ToArray());
         Assert.Equal("pushed 1/1", report.ToString());
+    }
+
+    private bool OnlyAddressesAtOrAbove(int floor) =>
+        _engine.Devices.Length >= 3
+        && _engine.Devices.All(f => f.PhysicalIndex >= floor)
+        && _bridge.PhysicalBufferCount >= 3
+        && _bridge.PhysicalBufferAddresses.All(a => a >= floor);
+
+    // Publishes the same three controllers renumbered so the Gigabyte ones land on addresses the first list gave to
+    // other devices (the address sequence must differ or the poll sees no change), and returns the first list.
+    // Devices commits after the sync and the frames, so once it shows the new list those are in place; the commit's own tail (restore, events) may still run.
+    private async Task<RgbDevice[]> AdoptPermutedListAsync()
+    {
+        var first = _controller.Devices.ToArray();
+        _controller.Devices = new[] { Clone(first[2], 0), Clone(first[0], 2), Clone(first[1], 3) };
+        await WaitAsync(() => _bridge.Devices.Count == 3 && _bridge.Devices[0].Name == "DRAM", 30, "permuted list adopted with DRAM first");
+        return first;
+    }
+
+    [Fact]
+    public async Task A_published_list_always_has_its_frames_and_buffers_already_in_place()
+    {
+        await ActivateAsync();
+        var d = _controller.Devices;
+        _controller.Devices = new[] { Clone(d[2], 10), Clone(d[0], 11), Clone(d[1], 12) };
+
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (_bridge.Devices.Count != 3 || _bridge.Devices[0].Address != 10)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "the reordered list was never published");
+            await Task.Delay(1);
+        }
+
+        Assert.True(OnlyAddressesAtOrAbove(10), "the list was published before its frames or buffers");
+    }
+
+    [Fact]
+    public async Task The_frame_set_is_announced_only_once_its_device_list_is_published()
+    {
+        await ActivateAsync();
+        var seen = new System.Collections.Concurrent.ConcurrentQueue<(int FirstAddress, bool Matches)>();
+        _bridge.DeviceSetChanged += () => seen.Enqueue((_bridge.Devices[0].Address, OnlyAddressesAtOrAbove(_bridge.Devices[0].Address >= 10 ? 10 : 0)));
+        var d = _controller.Devices;
+        _controller.Devices = new[] { Clone(d[2], 10), Clone(d[0], 11), Clone(d[1], 12) };
+
+        await WaitAsync(() => seen.Any(e => e.FirstAddress == 10), 30, "the reordered set announced");
+
+        Assert.All(seen.Where(e => e.FirstAddress == 10), e => Assert.True(e.Matches));
+    }
+
+    [Fact]
+    public async Task Buffers_swapped_in_for_a_new_list_are_never_pushed_to_a_gigabyte_address_of_either_list()
+    {
+        await ActivateAsync();
+        var first = await AdoptPermutedListAsync();
+
+        // The middle of a refresh: buffers rebuilt for the first list again, the permuted list still published.
+        _bridge.SyncPhysicalBuffers(first);
+        PaintAndPush(70);
+        Assert.Contains(MotherboardAddress, _controller.PushedAddresses);
+        Assert.Contains(DramAddress, _controller.PushedAddresses);
+        _bridge.BeginShutdownBlank();
+        while (_controller.PushedAddresses.TryTake(out _)) { }
+
+        PaintAndPush(30);
+        PaintAndPush(90);
+
+        Assert.Empty(_controller.PushedAddresses);
+    }
+
+    [Fact]
+    public async Task A_blackout_skips_the_gigabyte_addresses_of_both_the_buffers_and_the_published_list()
+    {
+        await ActivateAsync();
+        var first = await AdoptPermutedListAsync();
+        _bridge.BeginShutdownBlank();
+        while (_controller.PushedAddresses.TryTake(out _)) { }
+        _bridge.SyncPhysicalBuffers(first);
+
+        var report = await _bridge.BlackoutSettledAsync(Until(5));
+
+        Assert.Empty(_controller.PushedAddresses);
+        Assert.Equal("pushed 0/0", report.ToString());
+    }
+
+    [Fact]
+    public async Task A_list_fetched_but_not_yet_installed_already_protects_its_gigabyte_addresses()
+    {
+        await ActivateAsync();
+        _bridge.BeginShutdownBlank();
+        var first = _controller.Devices.ToArray();
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _controller.SetDirectGate = gate;
+        try
+        {
+            // The fetched list marks the first list's DRAM address as a Gigabyte controller.
+            _controller.Devices = new[] { Clone(first[2], 3), Clone(first[0], 2), Clone(first[1], 0) };
+            await _controller.SetDirectArrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            while (_controller.PushedAddresses.TryTake(out _)) { }
+
+            PaintAndPush(50);
+            PaintAndPush(20);
+
+            Assert.Empty(_controller.PushedAddresses);
+        }
+        finally
+        {
+            gate.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task A_refresh_that_fetched_before_a_reconnect_installs_nothing_for_the_new_daemon()
+    {
+        await ActivateAsync();
+        var first = _controller.Devices.ToArray();
+        var setDirect = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var fetch = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _controller.SetDirectGate = setDirect;
+        try
+        {
+            // The old daemon's list, fetched and parked before install.
+            _controller.Devices = new[] { Clone(first[2], 10), Clone(first[0], 11), Clone(first[1], 12) };
+            await _controller.SetDirectArrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            // The new daemon restarts with the first numbering; its own refresh parks at the fetch.
+            _controller.FetchGate = fetch;
+            _controller.Connected = false;
+            _controller.Devices = first;
+            await WaitAsync(() =>
+            {
+                _bridge.OnFrame(Wire(_engine.Devices));
+                return _bridge.PhysicalBufferCount == 0;
+            }, 30, "reconnect reset the physical buffers");
+
+            setDirect.TrySetResult();
+            await _controller.FetchArrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.Empty(_bridge.PhysicalBufferAddresses);
+            Assert.All(_bridge.Devices, d => Assert.True(d.Address < 10));
+            Assert.All(_engine.Devices, f => Assert.True(f.PhysicalIndex < 10));
+        }
+        finally
+        {
+            setDirect.TrySetResult();
+            fetch.TrySetResult();
+        }
+    }
+
+    [Fact]
+    public async Task No_push_reaches_a_gigabyte_address_of_either_list_while_the_list_is_reordered_under_load()
+    {
+        await ActivateAsync();
+        _bridge.BeginShutdownBlank();
+        while (_controller.PushedAddresses.TryTake(out _)) { }
+        using var stop = new CancellationTokenSource();
+        var painter = Task.Run(async () =>
+        {
+            var level = (byte)1;
+            while (!stop.IsCancellationRequested)
+            {
+                PaintAndPush(level++);
+                await Task.Delay(1);
+            }
+        });
+
+        try
+        {
+            await WaitAsync(() => _controller.PushedAddresses.Contains(DramAddress), 30, "a push to the first list's DRAM address");
+            var d = _controller.Devices;
+            _controller.Devices = new[] { Clone(d[2], 10), Clone(d[0], 11), Clone(d[1], 12) };
+            await WaitAsync(() => _controller.PushedAddresses.Contains(10), 30, "a push to the reordered list's DRAM address");
+        }
+        finally
+        {
+            stop.Cancel();
+            await painter;
+        }
+
+        // None of the Gigabyte addresses of either list may have been written.
+        var pushed = _controller.PushedAddresses.Distinct().ToArray();
+        Assert.Empty(pushed.Intersect(new[] { MotherboardAddress, GpuAddress, 11, 12 }));
+        Assert.Subset(new HashSet<int> { DramAddress, 10 }, new HashSet<int>(pushed));
     }
 
     private static RgbDevice Clone(RgbDevice d, int address) => new()

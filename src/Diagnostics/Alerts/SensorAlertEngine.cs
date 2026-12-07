@@ -89,7 +89,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
     private readonly DateTimeOffset _wall0;
     private readonly TimeSpan? _startupHold;
     // The boot startup delay holds the hardware walk, so the fast SMART retry window must outlast it.
-    private TimeSpan SmartRetryWindow => SmartEmptyRetryWindow + (_startupHold ?? Nexus.Service.Lifecycle.StartupDelayGate.Configured);
+    private TimeSpan SmartRetryWindow => SmartEmptyRetryWindow + (_startupHold ?? Nexus.Service.Lifecycle.StartupDelayGate.Default.Configured);
     private readonly object _lock = new();
     private readonly Dictionary<string, SensorAlertRuntime> _states = new(StringComparer.Ordinal);
     private readonly List<SensorAlertHistoryEntry> _history = new();
@@ -825,7 +825,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         {
             return;
         }
-        var settled = _time.GetElapsedTime(_stamp0) >= PendingSettle + (_startupHold ?? Nexus.Service.Lifecycle.StartupDelayGate.Configured);
+        var settled = _time.GetElapsedTime(_stamp0) >= PendingSettle + (_startupHold ?? Nexus.Service.Lifecycle.StartupDelayGate.Default.Configured);
         var fresh = new List<string>();
         lock (_pendingApplied)
         {
