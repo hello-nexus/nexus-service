@@ -137,7 +137,7 @@ public sealed class GameReportAccumulator
         var step = (int)Math.Max(1, (spanSec + GameReportBuilder.MaxSteps - 1) / GameReportBuilder.MaxSteps);
         step = (step + RowsPerBucket - 1) / RowsPerBucket * RowsPerBucket;
         var stepMs = step * 1000L;
-        var steps = (int)(Math.Max(0, _lastMs - head.StartedUtcMs) / stepMs) + 1;
+        var steps = (int)(Offset(_lastMs, head) / stepMs) + 1;
         var report = new GameReport
         {
             Id = head.Id, GameKey = head.GameKey, GameName = head.GameName, Store = head.Store,
@@ -152,7 +152,7 @@ public sealed class GameReportAccumulator
             for (var k = 0; k < steps; k++) min[s, k] = float.PositiveInfinity;
         foreach (var b in _buckets)
         {
-            var k = (int)(Math.Max(0, b.Ms - head.StartedUtcMs) / stepMs);
+            var k = (int)(Offset(b.Ms, head) / stepMs);
             for (var s = 0; s < ids.Length; s++)
             {
                 sum[s, k] += b.Sum[s];
@@ -178,6 +178,9 @@ public sealed class GameReportAccumulator
         report.MaxGpuTemp = Max(Array.IndexOf(ids, "gpu.temp"));
         return report;
     }
+
+    // Ticks land on whole seconds from the start with jitter either way; half a tick keeps an early one out of the previous step.
+    private static long Offset(long ms, GameReportSummary head) => Math.Max(0, ms - head.StartedUtcMs + 500);
 
     private double? Mean(int s)
     {

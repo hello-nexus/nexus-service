@@ -157,6 +157,23 @@ public class GameReportTests
     }
 
     [Fact]
+    public void Ticks_that_fire_a_little_early_or_late_fill_every_step()
+    {
+        var rows = new List<float[]>();
+        var focused = new List<bool>();
+        for (var i = 0; i < 100; i++)
+        {
+            rows.Add(Row(100, 80, 70));
+            focused.Add(true);
+        }
+        var report = Build(Head(), rows, focused, i => 1_000_000 + i * 1000L + (i == 0 ? 0 : i % 2 == 0 ? 15 : -15));
+
+        Assert.Equal(1, report.StepSec);
+        Assert.Equal(100, report.Series["fps"].Length);
+        Assert.All(report.Series["fps"], v => Assert.Equal(100f, v));
+    }
+
+    [Fact]
     public void Recording_bounds_memory_and_the_saved_report_matches_the_unmerged_summary()
     {
         var n = GameReportBuilder.MaxSteps * 8 + 5;
