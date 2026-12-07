@@ -237,21 +237,43 @@ public sealed class RgbBridge : IDisposable
     // Per-physical-device colour buffers. When a motherboard is split into zones
     // in the engine, each zone's DeviceFrame writes its slice into this buffer
     // at the zone's LED offset; the whole physical device is then pushed once.
-    // One immutable-reference snapshot: the buffers and the list they were sized from travel together,
-    // so a reader that takes it once sees a skip set and buffers from the same device list.
+    // One snapshot, never mutated after construction except for the colours inside the buffer arrays: the
+    // buffers and everything derived from the list they were sized from travel together, so a reader that
+    // takes it once sees skip set, caps and buffers from the same device list.
     private sealed class PhysicalState
     {
-        public static readonly PhysicalState Empty = new(Array.Empty<RgbDevice>(), new ConcurrentDictionary<int, RgbColor[]>());
+        public static readonly PhysicalState Empty = new(
+            Array.Empty<RgbDevice>(),
+            System.Collections.Frozen.FrozenDictionary<int, RgbColor[]>.Empty,
+            new HashSet<int>(),
+            new Dictionary<string, int>(),
+            new Dictionary<int, string>());
 
-        public PhysicalState(IReadOnlyList<RgbDevice> devices, ConcurrentDictionary<int, RgbColor[]> buffers)
+        public PhysicalState(
+            IReadOnlyList<RgbDevice> devices,
+            IReadOnlyDictionary<int, RgbColor[]> buffers,
+            IReadOnlySet<int> saveOnly,
+            IReadOnlyDictionary<string, int> defaultRatesHz,
+            IReadOnlyDictionary<int, string> stableIds)
         {
             Devices = devices;
             Buffers = buffers;
+            SaveOnly = saveOnly;
+            DefaultRatesHz = defaultRatesHz;
+            StableIds = stableIds;
         }
 
         public IReadOnlyList<RgbDevice> Devices { get; }
-        public ConcurrentDictionary<int, RgbColor[]> Buffers { get; }
+        public IReadOnlyDictionary<int, RgbColor[]> Buffers { get; }
+        public IReadOnlySet<int> SaveOnly { get; }
+        public IReadOnlyDictionary<string, int> DefaultRatesHz { get; }
+        public IReadOnlyDictionary<int, string> StableIds { get; }
     }
+
+    // Bumped when a reconnect resets the snapshot; a refresh that fetched under an older value installs nothing.
+    private int _connectionGen;
+    // The newest list a refresh fetched, installed or not, so the shutdown skip covers it before it is published.
+    private volatile IReadOnlyList<RgbDevice> _fetchedList = Array.Empty<RgbDevice>();
 
     private volatile PhysicalState _phys = PhysicalState.Empty;
 
@@ -267,18 +289,12 @@ public sealed class RgbBridge : IDisposable
     private readonly ConcurrentDictionary<int, RgbColor[]> _lastPushed = new();
     private readonly ConcurrentDictionary<int, long> _lastPushTicks = new();
     private const long HeartbeatMs = 1000;
-    // Physical indices whose per-LED mode saves to device memory: no heartbeat, push on change only. Replaced wholesale on device-set change.
-    private volatile HashSet<int> _physSaveOnly = new();
-    // Stable id -> default per-device write cap (RgbDevice.DefaultMaxRateHz), for devices that cannot take a per-frame stream; a LightingMaxRates entry wins. Replaced wholesale with _physStableIds.
-    private volatile Dictionary<string, int> _defaultRatesHz = new();
     internal const int EVisionDefaultCapHz = RgbDevice.EVisionDefaultCapHz;
     internal const int DygmaDefaultCapHz = RgbDevice.DygmaDefaultCapHz;
-    internal IReadOnlyDictionary<string, int> DefaultRatesHz => _defaultRatesHz;
-    internal bool IsSaveOnlyPhysical(int physIdx) => _physSaveOnly.Contains(physIdx);
+    internal IReadOnlyDictionary<string, int> DefaultRatesHz => _phys.DefaultRatesHz;
+    internal bool IsSaveOnlyPhysical(int physIdx) => _phys.SaveOnly.Contains(physIdx);
     // Physical index -> user cap in Hz for devices that have one, rebuilt every frame.
     private readonly Dictionary<int, int> _physCapsHz = new();
-    // Physical index -> stable OpenRGB device id, the key LightingMaxRates uses. Replaced wholesale on device-set change.
-    private volatile Dictionary<int, string> _physStableIds = new();
     private readonly PushRateLimiter<int> _pushLimiter = new();
     // Reused across frames - set of physical indices that had at least one zone
     // written in the current OnFrame. Cleared at the start of every frame.
@@ -717,7 +733,8 @@ public sealed class RgbBridge : IDisposable
 
     private volatile bool _shutdownBlankStarted;
     private readonly HashSet<string> _shutdownSkipLogged = new();
-    private (IReadOnlyList<RgbDevice> List, IReadOnlySet<int> Addresses) _shutdownSkipCache = (Array.Empty<RgbDevice>(), new HashSet<int>());
+    private (IReadOnlyList<RgbDevice> Sized, IReadOnlyList<RgbDevice> Published, IReadOnlyList<RgbDevice> Fetched, IReadOnlySet<int> Addresses) _shutdownSkipCache =
+        (Array.Empty<RgbDevice>(), Array.Empty<RgbDevice>(), Array.Empty<RgbDevice>(), new HashSet<int>());
 
     /// <summary>
     /// Called when the OS-shutdown blank begins. From here to process exit no push, mode set or
@@ -731,34 +748,44 @@ public sealed class RgbBridge : IDisposable
         _ = ShutdownSkipAddresses(_phys);
     }
 
-    /// <summary>The skip set of the list <paramref name="phys"/> was sized from, so a push to one of its buffers is judged against that same list.</summary>
+    /// <summary>
+    /// Addresses any of three lists marks as skipped: the one <paramref name="phys"/> was sized from, the published
+    /// one, and the newest one a refresh fetched. A push is judged by all of them, so a refresh or a reconnect in
+    /// flight can never leave an address unprotected that either list names.
+    /// </summary>
     private IReadOnlySet<int> ShutdownSkipAddresses(PhysicalState phys)
     {
         if (!_shutdownBlankStarted)
         {
             return EmptyAddresses;
         }
-        var devices = phys.Devices;
+        var sized = phys.Devices;
+        var published = Devices;
+        var fetched = _fetchedList;
         lock (_shutdownSkipLogged)
         {
-            if (ReferenceEquals(_shutdownSkipCache.List, devices))
+            var cache = _shutdownSkipCache;
+            if (ReferenceEquals(cache.Sized, sized) && ReferenceEquals(cache.Published, published) && ReferenceEquals(cache.Fetched, fetched))
             {
-                return _shutdownSkipCache.Addresses;
+                return cache.Addresses;
             }
             var next = new HashSet<int>();
             var added = new List<string>();
-            foreach (var d in devices)
+            foreach (var list in new[] { sized, published, fetched })
             {
-                if (SkipsBlackoutOnOsShutdown(d))
+                foreach (var d in list)
                 {
-                    next.Add(d.Address);
-                    if (_shutdownSkipLogged.Add(d.Location))
+                    if (SkipsBlackoutOnOsShutdown(d))
                     {
-                        added.Add(d.Name);
+                        next.Add(d.Address);
+                        if (_shutdownSkipLogged.Add(d.Location))
+                        {
+                            added.Add(d.Name);
+                        }
                     }
                 }
             }
-            _shutdownSkipCache = (devices, next);
+            _shutdownSkipCache = (sized, published, fetched, next);
             if (added.Count > 0)
             {
                 ServiceLog.Info($"[rgb-bridge] shutdown blank skips {string.Join(", ", added)}");
@@ -887,7 +914,7 @@ public sealed class RgbBridge : IDisposable
         _lastPushed.Clear();
         _lastPushTicks.Clear();
         var (persisted, persistTargets) = persistOff
-            ? await PersistOffOnShutdownAsync(fullyUncontrolled, shutdownSkips, ct).ConfigureAwait(false)
+            ? await PersistOffOnShutdownAsync(fullyUncontrolled, shutdownSkips, phys.Devices, ct).ConfigureAwait(false)
             : (0, 0);
         return new BlackoutReport(pushed, known, unsettled ? BlackoutSkip.Unsettled : BlackoutSkip.None, persisted, persistTargets);
     }
@@ -899,14 +926,14 @@ public sealed class RgbBridge : IDisposable
     /// takes the speaker back through the normal direct-mode claim. Bounded by <paramref name="ct"/>.
     /// </summary>
     private async Task<(int Persisted, int Targets)> PersistOffOnShutdownAsync(
-        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, CancellationToken ct)
+        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, IReadOnlyList<RgbDevice> targetsFrom, CancellationToken ct)
     {
         // A restore still running must finish first, or it could land after this Off and undo it.
         try { await _restoreGate.WaitAsync(ct).ConfigureAwait(false); }
         catch (OperationCanceledException) { return (0, 0); }
         try
         {
-            return await PersistOffHoldingGateAsync(fullyUncontrolled, shutdownSkips, ct).ConfigureAwait(false);
+            return await PersistOffHoldingGateAsync(fullyUncontrolled, shutdownSkips, targetsFrom, ct).ConfigureAwait(false);
         }
         finally
         {
@@ -915,11 +942,11 @@ public sealed class RgbBridge : IDisposable
     }
 
     private async Task<(int Persisted, int Targets)> PersistOffHoldingGateAsync(
-        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, CancellationToken ct)
+        Dictionary<int, bool> fullyUncontrolled, IReadOnlySet<int> shutdownSkips, IReadOnlyList<RgbDevice> targetsFrom, CancellationToken ct)
     {
         var persisted = 0;
         var targets = 0;
-        foreach (var device in Devices)
+        foreach (var device in targetsFrom)
         {
             if (!device.IsLogitechG560
                 || shutdownSkips.Contains(device.Address)
@@ -2104,9 +2131,11 @@ public sealed class RgbBridge : IDisposable
             // pushed until a refresh commits this daemon's own list. A restarted
             // daemon reuses ids from 0, so the committed id list is reset too or
             // the poll would read the new list as unchanged.
-            _phys = PhysicalState.Empty;
             lock (_lock)
             {
+                _connectionGen++;
+                _phys = PhysicalState.Empty;
+                _fetchedList = Array.Empty<RgbDevice>();
                 _committedAddresses = Array.Empty<int>();
             }
             bool connected;
@@ -2186,6 +2215,8 @@ public sealed class RgbBridge : IDisposable
                 return;
             }
 
+            var connectionGen = Volatile.Read(ref _connectionGen);
+
             // A rescan empties the daemon's list and refills it, so a shown list
             // holds still while detection runs; the COMPLETE handler refreshes.
             // An empty shown list (first start) takes devices as they arrive.
@@ -2207,6 +2238,7 @@ public sealed class RgbBridge : IDisposable
             {
                 devices = await _controller.GetDevicesAsync().ConfigureAwait(false);
                 PinFallbackIds(devices);
+                _fetchedList = devices;
             }
             catch (Exception ex)
             {
@@ -2228,6 +2260,7 @@ public sealed class RgbBridge : IDisposable
                 {
                     devices = await _controller.GetDevicesAsync().ConfigureAwait(false);
                     PinFallbackIds(devices);
+                    _fetchedList = devices;
                     refetched = true;
                 }
                 catch (Exception ex)
@@ -2418,40 +2451,30 @@ public sealed class RgbBridge : IDisposable
             // and then pushes once per physical device. First, so the shutdown skip
             // set that rides with the buffers is the new list's before any frame
             // can push to a new address.
-            SyncPhysicalBuffers(devices);
+            // A list fetched from a daemon the bridge has since reconnected to installs nothing.
+            lock (_lock)
+            {
+                if (connectionGen != _connectionGen)
+                {
+                    return;
+                }
+                SyncPhysicalBuffers(devices);
+            }
             var setChanged = PublishFrames(framesList, settingsSnapshot);
 
             // Last: every reader of the published list finds frames and buffers built from it.
-            lock (_lock)
+            if (TryCommitList(finalList, connectionGen))
             {
-                _devices = finalList;
-                var addresses = new int[finalList.Count];
-                for (var i = 0; i < addresses.Length; i++)
+                Interlocked.Exchange(ref _listCommitted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+                if (_store.Load().Devices.OffSavedLightingDevices.Count > 0)
                 {
-                    addresses[i] = finalList[i].Address;
+                    QueueRestore();
                 }
-                _committedAddresses = addresses;
-                if (addresses.Length > 0)
+                // After the commit, so the refetch this triggers reads the new count.
+                if (resizeTook)
                 {
-                    if (Volatile.Read(ref _expectedDevices) > 0)
-                    {
-                        ServiceLog.Info($"[resume] daemon settled with {addresses.Length} devices ({Volatile.Read(ref _expectedDevices)} before the restart, "
-                            + $"settle-stall restarts used {Volatile.Read(ref _settleStallBounces)}): recovered");
-                    }
-                    DisarmSettleStall();
+                    ZoneResizeApplied?.Invoke();
                 }
-                // Ids are never reused within a daemon run, so ones gone from the list are dead.
-                _directModeApplied.IntersectWith(addresses);
-            }
-            Interlocked.Exchange(ref _listCommitted, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
-            if (_store.Load().Devices.OffSavedLightingDevices.Count > 0)
-            {
-                QueueRestore();
-            }
-            // After the commit, so the refetch this triggers reads the new count.
-            if (resizeTook)
-            {
-                ZoneResizeApplied?.Invoke();
             }
             if (setChanged)
             {
@@ -2461,6 +2484,37 @@ public sealed class RgbBridge : IDisposable
         finally
         {
             _refreshSemaphore.Release();
+        }
+    }
+
+    /// <summary>Publishes <paramref name="finalList"/> unless the bridge reconnected since the refresh fetched it.</summary>
+    private bool TryCommitList(IReadOnlyList<RgbDevice> finalList, int connectionGen)
+    {
+        lock (_lock)
+        {
+            if (connectionGen != _connectionGen)
+            {
+                return false;
+            }
+            _devices = finalList;
+            var addresses = new int[finalList.Count];
+            for (var i = 0; i < addresses.Length; i++)
+            {
+                addresses[i] = finalList[i].Address;
+            }
+            _committedAddresses = addresses;
+            if (addresses.Length > 0)
+            {
+                if (Volatile.Read(ref _expectedDevices) > 0)
+                {
+                    ServiceLog.Info($"[resume] daemon settled with {addresses.Length} devices ({Volatile.Read(ref _expectedDevices)} before the restart, "
+                        + $"settle-stall restarts used {Volatile.Read(ref _settleStallBounces)}): recovered");
+                }
+                DisarmSettleStall();
+            }
+            // Ids are never reused within a daemon run, so ones gone from the list are dead.
+            _directModeApplied.IntersectWith(addresses);
+            return true;
         }
     }
 
@@ -2989,12 +3043,9 @@ public sealed class RgbBridge : IDisposable
                 }
             }
         }
-        _physSaveOnly = saveOnly;
-        _defaultRatesHz = defaultRates;
-        _physStableIds = stableIds;
         var buffers = new ConcurrentDictionary<int, RgbColor[]>(_phys.Buffers);
         SizePhysicalBuffers(buffers, devices);
-        _phys = new PhysicalState(devices, buffers);
+        _phys = new PhysicalState(devices, buffers, saveOnly, defaultRates, stableIds);
     }
 
     /// <summary>
@@ -3635,7 +3686,7 @@ public sealed class RgbBridge : IDisposable
         _liveStaged.Clear();
         _liveCapped.Clear();
         ComputeFullyUncontrolledPhysicals(deviceFrames, _bridgeFrameIds, uncontrolled, _physFullyUncontrolled);
-        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, _physStableIds, settings.Devices.LightingMaxRates, _physCapsHz, _defaultRatesHz);
+        ComputePhysicalCaps(deviceFrames, _bridgeFrameIds, phys.StableIds, settings.Devices.LightingMaxRates, _physCapsHz, phys.DefaultRatesHz);
 
         var deviceCount = frame[pos++];
         for (int d = 0; d < deviceCount && pos + 3 <= frame.Length; d++)
@@ -3788,7 +3839,7 @@ public sealed class RgbBridge : IDisposable
             }
             _pushDroppedByCap = false;
             if (phys.Buffers.TryGetValue(physIdx, out var buf)
-                && ShouldPush(physIdx, buf, _physCapsHz.GetValueOrDefault(physIdx), saveOnly: _physSaveOnly.Contains(physIdx)))
+                && ShouldPush(physIdx, buf, _physCapsHz.GetValueOrDefault(physIdx), saveOnly: phys.SaveOnly.Contains(physIdx)))
             {
                 _ = _controller.PushFrameAsync(physIdx, buf);
             }
