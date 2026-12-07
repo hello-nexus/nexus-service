@@ -593,6 +593,34 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on connect failed: {ex.Message}"); }
         };
 
+        // Peripheral batteries for the tray tooltip and submenu: pushed on connect and on change only.
+        var batteryStore = app.Services.GetRequiredService<Nexus.Service.Peripherals.Battery.PeripheralBatteryStore>();
+        void PushBatteries()
+        {
+            var enabled = Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(trayStore);
+            var payload = Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.Build(batteryStore.Readings(), enabled);
+            BatteriesCommands.PushSnapshotAsync(helperRegistry, payload).ObserveFaults();
+        }
+        void PushBatteriesQuietly()
+        {
+            try { PushBatteries(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[battery-tray] push failed: {ex.Message}"); }
+        }
+        helperRegistry.Connected += _ => PushBatteriesQuietly();
+        batteryStore.Changed += PushBatteriesQuietly;
+        // The kill switch flips without a store change when nothing was read yet, so it re-pushes too.
+        var lastBatterySwitch = Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(trayStore);
+        trayStore.OnChanged += () =>
+        {
+            var now = Nexus.Service.Peripherals.Battery.PeripheralBatteryService.IsEnabled(trayStore);
+            if (now == lastBatterySwitch)
+            {
+                return;
+            }
+            lastBatterySwitch = now;
+            PushBatteriesQuietly();
+        };
+
         pm.OnProfileSwitched += () =>
         {
             try { PushProfiles(); }

@@ -1176,6 +1176,8 @@ namespace Nexus.Service.Serialization;
 // Profiles pipe push/switch
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ProfileListPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ProfileSwitchPayload))]
+// Peripheral battery tray snapshot pipe push
+[JsonSerializable(typeof(Nexus.Service.Peripherals.Battery.TrayBatteriesPayload))]
 // Performance overlay tray item pipe push/toggle
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayStatePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]

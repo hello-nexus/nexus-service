@@ -15,6 +15,9 @@ public enum PeripheralBatteryState
     Unavailable = 3,
 }
 
+/// <summary>One device's last report, as the tray snapshot reads it.</summary>
+public sealed record PeripheralBatteryReading(string Name, float? Percent, bool? Charging, PeripheralBatteryState State);
+
 /// <summary>
 /// In-memory home of every peripheral battery reading (headsets, mice, keyboards, controllers). Readers write
 /// into it; the sensor providers append <see cref="Components"/> to <c>SensorExtras.Batteries</c>, so every
@@ -40,24 +43,46 @@ public sealed class PeripheralBatteryStore
     private readonly object _lock = new();
     private Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
 
+    /// <summary>Raised after a mutation that changed what <see cref="Readings"/> returns; never under the store lock.</summary>
+    public event Action? Changed;
+
+    private void RaiseChanged()
+    {
+        try
+        {
+            Changed?.Invoke();
+        }
+        catch (Exception)
+        {
+            // A listener failure must never reach a reader loop.
+        }
+    }
+
     /// <summary>
     /// Creates or updates one device. A null <paramref name="percent"/> or <paramref name="charging"/> keeps what the
     /// device last reported. Any state other than Connected marks the readings stale and keeps their values.
     /// </summary>
     public void Update(string source, string key, string name, float? percent = null, bool? charging = null, PeripheralBatteryState state = PeripheralBatteryState.Connected)
     {
+        bool changed;
         lock (_lock)
         {
             var next = new Dictionary<string, Entry>(_entries, StringComparer.Ordinal);
             next.TryGetValue(key, out var prior);
-            next[key] = new Entry(
+            var entry = new Entry(
                 source,
                 key,
                 name,
                 percent ?? prior?.Percent,
                 charging ?? prior?.Charging,
                 state);
+            changed = prior != entry;
+            next[key] = entry;
             _entries = next;
+        }
+        if (changed)
+        {
+            RaiseChanged();
         }
     }
 
@@ -73,6 +98,7 @@ public sealed class PeripheralBatteryStore
             var next = new Dictionary<string, Entry>(_entries, StringComparer.Ordinal) { [key] = prior with { State = state } };
             _entries = next;
         }
+        RaiseChanged();
     }
 
     public bool Contains(string key)
@@ -95,6 +121,7 @@ public sealed class PeripheralBatteryStore
             next.Remove(key);
             _entries = next;
         }
+        RaiseChanged();
     }
 
     /// <summary>Drops every device a source published (reader stopped, receiver unplugged, kill switch).</summary>
@@ -108,6 +135,7 @@ public sealed class PeripheralBatteryStore
             }
             _entries = _entries.Values.Where(e => e.Source != source).ToDictionary(e => e.Key, StringComparer.Ordinal);
         }
+        RaiseChanged();
     }
 
     public void Clear()
@@ -116,6 +144,7 @@ public sealed class PeripheralBatteryStore
         {
             _entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
         }
+        RaiseChanged();
     }
 
     /// <summary>Keys currently held for a source.</summary>
@@ -125,6 +154,21 @@ public sealed class PeripheralBatteryStore
         {
             return _entries.Values.Where(e => e.Source == source).Select(e => e.Key).ToList();
         }
+    }
+
+    /// <summary>A fresh list of what each device last reported, ordered like <see cref="Components"/>.</summary>
+    public List<PeripheralBatteryReading> Readings()
+    {
+        Dictionary<string, Entry> snapshot;
+        lock (_lock)
+        {
+            snapshot = _entries;
+        }
+        return snapshot.Values
+            .OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(e => e.Key, StringComparer.Ordinal)
+            .Select(e => new PeripheralBatteryReading(e.Name, e.Percent, e.Charging, e.State))
+            .ToList();
     }
 
     /// <summary>A fresh component list per call; nothing the caller does touches the store.</summary>

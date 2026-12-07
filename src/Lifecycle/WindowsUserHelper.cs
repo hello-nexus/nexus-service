@@ -55,6 +55,7 @@ internal static class WindowsUserHelper
         }
     }
 
+    private static volatile IReadOnlyList<Peripherals.Battery.TrayBatteryRow> s_batteries = Array.Empty<Peripherals.Battery.TrayBatteryRow>();
     private static volatile ProfileSnapshot s_profiles = new(Array.Empty<(string, string)>(), "");
 
     // Latest perfoverlay.state push: the tray item's checkmark.
@@ -363,6 +364,13 @@ internal static class WindowsUserHelper
             }
             s_profiles = new ProfileSnapshot(items, payload.ActiveId, payload.LockedTo.Keys.ToList());
         }).Register(handlerRegistry);
+
+        new BatteriesSnapshotHandler(payload =>
+        {
+            s_batteries = payload.Rows;
+            Platform.Windows.TrayIcon.SetBatteryTip(Peripherals.Battery.TrayBatterySnapshot.Tooltip(payload.Rows));
+        }).Register(handlerRegistry);
+        Platform.Windows.TrayIcon.ConfigureBatteries(() => s_batteries);
 
         new PerfOverlayStateHandler(enabled => s_perfOverlayEnabled = enabled).Register(handlerRegistry);
         Platform.Windows.TrayIcon.ConfigurePerfOverlay(

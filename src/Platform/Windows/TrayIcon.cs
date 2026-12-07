@@ -199,6 +199,8 @@ public static class TrayIcon
     private static bool _visible;
     private static bool _iconDataReady;
     private static NOTIFYICONDATA _nid;
+    private static Func<System.Collections.Generic.IReadOnlyList<Nexus.Service.Peripherals.Battery.TrayBatteryRow>>? _getBatteries;
+    private static string? _batteryTip;
     private static IntPtr _hwnd;
     // RegisterWindowMessage("TaskbarCreated") id. Explorer broadcasts this to
     // every top-level window when it (re)creates the taskbar - at first shell
@@ -253,6 +255,37 @@ public static class TrayIcon
         _getProfiles = getProfiles;
         _onSwitchProfile = onSwitchProfile;
         _isProfileLocked = isLocked;
+    }
+
+    /// <summary>Wire the grayed "Batteries" submenu; read on each right-click on the tray window thread.</summary>
+    public static void ConfigureBatteries(Func<System.Collections.Generic.IReadOnlyList<Nexus.Service.Peripherals.Battery.TrayBatteryRow>> getBatteries)
+    {
+        _getBatteries = getBatteries;
+    }
+
+    /// <summary>Replaces the hover tooltip (already limited to the Win32 length by the caller) on the live icon.</summary>
+    public static void SetBatteryTip(string tip)
+    {
+        lock (_sync)
+        {
+            _batteryTip = tip;
+            if (!_iconDataReady)
+            {
+                return;
+            }
+            try
+            {
+                var nid = _nid;
+                nid.szTip = tip;
+                _nid = nid;
+                if (_visible)
+                {
+                    nid.uFlags = NIF_TIP;
+                    Shell_NotifyIcon(NIM_MODIFY, ref nid);
+                }
+            }
+            catch { /* tray is non-critical */ }
+        }
     }
 
     /// <summary>
@@ -461,7 +494,7 @@ public static class TrayIcon
             }
 
             nid.hIcon = hIcon;
-            nid.szTip = "Nexus";
+            nid.szTip = _batteryTip ?? "Nexus";
             // ByValTStr fields must be non-null before marshaling.
             nid.szInfo = string.Empty;
             nid.szInfoTitle = string.Empty;
@@ -640,6 +673,25 @@ public static class TrayIcon
                             }
                         }
                         catch { /* omit submenu on any fetch failure */ }
+                    }
+                    if (_getBatteries is not null)
+                    {
+                        try
+                        {
+                            var rows = _getBatteries();
+                            if (rows.Count >= 1)
+                            {
+                                var sub = CreatePopupMenu();
+                                foreach (var row in rows)
+                                {
+                                    // Informational only: grayed, and no id since nothing handles a press.
+                                    AppendMenu(sub, MF_STRING | MF_GRAYED, 0, Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.MenuText(row));
+                                }
+                                AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
+                                AppendMenu(menu, MF_POPUP, sub, "Batteries");
+                            }
+                        }
+                        catch { /* omit submenu on any failure */ }
                     }
                     AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
                     AppendMenu(menu, MF_STRING, IDM_SHUTDOWN, "Shut down");
