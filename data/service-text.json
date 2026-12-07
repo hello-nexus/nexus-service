@@ -106,7 +106,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "Critical",
+  "battery.level.low": "Low",
+  "battery.level.medium": "Medium",
+  "battery.level.full": "Full"
  },
  "de": {
   "tray.open": "Öffnen",
@@ -215,7 +219,11 @@
   "key.home": "Pos1",
   "key.end": "Ende",
   "key.printscreen": "Druck",
-  "key.numlock": "Num-Taste"
+  "key.numlock": "Num-Taste",
+  "battery.level.critical": "Kritisch",
+  "battery.level.low": "Niedrig",
+  "battery.level.medium": "Mittel",
+  "battery.level.full": "Voll"
  },
  "pt-BR": {
   "tray.open": "Abrir",
@@ -324,7 +332,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "Crítica",
+  "battery.level.low": "Baixa",
+  "battery.level.medium": "Média",
+  "battery.level.full": "Cheia"
  },
  "pt": {
   "tray.open": "Abrir",
@@ -433,7 +445,11 @@
   "key.home": "Início",
   "key.end": "Fim",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "Crítica",
+  "battery.level.low": "Baixa",
+  "battery.level.medium": "Média",
+  "battery.level.full": "Cheia"
  },
  "es": {
   "tray.open": "Abrir",
@@ -542,7 +558,11 @@
   "key.home": "Inicio",
   "key.end": "Fin",
   "key.printscreen": "ImprPant",
-  "key.numlock": "Bloq Num"
+  "key.numlock": "Bloq Num",
+  "battery.level.critical": "Crítica",
+  "battery.level.low": "Baja",
+  "battery.level.medium": "Media",
+  "battery.level.full": "Llena"
  },
  "fr": {
   "tray.open": "Ouvrir",
@@ -651,7 +671,11 @@
   "key.home": "Début",
   "key.end": "Fin",
   "key.printscreen": "Impr. écran",
-  "key.numlock": "Verr. Num"
+  "key.numlock": "Verr. Num",
+  "battery.level.critical": "Critique",
+  "battery.level.low": "Faible",
+  "battery.level.medium": "Moyenne",
+  "battery.level.full": "Pleine"
  },
  "it": {
   "tray.open": "Apri",
@@ -760,7 +784,11 @@
   "key.home": "Home",
   "key.end": "Fine",
   "key.printscreen": "Stamp",
-  "key.numlock": "Bloc Num"
+  "key.numlock": "Bloc Num",
+  "battery.level.critical": "Critica",
+  "battery.level.low": "Bassa",
+  "battery.level.medium": "Media",
+  "battery.level.full": "Piena"
  },
  "nl": {
   "tray.open": "Openen",
@@ -869,7 +897,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "Kritiek",
+  "battery.level.low": "Laag",
+  "battery.level.medium": "Gemiddeld",
+  "battery.level.full": "Vol"
  },
  "pl": {
   "tray.open": "Otwórz",
@@ -978,7 +1010,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "Krytyczny",
+  "battery.level.low": "Niski",
+  "battery.level.medium": "Średni",
+  "battery.level.full": "Pełny"
  },
  "ru": {
   "tray.open": "Открыть",
@@ -1087,7 +1123,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "Критический",
+  "battery.level.low": "Низкий",
+  "battery.level.medium": "Средний",
+  "battery.level.full": "Полный"
  },
  "tr": {
   "tray.open": "Aç",
@@ -1196,7 +1236,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "Kritik",
+  "battery.level.low": "Düşük",
+  "battery.level.medium": "Orta",
+  "battery.level.full": "Dolu"
  },
  "cs": {
   "tray.open": "Otevřít",
@@ -1305,7 +1349,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "Kritická",
+  "battery.level.low": "Nízká",
+  "battery.level.medium": "Střední",
+  "battery.level.full": "Plná"
  },
  "ja": {
   "tray.open": "開く",
@@ -1414,7 +1462,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "危険",
+  "battery.level.low": "低",
+  "battery.level.medium": "中",
+  "battery.level.full": "満充電"
  },
  "ko": {
   "tray.open": "열기",
@@ -1523,7 +1575,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "위험",
+  "battery.level.low": "낮음",
+  "battery.level.medium": "보통",
+  "battery.level.full": "가득"
  },
  "zh-CN": {
   "tray.open": "打开",
@@ -1632,7 +1688,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "严重不足",
+  "battery.level.low": "低",
+  "battery.level.medium": "中",
+  "battery.level.full": "满"
  },
  "zh-TW": {
   "tray.open": "開啟",
@@ -1741,7 +1801,11 @@
   "key.home": "Home",
   "key.end": "End",
   "key.printscreen": "PrtSc",
-  "key.numlock": "Num Lock"
+  "key.numlock": "Num Lock",
+  "battery.level.critical": "嚴重不足",
+  "battery.level.low": "低",
+  "battery.level.medium": "中",
+  "battery.level.full": "滿"
  },
  "fur": {
   "tray.open": "Vierç",
@@ -1850,6 +1914,10 @@
   "key.home": "Home",
   "key.end": "Fin",
   "key.printscreen": "Stamp",
-  "key.numlock": "Bloc Num"
+  "key.numlock": "Bloc Num",
+  "battery.level.critical": "Critic",
+  "battery.level.low": "Bas",
+  "battery.level.medium": "Medi",
+  "battery.level.full": "Plen"
  }
 }

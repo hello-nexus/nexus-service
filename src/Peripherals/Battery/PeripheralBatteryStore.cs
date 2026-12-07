@@ -206,7 +206,8 @@ public sealed class PeripheralBatteryStore
                 Value = percent,
                 Units = "%",
                 TheoreticalMaximum = 100f,
-                Formatted = e.Level ?? FormatPercent(percent),
+                Formatted = e.Level is { } level ? LevelText(level) : FormatPercent(percent),
+                Coarse = e.Level is null ? null : true,
                 Parent = parent,
                 Stale = stale,
             });
@@ -240,6 +241,14 @@ public sealed class PeripheralBatteryStore
             Parent = parent,
         });
         return new HardwareComponent { Id = id, Name = e.Name, Sensors = sensors };
+    }
+
+    // The step word in the UI language, read on every build so a language change applies at once; an unknown word passes through.
+    private static string LevelText(string level)
+    {
+        var key = "battery.level." + level.ToLowerInvariant();
+        var text = Nexus.Service.Localization.ServiceText.Get(key);
+        return text == key ? level : text;
     }
 
     private static string FormatPercent(float percent) =>
