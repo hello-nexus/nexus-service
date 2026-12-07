@@ -52,8 +52,49 @@ public static class InstallManifest
             || string.Equals(p, "openrgb/PawnIOLib.dll", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("._", StringComparison.Ordinal)
             || (!p.Contains('/') && name.StartsWith("unins", StringComparison.OrdinalIgnoreCase))
-            || (name.StartsWith("is-", StringComparison.OrdinalIgnoreCase) && name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
-            || name.Contains(".nexus-stale", StringComparison.OrdinalIgnoreCase);
+            || IsInstallerLeftover(name);
+    }
+
+    /// <summary>
+    /// A file an install leaves behind that no build ships: an Inno temp copy (is-*.tmp) from an
+    /// install killed mid-copy, or a held file the installer renamed aside (*.nexus-stale, with
+    /// an optional numbered fallback).
+    /// </summary>
+    public static bool IsInstallerLeftover(string fileName) =>
+        (fileName.StartsWith("is-", StringComparison.OrdinalIgnoreCase) && fileName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+        || fileName.Contains(".nexus-stale", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Deletes installer leftovers under <paramref name="rootDir"/>. A file still held (a stale
+    /// DLL another process has mapped) is skipped and goes on a later pass. Reparse points are
+    /// not followed: this runs as SYSTEM, and a junction under the install dir would otherwise
+    /// point the deletes elsewhere. Returns the number deleted.
+    /// </summary>
+    public static int SweepInstallerLeftovers(string rootDir)
+    {
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = true,
+        };
+        var deleted = 0;
+        foreach (var path in Directory.EnumerateFiles(rootDir, "*", options))
+        {
+            if (!IsInstallerLeftover(System.IO.Path.GetFileName(path)))
+            {
+                continue;
+            }
+            try
+            {
+                File.Delete(path);
+                deleted++;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        return deleted;
     }
 
     public static InstallManifestFile Generate(string rootDir, string version)
@@ -89,7 +130,13 @@ public static class InstallManifest
 
     public static InstallManifestFile? Parse(byte[] json)
     {
-        var manifest = JsonSerializer.Deserialize(json, AppJsonContext.Default.InstallManifestFile);
+        // A manifest re-saved by an editor can carry a UTF-8 BOM, which the reader rejects.
+        ReadOnlySpan<byte> span = json;
+        if (span.StartsWith((ReadOnlySpan<byte>)[0xEF, 0xBB, 0xBF]))
+        {
+            span = span[3..];
+        }
+        var manifest = JsonSerializer.Deserialize(span, AppJsonContext.Default.InstallManifestFile);
         return manifest is { Schema: CurrentSchema } ? manifest : null;
     }
 

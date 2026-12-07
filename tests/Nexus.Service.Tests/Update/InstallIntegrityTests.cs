@@ -95,6 +95,80 @@ public sealed class InstallIntegrityTests : IDisposable
     }
 
     [Fact]
+    public void Parse_accepts_a_manifest_saved_with_a_utf8_bom()
+    {
+        SeedPayload();
+        InstallManifest.WriteTo(_dir, "1.0.0");
+        var path = Path.Combine(_dir, InstallManifest.FileName);
+        File.WriteAllBytes(path, new byte[] { 0xEF, 0xBB, 0xBF }.Concat(File.ReadAllBytes(path)).ToArray());
+
+        Assert.Equal("1.0.0", InstallManifest.Parse(File.ReadAllBytes(path))?.Version);
+        Assert.Equal(InstallVerificationStatus.Ok, Full(_dir).Status);
+    }
+
+    [Fact]
+    public void Verify_names_the_build_its_manifest_describes()
+    {
+        SeedPayload();
+        InstallManifest.WriteTo(_dir, "1.0.0");
+        Assert.Equal("1.0.0", Full(_dir).ManifestVersion);
+        Assert.Equal("1.0.0", InstallVerifier.Verify(_dir, InstallVerifier.Scope.Routine, hash: false, expectedVersion: "2.0.0").ManifestVersion);
+
+        File.Delete(Path.Combine(_dir, "Nexus.exe"));
+        Assert.Equal("1.0.0", Full(_dir).ManifestVersion);
+        Assert.Null(InstallVerification.NoManifest.ManifestVersion);
+    }
+
+    [Theory]
+    [InlineData("is-1K2HATSRKI.tmp", true)]
+    [InlineData("IS-ab12c.TMP", true)]
+    [InlineData("libEGL.dll.nexus-stale", true)]
+    [InlineData("Nexus.exe.nexus-stale2", true)]
+    [InlineData("Nexus.exe", false)]
+    [InlineData("this-is-a.tmp.dll", false)]
+    [InlineData("is-config.json", false)]
+    public void IsInstallerLeftover_matches_inno_temps_and_aside_renames_only(string name, bool expected) =>
+        Assert.Equal(expected, InstallManifest.IsInstallerLeftover(name));
+
+    [Fact]
+    public void SweepInstallerLeftovers_deletes_leftovers_at_any_depth_and_keeps_the_payload()
+    {
+        SeedPayload();
+        Put("is-1K2HATSRKI.tmp", "partial exe");
+        Put("angle/is-BPEKY9YT36.tmp", "partial dll");
+        Put("angle/libEGL.dll.nexus-stale", "old dll");
+        Put("overlay/nexus-overlay.exe.nexus-stale1", "old exe");
+        InstallManifest.WriteTo(_dir, "1.0.0");
+
+        Assert.Equal(4, InstallManifest.SweepInstallerLeftovers(_dir));
+
+        Assert.DoesNotContain(Directory.EnumerateFiles(_dir, "*", SearchOption.AllDirectories),
+            f => InstallManifest.IsInstallerLeftover(Path.GetFileName(f)));
+        Assert.Equal(InstallVerificationStatus.Ok, Full(_dir).Status);
+        Assert.Equal(0, InstallManifest.SweepInstallerLeftovers(_dir));
+    }
+
+    [Fact]
+    public void SweepInstallerLeftovers_does_not_follow_a_link_out_of_the_install_dir()
+    {
+        var outside = Path.Combine(Path.GetTempPath(), $"nexus-integrity-out-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(outside);
+        try
+        {
+            var victim = Path.Combine(outside, "keep.dll.nexus-stale");
+            File.WriteAllText(victim, "not ours");
+            Directory.CreateSymbolicLink(Path.Combine(_dir, "linked"), outside);
+
+            Assert.Equal(0, InstallManifest.SweepInstallerLeftovers(_dir));
+            Assert.True(File.Exists(victim));
+        }
+        finally
+        {
+            try { Directory.Delete(outside, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public void Verify_without_manifest_skips()
     {
         SeedPayload();

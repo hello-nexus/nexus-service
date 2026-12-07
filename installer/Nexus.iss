@@ -1089,10 +1089,11 @@ begin
   WaitForPids(Waits, 2000);
 end;
 
-// Reaps the aside-renames UnlockTarget left behind on a previous install. By the
-// time this runs the processes that held them are gone, so a plain delete works.
-// Recursive because the locked binaries are spread across {app}, {app}\overlay
-// and {app}\tools\adb.
+// Reaps the aside-renames UnlockTarget left behind on a previous install and
+// the is-*.tmp copies a killed install left. By the time this runs the
+// processes that held them are gone, so a plain delete works. Recursive
+// because the locked binaries are spread across {app}, {app}\overlay and
+// {app}\tools\adb.
 procedure SweepStaleFiles(const Dir: String);
 var
   FindRec: TFindRec;
@@ -1113,7 +1114,10 @@ begin
           if (FindRec.Attributes and $10) <> 0 then
             SweepStaleFiles(Full)
           // Contains, not ends-with: the numbered fallbacks append a digit.
-          else if Pos(StaleSuffix, FindRec.Name) > 0 then
+          // is-*.tmp: Inno's own temp copy, left behind when an install is
+          // killed mid-copy; each can be as large as Nexus.exe.
+          else if (Pos(StaleSuffix, FindRec.Name) > 0)
+            or (WildcardMatch(Lowercase(FindRec.Name), 'is-*.tmp')) then
             DeleteFile(Full);
         end;
       end;

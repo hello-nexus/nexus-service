@@ -20,6 +20,9 @@ public sealed record InstallVerification(InstallVerificationStatus Status, IRead
 {
     public static InstallVerification NoManifest { get; } = new(InstallVerificationStatus.NoManifest, Array.Empty<string>(), 0, 0);
 
+    /// <summary>The build the checked manifest describes; null when no manifest was read.</summary>
+    public string? ManifestVersion { get; init; }
+
     /// <summary>One line naming the first problems, for logs and the status API.</summary>
     public string Summary =>
         ProblemCount == 0
@@ -72,7 +75,10 @@ public static class InstallVerifier
 
         if (expectedVersion is not null && !string.Equals(manifest.Version, expectedVersion, StringComparison.OrdinalIgnoreCase))
         {
-            return new InstallVerification(InstallVerificationStatus.StaleManifest, new[] { $"manifest is for {manifest.Version}, running {expectedVersion}" }, 0, 0);
+            return new InstallVerification(InstallVerificationStatus.StaleManifest, new[] { $"manifest is for {manifest.Version}, running {expectedVersion}" }, 0, 0)
+            {
+                ManifestVersion = manifest.Version,
+            };
         }
 
         var problems = new List<string>();
@@ -127,7 +133,10 @@ public static class InstallVerifier
             problemCount == 0 ? InstallVerificationStatus.Ok : InstallVerificationStatus.Failed,
             problems,
             problemCount,
-            checkedCount);
+            checkedCount)
+        {
+            ManifestVersion = manifest.Version,
+        };
     }
 
     private static bool IsSafeRelative(string path) =>

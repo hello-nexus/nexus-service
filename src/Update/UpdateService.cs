@@ -531,6 +531,31 @@ public sealed class UpdateService : BackgroundService
 
     private static string InstallDir => AppContext.BaseDirectory;
 
+    /// <summary>
+    /// After a verified install, deletes what interrupted or held-file installs left in the install
+    /// dir (each killed copy can leave a temp file the size of Nexus.exe). The installer sweeps
+    /// too, but only when the next install runs.
+    /// </summary>
+    private static void SweepInstallerLeftovers()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        try
+        {
+            var n = InstallManifest.SweepInstallerLeftovers(InstallDir);
+            if (n > 0)
+            {
+                ServiceLog.Info($"{IntegrityLog} removed {n} installer leftover file(s)");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"{IntegrityLog} leftover sweep failed: {ex.Message}");
+        }
+    }
+
     /// <summary>Records the failure state durably: it lasts until a verified-good check clears it.</summary>
     private void SetInstallDamage(string summary)
     {
@@ -547,7 +572,7 @@ public sealed class UpdateService : BackgroundService
         {
             return;
         }
-        Console.Error.WriteLine($"{IntegrityLog} install verified; clearing damage state");
+        ServiceLog.Info($"{IntegrityLog} install verified; clearing damage state");
         _installDamage = null;
 #if WINDOWS
         _installDamageCleared = true;
@@ -573,14 +598,15 @@ public sealed class UpdateService : BackgroundService
         switch (v.Status)
         {
             case InstallVerificationStatus.NoManifest:
-                Console.Error.WriteLine($"{IntegrityLog} no install manifest; skipping check");
+                ServiceLog.Info($"{IntegrityLog} no install manifest; skipping check");
                 break;
             case InstallVerificationStatus.StaleManifest:
-                Console.Error.WriteLine($"{IntegrityLog} {v.Problems[0]}; skipping check");
+                ServiceLog.Info($"{IntegrityLog} {v.Problems[0]}; skipping check");
                 break;
             case InstallVerificationStatus.Ok:
-                Console.Error.WriteLine($"{IntegrityLog} routine check ok ({v.FilesChecked} files)");
+                ServiceLog.Info($"{IntegrityLog} routine check ok ({v.FilesChecked} files)");
                 ClearInstallDamage();
+                SweepInstallerLeftovers();
                 break;
             default:
                 Console.Error.WriteLine($"{IntegrityLog} routine check FAILED: {v.Summary}");
@@ -614,12 +640,15 @@ public sealed class UpdateService : BackgroundService
         {
             if (v.Status == InstallVerificationStatus.Ok)
             {
-                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: verified {v.FilesChecked} files");
+                // Name the build the manifest describes: when the version did not advance that is
+                // the old install, not the staged one.
+                ServiceLog.Info($"{IntegrityLog} {v.ManifestVersion}: verified {v.FilesChecked} files");
                 ClearInstallDamage();
+                SweepInstallerLeftovers();
             }
             else if (versionAdvanced)
             {
-                Console.Error.WriteLine($"{IntegrityLog} {marker.Version}: no install manifest; skipping check");
+                ServiceLog.Info($"{IntegrityLog} {marker.Version}: no install manifest; skipping check");
             }
             if (versionAdvanced)
             {
