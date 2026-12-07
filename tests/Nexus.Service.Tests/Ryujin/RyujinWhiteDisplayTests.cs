@@ -140,6 +140,9 @@ public class RyujinWhiteDisplayTests
         public bool AnswerMode { get; init; } = true;
         public bool RefuseSelect { get; init; }
         public bool IgnoreModeChange { get; init; }
+        public bool SilentModeSet { get; init; }
+        public string? ErasePolicyStatus { get; init; }
+        public string? RawModeReply { get; init; }
         public int PlayListReplies { get; init; } = int.MaxValue;
         private int _playLists;
         public List<int> ErasedSlots { get; } = new();
@@ -171,14 +174,14 @@ public class RyujinWhiteDisplayTests
                 case 0x73 when report[2] == 0x01:
                     Queue("EC 73 00");
                     bool playing = Mode[0] == 0x10 && Mode[2] == _selected;
-                    Queue(SlotNotReady || playing ? "EE 13 10 01" : "EE 13 00 01");
-                    if (!SlotNotReady && !playing)
+                    Queue(ErasePolicyStatus ?? (SlotNotReady || playing ? "EE 13 10 01" : "EE 13 00 01"));
+                    if (!SlotNotReady && !playing && ErasePolicyStatus is null)
                     {
                         ErasedSlots.Add(_selected);
                     }
                     break;
                 case 0xD0 when AnswerMode:
-                    Queue($"EC 50 00 01 30 {Mode[0]:X2} {Mode[1]:X2} {Mode[2]:X2} 01");
+                    Queue(RawModeReply ?? $"EC 50 00 01 30 {Mode[0]:X2} {Mode[1]:X2} {Mode[2]:X2} 01");
                     break;
                 case 0x73 when report[2] == 0xFF:
                     Queue("EC 73 00");
@@ -200,7 +203,10 @@ public class RyujinWhiteDisplayTests
                     {
                         Mode = new[] { report[2], report[3], report[4] };
                     }
-                    Queue("EC 51 00");
+                    if (!SilentModeSet)
+                    {
+                        Queue("EC 51 00");
+                    }
                     break;
                 case 0x5D:
                     if (_playLists++ < PlayListReplies)
@@ -538,6 +544,64 @@ public class RyujinWhiteDisplayTests
         Assert.False(display.Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
 
         Assert.True(display.LeftBuiltIn);
+    }
+
+    [Fact]
+    public void An_erase_status_other_than_the_known_refusal_still_counts_as_erased()
+    {
+        var link = new WhiteLink { ErasePolicyStatus = "EE 13 20 01" };
+
+        var result = Build(link, new List<string>()).Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.True(result.Erased);
+    }
+
+    [Fact]
+    public void A_switch_whose_second_command_fails_still_restores_the_previous_media()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, PlayListReplies = 1, SilentModeSet = true };
+        var display = Build(link, new List<string>());
+
+        Assert.False(display.Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
+
+        Assert.DoesNotContain("hid 72", link.Events.Select(e => e.Length > 6 ? e[..6] : e));
+        Assert.True(link.Events.Count(e => e == "hid 5D") >= 2);
+    }
+
+    [Fact]
+    public void A_mode_reply_the_parser_rejects_is_logged_as_rejected_with_its_bytes()
+    {
+        var link = new WhiteLink { RawModeReply = "EC 50 01 01 30 10 01 00 01" };
+        var log = new List<string>();
+
+        Assert.Null(Build(link, log).ReadMode());
+
+        Assert.Contains(log, l => l.Contains("rejected") && l.Contains("EC50010130"));
+        Assert.DoesNotContain(log, l => l.Contains("got no EC 50 reply"));
+    }
+
+    [Fact]
+    public void After_a_switching_upload_a_failed_play_leaves_the_built_in_mode_and_is_not_replayed()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 } };
+        var display = Build(link, new List<string>());
+        Assert.True(display.Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
+
+        Assert.True(RyujinCoolingWorker.ScreenOnBuiltInAfterFailedPlay(true, display));
+        Assert.False(RyujinCoolingWorker.ScreenOnBuiltInAfterFailedPlay(false, display));
+        Assert.True(RyujinCoolingWorker.ShouldPlayStored(true, RyujinCoolingWorker.ModeDefault, "", "stored:1:x"));
+        Assert.False(RyujinCoolingWorker.ShouldPlayStored(false, RyujinCoolingWorker.ModeDefault, "stored:1:x", "stored:1:x"));
+    }
+
+    [Fact]
+    public void An_upload_that_never_left_the_slot_on_screen_does_not_report_the_built_in_mode()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x00 } };
+        var display = Build(link, new List<string>());
+        Assert.True(display.Upload(Gif(5000), 1, 0, null, CancellationToken.None).Ok);
+
+        Assert.False(RyujinCoolingWorker.ScreenOnBuiltInAfterFailedPlay(true, display));
     }
 
     [Fact]

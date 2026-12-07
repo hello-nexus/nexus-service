@@ -132,7 +132,7 @@ internal sealed class RyujinWhiteDisplay
             _info($"[asus-ryujin-cooling] display mode: mode 0x{mode:X2} args 0x{a:X2} 0x{b:X2}, raw {Hex(reply)}");
             return new RyujinDisplayMode(mode, a, b);
         }
-        Fail("display mode read (EC D0) got no EC 50 reply");
+        Fail(reply is null ? "display mode read (EC D0) got no EC 50 reply" : $"display mode read (EC D0) got an EC 50 reply the parser rejected: {Hex(reply)}");
         return null;
     }
 
@@ -232,13 +232,14 @@ internal sealed class RyujinWhiteDisplay
             return true;
         }
         _info($"[ryujin-upload] slot {slot} may be on screen (mode {(mode is { } x ? $"0x{x.Mode:X2}" : "unknown")}); switching to the built-in animation before erasing it");
+        // Recorded before the command: a failure after the list was acknowledged may already have switched the screen.
+        _switched = true;
+        _previous = mode;
+        _leftBuiltIn = true;
         if (!PlayDefault())
         {
             return false;
         }
-        _switched = true;
-        _previous = mode;
-        _leftBuiltIn = true;
         if (ReadMode() is { } after && !after.MayPlaySlot(slot))
         {
             return true;
@@ -340,10 +341,14 @@ internal sealed class RyujinWhiteDisplay
         var begun = WaitEvent(RyujinWhiteProtocol.EventFile, FileEventTimeoutMs);
         if (begun is not { Status: 0x00, Arg: 0x01 })
         {
-            if (begun is { Status: not 0x00 })
+            if (begun is { Status: RyujinWhiteProtocol.StatusSlotNotReady })
             {
                 // The firmware refused the erase, so the slot still holds its file.
                 _erased = false;
+            }
+            else if (begun is { Status: not 0x00 } other)
+            {
+                _warn($"[ryujin-upload] erase event carried status 0x{other.Status:X2}, not a known refusal; the slot is treated as erased");
             }
             string why = begun is null ? "no erase event (EE 13)" : $"the slot is not ready (EE 13 {begun.Value.Status:X2} {begun.Value.Arg:X2})";
             return Fail("erase", 0, clock, why);

@@ -257,6 +257,14 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private bool ImageWanted(RyujinDisplaySettings wanted) =>
         wanted.ScreenMode == ModeImage && wanted.MediaSha.Length > 0 && RyujinDisplayProfile.MediaPid(wanted) == _hub.ProductId;
 
+    /// <summary>A just-uploaded file is played at once; otherwise only when the screen is not on it and this target has not failed this session.</summary>
+    internal static bool ShouldPlayStored(bool uploaded, string appliedMode, string failedPlay, string target) =>
+        uploaded || (appliedMode != ModeImage && failedPlay != target);
+
+    /// <summary>True when a failed play leaves the screen on the built-in animation the upload moved it to.</summary>
+    internal static bool ScreenOnBuiltInAfterFailedPlay(bool uploaded, RyujinWhiteDisplay? uploadDisplay) =>
+        uploaded && uploadDisplay is { LeftBuiltIn: true };
+
     /// <summary>
     /// White Edition: plays the stored GIF when the user picked one for this cooler, and puts the built-in
     /// animation back only when Nexus had switched it to the GIF. Nothing else is sent, so a screen set up in the
@@ -287,7 +295,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 uploaded = true;
             }
             string target = $"stored:{PlaySlot()}:{wanted.MediaSha}";
-            if (uploaded || (_appliedMode != ModeImage && _failedPlay != target))
+            if (ShouldPlayStored(uploaded, _appliedMode, _failedPlay, target))
             {
                 if (white.PlayStored(PlaySlot()))
                 {
@@ -300,7 +308,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 else
                 {
                     _failedPlay = target;
-                    if (uploaded && _uploadDisplay is { LeftBuiltIn: true })
+                    if (ScreenOnBuiltInAfterFailedPlay(uploaded, _uploadDisplay))
                     {
                         _appliedMode = ModeDefault;
                         _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
