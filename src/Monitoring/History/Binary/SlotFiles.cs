@@ -36,6 +36,10 @@ internal static class SlotFiles
     public static ISlotFile Open(
         string legacyRingPath, int bodyLength, string layout, int keysPerBlock, int blocksPerFile, long initialPruneFloorSec)
     {
+        if (File.Exists(Path.Combine(legacyRingPath + ".hist", ReadyMarker)))
+        {
+            return OpenSegmented(legacyRingPath, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
+        }
         try
         {
             return OpenSegmented(legacyRingPath, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
@@ -88,8 +92,14 @@ internal static class SlotFiles
         return new SegmentedSlotFile(dir, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec);
     }
 
+    // Set once a move exhausts its retries, so later rings in the process skip the retry delay.
+    private static volatile bool _moveRefused;
+
+    internal static void ResetMoveRefusedForTests() => _moveRefused = false;
+
     private static void MoveIntoPlace(string tmp, string dir)
     {
+        var attempts = _moveRefused ? 1 : MoveAttempts;
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -97,10 +107,15 @@ internal static class SlotFiles
                 Directory.Move(tmp, dir);
                 return;
             }
-            catch (Exception e) when (attempt < MoveAttempts && e is IOException or UnauthorizedAccessException)
+            catch (Exception e) when (attempt < attempts && e is IOException or UnauthorizedAccessException)
             {
-                // On Windows an antivirus scan or the search indexer can briefly hold handles on the freshly written files.
+                // Windows antivirus or the search indexer can briefly hold handles on the new files.
                 Thread.Sleep(MoveRetryDelayMs);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                _moveRefused = true;
+                throw;
             }
         }
     }

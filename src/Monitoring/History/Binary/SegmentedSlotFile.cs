@@ -79,7 +79,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
     private readonly LinkedList<Block> _cache = new();
     private readonly MemoryStream _pendingJournal = new();
     private FileStream? _journal;
-    // Start of the block the latest write landed in: older open blocks are complete, newer ones (a clock that ran ahead) are left open.
+    // Start of the block the latest write landed in: older open blocks are sealed, newer ones (a clock that ran ahead) are left open.
     private long _lastWrittenStart = long.MinValue;
     private long _lastDropFloorSec = long.MinValue;
     private long _pruneFloorSec;

@@ -294,6 +294,54 @@ public class SlotFilesMigrationTests : IDisposable
         Assert.Equal(expected[100], Read(migrated, 100));
     }
 
+    [Fact]
+    public void ReadySegmentedDir_WithStaleLegacyRing_NeverServesTheRing()
+    {
+        BuildLegacy(capacity: 300, from: 0, toExclusive: 250);
+        OpenSeg().Dispose();
+        BuildLegacy(capacity: 300, from: 0, toExclusive: 10);
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+        var mode = File.GetUnixFileMode(Hist);
+        File.SetUnixFileMode(Hist, UnixFileMode.None);
+        try
+        {
+            Assert.ThrowsAny<Exception>(() =>
+            {
+                using var f = SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp);
+                Assert.IsNotType<RingFile>(f);
+            });
+        }
+        finally
+        {
+            File.SetUnixFileMode(Hist, mode);
+        }
+    }
+
+    [Fact]
+    public void ExhaustedMoveRetries_SkipRetriesForLaterRings()
+    {
+        SlotFiles.ResetMoveRefusedForTests();
+        try
+        {
+            BuildLegacy(capacity: 300, from: 0, toExclusive: 50);
+            File.WriteAllText(Hist, "x");
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp).Dispose();
+            var first = sw.Elapsed;
+            sw.Restart();
+            SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp).Dispose();
+            Assert.True(first >= TimeSpan.FromMilliseconds(500));
+            Assert.True(sw.Elapsed < first / 2);
+        }
+        finally
+        {
+            SlotFiles.ResetMoveRefusedForTests();
+        }
+    }
+
     private static byte[] Read(ISlotFile f, long key)
     {
         var body = new byte[BodyLength];

@@ -138,7 +138,7 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
         _sourceFloorSec = _superBlock.SourceFloorSec;
     }
 
-    // First run on this layout seeds from the floor the legacy rings were pruned at, shifted back by the legacy gap to the long tier.
+    // Seeds from the floor the legacy rings were pruned at, shifted back by the legacy gap to the long tier, whenever longtier.floor is missing, unreadable or not 8 bytes.
     private long LoadLongFloor(long superFloorSec)
     {
         try
@@ -164,7 +164,11 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
         var tmp = _longFloorPath + ".tmp";
         try
         {
-            File.WriteAllBytes(tmp, BitConverter.GetBytes(floorSec));
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+            {
+                fs.Write(BitConverter.GetBytes(floorSec));
+                fs.Flush(flushToDisk: true);
+            }
             File.Move(tmp, _longFloorPath, overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
