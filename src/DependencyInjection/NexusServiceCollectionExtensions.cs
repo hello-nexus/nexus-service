@@ -3459,6 +3459,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Wingman.IWingmanProvider, Nexus.Service.Wingman.OllamaWingmanProvider>();
         services.AddSingleton<Nexus.Service.Wingman.IWingmanProvider, Nexus.Service.Wingman.ClaudeCliWingmanProvider>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanStreamStore>();
+        services.AddSingleton<Nexus.Service.Wingman.WingmanSessionStore>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanService>();
         return services;
     }

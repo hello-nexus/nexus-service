@@ -33,10 +33,13 @@ public sealed class WingmanWidgetStore
     private readonly Nexus.Service.Panel.PanelDeviceRegistry? _panels;
     private readonly BuiltinWidgetNames _builtinNames;
     private readonly object _gate = new();
+    private readonly Nexus.Service.Wingman.WingmanSessionStore? _sessions;
 
     public WingmanWidgetStore(AppRegistry registry, WingmanWidgetApprovals approvals, WingmanWidgetErrors errors, MultiplexHub hub,
-        Nexus.Service.Panel.PanelDeviceRegistry? panels = null, Func<string?>? rootOverride = null, BuiltinWidgetNames? builtinNames = null)
+        Nexus.Service.Panel.PanelDeviceRegistry? panels = null, Func<string?>? rootOverride = null, BuiltinWidgetNames? builtinNames = null,
+        Nexus.Service.Wingman.WingmanSessionStore? sessions = null)
     {
+        _sessions = sessions;
         _builtinNames = builtinNames ?? BuiltinWidgetNames.Empty;
         _panels = panels;
         _registry = registry;
@@ -103,6 +106,8 @@ public sealed class WingmanWidgetStore
             // that name left behind.
             _approvals.Remove(id);
             _errors.Clear(id);
+            // Likewise the conversation: a half-deleted widget can leave its session, and the id is reused.
+            _sessions?.Reset(id);
             try
             {
                 // A leftover folder with no manifest is debris from a failed write or delete.
@@ -173,6 +178,7 @@ public sealed class WingmanWidgetStore
             // leave the id approved for whatever is created under that name next.
             _approvals.Remove(id);
             _errors.Clear(id);
+            _sessions?.Remove(id);
             string? failure = null;
             try
             {

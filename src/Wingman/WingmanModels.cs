@@ -46,6 +46,10 @@ public sealed class WingmanPending
     public string Id { get; set; } = "";
     public string Question { get; set; } = "";
     public System.DateTimeOffset StartedAt { get; set; }
+
+    /// <summary>The widget session the ask belongs to; null for the main stream.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? SessionId { get; set; }
 }
 
 /// <summary>One tool call Wingman made while handling an exchange.</summary>
@@ -134,6 +138,9 @@ public sealed class WingmanAskRequest
 
     /// <summary>Optional client-chosen id for this ask, so the client can cancel it before the first status read.</summary>
     public string? AskId { get; set; }
+
+    /// <summary>A widget session key (a widget id, or a draft token for a widget not made yet). Null asks in the main stream.</summary>
+    public string? SessionId { get; set; }
 }
 
 public sealed class WingmanCancelRequest
@@ -156,10 +163,19 @@ public sealed class WingmanActionRunResponse
 public sealed class WingmanAskResponse
 {
     public WingmanExchange Exchange { get; set; } = new();
+
+    /// <summary>The session the exchange landed in: for a draft that created a widget, that widget's id.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? SessionId { get; set; }
 }
 
 public sealed class WingmanStreamResponse
 {
     public List<WingmanExchange> Exchanges { get; set; } = new();
     public bool HasMore { get; set; }
+
+    /// <summary>For a widget session read: the key the session lives under now. A draft that created a widget
+    /// answers with that widget's id. Null for the main stream.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? SessionId { get; set; }
 }

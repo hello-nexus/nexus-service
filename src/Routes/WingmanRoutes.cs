@@ -30,7 +30,7 @@ public static class WingmanRoutes
 
         app.MapPost("/wingman/ask", async (WingmanAskRequest body, WingmanService wingman) =>
         {
-            var outcome = await wingman.AskAsync(body.Text, CancellationToken.None, body.AskId);
+            var outcome = await wingman.AskAsync(body.Text, CancellationToken.None, body.AskId, body.SessionId);
             switch (outcome.Kind)
             {
                 case WingmanAskKind.Busy:
@@ -43,7 +43,7 @@ public static class WingmanRoutes
                 case WingmanAskKind.Invalid:
                     return Results.Json(ApiResponse.Fail(outcome.Reason ?? "Refused."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status400BadRequest);
                 default:
-                    return Results.Json(new WingmanAskResponse { Exchange = outcome.Exchange! }, AppJsonContext.Default.WingmanAskResponse);
+                    return Results.Json(new WingmanAskResponse { Exchange = outcome.Exchange!, SessionId = outcome.SessionId }, AppJsonContext.Default.WingmanAskResponse);
             }
         });
 
@@ -86,6 +86,14 @@ public static class WingmanRoutes
         {
             var (exchanges, hasMore) = wingman.Stream.Page(limit ?? 50, before);
             return Results.Json(new WingmanStreamResponse { Exchanges = exchanges, HasMore = hasMore }, AppJsonContext.Default.WingmanStreamResponse);
+        });
+
+        // A widget's own conversation, same page shape as the main stream. A key that is no session is an empty page.
+        app.MapGet("/wingman/sessions/{key}", (string key, WingmanService wingman, int? limit, string? before) =>
+        {
+            var stream = wingman.SessionStream(key);
+            var (exchanges, hasMore) = stream is null ? (new System.Collections.Generic.List<WingmanExchange>(), false) : stream.Page(limit ?? 50, before);
+            return Results.Json(new WingmanStreamResponse { Exchanges = exchanges, HasMore = hasMore, SessionId = wingman.Sessions?.ResolveKey(key) }, AppJsonContext.Default.WingmanStreamResponse);
         });
 
         app.MapDelete("/wingman/stream", (WingmanService wingman) =>
