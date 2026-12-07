@@ -3458,6 +3458,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IGpuMemoryProbe>(sp => new SensorGpuMemoryProbe(sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>()));
         services.AddSingleton<Nexus.Service.Wingman.IWingmanProvider, Nexus.Service.Wingman.OllamaWingmanProvider>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanStreamStore>();
+        services.AddSingleton<Nexus.Service.Wingman.WingmanSessionStore>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanService>();
         return services;
     }

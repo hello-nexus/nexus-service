@@ -21,6 +21,7 @@ public sealed class WingmanStreamStore
     private readonly object _lock = new();
     private List<WingmanExchange>? _items;
     private bool _readFailed;
+    private bool _closed;
 
     public WingmanStreamStore()
         : this(Path.Combine(NexusDataPaths.NexusRoot(), "wingman", "stream.json"))
@@ -36,6 +37,10 @@ public sealed class WingmanStreamStore
     {
         lock (_lock)
         {
+            if (_closed)
+            {
+                return;
+            }
             var items = Load();
             items.Add(exchange);
             if (items.Count > MaxExchanges)
@@ -43,6 +48,46 @@ public sealed class WingmanStreamStore
                 items.RemoveRange(0, items.Count - MaxExchanges);
             }
             Save(items);
+        }
+    }
+
+    /// <summary>Adds exchanges this stream does not hold yet (by id), keeps the whole list in time order and
+    /// saves once, so a bulk move is one write instead of one per exchange.</summary>
+    public void MergeMany(IEnumerable<WingmanExchange> incoming)
+    {
+        lock (_lock)
+        {
+            if (_closed)
+            {
+                return;
+            }
+            var items = Load();
+            var known = items.Select(e => e.Id).ToHashSet(StringComparer.Ordinal);
+            var added = incoming.Where(e => known.Add(e.Id)).ToList();
+            if (added.Count == 0)
+            {
+                return;
+            }
+            items.AddRange(added);
+            var ordered = items.OrderBy(e => e.Ts).ToList();
+            items.Clear();
+            items.AddRange(ordered);
+            if (items.Count > MaxExchanges)
+            {
+                items.RemoveRange(0, items.Count - MaxExchanges);
+            }
+            Save(items);
+        }
+    }
+
+    /// <summary>Empties the stream and refuses every later write, for a session whose widget is gone: an
+    /// append that raced the delete cannot bring the file back.</summary>
+    public void Close()
+    {
+        lock (_lock)
+        {
+            Clear();
+            _closed = true;
         }
     }
 
