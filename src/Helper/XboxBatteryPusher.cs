@@ -186,6 +186,12 @@ public sealed class XboxBatteryPusher : IDisposable
                     Percent = XboxBatteryMapping.NominalPercent(level),
                     Level = level,
                     Charging = report.Status == BatteryStatus.Charging,
+                    RemainingMilliwattHours = report.RemainingCapacityInMilliwattHours,
+                    FullChargeMilliwattHours = report.FullChargeCapacityInMilliwattHours,
+                    Status = report.Status.ToString(),
+                    Wireless = controller.IsWireless,
+                    VendorId = controller.HardwareVendorId,
+                    ProductId = controller.HardwareProductId,
                 };
             }
             catch (Exception ex)
