@@ -174,7 +174,8 @@ public sealed class XboxBatteryPusher : IDisposable
                     var container = Nexus.Service.Platform.Windows.WindowsDevnodes.ReadContainerIdOf(instanceId);
                     if (container != Guid.Empty)
                     {
-                        return XboxBluetoothBattery.MatchContainer(container, _nodes);
+                        _hid ??= Nexus.Service.Platform.Windows.WindowsDevnodes.ReadMicrosoftHidNodes();
+                        return XboxBluetoothBattery.MatchLiveContainer(container, _hid, _nodes);
                     }
                 }
                 var productId = controller.HardwareProductId;

@@ -13,7 +13,7 @@ using Nexus.Service.Sensors;
 namespace Nexus.Service.Diagnostics.Alerts;
 
 /// <summary>One resolved reading. Valid is false for a missing, stale, non-finite or implausible sensor.</summary>
-internal readonly record struct SensorSample(bool Valid, double Value, string Units, string Source = "", string? HealedName = null);
+internal readonly record struct SensorSample(bool Valid, double Value, string Units, string Source = "", string? HealedName = null, bool Coarse = false);
 
 /// <summary>A finished alert the user has not dismissed yet. Time is wall clock, for display and the expiry.</summary>
 internal sealed record EndedAlert(DateTimeOffset EndedUtc, double Peak, double Threshold, string Direction);
@@ -43,6 +43,7 @@ internal sealed class SensorAlertRuntime
     public DateTimeOffset? InvalidSinceUtc;
     public DateTimeOffset? ClearSince;
     public string Units = "";
+    public bool Coarse;
     public string Reported = SensorAlertStates.Ok;
     public SensorAlertRule? Config;
     public SensorAlertHistoryEntry? Episode;
@@ -260,6 +261,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         st.InvalidSinceUtc = null;
         st.Value = sample.Value;
         st.Units = sample.Units;
+        st.Coarse = sample.Coarse;
         var v = sample.Value;
         var direction = Breach(rule, v);
 
@@ -357,6 +359,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
             st.InvalidSinceUtc = null;
             st.Value = sample.Value;
             st.Units = sample.Units;
+            st.Coarse = sample.Coarse;
         }
         else
         {
@@ -470,7 +473,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         {
             return new SensorSample(false, 0, "");
         }
-        return new SensorSample(IsUsable(found), found.Value, found.Units, found.Parent.Name, healedName);
+        return new SensorSample(IsUsable(found), found.Value, found.Units, found.Parent.Name, healedName, found.Coarse == true);
     }
 
     // Id pass only: a rule stored under the Cooling name resolves by its id, never by name.
@@ -1447,7 +1450,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                 if (st.Phase == SensorAlertStates.Active && !st.Acknowledged)
                 {
                     var severity = rule.Severity == SensorAlertRules.Act ? HealthStatuses.Act : HealthStatuses.Watch;
-                    var text = SensorAlertText.Describe(rule, st.Direction, st.Value ?? st.Extreme ?? 0, st.Units, fahrenheit, st.Source, snap.Language);
+                    var text = SensorAlertText.Describe(rule, st.Direction, st.Value ?? st.Extreme ?? 0, st.Units, fahrenheit, st.Source, snap.Language, st.Coarse);
                     result.Add(Component(rule, severity, "alerts.sensorThreshold", text, $"ruleId={rule.Id} category={rule.Sensor.Category} direction={st.Direction}",
                         ThresholdParams(rule, st)));
                 }
@@ -1528,7 +1531,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
     private static DiagnosticsAlertNotice BuildNotice(SensorAlertRule rule, SensorAlertRuntime st, bool fahrenheit, string language) =>
         new(
             ServiceText.For(language, "alert.title"),
-            SensorAlertText.Describe(rule, st.Direction, st.Value ?? st.Extreme ?? 0, st.Units, fahrenheit, st.Source, language),
+            SensorAlertText.Describe(rule, st.Direction, st.Value ?? st.Extreme ?? 0, st.Units, fahrenheit, st.Source, language, st.Coarse),
             NoticeKind,
             Urgent: rule.Severity == SensorAlertRules.Act,
             Severity: rule.Severity);
@@ -1570,14 +1573,22 @@ internal static class SensorAlertText
             : $"{sensor.Name} {sensor.Type}";
 
     /// <summary>The toast sentence: name, direction, limit, hold time and the current reading.</summary>
-    internal static string Describe(SensorAlertRule rule, string? direction, double value, string units, bool fahrenheit, string source = "", string? language = null)
+    internal static string Describe(SensorAlertRule rule, string? direction, double value, string units, bool fahrenheit, string source = "", string? language = null, bool coarse = false)
     {
         language ??= ServiceText.Current();
         var below = direction == "below";
         var threshold = (below ? rule.Low : rule.High) ?? 0;
         var delay = rule.RaiseAfterSeconds > 0 ? ServiceText.For(language, "alert.delay", rule.RaiseAfterSeconds) : "";
         return ServiceText.For(language, below ? "alert.below" : "alert.above",
-            DisplayName(rule), Format(threshold, rule.Sensor.Type, units, fahrenheit), delay, Format(value, rule.Sensor.Type, units, fahrenheit));
+            DisplayName(rule), Format(threshold, rule.Sensor.Type, units, fahrenheit), delay,
+            coarse ? StepWord(language, value) : Format(value, rule.Sensor.Type, units, fahrenheit));
+    }
+
+    // A four-step battery has no measured percent, so the toast names the step it is in.
+    private static string StepWord(string language, double value)
+    {
+        var label = XboxBatteryMapping.LevelLabel(XboxBatteryMapping.Level((int)Math.Round(value)));
+        return label is null ? value.ToString("0", CultureInfo.InvariantCulture) + "%" : ServiceText.For(language, "battery.level." + label.ToLowerInvariant());
     }
 
     /// <summary>The sentence for a finished alert that still waits for the user.</summary>
