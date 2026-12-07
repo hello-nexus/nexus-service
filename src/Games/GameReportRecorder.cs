@@ -43,8 +43,7 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
         public required string Id { get; init; }
         public required TrackedGame Game { get; init; }
         public required long StartedUtcMs { get; init; }
-        public List<float[]> Rows { get; } = new();
-        public List<bool> Focused { get; } = new();
+        public GameReportAccumulator Samples { get; } = new();
     }
 
     public GameReportRecorder(IFpsProvider fps, IFocusDetailsProvider focusDetails, GameCatalog catalog, IConfigStore config,
@@ -151,8 +150,7 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
                 var r = (float[])row.Clone();
                 r[_fpsIndex] = focused && pacing is not null ? (float)pacing.Fps : float.NaN;
                 r[_low1Index] = focused && pacing?.Low1Fps is { } low ? (float)low : float.NaN;
-                run.Rows.Add(r);
-                run.Focused.Add(focused);
+                run.Samples.Add(nowMs, r, focused);
             }
         }
     }
@@ -174,7 +172,7 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
 
     private void Persist(Run run, long endedUtcMs)
     {
-        if (run.Rows.Count < MinRunSeconds) return;
+        if (run.Samples.RowCount < MinRunSeconds) return;
         string store;
         lock (_lock) store = _storeByGame.GetValueOrDefault(run.Game.GameKey, "");
         var head = new GameReportSummary
@@ -184,8 +182,8 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
         };
         try
         {
-            _store.Save(GameReportBuilder.Build(head, run.Rows, run.Focused));
-            ServiceLog.Info($"[game-reports] saved {run.Game.Name} ({run.Rows.Count} s)");
+            _store.Save(run.Samples.Build(head));
+            ServiceLog.Info($"[game-reports] saved {run.Game.Name} ({run.Samples.RowCount} s)");
         }
         catch (Exception ex)
         {

@@ -20,7 +20,7 @@ public sealed class PerfOverlayFeedResponse
     public double? MedianMs { get; set; }
 }
 
-/// <summary>GET /overlay/perf/frames: the presents since the overlay's cursor, polled ~30 times a second while a frame-time graph is shown.</summary>
+/// <summary>GET /overlay/perf/frames: the presents since the overlay's cursor, polled continuously while a frame-time graph is shown.</summary>
 public sealed class PerfOverlayFramesResponse
 {
     /// <summary>Passed back as ?after= so the next poll gets only newer presents; 0 when nothing is presenting.</summary>

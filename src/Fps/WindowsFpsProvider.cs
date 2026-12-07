@@ -18,8 +18,10 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private const double HealthyRunSeconds = 60;
     private const double FailureBackoffSeconds = 10;
     private const int LogIntervalSeconds = 30;
-    // ETW flushes per second while a live graph reads; the probe measured ~50 ms delivery at this rate instead of 1 s batches.
+    // Interval between ETW buffer flushes while a live graph reads, so presents arrive in small batches instead of coarse ones.
     private const int LiveFlushMs = 15;
+    // A few flush intervals: covers per-CPU buffer skew and stays inside the overlay's display delay.
+    private const int LiveReorderFlushes = 4;
     private const double LiveHoldSeconds = 3;
     private const int MaxLiveFrames = 2048;
 
@@ -454,7 +456,8 @@ public sealed class WindowsFpsProvider : IFpsProvider
                     && (Now() - _lastPresentUtc).TotalMilliseconds <= StaleFrameMs;
                 if (!isFresh)
                     return false;
-                count = _timeline.CopySince(cursor, nowLocal - maxAge.Ticks, stamps.AsSpan(0, MaxLiveFrames + 1));
+                var ceiling = _timeline.Newest - TimeSpan.FromMilliseconds(LiveFlushMs * LiveReorderFlushes).Ticks;
+                count = _timeline.CopySince(cursor, nowLocal - maxAge.Ticks, ceiling, stamps.AsSpan(0, MaxLiveFrames + 1));
             }
 
             var n = Math.Max(0, count - 1);
@@ -462,7 +465,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
             var ms = new float[n];
             for (var i = 0; i < n; i++)
             {
-                ago[i] = (float)((nowLocal - stamps[i + 1]) / (double)TimeSpan.TicksPerMillisecond);
+                ago[i] = (float)(Math.Max(0, nowLocal - stamps[i + 1]) / (double)TimeSpan.TicksPerMillisecond);
                 ms[i] = (float)((stamps[i + 1] - stamps[i]) / (double)TimeSpan.TicksPerMillisecond);
             }
             frames = new LiveFrames
@@ -482,16 +485,19 @@ public sealed class WindowsFpsProvider : IFpsProvider
     // Idle on the semaphore until a live read; then flushes the logger until the reads stop for LiveHoldSeconds.
     private async Task FlushLoopAsync(string sessionName, CancellationToken token)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(LiveFlushMs), _time);
         while (!token.IsCancellationRequested)
         {
+            await _liveWake.WaitAsync(token).ConfigureAwait(false);
             if (Now().Ticks > Volatile.Read(ref _liveUntilTicks))
-            {
-                await _liveWake.WaitAsync(token).ConfigureAwait(false);
                 continue;
+
+            // The timer exists only while live, so an idle capture holds no periodic wakeups.
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(LiveFlushMs), _time);
+            while (Now().Ticks <= Volatile.Read(ref _liveUntilTicks))
+            {
+                _runner.Flush(sessionName);
+                await timer.WaitForNextTickAsync(token).ConfigureAwait(false);
             }
-            _runner.Flush(sessionName);
-            await timer.WaitForNextTickAsync(token).ConfigureAwait(false);
         }
     }
 

@@ -425,7 +425,7 @@ public sealed class FpsSettings : System.Text.Json.Serialization.IJsonOnDeserial
 
     void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "holdBackgroundNetwork");
 
-    /// <summary>When false, capture stops entirely: no fps history series, no game sessions, no upload. Reads of existing history continue to work.</summary>
+    /// <summary>When false, fps history sessions stop being recorded and uploaded; reads of existing history continue to work. Game reports have their own switch, <see cref="SessionReportsEnabled"/>.</summary>
     public bool TrackingEnabled { get; set; } = InstallDefaults.Fps.TrackingEnabled;
 
     /// <summary>Records one report per game run (launch to exit) with the hardware readings of that run; independent of TrackingEnabled.</summary>

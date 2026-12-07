@@ -12,7 +12,7 @@ public class GameReportSummary
     /// <summary>Seconds the game had focus; the rest of the run was spent alt-tabbed.</summary>
     public int FocusedSec { get; set; }
     public double? AvgFps { get; set; }
-    /// <summary>Average of the per-second 1% low readings (each over the trailing 10 s).</summary>
+    /// <summary>Average of the per-second 1% low readings (each over the pacing window).</summary>
     public double? Low1Fps { get; set; }
     public double? MaxCpuTemp { get; set; }
     public double? MaxGpuTemp { get; set; }
@@ -22,7 +22,7 @@ public class GameReportSummary
 public sealed class GameReport : GameReportSummary
 {
     public int StepSec { get; set; } = 1;
-    /// <summary>Series id (a perf-overlay catalog id) to one value per step from StartedUtcMs; null where there was no reading.</summary>
+    /// <summary>Series id (a perf-overlay catalog id) to one value per step from StartedUtcMs; null where there was no reading, including a stretch with no samples.</summary>
     public Dictionary<string, float?[]> Series { get; set; } = new();
     /// <summary>Spans the game was not in focus.</summary>
     public List<GameReportBand> Away { get; set; } = new();
@@ -39,7 +39,166 @@ public sealed class GameReportList
     public List<GameReportSummary> Reports { get; set; } = new();
 }
 
-/// <summary>Turns a run's per-second rows into a stored report.</summary>
+/// <summary>
+/// Collects a run's samples (NaN = no reading) with their wall-clock times and builds the stored report. Adjacent samples
+/// merge whenever the count passes twice <see cref="GameReportBuilder.MaxSteps"/>, so memory stays bounded however long the run.
+/// Not thread-safe: the caller locks.
+/// </summary>
+public sealed class GameReportAccumulator
+{
+    private sealed class Bucket
+    {
+        public long Ms;
+        public double[] Sum = Array.Empty<double>();
+        public int[] Count = Array.Empty<int>();
+        public float[] Min = Array.Empty<float>();
+        public float[] Max = Array.Empty<float>();
+
+        public static Bucket Of(long ms, float[] row)
+        {
+            var n = row.Length;
+            var b = new Bucket { Ms = ms, Sum = new double[n], Count = new int[n], Min = new float[n], Max = new float[n] };
+            for (var i = 0; i < n; i++)
+            {
+                b.Min[i] = float.PositiveInfinity;
+                b.Max[i] = float.NegativeInfinity;
+                if (float.IsNaN(row[i])) continue;
+                b.Sum[i] = row[i];
+                b.Count[i] = 1;
+                b.Min[i] = row[i];
+                b.Max[i] = row[i];
+            }
+            return b;
+        }
+
+        public void Absorb(Bucket o)
+        {
+            for (var i = 0; i < Sum.Length; i++)
+            {
+                Sum[i] += o.Sum[i];
+                Count[i] += o.Count[i];
+                Min[i] = Math.Min(Min[i], o.Min[i]);
+                Max[i] = Math.Max(Max[i], o.Max[i]);
+            }
+        }
+    }
+
+    private List<Bucket> _buckets = new();
+    private readonly List<GameReportBand> _away = new();
+    private long? _awayStart;
+    private long _lastMs;
+    private int _focusedRows;
+
+    /// <summary>Samples added so far, merged or not.</summary>
+    public int RowCount { get; private set; }
+
+    /// <summary>Samples each stored bucket stands for.</summary>
+    internal int RowsPerBucket { get; private set; } = 1;
+
+    internal int BucketCount => _buckets.Count;
+
+    public void Add(long ms, float[] row, bool focused)
+    {
+        _buckets.Add(Bucket.Of(ms, row));
+        RowCount++;
+        _lastMs = ms;
+        if (focused) _focusedRows++;
+        if (!focused && _awayStart is null) _awayStart = ms;
+        if (focused && _awayStart is { } a)
+        {
+            _away.Add(new GameReportBand { StartUtcMs = a, EndUtcMs = ms });
+            _awayStart = null;
+        }
+        if (_buckets.Count > GameReportBuilder.MaxSteps * 2) Halve();
+    }
+
+    private void Halve()
+    {
+        var merged = new List<Bucket>((_buckets.Count + 1) / 2);
+        for (var i = 0; i < _buckets.Count; i += 2)
+        {
+            var b = _buckets[i];
+            if (i + 1 < _buckets.Count) b.Absorb(_buckets[i + 1]);
+            merged.Add(b);
+        }
+        _buckets = merged;
+        RowsPerBucket *= 2;
+    }
+
+    /// <summary>
+    /// Builds the report. A step spans enough seconds to fit <see cref="GameReportBuilder.MaxSteps"/> over the run's real time
+    /// (a multiple of the merge width); steps average their samples, except the 1% low, which keeps its lowest.
+    /// A step with no samples (the machine slept) has no reading, and away bands use the real sample times.
+    /// </summary>
+    public GameReport Build(GameReportSummary head)
+    {
+        var ids = GameReportBuilder.SeriesIds;
+        var spanSec = Math.Max(0, (_lastMs - head.StartedUtcMs) / 1000) + 1;
+        var step = (int)Math.Max(1, (spanSec + GameReportBuilder.MaxSteps - 1) / GameReportBuilder.MaxSteps);
+        step = (step + RowsPerBucket - 1) / RowsPerBucket * RowsPerBucket;
+        var stepMs = step * 1000L;
+        var steps = (int)(Math.Max(0, _lastMs - head.StartedUtcMs) / stepMs) + 1;
+        var report = new GameReport
+        {
+            Id = head.Id, GameKey = head.GameKey, GameName = head.GameName, Store = head.Store,
+            StartedUtcMs = head.StartedUtcMs, EndedUtcMs = head.EndedUtcMs, StepSec = step,
+        };
+
+        var low1 = Array.IndexOf(ids, "fps.low1");
+        var sum = new double[ids.Length, steps];
+        var count = new int[ids.Length, steps];
+        var min = new float[ids.Length, steps];
+        for (var s = 0; s < ids.Length; s++)
+            for (var k = 0; k < steps; k++) min[s, k] = float.PositiveInfinity;
+        foreach (var b in _buckets)
+        {
+            var k = (int)(Math.Max(0, b.Ms - head.StartedUtcMs) / stepMs);
+            for (var s = 0; s < ids.Length; s++)
+            {
+                sum[s, k] += b.Sum[s];
+                count[s, k] += b.Count[s];
+                min[s, k] = Math.Min(min[s, k], b.Min[s]);
+            }
+        }
+        for (var s = 0; s < ids.Length; s++)
+        {
+            var values = new float?[steps];
+            for (var k = 0; k < steps; k++)
+                if (count[s, k] > 0) values[k] = (float)Math.Round(s == low1 ? min[s, k] : sum[s, k] / count[s, k], 1);
+            report.Series[ids[s]] = values;
+        }
+
+        report.Away.AddRange(_away);
+        if (_awayStart is { } open) report.Away.Add(new GameReportBand { StartUtcMs = open, EndUtcMs = _lastMs + 1000 });
+
+        report.FocusedSec = _focusedRows;
+        report.AvgFps = Mean(Array.IndexOf(ids, "fps"));
+        report.Low1Fps = Mean(low1);
+        report.MaxCpuTemp = Max(Array.IndexOf(ids, "cpu.temp"));
+        report.MaxGpuTemp = Max(Array.IndexOf(ids, "gpu.temp"));
+        return report;
+    }
+
+    private double? Mean(int s)
+    {
+        double sum = 0;
+        var count = 0;
+        foreach (var b in _buckets)
+        {
+            sum += b.Sum[s];
+            count += b.Count[s];
+        }
+        return count > 0 ? Math.Round(sum / count, 1) : null;
+    }
+
+    private double? Max(int s)
+    {
+        var max = float.NegativeInfinity;
+        foreach (var b in _buckets) max = Math.Max(max, b.Max[s]);
+        return float.IsNegativeInfinity(max) ? null : Math.Round(max, 1);
+    }
+}
+
 public static class GameReportBuilder
 {
     /// <summary>The series a report records, in row order; all are perf-overlay catalog ids.</summary>
@@ -53,84 +212,4 @@ public static class GameReportBuilder
 
     /// <summary>A stored report holds at most this many steps, so a long run widens its step instead of growing the file.</summary>
     public const int MaxSteps = 1800;
-
-    /// <summary>
-    /// Builds the report from one row per second (NaN = no reading) and each second's focus. Steps average their seconds,
-    /// except the 1% low, which keeps its lowest.
-    /// </summary>
-    public static GameReport Build(GameReportSummary head, IReadOnlyList<float[]> rows, IReadOnlyList<bool> focused)
-    {
-        var n = Math.Min(rows.Count, focused.Count);
-        var step = Math.Max(1, (n + MaxSteps - 1) / MaxSteps);
-        var steps = (n + step - 1) / step;
-        var report = new GameReport
-        {
-            Id = head.Id, GameKey = head.GameKey, GameName = head.GameName, Store = head.Store,
-            StartedUtcMs = head.StartedUtcMs, EndedUtcMs = head.EndedUtcMs, StepSec = step,
-        };
-        var low1 = Array.IndexOf(SeriesIds, "fps.low1");
-        for (var s = 0; s < SeriesIds.Length; s++)
-        {
-            var values = new float?[steps];
-            for (var k = 0; k < steps; k++)
-            {
-                double sum = 0;
-                var count = 0;
-                var min = float.PositiveInfinity;
-                for (var i = k * step; i < Math.Min(n, (k + 1) * step); i++)
-                {
-                    var v = rows[i][s];
-                    if (float.IsNaN(v)) continue;
-                    sum += v;
-                    count++;
-                    min = Math.Min(min, v);
-                }
-                if (count > 0) values[k] = (float)Math.Round(s == low1 ? min : sum / count, 1);
-            }
-            report.Series[SeriesIds[s]] = values;
-        }
-
-        var focusedSec = 0;
-        long? awayStart = null;
-        for (var i = 0; i < n; i++)
-        {
-            if (focused[i]) focusedSec++;
-            var at = head.StartedUtcMs + i * 1000L;
-            if (!focused[i] && awayStart is null) awayStart = at;
-            if (focused[i] && awayStart is { } a)
-            {
-                report.Away.Add(new GameReportBand { StartUtcMs = a, EndUtcMs = at });
-                awayStart = null;
-            }
-        }
-        if (awayStart is { } open) report.Away.Add(new GameReportBand { StartUtcMs = open, EndUtcMs = head.StartedUtcMs + n * 1000L });
-
-        report.FocusedSec = focusedSec;
-        report.AvgFps = Mean(rows, n, Array.IndexOf(SeriesIds, "fps"));
-        report.Low1Fps = Mean(rows, n, low1);
-        report.MaxCpuTemp = Max(rows, n, Array.IndexOf(SeriesIds, "cpu.temp"));
-        report.MaxGpuTemp = Max(rows, n, Array.IndexOf(SeriesIds, "gpu.temp"));
-        return report;
-    }
-
-    private static double? Mean(IReadOnlyList<float[]> rows, int n, int s)
-    {
-        double sum = 0;
-        var count = 0;
-        for (var i = 0; i < n; i++)
-        {
-            if (float.IsNaN(rows[i][s])) continue;
-            sum += rows[i][s];
-            count++;
-        }
-        return count > 0 ? Math.Round(sum / count, 1) : null;
-    }
-
-    private static double? Max(IReadOnlyList<float[]> rows, int n, int s)
-    {
-        double? max = null;
-        for (var i = 0; i < n; i++)
-            if (!float.IsNaN(rows[i][s])) max = Math.Max(max ?? double.MinValue, rows[i][s]);
-        return max is { } m ? Math.Round(m, 1) : null;
-    }
 }

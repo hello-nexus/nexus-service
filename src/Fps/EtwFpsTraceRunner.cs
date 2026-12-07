@@ -102,7 +102,7 @@ internal sealed class EtwFpsTraceRunner : IFpsTraceRunner
     public void Stop(string sessionName) => StopByName(sessionName);
 
     // A real-time logger otherwise delivers a buffer only when it fills or its
-    // one-second flush timer fires, so presents reach us in 1 s batches.
+    // own flush timer fires, so presents reach us in coarse batches.
     public void Flush(string sessionName)
     {
         var properties = new EventTraceProperties();

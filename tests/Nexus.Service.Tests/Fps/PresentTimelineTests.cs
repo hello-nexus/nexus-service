@@ -93,10 +93,10 @@ public class PresentTimelineTests
         Assert.Equal(new long[] { 5 }, Window(t));
     }
 
-    private static long[] Since(PresentTimeline t, long after, long min = 0, int capacity = 16)
+    private static long[] Since(PresentTimeline t, long after, long min = 0, int capacity = 16, long max = long.MaxValue)
     {
         var dest = new long[capacity];
-        var n = t.CopySince(after, min, dest);
+        var n = t.CopySince(after, min, max, dest);
         return dest[..n];
     }
 
@@ -124,5 +124,36 @@ public class PresentTimelineTests
         var t = new PresentTimeline(16);
         for (var i = 1; i <= 8; i++) t.Add(i * 10);
         Assert.Equal(new long[] { 60, 70, 80 }, Since(t, 0, capacity: 3));
+    }
+
+    [Fact]
+    public void Since_holds_back_presents_newer_than_the_ceiling()
+    {
+        var t = new PresentTimeline(16);
+        for (var i = 1; i <= 5; i++) t.Add(i * 10);
+        Assert.Equal(new long[] { 20, 30, 40 }, Since(t, 20, max: 40));
+        Assert.Empty(Since(t, 40, max: 40));
+    }
+
+    [Fact]
+    public void A_late_present_inside_the_margin_is_returned_in_order_without_a_doubled_interval()
+    {
+        const long margin = 30;
+        var t = new PresentTimeline(16);
+        foreach (var x in new long[] { 10, 20, 30, 50 }) t.Add(x);
+
+        // Only presents older than the newest by the margin are released.
+        var first = Since(t, 0, max: 50 - margin);
+        Assert.Equal(new long[] { 10, 20 }, first);
+        var cursor = first[^1];
+
+        // A present older than one already buffered arrives late and lands in order before the ceiling passes it.
+        t.Add(40);
+        t.Add(70);
+        var second = Since(t, cursor, max: 70 - margin);
+        Assert.Equal(new long[] { 20, 30, 40 }, second);
+
+        var intervals = second.Zip(second.Skip(1), (a, b) => b - a).ToArray();
+        Assert.Equal(new long[] { 10, 10 }, intervals);
     }
 }

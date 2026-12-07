@@ -28,6 +28,13 @@ public class GameReportTests
     private static GameReportSummary Head(string? id = null, long started = 1_000_000) =>
         new() { Id = id ?? Guid.NewGuid().ToString("N"), GameKey = "steam:1", GameName = "Game", StartedUtcMs = started, EndedUtcMs = started + 10_000 };
 
+    private static GameReport Build(GameReportSummary head, IReadOnlyList<float[]> rows, IReadOnlyList<bool> focused, Func<int, long>? at = null)
+    {
+        var acc = new GameReportAccumulator();
+        for (var i = 0; i < rows.Count; i++) acc.Add(at?.Invoke(i) ?? head.StartedUtcMs + i * 1000L, rows[i], focused[i]);
+        return acc.Build(head);
+    }
+
     [Fact]
     public void A_short_run_keeps_every_second_and_marks_the_alt_tabbed_span()
     {
@@ -39,7 +46,7 @@ public class GameReportTests
             rows.Add(away ? Row(float.NaN, float.NaN, 60) : Row(100 + i, 80, 70 + i));
             focused.Add(!away);
         }
-        var report = GameReportBuilder.Build(Head(), rows, focused);
+        var report = Build(Head(), rows, focused);
 
         Assert.Equal(1, report.StepSec);
         Assert.Equal(10, report.Series["fps"].Length);
@@ -63,16 +70,16 @@ public class GameReportTests
             rows.Add(Row(i % 2 == 0 ? 100 : 60, i % 2 == 0 ? 90 : 40, 50));
             focused.Add(true);
         }
-        var report = GameReportBuilder.Build(Head(), rows, focused);
+        var report = Build(Head(), rows, focused);
 
-        Assert.Equal(3, report.StepSec);
+        Assert.Equal(4, report.StepSec);
         Assert.True(report.Series["fps"].Length <= GameReportBuilder.MaxSteps);
         Assert.Equal(40, report.Series["fps.low1"][0]);
-        Assert.Equal(86.7f, report.Series["fps"][0]);
+        Assert.Equal(80f, report.Series["fps"][0]);
         Assert.Empty(report.Away);
         // Ending away closes the band at the last second.
         focused[^1] = false;
-        var away = GameReportBuilder.Build(Head(), rows, focused);
+        var away = Build(Head(), rows, focused);
         Assert.Equal(1_000_000 + n * 1000L, Assert.Single(away.Away).EndUtcMs);
     }
 
@@ -83,8 +90,8 @@ public class GameReportTests
         try
         {
             var store = new GameReportStore(dir);
-            var older = GameReportBuilder.Build(Head(started: 1_000), new[] { Row(60, 50, 40) }, new[] { true });
-            var newer = GameReportBuilder.Build(Head(started: 2_000), new[] { Row(90, 70, 45) }, new[] { true });
+            var older = Build(Head(started: 1_000), new[] { Row(60, 50, 40) }, new[] { true });
+            var newer = Build(Head(started: 2_000), new[] { Row(90, 70, 45) }, new[] { true });
             store.Save(older);
             store.Save(newer);
             Assert.Equal(new[] { newer.Id, older.Id }, store.List().Select(r => r.Id));
@@ -113,7 +120,7 @@ public class GameReportTests
         {
             var store = new GameReportStore(dir);
             for (var i = 0; i < GameReportStore.MaxReports + 3; i++)
-                store.Save(GameReportBuilder.Build(Head(started: 1_000 + i), new[] { Row(60, 50, 40) }, new[] { true }));
+                store.Save(Build(Head(started: 1_000 + i), new[] { Row(60, 50, 40) }, new[] { true }));
             var list = store.List();
             Assert.Equal(GameReportStore.MaxReports, list.Count);
             Assert.Equal(1_000 + GameReportStore.MaxReports + 2, list[0].StartedUtcMs);
@@ -123,6 +130,55 @@ public class GameReportTests
         {
             if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void A_gap_in_the_run_leaves_null_samples_and_keeps_later_times_true()
+    {
+        var rows = new List<float[]>();
+        var focused = new List<bool>();
+        for (var i = 0; i < 20; i++)
+        {
+            rows.Add(Row(100, 80, 70));
+            focused.Add(i is < 5 or >= 12);
+        }
+        // The first half is on time, then the machine sleeps before the next tick.
+        var report = Build(Head(), rows, focused, i => 1_000_000 + (i < 10 ? i : i + 30) * 1000L);
+
+        Assert.Equal(1, report.StepSec);
+        Assert.Equal(50, report.Series["fps"].Length);
+        Assert.Equal(100f, report.Series["fps"][9]);
+        Assert.All(Enumerable.Range(10, 30), k => Assert.Null(report.Series["fps"][k]));
+        Assert.Equal(100f, report.Series["fps"][40]);
+        // The away span runs from its first sample to the first focused one, across the gap.
+        var band = Assert.Single(report.Away);
+        Assert.Equal(1_005_000, band.StartUtcMs);
+        Assert.Equal(1_000_000 + 42 * 1000L, band.EndUtcMs);
+    }
+
+    [Fact]
+    public void Recording_bounds_memory_and_the_saved_report_matches_the_unmerged_summary()
+    {
+        var n = GameReportBuilder.MaxSteps * 8 + 5;
+        var acc = new GameReportAccumulator();
+        double sum = 0;
+        for (var i = 0; i < n; i++)
+        {
+            var fps = 50 + i % 7;
+            sum += fps;
+            acc.Add(1_000_000 + i * 1000L, Row(fps, 30 + i % 5, 40 + i % 90), true);
+        }
+        Assert.True(acc.BucketCount <= GameReportBuilder.MaxSteps * 2);
+        Assert.Equal(n, acc.RowCount);
+        Assert.True(acc.RowsPerBucket > 1);
+
+        var report = acc.Build(Head());
+        Assert.True(report.Series["fps"].Length <= GameReportBuilder.MaxSteps);
+        Assert.Equal(0, report.StepSec % acc.RowsPerBucket);
+        Assert.Equal(Math.Round(sum / n, 1), report.AvgFps);
+        Assert.Equal(129, report.MaxCpuTemp);
+        Assert.Equal(30, report.Series["fps.low1"][0]);
+        Assert.Equal(n, report.FocusedSec);
     }
 
     private sealed class FakeFocus : IFocusDetailsProvider
