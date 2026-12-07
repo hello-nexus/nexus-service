@@ -5,28 +5,44 @@ using Nexus.Service.Lighting.Zones;
 using Nexus.Service.Peripherals.LianLiTl;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
+using Nexus.Service.Routes;
 
 namespace Nexus.Service.Lighting;
 
 /// <summary>
 /// Keeps the motherboard header feeding the Uni Fan TL sync cable long enough for
 /// the longest fan chain: every port plays the header from its first LED, so a
-/// shorter header leaves the tail fans dark. Only ever raises the count.
+/// shorter header leaves the tail fans dark. Only ever raises the count, and
+/// leaves a header alone that carries a user-built chain: the resize path drops
+/// a chain together with its partition and zone state, which a background pass
+/// must never do.
 /// </summary>
-public sealed class TlArgbSyncSizer
+public class TlArgbSyncSizer
 {
+    // A raise that never takes is retried a few times, spaced out, then left to the
+    // next toggle or header change.
+    internal const int MaxRaiseAttempts = 3;
+    internal const long RetryAfterMs = 15_000;
+
     private readonly TlFanHub _hub;
     private readonly IConfigStore _store;
     private readonly IServiceProvider _services;
+    private readonly Func<long> _nowMs;
 
-    // Last raise sent, so a header that clamps below the need is not re-requested every pass.
-    private (string Id, int Count)? _lastRaise;
+    // Raise memo, shared by the request and frame-writer threads.
+    private readonly object _gate = new();
+    private string? _raiseId;
+    private int _raiseTarget;
+    private int _raiseAttempts;
+    private long _raiseAtMs;
+    private string? _chainSkipId;
 
-    public TlArgbSyncSizer(TlFanHub hub, IConfigStore store, IServiceProvider services)
+    public TlArgbSyncSizer(TlFanHub hub, IConfigStore store, IServiceProvider services, Func<long>? nowMs = null)
     {
         _hub = hub;
         _store = store;
         _services = services;
+        _nowMs = nowMs ?? (() => Environment.TickCount64);
     }
 
     /// <summary>Fans on the longest port, at least one.</summary>
@@ -50,9 +66,15 @@ public sealed class TlArgbSyncSizer
     }
 
     /// <summary>Raises the chosen header when sync is on; false when nothing was requested.</summary>
-    public bool Ensure()
+    public virtual bool Ensure()
     {
+        var settings = _store.Load();
         var snap = _hub.Snapshot;
+        if (!settings.Devices.TlLighting.ArgbSync)
+        {
+            Reset();
+            return false;
+        }
         if (!_hub.IsConnected || snap.ChannelCount == 0)
         {
             return false;
@@ -63,30 +85,78 @@ public sealed class TlArgbSyncSizer
         {
             return false;
         }
-        return Ensure(_store.Load().Devices.TlLighting, snap.PortFanCounts, topology.FindStructure, lighting.SetZoneLedCount);
+        return Ensure(settings, snap.PortFanCounts, topology.FindStructure, lighting.SetZoneLedCount);
     }
 
-    internal bool Ensure(TlLightingSettings ls, int[] portFanCounts, Func<string, DeviceStructure?> findStructure, Action<string, int> resize)
+    internal bool Ensure(NexusSettings settings, int[] portFanCounts, Func<string, DeviceStructure?> findStructure, Action<string, int> resize)
     {
+        var ls = settings.Devices.TlLighting;
         var id = ls.ArgbSyncSource;
         if (!ls.ArgbSync || string.IsNullOrEmpty(id))
         {
+            Reset();
             return false;
         }
+        var longest = LongestPortFans(portFanCounts);
         var structure = findStructure(id);
-        if (structure is null || structure.Segments.Count != 1 || !structure.Segments[0].Resizable)
+        if (structure is null || !DevicesRoutes.IsArgbHeaderSource(structure, "", TlFanProtocol.LedsPerFan, longest))
         {
             return false;
         }
         var segment = structure.Segments[0];
-        var target = TargetCount(segment.LedCount, LedsNeeded(LongestPortFans(portFanCounts)), segment.MaxLedCount);
-        if (target <= segment.LedCount || _lastRaise == (id, target))
+        var target = TargetCount(segment.LedCount, LedsNeeded(longest), segment.MaxLedCount);
+        var chained = settings.Devices.PortChains.ContainsKey(ZoneResolution.ChainKey(id, 0));
+        lock (_gate)
         {
-            return false;
+            if (target <= segment.LedCount)
+            {
+                ClearRaise();
+                return false;
+            }
+            if (chained)
+            {
+                if (_chainSkipId != id)
+                {
+                    _chainSkipId = id;
+                    ServiceLog.Warn($"[lianli-tl] sync header {id} has {segment.LedCount} LEDs but its fans need {target}; not resizing because the header carries a chain");
+                }
+                return false;
+            }
+            var now = _nowMs();
+            if (_raiseId == id && _raiseTarget == target)
+            {
+                if (_raiseAttempts >= MaxRaiseAttempts || now - _raiseAtMs < RetryAfterMs)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                _raiseAttempts = 0;
+            }
+            _raiseId = id;
+            _raiseTarget = target;
+            _raiseAttempts++;
+            _raiseAtMs = now;
         }
-        _lastRaise = (id, target);
         ServiceLog.Info($"[lianli-tl] raising sync header {id} from {segment.LedCount} to {target} LEDs");
         resize(id, target);
         return true;
+    }
+
+    private void Reset()
+    {
+        lock (_gate)
+        {
+            ClearRaise();
+            _chainSkipId = null;
+        }
+    }
+
+    private void ClearRaise()
+    {
+        _raiseId = null;
+        _raiseTarget = 0;
+        _raiseAttempts = 0;
     }
 }

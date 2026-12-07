@@ -27,6 +27,29 @@ public static partial class DevicesRoutes
         return true;
     }
 
+    /// <summary>
+    /// A header is checked against the list whenever it would be stored or sync
+    /// turns on over a stored one; turning sync off or clearing the header never
+    /// needs a listed one, since the stored header may have dropped out of it.
+    /// </summary>
+    internal static string? ValidateSyncSource(bool? syncPatch, string? sourcePatch, string? stored, Func<IEnumerable<LianLiArgbSourceDto>> listed)
+    {
+        var effective = sourcePatch ?? stored;
+        var storing = !string.IsNullOrEmpty(sourcePatch) && sourcePatch != stored;
+        if ((storing || syncPatch == true) && !string.IsNullOrEmpty(effective))
+        {
+            foreach (var source in listed())
+            {
+                if (source.Id == effective)
+                {
+                    return null;
+                }
+            }
+            return "ARGB sync source is not an addressable port";
+        }
+        return null;
+    }
+
     private static void MapLianLiTlEndpoints(WebApplication app)
     {
         // GET /devices/lianli-tl/state - connected flag, per-fan port/fanIndex/rpm/duty.
@@ -86,19 +109,18 @@ public static partial class DevicesRoutes
             TlFanHub tlHub,
             Nexus.Service.Lighting.Zones.ZoneTopology topology,
             Nexus.Service.Lighting.TlArgbSyncSizer sizer,
+            Nexus.Service.Lifecycle.FeatureGates gates,
             Nexus.Service.Sockets.MultiplexHub hub) =>
         {
-            // Only a header being switched to must still be listed: turning sync
-            // off has to work after the stored one dropped out of the list.
-            if (!string.IsNullOrEmpty(body.ArgbSyncSource) && body.ArgbSync != false
-                && body.ArgbSyncSource != store.Load().Devices.TlLighting.ArgbSyncSource
-                && Array.FindIndex(
-                    ArgbHeaderSources(
+            if (ValidateSyncSource(
+                    body.ArgbSync,
+                    body.ArgbSyncSource,
+                    store.Load().Devices.TlLighting.ArgbSyncSource,
+                    () => ArgbHeaderSources(
                         topology, "", Nexus.Service.Peripherals.LianLiTl.TlFanProtocol.LedsPerFan,
-                        Nexus.Service.Lighting.TlArgbSyncSizer.LongestPortFans(tlHub.Snapshot.PortFanCounts)),
-                    x => x.Id == body.ArgbSyncSource) < 0)
+                        Nexus.Service.Lighting.TlArgbSyncSizer.LongestPortFans(tlHub.Snapshot.PortFanCounts))) is { } sourceError)
             {
-                return Results.BadRequest(ApiResponse.Fail("ARGB sync source is not an addressable port"));
+                return Results.BadRequest(ApiResponse.Fail(sourceError));
             }
             if (body.Mode is not null && Nexus.Service.Lighting.TlLightingModes.Find(body.Mode).Key != body.Mode)
             {
@@ -147,7 +169,7 @@ public static partial class DevicesRoutes
                 if (body.ArgbSync is { } argbSync) { ls.ArgbSync = argbSync; }
                 if (body.ArgbSyncSource is not null) { ls.ArgbSyncSource = body.ArgbSyncSource.Length > 0 ? body.ArgbSyncSource : null; }
             });
-            if (body.ArgbSync is not null || body.ArgbSyncSource is not null)
+            if ((body.ArgbSync is not null || body.ArgbSyncSource is not null) && gates.Lighting)
             {
                 sizer.Ensure();
             }

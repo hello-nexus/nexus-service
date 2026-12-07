@@ -125,13 +125,10 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
         var tlSettings = _store.Load();
         var ls = tlSettings.Devices.TlLighting;
         var order = DeviceColorAdjust.OrderOf(tlSettings.Devices.LightingDevicePrefs, "lianli-tl");
-        if (ls.ArgbSync && _syncSizer is not null && _syncSizeTicks++ % SyncSizeEveryTicks == 0)
-        {
-            _syncSizer.Ensure();
-        }
         var sig = ComputeSig(ls, snap, _hub.ConnectGeneration, order);
         if (_lastSig is not null && string.Equals(_lastSig, sig, StringComparison.Ordinal))
         {
+            SizeSyncHeader(ls);
             return;
         }
 
@@ -140,6 +137,24 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
             ServiceLog.Warn("[lianli-tl] lighting commit incomplete; one or more writes failed");
         }
         _lastSig = sig;
+        SizeSyncHeader(ls);
+    }
+
+    // Its own guard: a failed resize must never cost a lighting commit.
+    private void SizeSyncHeader(TlLightingSettings ls)
+    {
+        if (!ls.ArgbSync || _syncSizer is null || _syncSizeTicks++ % SyncSizeEveryTicks != 0)
+        {
+            return;
+        }
+        try
+        {
+            _syncSizer.Ensure();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Error($"[lianli-tl] sync header sizing error: {ex.Message}");
+        }
     }
 
     private bool Commit(TlLightingSettings ls, TlHubSnapshot snap, string? order)
