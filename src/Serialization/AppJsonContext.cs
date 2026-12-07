@@ -397,6 +397,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.OverlayStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.OverlayIdentifyDto))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFeedResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFramesResponse))]
+[JsonSerializable(typeof(Nexus.Service.Games.GameReport))]
+[JsonSerializable(typeof(Nexus.Service.Games.GameReportList))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayPresetBody))]
@@ -1177,6 +1180,8 @@ namespace Nexus.Service.Serialization;
 // Performance overlay tray item pipe push/toggle
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayStatePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]
+// UI language push to the user-session helper
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.UiLanguagePayload))]
 #endif
 
 // Apps - manifest + listings (nexus.app/1 schema, sandboxed widget.mjs runtime)

@@ -19,10 +19,20 @@ public interface IFpsProvider : IDisposable
     /// present is older than the staleness window; fps is 0 in that case.</summary>
     bool TryReadCurrentFps(out double fps);
 
-    /// <summary>Frame pacing over the last <paramref name="window"/> of presents, with the worst frame time of the last second; false under the same conditions as <see cref="TryReadCurrentFps"/>.</summary>
+    /// <summary>Frame pacing over the last <paramref name="window"/> of presents; false under the same conditions as <see cref="TryReadCurrentFps"/>.</summary>
     bool TryReadFramePacing(TimeSpan window, out FramePacing? pacing)
     {
         pacing = null;
+        return false;
+    }
+
+    /// <summary>
+    /// The presents newer than <paramref name="cursor"/> (0 = the last <paramref name="maxAge"/>); false under the same conditions as
+    /// <see cref="TryReadCurrentFps"/>. Each call keeps the capture delivering presents within milliseconds for a few seconds.
+    /// </summary>
+    bool TryReadFramesSince(long cursor, TimeSpan maxAge, out LiveFrames? frames)
+    {
+        frames = null;
         return false;
     }
 }

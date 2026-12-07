@@ -157,6 +157,7 @@ public static class InstallDefaultsRoutes
                 Fps = new FpsDefaults
                 {
                     TrackingEnabled = s.Fps.TrackingEnabled,
+                    SessionReportsEnabled = s.Fps.SessionReportsEnabled,
                 },
                 Cnvs = new CnvsDefaults
                 {

@@ -563,6 +563,14 @@ if (emitOpenApiPath is not null)
 var app = builder.Build();
 Nexus.Service.Lifecycle.BootTimer.Mark("after builder.Build()");
 
+// The user-facing text the service renders itself follows the saved UI language, read on every use.
+// A test host keeps the English default so parallel tests never see another test's language.
+if (!testHost)
+{
+    var languageStore = app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+    Nexus.Service.Localization.ServiceText.UseLanguageSource(() => languageStore.Load().Theme.Language);
+}
+
 // Arm before hosted services start - LhmWarmupService constructs LhmComputer
 // (and with it the SuperIO/SPD enumeration) as soon as the pipeline runs.
 if (!testHost)

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Localization;
 using Nexus.Service.Diagnostics;
 using Nexus.Service.Panel;
 using Nexus.Service.Platform.Linux.DBus;
@@ -30,6 +31,8 @@ public sealed class LinuxTrayService : IHostedService
     private readonly DiagnosticsAlertService _diagAlerts;
     private readonly MultiplexHub _hub;
     private readonly ISystemAccentProvider _accent;
+    private readonly Nexus.Service.Persistence.IConfigStore _store;
+    private string? _shownLanguage;
     private LinuxTrayHost? _host;
     // 1 while a start attempt is in flight or has produced a live host. Guards
     // the initial StartAsync against the session watcher firing mid-await, which
@@ -39,7 +42,7 @@ public sealed class LinuxTrayService : IHostedService
     private string? _lastAccent;
     private string _url = "http://localhost:9400";
 
-    public LinuxTrayService(IHostApplicationLifetime lifetime, DBusConnection dbus, PanelPhonePairingService pairing, TransferInbox transfer, DiagnosticsAlertService diagAlerts, MultiplexHub hub, ISystemAccentProvider accent)
+    public LinuxTrayService(IHostApplicationLifetime lifetime, DBusConnection dbus, PanelPhonePairingService pairing, TransferInbox transfer, DiagnosticsAlertService diagAlerts, MultiplexHub hub, ISystemAccentProvider accent, Nexus.Service.Persistence.IConfigStore store)
     {
         _lifetime = lifetime;
         _dbus = dbus;
@@ -48,12 +51,25 @@ public sealed class LinuxTrayService : IHostedService
         _diagAlerts = diagAlerts;
         _hub = hub;
         _accent = accent;
+        _store = store;
+    }
+
+    // The menu labels follow the saved UI language; the host caches the layout, so tell it when the language moves.
+    private void OnSettingsChanged()
+    {
+        var language = _store.Load().Theme.Language;
+        if (!string.Equals(System.Threading.Interlocked.Exchange(ref _shownLanguage, language), language, StringComparison.Ordinal))
+        {
+            _host?.NotifyLanguageChanged();
+        }
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         _url = ResolveUrl();
         _dbus.Reconnected += OnReconnected;
+        _shownLanguage = _store.Load().Theme.Language;
+        _store.OnChanged += OnSettingsChanged;
         // A root daemon that booted before anyone logged in has no session bus
         // yet, so this first attempt fails; the session watcher fires once the
         // user logs in and the tray registers then, without a service restart.
@@ -95,6 +111,7 @@ public sealed class LinuxTrayService : IHostedService
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _dbus.Reconnected -= OnReconnected;
+        _store.OnChanged -= OnSettingsChanged;
         LinuxSession.SessionAdopted -= OnSessionAdopted;
         _pairing.PairRequestNeedsAttention -= OnPairAttention;
         _transfer.TransferNeedsAttention -= OnTransferAttention;
@@ -171,8 +188,8 @@ public sealed class LinuxTrayService : IHostedService
     }
 
     private void OnPairAttention(PanelPhonePairingService.PairAttentionNotice notice)
-        => LinuxNotify.Send("Nexus pairing request",
-            $"{(string.IsNullOrWhiteSpace(notice.DeviceLabel) ? "A device" : notice.DeviceLabel)} wants to pair.");
+        => LinuxNotify.Send(ServiceText.Get("balloon.pairTitle"),
+            ServiceText.Get("notice.pairLinux", string.IsNullOrWhiteSpace(notice.DeviceLabel) ? ServiceText.Get("notice.pairDeviceFallback") : notice.DeviceLabel));
 
     // Transfer landed with no dashboard subscribed to the WS toast - the Linux
     // analog of the Windows tray balloon / macOS banner. notify-send has no
@@ -180,7 +197,7 @@ public sealed class LinuxTrayService : IHostedService
     private void OnTransferAttention(TransferAttentionNotice notice)
     {
         var body = notice.FolderPath is { Length: > 0 } folder
-            ? $"{notice.Text} Saved to {AbbreviateHome(folder)}."
+            ? $"{notice.Text} {ServiceText.Get("notice.savedTo", AbbreviateHome(folder))}"
             : notice.Text;
         LinuxNotify.Send(notice.Title, body);
     }

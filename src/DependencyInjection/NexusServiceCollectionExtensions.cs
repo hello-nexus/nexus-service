@@ -649,6 +649,8 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Games.IGameArtResolver, Nexus.Service.Games.GameArtResolver>();
         services.AddSingleton(_ => new Nexus.Service.Games.BinaryFpsSessionStore(
             System.IO.Path.Combine(NexusDataPaths.DatabaseDir(), "fps")));
+        services.AddSingleton(_ => new Nexus.Service.Games.GameReportStore(
+            System.IO.Path.Combine(NexusDataPaths.DatabaseDir(), "game-reports")));
 
         // Every platform: the game trigger is Windows-only, the modes are not.
         services.AddSingleton<Nexus.Service.FocusModes.FocusModeState>();
@@ -680,6 +682,8 @@ public static class NexusServiceCollectionExtensions
 #if WINDOWS
         services.AddSingleton<Nexus.Service.Games.FpsSessionRecorder>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Games.FpsSessionRecorder>());
+        services.AddSingleton<Nexus.Service.Games.GameReportRecorder>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Games.GameReportRecorder>());
 
         // Uploads pending fps sessions to nexus-api, consent-gated the same
         // way fleet telemetry is; skipped entirely in an unofficial build

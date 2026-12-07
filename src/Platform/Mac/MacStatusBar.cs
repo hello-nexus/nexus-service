@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using Nexus.Service.Localization;
 
 namespace Nexus.Service.Platform.Mac;
 
@@ -306,6 +307,7 @@ internal static class MacStatusBar
             AddMethod(targetClass, "openDevices:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&OpenDevicesImpl, "v@:@");
             AddMethod(targetClass, "quitApp:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&QuitImpl, "v@:@");
             AddMethod(targetClass, "showStatusItem:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&ShowStatusItemImpl, "v@:@");
+            AddMethod(targetClass, "refreshMenu:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&RefreshMenuImpl, "v@:@");
             AddMethod(targetClass, "hideStatusItem:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&HideStatusItemImpl, "v@:@");
             // NSAppleEventManager callback signature is
             //   - (void)handleReopen:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply
@@ -417,17 +419,7 @@ internal static class MacStatusBar
             }
         }
 
-        // Build menu
-        _menu = MsgSend(MsgSend(_classNSMenu, _selAlloc), _selInit);
-        AddMenuItem(_menu, "Open", "openDashboard:");
-        AddMenuItem(_menu, "Settings", "openSettings:");
-        AddMenuItem(_menu, "Devices", "openDevices:");
-        // Separator
-        IntPtr sep = MsgSend(_classNSMenuItem, _selSeparatorItem);
-        MsgSend(_menu, _selAddItem, sep);
-        AddMenuItem(_menu, "Quit Nexus", "quitApp:");
-
-        MsgSend(_statusItem, _selSetMenu, _menu);
+        BuildMenu();
 
         // Explicitly make the status item visible. NSStatusItem is nominally
         // visible by default when created, but on some macOS sessions the
@@ -439,6 +431,67 @@ internal static class MacStatusBar
         MsgSendVoidBool(_statusItem, selSetVisible, true);
     }
 
+    /// <summary>Builds the menu in the current UI language and attaches it to the status item. Main thread only.</summary>
+    private static void BuildMenu()
+    {
+        // The refresh runs from a posted selector, and the strings and separator below are autoreleased: scope a pool.
+        IntPtr pool = objc_autoreleasePoolPush();
+        try
+        {
+            BuildMenuCore();
+        }
+        finally
+        {
+            objc_autoreleasePoolPop(pool);
+        }
+    }
+
+    private static void BuildMenuCore()
+    {
+        var previous = _menu;
+        _menu = MsgSend(MsgSend(_classNSMenu, _selAlloc), _selInit);
+        AddMenuItem(_menu, ServiceText.Get("tray.open"), "openDashboard:");
+        AddMenuItem(_menu, ServiceText.Get("tray.settings"), "openSettings:");
+        AddMenuItem(_menu, ServiceText.Get("tray.devices"), "openDevices:");
+        // Separator
+        IntPtr sep = MsgSend(_classNSMenuItem, _selSeparatorItem);
+        MsgSend(_menu, _selAddItem, sep);
+        AddMenuItem(_menu, ServiceText.Get("tray.quit"), "quitApp:");
+
+        MsgSend(_statusItem, _selSetMenu, _menu);
+        // The status item dropped its hold on the old menu when the new one was set; release ours.
+        if (previous != IntPtr.Zero)
+        {
+            MsgSend(previous, _selRelease);
+        }
+    }
+
+    /// <summary>Rebuilds the menu after the UI language changed. AppKit work is posted to the main thread, like <see cref="SetVisible"/>.</summary>
+    public static void RefreshMenuLanguage()
+    {
+        if (!_initialized || !IsSupported)
+        {
+            return;
+        }
+        try
+        {
+            IntPtr sel = SelRegister("refreshMenu:");
+            IntPtr selPerform = SelRegister("performSelectorOnMainThread:withObject:waitUntilDone:");
+            MsgSend_Perform(_targetObj, selPerform, sel, IntPtr.Zero, false);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[mac-status-bar] refresh menu failed: {ex.Message}");
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void RefreshMenuImpl(IntPtr self, IntPtr cmd, IntPtr sender)
+    {
+        try { BuildMenu(); }
+        catch (Exception ex) { Console.Error.WriteLine($"[mac-status-bar] Refresh callback failed: {ex.Message}"); }
+    }
+
     private static void AddMenuItem(IntPtr menu, string title, string selectorName)
     {
         IntPtr item = MsgSend(_classNSMenuItem, _selAlloc);
@@ -448,6 +501,8 @@ internal static class MacStatusBar
         item = MsgSend(item, _selInitWithTitleActionKey, titleNs, sel, emptyKey);
         MsgSend(item, _selSetTarget, _targetObj);
         MsgSend(menu, _selAddItem, item);
+        // The menu holds the item now; drop the reference alloc gave us.
+        MsgSend(item, _selRelease);
     }
 
     private static IntPtr NsString(string s)

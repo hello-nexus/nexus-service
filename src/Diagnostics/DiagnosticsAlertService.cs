@@ -5,6 +5,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Lifecycle;
+using Nexus.Service.Localization;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
 
@@ -108,7 +109,7 @@ public sealed class DiagnosticsAlertService : BackgroundService
     public void RaiseSimulated(IReadOnlyList<HealthComponent> components)
     {
         var notifications = _store.Load().Diagnostics.Notifications;
-        foreach (var notice in EvaluateNotifications(components, notifications, new Dictionary<string, DateTime>(StringComparer.Ordinal), DateTime.UtcNow))
+        foreach (var notice in EvaluateNotifications(components, notifications, new Dictionary<string, DateTime>(StringComparer.Ordinal), DateTime.UtcNow, UsesFahrenheit()))
         {
             try
             {
@@ -173,7 +174,7 @@ public sealed class DiagnosticsAlertService : BackgroundService
         IReadOnlyList<DiagnosticsAlertNotice> due;
         lock (_lastNotifiedUtc)
         {
-            due = EvaluateNotifications(health.Components, notifications, _lastNotifiedUtc, now);
+            due = EvaluateNotifications(health.Components, notifications, _lastNotifiedUtc, now, UsesFahrenheit());
         }
         foreach (var notice in due)
         {
@@ -200,7 +201,8 @@ public sealed class DiagnosticsAlertService : BackgroundService
         IReadOnlyList<HealthComponent> components,
         DiagnosticsNotifications notifications,
         IDictionary<string, DateTime> lastNotifiedUtc,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        bool fahrenheit = false)
     {
         if (!notifications.Enabled)
         {
@@ -232,9 +234,76 @@ public sealed class DiagnosticsAlertService : BackgroundService
             var reason = component.Reasons.FirstOrDefault(r => r.Severity == component.Status)
                 ?? component.Reasons.FirstOrDefault();
             lastNotifiedUtc[component.Id] = nowUtc;
-            notices.Add(new DiagnosticsAlertNotice(component.Name, reason?.Summary ?? "Needs attention.", component.Kind ?? ""));
+            notices.Add(new DiagnosticsAlertNotice(NoticeTitle(component), NoticeText(component, reason, fahrenheit), component.Kind ?? ""));
         }
         return notices;
+    }
+
+    private bool UsesFahrenheit() => string.Equals(_store.Load().Units.MonitoringTempUnit, "f", StringComparison.OrdinalIgnoreCase);
+
+    internal static string NoticeTitle(HealthComponent component) =>
+        component.Id == DiagnosticsHealthModel.ThermalGuardComponentId ? ServiceText.Get("diag.thermalGuardName") : component.Name;
+
+    /// <summary>
+    /// The notice sentence in the user's UI language, chosen by reason code. A code with no entry here,
+    /// or a SMART reason missing its parameter, keeps the English summary the health model wrote.
+    /// </summary>
+    internal static string NoticeText(HealthComponent component, HealthComponentReason? reason, bool fahrenheit = false)
+    {
+        if (reason is null)
+        {
+            return ServiceText.Get("diag.needsAttention");
+        }
+        var p = reason.Params;
+        string? Param(string key) => p is not null && p.TryGetValue(key, out var v) ? v : null;
+        switch (reason.Code)
+        {
+            case "storage.noSmartSource":
+                return ServiceText.Get("diag.noSmartSource", component.Name);
+            case "gpu.thermalThrottle":
+                return ServiceText.Get("diag.gpuThrottle");
+            case "smart.reallocated" or "smart.uncorrectable" or "smart.commandTimeout" or "smart.pendingSectors" or "smart.offlineUncorrectable"
+                when Param("count") is { } smartCount:
+                return ServiceText.Get(reason.Code, smartCount);
+            case "smart.vendorHealth":
+                return Param("kind") switch
+                {
+                    "attribute" when Param("name") is { } attribute => ServiceText.Get("smart.vendorAttr", attribute),
+                    "predicts" => ServiceText.Get("smart.vendorPredicts"),
+                    "summary" => ServiceText.Get("smart.vendorSummary"),
+                    _ => reason.Summary,
+                };
+            case "nvme.criticalWarning":
+                return ServiceText.Get("nvme.criticalWarning");
+            case "nvme.spareLow":
+                return ServiceText.Get("nvme.spareLow");
+            case "nvme.wearHigh":
+                return ServiceText.Get(reason.Severity == HealthStatuses.Act ? "nvme.wearAct" : "nvme.wearWatch");
+            case "nvme.mediaErrors" when Param("count") is { } mediaErrors:
+                return ServiceText.Get("nvme.mediaErrors", mediaErrors);
+            case "storage.notResponding":
+                return ServiceText.Get("storage.notResponding", Param("name") ?? ServiceText.Get("storage.thisDrive"));
+            case "memory.testFailed":
+                return ServiceText.Get("diag.memTestFailed");
+            case "system.pnpProblems" when Param("count") is { } count:
+                return ServiceText.Get("diag.pnpProblems", count);
+            case "memory.hardwareCorrupted":
+                return ServiceText.Get("diag.memCorrupted");
+            case "memory.edacErrors":
+                return ServiceText.Get(reason.Severity == HealthStatuses.Act ? "diag.edacUncorrected" : "diag.edacCorrected");
+            case "memory.noHealthSource":
+                return ServiceText.Get("diag.memNoSource");
+            case "system.noHealthSource":
+                return ServiceText.Get("diag.sysNoSource");
+            case "cooling.fanStall":
+            case "cooling.pumpStall":
+                return ServiceText.Get(reason.Severity == HealthStatuses.Act ? "diag.fanStalled" : "diag.fanSuspect", component.Name);
+            case "cooling.thermalGuardTrip" when double.TryParse(Param("peakC"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var peakC):
+                // Whole degrees in the user's unit, like the health summary, so no decimal separator is involved.
+                return ServiceText.Get("diag.thermalGuard", (fahrenheit ? peakC * 9 / 5 + 32 : peakC).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + (fahrenheit ? " \u00b0F" : " \u00b0C"));
+            default:
+                return string.IsNullOrEmpty(reason.Summary) ? ServiceText.Get("diag.needsAttention") : reason.Summary;
+        }
     }
 
     /// <summary>SPA path for a diagnostics alert, or null when the kind has no tab; the route is /{section}/{view}/{subtab} per nexus-web useRoute.ts and the tab slugs are DiagnosticsView's own.</summary>
