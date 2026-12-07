@@ -2782,6 +2782,9 @@ public sealed class TlLightingSettings
 
     /// <summary>The fans play the motherboard ARGB header through the controller's sync cable instead of the saved look.</summary>
     public bool ArgbSync { get; set; }
+
+    /// <summary>The motherboard header feeding the sync cable, sized to carry the longest fan chain; null until picked.</summary>
+    public string? ArgbSyncSource { get; set; }
 }
 
 public sealed class StrimerLightingSettings
