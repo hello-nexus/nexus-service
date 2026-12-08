@@ -17,7 +17,7 @@ internal sealed class SlotStoreContext(string rootDir, long cacheBytes, string j
 
     public DecodedBlockCache Cache { get; } = new(cacheBytes);
 
-    /// <summary>Decoded-block budget; sized to hold the blocks a day-by-day jump over the default retention touches across every series.</summary>
+    /// <summary>Decoded-block budget; a 1 hour to 7 day zoom cycle over the 7 day dataset stayed resident without eviction at this size.</summary>
     public const long DefaultCacheBytes = 16L * 1024 * 1024;
 
     public void Dispose() => Journal.Dispose();
