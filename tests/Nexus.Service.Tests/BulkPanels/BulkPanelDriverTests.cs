@@ -258,6 +258,31 @@ public class BulkPanelDriverTests
         Assert.True(driver.SendFrame(pipe, null, Frame(1280, 440)));
     }
 
+    [Fact]
+    public void ZMatrices_arc_matches_its_own_vid_and_streams_the_glacier_geometry()
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.Arc);
+        var pipe = new FakeBulkPipe();
+
+        Assert.Equal((1120, 540), driver.Connect(pipe, null));
+        Assert.Equal("arc", driver.HandlerId);
+        Assert.Equal(0x3402, driver.VendorId);
+        Assert.Equal(new[] { 0x0C08 }, driver.ProductIds);
+        Assert.Equal("cooler", driver.Category);
+        Assert.True(driver.HasTouch);
+        Assert.Equal(ZMatricesProtocol.CommandPipe, Assert.Single(pipe.PipeWrites).Item1);
+        Assert.True(driver.SendFrame(pipe, null, Frame(1120, 540)));
+    }
+
+    [Fact]
+    public void ZMatrices_arc_defaults_to_nexus_control_on()
+    {
+        var driver = new ZMatricesPanelDriver(ZMatricesModel.Arc);
+
+        Assert.True(DeviceControlPolicy.DefaultOn(driver.HandlerId));
+        Assert.False(DeviceControlPolicy.IsExperimental(driver.HandlerId));
+    }
+
     [Theory]
     [InlineData(false, 44)]
     [InlineData(true, 60)]

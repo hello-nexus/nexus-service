@@ -356,6 +356,7 @@ public static class LightingDevicesCatalog
         // ZMatrices LCDs - PIDs from ZMatricesModel in src/Peripherals/BulkPanels/ZMatricesPanelDriver.cs.
         Native("Aftershock", "Glacier Matrix 360",  "aio",      "0x38C1", "0x0026", screen: true, rgb: false),
         Native("ZMatrices",  "MAX E87",             "light",    "0x38C1", "0x0032", screen: true, rgb: false),
+        Native("ZMatrices",  "Arc",                 "aio",      "0x3402", "0x0C08", screen: true, rgb: false),
 
         // JPEG-over-HID cooler LCDs - PIDs from src/Peripherals/JpegPanels/JpegPanelModel.cs.
         // Screen only: Nexus drives the glass on these, not their RGB, except the HydroShift
