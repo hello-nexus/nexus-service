@@ -369,6 +369,38 @@ public class RyujinCoolingTests
     }
 
     [Fact]
+    public void A_cooler_still_on_usb_keeps_its_session_through_a_short_run_of_failures()
+    {
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000, onUsb: true));
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000 + 600, onUsb: true));
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000 + RyujinCoolingWorker.SessionLossMs - 1, onUsb: true));
+        Assert.Contains("no successful exchange", RyujinCoolingWorker.SessionLost(1000, 1000 + RyujinCoolingWorker.SessionLossMs, onUsb: true));
+    }
+
+    [Fact]
+    public void A_cooler_that_left_usb_ends_its_session_at_once()
+    {
+        Assert.Contains("left the USB bus", RyujinCoolingWorker.SessionLost(1000, 1000, onUsb: false));
+    }
+
+    [Fact]
+    public void A_failed_poll_names_the_step_and_the_write_error()
+    {
+        var hub = new RyujinCoolingHub();
+        var fake = new RyujinDeviceFake { WriteResult = false };
+        hub.Attach(fake, 0x1BCB);
+        try
+        {
+            Assert.False(hub.Poll());
+            Assert.StartsWith("status request write failed", hub.LastFailure);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
     public void Writes_are_dropped_while_disconnected()
     {
         var hub = new RyujinCoolingHub();

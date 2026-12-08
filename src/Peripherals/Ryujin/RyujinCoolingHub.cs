@@ -63,6 +63,9 @@ public sealed class RyujinCoolingHub : IDisposable
 
     public bool IsConnected => _connected;
 
+    /// <summary>What the last failed <see cref="Flush"/> or <see cref="Poll"/> could not do, with the Win32 error when there is one.</summary>
+    public string LastFailure { get; private set; } = "";
+
     /// <summary>True once a write has moved the pump off the duty the cooler held, so a release knows to restore it.</summary>
     public bool PumpMoved { get { lock (_stateLock) { return _pumpMoved; } } }
 
@@ -282,6 +285,7 @@ public sealed class RyujinCoolingHub : IDisposable
         {
             if (_device is null)
             {
+                LastFailure = "no device attached";
                 return false;
             }
             if (_wantPump is null && _wantFan is null)
@@ -307,6 +311,7 @@ public sealed class RyujinCoolingHub : IDisposable
         }
         if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan)))
         {
+            LastFailure = $"duty write failed (Win32 error {device.LastWriteError})";
             lock (_stateLock)
             {
                 _wantPump ??= pump;
@@ -342,14 +347,32 @@ public sealed class RyujinCoolingHub : IDisposable
         }
         if (device is null)
         {
+            LastFailure = "no device attached";
             return false;
         }
-        if (!WriteGated(device, RyujinCoolingProtocol.EncodeStatusRequest())
-            || !ReadReplies(device, status: true)
-            || !SendAll(device, sensorFrames?.Invoke())
-            || !WriteGated(device, RyujinCoolingProtocol.EncodeDutyRequest())
-            || !ReadReplies(device, status: false))
+        if (!WriteGated(device, RyujinCoolingProtocol.EncodeStatusRequest()))
         {
+            LastFailure = $"status request write failed (Win32 error {device.LastWriteError})";
+            return false;
+        }
+        if (!ReadReplies(device, status: true))
+        {
+            LastFailure = "status reply read failed";
+            return false;
+        }
+        if (!SendAll(device, sensorFrames?.Invoke()))
+        {
+            LastFailure = $"sensor frame write failed (Win32 error {device.LastWriteError})";
+            return false;
+        }
+        if (!WriteGated(device, RyujinCoolingProtocol.EncodeDutyRequest()))
+        {
+            LastFailure = $"duty request write failed (Win32 error {device.LastWriteError})";
+            return false;
+        }
+        if (!ReadReplies(device, status: false))
+        {
+            LastFailure = "duty reply read failed";
             return false;
         }
         lock (_stateLock)
