@@ -269,7 +269,7 @@ public class BulkPanelDriverTests
         Assert.Equal(0x3402, driver.VendorId);
         Assert.Equal(new[] { 0x0C08 }, driver.ProductIds);
         Assert.Equal("cooler", driver.Category);
-        Assert.True(driver.HasTouch);
+        Assert.False(driver.HasTouch);
         Assert.Equal(ZMatricesProtocol.CommandPipe, Assert.Single(pipe.PipeWrites).Item1);
         Assert.True(driver.SendFrame(pipe, null, Frame(1120, 540)));
     }

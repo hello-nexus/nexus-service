@@ -7,7 +7,7 @@ using Nexus.Service.Platform;
 namespace Nexus.Service.Peripherals.BulkPanels;
 
 /// <summary>One ZMatrices glass on the shared picture protocol, at the size it is streamed.</summary>
-public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId, int Width, int Height, double? Dpi, int Fps, string Category = "cooler", int VendorId = ZMatricesProtocol.VendorId)
+public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId, int Width, int Height, double? Dpi, int Fps, string Category = "cooler", int VendorId = ZMatricesProtocol.VendorId, bool Touch = true)
 {
     /// <summary>Streams at half the glass resolution; the firmware upscales to fill it.</summary>
     public static readonly ZMatricesModel GlacierMatrix = new("zmatrices-lcd", "Aftershock Glacier Matrix LCD", 0x0026, 1120, 540, null, 44);
@@ -15,8 +15,8 @@ public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId
     /// <summary>Bar panel streamed at its native resolution.</summary>
     public static readonly ZMatricesModel MaxE87 = new("zmatrices-max-e87", "ZMatrices MAX E87", 0x0032, 1280, 440, 218, 60, "light");
 
-    /// <summary>The Glacier Matrix glass under an OEM VID, streamed at the same half size.</summary>
-    public static readonly ZMatricesModel Arc = new("arc", "Arc", 0x0C08, 1120, 540, null, 44, VendorId: 0x3402);
+    /// <summary>The Glacier Matrix glass under an OEM VID, streamed at the same half size, without a touch layer.</summary>
+    public static readonly ZMatricesModel Arc = new("arc", "Arc", 0x0C08, 1120, 540, null, 44, VendorId: 0x3402, Touch: false);
 }
 
 /// <summary>ZMatrices LCDs (see <see cref="ZMatricesProtocol"/>).</summary>
@@ -59,7 +59,7 @@ public sealed class ZMatricesPanelDriver : IBulkPanelDriver
 
     public bool SupportsSecondaryMonitor => true;
 
-    public bool HasTouch => true;
+    public bool HasTouch => _model.Touch;
 
     public IPanelTouchDecoder CreateTouchDecoder() => new ZMatricesTouchParser();
 
