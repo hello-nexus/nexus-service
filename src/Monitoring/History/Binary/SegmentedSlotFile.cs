@@ -385,7 +385,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
         BinaryPrimitives.WriteUInt32LittleEndian(entry[20..], Crc32.Compute(entry[..20]));
         using var idx = new FileStream(IdxPath(fileIndex), FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
         idx.Write(entry);
-        idx.Flush(flushToDisk: !_bulk);
+        // No fsync: open recovers any block the idx lost by scanning the fsynced segment tail.
     }
 
     private void DropExpiredFiles()
