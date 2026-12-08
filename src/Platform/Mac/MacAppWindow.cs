@@ -534,8 +534,9 @@ internal static class MacAppWindow
         catch { }
     }
 
-    // WKDownloadDelegate: ask where to save. A nil URL cancels the download;
-    // WKDownload fails on an existing file, so a confirmed overwrite removes it.
+    // WKDownloadDelegate: ask where to save. A nil URL cancels the download.
+    // WebKit writes to a hidden temp file beside the target, renamed over it on
+    // finish, so a failed download never destroys a file the user chose to replace.
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void DownloadDecideDestinationImpl(IntPtr self, IntPtr cmd, IntPtr download, IntPtr response, IntPtr suggestedFilename, IntPtr completionHandler)
     {
@@ -556,39 +557,48 @@ internal static class MacAppWindow
                 const long NSModalResponseOK = 1;
                 if ((long)MsgSend(panel, SelRegister("runModal")) == NSModalResponseOK)
                 {
-                    destination = MsgSend(panel, SelRegister("URL"));
-                    IntPtr path = destination == IntPtr.Zero ? IntPtr.Zero : MsgSend(destination, SelRegister("path"));
-                    if (path != IntPtr.Zero
-                        && MsgSendPtr_RetBool(fm, SelRegister("fileExistsAtPath:"), path)
-                        && !MsgSendPtr2_RetBool(fm, SelRegister("removeItemAtURL:error:"), destination, IntPtr.Zero))
+                    IntPtr url = MsgSend(panel, SelRegister("URL"));
+                    string? finalPath = url == IntPtr.Zero ? null : NsStringToString(MsgSend(url, SelRegister("path")));
+                    string? dir = finalPath == null ? null : Path.GetDirectoryName(finalPath);
+                    if (finalPath != null && dir != null)
                     {
-                        destination = IntPtr.Zero;
+                        string tempPath = Path.Combine(dir, "." + Path.GetFileName(finalPath) + "." + Guid.NewGuid().ToString("N") + ".download");
+                        destination = MsgSend(ClassGet("NSURL"), SelRegister("fileURLWithPath:"), NsString(tempPath));
+                        if (destination != IntPtr.Zero) _downloadDestinations[download] = (tempPath, finalPath);
                     }
                 }
             }
         }
-        catch { destination = IntPtr.Zero; }
-        if (destination != IntPtr.Zero)
+        catch
         {
-            MsgSend(destination, SelRegister("retain"));
-            _downloadDestinations[download] = destination;
+            destination = IntPtr.Zero;
+            _downloadDestinations.Remove(download);
         }
         InvokeCompletionHandler(completionHandler, destination);
     }
 
-    // Retained NSURL per in-flight WKDownload; WebKit calls the delegate on the main thread.
-    private static readonly Dictionary<IntPtr, IntPtr> _downloadDestinations = new();
+    // In-flight WKDownload -> (temp file WebKit writes, file the user chose); WebKit calls the delegate on the main thread.
+    private static readonly Dictionary<IntPtr, (string Temp, string Final)> _downloadDestinations = new();
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void DownloadDidFinishImpl(IntPtr self, IntPtr cmd, IntPtr download)
     {
+        if (!_downloadDestinations.Remove(download, out var paths)) return;
         try
         {
-            if (!_downloadDestinations.Remove(download, out IntPtr url)) return;
-            IntPtr urls = MsgSend(ClassGet("NSArray"), SelRegister("arrayWithObject:"), url);
+            File.Move(paths.Temp, paths.Final, overwrite: true);
+        }
+        catch
+        {
+            TryDelete(paths.Temp);
+            return;
+        }
+        try
+        {
+            IntPtr url = MsgSend(ClassGet("NSURL"), SelRegister("fileURLWithPath:"), NsString(paths.Final));
+            IntPtr urls = url == IntPtr.Zero ? IntPtr.Zero : MsgSend(ClassGet("NSArray"), SelRegister("arrayWithObject:"), url);
             IntPtr ws = MsgSend(ClassGet("NSWorkspace"), SelRegister("sharedWorkspace"));
             if (ws != IntPtr.Zero && urls != IntPtr.Zero) MsgSend(ws, SelRegister("activateFileViewerSelectingURLs:"), urls);
-            MsgSend(url, SelRegister("release"));
         }
         catch { }
     }
@@ -596,11 +606,12 @@ internal static class MacAppWindow
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void DownloadDidFailImpl(IntPtr self, IntPtr cmd, IntPtr download, IntPtr error, IntPtr resumeData)
     {
-        try
-        {
-            if (_downloadDestinations.Remove(download, out IntPtr url)) MsgSend(url, SelRegister("release"));
-        }
-        catch { }
+        if (_downloadDestinations.Remove(download, out var paths)) TryDelete(paths.Temp);
+    }
+
+    private static void TryDelete(string path)
+    {
+        try { File.Delete(path); } catch { }
     }
 
     // Invoke a WebKit-supplied block that takes one pointer-sized argument (nil allowed).
@@ -1319,10 +1330,6 @@ internal static class MacAppWindow
     [DllImport(Libobjc, EntryPoint = "objc_msgSend")]
     [return: MarshalAs(UnmanagedType.I1)]
     private static extern bool MsgSendPtr_RetBool(IntPtr receiver, IntPtr sel, IntPtr arg1);
-
-    [DllImport(Libobjc, EntryPoint = "objc_msgSend")]
-    [return: MarshalAs(UnmanagedType.I1)]
-    private static extern bool MsgSendPtr2_RetBool(IntPtr receiver, IntPtr sel, IntPtr arg1, IntPtr arg2);
 
     [DllImport(Libobjc, EntryPoint = "objc_msgSend")]
     private static extern void MsgSendVoidLong(IntPtr receiver, IntPtr sel, long arg1);
