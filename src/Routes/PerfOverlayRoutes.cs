@@ -308,6 +308,23 @@ public static class PerfOverlayRoutes
         return result;
     }
 
+    /// <summary>Turns a hidden overlay on as it is; a shown one moves to the next preset in the picker's order (built-ins, then saved), wrapping.</summary>
+    internal static PerfOverlaySettings NextPreset(PerfOverlaySettings? current)
+    {
+        var s = PerfOverlayRules.Normalized(current);
+        if (!s.Enabled)
+        {
+            s.Enabled = true;
+            return s;
+        }
+        var ids = new List<string>(PerfOverlayPresets.BuiltInIds);
+        foreach (var saved in s.SavedPresets)
+        {
+            ids.Add(saved.Id);
+        }
+        return Apply(s, new PerfOverlaySettingsPatch { Preset = ids[(ids.IndexOf(s.Preset) + 1) % ids.Count] });
+    }
+
     /// <summary>The stored settings with <paramref name="patch"/> applied: preset first, then the scalars, then the item list; normalizing stores a changed look into the selected preset.</summary>
     internal static PerfOverlaySettings Apply(PerfOverlaySettings? current, PerfOverlaySettingsPatch patch, Func<string, string?>? sensorType = null)
     {
