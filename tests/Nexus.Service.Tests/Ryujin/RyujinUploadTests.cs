@@ -448,17 +448,34 @@ public class RyujinUploadTests
         var log = new List<string>();
         var uploader = new RyujinUploader(link, log.Add, log.Add)
         {
-            AckTimeoutMs = 10_000, EndWaitMs = 30,
+            AckTimeoutMs = 3_000, EndWaitMs = 30,
             AbortCheck = () => link.Events.Contains("chunk") ? RyujinUploadAbort.Cancelled : RyujinUploadAbort.None,
         };
         var clock = System.Diagnostics.Stopwatch.StartNew();
 
         var result = uploader.Upload(new byte[4096 * 4], null, CancellationToken.None);
 
-        Assert.True(clock.ElapsedMilliseconds < 5_000);
+        Assert.True(clock.ElapsedMilliseconds < 1_000);
         Assert.Equal(RyujinUploadAbort.Cancelled, result.Abort);
         Assert.Equal(1, link.Events.Count(e => e == "chunk"));
         Assert.DoesNotContain(log, l => l.Contains("failed mode"));
+    }
+
+    [Fact]
+    public void A_service_stop_after_the_end_command_ends_the_end_listen_at_once()
+    {
+        var link = new FakeLink();
+        var uploader = new RyujinUploader(link, _ => { }, _ => { })
+        {
+            AckTimeoutMs = 30, EndWaitMs = 3_000,
+            AbortCheck = () => link.Events.Contains("hid 73FF") ? RyujinUploadAbort.Cancelled : RyujinUploadAbort.None,
+        };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        uploader.Upload(new byte[4096], null, CancellationToken.None);
+
+        Assert.True(clock.ElapsedMilliseconds < 1_000);
+        Assert.Contains("hid 73FF", link.Events);
     }
 
     // ---- encoder, against the real ffmpeg and turbojpeg when this machine has them ----
