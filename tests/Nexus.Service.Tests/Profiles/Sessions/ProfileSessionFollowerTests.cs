@@ -230,6 +230,29 @@ public class ProfileSessionFollowerTests
     }
 
     [Fact]
+    public async Task After_dispose_a_session_change_neither_switches_nor_schedules()
+    {
+        using var f = new SessionFixture();
+        var mine = f.Add("Mine");
+        f.Profiles.SwitchProfile(f.Profiles.GetManifest().Profiles[0].Id);
+        var before = f.Active;
+        Assign(f, mine, "S-1-5-21-1-1001");
+        var scheduler = new ManualScheduler();
+        var debounced = new ProfileSessionFollower(f.Store, f.Profiles, f.Source, () => f.Switched++, () => f.ViewChanged++, TimeSpan.FromSeconds(1), scheduler.Schedule);
+        await debounced.StartAsync(CancellationToken.None);
+        scheduler.Pending.Clear();
+        debounced.Dispose();
+        f.Source.SignIn(FakeSessionSource.Std());
+
+        debounced.Schedule();
+        debounced.Evaluate();
+
+        Assert.Equal(before, f.Active);
+        Assert.Equal(0, f.Switched);
+        Assert.Empty(scheduler.Pending);
+    }
+
+    [Fact]
     public async Task Every_console_user_change_publishes_a_view_change()
     {
         using var f = new SessionFixture();

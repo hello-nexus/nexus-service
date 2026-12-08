@@ -117,6 +117,8 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
             _timer?.Dispose();
             _timer = null;
         }
+        // Waits out an Evaluate already past the flag check, so no switch follows Dispose.
+        lock (_evalLock) { }
     }
 
     private void OnSessionChanged(SessionUser? user)
