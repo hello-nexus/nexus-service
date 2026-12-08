@@ -193,6 +193,8 @@ internal static class MacAppWindow
                 AddMethod(targetClass, "webView:navigationAction:didBecomeDownload:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DidBecomeDownloadImpl, "v@:@@@");
                 AddMethod(targetClass, "webView:navigationResponse:didBecomeDownload:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DidBecomeDownloadImpl, "v@:@@@");
                 AddMethod(targetClass, "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DownloadDecideDestinationImpl, "v@:@@@@?");
+                AddMethod(targetClass, "downloadDidFinish:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, void>)&DownloadDidFinishImpl, "v@:@");
+                AddMethod(targetClass, "download:didFailWithError:resumeData:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DownloadDidFailImpl, "v@:@@@");
                 objc_registerClassPair(targetClass);
             }
 
@@ -566,7 +568,39 @@ internal static class MacAppWindow
             }
         }
         catch { destination = IntPtr.Zero; }
+        if (destination != IntPtr.Zero)
+        {
+            MsgSend(destination, SelRegister("retain"));
+            _downloadDestinations[download] = destination;
+        }
         InvokeCompletionHandler(completionHandler, destination);
+    }
+
+    // Retained NSURL per in-flight WKDownload; WebKit calls the delegate on the main thread.
+    private static readonly Dictionary<IntPtr, IntPtr> _downloadDestinations = new();
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DownloadDidFinishImpl(IntPtr self, IntPtr cmd, IntPtr download)
+    {
+        try
+        {
+            if (!_downloadDestinations.Remove(download, out IntPtr url)) return;
+            IntPtr urls = MsgSend(ClassGet("NSArray"), SelRegister("arrayWithObject:"), url);
+            IntPtr ws = MsgSend(ClassGet("NSWorkspace"), SelRegister("sharedWorkspace"));
+            if (ws != IntPtr.Zero && urls != IntPtr.Zero) MsgSend(ws, SelRegister("activateFileViewerSelectingURLs:"), urls);
+            MsgSend(url, SelRegister("release"));
+        }
+        catch { }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DownloadDidFailImpl(IntPtr self, IntPtr cmd, IntPtr download, IntPtr error, IntPtr resumeData)
+    {
+        try
+        {
+            if (_downloadDestinations.Remove(download, out IntPtr url)) MsgSend(url, SelRegister("release"));
+        }
+        catch { }
     }
 
     // Invoke a WebKit-supplied block that takes one pointer-sized argument (nil allowed).
