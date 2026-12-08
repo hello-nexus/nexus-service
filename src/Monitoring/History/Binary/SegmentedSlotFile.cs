@@ -721,13 +721,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
                     {
                         return null;
                     }
-                    var offset = 0;
-                    foreach (var w in _fieldWidths)
-                    {
-                        var value = unchecked(ReadField(prev, offset, w) + UnZigZag(reader.ReadUnsigned()));
-                        WriteField(prev, offset, w, value);
-                        offset += w;
-                    }
+                    ApplyDeltas(prev, ref reader);
                     prev.CopyTo(block.Data, (int)slot * BodyLength);
                     block.Present[slot] = true;
                     prevSlot = (int)slot;
@@ -739,6 +733,24 @@ internal sealed class SegmentedSlotFile : ISlotFile
             return null;
         }
         return block;
+    }
+
+    private void ApplyDeltas(byte[] prev, ref VarintReader reader)
+    {
+        var offset = 0;
+        foreach (var width in _fieldWidths)
+        {
+            var delta = UnZigZag(reader.ReadUnsigned());
+            var field = prev.AsSpan(offset, width);
+            switch (width)
+            {
+                case 8: BinaryPrimitives.WriteInt64LittleEndian(field, unchecked(BinaryPrimitives.ReadInt64LittleEndian(field) + delta)); break;
+                case 4: BinaryPrimitives.WriteInt32LittleEndian(field, unchecked(BinaryPrimitives.ReadInt32LittleEndian(field) + (int)delta)); break;
+                case 2: BinaryPrimitives.WriteInt16LittleEndian(field, unchecked((short)(BinaryPrimitives.ReadInt16LittleEndian(field) + (short)delta))); break;
+                default: field[0] = unchecked((byte)(field[0] + (byte)delta)); break;
+            }
+            offset += width;
+        }
     }
 
     private bool TryReadHeader(ReadOnlySpan<byte> bytes, out long start, out int payloadLength, out int tableLength, out int total)
