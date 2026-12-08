@@ -15,8 +15,8 @@ public sealed record ZMatricesModel(string HandlerId, string Name, int ProductId
     /// <summary>Bar panel streamed at its native resolution.</summary>
     public static readonly ZMatricesModel MaxE87 = new("zmatrices-max-e87", "ZMatrices MAX E87", 0x0032, 1280, 440, 218, 60, "light");
 
-    /// <summary>The Glacier Matrix glass under an OEM VID, streamed at the same half size, without a touch layer.</summary>
-    public static readonly ZMatricesModel Arc = new("arc", "Arc", 0x0C08, 1120, 540, null, 44, VendorId: 0x3402, Touch: false);
+    /// <summary>The Glacier Matrix glass under an OEM VID, streamed at the same half size, without a touch layer, capped at its specified refresh rate.</summary>
+    public static readonly ZMatricesModel Arc = new("arc", "Arc", 0x0C08, 1120, 540, null, 30, VendorId: 0x3402, Touch: false);
 }
 
 /// <summary>ZMatrices LCDs (see <see cref="ZMatricesProtocol"/>).</summary>
@@ -44,7 +44,7 @@ public sealed class ZMatricesPanelDriver : IBulkPanelDriver
     public IReadOnlyList<int> ProductIds { get; }
     public string Surface => Models.Panel.PanelSurfaces.LcdWide;
     public double? Dpi => _model.Dpi;
-    /// <summary>The glass's refresh rate; the Glacier Matrix swaps frames at a measured ceiling below the bar panel's.</summary>
+    /// <summary>The glass's refresh rate, per model: measured on the Glacier Matrix, specified for Arc.</summary>
     public int Fps => _model.Fps;
     public byte WritePipeId => ZMatricesProtocol.PicturePipe;
 
