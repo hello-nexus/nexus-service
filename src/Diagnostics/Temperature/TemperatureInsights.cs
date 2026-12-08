@@ -36,11 +36,14 @@ public static class TemperatureInsights
     /// number.</summary>
     public const int NativeBucketMinutes = MetricsHistory.TempBucketMinutes;
 
-    /// <summary>Days of temperature history retained; mirrors
-    /// MetricsHistory.TempRetentionDays (the temp_buckets rollup's own
-    /// retention) so callers outside Monitoring.History don't need that
-    /// namespace just for this one number.</summary>
-    public const int RetentionDays = MetricsHistory.TempRetentionDays;
+    /// <summary>Days of temperature history retained; mirrors MetricsHistory.LongRetentionDays so callers outside Monitoring.History do not need that namespace.</summary>
+    public static int RetentionDays => MetricsHistory.LongRetentionDays;
+
+    /// <summary>Widest temperature window in hours: every retained day.</summary>
+    public static int MaxWindowHours => MaxWindowHoursFor(MetricsHistory.RetentionDays);
+
+    /// <summary>Widest window for a retention setting; temperature buckets keep at least the temperature floor.</summary>
+    public static int MaxWindowHoursFor(int retentionDays) => Math.Max(retentionDays, MetricsHistory.TempRetentionDays) * 24;
 
     // A single above-threshold bucket can be a noisy sample, not sustained
     // heat; requiring more than one in a row filters that out.
@@ -73,7 +76,10 @@ public static class TemperatureInsights
         <= 24 => 5,
         <= 72 => 15,
         <= 168 => 30,
-        _ => 60,
+        <= 336 => 60,
+        <= 720 => 120,
+        <= 2160 => 360,
+        _ => 1440,
     };
 
     /// <summary>
@@ -88,71 +94,103 @@ public static class TemperatureInsights
         IReadOnlyList<TemperatureBucketRow> rows,
         IReadOnlyDictionary<string, double>? thresholdOverrides = null)
     {
-        var bucketMs = NativeBucketMinutes * 60_000L;
         var episodes = new List<TemperatureEpisode>();
+        var detector = new EpisodeDetector(thresholdOverrides, episodes.Add);
 
         foreach (var group in rows.GroupBy(r => r.ComponentId))
         {
             var ordered = group.OrderBy(r => r.BucketUtcMs).ToList();
-            var kind = ordered[0].Kind;
-            if (ThresholdFor(kind, thresholdOverrides) is not { } thresholdC)
-            {
-                continue;
-            }
-
-            long? streakStartMs = null;
-            long? streakLastMs = null;
-            var streakLen = 0;
-            var streakPeak = 0.0;
-            var streakName = ordered[0].Name;
-
-            void CloseStreak()
-            {
-                if (streakLen >= MinConsecutiveBuckets)
-                {
-                    episodes.Add(new TemperatureEpisode(
-                        group.Key,
-                        streakName,
-                        DateTimeOffset.FromUnixTimeMilliseconds(streakStartMs!.Value).UtcDateTime,
-                        DateTimeOffset.FromUnixTimeMilliseconds(streakLastMs!.Value + bucketMs).UtcDateTime,
-                        streakPeak,
-                        thresholdC,
-                        kind));
-                }
-                streakLen = 0;
-                streakStartMs = null;
-                streakPeak = 0.0;
-            }
-
+            detector.Begin(group.Key, ordered[0].Kind, ordered[0].Name);
             foreach (var row in ordered)
             {
-                var above = row.AvgC >= thresholdC;
-                var contiguous = streakLastMs is { } lastMs && row.BucketUtcMs - lastMs == bucketMs;
-
-                if (above && streakLen > 0 && contiguous)
-                {
-                    streakLen++;
-                    streakPeak = Math.Max(streakPeak, row.MaxC);
-                    streakName = row.Name;
-                }
-                else if (above)
-                {
-                    CloseStreak();
-                    streakLen = 1;
-                    streakStartMs = row.BucketUtcMs;
-                    streakPeak = row.MaxC;
-                    streakName = row.Name;
-                }
-                else
-                {
-                    CloseStreak();
-                }
-                streakLastMs = row.BucketUtcMs;
+                detector.Add(row.BucketUtcMs, row.AvgC, row.MaxC, row.Name);
             }
-            CloseStreak();
+            detector.End();
         }
 
         return episodes.OrderBy(e => e.StartUtc).ToList();
+    }
+
+    /// <summary>The one-pass form of DetectEpisodes: Begin a component, Add its native buckets in ascending time order, End it. Emits each finished episode to the callback.</summary>
+    public sealed class EpisodeDetector
+    {
+        private const long BucketMs = NativeBucketMinutes * 60_000L;
+        private readonly IReadOnlyDictionary<string, double>? _overrides;
+        private readonly Action<TemperatureEpisode> _emit;
+        private string _id = "";
+        private string _kind = "";
+        private double? _thresholdC;
+        private long _streakStartMs;
+        private long? _streakLastMs;
+        private int _streakLen;
+        private double _streakPeak;
+        private string _streakName = "";
+
+        public EpisodeDetector(IReadOnlyDictionary<string, double>? thresholdOverrides, Action<TemperatureEpisode> emit)
+        {
+            _overrides = thresholdOverrides;
+            _emit = emit;
+        }
+
+        public void Begin(string id, string kind, string name)
+        {
+            _id = id;
+            _kind = kind;
+            _thresholdC = ThresholdFor(kind, _overrides);
+            _streakLastMs = null;
+            _streakLen = 0;
+            _streakPeak = 0.0;
+            _streakName = name;
+        }
+
+        public void Add(long bucketUtcMs, double avgC, double maxC, string name)
+        {
+            if (_thresholdC is not { } thresholdC)
+            {
+                return;
+            }
+            var above = avgC >= thresholdC;
+            var contiguous = _streakLastMs is { } lastMs && bucketUtcMs - lastMs == BucketMs;
+
+            if (above && _streakLen > 0 && contiguous)
+            {
+                _streakLen++;
+                _streakPeak = Math.Max(_streakPeak, maxC);
+                _streakName = name;
+            }
+            else if (above)
+            {
+                CloseStreak();
+                _streakLen = 1;
+                _streakStartMs = bucketUtcMs;
+                _streakPeak = maxC;
+                _streakName = name;
+            }
+            else
+            {
+                CloseStreak();
+            }
+            _streakLastMs = bucketUtcMs;
+        }
+
+        public void End() => CloseStreak();
+
+        private void CloseStreak()
+        {
+            if (_streakLen >= MinConsecutiveBuckets && _thresholdC is { } thresholdC)
+            {
+                _emit(new TemperatureEpisode(
+                    _id,
+                    _streakName,
+                    DateTimeOffset.FromUnixTimeMilliseconds(_streakStartMs).UtcDateTime,
+                    DateTimeOffset.FromUnixTimeMilliseconds(_streakLastMs!.Value + BucketMs).UtcDateTime,
+                    _streakPeak,
+                    thresholdC,
+                    _kind));
+            }
+            _streakLen = 0;
+            _streakPeak = 0.0;
+        }
     }
 
     /// <summary>

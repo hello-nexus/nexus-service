@@ -24,7 +24,7 @@ public static class FpsRoutes
     private const int MaxSessionsLimit = 200;
     private const int DefaultSessionsOverviewLimit = 200;
     private const int MinSessionsOverviewLimit = 1;
-    private const int MaxSessionsOverviewLimit = 500;
+    private const int MaxSessionsOverviewLimit = 5000;
 
     public static void MapFpsEndpoints(this WebApplication app)
     {
@@ -106,8 +106,7 @@ public static class FpsRoutes
         }).AllowPanel();
 
         // Backs the monitoring page's fps overlay: which game was being
-        // played across a time range, cheap over a 7-day window since
-        // QuerySessionsByTimeRange scans only the overlapping month segments.
+        // played across a time range; QuerySessionsByTimeRange scans only the overlapping month segments.
         app.MapGet("/api/fps/sessions", (long? from, long? to, int? limit, BinaryFpsSessionStore store, IServiceProvider sp) =>
         {
             if (from is null || to is null || to < from)

@@ -299,7 +299,7 @@ public static class DiagnosticsAlertRoutes
                 }
                 return Results.Ok(new MetricsHistoryResponse
                 {
-                    RetentionDays = MetricsHistory.TempRetentionDays,
+                    RetentionDays = MetricsHistory.LongRetentionDays,
                     StepSeconds = step,
                     Series = series,
                 });

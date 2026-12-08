@@ -1533,6 +1533,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Monitoring.History.MetricPoint))]
 [JsonSerializable(typeof(Nexus.Service.Routes.MetricSeriesWire))]
 [JsonSerializable(typeof(Nexus.Service.Routes.MetricsHistoryResponse))]
+[JsonSerializable(typeof(Nexus.Service.Routes.HistoryStorageChoice))]
+[JsonSerializable(typeof(Nexus.Service.Routes.HistoryStorageResponse))]
 
 // Per-app usage history (GET /monitoring/history/apps)
 [JsonSerializable(typeof(Nexus.Service.Routes.AppHistoryPointWire))]
