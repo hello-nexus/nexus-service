@@ -542,17 +542,40 @@ public class RyujinWhiteDisplayTests
     }
 
     [Fact]
-    public void A_service_stop_mid_wait_ends_the_upload_as_cancelled_without_replaying_the_previous_media()
+    public void A_service_stop_ends_a_reply_wait_at_once_and_replays_nothing()
     {
         var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, RefuseSelect = true };
-        var display = Build(link, new List<string>(), () => link.Events.Contains("hid 7201") ? RyujinUploadAbort.Cancelled : RyujinUploadAbort.None);
+        var log = new List<string>();
+        var display = new RyujinWhiteDisplay(link, log.Add, log.Add)
+        {
+            ReplyTimeoutMs = 10_000,
+            AbortCheck = () => link.Events.Contains("hid 7201") ? RyujinUploadAbort.Cancelled : RyujinUploadAbort.None,
+            ElapsedMs = () => link.ClockMs,
+        };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
 
         var result = display.Upload(Gif(5000), 1, 0, null, CancellationToken.None);
 
+        Assert.True(clock.ElapsedMilliseconds < 5_000);
         Assert.False(result.Ok);
         Assert.Equal(RyujinUploadAbort.Cancelled, result.Abort);
         Assert.Equal(RyujinUploader.AbortedMessage, result.Message);
         Assert.Equal("hid 7201", link.Events[^1]);
+        Assert.DoesNotContain(log, l => l.Contains("failed step"));
+    }
+
+    [Fact]
+    public void A_service_stop_ends_the_slot_leave_polls_before_anything_is_erased()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, PollsUntilApplied = 10000, ClockTickPerModeRead = 5, IdleReadsAdvanceClock = true };
+        var display = Build(link, new List<string>(), () => link.ModeReads >= 3 ? RyujinUploadAbort.Cancelled : RyujinUploadAbort.None);
+
+        var result = display.Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.Equal(RyujinUploadAbort.Cancelled, result.Abort);
+        Assert.Equal(3, link.ModeReads);
+        Assert.Empty(link.ErasedSlots);
+        Assert.DoesNotContain("hid 7201", link.Events);
     }
 
     [Fact]

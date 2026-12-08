@@ -228,11 +228,6 @@ internal sealed class RyujinWhiteDisplay
         {
             var result = UploadCore(gif, slot, nexusStoredKb, progress, ct);
             ok = result.Ok;
-            if (!ok && result.Abort != RyujinUploadAbort.Cancelled && Stopping)
-            {
-                // A wait the stop cut short is not a device failure.
-                result = result with { Message = RyujinUploader.AbortedMessage, Abort = RyujinUploadAbort.Cancelled };
-            }
             return result;
         }
         finally
@@ -618,12 +613,25 @@ internal sealed class RyujinWhiteDisplay
     /// <summary>Logs a failed step with the raw reports around it.</summary>
     private void Fail(string message)
     {
+        if (Stopping)
+        {
+            _info($"[asus-ryujin-cooling] {message} as the service stops");
+            _trace.Clear();
+            return;
+        }
         _warn($"[asus-ryujin-cooling] {message}; last reports: {string.Join(" | ", _trace)}");
         _trace.Clear();
     }
 
     private RyujinUploadResult Fail(string step, int sent, Stopwatch clock, string message, RyujinUploadAbort abort = RyujinUploadAbort.DeviceFailure)
     {
+        if (abort == RyujinUploadAbort.Cancelled || Stopping)
+        {
+            // A wait the stop cut short is not a device failure.
+            _info($"[ryujin-upload] stopped step={step} chunks_sent={sent} total_ms={clock.Elapsed.TotalMilliseconds:0}: the service is stopping");
+            _trace.Clear();
+            return new RyujinUploadResult(false, RyujinUploader.AbortedMessage, sent, clock.Elapsed.TotalMilliseconds, RyujinUploadAbort.Cancelled, _erased);
+        }
         _warn($"[ryujin-upload] failed step={step} chunks_sent={sent} total_ms={clock.Elapsed.TotalMilliseconds:0} reason={message}; last reports: {string.Join(" | ", _trace)}");
         _trace.Clear();
         return new RyujinUploadResult(false, message, sent, clock.Elapsed.TotalMilliseconds, abort, _erased);

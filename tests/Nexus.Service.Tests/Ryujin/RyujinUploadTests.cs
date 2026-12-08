@@ -237,6 +237,7 @@ public class RyujinUploadTests
         public List<int> Pauses { get; } = new();
         public bool Acks { get; init; } = true;
         public bool FailBulk { get; init; }
+        public bool ChunkAcks { get; init; } = true;
 
         public bool WriteReport(byte[] report)
         {
@@ -251,7 +252,7 @@ public class RyujinUploadTests
         public bool WriteChunk(ReadOnlySpan<byte> chunk)
         {
             Events.Add("chunk");
-            if (Acks)
+            if (Acks && ChunkAcks)
             {
                 _inbound.Enqueue(new byte[] { 0xEC, 0xEE, 0x14 });
             }
@@ -429,8 +430,7 @@ public class RyujinUploadTests
     {
         var link = new FakeLink();
         var log = new List<string>();
-        int checks = 0;
-        var uploader = new RyujinUploader(link, log.Add, log.Add) { AckTimeoutMs = 30, EndWaitMs = 30, AbortCheck = () => ++checks < 2 ? RyujinUploadAbort.None : RyujinUploadAbort.ControlOff };
+        var uploader = new RyujinUploader(link, log.Add, log.Add) { AckTimeoutMs = 30, EndWaitMs = 30, AbortCheck = () => link.Events.Contains("chunk") ? RyujinUploadAbort.ControlOff : RyujinUploadAbort.None };
 
         var result = uploader.Upload(new byte[4096 * 4], null, CancellationToken.None);
 
@@ -439,6 +439,26 @@ public class RyujinUploadTests
         Assert.Equal(RyujinUploadAbort.ControlOff, result.Abort);
         Assert.Equal(1, link.Events.Count(e => e == "hid 71"));
         Assert.Equal(1, link.Events.Count(e => e == "chunk"));
+    }
+
+    [Fact]
+    public void A_service_stop_ends_the_chunk_ack_wait_at_once()
+    {
+        var link = new FakeLink { ChunkAcks = false };
+        var log = new List<string>();
+        var uploader = new RyujinUploader(link, log.Add, log.Add)
+        {
+            AckTimeoutMs = 10_000, EndWaitMs = 30,
+            AbortCheck = () => link.Events.Contains("chunk") ? RyujinUploadAbort.Cancelled : RyujinUploadAbort.None,
+        };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+
+        var result = uploader.Upload(new byte[4096 * 4], null, CancellationToken.None);
+
+        Assert.True(clock.ElapsedMilliseconds < 5_000);
+        Assert.Equal(RyujinUploadAbort.Cancelled, result.Abort);
+        Assert.Equal(1, link.Events.Count(e => e == "chunk"));
+        Assert.DoesNotContain(log, l => l.Contains("failed mode"));
     }
 
     // ---- encoder, against the real ffmpeg and turbojpeg when this machine has them ----
