@@ -26,7 +26,8 @@ namespace Nexus.Service.Peripherals.Ryujin;
 public sealed class RyujinCoolingWorker : BackgroundService
 {
     private const int ConnectPollMs = 5000;
-    private const int MaxConsecutiveFailures = 3;
+    /// <summary>How long a cooler still on the bus may fail every exchange before the session ends: three keepalive cycles.</summary>
+    internal const long SessionLossMs = 3L * RyujinCoolingProtocol.KeepaliveMs;
 
     private readonly IHidEnumerator _hid;
     private readonly RyujinCoolingHub _hub;
@@ -174,35 +175,74 @@ public sealed class RyujinCoolingWorker : BackgroundService
             _appliedMode = ModeMonitor;
         }
 
-        int failures = 0;
+        long failingSince = -1;
         long nextCycle = 0;
-        while (!ct.IsCancellationRequested && _gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
+        while (!ct.IsCancellationRequested)
         {
+            if (!_gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
+            {
+                ServiceLog.Info("[asus-ryujin-cooling] session ends: Nexus control of the cooler was turned off");
+                return;
+            }
             Interlocked.Increment(ref _cycles);
             if (ApplyScreenMode(ct) | ApplyDisplayChange())
             {
                 nextCycle = 0;
             }
+            bool ok;
             if (Environment.TickCount64 >= nextCycle)
             {
                 _cooling.ReassertControl();
                 nextCycle = Environment.TickCount64 + RyujinCoolingProtocol.KeepaliveMs;
-                if (_hub.Flush() && _hub.Poll(BuildSensorFrames))
+                ok = _hub.Flush() && _hub.Poll(BuildSensorFrames);
+            }
+            else
+            {
+                ok = _hub.Flush();
+            }
+            if (ok)
+            {
+                if (failingSince >= 0)
                 {
-                    failures = 0;
+                    ServiceLog.Info($"[asus-ryujin-cooling] the cooler answers again after {Environment.TickCount64 - failingSince} ms of failed exchanges");
                 }
-                else if (++failures >= MaxConsecutiveFailures)
+                failingSince = -1;
+            }
+            else
+            {
+                long now = Environment.TickCount64;
+                if (failingSince < 0)
                 {
+                    failingSince = now;
+                    ServiceLog.Warn($"[asus-ryujin-cooling] exchange failed: {_hub.LastFailure}");
+                }
+                if (SessionLost(failingSince, now, CoolerOnUsb()) is { } why)
+                {
+                    ServiceLog.Warn($"[asus-ryujin-cooling] session ends: {why}; last failure: {_hub.LastFailure}");
                     return;
                 }
-            }
-            else if (!_hub.Flush() && ++failures >= MaxConsecutiveFailures)
-            {
-                return;
             }
             int wait = (int)Math.Max(1, nextCycle - Environment.TickCount64);
             await _hub.Wake.WaitAsync(wait, ct).ConfigureAwait(false);
         }
+    }
+
+    private bool CoolerOnUsb() =>
+        RyujinCoolingProtocol.ProductIds.Any(pid => _presence.UsbPresent(RyujinCoolingProtocol.VendorId, pid));
+
+    /// <summary>
+    /// Why a session whose exchanges have failed since <paramref name="failingSinceMs"/> should end, or null to keep it.
+    /// A cooler that left the bus ends it at once; one still present ends it only after failing for
+    /// <see cref="SessionLossMs"/>, so short bursts of failed exchanges no longer drop the connection.
+    /// </summary>
+    internal static string? SessionLost(long failingSinceMs, long nowMs, bool onUsb)
+    {
+        if (!onUsb)
+        {
+            return "the cooler left the USB bus";
+        }
+        long failingFor = nowMs - failingSinceMs;
+        return failingFor >= SessionLossMs ? $"no successful exchange for {failingFor} ms" : null;
     }
 
     private RyujinWhiteDisplay? _whiteHid;
