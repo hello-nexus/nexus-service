@@ -1033,6 +1033,7 @@
     <Compile Remove="src/Platform/Linux/HyprlandIpc.cs" />
     <Compile Remove="src/Platform/Linux/LinuxPerformanceProvider.cs" />
     <Compile Remove="src/Platform/Linux/LinuxResumeListener.cs" />
+    <Compile Remove="src/Platform/Linux/LinuxShutdownInhibitor.cs" />
     <Compile Remove="src/Platform/Linux/LinuxSession.cs" />
     <Compile Remove="src/Platform/Linux/LinuxStreamRenderHost.cs" />
     <Compile Remove="src/Platform/Linux/Render/CdpPipeClient.cs" />

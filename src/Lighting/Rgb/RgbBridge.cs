@@ -753,6 +753,9 @@ public sealed class RgbBridge : IDisposable
         _ = ShutdownSkipAddresses(_phys);
     }
 
+    /// <summary>Lifts <see cref="BeginShutdownBlank"/> when a Linux shutdown is cancelled after it began.</summary>
+    internal void EndShutdownBlank() => _shutdownBlankStarted = false;
+
     /// <summary>
     /// Addresses any of three lists marks as skipped: the one <paramref name="phys"/> was sized from, the published
     /// one, and the newest one a refresh fetched. A push is judged by all of them, so a refresh or a reconnect in
