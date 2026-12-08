@@ -534,9 +534,7 @@ internal static class MacAppWindow
         catch { }
     }
 
-    // WKDownloadDelegate: ask where to save. A nil URL cancels the download.
-    // WebKit writes to a hidden temp file beside the target, renamed over it on
-    // finish, so a failed download never destroys a file the user chose to replace.
+    // A nil URL cancels; WebKit writes a temp file beside the target, renamed over it only on finish.
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void DownloadDecideDestinationImpl(IntPtr self, IntPtr cmd, IntPtr download, IntPtr response, IntPtr suggestedFilename, IntPtr completionHandler)
     {
@@ -562,7 +560,7 @@ internal static class MacAppWindow
                     string? dir = finalPath == null ? null : Path.GetDirectoryName(finalPath);
                     if (finalPath != null && dir != null)
                     {
-                        string tempPath = Path.Combine(dir, "." + Path.GetFileName(finalPath) + "." + Guid.NewGuid().ToString("N") + ".download");
+                        string tempPath = Path.Combine(dir, ".nexus-" + Guid.NewGuid().ToString("N")[..12] + ".download");
                         destination = MsgSend(ClassGet("NSURL"), SelRegister("fileURLWithPath:"), NsString(tempPath));
                         if (destination != IntPtr.Zero) _downloadDestinations[download] = (tempPath, finalPath);
                     }
@@ -577,7 +575,7 @@ internal static class MacAppWindow
         InvokeCompletionHandler(completionHandler, destination);
     }
 
-    // In-flight WKDownload -> (temp file WebKit writes, file the user chose); WebKit calls the delegate on the main thread.
+    // Touched on the main thread only (WebKit delegate callbacks).
     private static readonly Dictionary<IntPtr, (string Temp, string Final)> _downloadDestinations = new();
 
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
