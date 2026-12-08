@@ -26,7 +26,7 @@ namespace Nexus.Service.Peripherals.Ryujin;
 public sealed class RyujinCoolingWorker : BackgroundService
 {
     private const int ConnectPollMs = 5000;
-    /// <summary>How long a cooler still on the bus may fail every exchange before the session ends: three keepalive cycles.</summary>
+    /// <summary>How long a cooler still on the bus may fail every exchange before the session ends.</summary>
     internal const long SessionLossMs = 3L * RyujinCoolingProtocol.KeepaliveMs;
 
     private readonly IHidEnumerator _hid;
@@ -190,7 +190,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 nextCycle = 0;
             }
             bool ok;
-            if (Environment.TickCount64 >= nextCycle)
+            bool keepalive = Environment.TickCount64 >= nextCycle;
+            if (keepalive)
             {
                 _cooling.ReassertControl();
                 nextCycle = Environment.TickCount64 + RyujinCoolingProtocol.KeepaliveMs;
@@ -200,7 +201,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 ok = _hub.Flush();
             }
-            if (ok)
+            // Flush may succeed without any I/O, so only a full keepalive exchange proves the cooler answers again.
+            if (ok && (keepalive || failingSince < 0))
             {
                 if (failingSince >= 0)
                 {
@@ -208,7 +210,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 }
                 failingSince = -1;
             }
-            else
+            else if (!ok)
             {
                 long now = Environment.TickCount64;
                 if (failingSince < 0)
@@ -227,8 +229,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
     }
 
-    private bool CoolerOnUsb() =>
-        RyujinCoolingProtocol.ProductIds.Any(pid => _presence.UsbPresent(RyujinCoolingProtocol.VendorId, pid));
+    private bool CoolerOnUsb() => _presence.UsbPresent(RyujinCoolingProtocol.VendorId, _hub.ProductId);
 
     /// <summary>
     /// Why a session whose exchanges have failed since <paramref name="failingSinceMs"/> should end, or null to keep it.
