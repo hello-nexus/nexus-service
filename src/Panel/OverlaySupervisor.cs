@@ -33,7 +33,10 @@ public sealed class OverlaySupervisor : BackgroundService
     private TimeSpan _backoff = MinBackoff;
     private TimeSpan _nextAttempt = TimeSpan.MinValue;
     private bool _wasDesired;
-    private bool? _lastStartDeclinedLogged;
+    private bool _lastStartDeclined;
+    // Guards _backoff and _nextAttempt: resets arrive on the session-change thread, the loop writes them.
+    private readonly object _backoffLock = new();
+    private int _resetEpoch;
     private long? _pendingSinceMs;
     private TimeSpan? _runningSince;
 
@@ -54,6 +57,8 @@ public sealed class OverlaySupervisor : BackgroundService
     }
 
     // A new user's overlay must not wait out a backoff earned by the previous user's rapid logons.
+    // Only a lock and a wake, so it stays cheap on the shared session-change thread; the supervisor
+    // subscribes in its constructor, which the host runs before the follower subscribes in StartAsync.
     internal void OnConsoleUserChanged(SessionUser? user)
     {
         ResetBackoff("console user changed");
@@ -114,6 +119,7 @@ public sealed class OverlaySupervisor : BackgroundService
 
         if (!desired)
         {
+            _lastStartDeclined = false;
             // The macOS helper renders only widgets and has no teardown path of
             // its own. Windows self-exits when idle, and the Linux kiosks are
             // reconciled by their own host.
@@ -134,18 +140,29 @@ public sealed class OverlaySupervisor : BackgroundService
             return;
         }
         _runningSince = null;
-        if (now < _nextAttempt) return;
-
-        var waited = _backoff;
-        _nextAttempt = now + _backoff;
+        TimeSpan waited;
+        int epoch;
+        lock (_backoffLock)
+        {
+            if (now < _nextAttempt) return;
+            waited = _backoff;
+            epoch = _resetEpoch;
+            _nextAttempt = now + _backoff;
+        }
         // A host that declined (no console user yet) is retried at the base
         // interval; the backoff is for one that started and did not stay.
         var started = _host.Start();
-        if (started) _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, MaxBackoff.Ticks));
-        else _backoff = MinBackoff;
+        lock (_backoffLock)
+        {
+            // A reset while Start ran wins over the doubling computed from the old value.
+            if (epoch == _resetEpoch)
+            {
+                _backoff = started ? TimeSpan.FromTicks(Math.Min(waited.Ticks * 2, MaxBackoff.Ticks)) : MinBackoff;
+            }
+        }
         // A declined start repeats at the base interval; log only the first of a run.
-        if (started || _lastStartDeclinedLogged != true) ServiceLog.Info($"[overlay-supervisor] start attempt started={started} session={ConsoleSessionLabel()} backoff={waited.TotalSeconds:0}s next in {(started ? waited : MinBackoff).TotalSeconds:0}s");
-        _lastStartDeclinedLogged = !started;
+        if (started || !_lastStartDeclined) ServiceLog.Info($"[overlay-supervisor] start attempt started={started} session={ConsoleSessionLabel()} backoff={waited.TotalSeconds:0}s next in {(started ? waited : MinBackoff).TotalSeconds:0}s");
+        _lastStartDeclined = !started;
     }
 
     // The performance overlay is drawn only by the Windows host; it needs the process while on.
@@ -171,11 +188,17 @@ public sealed class OverlaySupervisor : BackgroundService
 
     private void ResetBackoff(string reason)
     {
-        if (_backoff != MinBackoff || _nextAttempt != TimeSpan.MinValue)
+        TimeSpan from;
+        lock (_backoffLock)
         {
-            ServiceLog.Info($"[overlay-supervisor] backoff reset ({reason}) from {_backoff.TotalSeconds:0}s");
+            from = _backoff;
+            _backoff = MinBackoff;
+            _nextAttempt = TimeSpan.MinValue;
+            _resetEpoch++;
         }
-        _backoff = MinBackoff;
-        _nextAttempt = TimeSpan.MinValue;
+        if (from != MinBackoff)
+        {
+            ServiceLog.Info($"[overlay-supervisor] backoff reset ({reason}) from {from.TotalSeconds:0}s");
+        }
     }
 }

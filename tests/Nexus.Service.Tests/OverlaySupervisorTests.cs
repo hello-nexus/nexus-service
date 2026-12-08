@@ -294,7 +294,7 @@ public class OverlaySupervisorTests
         host.Running = false;
         Assert.Equal(2, host.StartCalls);
 
-        // Backoff is now 20 s: a retry 7 s later is still held back.
+        // Two failed starts have doubled the backoff, so this retry is still held back.
         sup.Reconcile(T0.AddSeconds(13));
         Assert.Equal(2, host.StartCalls);
 

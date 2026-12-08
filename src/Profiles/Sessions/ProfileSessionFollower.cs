@@ -31,6 +31,7 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
     // Evaluate runs from the source event and the debounce timer; one at a time, so the second sees the first's switch.
     private readonly object _evalLock = new();
     private IDisposable? _timer;
+    private bool _disposed;
     private bool _warnedAllAssigned;
 
     /// <param name="onSwitched">Runs after the follower switches the active profile (broadcast the new state).</param>
@@ -112,6 +113,7 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
         _profiles.ConsoleUserId = null;
         lock (_timerLock)
         {
+            _disposed = true;
             _timer?.Dispose();
             _timer = null;
         }
@@ -151,6 +153,10 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
         }
         lock (_timerLock)
         {
+            if (_disposed)
+            {
+                return;
+            }
             _timer?.Dispose();
             _timer = _scheduler(_debounce, Evaluate);
         }
@@ -161,6 +167,11 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
     {
         lock (_evalLock)
         {
+            // A switch that was in flight when shutdown began must not be followed by another.
+            if (Volatile.Read(ref _disposed))
+            {
+                return;
+            }
             EvaluateLocked();
         }
     }
