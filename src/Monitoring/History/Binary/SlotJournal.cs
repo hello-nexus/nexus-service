@@ -2,6 +2,8 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace Nexus.Service.Monitoring.History.Binary;
 
@@ -138,7 +140,7 @@ internal sealed class SlotJournal : IDisposable
             }
             var stream = _stream ??= new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1);
             stream.Write(_scratch, 0, length);
-            stream.Flush(flushToDisk: true);
+            JournalSync.Flush(stream);
         }
     }
 
@@ -170,7 +172,7 @@ internal sealed class SlotJournal : IDisposable
                 }
             }
             fs.Write(_scratch, 0, length);
-            fs.Flush(flushToDisk: true);
+            JournalSync.Flush(fs);
         }
         File.Move(tmp, _path, overwrite: true);
     }
@@ -341,4 +343,32 @@ internal sealed class DecodedBlockCache(long maxBytes)
             _bytes -= node.Value.Cost;
         }
     }
+}
+
+/// <summary>Journal durability barrier: macOS uses plain fsync, the level the mmap rings' msync gave; FileStream.Flush(true) there issues F_FULLFSYNC, several times the cost.</summary>
+internal static partial class JournalSync
+{
+    public static void Flush(FileStream stream)
+    {
+        if (OperatingSystem.IsMacOS() && TryFsync(stream))
+        {
+            return;
+        }
+        stream.Flush(flushToDisk: true);
+    }
+
+    private static bool TryFsync(FileStream stream)
+    {
+        try
+        {
+            return Fsync(stream.SafeFileHandle) == 0;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    [LibraryImport("libc", EntryPoint = "fsync")]
+    private static partial int Fsync(SafeFileHandle fd);
 }
