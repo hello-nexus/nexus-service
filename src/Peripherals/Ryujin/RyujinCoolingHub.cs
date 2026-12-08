@@ -153,7 +153,6 @@ public sealed class RyujinCoolingHub : IDisposable
     /// so it is not dropped as stale meanwhile. The reading keeps its own timestamp: when the hold ends its age
     /// is its real age, and the next poll replaces it.
     /// </summary>
-
     internal void HoldStatus(bool hold)
     {
         lock (_stateLock)

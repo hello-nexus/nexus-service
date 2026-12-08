@@ -93,6 +93,9 @@ internal sealed class RyujinUploader
     /// <summary>Checked before each chunk; anything but None aborts the upload with that reason, decided at that moment.</summary>
     public Func<RyujinUploadAbort>? AbortCheck { get; init; }
 
+    /// <summary>A service stop also ends the reply waits, so the stop's safe duty write gets the device.</summary>
+    private bool Stopping => AbortCheck?.Invoke() == RyujinUploadAbort.Cancelled;
+
     /// <summary>How long to listen for the device's answer to the end command.</summary>
     public int EndWaitMs { get; init; } = 5000;
 
@@ -252,7 +255,7 @@ internal sealed class RyujinUploader
         while (true)
         {
             int left = (int)((deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency);
-            if (left <= 0)
+            if (left <= 0 || Stopping)
             {
                 return false;
             }
@@ -301,6 +304,11 @@ internal sealed class RyujinUploader
 
     private RyujinUploadResult Fail(string mode, string message, int sent, Stopwatch clock, RyujinUploadAbort abort = RyujinUploadAbort.DeviceFailure)
     {
+        if (abort == RyujinUploadAbort.Cancelled || Stopping)
+        {
+            _info($"[ryujin-upload] stopped mode={mode} chunks_sent={sent} total_ms={clock.Elapsed.TotalMilliseconds:0}: the service is stopping");
+            return new RyujinUploadResult(false, AbortedMessage, sent, clock.Elapsed.TotalMilliseconds, RyujinUploadAbort.Cancelled);
+        }
         _warn($"[ryujin-upload] failed mode={mode} chunks_sent={sent} total_ms={clock.Elapsed.TotalMilliseconds:0} reason={message}");
         return new RyujinUploadResult(false, message, sent, clock.Elapsed.TotalMilliseconds, abort);
     }
