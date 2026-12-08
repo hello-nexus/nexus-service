@@ -65,12 +65,14 @@ internal sealed class SegmentedSlotFile : ISlotFile
     private const byte BlockVersion = 1;
     private const int BlockHeaderBytes = 4 + 1 + 1 + 2 + 8 + 4 + 4;
     internal const int IdxEntryBytes = 24;
+    private const int CopyChunkBytes = 64 * 1024;
 
     private readonly object _gate = new();
     private readonly string _dir;
     private readonly int[] _fieldWidths;
     private readonly int _keysPerBlock;
     private readonly long _keysPerFile;
+    private int CopyChunkRows => Math.Max(1, CopyChunkBytes / BodyLength);
 
     private readonly SortedDictionary<long, BlockRef> _index = new();
     private readonly Dictionary<long, Block> _open = new();
@@ -505,20 +507,24 @@ internal sealed class SegmentedSlotFile : ISlotFile
                     continue;
                 }
                 var (lo, hi) = RangeInBlock(start, fromKey, toKey);
-                var data = block.Data;
-                var shift = 0;
-                if (isOpen)
-                {
-                    // Open blocks keep mutating after the lock is released, so the rows get one private copy; sealed blocks are immutable.
-                    data = block.Data.AsSpan(lo * BodyLength, (hi - lo + 1) * BodyLength).ToArray();
-                    shift = lo;
-                }
+                var chunk = block.Data;
+                var chunkLo = 0;
+                var chunkEnd = 0;
                 for (var i = lo; i <= hi; i++)
                 {
-                    if (block.Present[i])
+                    if (!block.Present[i])
                     {
-                        result.Add((start + i, new ArraySegment<byte>(data, (i - shift) * BodyLength, BodyLength)));
+                        continue;
                     }
+                    if (isOpen && i >= chunkEnd)
+                    {
+                        // Open blocks keep mutating after the lock is released, so rows get a private copy, in chunks that stay off the large object heap.
+                        chunkLo = i;
+                        chunkEnd = Math.Min(hi + 1, i + CopyChunkRows);
+                        chunk = block.Data.AsSpan(i * BodyLength, (chunkEnd - i) * BodyLength).ToArray();
+                    }
+                    var offset = isOpen ? (i - chunkLo) * BodyLength : i * BodyLength;
+                    result.Add((start + i, new ArraySegment<byte>(chunk, offset, BodyLength)));
                 }
             }
             return result;
