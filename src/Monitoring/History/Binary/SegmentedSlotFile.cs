@@ -263,7 +263,8 @@ internal sealed class SegmentedSlotFile : ISlotFile
     private Block NewBlock(long start) => new()
     {
         Start = start,
-        Data = new byte[_keysPerBlock * BodyLength],
+        // Bodies are only read where Present is set, so the zeroing is skipped.
+        Data = GC.AllocateUninitializedArray<byte>(_keysPerBlock * BodyLength),
         Present = new bool[_keysPerBlock],
     };
 
