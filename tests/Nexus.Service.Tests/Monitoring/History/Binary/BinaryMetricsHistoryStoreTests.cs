@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Nexus.Service.Monitoring.History;
@@ -151,6 +152,54 @@ public class BinaryMetricsHistoryStoreTests : IDisposable
         Assert.Contains(rows, r => r.ComponentId == "cpu" && r.AvgC == 55);
         Assert.Contains(rows, r => r.ComponentId == "gpu:gpu-0" && r.AvgC == 62);
         Assert.Contains(rows, r => r.ComponentId == "ram:0" && r.AvgC == 38);
+    }
+
+    [Fact]
+    public void VisitTemperatureBuckets_StreamsExactlyWhatQueryReturns()
+    {
+        using var store = new BinaryMetricsHistoryStore(_dir);
+        var samples = Enumerable.Range(0, 2000).Select(i => new MetricSample(1_000 + i * 60, null, null, null, null, 50 + i % 9,
+            new[] { new GpuReading("gpu-0", "GPU", "", 10, 60 + i % 5) },
+            Array.Empty<FanReading>())
+        {
+            ComponentTemps = new[] { new ComponentTempReading("ram:0", "ram", "DIMM", 38 + i % 3) },
+        }).ToArray();
+        store.Append(samples, null);
+
+        var sink = new CollectingSink();
+        store.VisitTemperatureBuckets(0, 10_000_000_000, sink);
+
+        var expected = store.QueryTemperatureBuckets(0, 10_000_000_000);
+        Assert.Equal(3, sink.Components.Count);
+        Assert.Equal(expected.OrderBy(r => r.ComponentId, StringComparer.Ordinal).ThenBy(r => r.BucketUtcMs), sink.Rows.OrderBy(r => r.ComponentId, StringComparer.Ordinal).ThenBy(r => r.BucketUtcMs));
+        Assert.All(sink.Components, c => Assert.True(c.Times.SequenceEqual(c.Times.OrderBy(t => t))));
+    }
+
+    private sealed class CollectingSink : ITemperatureBucketSink
+    {
+        public List<(string Id, List<long> Times)> Components { get; } = new();
+        public List<TemperatureBucketRow> Rows { get; } = new();
+        private string _id = "";
+        private string _kind = "";
+        private string _name = "";
+
+        public void BeginComponent(string id, string kind, string name)
+        {
+            _id = id;
+            _kind = kind;
+            _name = name;
+            Components.Add((id, new List<long>()));
+        }
+
+        public void Bucket(long bucketUtcMs, double avgC, double maxC, int samples)
+        {
+            Components[^1].Times.Add(bucketUtcMs);
+            Rows.Add(new TemperatureBucketRow(_id, _kind, _name, bucketUtcMs, avgC, maxC, samples));
+        }
+
+        public void EndComponent()
+        {
+        }
     }
 
     [Fact]

@@ -42,10 +42,9 @@ public sealed record AiHistorySensorSummaryRow(
 /// Per storage/ram component: temp.&lt;componentId&gt;.
 ///
 /// gpuId/fanId/componentId match IMetricsHistoryStore's own GpuId/FanId/
-/// ComponentId (already MetricsHistory.SanitizeId-ed). KnownSensorIds and
-/// Summarize only ever surface an id that has at least one non-null reading
-/// in the queried/discovery window, so the assistant never sees an id it
-/// cannot also query.
+/// ComponentId (already MetricsHistory.SanitizeId-ed). Summarize only
+/// surfaces an id with a non-null reading in its window; KnownSensorIds
+/// lists the registered ids, each of which also queries (possibly empty).
 /// </summary>
 public sealed class MonitoringSensorHistoryReader
 {
@@ -56,13 +55,6 @@ public sealed class MonitoringSensorHistoryReader
     // "round to a rollup-eligible step" pass is needed here.
     private const int RollupEligibleStepSeconds = 60;
     private const int FiveMinuteStepSeconds = 300;
-
-    // How far back KnownSensorIds/the per-entity existence fallback look to
-    // decide whether a dynamic (gpu/fan/temp) id has ever been recorded
-    // recently enough to call "known" - there is no persistent per-entity
-    // registry to check against the way the deleted sample store had.
-    private static TimeSpan DiscoveryWindow => TimeSpan.FromDays(MetricsHistory.RetentionDays);
-    private const int DiscoveryStepSeconds = 3600;
 
     // Resolution used internally for Summarize's own decimated queries;
     // unrelated to any caller-facing maxPoints.
@@ -132,38 +124,26 @@ public sealed class MonitoringSensorHistoryReader
         return result;
     }
 
-    /// <summary>Every id with at least one non-null reading within
-    /// DiscoveryWindow of now.</summary>
+    /// <summary>The fixed scalar ids plus every gpu/fan/component id the store has registered. Read from the stores' entity registries, so it never scans history; a registered id with no data in a window still queries to an empty series.</summary>
     public IReadOnlyList<string> KnownSensorIds()
     {
-        var (fromSec, toSec) = DiscoveryRange();
-        var ids = new List<string>();
-
-        var scalars = _store.QueryScalarsDecimated(fromSec, toSec, DiscoveryStepSeconds);
-        if (scalars.Any(s => s.CpuTempAvg is not null)) { ids.Add("cpu.temp"); }
-        if (scalars.Any(s => s.CpuAvg is not null)) { ids.Add("cpu.load"); }
-        if (scalars.Any(s => s.MemAvg is not null)) { ids.Add("mem.load"); }
-        if (scalars.Any(s => s.NetInAvg is not null)) { ids.Add("net.in"); }
-        if (scalars.Any(s => s.NetOutAvg is not null)) { ids.Add("net.out"); }
-        if (scalars.Any(s => s.DiskReadAvg is not null)) { ids.Add("disk.read"); }
-        if (scalars.Any(s => s.DiskWriteAvg is not null)) { ids.Add("disk.write"); }
-
-        foreach (var group in _store.QueryGpuDecimated(fromSec, toSec, DiscoveryStepSeconds)
-            .GroupBy(s => s.GpuId, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+        var ids = new List<string>
         {
-            if (group.Any(s => s.LoadAvg is not null)) { ids.Add($"gpu.{group.Key}.load"); }
-            if (group.Any(s => s.TempAvg is not null)) { ids.Add($"gpu.{group.Key}.temp"); }
+            "cpu.temp", "cpu.load", "mem.load", "net.in", "net.out", "disk.read", "disk.write",
+        };
+        foreach (var (id, _) in _store.RegisteredGpus().OrderBy(e => e.Id, StringComparer.Ordinal))
+        {
+            ids.Add($"gpu.{id}.load");
+            ids.Add($"gpu.{id}.temp");
         }
-        foreach (var group in _store.QueryFanDecimated(fromSec, toSec, DiscoveryStepSeconds)
-            .GroupBy(s => s.FanId, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+        foreach (var (id, _) in _store.RegisteredFans().OrderBy(e => e.Id, StringComparer.Ordinal))
         {
-            if (group.Any(s => s.RpmAvg is not null)) { ids.Add($"fan.{group.Key}.rpm"); }
-            if (group.Any(s => s.DutyAvg is not null)) { ids.Add($"fan.{group.Key}.duty"); }
+            ids.Add($"fan.{id}.rpm");
+            ids.Add($"fan.{id}.duty");
         }
-        foreach (var group in _store.QueryComponentTempDecimated(fromSec, toSec, DiscoveryStepSeconds)
-            .GroupBy(s => s.ComponentId, StringComparer.Ordinal).OrderBy(g => g.Key, StringComparer.Ordinal))
+        foreach (var (id, _) in _store.RegisteredComponentTemps().OrderBy(e => e.Id, StringComparer.Ordinal))
         {
-            if (group.Any(s => s.Avg is not null)) { ids.Add($"temp.{group.Key}"); }
+            ids.Add($"temp.{id}");
         }
         return ids;
     }
@@ -175,13 +155,6 @@ public sealed class MonitoringSensorHistoryReader
         stepSeconds < RollupEligibleStepSeconds ? AiHistoryTier.Raw
         : stepSeconds < FiveMinuteStepSeconds ? AiHistoryTier.OneMinute
         : AiHistoryTier.FiveMinute;
-
-    private (long FromSec, long ToSec) DiscoveryRange()
-    {
-        var toMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var fromMs = toMs - (long)DiscoveryWindow.TotalMilliseconds;
-        return (fromMs / 1000, toMs / 1000);
-    }
 
     private readonly record struct SeriesData(string Name, string Unit, List<AiHistoryPointRow> Points);
 
@@ -343,31 +316,22 @@ public sealed class MonitoringSensorHistoryReader
         return new SeriesData(name, "C", points);
     }
 
-    private string? DiscoverGpuName(string gpuId)
-    {
-        var (fromSec, toSec) = DiscoveryRange();
-        return _store.QueryGpuDecimated(fromSec, toSec, DiscoveryStepSeconds)
-            .Where(s => s.GpuId == gpuId)
-            .Select(s => s.Name)
-            .FirstOrDefault();
-    }
+    private string? DiscoverGpuName(string gpuId) => RegisteredName(_store.RegisteredGpus(), gpuId);
 
-    private string? DiscoverFanName(string fanId)
-    {
-        var (fromSec, toSec) = DiscoveryRange();
-        return _store.QueryFanDecimated(fromSec, toSec, DiscoveryStepSeconds)
-            .Where(s => s.FanId == fanId)
-            .Select(s => s.Name)
-            .FirstOrDefault();
-    }
+    private string? DiscoverFanName(string fanId) => RegisteredName(_store.RegisteredFans(), fanId);
 
-    private string? DiscoverComponentName(string componentId)
+    private string? DiscoverComponentName(string componentId) => RegisteredName(_store.RegisteredComponentTemps(), componentId);
+
+    private static string? RegisteredName(IReadOnlyList<(string Id, string Name)> entries, string id)
     {
-        var (fromSec, toSec) = DiscoveryRange();
-        return _store.QueryComponentTempDecimated(fromSec, toSec, DiscoveryStepSeconds)
-            .Where(s => s.ComponentId == componentId)
-            .Select(s => s.Name)
-            .FirstOrDefault();
+        foreach (var entry in entries)
+        {
+            if (entry.Id == id)
+            {
+                return entry.Name;
+            }
+        }
+        return null;
     }
 
     // Min approximates the smallest per-slot average; the monitoring store's

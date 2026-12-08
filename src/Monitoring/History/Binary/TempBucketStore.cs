@@ -125,17 +125,24 @@ internal sealed class TempBucketStore : IDisposable
     /// across every registered key.</summary>
     public IReadOnlyList<TemperatureBucketRow> Query(long fromSec, long toSec)
     {
-        var result = new List<TemperatureBucketRow>();
+        var rows = new List<TemperatureBucketRow>();
+        Visit(fromSec, toSec, new RowCollector(rows));
+        return rows;
+    }
+
+    /// <summary>Streams every bucket Query would return, one registered key at a time in key order, decoding each straight from the ring's slot view.</summary>
+    public void Visit(long fromSec, long toSec, ITemperatureBucketSink sink)
+    {
         if (toSec < fromSec)
         {
-            return result;
+            return;
         }
 
         var firstIndex = TempBucketTier.ToPruneFloorIndex(fromSec);
         var lastIndex = TempBucketTier.ToIndex(TempBucketTier.FloorToBucketSec(toSec));
         if (lastIndex < firstIndex)
         {
-            return result;
+            return;
         }
 
         var rings = Volatile.Read(ref _rings);
@@ -143,15 +150,43 @@ internal sealed class TempBucketStore : IDisposable
         for (var idx = 0; idx < rings.Length; idx++)
         {
             var (id, kind, name) = entries[idx];
-            foreach (var (bucketIndex, body) in RingFileScan.Enumerate(rings[idx], firstIndex, lastIndex))
+            var slots = RingFileScan.Enumerate(rings[idx], firstIndex, lastIndex);
+            if (slots.Count == 0)
+            {
+                continue;
+            }
+            sink.BeginComponent(id, kind, name);
+            foreach (var (bucketIndex, body) in slots)
             {
                 var agg = Decode(body);
-                result.Add(new TemperatureBucketRow(
-                    id, kind, name, bucketIndex * TempBucketTier.SecondsPerBucket * 1000L,
-                    agg.Avg!.Value, agg.MaxOrNull!.Value, agg.Cnt));
+                sink.Bucket(bucketIndex * TempBucketTier.SecondsPerBucket * 1000L, agg.Avg!.Value, agg.MaxOrNull!.Value, agg.Cnt);
             }
+            sink.EndComponent();
         }
-        return result;
+    }
+
+    private sealed class RowCollector : ITemperatureBucketSink
+    {
+        private readonly List<TemperatureBucketRow> _rows;
+        private string _id = "";
+        private string _kind = "";
+        private string _name = "";
+
+        public RowCollector(List<TemperatureBucketRow> rows) => _rows = rows;
+
+        public void BeginComponent(string id, string kind, string name)
+        {
+            _id = id;
+            _kind = kind;
+            _name = name;
+        }
+
+        public void Bucket(long bucketUtcMs, double avgC, double maxC, int samples) =>
+            _rows.Add(new TemperatureBucketRow(_id, _kind, _name, bucketUtcMs, avgC, maxC, samples));
+
+        public void EndComponent()
+        {
+        }
     }
 
     private static void Encode(FieldAgg agg, Span<byte> body)

@@ -347,6 +347,9 @@ internal sealed class FanRingStore : IDisposable
         return _secondRings.Length + _minuteRings.Length;
     }
 
+    /// <summary>Every registered entity (id, name) in ring-index order; no ring is read.</summary>
+    public IReadOnlyList<(string Id, string Name)> RegisteredEntities() => _registry.Entries;
+
     public void Dispose()
     {
         foreach (var ring in _secondRings)

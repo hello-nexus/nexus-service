@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Nexus.Service.Monitoring.History;
 
@@ -67,6 +68,19 @@ public interface IMetricsHistoryStore : IDisposable
     /// rollup - see QueryTemperatureBuckets.</summary>
     IReadOnlyList<TemperatureBucketRow> QueryTemperatureBuckets(long fromUtcMs, long toUtcMs);
 
+    /// <summary>Every GPU the store has ever registered (id, name), read from its entity registry so discovery never scans history. Empty by default.</summary>
+    IReadOnlyList<(string Id, string Name)> RegisteredGpus() => Array.Empty<(string, string)>();
+
+    /// <summary>Every fan the store has ever registered (id, name).</summary>
+    IReadOnlyList<(string Id, string Name)> RegisteredFans() => Array.Empty<(string, string)>();
+
+    /// <summary>Every storage/ram temperature component the store has ever registered (id, name).</summary>
+    IReadOnlyList<(string Id, string Name)> RegisteredComponentTemps() => Array.Empty<(string, string)>();
+
+    /// <summary>Streams the same buckets as QueryTemperatureBuckets one component at a time, each in bucket order, without materializing a row object per bucket. The default adapts QueryTemperatureBuckets; the binary store overrides it.</summary>
+    void VisitTemperatureBuckets(long fromUtcMs, long toUtcMs, ITemperatureBucketSink sink) =>
+        TemperatureBucketFeed.Feed(QueryTemperatureBuckets(fromUtcMs, toUtcMs), sink);
+
     /// <summary>Resets every scalar/gpu/fan/component-temp/temp-bucket/app-usage
     /// series this store owns back to empty, recording continues on the next
     /// Append. Returns the number of files/segments reset. Screen time and
@@ -120,3 +134,32 @@ public readonly record struct ComponentTempDecimatedSlot(
 
 /// <summary>One tracked sensor's slot-aggregated value.</summary>
 public readonly record struct SensorSeriesDecimatedSlot(string SeriesId, long Slot, double Avg, double Max);
+
+/// <summary>Receives temperature buckets component by component: BeginComponent, then Bucket in ascending time order, then EndComponent.</summary>
+public interface ITemperatureBucketSink
+{
+    void BeginComponent(string id, string kind, string name);
+
+    void Bucket(long bucketUtcMs, double avgC, double maxC, int samples);
+
+    void EndComponent();
+}
+
+/// <summary>Adapts already materialized rows to an ITemperatureBucketSink.</summary>
+public static class TemperatureBucketFeed
+{
+    public static void Feed(IReadOnlyList<TemperatureBucketRow> rows, ITemperatureBucketSink sink)
+    {
+        foreach (var group in rows.GroupBy(r => r.ComponentId))
+        {
+            var ordered = group.OrderBy(r => r.BucketUtcMs).ToList();
+            var last = ordered[^1];
+            sink.BeginComponent(group.Key, last.Kind, last.Name);
+            foreach (var row in ordered)
+            {
+                sink.Bucket(row.BucketUtcMs, row.AvgC, row.MaxC, row.Samples);
+            }
+            sink.EndComponent();
+        }
+    }
+}

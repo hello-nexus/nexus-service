@@ -329,6 +329,10 @@ internal sealed class TempComponentRingStore : IDisposable
         return _secondRings.Length + _minuteRings.Length;
     }
 
+    /// <summary>Every registered component (id, name) in ring-index order; no ring is read.</summary>
+    public IReadOnlyList<(string Id, string Name)> RegisteredEntities() =>
+        _registry.Entries.Select(e => (e.Id, e.Name)).ToList();
+
     public void Dispose()
     {
         foreach (var ring in _secondRings)

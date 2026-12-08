@@ -87,7 +87,7 @@ public sealed class HistoryToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task QuerySensorHistory_unknown_sensor_with_nothing_recorded_says_so()
+    public async Task QuerySensorHistory_unknown_sensor_lists_the_fixed_ids_when_no_entity_is_registered()
     {
         var tool = Tool(new MonitoringSensorHistoryReader(new InMemoryMetricsHistoryStore()));
 
@@ -95,7 +95,7 @@ public sealed class HistoryToolsTests : IDisposable
             JsonSerializer.SerializeToElement(new { sensorId = "does.not.exist", minutes = 10 }), CancellationToken.None);
 
         Assert.True(result.IsError);
-        Assert.Contains("none recorded", result.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Recorded sensors: cpu.temp", result.Text, StringComparison.Ordinal);
     }
 
     [Fact]
