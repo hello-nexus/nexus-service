@@ -185,9 +185,15 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 return;
             }
             Interlocked.Increment(ref _cycles);
-            if (ApplyScreenMode(ct) | ApplyDisplayChange())
+            bool screenRan = ApplyScreenMode(ct);
+            if (screenRan | ApplyDisplayChange())
             {
                 nextCycle = 0;
+            }
+            if (screenRan && failingSince >= 0)
+            {
+                // An upload can hold the worker for minutes; a failure run open before it restarts its clock after it.
+                failingSince = Environment.TickCount64;
             }
             bool ok;
             bool keepalive = Environment.TickCount64 >= nextCycle;
@@ -233,8 +239,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     /// <summary>
     /// Why a session whose exchanges have failed since <paramref name="failingSinceMs"/> should end, or null to keep it.
-    /// A cooler that left the bus ends it at once; one still present ends it only after failing for
-    /// <see cref="SessionLossMs"/>, so short bursts of failed exchanges no longer drop the connection.
+    /// A cooler that left the bus ends it at once; one still present ends it after failing for <see cref="SessionLossMs"/>.
     /// </summary>
     internal static string? SessionLost(long failingSinceMs, long nowMs, bool onUsb)
     {
