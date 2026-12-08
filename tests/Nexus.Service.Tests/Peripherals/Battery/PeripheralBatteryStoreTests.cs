@@ -30,6 +30,19 @@ public class PeripheralBatteryStoreTests
     }
 
     [Fact]
+    public void Sensor_names_are_descriptive_and_never_repeat_the_type()
+    {
+        var store = new PeripheralBatteryStore();
+        store.Update(Corsair, "k", "Mouse", percent: 61f, charging: false);
+
+        var component = Assert.Single(store.Components());
+
+        Assert.Equal("Charge Level", Sensor(component, "/level").Name);
+        Assert.Equal("Charge State", Sensor(component, "/charging").Name);
+        Assert.All(component.Sensors, s => Assert.NotEqual(s.Type, s.Name));
+    }
+
+    [Fact]
     public void Ids_do_not_change_across_updates()
     {
         var store = new PeripheralBatteryStore();

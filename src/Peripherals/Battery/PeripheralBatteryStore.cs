@@ -201,7 +201,7 @@ public sealed class PeripheralBatteryStore
             sensors.Add(new HardwareSensor
             {
                 Id = id + "/level",
-                Name = "Level",
+                Name = "Charge Level",
                 Type = "Level",
                 Value = percent,
                 Units = "%",
@@ -217,7 +217,7 @@ public sealed class PeripheralBatteryStore
             sensors.Add(new HardwareSensor
             {
                 Id = id + "/charging",
-                Name = "Charging",
+                Name = "Charge State",
                 Type = "Text",
                 Value = charging ? 1f : 0f,
                 Formatted = charging ? "Charging" : "Discharging",
