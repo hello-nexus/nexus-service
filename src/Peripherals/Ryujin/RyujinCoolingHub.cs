@@ -59,6 +59,12 @@ public sealed class RyujinCoolingHub : IDisposable
     /// <summary>Released when a duty is waiting to be written, so the worker sends it at once.</summary>
     public SemaphoreSlim Wake { get; } = new(0);
 
+    // One conversation with the device at a time: a poll, an upload or a flush holds it from first write to last read.
+    private readonly object _io = new();
+
+    /// <summary>Held by the worker across each exchange that writes and reads the device outside Poll and Send: uploads and the White's display commands. It is re-entered on the same thread.</summary>
+    internal object Io => _io;
+
     internal Func<long> NowMs { get; set; } = () => Environment.TickCount64;
 
     public bool IsConnected => _connected;
@@ -140,6 +146,13 @@ public sealed class RyujinCoolingHub : IDisposable
     /// so it is not dropped as stale meanwhile. The reading keeps its own timestamp: when the hold ends its age
     /// is its real age, and the next poll replaces it.
     /// </summary>
+    private volatile bool _stopping;
+
+    /// <summary>Set by the service stop's hand-back so an upload holding <see cref="Io"/> ends at its next chunk and the safe duty can be written.</summary>
+    internal bool Stopping => _stopping;
+
+    internal void RequestStop() => _stopping = true;
+
     internal void HoldStatus(bool hold)
     {
         lock (_stateLock)
