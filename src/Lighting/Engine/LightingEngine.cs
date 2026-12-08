@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Lighting.Engine.Effects;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting.Engine;
 
@@ -29,6 +30,7 @@ public sealed partial class LightingEngine : IDisposable
     private readonly object _lock = new();
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private int _loopGeneration;
     private volatile IEffect? _currentEffect;
     private volatile DeviceFrame[] _devices = Array.Empty<DeviceFrame>();
     private volatile bool _paused;
@@ -688,15 +690,33 @@ public sealed partial class LightingEngine : IDisposable
                 }
             }
             catch { }
-            if (_loopTask is null || _loopTask.IsCompleted)
+            // A loop whose token Stop cancelled is on its way out and does not count: it will not render the
+            // effect just stored, so this call owns starting the next one.
+            var ownsLiveLoop = _loopTask is not null && !_loopTask.IsCompleted
+                && _cts is not null && !_cts.IsCancellationRequested;
+            if (!ownsLiveLoop)
             {
-                _cts?.Dispose();
+                var previous = _loopTask;
+                var previousRunning = previous is not null && !previous.IsCompleted;
+                // The outgoing loop may still be inside its last tick, so its token source stays undisposed.
+                if (!previousRunning)
+                {
+                    _cts?.Dispose();
+                }
                 _cts = new CancellationTokenSource();
                 _stopped = false;
                 var token = _cts.Token;
+                var generation = ++_loopGeneration;
+                var startedBehind = previousRunning;
                 // Dedicated thread: on Windows the loop blocks on its high-resolution timer instead of awaiting.
+                // A new loop runs only after the previous one has left its last tick: both share the canvas and the pin state.
                 _loopTask = Task.Factory.StartNew(
-                    () => RunLoopAsync(token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+                    () => RunLoopAsync(token, generation, startedBehind ? previous : null), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+                ServiceLog.Info($"[lighting-engine] SetEffect {effect.Name}: started loop {generation}{(startedBehind ? " behind a loop still exiting" : string.Empty)}");
+            }
+            else
+            {
+                ServiceLog.Info($"[lighting-engine] SetEffect {effect.Name}: reused live loop {_loopGeneration}");
             }
         }
         // Handler may start/stop an audio-capture subprocess; must not run under the engine lock.
@@ -792,6 +812,7 @@ public sealed partial class LightingEngine : IDisposable
         lock (_lock)
         {
             var old = _currentEffect;
+            ServiceLog.Info($"[lighting-engine] Stop: loop {_loopGeneration} {(_loopTask is not null && !_loopTask.IsCompleted ? "live" : "not running")}, effect {old?.Name ?? "none"}");
             _currentEffect = null;
             _paused = false;
             _frozen = false;
@@ -846,8 +867,14 @@ public sealed partial class LightingEngine : IDisposable
         Console.Error.WriteLine($"[lighting-engine] {effect.Name} threw ({suppressed} similar suppressed since the last report): {ex}");
     }
 
-    private async Task RunLoopAsync(CancellationToken ct)
+    private async Task RunLoopAsync(CancellationToken ct, int generation, Task? after)
     {
+        if (after is not null)
+        {
+            try { await after.ConfigureAwait(false); } catch { }
+        }
+        ServiceLog.Info($"[lighting-engine] loop {generation} started: {_currentEffect?.Name ?? "no effect"}");
+        var exitReason = "completed";
         // Windows paces on the high-resolution ticker; elsewhere PeriodicTimer
         // allocates once per loop vs Task.Delay allocating a fresh Task every
         // frame. Period is reloaded each tick so live FrameIntervalMs changes
@@ -1077,9 +1104,16 @@ public sealed partial class LightingEngine : IDisposable
                 }
                 catch (OperationCanceledException) { break; }
             }
+            exitReason = ct.IsCancellationRequested ? "cancelled" : "completed";
+        }
+        catch
+        {
+            exitReason = "faulted";
+            throw;
         }
         finally
         {
+            ServiceLog.Info($"[lighting-engine] loop {generation} exited: {exitReason}");
             DisposePinRenders();
             DisposeAssignState();
             _canvas.Clear();
