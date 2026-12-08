@@ -241,7 +241,7 @@ public class TrayBatteryPublisherTests
         var store = new PeripheralBatteryStore();
         var ingest = new XboxBatteryIngest(store, () => true, BatteryTestLog.Create(out _));
         var tips = new List<string>();
-        var sent = Signal();
+        var sent = new SemaphoreSlim(0);
         var publisher = new TrayBatteryPublisher(
             () => TrayBatterySnapshot.Build(store.Readings(), enabled: true),
             p =>
@@ -250,7 +250,7 @@ public class TrayBatteryPublisherTests
                 {
                     tips.Add(TrayBatterySnapshot.Tooltip(p.Rows));
                 }
-                sent.TrySetResult();
+                sent.Release();
                 return Task.CompletedTask;
             });
         store.Changed += () => publisher.Signal();
@@ -262,10 +262,9 @@ public class TrayBatteryPublisherTests
         }
 
         ingest.Apply(Snapshot(90));
-        await Within(sent.Task);
-        sent = Signal();
+        await Within(sent.WaitAsync());
         ingest.Apply(Snapshot(100));
-        await Within(sent.Task);
+        await Within(sent.WaitAsync());
 
         lock (tips)
         {
