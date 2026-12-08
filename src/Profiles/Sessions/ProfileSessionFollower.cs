@@ -28,6 +28,8 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
     private readonly TimeSpan _debounce;
     private readonly DebounceScheduler _scheduler;
     private readonly object _timerLock = new();
+    // Evaluate runs from the source event and the debounce timer; one at a time, so the second sees the first's switch.
+    private readonly object _evalLock = new();
     private IDisposable? _timer;
     private bool _warnedAllAssigned;
 
@@ -118,6 +120,8 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
     private void OnSessionChanged(SessionUser? user)
     {
         NotifyViewChanged();
+        // Switch before the trailing re-check: the unlock fade-in must not light the previous user's profile.
+        Evaluate();
         Schedule();
     }
 
@@ -137,7 +141,7 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
         }
     }
 
-    /// <summary>Re-evaluates after the debounce window, so a burst of session events switches once.</summary>
+    /// <summary>Re-evaluates after the debounce window, so a burst of session events settles on the final user.</summary>
     public void Schedule()
     {
         if (_debounce <= TimeSpan.Zero)
@@ -154,6 +158,14 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
 
     /// <summary>Applies the switching rules now. Calls SwitchProfile directly: the follower is the policy, not a request the guard screens.</summary>
     public void Evaluate()
+    {
+        lock (_evalLock)
+        {
+            EvaluateLocked();
+        }
+    }
+
+    private void EvaluateLocked()
     {
         try
         {

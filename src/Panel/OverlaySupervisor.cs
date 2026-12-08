@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
+using Nexus.Service.Profiles.Sessions;
 
 namespace Nexus.Service.Panel;
 
@@ -32,13 +33,14 @@ public sealed class OverlaySupervisor : BackgroundService
     private TimeSpan _backoff = MinBackoff;
     private TimeSpan _nextAttempt = TimeSpan.MinValue;
     private bool _wasDesired;
+    private bool? _lastStartDeclinedLogged;
     private long? _pendingSinceMs;
     private TimeSpan? _runningSince;
 
     /// <summary>Monotonic, so a wall-clock jump neither shortens nor stretches the migration bound.</summary>
     internal Func<long> MonoMs { get; set; } = () => Environment.TickCount64;
 
-    public OverlaySupervisor(IOverlayHost host, IConfigStore store, Func<bool> y70Present, Func<bool> streamsWanted, Func<bool>? identifyActive = null, Func<NexusSettings, bool>? migrationCanAdvance = null)
+    public OverlaySupervisor(IOverlayHost host, IConfigStore store, Func<bool> y70Present, Func<bool> streamsWanted, Func<bool>? identifyActive = null, Func<NexusSettings, bool>? migrationCanAdvance = null, IActiveSessionUserSource? consoleUserChanged = null)
     {
         _migrationCanAdvance = migrationCanAdvance;
         _host = host;
@@ -48,11 +50,19 @@ public sealed class OverlaySupervisor : BackgroundService
         _identifyActive = identifyActive;
         // A host killed for the console moving to another user: decide now, not at the next tick.
         if (host is PanelOverlayHostLauncher launcher) launcher.HostReaped += OnHostReaped;
+        consoleUserChanged?.Changed += OnConsoleUserChanged;
+    }
+
+    // A new user's overlay must not wait out a backoff earned by the previous user's rapid logons.
+    internal void OnConsoleUserChanged(SessionUser? user)
+    {
+        ResetBackoff("console user changed");
+        Wake();
     }
 
     private void OnHostReaped()
     {
-        ResetBackoff();
+        ResetBackoff("host reaped");
         Wake();
     }
 
@@ -99,7 +109,7 @@ public sealed class OverlaySupervisor : BackgroundService
     {
         var settings = _store.Load();
         var desired = Desired(settings, _y70Present(), _streamsWanted(), MigrationWantsHost(settings), PerfOverlayWanted(settings));
-        if (desired && !_wasDesired) ResetBackoff();
+        if (desired && !_wasDesired) ResetBackoff("newly desired");
         _wasDesired = desired;
 
         if (!desired)
@@ -120,17 +130,22 @@ public sealed class OverlaySupervisor : BackgroundService
                 return;
             }
             _runningSince ??= now;
-            if (now - _runningSince.Value >= StableAfter) ResetBackoff();
+            if (now - _runningSince.Value >= StableAfter) ResetBackoff("host stable");
             return;
         }
         _runningSince = null;
         if (now < _nextAttempt) return;
 
+        var waited = _backoff;
         _nextAttempt = now + _backoff;
         // A host that declined (no console user yet) is retried at the base
         // interval; the backoff is for one that started and did not stay.
-        if (_host.Start()) _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, MaxBackoff.Ticks));
+        var started = _host.Start();
+        if (started) _backoff = TimeSpan.FromTicks(Math.Min(_backoff.Ticks * 2, MaxBackoff.Ticks));
         else _backoff = MinBackoff;
+        // A declined start repeats at the base interval; log only the first of a run.
+        if (started || _lastStartDeclinedLogged != true) ServiceLog.Info($"[overlay-supervisor] start attempt started={started} session={ConsoleSessionLabel()} backoff={waited.TotalSeconds:0}s next in {(started ? waited : MinBackoff).TotalSeconds:0}s");
+        _lastStartDeclinedLogged = !started;
     }
 
     // The performance overlay is drawn only by the Windows host; it needs the process while on.
@@ -151,8 +166,15 @@ public sealed class OverlaySupervisor : BackgroundService
         return _migrationCanAdvance?.Invoke(settings) ?? true;
     }
 
-    private void ResetBackoff()
+    private static string ConsoleSessionLabel()
+        => OperatingSystem.IsWindows() ? PanelOverlayHostLauncher.ConsoleSessionId().ToString() : "n/a";
+
+    private void ResetBackoff(string reason)
     {
+        if (_backoff != MinBackoff || _nextAttempt != TimeSpan.MinValue)
+        {
+            ServiceLog.Info($"[overlay-supervisor] backoff reset ({reason}) from {_backoff.TotalSeconds:0}s");
+        }
         _backoff = MinBackoff;
         _nextAttempt = TimeSpan.MinValue;
     }

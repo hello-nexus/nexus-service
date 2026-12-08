@@ -280,6 +280,29 @@ public class OverlaySupervisorTests
         Assert.Equal(0, host.StartCalls);
     }
 
+    [Fact]
+    public void A_console_user_change_clears_the_backoff_so_the_next_user_starts_at_once()
+    {
+        var host = new FakeHost();
+        var store = new InMemoryConfigStore();
+        var source = new Profiles.Sessions.FakeSessionSource();
+        var sup = new OverlaySupervisor(host, store, () => true, () => false, consoleUserChanged: source);
+
+        sup.Reconcile(T0);
+        host.Running = false;
+        sup.Reconcile(T0.AddSeconds(6));
+        host.Running = false;
+        Assert.Equal(2, host.StartCalls);
+
+        // Backoff is now 20 s: a retry 7 s later is still held back.
+        sup.Reconcile(T0.AddSeconds(13));
+        Assert.Equal(2, host.StartCalls);
+
+        source.SignIn(Profiles.Sessions.FakeSessionSource.Std());
+        sup.Reconcile(T0.AddSeconds(14));
+        Assert.Equal(3, host.StartCalls);
+    }
+
     private sealed class FakeHost : IOverlayHost
     {
         public bool Running;
