@@ -55,6 +55,9 @@ public sealed class TouchMapDisplayInfo
     /// </summary>
     public string Manufacturer { get; set; } = "";
     public string Model { get; set; } = "";
+    /// <summary>Current pixel size of the display; null when unknown. Gates catalog entries whose EDID id is shared with other products.</summary>
+    public int? Width { get; set; }
+    public int? Height { get; set; }
 }
 
 /// <summary>Digitizer/display association snapshot for the touch-mapping guard.</summary>
