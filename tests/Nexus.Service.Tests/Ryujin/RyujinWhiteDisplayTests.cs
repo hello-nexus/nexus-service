@@ -548,7 +548,7 @@ public class RyujinWhiteDisplayTests
         var log = new List<string>();
         var display = new RyujinWhiteDisplay(link, log.Add, log.Add)
         {
-            ReplyTimeoutMs = 10_000,
+            ReplyTimeoutMs = 3_000,
             AbortCheck = () => link.Events.Contains("hid 7201") ? RyujinUploadAbort.Cancelled : RyujinUploadAbort.None,
             ElapsedMs = () => link.ClockMs,
         };
@@ -556,7 +556,7 @@ public class RyujinWhiteDisplayTests
 
         var result = display.Upload(Gif(5000), 1, 0, null, CancellationToken.None);
 
-        Assert.True(clock.ElapsedMilliseconds < 5_000);
+        Assert.True(clock.ElapsedMilliseconds < 1_000);
         Assert.False(result.Ok);
         Assert.Equal(RyujinUploadAbort.Cancelled, result.Abort);
         Assert.Equal(RyujinUploader.AbortedMessage, result.Message);

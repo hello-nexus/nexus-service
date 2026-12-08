@@ -69,7 +69,7 @@ internal sealed class RyujinUploader
             _link.Pause(ms);
             return;
         }
-        for (int left = ms; left > 0; left -= ReadSliceMs)
+        for (int left = ms; left > 0 && !Stopping; left -= ReadSliceMs)
         {
             MaybeKeepalive();
             _link.Pause(Math.Min(left, ReadSliceMs));
@@ -93,7 +93,7 @@ internal sealed class RyujinUploader
     /// <summary>Checked before each chunk; anything but None aborts the upload with that reason, decided at that moment.</summary>
     public Func<RyujinUploadAbort>? AbortCheck { get; init; }
 
-    /// <summary>A service stop also ends the reply waits, so the stop's safe duty write gets the device.</summary>
+    /// <summary>A service stop also ends the reply waits, the paced gaps and the end listen, so the stop's safe duty write gets the device.</summary>
     private bool Stopping => AbortCheck?.Invoke() == RyujinUploadAbort.Cancelled;
 
     /// <summary>How long to listen for the device's answer to the end command.</summary>
@@ -229,7 +229,7 @@ internal sealed class RyujinUploader
         while (true)
         {
             int left = (int)((deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency);
-            if (left <= 0)
+            if (left <= 0 || Stopping)
             {
                 return;
             }
