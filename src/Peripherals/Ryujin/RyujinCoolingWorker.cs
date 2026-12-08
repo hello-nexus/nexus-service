@@ -202,10 +202,14 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 nextCycle = 0;
             }
-            if (screenRan && failingSince >= 0)
+            if (_uploadSucceeded)
             {
-                // An upload can hold the worker for minutes; a failure run open before it restarts its clock after it.
-                failingSince = Environment.TickCount64;
+                // The upload talked to the cooler for its whole length, so a failure run open before it starts over.
+                _uploadSucceeded = false;
+                if (failingSince >= 0)
+                {
+                    failingSince = Environment.TickCount64;
+                }
             }
             bool ok;
             bool keepalive = Environment.TickCount64 >= nextCycle;
@@ -264,6 +268,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
     }
 
     private RyujinWhiteDisplay? _whiteHid;
+    private bool _uploadSucceeded;
 
     // Targets that failed this session; each is tried again only for a different target or a new session.
     private string _failedPlay = "";
@@ -522,6 +527,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private bool UploadMedia(string sha, CancellationToken ct)
     {
         _uploadDisplay = null;
+        if (_hub.Stopping)
+        {
+            // A White upload erases its slot before the first chunk, so none starts once the service is stopping.
+            return false;
+        }
         try
         {
             return UploadMediaCore(sha, ct);
@@ -603,7 +613,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
             : $"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={profile.Width}x{profile.Height} (assumed, the device does not report it) bytes={avi.Length}");
         _hub.Upload = new RyujinUploadState("uploading", 0, total, "");
         RyujinUploadResult result;
-        Func<RyujinUploadAbort> abortCheck = () => _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None : RyujinUploadAbort.ControlOff;
+        Func<RyujinUploadAbort> abortCheck = () =>
+            _hub.Stopping ? RyujinUploadAbort.Cancelled
+            : _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None
+            : RyujinUploadAbort.ControlOff;
         Action<int, int> progress = (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, "");
         // The device is single-conversation: held for the whole upload so a stop's duty write cannot land between a chunk and its ack.
         lock (_hub.Io)
@@ -682,6 +695,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
         });
         _hub.Upload = new RyujinUploadState("done", total, total, result.Message);
+        _uploadSucceeded = true;
         return true;
     }
 

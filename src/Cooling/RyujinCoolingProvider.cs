@@ -187,6 +187,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
     /// </summary>
     public void HandBackForShutdown(TimeSpan budget)
     {
+        _hub.RequestStop();
         bool pump;
         bool fan;
         lock (_ctrlLock)

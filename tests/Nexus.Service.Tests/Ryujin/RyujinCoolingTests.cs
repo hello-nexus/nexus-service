@@ -846,6 +846,16 @@ public class RyujinCoolingTests
     }
 
     [Fact]
+    public void Shutdown_hand_back_marks_the_hub_stopping_so_an_upload_ends_at_its_next_chunk()
+    {
+        var (hub, provider, _) = ConnectedWithDuty();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.True(hub.Stopping);
+    }
+
+    [Fact]
     public void Shutdown_hand_back_writes_nothing_when_nothing_was_driven()
     {
         var (_, provider, fake) = ConnectedWithDuty();
