@@ -697,11 +697,16 @@ public sealed partial class LightingEngine : IDisposable
             if (!ownsLiveLoop)
             {
                 var previous = _loopTask;
+                var previousCts = _cts;
                 var previousRunning = previous is not null && !previous.IsCompleted;
-                // The outgoing loop may still be inside its last tick, so its token source stays undisposed.
+                // The outgoing loop may still be inside its last tick and holds its token, so the source is disposed once that loop has finished.
                 if (!previousRunning)
                 {
-                    _cts?.Dispose();
+                    previousCts?.Dispose();
+                }
+                else
+                {
+                    previous!.ContinueWith(_ => previousCts?.Dispose(), TaskScheduler.Default);
                 }
                 _cts = new CancellationTokenSource();
                 _stopped = false;
@@ -709,9 +714,16 @@ public sealed partial class LightingEngine : IDisposable
                 var generation = ++_loopGeneration;
                 var startedBehind = previousRunning;
                 // Dedicated thread: on Windows the loop blocks on its high-resolution timer instead of awaiting.
-                // A new loop runs only after the previous one has left its last tick: both share the canvas and the pin state.
+                // A new loop waits for the previous one on that same thread, before it starts, because both share the canvas and the pin state.
                 _loopTask = Task.Factory.StartNew(
-                    () => RunLoopAsync(token, generation, startedBehind ? previous : null), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+                    () =>
+                    {
+                        if (startedBehind)
+                        {
+                            try { previous!.Wait(); } catch { }
+                        }
+                        return RunLoopAsync(token, generation);
+                    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
                 ServiceLog.Info($"[lighting-engine] SetEffect {effect.Name}: started loop {generation}{(startedBehind ? " behind a loop still exiting" : string.Empty)}");
             }
             else
@@ -867,12 +879,8 @@ public sealed partial class LightingEngine : IDisposable
         Console.Error.WriteLine($"[lighting-engine] {effect.Name} threw ({suppressed} similar suppressed since the last report): {ex}");
     }
 
-    private async Task RunLoopAsync(CancellationToken ct, int generation, Task? after)
+    private async Task RunLoopAsync(CancellationToken ct, int generation)
     {
-        if (after is not null)
-        {
-            try { await after.ConfigureAwait(false); } catch { }
-        }
         ServiceLog.Info($"[lighting-engine] loop {generation} started: {_currentEffect?.Name ?? "no effect"}");
         var exitReason = "completed";
         // Windows paces on the high-resolution ticker; elsewhere PeriodicTimer

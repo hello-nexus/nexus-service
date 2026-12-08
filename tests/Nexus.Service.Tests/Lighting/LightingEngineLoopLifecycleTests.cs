@@ -81,6 +81,7 @@ public sealed class LightingEngineLoopLifecycleTests
 
         Assert.True(SpinWait.SpinUntil(() => third.Renders > 2, Limit));
         Assert.True(engine.LoopPublishing);
+        Assert.Equal(0, second.Renders);
     }
 
     [Fact]
