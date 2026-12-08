@@ -185,6 +185,14 @@ internal static class MacAppWindow
                 // must be invoked exactly once; omitting the call permanently
                 // wedges the input element in WKWebView.
                 AddMethod(targetClass, "webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&RunOpenPanelImpl, "v@:@@@@?");
+                // WKNavigationDelegate + WKDownloadDelegate: without a navigation
+                // delegate WKWebView never starts a download for <a download>
+                // blob links, so Save screenshot / exports silently do nothing.
+                AddMethod(targetClass, "webView:decidePolicyForNavigationAction:decisionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DecidePolicyForActionImpl, "v@:@@@?");
+                AddMethod(targetClass, "webView:decidePolicyForNavigationResponse:decisionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DecidePolicyForResponseImpl, "v@:@@@?");
+                AddMethod(targetClass, "webView:navigationAction:didBecomeDownload:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DidBecomeDownloadImpl, "v@:@@@");
+                AddMethod(targetClass, "webView:navigationResponse:didBecomeDownload:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DidBecomeDownloadImpl, "v@:@@@");
+                AddMethod(targetClass, "download:decideDestinationUsingResponse:suggestedFilename:completionHandler:", (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, IntPtr, void>)&DownloadDecideDestinationImpl, "v@:@@@@?");
                 objc_registerClassPair(targetClass);
             }
 
@@ -473,16 +481,104 @@ internal static class MacAppWindow
         }
     }
 
-    // Invoke a WKWebView-supplied completion block with an NSArray* (or nil).
+    private const long WKPolicyAllow = 1;
+    private const long WKPolicyDownload = 2;
+
+    // The decision handler must be invoked exactly once per call.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DecidePolicyForActionImpl(IntPtr self, IntPtr cmd, IntPtr webView, IntPtr navigationAction, IntPtr decisionHandler)
+    {
+        long policy = WKPolicyAllow;
+        try
+        {
+            IntPtr sel = SelRegister("shouldPerformDownload");
+            if (navigationAction != IntPtr.Zero
+                && MsgSendPtr_RetBool(navigationAction, SelRegister("respondsToSelector:"), sel)
+                && MsgSend_RetBool(navigationAction, sel))
+            {
+                policy = WKPolicyDownload;
+            }
+        }
+        catch { }
+        InvokeCompletionHandler(decisionHandler, (IntPtr)policy);
+    }
+
+    // Main-frame content the web view cannot render becomes a download; subframes
+    // keep the default so an embedded page never opens a save panel unasked.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DecidePolicyForResponseImpl(IntPtr self, IntPtr cmd, IntPtr webView, IntPtr navigationResponse, IntPtr decisionHandler)
+    {
+        long policy = WKPolicyAllow;
+        try
+        {
+            if (navigationResponse != IntPtr.Zero
+                && MsgSend_RetBool(navigationResponse, SelRegister("isForMainFrame"))
+                && !MsgSend_RetBool(navigationResponse, SelRegister("canShowMIMEType")))
+            {
+                policy = WKPolicyDownload;
+            }
+        }
+        catch { }
+        InvokeCompletionHandler(decisionHandler, (IntPtr)policy);
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DidBecomeDownloadImpl(IntPtr self, IntPtr cmd, IntPtr webView, IntPtr navigationItem, IntPtr download)
+    {
+        try
+        {
+            if (download != IntPtr.Zero) MsgSend(download, SelRegister("setDelegate:"), _targetObj);
+        }
+        catch { }
+    }
+
+    // WKDownloadDelegate: ask where to save. A nil URL cancels the download;
+    // WKDownload fails on an existing file, so a confirmed overwrite removes it.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void DownloadDecideDestinationImpl(IntPtr self, IntPtr cmd, IntPtr download, IntPtr response, IntPtr suggestedFilename, IntPtr completionHandler)
+    {
+        IntPtr destination = IntPtr.Zero;
+        try
+        {
+            IntPtr panel = MsgSend(ClassGet("NSSavePanel"), SelRegister("savePanel"));
+            if (panel != IntPtr.Zero)
+            {
+                MsgSend(panel, SelRegister("setNameFieldStringValue:"), suggestedFilename);
+                IntPtr fm = MsgSend(ClassGet("NSFileManager"), SelRegister("defaultManager"));
+                const long NSDownloadsDirectory = 15;
+                const long NSUserDomainMask = 1;
+                IntPtr dirs = MsgSend(fm, SelRegister("URLsForDirectory:inDomains:"), (IntPtr)NSDownloadsDirectory, (IntPtr)NSUserDomainMask);
+                IntPtr downloads = dirs == IntPtr.Zero ? IntPtr.Zero : MsgSend(dirs, SelRegister("firstObject"));
+                if (downloads != IntPtr.Zero) MsgSend(panel, SelRegister("setDirectoryURL:"), downloads);
+
+                const long NSModalResponseOK = 1;
+                if ((long)MsgSend(panel, SelRegister("runModal")) == NSModalResponseOK)
+                {
+                    destination = MsgSend(panel, SelRegister("URL"));
+                    IntPtr path = destination == IntPtr.Zero ? IntPtr.Zero : MsgSend(destination, SelRegister("path"));
+                    if (path != IntPtr.Zero
+                        && MsgSendPtr_RetBool(fm, SelRegister("fileExistsAtPath:"), path)
+                        && !MsgSendPtr2_RetBool(fm, SelRegister("removeItemAtURL:error:"), destination, IntPtr.Zero))
+                    {
+                        destination = IntPtr.Zero;
+                    }
+                }
+            }
+        }
+        catch { destination = IntPtr.Zero; }
+        InvokeCompletionHandler(completionHandler, destination);
+    }
+
+    // Invoke a WebKit-supplied block that takes one pointer-sized argument (nil allowed).
     // arm64 Objective-C block layout: isa (8) + flags (4) + reserved (4) +
     // invoke ptr (8) starting at offset 16.
-    private static unsafe void InvokeCompletionHandler(IntPtr block, IntPtr nsArray)
+    private static unsafe void InvokeCompletionHandler(IntPtr block, IntPtr arg)
     {
         if (block == IntPtr.Zero) return;
         IntPtr invokePtr = *(IntPtr*)(block + 16);
         if (invokePtr == IntPtr.Zero) return;
         var fn = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, void>)invokePtr;
-        fn(block, nsArray);
+        fn(block, arg);
     }
 
     // Push the three system traffic-light buttons in from the top-left corner by
@@ -716,6 +812,7 @@ internal static class MacAppWindow
         // view has no tabs/sub-windows). _targetObj implements the WKUIDelegate
         // createWebView callback.
         MsgSend(webView, SelRegister("setUIDelegate:"), _targetObj);
+        MsgSend(webView, SelRegister("setNavigationDelegate:"), _targetObj);
 
         EnableWebInspector(webView);
 
@@ -1188,6 +1285,10 @@ internal static class MacAppWindow
     [DllImport(Libobjc, EntryPoint = "objc_msgSend")]
     [return: MarshalAs(UnmanagedType.I1)]
     private static extern bool MsgSendPtr_RetBool(IntPtr receiver, IntPtr sel, IntPtr arg1);
+
+    [DllImport(Libobjc, EntryPoint = "objc_msgSend")]
+    [return: MarshalAs(UnmanagedType.I1)]
+    private static extern bool MsgSendPtr2_RetBool(IntPtr receiver, IntPtr sel, IntPtr arg1, IntPtr arg2);
 
     [DllImport(Libobjc, EntryPoint = "objc_msgSend")]
     private static extern void MsgSendVoidLong(IntPtr receiver, IntPtr sel, long arg1);
