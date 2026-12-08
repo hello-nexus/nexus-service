@@ -89,19 +89,34 @@ internal static class SlotFiles
             }
         }
         DeleteLegacy(legacyRingPath);
+        if (context is not null)
+        {
+            // An import or older build may have left a per-file journal beside the segments; the store journal owns durability now.
+            TryDeleteStrayJournal(dir);
+        }
         return new SegmentedSlotFile(dir, bodyLength, layout, keysPerBlock, blocksPerFile, initialPruneFloorSec, context);
     }
 
     // Set once a move exhausts its retries, so later rings in the process skip the retry delay.
     private static volatile bool _moveRefused;
 
-    internal static void ResetMoveRefusedForTests() => _moveRefused = false;
+    // Counts rename attempts so a test can assert retries were skipped without timing anything.
+    private static int _moveAttemptsMade;
+
+    internal static int MoveAttemptsMadeForTests => Volatile.Read(ref _moveAttemptsMade);
+
+    internal static void ResetMoveRefusedForTests()
+    {
+        _moveRefused = false;
+        Volatile.Write(ref _moveAttemptsMade, 0);
+    }
 
     private static void MoveIntoPlace(string tmp, string dir)
     {
         var attempts = _moveRefused ? 1 : MoveAttempts;
         for (var attempt = 1; ; attempt++)
         {
+            Interlocked.Increment(ref _moveAttemptsMade);
             try
             {
                 Directory.Move(tmp, dir);
@@ -205,6 +220,18 @@ internal static class SlotFiles
         using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         fs.WriteByte(1);
         fs.Flush(flushToDisk: true);
+    }
+
+    private static void TryDeleteStrayJournal(string dir)
+    {
+        try
+        {
+            File.Delete(Path.Combine(dir, "journal"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Harmless leftover: nothing reads it once the store journal is in use.
+        }
     }
 
     private static bool DeleteLegacy(string legacyRingPath)

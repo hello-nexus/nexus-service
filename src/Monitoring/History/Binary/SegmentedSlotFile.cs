@@ -150,24 +150,39 @@ internal sealed class SegmentedSlotFile : ISlotFile
         }
     }
 
-    // Appends the file's queued frames to the journal buffer.
-    internal void DrainPending(ref byte[] buffer, ref int length)
+    // Copies the file's queued frames into the journal buffer and returns how many bytes that covers; they stay queued until DropPending confirms the write.
+    internal int CopyPending(ref byte[] buffer, ref int length)
     {
         lock (_gate)
         {
             SlotJournal.EnsureCapacity(ref buffer, length, _pendingLength);
             _pending.AsSpan(0, _pendingLength).CopyTo(buffer.AsSpan(length));
             length += _pendingLength;
-            _pendingLength = 0;
+            return _pendingLength;
         }
     }
 
-    // Appends a frame for every present slot of the open blocks and drops the queue they cover.
-    internal void EmitOpenFrames(ref byte[] buffer, ref int length)
+    // Forgets the first coveredBytes of the queue once they are durable; frames queued meanwhile stay.
+    internal void DropPending(int coveredBytes)
     {
         lock (_gate)
         {
-            _pendingLength = 0;
+            var drop = Math.Min(coveredBytes, _pendingLength);
+            if (drop == 0)
+            {
+                return;
+            }
+            Buffer.BlockCopy(_pending, drop, _pending, 0, _pendingLength - drop);
+            _pendingLength -= drop;
+        }
+    }
+
+    // Appends a frame for every present slot of the open blocks and returns the queue bytes those frames cover (dropped by DropPending after the rewrite lands).
+    internal int EmitOpenFrames(ref byte[] buffer, ref int length)
+    {
+        lock (_gate)
+        {
+            var covered = _pendingLength;
             var starts = new List<long>(_open.Keys);
             starts.Sort();
             foreach (var start in starts)
@@ -181,6 +196,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
                     }
                 }
             }
+            return covered;
         }
     }
 
@@ -324,11 +340,10 @@ internal sealed class SegmentedSlotFile : ISlotFile
                 }
             }
             _bulk = false;
-            _context.Journal.RequestRewrite();
-        }
-        if (_ownsContext)
-        {
-            _context.Journal.Commit();
+            if (!_ownsContext)
+            {
+                _context.Journal.RequestRewrite();
+            }
         }
     }
 
@@ -422,6 +437,11 @@ internal sealed class SegmentedSlotFile : ISlotFile
 
     public void Clear()
     {
+        if (_ownsContext)
+        {
+            // Closes and deletes the file's own journal before the sweep below, which would otherwise delete it while open.
+            _context.Journal.Reset();
+        }
         lock (_gate)
         {
             ThrowIfDisposed();
@@ -440,11 +460,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
             _lastDropFloorSec = long.MinValue;
             _pruneFloorSec = RingFile.UnwrittenStamp;
         }
-        if (_ownsContext)
-        {
-            _context.Journal.Reset();
-        }
-        else
+        if (!_ownsContext)
         {
             _context.Journal.RequestRewrite();
         }
@@ -492,13 +508,7 @@ internal sealed class SegmentedSlotFile : ISlotFile
             var firstStart = fromKey <= long.MinValue / 2 ? long.MinValue : BlockStart(fromKey);
             var lastStart = toKey >= long.MaxValue / 2 ? long.MaxValue : BlockStart(toKey);
             var starts = CollectStarts(firstStart, lastStart);
-            var capacity = 0L;
-            foreach (var start in starts)
-            {
-                var (first, last) = RangeInBlock(start, fromKey, toKey);
-                capacity += last - first + 1;
-            }
-            var result = new List<(long Key, ArraySegment<byte> Body)>((int)Math.Min(capacity, int.MaxValue / 2));
+            var result = new List<(long Key, ArraySegment<byte> Body)>();
             foreach (var start in starts)
             {
                 var isOpen = _open.TryGetValue(start, out var block);

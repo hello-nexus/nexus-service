@@ -442,6 +442,142 @@ public class SegmentedSlotFileTests : IDisposable
     }
 
     [Fact]
+    public void FailedAppendCommit_KeepsTheFramesQueued_AndTheNextCommitPersistsThem()
+    {
+        var live = Path.Combine(_root, "live");
+        using var ctx = new SlotStoreContext(live, 1 << 20);
+        using var f = OpenShared(ctx, live, "a");
+        WriteRange(f, 0, 10);
+        ctx.Journal.FaultBeforeSyncForTests = () => throw new IOException("disk full");
+
+        Assert.Throws<IOException>(() => ctx.Journal.Commit());
+
+        ctx.Journal.FaultBeforeSyncForTests = null;
+        ctx.Journal.Commit();
+        var copy = CopyTree(live, "crashed");
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        using var again = OpenShared(ctx2, copy, "a");
+        AssertRange(again, 0, 10);
+    }
+
+    [Fact]
+    public void FailedRewrite_KeepsTheFramesQueued_AndTheNextCommitPersistsThem()
+    {
+        var live = Path.Combine(_root, "live");
+        using var ctx = new SlotStoreContext(live, 1 << 20);
+        using var f = OpenShared(ctx, live, "a");
+        WriteRange(f, 0, KeysPerBlock + 10);
+        f.Flush();
+        ctx.Journal.FaultBeforeSyncForTests = () => throw new IOException("sharing violation");
+
+        Assert.Throws<IOException>(() => ctx.Journal.Commit());
+
+        ctx.Journal.FaultBeforeSyncForTests = null;
+        ctx.Journal.Commit();
+        var copy = CopyTree(live, "crashed");
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        using var again = OpenShared(ctx2, copy, "a");
+        AssertRange(again, 0, KeysPerBlock + 10);
+    }
+
+    [Fact]
+    public void CrashBetweenASealAndTheRewrite_ReplaysIntoTheSealedBlockWithoutChangingValues()
+    {
+        var live = Path.Combine(_root, "live");
+        string copy;
+        using (var ctx = new SlotStoreContext(live, 1 << 20))
+        {
+            using var f = OpenShared(ctx, live, "a");
+            WriteRange(f, 0, KeysPerBlock - 5);
+            ctx.Journal.Commit();
+            // Reaching the next block seals the first one; the process dies before the rewrite commits.
+            WriteRange(f, KeysPerBlock - 5, KeysPerBlock + 10);
+            f.Flush();
+            Assert.NotEmpty(Directory.GetFiles(Path.Combine(live, "a"), "*.seg"));
+            copy = CopyTree(live, "crashed");
+        }
+
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        using var again = OpenShared(ctx2, copy, "a");
+        AssertRange(again, 0, KeysPerBlock - 5);
+        var rows = again.Enumerate(long.MinValue, long.MaxValue);
+        Assert.Equal(Enumerable.Range(0, KeysPerBlock - 5).Select(i => (long)i), rows.Select(r => r.Key).Take(KeysPerBlock - 5));
+    }
+
+    [Fact]
+    public void DiscardUnclaimed_DropsFramesNoFileClaimed_AndTheNextCommitEmptiesTheJournal()
+    {
+        var live = Path.Combine(_root, "live");
+        using (var ctx = new SlotStoreContext(live, 1 << 20))
+        {
+            using var f = OpenShared(ctx, live, "gone");
+            WriteRange(f, 0, 10);
+            ctx.Journal.Commit();
+            Assert.True(new FileInfo(Path.Combine(live, "history.journal")).Length > 0);
+            File.Copy(Path.Combine(live, "history.journal"), Path.Combine(_root, "saved.journal"));
+        }
+        var copy = Path.Combine(_root, "reopened");
+        Directory.CreateDirectory(copy);
+        File.Copy(Path.Combine(_root, "saved.journal"), Path.Combine(copy, "history.journal"));
+
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        ctx2.Journal.DiscardUnclaimed();
+        ctx2.Journal.Commit();
+
+        Assert.Equal(0, new FileInfo(Path.Combine(copy, "history.journal")).Length);
+    }
+
+    [Fact]
+    public void DetachedFile_LeavesTheJournalAtTheNextCommit()
+    {
+        var live = Path.Combine(_root, "live");
+        using var ctx = new SlotStoreContext(live, 1 << 20);
+        var f = OpenShared(ctx, live, "a");
+        WriteRange(f, 0, 10);
+        ctx.Journal.Commit();
+        Assert.True(new FileInfo(Path.Combine(live, "history.journal")).Length > 0);
+
+        f.Dispose();
+        ctx.Journal.Commit();
+
+        Assert.Equal(0, new FileInfo(Path.Combine(live, "history.journal")).Length);
+    }
+
+    [Fact]
+    public void JournalFrameWithAnotherBodyLength_IsSkippedOnReplay()
+    {
+        var live = Path.Combine(_root, "live");
+        using (var ctx = new SlotStoreContext(live, 1 << 20))
+        {
+            using var f = OpenShared(ctx, live, "a");
+            WriteRange(f, 0, 10);
+            ctx.Journal.Commit();
+        }
+
+        // Same directory, same hash, but a file whose body is shorter than the frames recorded for it.
+        using var ctx2 = new SlotStoreContext(live, 1 << 20);
+        using var shorter = new SegmentedSlotFile(Path.Combine(live, "a"), 16, "qif", KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp, ctx2);
+
+        Assert.Empty(shorter.Enumerate(long.MinValue, long.MaxValue));
+    }
+
+    [Fact]
+    public void ClearOnAFileThatOwnsItsJournal_LeavesNoJournalAndStaysUsable()
+    {
+        using var f = Open();
+        WriteRange(f, 0, 10);
+        f.Flush();
+        Assert.True(new FileInfo(Path.Combine(_dir, "journal")).Length > 0);
+
+        f.Clear();
+
+        Assert.False(File.Exists(Path.Combine(_dir, "journal")));
+        WriteRange(f, 0, 5);
+        f.Flush();
+        AssertRange(f, 0, 5);
+    }
+
+    [Fact]
     public void SharedJournal_CorruptedFrameDropsThatFrameAndEveryLaterOne()
     {
         var live = Path.Combine(_root, "live");
@@ -810,7 +946,7 @@ public class SegmentedSlotFileTests : IDisposable
             f.BeginBulk();
             WriteRange(f, 0, KeysPerBlock * 2 + 30);
             f.EndBulk();
-            Assert.False(File.Exists(Path.Combine(_dir, "journal")) && new FileInfo(Path.Combine(_dir, "journal")).Length > 0);
+            Assert.False(File.Exists(Path.Combine(_dir, "journal")));
             Assert.Equal(2, Directory.GetFiles(_dir, "*.seg").Length);
         }
 

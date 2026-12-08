@@ -17,7 +17,7 @@ internal sealed class SlotStoreContext(string rootDir, long cacheBytes, string j
 
     public DecodedBlockCache Cache { get; } = new(cacheBytes);
 
-    /// <summary>Decoded-block budget; a 1 hour to 7 day zoom cycle over the 7 day dataset stayed resident without eviction at this size.</summary>
+    /// <summary>Decoded-block budget, sized so a zoom cycle from the narrowest to the widest raw window stays resident without eviction.</summary>
     public const long DefaultCacheBytes = 16L * 1024 * 1024;
 
     public void Dispose() => Journal.Dispose();
@@ -49,7 +49,7 @@ internal sealed class SlotJournal : IDisposable
     private volatile bool _rewriteNeeded;
     private bool _disposed;
 
-    private readonly record struct RecoveredFrame(long Key, int BodyOffset, int FrameOffset, int FrameLength);
+    private readonly record struct RecoveredFrame(long Key, int BodyOffset, int BodyLength, int FrameOffset, int FrameLength);
 
     public SlotJournal(string rootDir, string fileName = FileName)
     {
@@ -83,9 +83,14 @@ internal sealed class SlotJournal : IDisposable
             {
                 foreach (var f in frames)
                 {
-                    file.ReplayFrame(f.Key, _recoveredBytes.AsSpan(f.BodyOffset, file.BodyLength));
+                    // A frame written for another body size cannot belong to this file's layout.
+                    if (f.BodyLength == file.BodyLength)
+                    {
+                        file.ReplayFrame(f.Key, _recoveredBytes.AsSpan(f.BodyOffset, f.BodyLength));
+                    }
                 }
             }
+            ReleaseRecoveredWhenEmpty();
         }
     }
 
@@ -111,10 +116,22 @@ internal sealed class SlotJournal : IDisposable
                 _recovered.Clear();
                 _rewriteNeeded = true;
             }
+            ReleaseRecoveredWhenEmpty();
         }
     }
 
-    /// <summary>Makes every frame written so far durable with one fsync.</summary>
+    private void ReleaseRecoveredWhenEmpty()
+    {
+        if (_recovered.Count == 0)
+        {
+            _recoveredBytes = Array.Empty<byte>();
+        }
+    }
+
+    /// <summary>Test hook: runs before each durability barrier and can throw to simulate a failed write.</summary>
+    internal Action? FaultBeforeSyncForTests { get; set; }
+
+    /// <summary>Makes every frame written so far durable with one fsync. Frames stay queued in their files until the write is durable, and a failure forces the next commit to rewrite the whole journal.</summary>
     public void Commit()
     {
         lock (_gate)
@@ -123,24 +140,42 @@ internal sealed class SlotJournal : IDisposable
             {
                 return;
             }
-            if (_rewriteNeeded)
+            try
             {
-                _rewriteNeeded = false;
-                Rewrite();
-                return;
+                if (_rewriteNeeded)
+                {
+                    // Cleared first so a seal racing the rewrite re-requests one; a failure sets it again below.
+                    _rewriteNeeded = false;
+                    Rewrite();
+                    return;
+                }
+                var length = 0;
+                var covered = new int[_files.Count];
+                for (var i = 0; i < _files.Count; i++)
+                {
+                    covered[i] = _files[i].CopyPending(ref _scratch, ref length);
+                }
+                if (length == 0)
+                {
+                    return;
+                }
+                var stream = _stream ??= new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1);
+                stream.Write(_scratch, 0, length);
+                FaultBeforeSyncForTests?.Invoke();
+                JournalSync.Flush(stream);
+                for (var i = 0; i < _files.Count; i++)
+                {
+                    _files[i].DropPending(covered[i]);
+                }
             }
-            var length = 0;
-            foreach (var file in _files)
+            catch
             {
-                file.DrainPending(ref _scratch, ref length);
+                // A failed append can leave a torn frame that hides every later one; the next commit rebuilds the file from the open blocks.
+                _stream?.Dispose();
+                _stream = null;
+                _rewriteNeeded = true;
+                throw;
             }
-            if (length == 0)
-            {
-                return;
-            }
-            var stream = _stream ??= new FileStream(_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite, bufferSize: 1);
-            stream.Write(_scratch, 0, length);
-            JournalSync.Flush(stream);
         }
     }
 
@@ -150,12 +185,13 @@ internal sealed class SlotJournal : IDisposable
         _stream?.Dispose();
         _stream = null;
         var tmp = _path + ".tmp";
+        var covered = new int[_files.Count];
         using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 1))
         {
             var length = 0;
-            foreach (var file in _files)
+            for (var i = 0; i < _files.Count; i++)
             {
-                file.EmitOpenFrames(ref _scratch, ref length);
+                covered[i] = _files[i].EmitOpenFrames(ref _scratch, ref length);
                 if (length >= 1 << 20)
                 {
                     fs.Write(_scratch, 0, length);
@@ -172,9 +208,15 @@ internal sealed class SlotJournal : IDisposable
                 }
             }
             fs.Write(_scratch, 0, length);
-            JournalSync.Flush(fs);
+            FaultBeforeSyncForTests?.Invoke();
+            // The renamed file replaces the only copy of the open blocks, so it gets the full barrier (F_FULLFSYNC on macOS).
+            fs.Flush(flushToDisk: true);
         }
         File.Move(tmp, _path, overwrite: true);
+        for (var i = 0; i < _files.Count; i++)
+        {
+            _files[i].DropPending(covered[i]);
+        }
     }
 
     internal static void EnsureCapacity(ref byte[] buffer, int used, int extra)
@@ -220,7 +262,7 @@ internal sealed class SlotJournal : IDisposable
             {
                 _recovered[hash] = list = new List<RecoveredFrame>();
             }
-            list.Add(new RecoveredFrame(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(pos + 8)), pos + 18, pos, end + 4 - pos));
+            list.Add(new RecoveredFrame(BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(pos + 8)), pos + 18, bodyLength, pos, end + 4 - pos));
             pos = end + 4;
         }
         _recoveredBytes = bytes;

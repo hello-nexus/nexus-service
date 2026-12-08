@@ -8,7 +8,11 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Monitoring.History.Binary;
 
-/// <summary>Legacy RingFile to segmented directory migration and the crash states between its steps.</summary>
+[CollectionDefinition("SlotFilesMoveState", DisableParallelization = true)]
+public sealed class SlotFilesMoveStateCollection;
+
+/// <summary>Legacy RingFile to segmented directory migration and the crash states between its steps. Serial: SlotFiles keeps process-wide rename-retry state.</summary>
+[Collection("SlotFilesMoveState")]
 public class SlotFilesMigrationTests : IDisposable
 {
     private const string Layout = "qifh";
@@ -21,6 +25,7 @@ public class SlotFilesMigrationTests : IDisposable
 
     public SlotFilesMigrationTests()
     {
+        SlotFiles.ResetMoveRefusedForTests();
         _root = Path.Combine(Path.GetTempPath(), "nexus-slotmig-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_root);
         _ring = Path.Combine(_root, "series.ring");
@@ -28,6 +33,7 @@ public class SlotFilesMigrationTests : IDisposable
 
     public void Dispose()
     {
+        SlotFiles.ResetMoveRefusedForTests();
         try { Directory.Delete(_root, recursive: true); } catch { }
     }
 
@@ -295,51 +301,78 @@ public class SlotFilesMigrationTests : IDisposable
     }
 
     [Fact]
-    public void ReadySegmentedDir_WithStaleLegacyRing_NeverServesTheRing()
+    public void MigratedDirectory_HasNoPerFileJournal()
+    {
+        BuildLegacy(capacity: 300, from: 0, toExclusive: 250);
+
+        OpenSeg().Dispose();
+
+        Assert.False(File.Exists(Path.Combine(Hist, "journal")));
+    }
+
+    [Fact]
+    public void OpeningUnderAStoreJournal_DeletesAStrayPerFileJournal()
     {
         BuildLegacy(capacity: 300, from: 0, toExclusive: 250);
         OpenSeg().Dispose();
-        BuildLegacy(capacity: 300, from: 0, toExclusive: 10);
+        File.WriteAllBytes(Path.Combine(Hist, "journal"), Array.Empty<byte>());
+
+        using var context = new SlotStoreContext(_root, 1 << 20);
+        using var seg = SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp, context);
+
+        Assert.False(File.Exists(Path.Combine(Hist, "journal")));
+    }
+
+    [Fact]
+    public void ReadySegmentedDir_WithStaleLegacyRing_NeverServesTheRing()
+    {
         if (OperatingSystem.IsWindows())
         {
             return;
         }
-        var mode = File.GetUnixFileMode(Hist);
-        File.SetUnixFileMode(Hist, UnixFileMode.None);
+        BuildLegacy(capacity: 300, from: 0, toExclusive: 250);
+        OpenSeg().Dispose();
+        BuildLegacy(capacity: 300, from: 0, toExclusive: 10);
+        // The ready marker stays readable and the stale ring cannot be deleted (read-only parent), so the only thing keeping it
+        // from being served is the guard once the segmented open fails: LoadIndex cannot read the index file.
+        Assert.True(File.Exists(Path.Combine(Hist, SlotFiles.ReadyMarker)));
+        var segment = Directory.EnumerateFiles(Hist, "*.idx").First();
+        var mode = File.GetUnixFileMode(segment);
+        var rootMode = File.GetUnixFileMode(_root);
+        File.SetUnixFileMode(segment, UnixFileMode.None);
+        File.SetUnixFileMode(_root, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        ISlotFile? served = null;
+        Exception? thrown;
         try
         {
-            Assert.ThrowsAny<Exception>(() =>
-            {
-                using var f = SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp);
-                Assert.IsNotType<RingFile>(f);
-            });
+            thrown = Record.Exception(() => served = SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp));
         }
         finally
         {
-            File.SetUnixFileMode(Hist, mode);
+            File.SetUnixFileMode(_root, rootMode);
+            File.SetUnixFileMode(segment, mode);
+            served?.Dispose();
         }
+
+        Assert.IsNotType<RingFile>(served);
+        Assert.NotNull(thrown);
+        Assert.True(thrown is IOException or UnauthorizedAccessException, thrown?.ToString());
     }
 
     [Fact]
     public void ExhaustedMoveRetries_SkipRetriesForLaterRings()
     {
         SlotFiles.ResetMoveRefusedForTests();
-        try
-        {
-            BuildLegacy(capacity: 300, from: 0, toExclusive: 50);
-            File.WriteAllText(Hist, "x");
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp).Dispose();
-            var first = sw.Elapsed;
-            sw.Restart();
-            SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp).Dispose();
-            Assert.True(first >= TimeSpan.FromMilliseconds(500));
-            Assert.True(sw.Elapsed < first / 2);
-        }
-        finally
-        {
-            SlotFiles.ResetMoveRefusedForTests();
-        }
+        BuildLegacy(capacity: 300, from: 0, toExclusive: 50);
+        File.WriteAllText(Hist, "x");
+
+        SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp).Dispose();
+        var firstRing = SlotFiles.MoveAttemptsMadeForTests;
+        SlotFiles.Open(_ring, BodyLength, Layout, KeysPerBlock, BlocksPerFile, RingFile.UnwrittenStamp).Dispose();
+        var secondRing = SlotFiles.MoveAttemptsMadeForTests - firstRing;
+
+        Assert.True(firstRing > 1);
+        Assert.Equal(1, secondRing);
     }
 
     private static byte[] Read(ISlotFile f, long key)

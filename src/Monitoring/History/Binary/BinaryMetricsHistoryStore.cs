@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Monitoring.Events.Binary;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Monitoring.History.Binary;
 
@@ -189,14 +190,27 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
             return;
         }
 
+        Exception? failure = null;
         try
         {
             AppendLocked(samples, pruneCutoffSec);
         }
+        catch (Exception e)
+        {
+            failure = e;
+            throw;
+        }
         finally
         {
-            // One fsync covers every file's flush above.
-            _slotContext.Journal.Commit();
+            // One fsync covers every file's flush above; a failure here must not replace the exception already propagating.
+            try
+            {
+                _slotContext.Journal.Commit();
+            }
+            catch (Exception commitFailure) when (failure is not null)
+            {
+                ServiceLog.Warn($"[metrics-history] journal commit failed after an append error: {commitFailure.Message}");
+            }
         }
     }
 
@@ -533,6 +547,15 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
     // bucket.
     public IReadOnlyList<TemperatureBucketRow> QueryTemperatureBuckets(long fromUtcMs, long toUtcMs) =>
         _tempBuckets.Query(fromUtcMs / 1000, toUtcMs / 1000);
+
+    public IReadOnlyList<(string Id, string Name)> RegisteredGpus() => _gpus.RegisteredEntities();
+
+    public IReadOnlyList<(string Id, string Name)> RegisteredFans() => _fans.RegisteredEntities();
+
+    public IReadOnlyList<(string Id, string Name)> RegisteredComponentTemps() => _tempComponents.RegisteredEntities();
+
+    public void VisitTemperatureBuckets(long fromUtcMs, long toUtcMs, ITemperatureBucketSink sink) =>
+        _tempBuckets.Visit(fromUtcMs / 1000, toUtcMs / 1000, sink);
 
     // Resets every ring/segment store this class owns; screen time and fps
     // session history are separate stores under separate directories and are
