@@ -427,12 +427,14 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         HardwareSensor? found = null;
         if (!string.IsNullOrEmpty(reference.Id))
         {
+            // A peripheral id is unique and stable, so a rule stored under a retired sensor name still resolves and its name is healed.
+            var idOnly = reference.Id.StartsWith(PeripheralBatteryStore.IdPrefix, StringComparison.Ordinal);
             for (var i = 0; i < list.Count; i++)
             {
                 var s = list[i];
                 if (s.Id == reference.Id
                     && string.Equals(s.Type, reference.Type, StringComparison.OrdinalIgnoreCase)
-                    && (string.IsNullOrEmpty(reference.Name) || NameMatches(s, reference.Name, fanHeaderNames)))
+                    && (idOnly || string.IsNullOrEmpty(reference.Name) || NameMatches(s, reference.Name, fanHeaderNames)))
                 {
                     found = s;
                     // A rule stored under a Cooling name goes back to the hardware name.

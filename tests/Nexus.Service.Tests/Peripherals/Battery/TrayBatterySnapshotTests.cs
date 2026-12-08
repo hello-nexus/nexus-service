@@ -236,6 +236,44 @@ public class TrayBatteryPublisherTests
     }
 
     [Fact]
+    public async Task An_exact_xbox_reading_change_from_90_to_100_reaches_the_tooltip()
+    {
+        var store = new PeripheralBatteryStore();
+        var ingest = new XboxBatteryIngest(store, () => true, BatteryTestLog.Create(out _));
+        var tips = new List<string>();
+        var sent = Signal();
+        var publisher = new TrayBatteryPublisher(
+            () => TrayBatterySnapshot.Build(store.Readings(), enabled: true),
+            p =>
+            {
+                lock (tips)
+                {
+                    tips.Add(TrayBatterySnapshot.Tooltip(p.Rows));
+                }
+                sent.TrySetResult();
+                return Task.CompletedTask;
+            });
+        store.Changed += () => publisher.Signal();
+        static XboxBatterySnapshotPayload Snapshot(int percent)
+        {
+            var payload = new XboxBatterySnapshotPayload();
+            payload.Controllers.Add(new XboxBatteryEntry { Id = "abcd", Name = "Xbox Wireless Controller", Percent = percent, Level = -1 });
+            return payload;
+        }
+
+        ingest.Apply(Snapshot(90));
+        await Within(sent.Task);
+        sent = Signal();
+        ingest.Apply(Snapshot(100));
+        await Within(sent.Task);
+
+        lock (tips)
+        {
+            Assert.Equal(new[] { "Nexus\nXbox Wireless Controller  90%", "Nexus\nXbox Wireless Controller  100%" }, tips);
+        }
+    }
+
+    [Fact]
     public async Task A_signal_during_the_build_is_not_lost()
     {
         var probe = new Probe();

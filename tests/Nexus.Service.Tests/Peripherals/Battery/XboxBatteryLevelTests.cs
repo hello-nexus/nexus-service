@@ -56,7 +56,7 @@ public class XboxBatteryLevelTests
         payload.Controllers.Add(new XboxBatteryEntry { Id = "ab12cd34", Name = "Xbox Wireless Controller", Percent = 20, Level = 0 });
         ingest.Apply(payload);
 
-        var sensor = store.Components().Single().Sensors.Single(s => s.Name == "Level");
+        var sensor = store.Components().Single().Sensors.Single(s => s.Name == "Charge Level");
         Assert.Equal("Critical", sensor.Formatted);
         Assert.Equal(20f, sensor.Value);
         Assert.True(sensor.Coarse);
@@ -72,7 +72,7 @@ public class XboxBatteryLevelTests
         {
             var store = new PeripheralBatteryStore();
             store.Update(PeripheralBatteryStore.SourceXbox, "xbox-ab", "Xbox", percent: 55f, level: "Low");
-            Assert.Equal("Niedrig", store.Components().Single().Sensors.Single(s => s.Name == "Level").Formatted);
+            Assert.Equal("Niedrig", store.Components().Single().Sensors.Single(s => s.Name == "Charge Level").Formatted);
         }
         finally
         {
@@ -95,7 +95,7 @@ public class XboxBatteryLevelTests
     {
         var store = new PeripheralBatteryStore();
         store.Update(PeripheralBatteryStore.SourceLogitech, "k", "Mouse", percent: 63f);
-        var sensor = store.Components().Single().Sensors.Single(s => s.Name == "Level");
+        var sensor = store.Components().Single().Sensors.Single(s => s.Name == "Charge Level");
         Assert.Equal("63%", sensor.Formatted);
         Assert.Null(sensor.Coarse);
     }
@@ -161,6 +161,6 @@ public class XboxBatteryLevelTests
         Assert.Contains("source=bluetooth-container", lines[0]);
         Assert.Contains("bluetoothBattery=63", lines[0]);
         Assert.Contains(@"bluetoothNode=BTHLE\DEV_********2233\7&1", lines[0]);
-        Assert.Equal("63%", store.Components().Single().Sensors.Single(s => s.Name == "Level").Formatted);
+        Assert.Equal("63%", store.Components().Single().Sensors.Single(s => s.Name == "Charge Level").Formatted);
     }
 }
