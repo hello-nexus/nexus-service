@@ -55,7 +55,7 @@ public static class DiagnosticsHealthRoutes
     // Backstop: TierWidthMinutesFor already keeps each series under this cap up to the widest retention choice.
     internal const int MaxPointsPerSeries = 600;
 
-    // A year of flapping components can produce tens of thousands of episodes; the newest ones are what the UI lists.
+    // A year of flapping components can produce tens of thousands of episodes; each component keeps its newest ones, which is what the UI draws.
     internal const int MaxEpisodes = 500;
 
     public static void MapDiagnosticsHealthEndpoints(this WebApplication app)
@@ -744,7 +744,7 @@ public sealed record TemperatureHistoryResponse
     public int RetentionDays { get; init; } = Nexus.Service.Diagnostics.Temperature.TemperatureInsights.RetentionDays;
     public IReadOnlyList<TemperatureSeriesWire> Series { get; init; } = Array.Empty<TemperatureSeriesWire>();
     public IReadOnlyList<TemperatureEpisode> Episodes { get; init; } = Array.Empty<TemperatureEpisode>();
-    /// <summary>Episodes detected in the window; Episodes keeps only the newest ones when this is larger.</summary>
+    /// <summary>Episodes detected in the window; Episodes keeps only each component's newest ones when this is larger.</summary>
     public int EpisodeTotal { get; init; }
 }
 

@@ -68,14 +68,17 @@ public interface IMetricsHistoryStore : IDisposable
     /// rollup - see QueryTemperatureBuckets.</summary>
     IReadOnlyList<TemperatureBucketRow> QueryTemperatureBuckets(long fromUtcMs, long toUtcMs);
 
-    /// <summary>Every GPU the store has ever registered (id, name), read from its entity registry so discovery never scans history. Empty by default.</summary>
-    IReadOnlyList<(string Id, string Name)> RegisteredGpus() => Array.Empty<(string, string)>();
+    /// <summary>True when the scalar series holds any sample inside retention; decided from the block index, never a scan.</summary>
+    bool HasScalarData() => false;
 
-    /// <summary>Every fan the store has ever registered (id, name).</summary>
-    IReadOnlyList<(string Id, string Name)> RegisteredFans() => Array.Empty<(string, string)>();
+    /// <summary>Registered GPUs (id, name) that still hold data inside retention, decided from each ring's block index so discovery never scans history. The name is the first one registered; a gpu id lists both its load and temp fields. Empty by default.</summary>
+    IReadOnlyList<(string Id, string Name)> GpusWithData() => Array.Empty<(string, string)>();
 
-    /// <summary>Every storage/ram temperature component the store has ever registered (id, name).</summary>
-    IReadOnlyList<(string Id, string Name)> RegisteredComponentTemps() => Array.Empty<(string, string)>();
+    /// <summary>Registered fans (id, name) that still hold data inside retention.</summary>
+    IReadOnlyList<(string Id, string Name)> FansWithData() => Array.Empty<(string, string)>();
+
+    /// <summary>Registered storage/ram temperature components (id, name) that still hold data inside retention.</summary>
+    IReadOnlyList<(string Id, string Name)> ComponentTempsWithData() => Array.Empty<(string, string)>();
 
     /// <summary>Streams the same buckets as QueryTemperatureBuckets one component at a time, each in bucket order, without materializing a row object per bucket. The default adapts QueryTemperatureBuckets; the binary store overrides it.</summary>
     void VisitTemperatureBuckets(long fromUtcMs, long toUtcMs, ITemperatureBucketSink sink) =>

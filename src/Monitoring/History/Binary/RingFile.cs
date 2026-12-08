@@ -357,6 +357,9 @@ internal sealed unsafe class RingFile : ISlotFile
         _accessor.Flush();
     }
 
+    /// <summary>The legacy ring has no index to consult, so it always reports data.</summary>
+    public bool HasData() => true;
+
     public System.Collections.Generic.List<(long Key, ArraySegment<byte> Body)> Enumerate(long fromKey, long toKey) =>
         RingFileScan.EnumerateRing(this, fromKey, toKey);
 

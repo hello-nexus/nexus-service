@@ -187,4 +187,87 @@ public class TemperatureRouteResponseTests
         var oldestKept = DateTimeOffset.FromUnixTimeMilliseconds(T0Ms + (cycles - DiagnosticsHealthRoutes.MaxEpisodes) * 3 * BucketMs).UtcDateTime;
         Assert.Equal(oldestKept, response.Episodes[0].StartUtc);
     }
+
+    [Fact]
+    public void BuildTemperatureResponse_CapsEpisodesPerComponentSoAFlappingOneDoesNotHideTheOthers()
+    {
+        var rows = new List<TemperatureBucketRow>();
+        // The quiet gpu has three old episodes; the cpu flaps well past the cap afterwards.
+        for (var c = 0; c < 3; c++)
+        {
+            rows.Add(new TemperatureBucketRow("gpu:0", "gpu", "GPU", T0Ms + (c * 3 + 0) * BucketMs, 95, 99, 10));
+            rows.Add(new TemperatureBucketRow("gpu:0", "gpu", "GPU", T0Ms + (c * 3 + 1) * BucketMs, 95, 99, 10));
+            rows.Add(new TemperatureBucketRow("gpu:0", "gpu", "GPU", T0Ms + (c * 3 + 2) * BucketMs, 40, 45, 10));
+        }
+        const int cpuCycles = DiagnosticsHealthRoutes.MaxEpisodes + 50;
+        for (var c = 0; c < cpuCycles; c++)
+        {
+            var b = 100 + c * 3;
+            rows.Add(new TemperatureBucketRow("cpu", "cpu", "CPU", T0Ms + b * BucketMs, 95, 99, 10));
+            rows.Add(new TemperatureBucketRow("cpu", "cpu", "CPU", T0Ms + (b + 1) * BucketMs, 95, 99, 10));
+            rows.Add(new TemperatureBucketRow("cpu", "cpu", "CPU", T0Ms + (b + 2) * BucketMs, 40, 45, 10));
+        }
+
+        var response = DiagnosticsHealthRoutes.BuildTemperatureResponse(rows, tierWidthMinutes: 1440);
+
+        Assert.Equal(cpuCycles + 3, response.EpisodeTotal);
+        Assert.Equal(3, response.Episodes.Count(e => e.ComponentId == "gpu:0"));
+        Assert.Equal(DiagnosticsHealthRoutes.MaxEpisodes, response.Episodes.Count(e => e.ComponentId == "cpu"));
+        Assert.Equal(response.Episodes.OrderBy(e => e.StartUtc).ToList(), response.Episodes);
+    }
+
+    [Fact]
+    public void BuildTemperatureResponse_AGapInsideAHotStretchSplitsItIntoTwoEpisodes()
+    {
+        var rows = new List<TemperatureBucketRow>
+        {
+            new("cpu", "cpu", "CPU", T0Ms + 0 * BucketMs, 95, 99, 10),
+            new("cpu", "cpu", "CPU", T0Ms + 1 * BucketMs, 95, 99, 10),
+            new("cpu", "cpu", "CPU", T0Ms + 3 * BucketMs, 95, 99, 10),
+            new("cpu", "cpu", "CPU", T0Ms + 4 * BucketMs, 95, 99, 10),
+        };
+
+        var response = DiagnosticsHealthRoutes.BuildTemperatureResponse(rows, tierWidthMinutes: 5);
+
+        Assert.Equal(2, response.EpisodeTotal);
+        Assert.Equal(2, response.Episodes.Count);
+        Assert.Equal(T0Ms + 3 * BucketMs, new DateTimeOffset(response.Episodes[1].StartUtc).ToUnixTimeMilliseconds());
+    }
+
+    [Fact]
+    public void BuildTemperatureResponse_TwoComponentsStartingTogetherKeepBothEpisodesInAStableOrder()
+    {
+        var rows = new List<TemperatureBucketRow>();
+        foreach (var (id, kind) in new[] { ("cpu", "cpu"), ("gpu:0", "gpu") })
+        {
+            rows.Add(new TemperatureBucketRow(id, kind, id, T0Ms, 95, 99, 10));
+            rows.Add(new TemperatureBucketRow(id, kind, id, T0Ms + BucketMs, 95, 99, 10));
+        }
+
+        var first = DiagnosticsHealthRoutes.BuildTemperatureResponse(rows, tierWidthMinutes: 5);
+        var second = DiagnosticsHealthRoutes.BuildTemperatureResponse(rows, tierWidthMinutes: 5);
+
+        Assert.Equal(2, first.Episodes.Count);
+        Assert.Equal(first.Episodes[0].StartUtc, first.Episodes[1].StartUtc);
+        Assert.Equal(new[] { "cpu", "gpu:0" }, first.Episodes.Select(e => e.ComponentId).OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(first.Episodes, second.Episodes);
+    }
+
+    [Fact]
+    public void BuildTemperatureResponse_AnEpisodeCrossingATierWidthBoundaryKeepsItsNativeBucketBounds()
+    {
+        // Tier width 60 min = 12 native buckets; the episode spans buckets 10..13, across the boundary at 12.
+        var rows = SeriesOf(24);
+        for (var i = 10; i <= 13; i++)
+        {
+            rows[i] = rows[i] with { AvgC = 95, MaxC = 99 };
+        }
+
+        var response = DiagnosticsHealthRoutes.BuildTemperatureResponse(rows, tierWidthMinutes: 60);
+
+        var episode = Assert.Single(response.Episodes);
+        Assert.Equal(T0Ms + 10 * BucketMs, new DateTimeOffset(episode.StartUtc).ToUnixTimeMilliseconds());
+        Assert.Equal(T0Ms + 14 * BucketMs, new DateTimeOffset(episode.EndUtc).ToUnixTimeMilliseconds());
+        Assert.Equal(2, Assert.Single(response.Series).Points.Count);
+    }
 }

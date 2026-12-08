@@ -47,6 +47,7 @@ internal sealed class SlotJournal : IDisposable
     private byte[] _scratch = new byte[64 * 1024];
     private FileStream? _stream;
     private volatile bool _rewriteNeeded;
+    private bool _commitFailed;
     private bool _disposed;
 
     private readonly record struct RecoveredFrame(long Key, int BodyOffset, int BodyLength, int FrameOffset, int FrameLength);
@@ -147,6 +148,7 @@ internal sealed class SlotJournal : IDisposable
                     // Cleared first so a seal racing the rewrite re-requests one; a failure sets it again below.
                     _rewriteNeeded = false;
                     Rewrite();
+                    _commitFailed = false;
                     return;
                 }
                 var length = 0;
@@ -167,13 +169,19 @@ internal sealed class SlotJournal : IDisposable
                 {
                     _files[i].DropPending(covered[i]);
                 }
+                _commitFailed = false;
             }
             catch
             {
-                // A failed append can leave a torn frame that hides every later one; the next commit rebuilds the file from the open blocks.
+                // A failed append can leave a torn frame that hides every later one; the next commit rebuilds the file from the open blocks, so the queues are redundant and dropped to stay bounded while commits keep failing.
                 _stream?.Dispose();
                 _stream = null;
                 _rewriteNeeded = true;
+                _commitFailed = true;
+                for (var i = 0; i < _files.Count; i++)
+                {
+                    _files[i].DropPending(int.MaxValue);
+                }
                 throw;
             }
         }
@@ -291,8 +299,11 @@ internal sealed class SlotJournal : IDisposable
     {
         lock (_gate)
         {
-            // Files detach as the store disposes them, so a rewrite now would empty the journal; the owner commits before disposing.
-            _rewriteNeeded = false;
+            // Detached files must not trigger a rewrite that empties the journal; a failed commit with files still attached keeps its rewrite, since an append would land behind a torn frame.
+            if (!_commitFailed || _files.Count == 0)
+            {
+                _rewriteNeeded = false;
+            }
         }
         Commit();
         lock (_gate)

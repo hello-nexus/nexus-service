@@ -481,6 +481,94 @@ public class SegmentedSlotFileTests : IDisposable
     }
 
     [Fact]
+    public void RepeatedFailedCommits_KeepThePendingQueueBounded_AndTheFirstSuccessPersistsEverything()
+    {
+        var live = Path.Combine(_root, "live");
+        using var ctx = new SlotStoreContext(live, 1 << 20);
+        using var f = OpenShared(ctx, live, "a");
+        ctx.Journal.FaultBeforeSyncForTests = () => throw new IOException("disk full");
+        const int Rounds = 40;
+        const int PerRound = 10;
+
+        for (var i = 0; i < Rounds; i++)
+        {
+            WriteRange(f, i * PerRound, (i + 1) * PerRound);
+            Assert.Throws<IOException>(() => ctx.Journal.Commit());
+            Assert.Equal(0, f.PendingBytesForTests);
+        }
+
+        ctx.Journal.FaultBeforeSyncForTests = null;
+        ctx.Journal.Commit();
+        var copy = CopyTree(live, "crashed");
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        using var again = OpenShared(ctx2, copy, "a");
+        AssertRange(again, 0, Rounds * PerRound);
+    }
+
+    [Fact]
+    public void DisposeAfterAFailedCommitThatLeftATornFrame_RewritesSoNothingIsLost()
+    {
+        var live = Path.Combine(_root, "live");
+        string copy;
+        using (var ctx = new SlotStoreContext(live, 1 << 20))
+        {
+            using var f = OpenShared(ctx, live, "a");
+            WriteRange(f, 0, 10);
+            ctx.Journal.Commit();
+            WriteRange(f, 10, 20);
+            ctx.Journal.FaultBeforeSyncForTests = () => throw new IOException("torn");
+            Assert.Throws<IOException>(() => ctx.Journal.Commit());
+            ctx.Journal.FaultBeforeSyncForTests = null;
+            using (var torn = new FileStream(Path.Combine(live, SlotJournal.FileName), FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+            {
+                torn.Write(new byte[] { 1, 2, 3, 4, 5, 6, 7 });
+            }
+            WriteRange(f, 20, 30);
+
+            ctx.Journal.Dispose();
+            copy = CopyTree(live, "crashed");
+        }
+
+        using var ctx2 = new SlotStoreContext(copy, 1 << 20);
+        using var again = OpenShared(ctx2, copy, "a");
+        AssertRange(again, 0, 30);
+    }
+
+    [Fact]
+    public void HasData_FollowsTheOpenBlocksSealedBlocksAndClear()
+    {
+        using var f = Open();
+        Assert.False(f.HasData());
+
+        WriteRange(f, 5, 8);
+        Assert.True(f.HasData());
+        f.Flush();
+        f.PruneFloorSec = 1_000_000;
+        Assert.False(f.HasData());
+
+        f.PruneFloorSec = RingFile.UnwrittenStamp;
+        WriteRange(f, KeysPerBlock * 3, KeysPerBlock * 3 + 5);
+        f.Flush();
+        Assert.True(f.HasData());
+        f.Clear();
+        Assert.False(f.HasData());
+    }
+
+    [Fact]
+    public void Clear_OnADisposedFile_ThrowsBeforeTouchingDisk()
+    {
+        var f = Open();
+        WriteRange(f, 0, KeysPerBlock + 5);
+        f.Flush();
+        f.Dispose();
+        var before = Directory.GetFiles(_dir).Length;
+
+        Assert.Throws<ObjectDisposedException>(() => f.Clear());
+
+        Assert.Equal(before, Directory.GetFiles(_dir).Length);
+    }
+
+    [Fact]
     public void CrashBetweenASealAndTheRewrite_ReplaysIntoTheSealedBlockWithoutChangingValues()
     {
         var live = Path.Combine(_root, "live");

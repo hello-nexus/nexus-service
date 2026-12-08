@@ -10,7 +10,7 @@ namespace Nexus.Service.Routes;
 /// Folds streamed temperature buckets into the /diagnostics/temperatures response in one pass:
 /// each native bucket feeds the episode detector and the tier-width merge directly, so no
 /// per-bucket row objects or global sorts exist. Episodes stay exact on native buckets; the
-/// list keeps only the newest maxEpisodes and EpisodeTotal reports how many were detected.
+/// list keeps the newest maxEpisodes of each component and EpisodeTotal reports how many were detected.
 /// </summary>
 internal sealed class TemperatureResponseBuilder : ITemperatureBucketSink
 {
@@ -20,6 +20,7 @@ internal sealed class TemperatureResponseBuilder : ITemperatureBucketSink
     private readonly TemperatureInsights.EpisodeDetector _detector;
     private readonly List<TemperatureSeriesWire> _series = new();
     private readonly PriorityQueue<TemperatureEpisode, (DateTime Start, long Seq)> _newest = new();
+    private readonly List<(TemperatureEpisode Episode, (DateTime Start, long Seq) Key)> _kept = new();
     private long _episodeSeq;
 
     private string _id = "";
@@ -91,6 +92,10 @@ internal sealed class TemperatureResponseBuilder : ITemperatureBucketSink
     public void EndComponent()
     {
         _detector.End();
+        while (_newest.TryDequeue(out var e, out var key))
+        {
+            _kept.Add((e, key));
+        }
         if (_hasChunk)
         {
             FlushChunk();
@@ -113,12 +118,7 @@ internal sealed class TemperatureResponseBuilder : ITemperatureBucketSink
 
     public TemperatureHistoryResponse Build()
     {
-        var episodes = new List<(TemperatureEpisode Episode, (DateTime Start, long Seq) Key)>(_newest.Count);
-        while (_newest.TryDequeue(out var e, out var key))
-        {
-            episodes.Add((e, key));
-        }
-        // Dequeued oldest first, so the list is already ascending by start then detection order.
+        var episodes = _kept.OrderBy(x => x.Key).ToList();
         return new TemperatureHistoryResponse
         {
             Supported = true,

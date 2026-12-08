@@ -124,24 +124,25 @@ public sealed class MonitoringSensorHistoryReader
         return result;
     }
 
-    /// <summary>The fixed scalar ids plus every gpu/fan/component id the store has registered. Read from the stores' entity registries, so it never scans history; a registered id with no data in a window still queries to an empty series.</summary>
+    /// <summary>The fixed scalar ids (only once the scalar series holds data) plus every gpu/fan/component id whose ring still holds data inside retention. Decided from block indexes, so it never scans history; an id may still query to an empty series for a narrow window or a field never read.</summary>
     public IReadOnlyList<string> KnownSensorIds()
     {
-        var ids = new List<string>
+        var ids = new List<string>();
+        if (_store.HasScalarData())
         {
-            "cpu.temp", "cpu.load", "mem.load", "net.in", "net.out", "disk.read", "disk.write",
-        };
-        foreach (var (id, _) in _store.RegisteredGpus().OrderBy(e => e.Id, StringComparer.Ordinal))
+            ids.AddRange(["cpu.temp", "cpu.load", "mem.load", "net.in", "net.out", "disk.read", "disk.write"]);
+        }
+        foreach (var (id, _) in _store.GpusWithData().OrderBy(e => e.Id, StringComparer.Ordinal))
         {
             ids.Add($"gpu.{id}.load");
             ids.Add($"gpu.{id}.temp");
         }
-        foreach (var (id, _) in _store.RegisteredFans().OrderBy(e => e.Id, StringComparer.Ordinal))
+        foreach (var (id, _) in _store.FansWithData().OrderBy(e => e.Id, StringComparer.Ordinal))
         {
             ids.Add($"fan.{id}.rpm");
             ids.Add($"fan.{id}.duty");
         }
-        foreach (var (id, _) in _store.RegisteredComponentTemps().OrderBy(e => e.Id, StringComparer.Ordinal))
+        foreach (var (id, _) in _store.ComponentTempsWithData().OrderBy(e => e.Id, StringComparer.Ordinal))
         {
             ids.Add($"temp.{id}");
         }
@@ -316,11 +317,11 @@ public sealed class MonitoringSensorHistoryReader
         return new SeriesData(name, "C", points);
     }
 
-    private string? DiscoverGpuName(string gpuId) => RegisteredName(_store.RegisteredGpus(), gpuId);
+    private string? DiscoverGpuName(string gpuId) => RegisteredName(_store.GpusWithData(), gpuId);
 
-    private string? DiscoverFanName(string fanId) => RegisteredName(_store.RegisteredFans(), fanId);
+    private string? DiscoverFanName(string fanId) => RegisteredName(_store.FansWithData(), fanId);
 
-    private string? DiscoverComponentName(string componentId) => RegisteredName(_store.RegisteredComponentTemps(), componentId);
+    private string? DiscoverComponentName(string componentId) => RegisteredName(_store.ComponentTempsWithData(), componentId);
 
     private static string? RegisteredName(IReadOnlyList<(string Id, string Name)> entries, string id)
     {

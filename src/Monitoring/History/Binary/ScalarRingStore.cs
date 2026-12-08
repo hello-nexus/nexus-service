@@ -240,5 +240,7 @@ internal sealed class ScalarRingStore : IDisposable
         }
     }
 
+    public bool HasData() => _ring.HasData();
+
     public void Dispose() => _ring.Dispose();
 }

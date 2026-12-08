@@ -329,9 +329,21 @@ internal sealed class TempComponentRingStore : IDisposable
         return _secondRings.Length + _minuteRings.Length;
     }
 
-    /// <summary>Every registered component (id, name) in ring-index order; no ring is read.</summary>
-    public IReadOnlyList<(string Id, string Name)> RegisteredEntities() =>
-        _registry.Entries.Select(e => (e.Id, e.Name)).ToList();
+    /// <summary>Registered components (id, name) in ring-index order whose raw ring still holds data; consults each ring's block index, never its slots. The name is the first one registered.</summary>
+    public IReadOnlyList<(string Id, string Name)> EntitiesWithData()
+    {
+        var rings = Volatile.Read(ref _secondRings);
+        var entries = _registry.Entries;
+        var result = new List<(string Id, string Name)>();
+        for (var i = 0; i < Math.Min(entries.Count, rings.Length); i++)
+        {
+            if (rings[i].HasData())
+            {
+                result.Add((entries[i].Id, entries[i].Name));
+            }
+        }
+        return result;
+    }
 
     public void Dispose()
     {

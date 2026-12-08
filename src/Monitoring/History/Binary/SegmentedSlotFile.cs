@@ -22,6 +22,9 @@ internal interface ISlotFile : IDisposable
     void Flush();
 
     void Clear();
+
+    /// <summary>True when any slot at or above the prune floor may exist; decided from the block index and open blocks, never by scanning slots.</summary>
+    bool HasData();
 }
 
 /// <summary>
@@ -147,6 +150,42 @@ internal sealed class SegmentedSlotFile : ISlotFile
         if (key >= _pruneFloorSec)
         {
             Put(key, body);
+        }
+    }
+
+    public bool HasData()
+    {
+        lock (_gate)
+        {
+            foreach (var start in _index.Keys)
+            {
+                if (start + _keysPerBlock > _pruneFloorSec)
+                {
+                    return true;
+                }
+            }
+            foreach (var (start, block) in _open)
+            {
+                for (var i = 0; i < _keysPerBlock; i++)
+                {
+                    if (block.Present[i] && start + i >= _pruneFloorSec)
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+    }
+
+    internal int PendingBytesForTests
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _pendingLength;
+            }
         }
     }
 
@@ -437,6 +476,10 @@ internal sealed class SegmentedSlotFile : ISlotFile
 
     public void Clear()
     {
+        lock (_gate)
+        {
+            ThrowIfDisposed();
+        }
         if (_ownsContext)
         {
             // Closes and deletes the file's own journal before the sweep below, which would otherwise delete it while open.

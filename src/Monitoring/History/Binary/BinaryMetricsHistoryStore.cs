@@ -548,11 +548,13 @@ public sealed class BinaryMetricsHistoryStore : IMetricsHistoryStore, IAppUsageH
     public IReadOnlyList<TemperatureBucketRow> QueryTemperatureBuckets(long fromUtcMs, long toUtcMs) =>
         _tempBuckets.Query(fromUtcMs / 1000, toUtcMs / 1000);
 
-    public IReadOnlyList<(string Id, string Name)> RegisteredGpus() => _gpus.RegisteredEntities();
+    public bool HasScalarData() => _scalars.HasData();
 
-    public IReadOnlyList<(string Id, string Name)> RegisteredFans() => _fans.RegisteredEntities();
+    public IReadOnlyList<(string Id, string Name)> GpusWithData() => _gpus.EntitiesWithData();
 
-    public IReadOnlyList<(string Id, string Name)> RegisteredComponentTemps() => _tempComponents.RegisteredEntities();
+    public IReadOnlyList<(string Id, string Name)> FansWithData() => _fans.EntitiesWithData();
+
+    public IReadOnlyList<(string Id, string Name)> ComponentTempsWithData() => _tempComponents.EntitiesWithData();
 
     public void VisitTemperatureBuckets(long fromUtcMs, long toUtcMs, ITemperatureBucketSink sink) =>
         _tempBuckets.Visit(fromUtcMs / 1000, toUtcMs / 1000, sink);

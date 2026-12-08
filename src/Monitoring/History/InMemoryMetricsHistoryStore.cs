@@ -131,7 +131,15 @@ public sealed class InMemoryMetricsHistoryStore : IMetricsHistoryStore, IPrivacy
         }
     }
 
-    public IReadOnlyList<(string Id, string Name)> RegisteredGpus()
+    public bool HasScalarData()
+    {
+        lock (_lock)
+        {
+            return _rows.Count > 0;
+        }
+    }
+
+    public IReadOnlyList<(string Id, string Name)> GpusWithData()
     {
         lock (_lock)
         {
@@ -139,7 +147,7 @@ public sealed class InMemoryMetricsHistoryStore : IMetricsHistoryStore, IPrivacy
         }
     }
 
-    public IReadOnlyList<(string Id, string Name)> RegisteredFans()
+    public IReadOnlyList<(string Id, string Name)> FansWithData()
     {
         lock (_lock)
         {
@@ -147,7 +155,7 @@ public sealed class InMemoryMetricsHistoryStore : IMetricsHistoryStore, IPrivacy
         }
     }
 
-    public IReadOnlyList<(string Id, string Name)> RegisteredComponentTemps()
+    public IReadOnlyList<(string Id, string Name)> ComponentTempsWithData()
     {
         lock (_lock)
         {

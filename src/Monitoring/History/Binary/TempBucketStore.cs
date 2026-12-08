@@ -130,7 +130,7 @@ internal sealed class TempBucketStore : IDisposable
         return rows;
     }
 
-    /// <summary>Streams every bucket Query would return, one registered key at a time in key order, decoding each straight from the ring's slot view.</summary>
+    /// <summary>Streams every bucket Query would return, one registered key at a time in registry order, decoding each straight from the ring's slot view.</summary>
     public void Visit(long fromSec, long toSec, ITemperatureBucketSink sink)
     {
         if (toSec < fromSec)
