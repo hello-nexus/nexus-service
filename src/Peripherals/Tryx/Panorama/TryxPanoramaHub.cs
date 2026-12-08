@@ -515,10 +515,19 @@ public sealed class TryxPanoramaHub : IDisposable
         => name.StartsWith("download_", StringComparison.Ordinal)
            && name.Length > 9 && char.IsAsciiDigit(name[9]);
 
+    // A built-in preset on screen holds the slideshow: it only moves on once a clip is picked. The one exception is
+    // the user turning the slideshow on while a preset shows, which starts the cycle on the next tick. Nothing else
+    // is stored: after a restart the saved current media says whether a preset is showing, and the kick is not.
+    private volatile bool _startFromPreset;
+
+    private bool PresetHoldsSlideshow => !State.CurrentMediaIsCustom && State.CurrentMedia.Length > 0 && !_startFromPreset;
+
     public void SetSlideshow(TryxSlideshowConfig config)
     {
+        var wasEnabled = _slideshow.Config.Enabled;
         _slideshow.Configure(config, State.CurrentMedia, ListCustomMedia(), NowMs());
         var applied = _slideshow.Config;
+        _startFromPreset = applied.Enabled && !wasEnabled && !State.CurrentMediaIsCustom;
         if (applied.Enabled && State.CurrentMediaIsCustom) QueueDuration(State.CurrentMedia);
         _configStore.Update(s =>
         {
@@ -1095,12 +1104,15 @@ public sealed class TryxPanoramaHub : IDisposable
     private void AdvanceSlideshowIfDue()
     {
         if (!State.ScreenEnabled || _lockDimmed || FadeActive || _split.Enabled || _playMode != TryxRkProtocol.PlayModeSingle) return;
+        if (PresetHoldsSlideshow) return;
         var next = _slideshow.Tick(ListCustomMedia, NowMs());
         if (next is null) return;
         if (!SelectCustomMedia(next))
         {
             ServiceLog.Warn($"[tryx] slideshow: select {next} failed");
+            return;
         }
+        _startFromPreset = false;
     }
 
     // Runs on the heartbeat under _txGate. Both areas are ticked first and their picks go out as one
@@ -1238,6 +1250,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 State.CurrentMedia = wallpaperMedia;
                 State.CurrentMediaIsCustom = false;
                 _lastPresetMedia = wallpaperMedia;
+                _startFromPreset = false;
                 _configStore.Update(s =>
                 {
                     s.Tryx.CurrentMedia = wallpaperMedia;
@@ -1986,6 +1999,7 @@ public sealed class TryxPanoramaHub : IDisposable
             if (!SendReliable(PresetFrame(deviceFileName, Wire(State.ScreenEnabled)))) return false;
             State.CurrentMedia = deviceFileName;
             State.CurrentMediaIsCustom = false;
+            _startFromPreset = false;
             _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = false; });
             _slideshow.Rearm(deviceFileName, NowMs());
         }
