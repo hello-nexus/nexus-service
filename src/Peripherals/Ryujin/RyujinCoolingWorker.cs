@@ -346,7 +346,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             bool uploadRan = false;
             if (wanted.UploadedSha != wanted.MediaSha)
             {
-                if (wanted.MediaSha == wanted.UploadFailedSha)
+                if (wanted.MediaSha == wanted.UploadFailedSha || _hub.Stopping)
                 {
                     return false;
                 }
@@ -443,6 +443,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
             bool uploaded = false;
             if (wanted.UploadedSha != wanted.MediaSha)
             {
+                if (_hub.Stopping)
+                {
+                    return false;
+                }
                 if (wanted.MediaSha == wanted.UploadFailedSha)
                 {
                     return _appliedMode == ModeImage && SelectMonitor(wanted);
@@ -527,11 +531,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private bool UploadMedia(string sha, CancellationToken ct)
     {
         _uploadDisplay = null;
-        if (_hub.Stopping)
-        {
-            // A White upload erases its slot before the first chunk, so none starts once the service is stopping.
-            return false;
-        }
         try
         {
             return UploadMediaCore(sha, ct);

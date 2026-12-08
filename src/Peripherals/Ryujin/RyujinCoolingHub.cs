@@ -141,17 +141,18 @@ public sealed class RyujinCoolingHub : IDisposable
 
     private bool _statusHeld;
 
+    private volatile bool _stopping;
+
+    /// <summary>Set by the service stop's hand-back so an upload holding <see cref="Io"/> ends within a read slice and the safe duty can be written.</summary>
+    internal bool Stopping => _stopping;
+
+    internal void RequestStop() => _stopping = true;
+
     /// <summary>
     /// Holds a reading that is live when the hold begins through a stretch of expected HID silence (a transfer),
     /// so it is not dropped as stale meanwhile. The reading keeps its own timestamp: when the hold ends its age
     /// is its real age, and the next poll replaces it.
     /// </summary>
-    private volatile bool _stopping;
-
-    /// <summary>Set by the service stop's hand-back so an upload holding <see cref="Io"/> ends at its next chunk and the safe duty can be written.</summary>
-    internal bool Stopping => _stopping;
-
-    internal void RequestStop() => _stopping = true;
 
     internal void HoldStatus(bool hold)
     {

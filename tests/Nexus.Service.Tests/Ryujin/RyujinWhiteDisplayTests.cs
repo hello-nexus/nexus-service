@@ -542,6 +542,20 @@ public class RyujinWhiteDisplayTests
     }
 
     [Fact]
+    public void A_service_stop_mid_wait_ends_the_upload_as_cancelled_without_replaying_the_previous_media()
+    {
+        var link = new WhiteLink { Mode = new byte[] { 0x10, 0x01, 0x01 }, RefuseSelect = true };
+        var display = Build(link, new List<string>(), () => link.Events.Contains("hid 7201") ? RyujinUploadAbort.Cancelled : RyujinUploadAbort.None);
+
+        var result = display.Upload(Gif(5000), 1, 0, null, CancellationToken.None);
+
+        Assert.False(result.Ok);
+        Assert.Equal(RyujinUploadAbort.Cancelled, result.Abort);
+        Assert.Equal(RyujinUploader.AbortedMessage, result.Message);
+        Assert.Equal("hid 7201", link.Events[^1]);
+    }
+
+    [Fact]
     public void A_failed_upload_after_a_slideshow_was_playing_says_it_cannot_be_restored()
     {
         var link = new WhiteLink { Mode = new byte[] { 0x1F, 0x00, 0x00 }, FailChunk = true };

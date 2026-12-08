@@ -70,8 +70,10 @@ internal sealed class RyujinWhiteDisplay
 
     private long Now() => ElapsedMs?.Invoke() ?? _wall.ElapsedMilliseconds;
 
-    /// <summary>Checked before each chunk; anything but None stops the upload with that reason.</summary>
+    /// <summary>Checked before each chunk; anything but None stops the upload with that reason. Cancelled also ends every wait within a read slice, so a service stop gets the device back.</summary>
     public Func<RyujinUploadAbort>? AbortCheck { get; init; }
+
+    private bool Stopping => AbortCheck?.Invoke() == RyujinUploadAbort.Cancelled;
 
     // ---- display status and mode ----
 
@@ -226,16 +228,23 @@ internal sealed class RyujinWhiteDisplay
         {
             var result = UploadCore(gif, slot, nexusStoredKb, progress, ct);
             ok = result.Ok;
+            if (!ok && result.Abort != RyujinUploadAbort.Cancelled && Stopping)
+            {
+                // A wait the stop cut short is not a device failure.
+                result = result with { Message = RyujinUploader.AbortedMessage, Abort = RyujinUploadAbort.Cancelled };
+            }
             return result;
         }
         finally
         {
+            // On a service stop the end command goes out unanswered and nothing is replayed, so the lock frees at once.
+            bool stopping = Stopping;
             if (_inFile)
             {
                 _inFile = false;
                 CloseFile();
             }
-            if (!ok && _switched)
+            if (!ok && _switched && !stopping)
             {
                 RestorePrevious(slot);
             }
@@ -282,7 +291,7 @@ internal sealed class RyujinWhiteDisplay
         long start = Now();
         int polls = 0;
         var idle = new byte[RyujinCoolingProtocol.ReportLength];
-        while (true)
+        while (!Stopping)
         {
             long pollStart = Now() - start;
             long remaining = SlotLeaveTimeoutMs - pollStart;
@@ -319,6 +328,10 @@ internal sealed class RyujinWhiteDisplay
                     Note("<-", idle.AsSpan(0, n).ToArray());
                 }
             }
+        }
+        if (Stopping)
+        {
+            return false;
         }
         _warn($"[ryujin-upload] slot {slot} was still on screen, or the mode unreadable, {SlotLeaveTimeoutMs} ms after the switch to the built-in animation ({polls} polls); nothing was erased");
         return false;
@@ -559,7 +572,7 @@ internal sealed class RyujinWhiteDisplay
         while (true)
         {
             int left = (int)((deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency);
-            if (left <= 0)
+            if (left <= 0 || Stopping)
             {
                 return null;
             }
