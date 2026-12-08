@@ -12,6 +12,8 @@ public sealed class OverlayStateResponse
     public string Y70Backdrop { get; set; } = "";
     public bool Y70CompatibilityRendering { get; set; }
     public bool Y70KeepCursorOff { get; set; }
+    /// <summary>The Y70 screen is off (toggle or focus mode); the host stops rendering the kiosk.</summary>
+    public bool PanelScreenOff { get; set; }
     public List<DisplayAssignmentDto> Assignments { get; set; } = new();
     public List<StreamAssignmentDto> Streams { get; set; } = new();
     /// <summary>A display identify still showing; null otherwise.</summary>

@@ -2415,7 +2415,7 @@ public class StreamDeckConnectionWorkerTests
                 Pages =
                 {
                     new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "page", Op = "next" } } } },
-                    new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
+                    new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "page", Op = "prev" } }, new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
                 },
             },
         });
@@ -2426,7 +2426,7 @@ public class StreamDeckConnectionWorkerTests
         Assert.True(worker.SetNav("sim-0001", 1, Array.Empty<int>()));
         worker.Tick();
         worker.Tick();
-        Assert.NotNull(worker.MonitoringHistoryForTests("sim-0001", 1, "0"));
+        Assert.NotNull(worker.MonitoringHistoryForTests("sim-0001", 1, "1"));
 
         // Config edit deletes page 1; the deck's tracked current page (still
         // 1 at this point) will clamp back to 0 once PushCurrentView runs.
@@ -2436,7 +2436,7 @@ public class StreamDeckConnectionWorkerTests
         });
         worker.RefreshView("sim-0001");
 
-        Assert.Null(worker.MonitoringHistoryForTests("sim-0001", 1, "0"));
+        Assert.Null(worker.MonitoringHistoryForTests("sim-0001", 1, "1"));
     }
 
     /// <summary>
@@ -2925,7 +2925,7 @@ public class StreamDeckConnectionWorkerTests
                 Pages =
                 {
                     new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
-                    new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
+                    new DeckPage { Slots = { new DeckSlot { Action = new DeckAction { Type = "page", Op = "prev" } }, new DeckSlot { Action = new DeckAction { Type = "monitoring", Category = "cpu", Sensor = "cpu/core0", Style = "number" } } } },
                 },
             },
         });
@@ -2943,11 +2943,13 @@ public class StreamDeckConnectionWorkerTests
         // anymore - a real nav invalidates every monitoring hash for the
         // serial, not only the newly visible slot's.
         Assert.False(worker.HasMonitoringHashForTests("sim-0001", 0, "0"));
-        Assert.True(worker.HasMonitoringHashForTests("sim-0001", 1, "0"));
+        Assert.True(worker.HasMonitoringHashForTests("sim-0001", 1, "1"));
 
         var tiles = captured.Where(c => c.Topic == PanelTopics.StreamDeckTiles).ToList();
-        Assert.Equal(2, tiles.Count); // pass 1's placeholder frame, then pass 2's real content
-        Assert.All(tiles, t => Assert.Equal("0", TileFramePayload(t).GetProperty("slotPath").GetString()));
+        // Page 1's own prev key (slot 0) broadcasts one frame; the monitoring key (slot 1) broadcasts its placeholder, then the real frame.
+        Assert.Equal(
+            new[] { "0", "1", "1" },
+            tiles.Select(t => TileFramePayload(t).GetProperty("slotPath").GetString()).OrderBy(p => p, StringComparer.Ordinal).ToArray());
     }
 
     /// <summary>The reserved Back key (physical key 0 at folder depth &gt; 0) is never a resolvable DeckSlot and is rendered by PushBackKey, not PushMonitoringPlaceholder/PushMonitoringKey - it must never appear as a streamdeckTiles slotPath.</summary>

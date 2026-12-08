@@ -10,6 +10,8 @@ public enum TouchMappingOutcome
     NoDigitizer,
     AlreadyCorrect,
     NeedsRepair,
+    /// <summary>Several distinct physical digitizers match one panel and none is on it; no safe pick.</summary>
+    Ambiguous,
 }
 
 /// <summary>Which tier of the decision matrix produced a repair plan.</summary>
@@ -62,6 +64,7 @@ public static class TouchMappingDecision
         var plans = new List<TouchMappingRepairPlan>();
         var matchedPanel = false;
         var matchedDigitizer = false;
+        var ambiguous = false;
 
         foreach (var display in snapshot.Displays)
         {
@@ -69,6 +72,7 @@ public static class TouchMappingDecision
             if (entry is null) continue;
             matchedPanel = true;
 
+            var candidates = new List<TouchMapDigitizerInfo>();
             foreach (var candidate in snapshot.Digitizers)
             {
                 if (!TouchPanelCatalog.MatchesDigitizer(entry, candidate)) continue;
@@ -78,9 +82,38 @@ public static class TouchMappingDecision
                 // even though their VID/PIDs collide (descriptor-identical
                 // digitizer chips on different panels).
                 if (!entry.IsCompanionScoped && TouchPanelCatalog.IsClaimedByCompanionScopedEntry(candidate)) continue;
-                matchedDigitizer = true;
+                candidates.Add(candidate);
+            }
+            if (candidates.Count == 0) continue;
+            matchedDigitizer = true;
 
+            // A third-party digitizer can share the catalog VID/PID. When
+            // several distinct physical devices match, only those sharing a
+            // physical device with one already on this panel are ours; with
+            // none on the panel there is no safe pick.
+            var onPanelDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var allDevices = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            // Mixed key sources would split one device silently: use USB ids
+            // only when every candidate has one, else the path fallback for all.
+            var useUsbIds = candidates.TrueForAll(c => !string.IsNullOrEmpty(c.UsbDeviceInstanceId));
+            foreach (var candidate in candidates)
+            {
+                var key = PhysicalDeviceKey(candidate, useUsbIds);
+                allDevices.Add(key);
+                if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal))
+                    onPanelDevices.Add(key);
+            }
+            var multipleDevices = allDevices.Count > 1;
+            if (multipleDevices && onPanelDevices.Count == 0)
+            {
+                ambiguous = true;
+                continue;
+            }
+
+            foreach (var candidate in candidates)
+            {
                 if (string.Equals(candidate.AssociatedDisplayId, display.Id, StringComparison.Ordinal)) continue;
+                if (multipleDevices && !onPanelDevices.Contains(PhysicalDeviceKey(candidate, useUsbIds))) continue;
 
                 plans.Add(new TouchMappingRepairPlan(
                     candidate.InterfacePath, display.Id, display.MonitorInterfacePath, TouchMappingTier.Catalog));
@@ -96,7 +129,31 @@ public static class TouchMappingDecision
         if (plans.Count > 0) return (TouchMappingOutcome.NeedsRepair, plans);
         if (!matchedPanel) return (TouchMappingOutcome.NoPanel, plans);
         if (!matchedDigitizer) return (TouchMappingOutcome.NoDigitizer, plans);
+        if (ambiguous) return (TouchMappingOutcome.Ambiguous, plans);
         return (TouchMappingOutcome.AlreadyCorrect, plans);
+    }
+
+    /// <summary>
+    /// Identity of the physical device behind a digitizer: its USB device
+    /// instance id when useUsbId is set, otherwise the HID path with the
+    /// interface/collection suffix cut and the trailing instance segment
+    /// dropped, so all collections of one device share a key and a second
+    /// device with the same VID/PID does not. The fallback does not merge a
+    /// composite device's MI_00/MI_01 interfaces (their parent hashes differ):
+    /// that yields Ambiguous, never a wrong remap.
+    /// </summary>
+    private static string PhysicalDeviceKey(TouchMapDigitizerInfo digitizer, bool useUsbId)
+    {
+        if (useUsbId) return digitizer.UsbDeviceInstanceId;
+        var parts = digitizer.InterfacePath.Split('#');
+        if (parts.Length < 3) return digitizer.InterfacePath;
+        var instance = parts[2];
+        var cut = instance.LastIndexOf('&');
+        if (cut > 0) instance = instance.Substring(0, cut);
+        var hardwareId = parts[1];
+        var suffix = hardwareId.IndexOf('&', hardwareId.IndexOf("PID_", StringComparison.OrdinalIgnoreCase) + 1);
+        if (suffix > 0) hardwareId = hardwareId.Substring(0, suffix);
+        return hardwareId + "#" + instance;
     }
 
     private static TouchMappingRepairPlan? DecideGenericTier(TouchMapSnapshot snapshot)

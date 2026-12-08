@@ -579,6 +579,28 @@ public sealed class DeckActionExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task Nexus_PerfOverlayNextPreset_turns_a_hidden_overlay_on_then_cycles_built_ins_and_saved_presets()
+    {
+        var next = new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "perfOverlayNextPreset" } };
+        await Run(next);
+        Assert.True(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal("standard", _store.Load().PerfOverlay.Preset);
+
+        await Run(next);
+        Assert.Equal("detailed", _store.Load().PerfOverlay.Preset);
+        await Run(next);
+        Assert.Equal("fps", _store.Load().PerfOverlay.Preset);
+
+        Assert.True(Nexus.Service.Routes.PerfOverlayRoutes.SaveNamed(_store, "Mine"));
+        var saved = _store.Load().PerfOverlay.Preset;
+        Assert.True(Nexus.Service.Routes.PerfOverlayRoutes.ApplyPatch(_store, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Preset = "detailed" }));
+        await Run(next);
+        Assert.Equal(saved, _store.Load().PerfOverlay.Preset);
+        await Run(next);
+        Assert.Equal("fps", _store.Load().PerfOverlay.Preset);
+    }
+
+    [Fact]
     public async Task The_performance_overlay_hotkey_flips_the_persisted_setting()
     {
         var hotkeys = new Nexus.Service.Hotkeys.HotkeyService(_store, new Nexus.Service.Tests.Hotkeys.FakeHotkeyRegistrar(), _executor, _hub, macos: false, windows: true);

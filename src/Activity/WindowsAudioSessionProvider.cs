@@ -30,10 +30,13 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
     public WindowsAudioSessionProvider(HelperRegistry helper)
     {
         _helper = helper;
-        _helper.InboundEnvelope += OnEnvelope;
+        _helper.ConsoleInboundEnvelope += OnEnvelope;
         _helper.Connected += OnConnected;
-        _helper.Disconnected += OnDisconnected;
+        _helper.ConsoleHelperChanged += OnRoutedChanged;
     }
+
+    // The previous console user's strips are not the new one's; the re-raised Connected re-asserts the stream, which pushes a fresh snapshot.
+    private void OnRoutedChanged(HelperConnection? previous, HelperConnection? current) => OnDisconnected(null!);
 
     /// <summary>No helper means no reader, which the UI reports as unavailable
     /// rather than as nothing playing.</summary>
@@ -122,8 +125,8 @@ public sealed class WindowsAudioSessionProvider : IAudioSessionProvider, IDispos
 
     public void Dispose()
     {
-        _helper.InboundEnvelope -= OnEnvelope;
+        _helper.ConsoleInboundEnvelope -= OnEnvelope;
+        _helper.ConsoleHelperChanged -= OnRoutedChanged;
         _helper.Connected -= OnConnected;
-        _helper.Disconnected -= OnDisconnected;
     }
 }

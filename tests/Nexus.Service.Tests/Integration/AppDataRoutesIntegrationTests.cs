@@ -112,6 +112,41 @@ public sealed class AppDataRoutesIntegrationTests : IClassFixture<AppDataRoutesF
     }
 
     [Fact]
+    public async Task Get_serves_an_empty_document_while_the_library_belongs_to_another_account()
+    {
+        var client = AuthedClient();
+        var settings = _factory.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+        var put = await client.PutAsJsonAsync($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending",
+            new { baseRevision = 0, data = new { note = "private to the previous account" } });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        try
+        {
+            settings.Update(s =>
+            {
+                s.Auth ??= new Nexus.Service.Persistence.AuthSettings();
+                s.Auth.LibraryOwnerAccountId = "acct-b";
+                s.Auth.ActiveCloudAccountId = "acct-a";
+            });
+
+            var hidden = await client.GetFromJsonAsync<JsonElement>($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
+
+            Assert.Equal(0, hidden.GetProperty("revision").GetInt32());
+            Assert.False(hidden.TryGetProperty("data", out var leaked) && leaked.ValueKind != JsonValueKind.Null);
+        }
+        finally
+        {
+            settings.Update(s =>
+            {
+                s.Auth!.LibraryOwnerAccountId = null;
+                s.Auth.ActiveCloudAccountId = null;
+            });
+        }
+
+        var visible = await client.GetFromJsonAsync<JsonElement>($"/apps-api/data/{AppDataRoutesFactory.AppId}/notes-pending");
+        Assert.Equal(1, visible.GetProperty("revision").GetInt32());
+    }
+
+    [Fact]
     public async Task Get_on_an_absent_document_returns_revision_zero()
     {
         var client = AuthedClient();

@@ -1,6 +1,6 @@
 namespace Nexus.Service.Fps;
 
-/// <summary>Frame pacing of the current fps target: the live rate, rolling-window stats, and the worst frame of the last second for a graph.</summary>
+/// <summary>Frame pacing of the current fps target: the live rate and rolling-window stats.</summary>
 public sealed class FramePacing
 {
     /// <summary>Same value as the fps/current sensor.</summary>
@@ -11,8 +11,17 @@ public sealed class FramePacing
     /// <summary>1000 / the 99th percentile frame time in the window; null until the window holds enough frames.</summary>
     public double? Low1Fps { get; init; }
     public double? MedianMs { get; init; }
-    /// <summary>The longest present-to-present interval in ms among the frames since the previous read (the last second on the first); null when there is none.</summary>
-    public double? PeakMs { get; init; }
+}
+
+/// <summary>The current target's presents newer than a cursor, for a live frame-time graph.</summary>
+public sealed class LiveFrames
+{
+    /// <summary>The newest present's timestamp; the next read passes it back to get only newer presents.</summary>
+    public long Cursor { get; init; }
+    /// <summary>Per present, oldest first: ms between it and now.</summary>
+    public float[] AgoMs { get; init; } = Array.Empty<float>();
+    /// <summary>Per present, oldest first: ms since the present before it.</summary>
+    public float[] FrameMs { get; init; } = Array.Empty<float>();
 }
 
 /// <summary>Pure stats over an ordered run of present timestamps.</summary>
@@ -20,24 +29,6 @@ internal static class FramePacingMath
 {
     /// <summary>The fewest intervals a 1% low is reported from, so the 99th percentile is not just the single slowest frame.</summary>
     public const int MinIntervalsForLow = 100;
-
-    /// <summary>How far back the first peak read looks.</summary>
-    public const long PeakWindowTicks = TimeSpan.TicksPerSecond;
-
-    /// <summary>The longest gap between consecutive stamps whose later stamp is after <paramref name="sinceTicks"/> (the last second when it is 0); null when there is none.</summary>
-    public static double? PeakInterval(ReadOnlySpan<long> ticks, long sinceTicks = 0)
-    {
-        if (ticks.Length < 2) return null;
-        var newest = ticks[^1];
-        var from = sinceTicks > 0 ? sinceTicks : newest - PeakWindowTicks;
-        long longest = 0;
-        for (var i = ticks.Length - 1; i > 0 && ticks[i] > from; i--)
-        {
-            var gap = ticks[i] - ticks[i - 1];
-            if (gap > longest) longest = gap;
-        }
-        return longest > 0 ? longest / (double)TimeSpan.TicksPerMillisecond : null;
-    }
 
     /// <summary>Fills <paramref name="intervalsMs"/> with the gaps between consecutive stamps; returns how many.</summary>
     public static int Intervals(ReadOnlySpan<long> ticks, Span<float> intervalsMs)

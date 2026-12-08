@@ -45,11 +45,13 @@ internal static class WindowsUserHelper
     {
         public IReadOnlyList<(string Id, string Name)> Items { get; }
         public string ActiveId { get; }
+        public IReadOnlyCollection<string> LockedIds { get; }
 
-        public ProfileSnapshot(IReadOnlyList<(string Id, string Name)> items, string activeId)
+        public ProfileSnapshot(IReadOnlyList<(string Id, string Name)> items, string activeId, IReadOnlyCollection<string>? lockedIds = null)
         {
             Items = items;
             ActiveId = activeId;
+            LockedIds = lockedIds ?? Array.Empty<string>();
         }
     }
 
@@ -57,6 +59,7 @@ internal static class WindowsUserHelper
 
     // Latest perfoverlay.state push: the tray item's checkmark.
     private static volatile bool s_perfOverlayEnabled;
+    private static volatile string? s_language;
 
     public static int Run(string[] args)
     {
@@ -228,7 +231,8 @@ internal static class WindowsUserHelper
             Platform.Windows.TrayIcon.ShowUpdateReadyBalloon,
             () => Platform.Windows.TrayIcon.OpenLocalWindow(),
             ShowUpdaterWindow,
-            CloseUpdaterWindow).Register(handlerRegistry);
+            CloseUpdaterWindow,
+            Platform.Windows.TrayIcon.SetInstallProblem).Register(handlerRegistry);
         new ConflictNoticeHandler(p => ShowConflictLaunchNotice(p, outbound)).Register(handlerRegistry);
         new AstralNoticeHandler(p => ShowAstralNotice(p, outbound)).Register(handlerRegistry);
         // Runs in the user session, so this set lands on the clipboard the
@@ -281,6 +285,20 @@ internal static class WindowsUserHelper
                     }
                 }
                 catch { /* best-effort wake; 5 s poll is the safety net */ }
+            },
+            // This helper became the routed one (its user took the console): the service dropped
+            // what it pushed meanwhile, and these pushes are change-only.
+            onResync: routed =>
+            {
+                if (!routed)
+                {
+                    screenTime.CloseOpenSegment();
+                    return;
+                }
+                screenTime.SplitAtRoutingChange();
+                media.PushNow();
+                windowSet.Resync();
+                PushSystemTheme();
             }).Register(handlerRegistry);
         new MediaHandler(media.Control, media.Seek, media.GetAlbumArt).Register(handlerRegistry);
         new BrightnessHandler(brightness).Register(handlerRegistry);
@@ -340,12 +358,15 @@ internal static class WindowsUserHelper
             var items = new List<(string Id, string Name)>(payload.Profiles.Count);
             foreach (var p in payload.Profiles)
             {
-                items.Add((p.Id, p.Name));
+                items.Add((p.Id, payload.LockedTo.TryGetValue(p.Id, out var owner) ? $"{p.Name} ({owner})" : p.Name));
             }
-            s_profiles = new ProfileSnapshot(items, payload.ActiveId);
+            s_profiles = new ProfileSnapshot(items, payload.ActiveId, payload.LockedTo.Keys.ToList());
         }).Register(handlerRegistry);
 
         new PerfOverlayStateHandler(enabled => s_perfOverlayEnabled = enabled).Register(handlerRegistry);
+        // The helper has no settings store: the service pushes the saved UI language on connect and on change.
+        new UiLanguageHandler(language => s_language = language).Register(handlerRegistry);
+        Nexus.Service.Localization.ServiceText.UseLanguageSource(() => s_language);
         Platform.Windows.TrayIcon.ConfigurePerfOverlay(
             isEnabled: () => s_perfOverlayEnabled,
             onToggle: () =>
@@ -376,7 +397,8 @@ internal static class WindowsUserHelper
                         payloadType: AppJsonContext.Default.ProfileSwitchPayload);
                 }
                 catch { /* best-effort */ }
-            });
+            },
+            isLocked: id => s_profiles.LockedIds.Contains(id));
 
         // Hide the tray icon whenever the service pipe drops (crash or stop);
         // the service re-pushes ShowWindowsTrayIcon on reconnect. Keeps the

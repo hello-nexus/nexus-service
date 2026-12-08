@@ -37,14 +37,9 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     private static readonly TimeSpan EnginePublishBudget = SleepBlackoutCoordinator.EnginePublishBudget;
 
     /// <summary>
-    /// Grace for OpenRGB to apply the black before the subprocess is killed.
-    /// UpdateLEDs only raises CallFlag_UpdateLEDs; DeviceUpdateLEDs - the SMBus
-    /// transaction - runs on a per-controller thread polling at 1ms
-    /// (openrgb-headless RGBController.cpp:2131) and the SDK carries no
-    /// completion ack, so there is no signal to wait on and the kill is the only
-    /// lever. Sized for two ENE DRAM modules behind the SMBus mutex, which is
-    /// the slowest controller here; NEXUS_STOP_SETTLE_MS overrides it for bench
-    /// measurement.
+    /// Grace for the render loop's black frame to reach the writers that consume it on their own
+    /// tick and signal nothing back.
+    /// NEXUS_STOP_SETTLE_MS overrides it for bench measurement.
     /// </summary>
     private static TimeSpan SettleWindow =>
         int.TryParse(Environment.GetEnvironmentVariable("NEXUS_STOP_SETTLE_MS"), out var ms) && ms >= 0
@@ -230,7 +225,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     }
 
     /// <summary>
-    /// Drives the final black to hardware before <c>Deactivate</c> hard-kills
+    /// Drives the final black to hardware before <c>Deactivate</c> stops
     /// OpenRGB, mirroring the sleep path: hold the engine at level 0 so the
     /// still-running loop publishes black to every writer, then push the
     /// OpenRGB devices directly and await each write. Bench-measured on ENE
@@ -1473,6 +1468,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
         "sharplines" => new(0.00f, 0.00f, 50f, 1.00f, 1.00f, 1f),
         "breathing" => new(0.00f, 0.00f, 50f, 1.00f, 1.00f, 1f),
         "clockfill" => new(0.00f, 0.00f, 50f, 1.00f, 1.00f, 1f),
+        "progressbar" => new(0.00f, 0.00f, 50f, 1.00f, 1.00f, 1f),
         "fire" => new(0.00f, 0.15f, 70f, 1.10f, 1.05f, 1f),
         "plasma" => new(0.85f, 0.30f, 60f, 1.00f, 1.00f, 1f),
         "spiral" => new(0.00f, 0.00f, 55f, 1.00f, 1.00f, 1f),
@@ -1731,6 +1727,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
             "sharplines" => ShaderLibrary.Get("sharplines"),
             "breathing" => ShaderLibrary.Get("breathing"),
             "clockfill" => ShaderLibrary.Get("clockfill"),
+            "progressbar" => ShaderLibrary.Get("progressbar"),
             "constellation" => ShaderLibrary.Get("constellation"),
             "cybertunnel" => ShaderLibrary.Get("cybertunnel"),
             "hyperspace" => ShaderLibrary.Get("hyperspace"),

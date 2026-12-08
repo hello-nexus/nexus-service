@@ -35,7 +35,7 @@ public sealed class PerfOverlayFeed
         IFocusDetailsProvider? focus = null, GameCatalog? catalog = null)
     {
         _sensors = sensors;
-        SensorIndex = new PerfOverlaySensorIndex(sensors);
+        SensorIndex = new PerfOverlaySensorIndex(sensors, PreferredGpu);
         _fps = fps;
         _store = store;
         _focus = focus;
@@ -44,8 +44,10 @@ public sealed class PerfOverlayFeed
         _store.OnChanged += OnSettingsChanged;
     }
 
+    private string? PreferredGpu() => _store.Load().Cooling?.PreferredGpuId;
+
     // The normalized settings block, built once per settings change so a tick only reads the cached shown items.
-    private sealed record Compiled(bool Enabled, PerfOverlayItem[] Items, Needs Needs, bool WantsFps);
+    private sealed record Compiled(bool Enabled, PerfOverlayItem[] Items, Needs Needs, bool WantsFps, string? PreferredGpu);
 
     private readonly object _readGate = new();
     private readonly PerfOverlayTickSources _tick;
@@ -70,14 +72,15 @@ public sealed class PerfOverlayFeed
     private Compiled Current()
     {
         if (_compiled is { } cached) return cached;
-        var s = PerfOverlayRules.Normalized(_store.Load().PerfOverlay);
+        var settings = _store.Load();
+        var s = PerfOverlayRules.Normalized(settings.PerfOverlay);
         var items = s.Items!.ToArray();
         // A settings change is the moment a sensor id the index does not know may have appeared; the tick never rebuilds it.
         foreach (var item in items)
         {
             if (item.Sensor is { } sensor) SensorIndex.Find(sensor);
         }
-        var compiled = new Compiled(s.Enabled, items, Needs.Of(items), PerfOverlayRules.WantsFps(s));
+        var compiled = new Compiled(s.Enabled, items, Needs.Of(items), PerfOverlayRules.WantsFps(s), settings.Cooling?.PreferredGpuId);
         _fps.SetDemand(FpsDemandSource, compiled.Enabled && compiled.WantsFps);
         _compiled = compiled;
         return compiled;
@@ -89,6 +92,23 @@ public sealed class PerfOverlayFeed
         {
             return ReadLocked();
         }
+    }
+
+    /// <summary>Presents of the last <see cref="LiveWindow"/> the first poll gets; later polls get only newer ones.</summary>
+    public static readonly TimeSpan LiveWindow = TimeSpan.FromSeconds(10);
+
+    /// <summary>The presents since <paramref name="cursor"/> while a frame-time graph is shown; empty otherwise.</summary>
+    public PerfOverlayFramesResponse ReadFrames(long cursor)
+    {
+        bool graph;
+        lock (_readGate)
+        {
+            var compiled = Current();
+            graph = compiled.Enabled && compiled.Needs.FrameGraph;
+        }
+        if (!graph || !_fps.TryReadFramesSince(cursor, LiveWindow, out var frames) || frames is null)
+            return new PerfOverlayFramesResponse();
+        return new PerfOverlayFramesResponse { Cursor = frames.Cursor, Ago = frames.AgoMs, Ms = frames.FrameMs };
     }
 
     private PerfOverlayFeedResponse ReadLocked()
@@ -106,7 +126,7 @@ public sealed class PerfOverlayFeed
         var tick = _tick;
         tick.Reset();
         var cpu = needs.Cpu ? tick.Cpu : null;
-        var gpu = needs.Gpu ? SummarySensors.PrimaryGpu(tick.Gpus) : null;
+        var gpu = needs.Gpu ? PerfOverlayGpu.Primary(tick.Gpus, compiled.PreferredGpu) : null;
         var memory = needs.Memory ? tick.Memory : null;
         var rules = needs.TempLevels ? _store.Load().Diagnostics?.SensorAlerts : null;
         var sources = new PerfOverlayReadings.Sources(
@@ -176,8 +196,6 @@ public sealed class PerfOverlayFeed
             PerfOverlayCatalog.FrametimeId => Math.Round(pacing.FrameMs, 2),
             _ => null,
         },
-        // The graph's point for this tick: the worst frame of the last second, so a stutter stays a spike.
-        Peak = pacing is not null && id == PerfOverlayCatalog.FrametimeId ? Round(pacing.PeakMs, 2) : null,
     };
 
     /// <summary>Which sources the configured items need.</summary>
@@ -240,7 +258,7 @@ public sealed class PerfOverlayFeed
         var response = new PerfOverlaySourcesResponse();
         var availability = Availability();
         IReadOnlyList<HardwareSensor>? cpu = null, memory = null, gpuSensors = null;
-        var primary = SummarySensors.PrimaryGpu(_sensors);
+        var primary = PerfOverlayGpu.Primary(_sensors.GetGpus(), PreferredGpu());
         foreach (var h in hardware)
         {
             if (h.Key == "cpu") cpu = h.Sensors;
@@ -269,7 +287,7 @@ public sealed class PerfOverlayFeed
             foreach (var sensor in h.Sensors)
             {
                 var kind = PerfOverlaySensorKind.Of(sensor.Type);
-                source.Sensors.Add(new PerfOverlaySensorSource { Id = sensor.Id, Name = sensor.Name, Type = sensor.Type, Unit = kind.Unit, Modes = kind.Modes });
+                source.Sensors.Add(new PerfOverlaySensorSource { Id = sensor.Id, Name = sensor.Name, Type = sensor.Type, Unit = kind.Unit, Modes = kind.Modes, Parent = sensor.Parent?.Name ?? "" });
             }
             response.Hardware.Add(source);
         }
@@ -278,7 +296,7 @@ public sealed class PerfOverlayFeed
 
     private static string HardwareGroup(PerfOverlayHardware h)
     {
-        var group = h.Kind switch { "cpu" => "CPU", "gpu" => "GPU", "memory" => "RAM", "motherboard" => "MB", "storage" => "DISK", "network" => "NET", _ => "" };
+        var group = h.Kind switch { "cpu" => "CPU", "gpu" or "gpu2" or "igpu" => "GPU", "memory" => "RAM", "motherboard" => "MB", "storage" => "DISK", "network" => "NET", _ => "" };
         if (group.Length > 0) return group;
         var name = (h.Name ?? "").Trim().ToUpperInvariant();
         return name.Length > PerfOverlayRules.MaxLabelLength ? name[..PerfOverlayRules.MaxLabelLength].TrimEnd() : name;
@@ -288,31 +306,34 @@ public sealed class PerfOverlayFeed
     private readonly object _availabilityGate = new();
     private Dictionary<string, bool>? _availability;
     private long _availabilityAtMs;
+    private string? _availabilityGpu;
 
-    /// <summary>Whether this machine's sensors supply each catalog metric, cached for a minute: the settings reads would otherwise poll hardware on every edit.</summary>
+    /// <summary>Whether this machine's sensors supply each catalog metric, cached for a minute per preferred GPU: the settings reads would otherwise poll hardware on every edit.</summary>
     public IReadOnlyDictionary<string, bool> Availability()
     {
         var now = Environment.TickCount64;
+        var preferred = PreferredGpu();
         lock (_availabilityGate)
         {
-            if (_availability is not null && now - _availabilityAtMs < AvailabilityTtlMs)
+            if (_availability is not null && now - _availabilityAtMs < AvailabilityTtlMs && _availabilityGpu == preferred)
                 return _availability;
         }
-        var map = ReadAvailability();
+        var map = ReadAvailability(preferred);
         lock (_availabilityGate)
         {
             _availability = map;
             _availabilityAtMs = now;
+            _availabilityGpu = preferred;
         }
         return map;
     }
 
-    private Dictionary<string, bool> ReadAvailability()
+    private Dictionary<string, bool> ReadAvailability(string? preferredGpu)
     {
         var map = new Dictionary<string, bool>(StringComparer.Ordinal);
         try
         {
-            var gpu = SummarySensors.PrimaryGpu(_sensors);
+            var gpu = PerfOverlayGpu.Primary(_sensors.GetGpus(), preferredGpu);
             var sources = new PerfOverlayReadings.Sources(_sensors.GetCpuSensors(), gpu?.Sensors, _sensors.GetMemorySensors(), default, default);
             foreach (var metric in PerfOverlayCatalog.All)
             {

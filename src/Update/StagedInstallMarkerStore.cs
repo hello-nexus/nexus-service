@@ -95,6 +95,17 @@ public static class StagedInstallMarkerStore
         }
     }
 
+    /// <summary>The same install, not yet launched: what a launch that was deferred (OS shutting down) leaves behind, so the next normal start applies it.</summary>
+    public static StagedInstallMarker AsPending(StagedInstallMarker marker) => new()
+    {
+        Version = marker.Version,
+        InstallerPath = marker.InstallerPath,
+        Sha256 = marker.Sha256,
+        State = StatePending,
+        ReopenDashboard = marker.ReopenDashboard,
+        ExactVersion = marker.ExactVersion,
+    };
+
     public static void Write(StagedInstallMarker marker)
     {
         try

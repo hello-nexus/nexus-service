@@ -11,10 +11,20 @@ namespace Nexus.Service.Persistence;
 // usually leaves Layouts null because the install-defaults table remains the
 // source of truth for seeding new device records.
 
-public sealed class ThemeSettings
+public sealed class ThemeSettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "showAverage");
+
     /// <summary>All members are strings, so a shallow copy is a full copy.</summary>
-    public ThemeSettings Copy() => (ThemeSettings)MemberwiseClone();
+    public ThemeSettings Copy()
+    {
+        var copy = (ThemeSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
 
     public string Language { get; set; } = "en";
     public string ThemeMode { get; set; } = "system";
@@ -39,6 +49,29 @@ public sealed class ThemeSettings
 
 public sealed class MonitoringSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
+    internal MonitoringSettings ShallowClone()
+    {
+        var copy = (MonitoringSettings)MemberwiseClone();
+        copy.ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(ExtensionData);
+        return copy;
+    }
+
+    /// <summary>Takes the machine-level fields (tray and status icon toggles, SMART polling, live drive activity, history retention) from <paramref name="machine"/>; the rest is per-profile view state.</summary>
+    internal MonitoringSettings WithMachineFieldsFrom(MonitoringSettings machine)
+    {
+        ShowMacStatusBarIcon = machine.ShowMacStatusBarIcon;
+        ShowWindowsTrayIcon = machine.ShowWindowsTrayIcon;
+        SmartPollSeconds = machine.SmartPollSeconds;
+        SmartPollDefaultSeconds = machine.SmartPollDefaultSeconds;
+        SmartPollPerDrive = machine.SmartPollPerDrive;
+        LiveDriveActivity = machine.LiveDriveActivity;
+        HistoryRetentionDays = machine.HistoryRetentionDays;
+        return this;
+    }
+
     public bool ShowMacStatusBarIcon { get; set; } = true;
     public bool ShowWindowsTrayIcon { get; set; } = true;
     /// <summary>IDs of sections collapsed on the Monitoring "Detailed" tab. Empty list = every section expanded. The SPA writes the full list on every toggle so the persisted state matches the current UI exactly.</summary>
@@ -57,12 +90,17 @@ public sealed class MonitoringSettings
     public bool SmartPollPerDrive { get; set; }
     /// <summary>True (default): drive throughput and free space refresh every hardware walk, which touches every drive. False: drives are touched only when a SMART read is due per the SmartPoll settings, so an idle drive can sleep.</summary>
     public bool LiveDriveActivity { get; set; } = true;
+    /// <summary>Days of monitoring history kept (one of MetricsHistory.RetentionChoicesDays). Lowering it deletes older history at the next flush.</summary>
+    public int HistoryRetentionDays { get; set; } = Nexus.Service.Monitoring.History.MetricsHistory.DefaultRetentionDays;
 
     public const int DefaultSmartPollSeconds = 30;
 }
 
 public sealed class PanelSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     /// <summary>Runtime visibility of the Y70 panel kiosk. When true, the
     /// nexus-overlay sidecar opens the kiosk window (and auto-relaunches when
     /// the Y70 reconnects). Default on. Surfaced as "Show Panel" in the UI.</summary>
@@ -110,6 +148,9 @@ public sealed class PanelSettings
 /// </summary>
 public sealed class LegacyOverlaySettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool? Enabled { get; set; }
     public bool? AlwaysOnTop { get; set; }
     public int? Scale { get; set; }
@@ -145,6 +186,9 @@ public sealed class LegacyOverlaySettings
 
 public sealed class PanelLayoutsDefaults
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public PanelLayoutDefault Desktop { get; set; } = new();
     public PanelLayoutDefault Y70 { get; set; } = new();
     public PanelLayoutDefault Phone { get; set; } = new();
@@ -155,6 +199,9 @@ public sealed class PanelLayoutsDefaults
 
 public sealed class PanelLayoutDefault
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public int LayoutSchemaVersion { get; set; } = 2;
     public string Surface { get; set; } = "";
     public List<PanelLayoutWidget> Widgets { get; set; } = new();
@@ -162,6 +209,9 @@ public sealed class PanelLayoutDefault
 
 public sealed class PanelLayoutWidget
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public string Type { get; set; } = "";
     public string Size { get; set; } = "";
     public int Col { get; set; }
@@ -208,6 +258,9 @@ public sealed class CoolingPrefs
 /// graph-history episode shading uses; keep them the single source.</summary>
 public sealed class DiagnosticsThresholds
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public double CpuC { get; set; } = TemperatureInsights.CpuThresholdC;
     public double GpuC { get; set; } = TemperatureInsights.GpuThresholdC;
     public double StorageC { get; set; } = TemperatureInsights.StorageThresholdC;
@@ -229,6 +282,9 @@ public sealed class DiagnosticsThresholdsPatch
 /// both true.</summary>
 public sealed class DiagnosticsNotifications
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     // On for a new install. JsonConfigStore forces it off for any stored file that lacks the key (older builds defaulted it off).
     public bool Enabled { get; set; } = true;
     public bool HighTemp { get; set; } = true;
@@ -263,6 +319,9 @@ public sealed class DiagnosticsNotificationsPatch
 /// never produces a notification.</summary>
 public sealed class DiagnosticsComponents
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public bool Cpu { get; set; } = true;
     public bool Gpu { get; set; } = true;
     public bool Storage { get; set; } = true;
@@ -283,6 +342,9 @@ public sealed class DiagnosticsComponentsPatch
 
 public sealed class DiagnosticsSettings
 {
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
+
     public DiagnosticsThresholds Thresholds { get; set; } = new();
     /// <summary>Retired: the built-in sensor rules replaced it. Kept, frozen, so a downgrade
     /// still finds the value the user had.</summary>
@@ -392,6 +454,7 @@ public sealed class MonitoringSettingsPatch
     public int? SmartPollDefaultSeconds { get; set; }
     public bool? SmartPollPerDrive { get; set; }
     public bool? LiveDriveActivity { get; set; }
+    public int? HistoryRetentionDays { get; set; }
 }
 
 public sealed class UpdatePrefs

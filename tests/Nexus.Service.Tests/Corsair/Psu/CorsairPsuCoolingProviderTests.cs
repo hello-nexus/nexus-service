@@ -389,6 +389,61 @@ public class CorsairPsuCoolingProviderTests
     }
 
     [Fact]
+    public void A_stop_waits_out_a_busy_bus_for_the_hardware_mode_where_a_release_would_give_up()
+    {
+        var psu = new FakePsu();
+        var provider = Make(psu, gateWaitMs: 20);
+        provider.SetFanSpeed(Id, 60);
+        using var held = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            lock (CorsairPsuBus.Gate)
+            {
+                held.Set();
+                Thread.Sleep(200);
+            }
+        });
+        holder.Start();
+        held.Wait();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(5));
+        holder.Join();
+
+        Assert.Equal(0, psu.Mode);
+        Assert.Single(psu.HardwareModeWrites.ToList());
+        provider.Dispose();
+    }
+
+    [Fact]
+    public void A_stop_gives_up_at_the_budget_when_the_bus_never_frees()
+    {
+        var psu = new FakePsu();
+        var provider = Make(psu, gateWaitMs: 20);
+        provider.SetFanSpeed(Id, 60);
+        using var held = new ManualResetEventSlim();
+        using var done = new ManualResetEventSlim();
+        var holder = new Thread(() =>
+        {
+            lock (CorsairPsuBus.Gate)
+            {
+                held.Set();
+                done.Wait();
+            }
+        });
+        holder.Start();
+        held.Wait();
+
+        var started = DateTime.UtcNow;
+        provider.HandBackForShutdown(TimeSpan.FromMilliseconds(100));
+
+        Assert.True(DateTime.UtcNow - started < TimeSpan.FromSeconds(3));
+        Assert.Equal(1, psu.Mode);
+        done.Set();
+        holder.Join();
+        provider.Dispose();
+    }
+
+    [Fact]
     public void Heat_returns_the_fan_to_the_psu_and_holds_writes_until_it_cools()
     {
         var psu = new FakePsu();

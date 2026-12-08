@@ -18,7 +18,7 @@ namespace Nexus.Service.Persistence;
 /// instead of workstation-global. Panels carries each panel's look and the
 /// cooler display content (see <see cref="PanelProfileData"/>); a profile file
 /// holds it as stripped records that apply onto the matching live panels. Device
-/// and Panels default to Shared (see <see cref="NexusSettings.SharedCategories"/>).
+/// defaults to Shared and Panels to Per-profile (see <see cref="NexusSettings.SharedCategories"/>).
 /// Panel cosmetics + AutoLaunch at the NexusSettings root under
 /// <see cref="PanelSettings"/> are workstation-level and are NEVER copied via sharing.
 /// </summary>
@@ -35,6 +35,13 @@ public static class ProfileSharing
     {
         Lighting, Cooling, Theme, Dashboard, Device, Panels,
     };
+
+    /// <summary>The recognized categories of <paramref name="ids"/> in <see cref="All"/> order. Dashboard writes Cooling fields, so it must follow Cooling whatever order the user shared them in.</summary>
+    public static List<string> InAllOrder(IEnumerable<string> ids)
+    {
+        var wanted = new HashSet<string>(ids.Select(Normalize).Where(c => c is not null)!);
+        return All.Where(wanted.Contains).ToList();
+    }
 
     public static string? Normalize(string? id)
     {
@@ -68,7 +75,11 @@ public static class ProfileSharing
     public static NexusSettings ExtractShareable(NexusSettings source, NexusSettings? prior = null)
     {
         // Panel records the profile file holds for panels absent from this PC ride along.
-        var extract = new NexusSettings { PanelDevices = prior?.PanelDevices.ToDictionary(kv => kv.Key, kv => kv.Value) ?? new() };
+        var extract = new NexusSettings
+        {
+            PanelDevices = prior?.PanelDevices.ToDictionary(kv => kv.Key, kv => kv.Value) ?? new(),
+            ExtensionData = UnknownFields.Clone(prior?.ExtensionData),
+        };
         for (var i = 0; i < All.Count; i++)
         {
             WriteCategory(extract, source, All[i]);
@@ -100,7 +111,14 @@ public static class ProfileSharing
                 target.Lighting = source.Lighting;
                 break;
             case Cooling:
-                target.Cooling = source.Cooling;
+                // The four Dashboard-owned fields live inside Cooling but follow Dashboard sharing, so the target keeps its own.
+                // The clone keeps the Cooling object itself unaliased; its collections stay shared with the source.
+                var cooling = source.Cooling.ShallowClone();
+                cooling.FanChannelOrder = target.Cooling.FanChannelOrder;
+                cooling.PreferredCpuTempSensorId = target.Cooling.PreferredCpuTempSensorId;
+                cooling.PreferredGpuTempSensorId = target.Cooling.PreferredGpuTempSensorId;
+                cooling.PreferredGpuId = target.Cooling.PreferredGpuId;
+                target.Cooling = cooling;
                 break;
             case Theme:
                 // ResolvedThemeMode is the host OS theme, not profile content.
@@ -111,7 +129,7 @@ public static class ProfileSharing
                 target.Theme.ResolvedThemeMode = hostTheme;
                 break;
             case Dashboard:
-                target.Monitoring = source.Monitoring;
+                target.Monitoring = source.Monitoring.ShallowClone().WithMachineFieldsFrom(target.Monitoring);
                 target.Cooling.FanChannelOrder = source.Cooling.FanChannelOrder;
                 target.Cooling.PreferredCpuTempSensorId = source.Cooling.PreferredCpuTempSensorId;
                 target.Cooling.PreferredGpuTempSensorId = source.Cooling.PreferredGpuTempSensorId;
@@ -140,6 +158,7 @@ public static class ProfileSharing
                     Instances = source.StreamDeck.Instances,
                     RecentApps = target.StreamDeck.RecentApps,
                     RecentAppsExcluded = target.StreamDeck.RecentAppsExcluded,
+                    ExtensionData = UnknownFields.Merge(target.StreamDeck.ExtensionData, source.StreamDeck.ExtensionData),
                 };
                 target.Keeb = source.Keeb;
                 break;
@@ -158,13 +177,20 @@ public static class ProfileSharing
                 target.Lighting = new LightingSettings { FreeRotationLayouts = true };
                 break;
             case Cooling:
-                target.Cooling = new CoolingSettings();
+                var dashboardFields = target.Cooling;
+                target.Cooling = new CoolingSettings
+                {
+                    FanChannelOrder = dashboardFields.FanChannelOrder,
+                    PreferredCpuTempSensorId = dashboardFields.PreferredCpuTempSensorId,
+                    PreferredGpuTempSensorId = dashboardFields.PreferredGpuTempSensorId,
+                    PreferredGpuId = dashboardFields.PreferredGpuId,
+                };
                 break;
             case Theme:
                 target.Theme = new ThemeSettings { ResolvedThemeMode = target.Theme.ResolvedThemeMode };
                 break;
             case Dashboard:
-                target.Monitoring = new MonitoringSettings();
+                target.Monitoring = new MonitoringSettings().WithMachineFieldsFrom(target.Monitoring);
                 target.Cooling.FanChannelOrder = null;
                 target.Cooling.PreferredCpuTempSensorId = null;
                 target.Cooling.PreferredGpuTempSensorId = null;

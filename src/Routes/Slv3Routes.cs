@@ -132,6 +132,11 @@ public sealed class Slv3AioScreenRequest
 /// </summary>
 public static partial class Slv3Routes
 {
+    internal const int IdentifyFlashMs = 3000;
+
+    internal static bool Identify(string mac, Slv3Hub hub, Nexus.Service.Lighting.Slv3LightingFrameWriter writer) =>
+        writer.IdentifyChain(mac, IdentifyFlashMs) || hub.Identify(mac);
+
     public static void MapSlv3Endpoints(this WebApplication app)
     {
         // GET /devices/lianli-wireless/state - link + fan list.
@@ -208,6 +213,7 @@ public static partial class Slv3Routes
                         ShowGpuLoad = body.ShowGpuLoad ?? old.ShowGpuLoad,
                         ShowFanSpeed = body.ShowFanSpeed ?? old.ShowFanSpeed,
                         LoopInterval = body.LoopInterval ?? old.LoopInterval,
+                        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(old.ExtensionData),
                         NexusWidgets = body.NexusWidgets ?? old.NexusWidgets,
                         SleepWhenLocked = body.SleepWhenLocked ?? old.SleepWhenLocked,
                     },
@@ -250,10 +256,12 @@ public static partial class Slv3Routes
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
 
-        // POST /devices/lianli-wireless/identify - one-shot RF_Select flash.
-        app.MapPost("/devices/lianli-wireless/identify", (Slv3MacRequest body, Slv3Hub hub) =>
+        // POST /devices/lianli-wireless/identify - a chain the lighting writer renders flashes through its streamed frames
+        // for a fixed time and then resumes its effect. Any other heard chain (unbound, on its motherboard input, lighting
+        // off) keeps the RF_Select command, which the host has no command to end.
+        app.MapPost("/devices/lianli-wireless/identify", (Slv3MacRequest body, Slv3Hub hub, Nexus.Service.Lighting.Slv3LightingFrameWriter writer) =>
         {
-            if (!hub.Identify(body.Mac))
+            if (!Identify(body.Mac, hub, writer))
             {
                 return Results.Json(ApiResponse.Fail("fan not found"), AppJsonContext.Default.ApiResponse);
             }
@@ -330,6 +338,7 @@ public static partial class Slv3Routes
                         Merge = body.Merge ?? old.Merge,
                         Lanes = lanes,
                         MotherboardArgb = body.MotherboardArgb ?? old.MotherboardArgb,
+                        ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(old.ExtensionData),
                     },
                 };
                 s.Devices.LianLiWireless.Chains = next;
@@ -384,10 +393,10 @@ public static partial class Slv3Routes
 
     // A bound chain that can take an uploaded animation: a Strimer with a
     // known geometry, or a fan chain of a known family. A HydroShift II's
-    // pump ring does not fit the fan-family preset geometry.
+    // pump ring and a LANCOOL 217's case ring do not fit the fan-family preset geometry.
     private static LightingChain? LightingChainOf(Slv3FanInfo fan)
     {
-        if (!fan.BoundToUs || Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType))
+        if (!fan.BoundToUs || Slv3Protocol.IsHydroShiftDevType((byte)fan.DevType) || Slv3Protocol.IsLancool217DevType((byte)fan.DevType))
         {
             return null;
         }

@@ -22,6 +22,31 @@ public class WindowsFpsProviderRecoveryTests
         public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _ticks), TimeSpan.Zero);
         public void Advance(double seconds) =>
             Interlocked.Exchange(ref _ticks, Interlocked.Read(ref _ticks) + (long)(seconds * TimeSpan.TicksPerSecond));
+
+        private int _liveTimers;
+        public int LiveTimers => Volatile.Read(ref _liveTimers);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            Interlocked.Increment(ref _liveTimers);
+            return new TrackedTimer(base.CreateTimer(callback, state, dueTime, period), () => Interlocked.Decrement(ref _liveTimers));
+        }
+
+        private sealed class TrackedTimer(ITimer inner, Action onDispose) : ITimer
+        {
+            private int _disposed;
+            public bool Change(TimeSpan dueTime, TimeSpan period) => inner.Change(dueTime, period);
+            public void Dispose()
+            {
+                inner.Dispose();
+                if (Interlocked.Exchange(ref _disposed, 1) == 0) onDispose();
+            }
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     private sealed class FakeRunner : IFpsTraceRunner
@@ -66,6 +91,10 @@ public class WindowsFpsProviderRecoveryTests
 
         public void SweepStale(string currentSessionName) { }
 
+        private int _flushes;
+        public void Flush(string sessionName) => Interlocked.Increment(ref _flushes);
+        public int Flushes => Volatile.Read(ref _flushes);
+
         // Simulates `logman stop`: the logger ends and Run returns without a cancel.
         public void KillExternally(string sessionName)
         {
@@ -91,15 +120,23 @@ public class WindowsFpsProviderRecoveryTests
 
     // The focus loop publishes the target pid asynchronously, so keep feeding
     // presents through the latest callback until the provider counts them.
-    private static bool FeedUntilCounted(FakeRunner runner, WindowsFpsProvider provider)
+    private static bool FeedUntilCounted(FakeRunner runner, WindowsFpsProvider provider) =>
+        FeedUntilCounted(runner, provider, out _);
+
+    // lastTicks is the stamp of the last present fed.
+    private static bool FeedUntilCounted(FakeRunner runner, WindowsFpsProvider provider, out long lastTicks)
     {
         long ticks = 1;
-        return WaitFor(() =>
+        long last = 0;
+        var counted = WaitFor(() =>
         {
             runner.OnPresent?.Invoke(1234, ticks);
+            last = ticks;
             ticks += TimeSpan.TicksPerSecond / 60;
             return provider.TryReadCurrentFps(out _);
         });
+        lastTicks = last;
+        return counted;
     }
 
     private static (FakeRunner Runner, ManualTime Time, WindowsFpsProvider Provider) Create()
@@ -273,6 +310,59 @@ public class WindowsFpsProviderRecoveryTests
             time.Advance(60 * 60 * 24 * 365);
             provider.SetDemand("t", true);
             Assert.Empty(provider.GetComponent().Sensors);
+        }
+    }
+
+    [Fact]
+    public void A_live_read_returns_each_new_present_once_with_its_frame_time()
+    {
+        var (runner, _, provider) = Create();
+        using (provider)
+        {
+            provider.SetDemand("t", true);
+            Assert.True(FeedUntilCounted(runner, provider, out var last));
+            // Presents inside the reorder margin of the newest are held back, so feed past it.
+            for (var i = 1; i <= 10; i++)
+                runner.OnPresent!(1234, last + i * (TimeSpan.TicksPerSecond / 60));
+            Assert.True(provider.TryReadFramesSince(0, TimeSpan.MaxValue, out var first));
+            Assert.NotEmpty(first!.FrameMs);
+            Assert.All(first.FrameMs, ms => Assert.InRange(ms, 16.6f, 16.7f));
+            Assert.All(first.AgoMs, ago => Assert.True(ago >= 0));
+
+            var s1 = first.Cursor + TimeSpan.TicksPerSecond;
+            var s2 = s1 + TimeSpan.TicksPerSecond / 20;
+            var s3 = s2 + TimeSpan.TicksPerSecond / 5;
+            runner.OnPresent!(1234, s1);
+            runner.OnPresent!(1234, s2);
+            runner.OnPresent!(1234, s3);
+            Assert.True(provider.TryReadFramesSince(first.Cursor, TimeSpan.MaxValue, out var second));
+            // The presents held back by the first read come first, then s1 and s2.
+            Assert.True(second!.FrameMs.Length >= 2);
+            Assert.InRange(second.FrameMs[^1], 49.9f, 50.1f);
+            Assert.Equal(s2, second.Cursor);
+        }
+    }
+
+    [Fact]
+    public void Live_reads_flush_the_logger_until_they_stop()
+    {
+        var (runner, time, provider) = Create();
+        using (provider)
+        {
+            provider.SetDemand("t", true);
+            Assert.True(FeedUntilCounted(runner, provider));
+            Assert.Equal(0, runner.Flushes);
+            Assert.Equal(0, time.LiveTimers);
+
+            provider.TryReadFramesSince(0, TimeSpan.FromSeconds(10), out _);
+            Assert.True(WaitFor(() => runner.Flushes >= 3));
+            Assert.Equal(1, time.LiveTimers);
+
+            time.Advance(5);
+            // The loop disposes its timer after its last flush, so no flush can follow.
+            Assert.True(WaitFor(() => time.LiveTimers == 0));
+            var settled = runner.Flushes;
+            Assert.Equal(settled, runner.Flushes);
         }
     }
 }

@@ -397,6 +397,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.OverlayStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.OverlayIdentifyDto))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFeedResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFramesResponse))]
+[JsonSerializable(typeof(Nexus.Service.Games.GameReport))]
+[JsonSerializable(typeof(Nexus.Service.Games.GameReportList))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayPresetBody))]
@@ -488,6 +491,14 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Activity.ItunesSearchResult))]
 [JsonSerializable(typeof(Nexus.Service.Activity.ItunesSearchResult[]))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.ListProfilesResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.ProfileAssignmentDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.SessionUserDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.SessionAccountDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.SessionAccountsResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.SetAssignmentBody))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.AssignedToDto))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.ProfileAssignedToOtherResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Profiles.UserAlreadyAssignedResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.ProfileResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.SwitchProfileResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Profiles.CreateProfileBody))]
@@ -559,6 +570,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudSyncProfileDto))]
 [JsonSerializable(typeof(List<Nexus.Service.Models.Cloud.CloudSyncProfileDto>))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudSyncStatusResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudLibraryDecisionBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudSyncNowBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudSyncResolveBody))]
 
@@ -944,6 +956,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Focus.ReorderFocusModesBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Focus.FocusChangedFrame))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudAccountsChangedFrame))]
+[JsonSerializable(typeof(Nexus.Service.Persistence.LoadProblemsResponse))]
+[JsonSerializable(typeof(Nexus.Service.Persistence.LoadProblemsChangedFrame))]
 [JsonSerializable(typeof(TrackingStatus))]
 [JsonSerializable(typeof(SetTrackingBody))]
 [JsonSerializable(typeof(NetworkProcessInfo))]
@@ -1056,6 +1070,7 @@ namespace Nexus.Service.Serialization;
 // because Nexus.Service.Helper.Domains is absent there.
 // Lifecycle
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperShutdownPayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.HelperResyncPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.OverlayPrefsChangedPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ServiceRequestStopPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.LockInputWatchPayload))]
@@ -1079,6 +1094,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayPairNoticePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayNoticePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayUpdateReadyPayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayInstallProblemPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayOpenDashboardPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayShowUpdaterWindowPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayCloseUpdaterWindowPayload))]
@@ -1164,6 +1180,8 @@ namespace Nexus.Service.Serialization;
 // Performance overlay tray item pipe push/toggle
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayStatePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]
+// UI language push to the user-session helper
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.UiLanguagePayload))]
 #endif
 
 // Apps - manifest + listings (nexus.app/1 schema, sandboxed widget.mjs runtime)
@@ -1239,6 +1257,10 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Persistence.UpdatePrefs))]
 [JsonSerializable(typeof(Nexus.Service.Persistence.UpdatePrefsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Update.StagedInstallMarker))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallManifestFile))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallAttemptRecord))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallDamageRecord))]
+[JsonSerializable(typeof(Nexus.Service.Lifecycle.OsShutdownRecord))]
 
 // Conflict warning system - sidebar alarm for competing third-party apps.
 [JsonSerializable(typeof(Nexus.Service.Models.Conflicts.DetectedConflict))]
@@ -1511,6 +1533,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Monitoring.History.MetricPoint))]
 [JsonSerializable(typeof(Nexus.Service.Routes.MetricSeriesWire))]
 [JsonSerializable(typeof(Nexus.Service.Routes.MetricsHistoryResponse))]
+[JsonSerializable(typeof(Nexus.Service.Routes.HistoryStorageChoice))]
+[JsonSerializable(typeof(Nexus.Service.Routes.HistoryStorageResponse))]
 
 // Per-app usage history (GET /monitoring/history/apps)
 [JsonSerializable(typeof(Nexus.Service.Routes.AppHistoryPointWire))]

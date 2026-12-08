@@ -89,6 +89,11 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(HubCompositionSettings))]
 [JsonSerializable(typeof(Dictionary<string, HubCompositionSettings>))]
 [JsonSerializable(typeof(ProfileManifest))]
+[JsonSerializable(typeof(HeldOwnerSnapshot))]
+[JsonSerializable(typeof(System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>>>))]
+[JsonSerializable(typeof(ProfileEntry))]
+[JsonSerializable(typeof(ProfileAssignment))]
+[JsonSerializable(typeof(List<ProfileAssignment>))]
 [JsonSerializable(typeof(ProfileExport))]
 [JsonSerializable(typeof(AppDataFile))]
 [JsonSerializable(typeof(Dictionary<string, Dictionary<string, System.Text.Json.JsonElement>>))]
@@ -226,5 +231,12 @@ namespace Nexus.Service.Serialization;
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = true,
+    Converters =
+    [
+        typeof(TolerantSByteConverter), typeof(TolerantByteConverter),
+        typeof(TolerantInt16Converter), typeof(TolerantUInt16Converter),
+        typeof(TolerantInt32Converter), typeof(TolerantUInt32Converter),
+        typeof(TolerantInt64Converter), typeof(TolerantUInt64Converter),
+    ],
     GenerationMode = JsonSourceGenerationMode.Metadata)]
 public partial class PersistenceJsonContext : JsonSerializerContext;

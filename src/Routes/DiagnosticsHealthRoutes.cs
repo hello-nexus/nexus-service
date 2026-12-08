@@ -48,15 +48,15 @@ public static class DiagnosticsHealthRoutes
     private const int MaxIncidentDays = 30;
 
     private const int MinTemperatureHours = 1;
-    // get_temperature_history (Nexus.Service.Mcp.Tools.GetTemperatureHistoryTool)
-    // reuses this so its own window cap never exceeds the route's.
-    internal const int MaxTemperatureHours = 336;
+    // get_temperature_history reuses this so its window cap never exceeds the route's.
+    internal static int MaxTemperatureHours => TemperatureInsights.MaxWindowHours;
     private const int DefaultTemperatureHours = 168;
 
-    // Defensive backstop only: TemperatureInsights.TierWidthMinutesFor already
-    // bounds each series well under this cap for every window up to MaxTemperatureHours.
-    // get_temperature_history reuses this value too, for the same reason.
+    // Backstop: TierWidthMinutesFor already keeps each series under this cap up to the widest retention choice.
     internal const int MaxPointsPerSeries = 600;
+
+    // A year of flapping components can produce tens of thousands of episodes; each component keeps its newest ones, which is what the UI draws.
+    internal const int MaxEpisodes = 500;
 
     public static void MapDiagnosticsHealthEndpoints(this WebApplication app)
     {
@@ -445,8 +445,9 @@ public static class DiagnosticsHealthRoutes
     {
         try
         {
-            var rows = tempStore.QueryTemperatureBuckets(fromUtcMs, toUtcMs);
-            return Results.Ok(BuildTemperatureResponse(rows, tierWidthMinutes, limits));
+            var builder = new TemperatureResponseBuilder(tierWidthMinutes, limits);
+            tempStore.VisitTemperatureBuckets(fromUtcMs, toUtcMs, builder);
+            return Results.Ok(builder.Build());
         }
         catch (Exception ex)
         {
@@ -458,39 +459,9 @@ public static class DiagnosticsHealthRoutes
     internal static TemperatureHistoryResponse BuildTemperatureResponse(
         IReadOnlyList<TemperatureBucketRow> rows, int tierWidthMinutes, IReadOnlyDictionary<string, double>? limits = null)
     {
-        var widthMs = tierWidthMinutes * 60_000L;
-        var series = rows
-            .GroupBy(r => r.ComponentId)
-            .Select(g =>
-            {
-                var ordered = g.OrderBy(r => r.BucketUtcMs).ToList();
-                var last = ordered[^1];
-                var merged = TemperatureInsights.MergeToWidth(ordered, widthMs);
-                return new TemperatureSeriesWire
-                {
-                    Id = g.Key,
-                    Kind = last.Kind,
-                    Name = last.Name,
-                    Points = TemperatureInsights.Decimate(merged, MaxPointsPerSeries)
-                        .Select(p => p with { Avg = Math.Round(p.Avg, 1), Max = Math.Round(p.Max, 1) })
-                        .ToList(),
-                };
-            })
-            .OrderBy(s => s.Id, StringComparer.Ordinal)
-            .ToList();
-
-        var episodes = TemperatureInsights.DetectEpisodes(rows, limits)
-            .Select(e => e with { PeakC = Math.Round(e.PeakC, 1) })
-            .ToList();
-
-        return new TemperatureHistoryResponse
-        {
-            Supported = true,
-            BucketMinutes = tierWidthMinutes,
-            RetentionDays = TemperatureInsights.RetentionDays,
-            Series = series,
-            Episodes = episodes,
-        };
+        var builder = new TemperatureResponseBuilder(tierWidthMinutes, limits);
+        TemperatureBucketFeed.Feed(rows, builder);
+        return builder.Build();
     }
 
     private static string DescribeShellFailure(ShellResult result) =>
@@ -773,6 +744,8 @@ public sealed record TemperatureHistoryResponse
     public int RetentionDays { get; init; } = Nexus.Service.Diagnostics.Temperature.TemperatureInsights.RetentionDays;
     public IReadOnlyList<TemperatureSeriesWire> Series { get; init; } = Array.Empty<TemperatureSeriesWire>();
     public IReadOnlyList<TemperatureEpisode> Episodes { get; init; } = Array.Empty<TemperatureEpisode>();
+    /// <summary>Episodes detected in the window; Episodes keeps only each component's newest ones when this is larger.</summary>
+    public int EpisodeTotal { get; init; }
 }
 
 public sealed record OpenEventViewerResponse

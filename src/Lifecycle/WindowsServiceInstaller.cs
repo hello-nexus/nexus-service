@@ -310,6 +310,11 @@ internal static class WindowsServiceInstaller
         try { new WindowsStartupProvider().SetEnabled(false, serviceExe ?? string.Empty, string.Empty); }
         catch (Exception ex) { Log($"WARN HKCU\\Run\\HelloNexus delete failed: {ex.Message}"); }
 
+        // Other accounts' Run values: loaded hives directly, the rest through a temporary load.
+        Log("removing autostart for other users");
+        try { UserRunKeyCleanup.RemoveForAllUsers(Log); }
+        catch (Exception ex) { Log($"WARN per-user autostart cleanup failed: {ex.Message}"); }
+
         Log("removing firewall rule");
         RunNetsh("advfirewall", "firewall", "delete", "rule",
             $"name=\"{FirewallRuleName}\"");

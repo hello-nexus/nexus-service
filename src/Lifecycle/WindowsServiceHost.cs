@@ -195,7 +195,7 @@ internal static class WindowsServiceHost
 
             // A failed run must not report STOPPED: with failure actions on crash only, the
             // SCM restarts a service whose process dies without having reported STOPPED.
-            if (s_appExitCode == 0)
+            if (HostShutdown.ReportsStopped(s_appExitCode, HostShutdown.IsOsShutdown))
             {
                 ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
             }
@@ -238,7 +238,12 @@ internal static class WindowsServiceHost
             case SERVICE_CONTROL_PRESHUTDOWN:
             case SERVICE_CONTROL_SHUTDOWN:
                 HostShutdown.IsOsShutdown = true;
-                goto case SERVICE_CONTROL_STOP;
+                ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
+                try { s_cts?.Cancel(); } catch { }
+                // After the cancel, so this disk write never delays the teardown's lights-off race. A
+                // service started again later in this same shutdown reads it to hold off the OTA installer.
+                OsShutdownGuard.Record(Nexus.Service.Update.UpdateDownloader.StagingDir);
+                return NO_ERROR;
             case SERVICE_CONTROL_STOP:
                 ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
                 try { s_cts?.Cancel(); } catch { }
@@ -248,9 +253,15 @@ internal static class WindowsServiceHost
                 // The only route to lock state from session 0: a service sees no
                 // window messages, and Microsoft.Win32.SystemEvents' SessionSwitch
                 // rides those. Delivered per session; the session id sits in
-                // lpEventData (WTSSESSION_NOTIFICATION) and is deliberately not
-                // read - a machine with one interactive user is the shape this
-                // ships into, and the lighting is that machine's, not a session's.
+                // lpEventData (WTSSESSION_NOTIFICATION) and is only logged. The
+                // lighting is the machine's, not a session's, so lock state is
+                // not keyed by it.
+                try
+                {
+                    var sessionId = lpEventData == IntPtr.Zero ? -1 : Marshal.ReadInt32(lpEventData, 4);
+                    Nexus.Service.Platform.ServiceLog.Info($"[session] WTS event {dwEventType} for session {sessionId}");
+                }
+                catch { }
                 if (dwEventType == WTS_SESSION_LOCK || dwEventType == WTS_SESSION_UNLOCK)
                 {
                     try { SessionLockChanged?.Invoke(dwEventType == WTS_SESSION_LOCK); }
@@ -307,7 +318,7 @@ internal static class WindowsServiceHost
     /// triggers the restart failure action.</summary>
     internal static void ReportStoppedAndExit(int exitCode)
     {
-        if (exitCode == 0)
+        if (HostShutdown.ReportsStopped(exitCode, HostShutdown.IsOsShutdown))
         {
             ReportStatus(SERVICE_STOPPED, waitHintMs: 0, controlsAccepted: 0);
         }

@@ -63,6 +63,7 @@ public static class OpenRgbProtocol
         NexusCoolingGetStatus = 40000,
         NexusCoolingSetDuties = 40001,
         NexusWriteHealth = 40002,
+        NexusGracefulExit = 40003,
     }
 
     /// <summary>

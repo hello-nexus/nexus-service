@@ -26,7 +26,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         _tempDir = Path.Combine(Path.GetTempPath(), "nexus-cloud-sync-" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(_tempDir);
         _store = new JsonConfigStore(Path.Combine(_tempDir, "settings.json"));
-        _profiles = new ProfileManager(_store);
+        _profiles = new ProfileManager(_store, autosave: false);
         _profiles.Initialize();
 
         _api = new FakeCloudApiClient();
@@ -394,6 +394,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
             });
         };
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -439,6 +440,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         _api.OnPutProfile = (_, _, _, _) => CloudApiResult<CloudPutProfileResult>.Ok(new CloudPutProfileResult { Revision = 1 });
         _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.Ok(new List<CloudProfileSummaryDto>());
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -467,6 +469,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         // treated as "this account has zero cloud profiles".
         _api.OnListProfiles = _ => CloudApiResult<List<CloudProfileSummaryDto>>.NetworkError("dns failure");
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -506,6 +509,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
             })
             : CloudApiResult<CloudProfileDto>.NetworkError("timeout");
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 
@@ -534,6 +538,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         };
 
         // First attempt fails and leaves a pending switch.
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
         Assert.Equal("offline", _sync.GetStatus().State);
@@ -710,6 +715,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
     {
         Assert.Equal((null, null), _sync.PendingSwitch);
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
 
         Assert.Equal(("from-acct", "to-acct"), _sync.PendingSwitch);
@@ -745,6 +751,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         // RunSyncPassAsync call (the sibling OnAccountActivated dispatch, or a
         // concurrent 15s tick) could interleave, before any background work
         // has run at all.
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
 
         await _sync.RunSyncPassAsync("to-acct", CancellationToken.None);
@@ -1038,6 +1045,7 @@ public sealed class CloudProfileSyncServiceTests : IDisposable
         // The wiring DI does for a library replace.
         _profiles.LibraryReplaced += () => _appData.ArchiveProfilesExcept(_profiles.GetManifest().Profiles.Select(p => p.Id).ToList());
 
+        _store.Update(st => st.Auth!.ActiveCloudAccountId = "to-acct");
         _sync.AnnounceSwitch("from-acct", "to-acct");
         await _sync.HandleSwitchAsync("from-acct", "to-acct", CancellationToken.None);
 

@@ -158,7 +158,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
         var profile = RyujinDisplayProfile.For(_hub.ProductId);
         if (profile.IsWhite)
         {
-            if (!StartWhiteSession(display))
+            bool started;
+            lock (_hub.Io)
+            {
+                started = StartWhiteSession(display);
+            }
+            if (!started)
             {
                 return;
             }
@@ -185,8 +190,15 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 return;
             }
             Interlocked.Increment(ref _cycles);
-            bool screenRan = ApplyScreenMode(ct);
-            if (screenRan | ApplyDisplayChange())
+            bool screenRan;
+            bool displayChanged;
+            // The White's display commands talk to the device outside Poll and Send, so they hold the same conversation lock.
+            lock (_hub.Io)
+            {
+                screenRan = ApplyScreenMode(ct);
+                displayChanged = ApplyDisplayChange();
+            }
+            if (screenRan | displayChanged)
             {
                 nextCycle = 0;
             }
@@ -593,40 +605,44 @@ public sealed class RyujinCoolingWorker : BackgroundService
         RyujinUploadResult result;
         Func<RyujinUploadAbort> abortCheck = () => _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None : RyujinUploadAbort.ControlOff;
         Action<int, int> progress = (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, "");
-        if (profile.IsWhite)
+        // The device is single-conversation: held for the whole upload so a stop's duty write cannot land between a chunk and its ack.
+        lock (_hub.Io)
         {
-            // Nothing else is written to the cooler for the length of the transfer: no keepalive, no polls.
-            // The silence is expected, so the last status keeps counting as live for its length.
-            var white = new RyujinWhiteDisplay(WhiteUploadLink(device, pipe, profile), ServiceLog.Info, ServiceLog.Warn) { AbortCheck = abortCheck };
-            _uploadDisplay = white;
-            var window = System.Diagnostics.Stopwatch.StartNew();
-            _hub.HoldStatus(true);
-            try
+            if (profile.IsWhite)
             {
-                result = white.Upload(avi, PlaySlot(), NexusStoredKb(), progress, ct);
+                // Nothing else is written to the cooler for the length of the transfer: no keepalive, no polls.
+                // The silence is expected, so the last status keeps counting as live for its length.
+                var white = new RyujinWhiteDisplay(WhiteUploadLink(device, pipe, profile), ServiceLog.Info, ServiceLog.Warn) { AbortCheck = abortCheck };
+                _uploadDisplay = white;
+                var window = System.Diagnostics.Stopwatch.StartNew();
+                _hub.HoldStatus(true);
+                try
+                {
+                    result = white.Upload(avi, PlaySlot(), NexusStoredKb(), progress, ct);
+                }
+                finally
+                {
+                    _hub.HoldStatus(false);
+                    ServiceLog.Info($"[ryujin-upload] HID was silent for {window.Elapsed.TotalSeconds:0.0} s while the file transferred");
+                }
             }
-            finally
+            else
             {
-                _hub.HoldStatus(false);
-                ServiceLog.Info($"[ryujin-upload] HID was silent for {window.Elapsed.TotalSeconds:0.0} s while the file transferred");
-            }
-        }
-        else
-        {
-            // The stored-media layout is selected after the upload: the screen must not be playing the file being rewritten, and a fresh select opens the new one.
-            var uploader = new RyujinUploader(new RyujinHidBulkLink(device, pipe, _hub.TakeStashedAck), ServiceLog.Info, ServiceLog.Warn)
-            {
-                Keepalive = KeepaliveDuringUpload,
-                AbortCheck = abortCheck,
-            };
-            _hub.BeginAckCapture();
-            try
-            {
-                result = uploader.Upload(avi, progress, ct);
-            }
-            finally
-            {
-                _hub.EndAckCapture();
+                // The stored-media layout is selected after the upload: the screen must not be playing the file being rewritten, and a fresh select opens the new one.
+                var uploader = new RyujinUploader(new RyujinHidBulkLink(device, pipe, _hub.TakeStashedAck), ServiceLog.Info, ServiceLog.Warn)
+                {
+                    Keepalive = KeepaliveDuringUpload,
+                    AbortCheck = abortCheck,
+                };
+                _hub.BeginAckCapture();
+                try
+                {
+                    result = uploader.Upload(avi, progress, ct);
+                }
+                finally
+                {
+                    _hub.EndAckCapture();
+                }
             }
         }
         if (!result.Ok)

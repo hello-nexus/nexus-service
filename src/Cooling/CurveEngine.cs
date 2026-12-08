@@ -216,10 +216,9 @@ public sealed class CurveEngine : BackgroundService
         }
         try
         {
-            // A wireless port Nexus drives keeps its last duty: a release would send the follow-motherboard
-            // byte and a receiver with no header signal stops the fan.
-            _fans.ReleaseAllKeepingDrivenPorts();
-            Console.Error.WriteLine("[curve-engine] shutdown - fans released to BIOS; wireless ports keep their last duty");
+            // Each device returns to its own control mode, or takes a safe duty where it has none.
+            _fans.HandBackForShutdown(ShutdownHandBack.HostStopBudget);
+            Console.Error.WriteLine("[curve-engine] shutdown - fans and pumps handed back (hardware control, or a safe duty where a device has none)");
         }
         catch { /* swallow */ }
     }

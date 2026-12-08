@@ -47,6 +47,8 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     // place) so a concurrent Drive() never observes a half-cleared map.
     private Dictionary<string, (string Address, string Channel)> _control = new();
     private readonly HashSet<string> _warned = new();
+    // Channels a write ever reached; a USB cooler keeps that duty after release, so each gets a safe duty at stop.
+    private readonly HashSet<string> _written = new(StringComparer.Ordinal);
     private bool? _present;
 
     // Each status read is a subprocess spawn; one curve tick reads fans + temps.
@@ -224,6 +226,7 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
         }
         if (_setSpeed(target.Address, target.Channel, dutyPercent))
         {
+            lock (_lock) _written.Add(channelId);
             // Record an explicit user override so it survives a restart and feeds
             // preset-derivation, mirroring WindowsFanControlProvider. The curve
             // engine's per-tick DriveFanSpeed passes persist:false so it doesn't
@@ -278,6 +281,18 @@ public sealed class LinuxLiquidctlProvider : IFanControlProvider, ICoolingProvid
     // last applied duty in place rather than guess a "default".
     public void ReleaseFan(string channelId) { }
     public void ReleaseAll() { }
+
+    // Nothing runs after the stop, so the last duty would stay: pumps go to the safe pump duty, fans to the safe fan duty.
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        string[] ids;
+        lock (_lock) ids = _written.ToArray();
+        foreach (var id in ids)
+        {
+            var pump = id.EndsWith(":pump", StringComparison.Ordinal);
+            Drive(id, pump ? ShutdownHandBack.SafePumpDuty : ShutdownHandBack.SafeFanDuty, persist: false);
+        }
+    }
 
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
         IReadOnlyList<string> fanIds, IProgress<FanCalibrationProgress> progress, CancellationToken ct)

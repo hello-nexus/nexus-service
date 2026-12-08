@@ -14,7 +14,7 @@ namespace Nexus.Service.Tests.Monitoring.History;
 /// MetricsHistory.TopAppsPerSample against a fully-saturated tick (every
 /// slot filled, the worst case for storage - almost every live process has a
 /// nonzero reading, so the epsilon filter alone rarely shrinks that table),
-/// then projects it to a full MetricsHistory.RetentionDays window. This is
+/// then projects it to a full ProjectionDays window. This is
 /// the evidence behind the cap chosen on TopAppsPerSample's doc comment.
 /// Runs against BinaryMetricsHistoryStore (BinaryAppUsageStorageEstimateTests,
 /// the day-segment format), measuring the reduction its per-day 16-bit local
@@ -56,6 +56,9 @@ public abstract class AppUsageStorageEstimateSpec : IDisposable
     /// current cap, so this fails loudly if TopAppsPerSample is ever raised
     /// again without re-checking the storage cost, rather than on ordinary
     /// measurement noise.</summary>
+    // Budgets are per seven days of history; the live retention scales disk use linearly from there.
+    private const int ProjectionDays = 7;
+
     protected abstract long CpuMemBudgetBytes { get; }
 
     /// <summary>Ceiling for the projected 7-day worst-case vram footprint
@@ -114,16 +117,16 @@ public abstract class AppUsageStorageEstimateSpec : IDisposable
         var bytesPerRow = bytesForSimulatedWindow / (double)rowsWritten;
 
         var ticksPerDay = 86_400 / MetricsHistory.AppSampleIntervalSeconds;
-        var projectedRows = (long)ticksPerDay * MetricsHistory.TopAppsPerSample * 2 * MetricsHistory.RetentionDays;
+        var projectedRows = (long)ticksPerDay * MetricsHistory.TopAppsPerSample * 2 * ProjectionDays;
         var projectedBytes = bytesPerRow * projectedRows;
 
         _output.WriteLine($"measured: {bytesForSimulatedWindow} bytes / {rowsWritten} rows = {bytesPerRow:F1} bytes/row");
         _output.WriteLine(
-            $"projected {MetricsHistory.RetentionDays}-day cpu+memory size " +
+            $"projected {ProjectionDays}-day cpu+memory size " +
             $"at cap={MetricsHistory.TopAppsPerSample}: {projectedBytes / 1_000_000.0:F1} MB ({projectedRows} rows)");
 
         Assert.True(projectedBytes < CpuMemBudgetBytes,
-            $"projected {MetricsHistory.RetentionDays}-day storage {projectedBytes / 1_000_000.0:F1} MB exceeds the budget");
+            $"projected {ProjectionDays}-day storage {projectedBytes / 1_000_000.0:F1} MB exceeds the budget");
     }
 
     /// <summary>
@@ -164,16 +167,16 @@ public abstract class AppUsageStorageEstimateSpec : IDisposable
         var bytesPerRow = bytesForSimulatedWindow / (double)rowsWritten;
 
         var ticksPerDay = 86_400 / MetricsHistory.AppSampleIntervalSeconds;
-        var projectedRows = (long)ticksPerDay * MetricsHistory.TopAppsPerSample * MetricsHistory.RetentionDays;
+        var projectedRows = (long)ticksPerDay * MetricsHistory.TopAppsPerSample * ProjectionDays;
         var projectedBytes = bytesPerRow * projectedRows;
 
         _output.WriteLine($"measured: {bytesForSimulatedWindow} bytes / {rowsWritten} rows = {bytesPerRow:F1} bytes/row");
         _output.WriteLine(
-            $"projected {MetricsHistory.RetentionDays}-day app_storage_seconds size " +
+            $"projected {ProjectionDays}-day app_storage_seconds size " +
             $"at cap={MetricsHistory.TopAppsPerSample}: {projectedBytes / 1_000_000.0:F1} MB ({projectedRows} rows)");
 
         Assert.True(projectedBytes < StorageBudgetBytes,
-            $"projected {MetricsHistory.RetentionDays}-day storage {projectedBytes / 1_000_000.0:F1} MB exceeds the budget");
+            $"projected {ProjectionDays}-day storage {projectedBytes / 1_000_000.0:F1} MB exceeds the budget");
     }
 
     /// <summary>
@@ -227,15 +230,15 @@ public abstract class AppUsageStorageEstimateSpec : IDisposable
         _output.WriteLine(
             $"worst case (every tick saturates cap={MetricsHistory.TopAppsPerSample}): " +
             $"{worstCaseBytesPerDay / 1_000_000.0:F2} MB/day, " +
-            $"{worstCaseBytesPerDay * MetricsHistory.RetentionDays / 1_000_000.0:F1} MB over {MetricsHistory.RetentionDays} days");
+            $"{worstCaseBytesPerDay * ProjectionDays / 1_000_000.0:F1} MB over {ProjectionDays} days");
         _output.WriteLine(
             $"realistic ({realisticConcurrentGpuApps} concurrent GPU-active apps): " +
             $"{realisticBytesPerDay / 1_000.0:F1} KB/day, " +
-            $"{realisticBytesPerDay * MetricsHistory.RetentionDays / 1_000_000.0:F2} MB over {MetricsHistory.RetentionDays} days");
+            $"{realisticBytesPerDay * ProjectionDays / 1_000_000.0:F2} MB over {ProjectionDays} days");
 
-        Assert.True(worstCaseBytesPerDay * MetricsHistory.RetentionDays < VramWorstCaseBudgetBytes,
-            $"projected {MetricsHistory.RetentionDays}-day worst-case storage " +
-            $"{worstCaseBytesPerDay * MetricsHistory.RetentionDays / 1_000_000.0:F1} MB exceeds the budget");
+        Assert.True(worstCaseBytesPerDay * ProjectionDays < VramWorstCaseBudgetBytes,
+            $"projected {ProjectionDays}-day worst-case storage " +
+            $"{worstCaseBytesPerDay * ProjectionDays / 1_000_000.0:F1} MB exceeds the budget");
     }
 }
 

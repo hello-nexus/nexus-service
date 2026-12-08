@@ -4,6 +4,8 @@ using System.Runtime.Versioning;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Localization;
+using Nexus.Service.Cloud;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
 using Nexus.Service.Platform;
@@ -28,34 +30,31 @@ internal static class TrayBootstrap
     /// and shines the Conflicting apps row (Dashboard.tsx reads the query).
     /// </summary>
     private const string ConflictSettingsPath = "/?manageConflicts=1";
-    private const string ConflictNoticeTitle = "Conflicting apps closed";
-    private const string ConflictNoticeButton = "Open Settings";
-
-    private const string ConflictLaunchEndButton = "End task";
-    private const string ConflictSettingEndButton = "Turn off";
+    private static string ConflictNoticeTitle => ServiceText.Get("conflict.closedTitle");
+    private static string ConflictNoticeButton => ServiceText.Get("conflict.openSettings");
 
     private static string ConflictLaunchEndLabel(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
-        app.IsSetting ? ConflictSettingEndButton : ConflictLaunchEndButton;
+        ServiceText.Get(app.IsSetting ? "conflict.turnOff" : "conflict.endTask");
 
     // A setting is turned on and off, not opened and closed.
     private static string ConflictLaunchTitle(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
-        app.IsSetting ? $"{app.DisplayName} turned on" : $"{app.DisplayName} opened";
+        ServiceText.Get(app.IsSetting ? "conflict.turnedOn" : "conflict.opened", app.DisplayName);
 
     private static string ConflictSurvivorTitle(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
-        app.IsSetting ? $"Nexus couldn't turn off {app.DisplayName}" : $"Nexus couldn't close {app.DisplayName}";
+        ServiceText.Get(app.IsSetting ? "conflict.cantTurnOff" : "conflict.cantClose", app.DisplayName);
 
     private static string? SettingDisplayName() =>
         Nexus.Service.Conflicts.ConflictWatcher.FindById(Nexus.Service.Conflicts.WindowsDynamicLighting.ConflictId)?.DisplayName;
 
     private static string ConflictNoticeTitleFor(IReadOnlyList<string> names) =>
-        names.Count == 1 && names[0] == SettingDisplayName() ? $"{names[0]} turned off" : ConflictNoticeTitle;
+        names.Count == 1 && names[0] == SettingDisplayName() ? ServiceText.Get("conflict.turnedOff", names[0]) : ConflictNoticeTitle;
 
     private static string ConflictLaunchText(Nexus.Service.Models.Conflicts.DetectedConflict app) => app.Category switch
     {
-        "lighting" => "It can fight Nexus for control of your lighting.",
-        "cooling" => "It can fight Nexus for control of your fans.",
-        "peripherals" => "It can fight Nexus for control of your peripherals.",
-        _ => "It can fight Nexus for control of your hardware.",
+        "lighting" => ServiceText.Get("conflict.fightLighting"),
+        "cooling" => ServiceText.Get("conflict.fightFans"),
+        "peripherals" => ServiceText.Get("conflict.fightPeripherals"),
+        _ => ServiceText.Get("conflict.fightHardware"),
     };
 
     private static string FormatConflictNotice(IReadOnlyList<string> allNames)
@@ -64,12 +63,12 @@ internal static class TrayBootstrap
         var names = allNames.Where(n => n != setting).ToList();
         var settingOff = names.Count < allNames.Count;
         var apps = names.Count == 1
-            ? $"Closed {names[0]} so Nexus can control your hardware."
-            : $"Closed {names.Count} conflicting apps so Nexus can control your hardware: {string.Join(", ", names)}.";
+            ? ServiceText.Get("conflict.closedOne", names[0])
+            : ServiceText.Get("conflict.closedMany", names.Count, string.Join(", ", names));
         if (!settingOff) return apps;
         return names.Count == 0
-            ? $"Nexus turned off {setting} so it can control your lighting."
-            : $"{apps} Nexus also turned off {setting}.";
+            ? ServiceText.Get("conflict.turnedOffLighting", setting ?? "")
+            : ServiceText.Get("conflict.alsoTurnedOff", apps, setting ?? "");
     }
 
     // Interactive Windows session: hides console, shows tray with right-click menu.
@@ -128,20 +127,31 @@ internal static class TrayBootstrap
         var hub = app.Services.GetRequiredService<MultiplexHub>();
 
         var pm = app.Services.GetRequiredService<ProfileManager>();
+        var libraryStore = app.Services.GetRequiredService<IConfigStore>();
+        var switchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         TrayIcon.ConfigureProfiles(
             getProfiles: () =>
             {
-                var manifest = pm.GetManifest();
-                var items = manifest.Profiles
-                    .Select(p => (p.Id, p.Name))
+                var (visible, activeId) = LibraryProfileView.Visible(pm, libraryStore);
+                var locked = LibraryProfileView.LockedProfiles(libraryStore, () => switchGuard.LockedProfiles());
+                var items = visible
+                    .Select(p => (p.Id, locked.TryGetValue(p.Id, out var owner) ? $"{p.Name} ({owner})" : p.Name))
                     .ToList();
-                return (items, manifest.ActiveProfileId);
+                return (items, activeId);
             },
+            isLocked: id => !switchGuard.Authorize(id).Allowed,
             onSwitchProfile: id =>
             {
                 try
                 {
-                    pm.SwitchProfile(id);
+                    if (!switchGuard.Authorize(id).Allowed)
+                    {
+                        return;
+                    }
+                    if (!LibraryProfileView.TrySwitch(pm, libraryStore, id, "tray"))
+                    {
+                        return;
+                    }
                     PanelTopics.BroadcastPrefs(hub);
                     PanelTopics.BroadcastLighting(hub);
                     PanelTopics.BroadcastCooling(hub);
@@ -216,12 +226,23 @@ internal static class TrayBootstrap
         var helperRegistry = app.Services.GetRequiredService<HelperRegistry>();
         var pm = app.Services.GetRequiredService<ProfileManager>();
         var hub = app.Services.GetRequiredService<MultiplexHub>();
+        var profileSwitchGuard = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileSwitchGuard>();
         var lastVisible = trayStore.Load().Monitoring.ShowWindowsTrayIcon;
+
+        // Watches and change-only pushes follow the console user's helper.
+        ConsoleHelperHandoff.Wire(helperRegistry);
+
+        // Each helper is its own session's user, so locks are computed per helper and a tray switch is
+        // judged as that user, not as whoever holds the console.
+        var sessionUsers = app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.SessionUserDirectory>();
+        helperRegistry.Disconnected += conn => sessionUsers.Invalidate(conn.SessionId);
 
         void PushProfiles()
         {
-            var m = pm.GetManifest();
-            ProfileCommands.PushListAsync(helperRegistry, m.Profiles, m.ActiveProfileId).ObserveFaults();
+            var (visible, activeId) = LibraryProfileView.Visible(pm, trayStore);
+            // A hidden library sends no profile names, ids or the owners they are locked to.
+            ProfileCommands.PushListAsync(helperRegistry, visible, activeId,
+                lockedFor: conn => LibraryProfileView.LockedProfiles(trayStore, () => profileSwitchGuard.LockedProfiles(sessionUsers.ForSession(conn.SessionId)))).ObserveFaults();
         }
 
         // Surface a native tray balloon when a phone pair request arrives and
@@ -264,7 +285,7 @@ internal static class TrayBootstrap
                     {
                         Title = notice.Title,
                         Text = notice.Text,
-                        CancelLabel = notice.ActionId is null ? "" : "Cancel shutdown",
+                        CancelLabel = notice.ActionId is null ? "" : ServiceText.Get("astral.cancel"),
                         CancelId = notice.ActionId,
                         WindowPath = path ?? "",
                     }, target).ObserveFaults();
@@ -347,9 +368,9 @@ internal static class TrayBootstrap
             try
             {
                 TrayCommands.NoticeAsync(
-                    helperRegistry, "Nexus needs its hardware driver",
-                    "Nexus can't reach its hardware driver. Open Nexus to fix it.",
-                    null, windowPath: "/", buttonLabel: "Fix it").ObserveFaults();
+                    helperRegistry, ServiceText.Get("driver.title"),
+                    ServiceText.Get("driver.text"),
+                    null, windowPath: "/", buttonLabel: ServiceText.Get("driver.fix")).ObserveFaults();
             }
             catch (Exception ex) { Console.Error.WriteLine($"[pawnio-notify] show failed: {ex.Message}"); }
         }
@@ -431,8 +452,9 @@ internal static class TrayBootstrap
         helperRegistry.InboundEnvelope += (_, env) => EndConflictFromNotice(env, noticeWatcher, noticeEnder);
 
         // Theme.ResolvedThemeMode is the Windows light/dark theme and this is its
-        // only writer. The helper reports it on every connect and on change.
-        helperRegistry.InboundEnvelope += (_, env) =>
+        // only writer. The helper reports it on every connect and on change; each user's theme can
+        // differ, so only the console user's helper counts.
+        helperRegistry.ConsoleInboundEnvelope += (_, env) =>
         {
             if (env.Type != SystemCommands.ThemeChangedType || env.Payload is null) return;
             try
@@ -545,6 +567,28 @@ internal static class TrayBootstrap
             });
         }
         helperRegistry.Connected += _ => PushPerfOverlay(force: true);
+
+        // The helper renders the tray menu and balloons, so it needs the saved UI language: sent to each helper on
+        // connect and to all of them when the setting changes.
+        string? lastLanguage = null;
+        helperRegistry.Connected += conn =>
+        {
+            try { UiLanguageCommands.PushAsync(conn, trayStore.Load().Theme.Language).ObserveFaults(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[ui-language] push on connect failed: {ex.Message}"); }
+        };
+        trayStore.OnChanged += () =>
+        {
+            try
+            {
+                var language = trayStore.Load().Theme.Language;
+                if (string.Equals(System.Threading.Interlocked.Exchange(ref lastLanguage, language), language, StringComparison.Ordinal))
+                {
+                    return;
+                }
+                UiLanguageCommands.PushAsync(helperRegistry, language).ObserveFaults();
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[ui-language] push on change failed: {ex.Message}"); }
+        };
         trayStore.OnChanged += () => PushPerfOverlay(force: false);
         helperRegistry.InboundEnvelope += (_, env) =>
         {
@@ -557,8 +601,14 @@ internal static class TrayBootstrap
             catch (Exception ex) { Console.Error.WriteLine($"[perf-overlay-tray] toggle failed: {ex.Message}"); }
         };
 
-        helperRegistry.Connected += _ =>
+        helperRegistry.Connected += conn =>
         {
+            // A helper connecting is the other sign a session's token became available. The list push below
+            // does not wait for this: each helper's lock is resolved from its own session, and the console
+            // source announces a change through Changed, which pushes again.
+            sessionUsers.Invalidate(conn.SessionId);
+            try { app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Refresh(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] session refresh on connect failed: {ex.Message}"); }
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on connect failed: {ex.Message}"); }
         };
@@ -568,6 +618,25 @@ internal static class TrayBootstrap
             try { PushProfiles(); }
             catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on switch failed: {ex.Message}"); }
         };
+
+        // The listed profiles change with sign-in, logout and the keep-or-replace answer.
+        if (app.Services.GetService<Nexus.Service.Cloud.CloudProfileSyncService>() is { } librarySync)
+        {
+            librarySync.OnLibraryDecisionChanged += () =>
+            {
+                try { PushProfiles(); }
+                catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on library decision failed: {ex.Message}"); }
+            };
+        }
+
+        // Assignment and console-user changes push through the same hidden-aware list.
+        void PushProfilesQuietly()
+        {
+            try { PushProfiles(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[profiles-sync] push on assignment change failed: {ex.Message}"); }
+        }
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.ProfileAssignmentService>().Changed += PushProfilesQuietly;
+        app.Services.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>().Changed += _ => PushProfilesQuietly();
 
         trayStore.OnChanged += () =>
         {
@@ -636,7 +705,7 @@ internal static class TrayBootstrap
             {
                 Nexus.Service.Helper.Domains.LockLightingCommands.SetLockInputWatchAsync(helperRegistry, demand.Armed).ObserveFaults();
             };
-            helperRegistry.InboundEnvelope += (conn, env) =>
+            helperRegistry.ConsoleInboundEnvelope += (conn, env) =>
             {
                 if (env.Type != Nexus.Service.Helper.Domains.LockLightingCommands.InputSeenType) return;
                 lockBlackout?.OnLockScreenInput();
@@ -685,7 +754,14 @@ internal static class TrayBootstrap
                 idleDim.OnDisplayOff(false);
                 if (helperRegistry.IsAnyConnected && idleWatch.Armed) idleWatch.Push();
             };
-            helperRegistry.InboundEnvelope += (_, env) =>
+            // The previous console user's idle and display state is not the new one's.
+            helperRegistry.ConsoleHelperChanged += (previous, current) =>
+            {
+                if (!ConsolePreference.IsHandoff(previous?.SessionId, current?.SessionId)) return;
+                idleDim.OnInputIdle(false);
+                idleDim.OnDisplayOff(false);
+            };
+            helperRegistry.ConsoleInboundEnvelope += (_, env) =>
             {
                 try
                 {
@@ -724,7 +800,7 @@ internal static class TrayBootstrap
             {
                 Nexus.Service.Helper.Domains.KeyReactiveCommands.SetKeyWatchAsync(helperRegistry, keyReactive.Armed).ObserveFaults();
             };
-            helperRegistry.InboundEnvelope += (_, env) =>
+            helperRegistry.ConsoleInboundEnvelope += (_, env) =>
             {
                 if (env.Type != Nexus.Service.Helper.Domains.KeyReactiveCommands.KeyPressedType) return;
                 foreach (var key in Nexus.Service.Helper.Domains.KeyReactiveCommands.ParsePressed(env))
@@ -734,7 +810,7 @@ internal static class TrayBootstrap
             };
         }
 
-        helperRegistry.InboundEnvelope += (_, env) =>
+        helperRegistry.InboundEnvelope += (conn, env) =>
         {
             if (env.Type != "profiles.switch") return;
             if (env.Payload is null) return;
@@ -744,7 +820,12 @@ internal static class TrayBootstrap
                     env.Payload.Value,
                     AppJsonContext.Default.ProfileSwitchPayload);
                 if (p is null) return;
-                pm.SwitchProfile(p.Id);
+                if (!profileSwitchGuard.Authorize(p.Id, sessionUsers.ForSession(conn.SessionId)).Allowed)
+                {
+                    Console.Error.WriteLine($"[profiles-switch] refused: profile {p.Id} is assigned to another user");
+                    return;
+                }
+                if (!LibraryProfileView.TrySwitch(pm, trayStore, p.Id, "helper")) return;
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);

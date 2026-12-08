@@ -18,6 +18,12 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private const double HealthyRunSeconds = 60;
     private const double FailureBackoffSeconds = 10;
     private const int LogIntervalSeconds = 30;
+    // Interval between ETW buffer flushes while a live graph reads, so presents arrive in small batches instead of coarse ones.
+    private const int LiveFlushMs = 15;
+    // A few flush intervals: covers per-CPU buffer skew and stays inside the overlay's display delay.
+    private const int LiveReorderFlushes = 4;
+    private const double LiveHoldSeconds = 3;
+    private const int MaxLiveFrames = 2048;
 
     // Process-wide so two providers (or a restart inside one) can never mint
     // the same logger name; a stale task's stop by name then cannot reach a
@@ -41,13 +47,15 @@ public sealed class WindowsFpsProvider : IFpsProvider
     private CancellationTokenSource? _cts;
     private Task? _focusTask;
     private Task? _traceTask;
+    private Task? _flushTask;
+    // UTC ticks until which the flush loop runs; each live read extends it.
+    private long _liveUntilTicks;
+    private readonly SemaphoreSlim _liveWake = new(0, 1);
     private string? _sessionName;
     private int _targetPid;
     private string _targetName = "";
     private double _fps;
     private bool _hasValue;
-    // The newest present the graph peak has covered; guarded by _gate.
-    private long _peakConsumedTicks;
     private DateTime _lastPresentUtc = DateTime.MinValue;
     private DateTime _nextStartAllowedUtc = DateTime.MinValue;
     private DateTime _lastErrorLoggedUtc = DateTime.MinValue;
@@ -134,12 +142,14 @@ public sealed class WindowsFpsProvider : IFpsProvider
 
         var focusTask = Task.Run(() => FocusLoopAsync(cts.Token), cts.Token);
         var traceTask = Task.Run(() => TraceLoop(cts, sessionName));
+        var flushTask = Task.Run(() => FlushLoopAsync(sessionName, cts.Token));
         lock (_gate)
         {
             if (ReferenceEquals(_cts, cts))
             {
                 _focusTask = focusTask;
                 _traceTask = traceTask;
+                _flushTask = flushTask;
             }
         }
     }
@@ -149,6 +159,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
         CancellationTokenSource? cts;
         Task? focusTask;
         Task? traceTask;
+        Task? flushTask;
         string? sessionName;
         lock (_gate)
         {
@@ -159,8 +170,10 @@ public sealed class WindowsFpsProvider : IFpsProvider
             _cts = null;
             focusTask = _focusTask;
             traceTask = _traceTask;
+            flushTask = _flushTask;
             _focusTask = null;
             _traceTask = null;
+            _flushTask = null;
             sessionName = _sessionName;
             _sessionName = null;
             ResetTargetLocked();
@@ -170,7 +183,7 @@ public sealed class WindowsFpsProvider : IFpsProvider
         if (sessionName is not null)
             _runner.Stop(sessionName);
 
-        _ = Task.WhenAll(IgnoreFaults(focusTask), IgnoreFaults(traceTask))
+        _ = Task.WhenAll(IgnoreFaults(focusTask), IgnoreFaults(traceTask), IgnoreFaults(flushTask))
             .ContinueWith(_ => cts.Dispose(), TaskScheduler.Default);
     }
 
@@ -286,7 +299,6 @@ public sealed class WindowsFpsProvider : IFpsProvider
                         _targetName = target.Name;
                         _calculator.Reset();
                         _timeline.Reset();
-                        _peakConsumedTicks = 0;
                         _fps = 0;
                         _hasValue = false;
                         _lastPresentUtc = DateTime.MinValue;
@@ -385,7 +397,6 @@ public sealed class WindowsFpsProvider : IFpsProvider
         {
             double fps;
             int count;
-            long peakSince;
             lock (_gate)
             {
                 var isFresh = _cts is not null && _hasValue
@@ -394,9 +405,6 @@ public sealed class WindowsFpsProvider : IFpsProvider
                     return false;
                 fps = _fps;
                 count = _timeline.CopyWindow(window.Ticks, stamps);
-                // The peak covers everything since the previous read, so a late tick loses no spike.
-                peakSince = _peakConsumedTicks;
-                if (count > 0) _peakConsumedTicks = stamps[count - 1];
             }
 
             // Sorting for the stats runs outside the lock the ETW callback takes per present.
@@ -412,7 +420,6 @@ public sealed class WindowsFpsProvider : IFpsProvider
                     AvgFps = avg,
                     Low1Fps = low1,
                     MedianMs = median,
-                    PeakMs = FramePacingMath.PeakInterval(run, peakSince),
                 };
                 return true;
             }
@@ -424,6 +431,73 @@ public sealed class WindowsFpsProvider : IFpsProvider
         finally
         {
             System.Buffers.ArrayPool<long>.Shared.Return(stamps);
+        }
+    }
+
+    public bool TryReadFramesSince(long cursor, TimeSpan maxAge, out LiveFrames? frames)
+    {
+        frames = null;
+        Volatile.Write(ref _liveUntilTicks, Now().Ticks + TimeSpan.FromSeconds(LiveHoldSeconds).Ticks);
+        if (_liveWake.CurrentCount == 0)
+        {
+            try { _liveWake.Release(); }
+            catch (SemaphoreFullException) { }
+        }
+
+        var stamps = System.Buffers.ArrayPool<long>.Shared.Rent(MaxLiveFrames + 1);
+        try
+        {
+            int count;
+            // Present stamps are local DateTime ticks (ETW TimeStamp).
+            var nowLocal = _time.GetLocalNow().Ticks;
+            lock (_gate)
+            {
+                var isFresh = _cts is not null && _hasValue
+                    && (Now() - _lastPresentUtc).TotalMilliseconds <= StaleFrameMs;
+                if (!isFresh)
+                    return false;
+                var ceiling = _timeline.Newest - TimeSpan.FromMilliseconds(LiveFlushMs * LiveReorderFlushes).Ticks;
+                count = _timeline.CopySince(cursor, nowLocal - maxAge.Ticks, ceiling, stamps.AsSpan(0, MaxLiveFrames + 1));
+            }
+
+            var n = Math.Max(0, count - 1);
+            var ago = new float[n];
+            var ms = new float[n];
+            for (var i = 0; i < n; i++)
+            {
+                ago[i] = (float)(Math.Max(0, nowLocal - stamps[i + 1]) / (double)TimeSpan.TicksPerMillisecond);
+                ms[i] = (float)((stamps[i + 1] - stamps[i]) / (double)TimeSpan.TicksPerMillisecond);
+            }
+            frames = new LiveFrames
+            {
+                Cursor = count > 0 ? stamps[count - 1] : cursor,
+                AgoMs = ago,
+                FrameMs = ms,
+            };
+            return true;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<long>.Shared.Return(stamps);
+        }
+    }
+
+    // Idle on the semaphore until a live read; then flushes the logger until the reads stop for LiveHoldSeconds.
+    private async Task FlushLoopAsync(string sessionName, CancellationToken token)
+    {
+        while (!token.IsCancellationRequested)
+        {
+            await _liveWake.WaitAsync(token).ConfigureAwait(false);
+            if (Now().Ticks > Volatile.Read(ref _liveUntilTicks))
+                continue;
+
+            // The timer exists only while live, so an idle capture holds no periodic wakeups.
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(LiveFlushMs), _time);
+            while (Now().Ticks <= Volatile.Read(ref _liveUntilTicks))
+            {
+                _runner.Flush(sessionName);
+                await timer.WaitForNextTickAsync(token).ConfigureAwait(false);
+            }
         }
     }
 
@@ -497,7 +571,6 @@ public sealed class WindowsFpsProvider : IFpsProvider
         _lastPresentUtc = DateTime.MinValue;
         _calculator.Reset();
         _timeline.Reset();
-        _peakConsumedTicks = 0;
     }
 
     private static async Task IgnoreFaults(Task? task)

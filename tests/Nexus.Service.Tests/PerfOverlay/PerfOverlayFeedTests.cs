@@ -22,6 +22,14 @@ public class PerfOverlayFeedTests
             pacing = Pacing;
             return Pacing is not null;
         }
+        public LiveFrames? Frames;
+        public long LastCursor = -1;
+        public bool TryReadFramesSince(long cursor, TimeSpan maxAge, out LiveFrames? frames)
+        {
+            LastCursor = cursor;
+            frames = Frames;
+            return Frames is not null;
+        }
         public void Dispose() { }
     }
 
@@ -76,7 +84,7 @@ public class PerfOverlayFeedTests
     public void On_returns_one_reading_per_configured_item_in_order_from_the_primary_gpu()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 180.04, FrameMs = 5.554, PeakMs = 21.456 };
+        fps.Pacing = new FramePacing { Fps = 180.04, FrameMs = 5.554 };
         Show(store, "fps", "gpu.temp", "cpu.load", "frametime:graph");
         var r = feed.Read();
         Assert.Equal(new[] { "fps", "gpu.temp", "cpu.load", "frametime" }, r.Items.Select(i => i.Id));
@@ -85,8 +93,6 @@ public class PerfOverlayFeedTests
         Assert.Equal(42, r.Items[2].V);
         Assert.Equal(5.55, r.Items[3].V);
         Assert.True(r.Presenting);
-        Assert.Equal(21.46, r.Items[3].Peak);
-        Assert.Null(r.Items[0].Peak);
         Assert.True(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
     }
 
@@ -126,7 +132,7 @@ public class PerfOverlayFeedTests
     public void Without_fps_items_the_pacing_is_not_read()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, PeakMs = 10 };
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10 };
         Show(store, "cpu.load");
         var r = feed.Read();
         Assert.Equal(0, fps.PacingReads);
@@ -134,28 +140,49 @@ public class PerfOverlayFeedTests
     }
 
     [Fact]
-    public void The_frame_time_item_carries_the_worst_frame_of_the_second_and_the_median_only_while_a_graph_is_shown()
+    public void The_median_is_sent_only_while_a_frame_time_graph_is_shown()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, MedianMs = 9.5, PeakMs = 48.25 };
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, MedianMs = 9.5 };
         Show(store, "frametime:number");
         var number = feed.Read();
         Assert.Equal(10, number.Items[0].V);
-        Assert.Equal(48.25, number.Items[0].Peak);
         Assert.Null(number.MedianMs);
 
         Show(store, "frametime:graph");
         var graph = feed.Read();
         Assert.Equal(10, graph.Items[0].V);
-        Assert.Equal(48.25, graph.Items[0].Peak);
         Assert.Equal(9.5, graph.MedianMs);
+    }
+
+    [Fact]
+    public void Live_frames_are_read_only_while_a_frame_time_graph_is_shown()
+    {
+        var (feed, fps, store, _) = Build();
+        fps.Frames = new LiveFrames { Cursor = 99, AgoMs = new[] { 20f, 4f }, FrameMs = new[] { 16.6f, 16.7f } };
+        Show(store, "frametime:number");
+        Assert.Empty(feed.ReadFrames(5).Ms);
+        Assert.Equal(-1, fps.LastCursor);
+
+        Show(store, "frametime:graph");
+        var r = feed.ReadFrames(5);
+        Assert.Equal(5, fps.LastCursor);
+        Assert.Equal(99, r.Cursor);
+        Assert.Equal(new[] { 16.6f, 16.7f }, r.Ms);
+        Assert.Equal(new[] { 20f, 4f }, r.Ago);
+        var json = System.Text.Json.JsonSerializer.Serialize(r, Nexus.Service.Serialization.AppJsonContext.Default.PerfOverlayFramesResponse);
+        Assert.Contains("\"cursor\":99", json);
+        Assert.Contains("\"ms\":[16.6,16.7]", json);
+
+        store.Update(s => s.PerfOverlay.Enabled = false);
+        Assert.Empty(feed.ReadFrames(5).Ms);
     }
 
     [Fact]
     public void A_read_never_asks_for_per_frame_samples_one_pacing_read_per_tick()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, PeakMs = 12 };
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10 };
         Show(store, "fps", "frametime:graph", "fps.low1");
         feed.Read();
         Assert.Equal(1, fps.PacingReads);
@@ -336,6 +363,52 @@ public class PerfOverlayFeedTests
     }
 
     [Fact]
+    public void Network_lists_the_dashboard_totals_instead_of_each_adapter_and_reads_their_sum()
+    {
+        static HardwareSensor S(string id, string name, float value) => new() { Id = id, Name = name, Type = "Throughput", Value = value };
+        var sensors = new StubSensorProvider
+        {
+            Extras = new SensorExtras
+            {
+                Nics =
+                {
+                    new HardwareComponent { Id = "/nic/{A}", Name = "Ethernet", Sensors = { S("/nic/{A}/throughput/7", "Upload Speed", 500_000), S("/nic/{A}/throughput/8", "Download Speed", 2_000_000) } },
+                    new HardwareComponent { Id = "/nic/{B}", Name = "Wi-Fi", Sensors = { S("/nic/{B}/throughput/7", "Upload Speed", 250_000), S("/nic/{B}/throughput/8", "Download Speed", 1_000_000) } },
+                    new HardwareComponent { Id = "/nic/{C}", Name = "Ethernet-QoS Packet Scheduler-0000", Sensors = { new HardwareSensor { Id = "/nic/{C}/load/1", Name = "Network Utilization", Type = "Load", Value = 3 } } },
+                },
+            },
+        };
+        var store = new Store();
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
+
+        var network = Assert.Single(feed.ReadSources().Hardware, h => h.Kind == "network");
+        Assert.Equal(new[] { "network-total", "network-in", "network-out" }, network.Sensors.Select(s => s.Id));
+        Assert.Equal(new[] { "Network Total", "Network In", "Network Out" }, network.Sensors.Select(s => s.Name));
+        Assert.All(network.Sensors, s => Assert.Equal("MB/s", s.Unit));
+
+        ShowItems(store, Sensor("in", "network-in"), Sensor("out", "network-out"), Sensor("total", "network-total"));
+        Assert.Equal(new double?[] { 3.0, 0.75, 3.75 }, feed.Read().Items.Select(i => i.V));
+    }
+
+    [Fact]
+    public void The_motherboard_group_leaves_out_the_linux_interface_rates_the_network_totals_cover()
+    {
+        var sensors = new StubSensorProvider
+        {
+            MotherboardSensors =
+            {
+                new HardwareSensor { Id = "mobo/temp/0", Name = "System", Type = "Temperature", Value = 33 },
+                new HardwareSensor { Id = "mobo/nic/enp5s0/rx", Name = "enp5s0 RX", Type = "Throughput", Value = 1_000_000 },
+                new HardwareSensor { Id = "mobo/nic/enp5s0/tx", Name = "enp5s0 TX", Type = "Throughput", Value = 200_000 },
+            },
+        };
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), new Store());
+
+        var mobo = Assert.Single(feed.ReadSources().Hardware, h => h.Kind == "motherboard");
+        Assert.Equal("mobo/temp/0", Assert.Single(mobo.Sensors).Id);
+    }
+
+    [Fact]
     public void Sensor_items_and_fps_demand_do_not_interfere()
     {
         var (feed, fps, store, _) = Build();
@@ -363,6 +436,99 @@ public class PerfOverlayFeedTests
         Assert.Contains("bar", load.Modes);
         Assert.Contains(sources.Hardware, h => h.Id == "gpu:dgpu" && h.Group == "GPU");
         Assert.Contains(sources.Hardware, h => h.Id == "mem" && h.Group == "RAM");
+    }
+
+    private static GpuReadout Gpu(string id, string name, bool integrated, float temp) =>
+        new() { Id = id, Name = name, Integrated = integrated, Sensors = { new HardwareSensor { Id = id + "/temp", Type = "Temperature", Name = "GPU Core", Value = temp } } };
+
+    private static string[] Split(IReadOnlyList<GpuReadout> gpus, string? preferred)
+    {
+        var primary = PerfOverlayGpu.Primary(gpus, preferred);
+        return gpus.Select(g => g.Id + "=" + string.Join("+", PerfOverlayGpu.Categories(g, primary, gpus))).ToArray();
+    }
+
+    [Fact]
+    public void The_gpu_split_matches_the_dashboard_picker()
+    {
+        var dual = new[] { Gpu("i", "Radeon iGPU", true, 50), Gpu("d", "RTX 4080", false, 60), Gpu("d2", "RTX 3060", false, 40) };
+        Assert.Equal(new[] { "i=igpu", "d=gpu", "d2=gpu2" }, Split(dual, null));
+        Assert.Equal(new[] { "i=igpu", "d=gpu2", "d2=gpu" }, Split(dual, "RTX 3060"));
+        Assert.Equal(new[] { "i=gpu+igpu", "d=gpu2", "d2=gpu2" }, Split(dual, "Radeon iGPU"));
+        Assert.Equal(new[] { "i=igpu", "d=gpu", "d2=gpu2" }, Split(dual, "A card no longer present"));
+        var twoIntegrated = new[] { Gpu("a", "iGPU A", true, 50), Gpu("b", "iGPU B", true, 50) };
+        Assert.Equal(new[] { "a=gpu", "b=" }, Split(twoIntegrated, null));
+        Assert.Equal(new[] { "a=", "b=gpu" }, Split(twoIntegrated, "iGPU B"));
+    }
+
+    [Fact]
+    public void A_preferred_gpu_change_moves_the_gpu_metrics_their_availability_and_the_gpu_category()
+    {
+        var d = Gpu("d", "RTX 4080", false, 60);
+        d.Sensors.Add(new HardwareSensor { Id = "d/fan", Type = "Fan", Name = "GPU Fan", Value = 1200 });
+        var sensors = new StubSensorProvider { Gpus = { d, Gpu("d2", "RTX 3060", false, 40) } };
+        var store = new Store();
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
+        Show(store, "gpu.temp");
+        Assert.Equal(60, feed.Read().Items.Single().V);
+        Assert.True(feed.ReadSources().Metrics.Single(m => m.Metric == "gpu.fan").Available);
+
+        store.Update(s => s.Cooling.PreferredGpuId = "RTX 3060");
+        Assert.Equal(40, feed.Read().Items.Single().V);
+        var sources = feed.ReadSources();
+        Assert.False(sources.Metrics.Single(m => m.Metric == "gpu.fan").Available);
+        Assert.Null(sources.Metrics.Single(m => m.Metric == "gpu.fan").ResolvedName);
+        Assert.Equal("gpu", sources.Hardware.Single(h => h.Id == "gpu:d2").Kind);
+        Assert.Equal("gpu2", sources.Hardware.Single(h => h.Id == "gpu:d").Kind);
+        Assert.Equal("d2/temp", sources.Hardware.Single(h => h.Kind == "gpu").Sensors.Single().Id);
+    }
+
+    /// <summary>nexus-web keeps a byte-identical copy of this fixture and builds its picker test from it; update both together.</summary>
+    [Fact]
+    public void The_sources_response_matches_the_fixture_the_web_picker_is_tested_against()
+    {
+        static HardwareSensor S(string id, string name, string type, float value) => new() { Id = id, Name = name, Type = type, Value = value };
+        static HardwareComponent C(string id, string name, params HardwareSensor[] sensors) => new() { Id = id, Name = name, Sensors = sensors.ToList() };
+        var sensors = new StubSensorProvider
+        {
+            CpuSensors = new[]
+            {
+                S("/amdcpu/0/load/0", "CPU Total", "Load", 23), S("/amdcpu/0/temperature/2", "Core (Tctl/Tdie)", "Temperature", 61),
+                S("/amdcpu/0/clock/1", "Core #1", "Clock", 4800), S("/amdcpu/0/power/0", "Package", "Power", 88),
+            },
+            Gpus =
+            {
+                new GpuReadout { Id = "gpu-nvidia-0", Name = "NVIDIA GeForce RTX 4080", Sensors = { S("/gpu-nvidia/0/load/0", "GPU Core", "Load", 97), S("/gpu-nvidia/0/temperature/0", "GPU Core", "Temperature", 66), S("/gpu-nvidia/0/fan/1", "GPU Fan 1", "Fan", 1450) } },
+                new GpuReadout { Id = "gpu-nvidia-1", Name = "NVIDIA GeForce RTX 3060", Sensors = { S("/gpu-nvidia/1/load/0", "GPU Core", "Load", 4) } },
+                new GpuReadout { Id = "gpu-amd-0", Name = "AMD Radeon(TM) Graphics", Integrated = true, Sensors = { S("/gpu-amd/0/load/0", "GPU Core", "Load", 2) } },
+            },
+            MotherboardSensors = { S("/lpc/nct6799d/0/temperature/1", "System", "Temperature", 33) },
+            StorageComponents =
+            {
+                ["C:"] = new StorageComponent { Id = "C:", Name = "Windows (C:)", Sensors = { new HardwareSensor { Id = "storage/C:/used", Name = "Used Space", Type = "Load", Value = 41, Parent = new SensorParent { Id = "C:", Name = "C:" } } } },
+                ["/Volumes/Games"] = new StorageComponent { Id = "/Volumes/Games", Name = "Games", Sensors = { new HardwareSensor { Id = "storage/games/used", Name = "Used Space", Type = "Load", Value = 63, Parent = new SensorParent { Id = "/Volumes/Games", Name = "/Volumes/Games" } } } },
+                ["smart/nvme/0"] = new StorageComponent { Id = "smart/nvme/0", Name = "Samsung SSD 990 PRO 2TB", Sensors = { S("/nvme/0/temperature/0", "Composite Temperature", "Temperature", 44) } },
+            },
+            Extras = new SensorExtras
+            {
+                Batteries = { C("/battery/0", "UPS", S("/battery/0/level/0", "Charge Level", "Level", 100)) },
+                Nics =
+                {
+                    C("/nic/{7C1A2B3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}", "Ethernet", S("/nic/{7C1A2B3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}/throughput/7", "Upload Speed", "Throughput", 250_000), S("/nic/{7C1A2B3D-4E5F-4A6B-8C9D-0E1F2A3B4C5D}/throughput/8", "Download Speed", "Throughput", 1_250_000)),
+                    C("/nic/{0F3E2D1C-5B4A-4987-A6B5-C4D3E2F1A0B9}", "Ethernet-WFP Native MAC Layer LightWeight Filter-0000", S("/nic/{0F3E2D1C-5B4A-4987-A6B5-C4D3E2F1A0B9}/throughput/8", "Download Speed", "Throughput", 0)),
+                },
+                Coolers = { C("/nzxt/kraken/0", "NZXT Kraken Elite", S("/nzxt/kraken/0/temperature/0", "Liquid", "Temperature", 31), S("/nzxt/kraken/0/fan/0", "Pump", "Fan", 2400)) },
+                FanSensors = { C("/corsair/qx/0", "iCUE LINK QX120", S("/corsair/qx/0/temperature/0", "Fan Probe", "Temperature", 29)) },
+                Psus = { C("/psu/corsair/0", "Corsair HX1000i", S("/psu/corsair/0/power/0", "Total", "Power", 412)) },
+                NvmeStorage = { C("/nvme/0", "Samsung SSD 990 PRO 2TB", S("/nvme/0/temperature/0", "Composite Temperature", "Temperature", 44)) },
+                EmbeddedControllers = { C("/lpc/ec/0", "ASUS EC", S("/lpc/ec/0/temperature/0", "T_Sensor", "Temperature", 27)) },
+                MemoryModules = { C("/memory/dimm/0", "DIMM #1", S("/memory/dimm/0/temperature/0", "Temperature", "Temperature", 38)) },
+            },
+        };
+        var feed = new PerfOverlayFeed(sensors, new FakeFps(), new Store());
+        var indented = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
+        var actual = System.Text.Json.Nodes.JsonNode.Parse(System.Text.Json.JsonSerializer.Serialize(feed.ReadSources(), Nexus.Service.Serialization.AppJsonContext.Default.PerfOverlaySourcesResponse))!.ToJsonString(indented) + "\n";
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "perf-overlay-sources.json");
+        Assert.Equal(File.ReadAllText(path).ReplaceLineEndings("\n"), actual.ReplaceLineEndings("\n"));
     }
 
     [Fact]

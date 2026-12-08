@@ -151,6 +151,19 @@ public static class DeviceInventoryMapper
                 });
                 continue;
             }
+            if (Slv3Protocol.IsLancool217DevType(devType))
+            {
+                rows.Add(new SystemDeviceDto
+                {
+                    Key = key,
+                    ModelKey = "lianli-wl:lancool-217",
+                    Category = SystemDeviceCategories.Lighting,
+                    Vendor = "Lian Li",
+                    Model = "LANCOOL 217",
+                    Family = "lancool217",
+                });
+                continue;
+            }
             var family = Slv3Protocol.ClassifyFanFamily((byte)fan.FanType);
             var (suffix, display) = WirelessFamily(family);
             if (fan.FanCount <= 0)

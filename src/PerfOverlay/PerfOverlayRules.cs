@@ -61,6 +61,7 @@ public static partial class PerfOverlayRules
             SavedPresets = saved,
             PresetOverrides = overrides,
             PresetNames = names,
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(s.ExtensionData),
         };
     }
 
@@ -143,6 +144,7 @@ public static partial class PerfOverlayRules
             PlateOpacity = Math.Clamp(l.PlateOpacity, 0, 100),
             ThresholdColors = l.ThresholdColors,
             GraphSize = Array.IndexOf(GraphSizes, l.GraphSize) >= 0 ? l.GraphSize : "medium",
+            ExtensionData = Nexus.Service.Persistence.UnknownFields.Clone(l.ExtensionData),
         };
     }
 

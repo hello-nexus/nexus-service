@@ -488,19 +488,30 @@ public static partial class DevicesRoutes
     private static LianLiArgbSourceDto[] ArgbSyncSources(Nexus.Service.Lighting.Zones.ZoneTopology topology, string hubId, in LianLiFanProfile profile, LianLiSettings fans)
     {
         if (!profile.ArgbSyncVerified) return Array.Empty<LianLiArgbSourceDto>();
-        var ledsPerFan = profile.InnerLedsPerFan + profile.OuterLedsPerFan;
         var longest = 1;
         for (var p = 0; p < LianLiProtocol.PortCount; p++) longest = Math.Max(longest, fans.GetFans(p));
+        return ArgbHeaderSources(topology, hubId, profile.InnerLedsPerFan + profile.OuterLedsPerFan, longest);
+    }
+
+    internal static LianLiArgbSourceDto[] ArgbHeaderSources(Nexus.Service.Lighting.Zones.ZoneTopology topology, string hubId, int ledsPerFan, int longest)
+    {
         var sources = new List<LianLiArgbSourceDto>();
         foreach (var structure in topology.AllStructures())
         {
-            if (!structure.Partitionable || structure.Segments.Count != 1 || !structure.Segments[0].Resizable) continue;
-            var max = structure.Segments[0].MaxLedCount;
-            if (max > 0 && max < longest * ledsPerFan) continue;
-            if (structure.DeviceId == hubId || structure.DeviceId.StartsWith(hubId + ":", StringComparison.Ordinal)) continue;
-            sources.Add(new LianLiArgbSourceDto { Id = structure.DeviceId, Name = structure.Name });
+            if (IsArgbHeaderSource(structure, hubId, ledsPerFan, longest))
+            {
+                sources.Add(new LianLiArgbSourceDto { Id = structure.DeviceId, Name = structure.Name });
+            }
         }
         return sources.ToArray();
+    }
+
+    internal static bool IsArgbHeaderSource(Nexus.Service.Lighting.Zones.DeviceStructure structure, string hubId, int ledsPerFan, int longest)
+    {
+        if (!structure.Partitionable || structure.Segments.Count != 1 || !structure.Segments[0].Resizable) return false;
+        var max = structure.Segments[0].MaxLedCount;
+        if (max > 0 && max < longest * ledsPerFan) return false;
+        return structure.DeviceId != hubId && !structure.DeviceId.StartsWith(hubId + ":", StringComparison.Ordinal);
     }
 }
 

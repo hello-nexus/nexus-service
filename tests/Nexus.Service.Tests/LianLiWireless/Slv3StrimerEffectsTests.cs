@@ -91,7 +91,7 @@ public class Slv3StrimerEffectsTests
         }
         var slow = Slv3StrimerEffects.Render(key, 6, 29, 0, 0, Array.Empty<RgbColor>());
         var fast = Slv3StrimerEffects.Render(key, 6, 29, 4, 0, Array.Empty<RgbColor>());
-        Assert.True(fast.IntervalMs < slow.IntervalMs);
+        Assert.True(fast.IntervalTicks < slow.IntervalTicks);
     }
 
     [Theory]
@@ -138,7 +138,7 @@ public class Slv3StrimerEffectsTests
         var a = Slv3StrimerEffects.Render("twinkle", 6, 29, 3, 1, Slv3StrimerEffects.DefaultColors);
         var b = Slv3StrimerEffects.Render("twinkle", 6, 29, 3, 1, Slv3StrimerEffects.DefaultColors);
         Assert.Equal(a.FrameCount, b.FrameCount);
-        Assert.Equal(a.IntervalMs, b.IntervalMs);
+        Assert.Equal(a.IntervalTicks, b.IntervalTicks);
         Assert.Equal(a.Frames, b.Frames);
     }
 

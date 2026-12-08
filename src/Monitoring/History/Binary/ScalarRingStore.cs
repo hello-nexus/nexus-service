@@ -51,21 +51,17 @@ internal sealed class ScalarRingStore : IDisposable
     private const short NullX10 = short.MinValue;
     private const long NullWhole = long.MinValue;
 
-    private readonly RingFile _ring;
+    private readonly ISlotFile _ring;
 
     // RingFile assumes a single writer over its lifetime (MetricsSampler's
     // dedicated thread); Clear is a second, route-triggered writer, so both
     // serialize through this lock.
     private readonly object _writeLock = new();
 
-    public ScalarRingStore(string path, long capacity, long initialPruneFloorSec)
+    public ScalarRingStore(string path, long capacity, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
-        _ring = RingFile.CreateOrOpen(path, capacity, BodyLength, initialPruneFloorSec);
+        _ring = SlotFiles.Open(path, BodyLength, "qqqqhhh", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, initialPruneFloorSec, context);
     }
-
-    /// <summary>Exposed for tests that need a ring small enough to exercise
-    /// wraparound and whole-ring-scan behavior directly.</summary>
-    internal long Capacity => _ring.Capacity;
 
     public long PruneFloorSec => _ring.PruneFloorSec;
 
@@ -109,55 +105,11 @@ internal sealed class ScalarRingStore : IDisposable
             return result;
         }
 
-        Span<byte> body = stackalloc byte[BodyLength];
-        if (RangeExceedsCapacity(fromSec, toSec, _ring.Capacity))
+        foreach (var (ts, body) in RingFileScan.Enumerate(_ring, fromSec, toSec))
         {
-            // A window this wide necessarily revisits some physical slots
-            // more than once if walked second-by-second (capacity many
-            // slots exist, period), so scan every slot once by its raw
-            // index instead - bounded work regardless of how wide the
-            // caller's window is, including Query(0, long.MaxValue) on an
-            // empty ring.
-            for (long index = 0; index < _ring.Capacity; index++)
-            {
-                if (_ring.TryReadSlotAtIndex(index, body, out var ts) && ts >= fromSec && ts <= toSec)
-                {
-                    result.Add(Decode(ts, body));
-                }
-            }
-            result.Sort((a, b) => a.TsSec.CompareTo(b.TsSec));
-        }
-        else
-        {
-            for (var ts = fromSec; ts <= toSec; ts++)
-            {
-                if (_ring.TryReadSlot(ts, body))
-                {
-                    result.Add(Decode(ts, body));
-                }
-            }
+            result.Add(Decode(ts, body));
         }
         return result;
-    }
-
-    // Whether iterating every second in [fromSec, toSec] would touch more
-    // slots than the ring even has - true also on any arithmetic edge case
-    // (e.g. toSec == long.MaxValue), where falling back to the always-safe
-    // whole-ring scan below is strictly better than risking an overflowed
-    // comparison.
-    private static bool RangeExceedsCapacity(long fromSec, long toSec, long capacity)
-    {
-        try
-        {
-            checked
-            {
-                return toSec - fromSec + 1 >= capacity;
-            }
-        }
-        catch (OverflowException)
-        {
-            return true;
-        }
     }
 
     /// <summary>The raw (step &lt; 60) decimation path: reads every matching
@@ -287,6 +239,8 @@ internal sealed class ScalarRingStore : IDisposable
             _ring.Clear();
         }
     }
+
+    public bool HasData() => _ring.HasData();
 
     public void Dispose() => _ring.Dispose();
 }

@@ -7,7 +7,7 @@ namespace Nexus.Service.Tests;
 
 public class OverlaySupervisorTests
 {
-    private static readonly DateTime T0 = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    private static readonly TimeSpan T0 = TimeSpan.FromHours(100);
 
     private static (OverlaySupervisor supervisor, FakeHost host, InMemoryConfigStore store) Build(bool y70 = false, bool streams = false)
     {
@@ -181,6 +181,67 @@ public class OverlaySupervisorTests
     }
 
     [Fact]
+    public void A_host_that_ran_stably_is_restarted_at_the_base_interval()
+    {
+        var (sup, host, _) = Build(y70: true);
+        // Four quick failures grow the backoff well past the base interval.
+        var t = T0;
+        for (var i = 0; i < 4; i++) { sup.Reconcile(t); host.Running = false; t = t.AddMinutes(10); }
+        Assert.Equal(4, host.StartCalls);
+
+        sup.Reconcile(t);
+        Assert.Equal(5, host.StartCalls);
+        for (var s = 5; s <= 65; s += 5) sup.Reconcile(t.AddSeconds(s));
+        Assert.Equal(5, host.StartCalls);
+
+        // The console user logs off: the host exits and the next user needs one at once.
+        host.Running = false;
+        sup.Reconcile(t.AddSeconds(70));
+        Assert.Equal(6, host.StartCalls);
+    }
+
+    [Fact]
+    public void A_spawn_in_flight_does_not_start_the_stability_clock()
+    {
+        var (sup, host, _) = Build(y70: true);
+        var t = T0;
+        for (var i = 0; i < 4; i++) { sup.Reconcile(t); host.Running = false; t = t.AddMinutes(10); }
+
+        // The spawn stays in flight for over a minute, then fails.
+        sup.Reconcile(t);
+        Assert.Equal(5, host.StartCalls);
+        host.Spawning = true;
+        for (var s = 5; s <= 90; s += 5) sup.Reconcile(t.AddSeconds(s));
+        host.Spawning = false;
+        host.Running = false;
+        sup.Reconcile(t.AddSeconds(95));
+        Assert.Equal(6, host.StartCalls);
+
+        // The in-flight minute did not clear the backoff, so the next retry is not at the base interval.
+        host.Running = false;
+        sup.Reconcile(t.AddSeconds(100));
+        Assert.Equal(6, host.StartCalls);
+    }
+
+    [Fact]
+    public void A_spawn_that_fails_after_start_returned_true_is_retried_promptly_then_backs_off()
+    {
+        var (sup, host, _) = Build(y70: true);
+        host.StartLeavesNothingRunning = true;
+        sup.Reconcile(T0);
+        Assert.Equal(1, host.StartCalls);
+
+        sup.Reconcile(T0.AddSeconds(4));
+        Assert.Equal(1, host.StartCalls);
+        sup.Reconcile(T0.AddSeconds(5));
+        Assert.Equal(2, host.StartCalls);
+        sup.Reconcile(T0.AddSeconds(14));
+        Assert.Equal(2, host.StartCalls);
+        sup.Reconcile(T0.AddSeconds(15));
+        Assert.Equal(3, host.StartCalls);
+    }
+
+    [Fact]
     public void Backoff_never_exceeds_five_minutes()
     {
         var (sup, host, _) = Build(y70: true);
@@ -223,9 +284,12 @@ public class OverlaySupervisorTests
     {
         public bool Running;
         public bool StartSucceeds = true;
+        public bool StartLeavesNothingRunning;
+        public bool Spawning;
+        public bool IsSpawning => Spawning;
         public int StartCalls;
         public bool IsRunning => Running;
-        public bool Start() { StartCalls++; if (StartSucceeds) Running = true; return StartSucceeds; }
+        public bool Start() { StartCalls++; if (StartSucceeds && !StartLeavesNothingRunning) Running = true; return StartSucceeds; }
         public void Stop() { Running = false; }
         public void NotifyDisplayAssignmentsChanged() { }
     }

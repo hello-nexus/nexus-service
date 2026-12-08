@@ -78,8 +78,8 @@ public sealed class LinuxScreenTimeProvider : IScreenTimeProvider, IFocusDetails
             var scriptPath = EnsureKWinScript();
             if (scriptPath is null)
             {
-                // The script dir hangs off the session user's home, so pre-login
-                // this is "not yet", not "never" - let a later adopt retry.
+                // A non-root run needs the user's home, so pre-login this is
+                // "not yet", not "never" - let a later adopt retry.
                 Console.Error.WriteLine("[screentime] KWin script dir unavailable; disabled");
                 Volatile.Write(ref _starting, 0);
                 return;
@@ -369,19 +369,7 @@ public sealed class LinuxScreenTimeProvider : IScreenTimeProvider, IFocusDetails
     {
         try
         {
-            var home = Environment.GetEnvironmentVariable("HOME");
-            if (string.IsNullOrEmpty(home))
-            {
-                return null;
-            }
-            var baseDir = Path.Combine(home, ".local", "share", "kwin", "scripts", KWinPluginName);
-            var codeDir = Path.Combine(baseDir, "contents", "code");
-            Directory.CreateDirectory(codeDir);
-
-            AtomicJsonFile.Write(Path.Combine(baseDir, "metadata.json"), MetadataJson);
-            AtomicJsonFile.Write(Path.Combine(codeDir, "main.js"), KWinScript);
-
-            return Path.Combine(codeDir, "main.js");
+            return Platform.Linux.KWinScriptInstall.Install(KWinPluginName, MetadataJson, KWinScript);
         }
         catch (Exception ex)
         {
