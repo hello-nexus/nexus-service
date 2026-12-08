@@ -63,7 +63,7 @@ public sealed class RyujinCoolingHub : IDisposable
 
     public bool IsConnected => _connected;
 
-    /// <summary>What the last failed <see cref="Flush"/> or <see cref="Poll"/> could not do, with the Win32 error when there is one.</summary>
+    /// <summary>What the last failed <see cref="Flush"/> or <see cref="Poll"/> could not do, with the device write error when there is one.</summary>
     public string LastFailure { get; private set; } = "";
 
     /// <summary>True once a write has moved the pump off the duty the cooler held, so a release knows to restore it.</summary>
@@ -311,7 +311,7 @@ public sealed class RyujinCoolingHub : IDisposable
         }
         if (!WriteGated(device, RyujinCoolingProtocol.EncodeSetDuty(pump, fan)))
         {
-            LastFailure = $"duty write failed (Win32 error {device.LastWriteError})";
+            LastFailure = $"duty write failed (write error {device.LastWriteError})";
             lock (_stateLock)
             {
                 _wantPump ??= pump;
@@ -352,7 +352,7 @@ public sealed class RyujinCoolingHub : IDisposable
         }
         if (!WriteGated(device, RyujinCoolingProtocol.EncodeStatusRequest()))
         {
-            LastFailure = $"status request write failed (Win32 error {device.LastWriteError})";
+            LastFailure = $"status request write failed (write error {device.LastWriteError})";
             return false;
         }
         if (!ReadReplies(device, status: true))
@@ -362,12 +362,12 @@ public sealed class RyujinCoolingHub : IDisposable
         }
         if (!SendAll(device, sensorFrames?.Invoke()))
         {
-            LastFailure = $"sensor frame write failed (Win32 error {device.LastWriteError})";
+            LastFailure = $"sensor frame write failed (write error {device.LastWriteError})";
             return false;
         }
         if (!WriteGated(device, RyujinCoolingProtocol.EncodeDutyRequest()))
         {
-            LastFailure = $"duty request write failed (Win32 error {device.LastWriteError})";
+            LastFailure = $"duty request write failed (write error {device.LastWriteError})";
             return false;
         }
         if (!ReadReplies(device, status: false))
