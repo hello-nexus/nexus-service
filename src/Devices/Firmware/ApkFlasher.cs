@@ -172,7 +172,7 @@ public sealed class ApkFlasher
             error = "path must not contain a double quote.";
             return false;
         }
-        if (apkPath.StartsWith(@"\\", StringComparison.Ordinal) || apkPath.StartsWith("//", StringComparison.Ordinal))
+        if (apkPath.Length >= 2 && (apkPath[0] == '/' || apkPath[0] == '\\') && (apkPath[1] == '/' || apkPath[1] == '\\'))
         {
             error = "network and device paths are not allowed.";
             return false;
@@ -432,7 +432,7 @@ public sealed class ApkFlasher
             // No manifest to compare against, so require the installed package to have changed at all.
             if (localApkPath is not null && PackageFingerprint(dumpsys2) == PackageFingerprint(dumpsys))
             {
-                Fail("qshell did not change after the install. The APK may be another package or the identical build.");
+                Fail("qshell did not change after the install. The APK is probably not qshell (the installed package is unchanged).");
                 return;
             }
 #endif

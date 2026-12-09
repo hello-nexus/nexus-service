@@ -24,7 +24,7 @@ public class ApkFlasherTests : IDisposable
 #if DEV_TOOLS
         foreach (var dir in _tempDirs)
         {
-            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+            try { Directory.Delete(dir, recursive: true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
 #endif
     }
@@ -870,6 +870,8 @@ public class ApkFlasherTests : IDisposable
     [InlineData(@"\\?\C:\x.apk")]
     [InlineData(@"\\.\pipe\x.apk")]
     [InlineData("//host/share/x.apk")]
+    [InlineData(@"\/host/share/x.apk")]
+    [InlineData(@"/\host\share\x.apk")]
     public void Local_RejectsNetworkAndDevicePaths(string path)
     {
         Assert.False(ApkFlasher.TryValidateLocalApk(path, out var error));
