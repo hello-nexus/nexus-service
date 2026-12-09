@@ -511,6 +511,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public int RecoveryEchoBase;
         public double RecoverySentMs;
         public long RecoveryWindowId;
+        public int RecoveryIntentGen;
         // Carried by the upload started for a forced resend, so it queues for the TX budget ahead of regular uploads.
         public Slv3UploadPriority UploadPriority;
         public double ProbeAtMs;
@@ -1040,9 +1041,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         if (_hub.DeviceWatch.TakeResend(macHex, out var resendPriority))
         {
             var prior = st.UploadedWindowId;
-            RequestResend(st, nowMs, resendPriority);
+            // Recovery owns a recovering chain's resends, so a spell-end replay must not bypass its pacing and priority.
+            if (resendPriority || !st.Recovering) RequestResend(st, nowMs, resendPriority);
             if (resendPriority && !st.Recovering)
             {
+                st.RecoveryIntentGen = st.IntentGen;
                 st.Recovering = true;
                 st.RecoveryStartMs = nowMs;
                 st.RecoveryWindows = 0;
@@ -1079,7 +1082,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             LeaveRecovery(macHex, st, nowMs, "echoed");
             return;
         }
-        if (_hub.TxThrottled || st.Upload is not null || st.ForceResend || _hub.TxBudget.QueuedFor(macHex))
+        if (_hub.TxThrottled || st.Upload is not null || st.ForceResend)
         {
             return;
         }
@@ -1101,7 +1104,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.ForceResend = false;
             st.ForcePriority = false;
             st.UploadedWindowId = st.RecoveryWindowId;
-            st.IntentPending = false;
+            // Only the intent the revert itself raised; a later effect or setting change stays pending.
+            if (st.IntentGen == st.RecoveryIntentGen) st.IntentPending = false;
         }
         ServiceLog.Info($"[slv3-recovery] chain {macHex} left recovery ({reason}) after {(long)(nowMs - st.RecoveryStartMs)} ms, windows sent={st.RecoveryWindows}");
     }
@@ -1125,7 +1129,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             }
             return;
         }
-        if (st.Recovering) st.RecoverySentMs = UtcNowMs();
+        if (st.Recovering && st.UploadPriority == Slv3UploadPriority.Recovery && result == Slv3Hub.WindowUploadResult.Sent)
+        {
+            st.RecoverySentMs = UtcNowMs();
+        }
         if (result == Slv3Hub.WindowUploadResult.TooLarge)
         {
             // The firmware's size cap is a property of the content, not a link fault: live frames carry the chain.
@@ -1277,7 +1284,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // One chain per render, longest-waiting first, spreads a round's uploads
         // over the air. A chain joining late skips a window that is mostly played already.
         var loopStart = LatestLoopStart(_windowFirstFrame, Frames);
-        if (st.Joinable && st.UploadedWindowId != _windowId && _windowStartedId != _windowId
+        if (st.Joinable && (!st.Recovering || st.ForceResend) && st.UploadedWindowId != _windowId && _windowStartedId != _windowId
             && TryCurrentFrame(nowMs, out var joinFrame)
             && joinFrame >= loopStart + WindowStartSafetyFrames
             && joinFrame < _windowFirstFrame + Frames / 2
@@ -1290,7 +1297,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _windowStartedId = _windowId;
             st.UploadIntentGen = st.IntentGen;
             st.LastUploadStartMs = nowMs;
-            st.UploadPriority = st.ForcePriority ? Slv3UploadPriority.Recovery : Slv3UploadPriority.Regular;
+            st.UploadPriority = st.ForcePriority || st.Recovering ? Slv3UploadPriority.Recovery : Slv3UploadPriority.Regular;
             LastStartForced = st.ForceResend;
             if (st.Recovering && st.UploadPriority == Slv3UploadPriority.Recovery)
             {

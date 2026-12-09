@@ -1204,7 +1204,6 @@ public class Slv3LightingFrameWriterTests
         var mac = Convert.ToHexString(FanMac);
         var st = Recovering(hub, writer, mac, 10_000);
         st.RecoveryWindowId = 9;
-        st.IntentPending = true;
         hub.DeviceWatch.NoteSent(mac, "02080802", 10_100, NoLog);
         hub.DeviceWatch.NoteReported(mac, "02080802", 10_300, NoLog);
 
@@ -1215,6 +1214,48 @@ public class Slv3LightingFrameWriterTests
         Assert.False(st.ForcePriority);
         Assert.False(st.IntentPending);
         Assert.Equal(9, st.UploadedWindowId);
+    }
+
+    [Fact]
+    public void Only_a_sent_recovery_priority_collect_refreshes_the_recovery_pacing()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        void Collect(Slv3UploadPriority priority, Slv3Hub.WindowUploadResult result)
+        {
+            st.UploadPriority = priority;
+            st.UploadResult = result;
+            st.UploadStretch = 1;
+            st.UploadFrames = Slv3LightingFrameWriter.WindowFrames;
+            st.UploadDivisor = 1;
+            st.Upload = Task.FromResult(result == Slv3Hub.WindowUploadResult.Sent);
+            writer.CollectUpload(mac, st);
+        }
+
+        Collect(Slv3UploadPriority.Regular, Slv3Hub.WindowUploadResult.Sent);
+        Collect(Slv3UploadPriority.Recovery, Slv3Hub.WindowUploadResult.Failed);
+        Collect(Slv3UploadPriority.Recovery, Slv3Hub.WindowUploadResult.NotAdmitted);
+        Assert.Equal(0, st.RecoverySentMs);
+
+        Collect(Slv3UploadPriority.Recovery, Slv3Hub.WindowUploadResult.Sent);
+        Assert.True(st.RecoverySentMs > 0);
+    }
+
+    [Fact]
+    public void Leaving_recovery_keeps_an_intent_raised_after_the_revert()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        st.IntentPending = true;
+        hub.DeviceWatch.NoteSent(mac, "02080802", 10_100, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "02080802", 10_300, NoLog);
+
+        writer.TickRecovery(mac, st, 10_300);
+
+        Assert.False(st.Recovering);
+        Assert.True(st.IntentPending);
     }
 
     [Fact]
@@ -1271,7 +1312,7 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
-    public void No_recovery_window_starts_or_is_armed_during_a_busy_spell_and_one_is_never_queued_twice()
+    public void No_recovery_window_starts_or_is_armed_during_a_busy_spell_and_one_is_never_in_flight_twice()
     {
         var now = 1_000_000 * TimeSpan.TicksPerMillisecond;
         var (hub, net, _) = Slv3TestHub.CreateConnected(() => now / TimeSpan.TicksPerMillisecond);
@@ -1297,18 +1338,12 @@ public class Slv3LightingFrameWriterTests
         Assert.True(hub.PollTick());
         Assert.False(hub.TxThrottled);
         var later = now / TimeSpan.TicksPerMillisecond;
-        // The spell's end asks every chain for a replay resend; take it so the checks below see recovery's own re-arm.
-        writer.TickRecovery(mac, st, later);
+        // The spell's end asks every chain for a replay resend; recovery owns this chain, so it must not take it.
         st.ForceResend = false;
-        st.ForcePriority = false;
         st.Upload = new TaskCompletionSource<bool>().Task;
         writer.TickRecovery(mac, st, later);
         Assert.False(st.ForceResend);
         st.Upload = null;
-        var ticket = hub.TxBudget.Enqueue(mac, Slv3UploadPriority.Recovery, latePasses: true);
-        writer.TickRecovery(mac, st, later);
-        Assert.False(st.ForceResend);
-        hub.TxBudget.Leave(ticket);
         writer.TickRecovery(mac, st, later);
         Assert.True(st.ForceResend);
     }
