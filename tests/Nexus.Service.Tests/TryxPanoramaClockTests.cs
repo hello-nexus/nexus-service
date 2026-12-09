@@ -65,6 +65,14 @@ public class TryxPanoramaClockTests
         => Assert.Equal(expected, TryxUserClockFormat.ParseUses12Hour(pattern));
 
     [Theory]
+    [InlineData(null, null)]
+    [InlineData("h:mm tt", true)]
+    [InlineData("HH:mm", false)]
+    [InlineData("", false)]
+    public void ShortTimePattern_OrNull_IsNullOnlyWithoutAPattern(string? pattern, bool? expected)
+        => Assert.Equal(expected, TryxUserClockFormat.Uses12HourOrNull(pattern));
+
+    [Theory]
     [InlineData("system", "yyyy-mm-dd", false, "2026-11-04  15:05")]
     [InlineData("12h", "ddd, d mmm", false, "Wed, 4 Nov  3:05 PM")]
     [InlineData("system", "system", true, "Wed, Nov 4  3:05 PM")]

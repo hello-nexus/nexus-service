@@ -8,7 +8,6 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
-using Nexus.Service.Peripherals.Tryx.Panorama;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 
@@ -199,12 +198,8 @@ public sealed class PanelOfflineBackgroundRouteTests : IDisposable
 
         var body = await GetAsync();
 
-        if (OperatingSystem.IsWindows())
-        {
-            // The host pattern is read off-thread, so the answer is null until a read lands, then its value.
-            Assert.True(body.Hour12 is null || body.Hour12 == TryxUserClockFormat.SystemUses12Hour());
-        }
-        else
+        // Only Windows has a host pattern to read; its mapping is covered by TryxPanoramaClockTests.
+        if (!OperatingSystem.IsWindows())
         {
             Assert.Null(body.Hour12);
         }

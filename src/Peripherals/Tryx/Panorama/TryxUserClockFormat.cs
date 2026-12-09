@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -17,8 +18,8 @@ internal static class TryxUserClockFormat
 
     private static long _readAtMs = long.MinValue / 2;
     private static int _refreshing;
-    private static volatile bool _uses12Hour;
-    private static volatile bool _known;
+    /// <summary>One field so a reader never sees a mixed read: null unread, else the hour cycle.</summary>
+    private static volatile StrongBox<bool?> _state = new(null);
 
     /// <summary>Starts the first read so the first overlay frame is already correct.</summary>
     public static void Warm() => SystemUses12Hour();
@@ -31,29 +32,29 @@ internal static class TryxUserClockFormat
         {
             Task.Run(Refresh);
         }
-        return _uses12Hour;
+        return _state.Value == true;
     }
 
     /// <summary>As <see cref="SystemUses12Hour"/>, but null until a pattern has been read, and whenever none can be.</summary>
     public static bool? SystemUses12HourOrNull()
     {
-        var known = _known;
-        var uses12Hour = SystemUses12Hour();
-        return known ? uses12Hour : null;
+        SystemUses12Hour();
+        return _state.Value;
     }
+
+    /// <summary>Null without a pattern, else whether it is 12 hour.</summary>
+    internal static bool? Uses12HourOrNull(string? shortTimePattern) =>
+        shortTimePattern is null ? null : ParseUses12Hour(shortTimePattern);
 
     private static void Refresh()
     {
         try
         {
-            var pattern = TryReadShortTime();
-            _uses12Hour = pattern is not null && ParseUses12Hour(pattern);
-            _known = pattern is not null;
+            _state = new StrongBox<bool?>(Uses12HourOrNull(TryReadShortTime()));
         }
         catch
         {
-            _uses12Hour = false;
-            _known = false;
+            _state = new StrongBox<bool?>(null);
         }
         finally
         {
