@@ -90,6 +90,41 @@ public sealed class TouchDigitizerRecoveryTests
         Digitizers = { new TouchMapDigitizerInfo { InterfacePath = PointerPath, AssociatedDisplayId = "y70-1" } },
     };
 
+    private const string HorizonMonitorPath =
+        @"\\?\DISPLAY#IPA0100#5&00000000&0&UID0#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+    private const string HorizonPointerPath =
+        @"\\?\HID#VID_A108&PID_AD11&Col01#a&00000000&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+
+    private static void AddHealthyHorizon(TouchMapSnapshot s)
+    {
+        s.Displays.Add(new TouchMapDisplayInfo { Id = "horizon-1", MonitorInterfacePath = HorizonMonitorPath, Width = 440, Height = 1920 });
+        s.Digitizers.Add(new TouchMapDigitizerInfo { InterfacePath = HorizonPointerPath, AssociatedDisplayId = "horizon-1" });
+    }
+
+    [Fact]
+    public void Healthy_horizon_does_not_mask_a_missing_y70_digitizer()
+    {
+        var s = Absent();
+        AddHealthyHorizon(s);
+        var rig = new Rig();
+        var (outcome, _) = TouchMappingDecision.Decide(s);
+        var (health, path) = TouchDigitizerRecoveryGate.Assess(s, outcome, (v, p) => rig.Hid.FindAll(h => h.VendorId == v && h.ProductId == p), _ => 0);
+        Assert.Equal(DigitizerHealth.Absent, health);
+        Assert.Equal(HidPath, path);
+    }
+
+    [Fact]
+    public void Horizon_alone_never_restarts()
+    {
+        var s = new TouchMapSnapshot { PointerQueryOk = true, TouchInputEnabled = true };
+        AddHealthyHorizon(s);
+        s.Digitizers.Clear();
+        var rig = new Rig();
+        rig.Hid.Add(new HidDeviceInfo { VendorId = 0xA108, ProductId = 0xAD11, Path = @"\\?\hid#vid_a108&pid_ad11&col01#a&00000000&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}", UsagePage = 0x0D, Usage = 0x04 });
+        for (var i = 0; i < 20; i++) rig.Pass(s, Tick);
+        Assert.Equal(0, rig.Restarts);
+    }
+
     private static readonly TimeSpan Tick = TimeSpan.FromSeconds(15);
 
     [Fact]

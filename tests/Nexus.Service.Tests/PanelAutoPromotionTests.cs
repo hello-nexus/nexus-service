@@ -132,6 +132,57 @@ public class PanelAutoPromotionTests
         HostingSupported = true,
     };
 
+    private const string HorizonDisplayId = "IPA0100-a-00000000-1-UID0";
+
+    private static DisplayTopologyEntryDto HorizonDisplay(int width = 1920, int height = 440, string manufacturer = "IPA", string model = "0100") => new()
+    {
+        Id = HorizonDisplayId,
+        Name = manufacturer + " " + model,
+        Manufacturer = manufacturer,
+        Model = model,
+        Resolution = new DisplaySizeDto { Width = width, Height = height },
+        ScaleFactor = 1.0,
+        IsTouch = false,
+        HostingSupported = true,
+    };
+
+    [Fact]
+    public async Task Horizon_is_promoted_with_family_touch_and_rotated_once_to_the_default_orientation()
+    {
+        var (promotion, registry, store, orientation) = BuildWithOrientation();
+
+        Assert.Single(promotion.Reconcile(Topology(HorizonDisplay())));
+        await promotion.RotationsIdle;
+
+        var record = registry.FindByDisplayId(HorizonDisplayId)!;
+        Assert.Equal("horizon", record.Capabilities?.Family);
+        Assert.True(record.Capabilities?.Touch);
+        Assert.Null(record.Capabilities?.Dpi);
+        Assert.Contains("IPA:0100", store.Load().AutoPromotedPanelModels);
+        var call = Assert.Single(orientation.Calls);
+        Assert.Equal((HorizonDisplayId, KnownPanelDisplays.HorizonDefaultOrientation), (call.DisplayId, call.Orientation));
+    }
+
+    [Fact]
+    public void A_matching_edid_at_another_resolution_is_not_horizon()
+    {
+        var (promotion, registry, _, _) = BuildWithOrientation();
+
+        Assert.Empty(promotion.Reconcile(Topology(HorizonDisplay(1280, 480))));
+        Assert.Null(registry.FindByDisplayId(HorizonDisplayId));
+    }
+
+    [Fact]
+    public async Task Horizon_already_portrait_is_promoted_without_rotating()
+    {
+        var (promotion, _, _, orientation) = BuildWithOrientation();
+
+        Assert.Single(promotion.Reconcile(Topology(HorizonDisplay(440, 1920))));
+        await promotion.RotationsIdle;
+
+        Assert.Empty(orientation.Calls);
+    }
+
     private static (PanelAutoPromotion Promotion, PanelDeviceRegistry Registry, InMemoryConfigStore Store, FakeDisplayOrientationProvider Orientation) BuildWithOrientation()
     {
         var store = new InMemoryConfigStore();
