@@ -34,4 +34,6 @@ public sealed class RyujinExtremeHandler : IDeviceHandler
         || detectedDevices.Any(d => d.VendorId == RyujinCoolingProtocol.VendorId && RyujinCoolingProtocol.IsSupportedProduct(d.ProductId));
 
     public string GetFirmwareVersion() => _hub.Firmware;
+
+    public string? GetWarning(IReadOnlyList<UsbDeviceEntry> detectedDevices) => _hub.NotResponding ? "not-responding" : null;
 }
