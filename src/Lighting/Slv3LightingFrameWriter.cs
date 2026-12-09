@@ -337,7 +337,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         // first) keeps later ticks inside a window's join range.
         if (pushMac is not null)
         {
-            var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalTicks, out var sentEffectIndexHex);
+            var pushed = _hub.SendRgbFrame(pushMac, _pushBuffer.AsSpan(0, pushLeds), PassThroughBrightnessPercent, IntervalTicks, out var sentEffectIndexHex, yieldToUploads: true);
             livePushed = pushed;
             // Stamped on failure too, or a failing chain stays oldest and takes every slot.
             _lastPushTicks[pushMac] = nowTicks;
@@ -406,7 +406,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal const int WindowIntervalTicks = 53;
     private const int WindowPeriodMs = 450;
     private int PendingTimeoutMs => 3 * WindowPeriodMs * Frames / WindowFrames;
-    // RF payloads per second a round of uploads may average; see LatePassAirBudgetPerSecond for the measured loss point.
+    // RF payloads per second a round of uploads may average; see Slv3TxBudget.PayloadsPerSecond for the measured loss point.
     private const double WindowAirPerSecond = 200;
     // Share of the air budget a round of uploads may fill; the rest is left for chains to report in, or the receiver stops hearing them.
     private const double WindowAirUtilization = 0.5;
@@ -421,7 +421,6 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private const double PlanUploadMs = 200;
     private const double MinPlanMarginMs = 1000;
     private const int HealthLogPeriodMs = 60_000;
-    private const int HealthAirSampleMs = 250;
     // A lower plan must hold this long, so a chain missing from one poll does not reset every chain.
     private const int StretchDownHoldMs = 10_000;
     // Live frames until a chain's brightness, prefs or power have settled, so a
@@ -503,10 +502,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public double RetryAtMs;
         // Set when the device reverted this chain's effect: the next window goes up even if this chain already took one, ahead of the turn order.
         public bool ForceResend;
-        // Set with ForceResend by a revert only; a stall-end replay reorders the turn but keeps the air budget.
+        // Set with ForceResend by a revert only; a stall-end replay reorders the turn but queues for the air as a regular upload.
         public bool ForcePriority;
-        // Carried by the upload started for a forced resend, so its late passes skip the air budget.
-        public bool UploadPriority;
+        // Carried by the upload started for a forced resend, so it queues for the TX budget ahead of regular uploads.
+        public Slv3UploadPriority UploadPriority;
         public double ProbeAtMs;
         // Set while the upload being started is a divisor probe, so its outcome can back the next probe off.
         public bool Probing;
@@ -685,7 +684,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     // Starts at the chain's remembered divisor and steps down while the firmware cap refuses the payload.
-    internal async Task<bool> UploadWindowAsync(string macHex, ChainRolling st, byte[] full, int ledCount, long firstFrame, int startDivisor, int interval, long windowId = -1, int frames = WindowFrames)
+    internal async Task<bool> UploadWindowAsync(string macHex, ChainRolling st, byte[] full, int ledCount, long firstFrame, int startDivisor, int interval, long windowId = -1, int frames = WindowFrames, int maxQueueMs = Slv3Hub.AdmitMaxWaitMs)
     {
         var result = Slv3Hub.WindowUploadResult.TooLarge;
         var used = startDivisor;
@@ -694,7 +693,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             used = d;
             var payload = d == 1 ? full : ReduceWindow(full, ledCount, firstFrame, d, frames);
             st.UploadPayload = payload;
-            result = await _hub.SendRgbWindowResultAsync(macHex, payload, ledCount, frames / d, interval * d, PassThroughBrightnessPercent, windowId, st.UploadPriority).ConfigureAwait(false);
+            result = await _hub.SendRgbWindowResultAsync(macHex, payload, ledCount, frames / d, interval * d, PassThroughBrightnessPercent, windowId, st.UploadPriority, maxQueueMs).ConfigureAwait(false);
             if (result != Slv3Hub.WindowUploadResult.TooLarge) break;
         }
         st.UploadResult = result;
@@ -728,9 +727,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private int _healthUploadsFailed;
     private int _healthRenders;
     private int _healthUntaken;
-    private double _healthNextAirMs;
     private double _stretchDownSinceMs;
-    private int _healthAirMax;
     private long _healthTickMaxMs;
     private readonly HashSet<string> _rollingIds = new();
 
@@ -835,20 +832,16 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     {
         if (_planChains == 0) return;
         LogChainDiag(nowMs);
-        if (nowMs >= _healthNextAirMs)
-        {
-            _healthNextAirMs = nowMs + HealthAirSampleMs;
-            _healthAirMax = Math.Max(_healthAirMax, _hub.RecentAirSends());
-        }
         if (nowMs < _healthNextLogMs) return;
         var rx = _hub.TakeReception();
+        var air = _hub.TxBudget.TakeStats();
         // A first call or a return from idle has no full period to report.
         if (_healthNextLogMs > 0 && nowMs - _healthNextLogMs < HealthLogPeriodMs)
         {
-            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={_healthAirMax} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
+            ServiceLog.Info($"[lianli-wireless] health chains={_planChains} rolling={rollingChains} live={_planChains - rollingChains} uploads ok={_healthUploadsOk} fail={_healthUploadsFailed} renders={_healthRenders} untaken={_healthUntaken} airMax={air.AirMax} airWaitMaxMs={air.WaitMaxMs} recoveryWaitMaxMs={air.RecoveryWaitMaxMs} queuedMax={air.QueuedMax} airTimeouts={air.TimedOut} framesHeld={air.FramesHeld} tickMax={_healthTickMaxMs} rx heard={rx.Heard} nodata={rx.NoData} other={rx.Other} chainsHeard={rx.ChainsHeard} stalledMs={rx.StalledMs}");
         }
         _healthNextLogMs = nowMs + HealthLogPeriodMs;
-        _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = _healthAirMax = 0;
+        _healthUploadsOk = _healthUploadsFailed = _healthRenders = _healthUntaken = 0;
         _healthTickMaxMs = 0;
     }
 
@@ -1040,6 +1033,19 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         st.Upload = null;
         var ok = upload.IsCompletedSuccessfully && upload.Result;
         var result = !upload.IsCompletedSuccessfully ? Slv3Hub.WindowUploadResult.Failed : st.UploadResult;
+        // Queue time for the air budget is not upload time: the busy-spell deadline and the margin assume a sent upload.
+        var admitWaitMs = _hub.TakeAdmitWaitMs(macHex);
+        if (result == Slv3Hub.WindowUploadResult.NotAdmitted)
+        {
+            // Nothing went out, so the chain plays what it did (its window, or live frames after a revert); a forced resend stays due.
+            if (st.UploadPriority == Slv3UploadPriority.Recovery)
+            {
+                st.ForceResend = true;
+                st.ForcePriority = true;
+                st.UploadedWindowId = long.MinValue;
+            }
+            return;
+        }
         if (result == Slv3Hub.WindowUploadResult.TooLarge)
         {
             // The firmware's size cap is a property of the content, not a link fault: live frames carry the chain.
@@ -1072,7 +1078,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             _healthUploadsOk++;
             var doneMs = UtcNowMs();
-            var upMs = doneMs - st.LastUploadStartMs;
+            var upMs = doneMs - st.LastUploadStartMs - admitWaitMs;
             st.DiagUploads++;
             st.DiagUpMsSum += upMs;
             st.DiagUpMsMax = Math.Max(st.DiagUpMsMax, upMs);
@@ -1207,7 +1213,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             _windowStartedId = _windowId;
             st.UploadIntentGen = st.IntentGen;
             st.LastUploadStartMs = nowMs;
-            st.UploadPriority = st.ForcePriority;
+            st.UploadPriority = st.ForcePriority ? Slv3UploadPriority.Recovery : Slv3UploadPriority.Regular;
             LastStartForced = st.ForceResend;
             st.ForceResend = false;
             st.ForcePriority = false;
@@ -1225,7 +1231,9 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 var windowId = _windowId;
                 var frames = Frames;
                 st.UploadFrames = frames;
-                st.Upload = Task.Run(() => UploadWindowAsync(macHex, st, payload, ledCount, first, divisor, interval, windowId, frames));
+                // Queued past the join limit the window is mostly played, so the upload gives up rather than send stale frames.
+                var maxQueueMs = (int)Math.Max(0, (first + frames / 2 - joinFrame) * BaseFrameMs * _windowStretch);
+                st.Upload = Task.Run(() => UploadWindowAsync(macHex, st, payload, ledCount, first, divisor, interval, windowId, frames, maxQueueMs));
                 return true;
             }
         }
@@ -1264,8 +1272,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     }
 
     /// <summary>
-    /// Lets a reverted chain take the next window ahead of the normal order, with its late passes exempt from the air
-    /// budget. An oversize or refusal backoff still pending is kept, since the resend would hit the same refusal; the
+    /// Lets a reverted chain take the next window ahead of the normal order, queued for the TX budget ahead of regular
+    /// uploads. An oversize or refusal backoff still pending is kept, since the resend would hit the same refusal; the
     /// chain's window is dropped instead so live frames carry it at once rather than the firmware default.
     /// </summary>
     internal static void RequestResend(ChainRolling st, double nowMs, bool priority = true)

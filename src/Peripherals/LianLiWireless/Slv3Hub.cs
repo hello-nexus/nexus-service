@@ -669,28 +669,34 @@ public sealed partial class Slv3Hub : IDisposable
     private const int WindowLatePasses = 2;
     private const int WindowLateGapMs = 60;
 
-    // RF payloads per second the late passes may bring the TX up to. The TX
-    // accepts writes far faster than the air carries them and drops the excess:
-    // two chains sustaining 258/s lost every window, 193/s landed (Y70 USBPcap,
-    // 2026-10-04).
-    private const int LatePassAirBudgetPerSecond = 180;
-    private const int AirRateWindowMs = 1000;
-    // A late pass over the budget waits this long at most, in steps, for the air to drain. The upload's first passes
-    // have landed the window by then, and it is replaced well after this (the plan keeps at least a second of margin
-    // past the next upload), so a pass still over budget after it is dropped.
+    // Late passes waiting for the budget give up after this: the first passes have landed the window by then, and it is
+    // replaced well after (the plan keeps at least a second of margin past the next upload).
     private const int LatePassDeferMaxMs = 1500;
-    private const int LatePassDeferStepMs = 50;
+    /// <summary>Queue wait a window upload gets when its caller names no deadline; past it the upload fails without sending.</summary>
+    internal const int AdmitMaxWaitMs = 30_000;
+
+    /// <summary>The receiver's air budget. RF payloads sent through <see cref="SendRfPayloadLocked"/> and booked late passes count; clock-sync heartbeats and bind saves are not counted.</summary>
+    internal Slv3TxBudget TxBudget { get; }
+
+    private readonly Dictionary<string, long> _admitWaitMs = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Time the chain's last admitted window upload queued for the budget, so upload timing can leave it out.</summary>
+    internal long TakeAdmitWaitMs(string macHex)
+    {
+        lock (_lock)
+        {
+            var waited = _admitWaitMs.GetValueOrDefault(macHex);
+            _admitWaitMs.Remove(macHex);
+            return waited;
+        }
+    }
 
     // Books the late passes' cost at decision time so a concurrent upload's check already sees it; the passes themselves are not re-counted.
     private void BookLatePassesLocked(string macHex, int lateCost)
     {
         var late = _latePassCounts.GetValueOrDefault(macHex);
         _latePassCounts[macHex] = (late.Done + 1, late.Skipped);
-        var now = _nowMs();
-        for (var i = 0; i < lateCost; i++)
-        {
-            _airSendsMs.Enqueue(now);
-        }
+        TxBudget.Add(lateCost);
     }
 
     /// <summary>RF payloads handed to the TX per second over the last minute, for the busy-spell diagnostics.</summary>
@@ -726,7 +732,6 @@ public sealed partial class Slv3Hub : IDisposable
             return total;
         }
     }
-    private readonly Queue<long> _airSendsMs = new();
 
     // Seeded so a restart does not replay the index a chain last reported.
     private byte _effectCounter = (byte)Environment.TickCount64;
@@ -769,6 +774,7 @@ public sealed partial class Slv3Hub : IDisposable
         _discovery = discovery;
         _transportFactory = transportFactory;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
+        TxBudget = new Slv3TxBudget(_lock, _nowMs);
         if (lockState is not null)
         {
             _lockSleep = new Nexus.Service.Lighting.LcdLockSleepSet(lockState);
@@ -4028,8 +4034,8 @@ public sealed partial class Slv3Hub : IDisposable
     /// device-list echo to detect a dropped push.
     /// </summary>
     public bool SendRgbFrame(
-        string macHex, ReadOnlySpan<RgbColor> leds, int brightnessPercent, int intervalTicks, out string effectIndexHex) =>
-        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(leds, brightnessPercent), leds.Length, 1, intervalTicks, dataPasses: 1, out effectIndexHex, Slv3UploadKind.Frame);
+        string macHex, ReadOnlySpan<RgbColor> leds, int brightnessPercent, int intervalTicks, out string effectIndexHex, bool yieldToUploads = false) =>
+        SendRgbData(macHex, Slv3RgbFrame.BuildFrameBuffer(leds, brightnessPercent), leds.Length, 1, intervalTicks, dataPasses: 1, out effectIndexHex, Slv3UploadKind.Frame, yieldToUploads);
 
     /// <summary>
     /// <see cref="SendRgbFrame"/> for a looping animation of
@@ -4051,23 +4057,26 @@ public sealed partial class Slv3Hub : IDisposable
         string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1) =>
         await SendRgbWindowResultAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, windowId).ConfigureAwait(false) == WindowUploadResult.Sent;
 
-    /// <summary>Why a window upload did or did not go out; <see cref="TooLarge"/> is refused before any radio traffic.</summary>
+    /// <summary>Why a window upload did or did not go out; <see cref="TooLarge"/> and <see cref="NotAdmitted"/> send nothing.</summary>
     public enum WindowUploadResult
     {
         Sent,
         Failed,
         TooLarge,
+        // The TX budget did not admit it before its deadline; the chain keeps playing what it had.
+        NotAdmitted,
     }
 
     public async Task<WindowUploadResult> SendRgbWindowResultAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1, bool priorityLatePasses = false)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, long windowId = -1,
+        Slv3UploadPriority priority = Slv3UploadPriority.Regular, int maxQueueMs = AdmitMaxWaitMs)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
         var result = WindowUploadResult.Failed;
         try
         {
-            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priorityLatePasses).ConfigureAwait(false);
+            result = await SendRgbWindowCoreAsync(macHex, frames, ledCount, frameCount, intervalTicks, brightnessPercent, outcome, priority, maxQueueMs).ConfigureAwait(false);
             return result;
         }
         finally
@@ -4091,7 +4100,7 @@ public sealed partial class Slv3Hub : IDisposable
         _tx is { LastWriteTimedOut: true } ? Slv3UploadReason.TxTimeout : Slv3UploadReason.TxFail;
 
     private async Task<WindowUploadResult> SendRgbWindowCoreAsync(
-        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, bool priorityLatePasses)
+        string macHex, byte[] frames, int ledCount, int frameCount, int intervalTicks, int brightnessPercent, UploadOutcome outcome, Slv3UploadPriority priority, int maxQueueMs)
     {
         var raw = Slv3RgbFrame.BuildFrameBuffer(frames, brightnessPercent);
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: true, out var channel, out var rxType, out var packets, out var windowIndex, out var tooLarge))
@@ -4099,86 +4108,94 @@ public sealed partial class Slv3Hub : IDisposable
             return tooLarge ? WindowUploadResult.TooLarge : WindowUploadResult.Failed;
         }
         var firstPassesWritten = false;
-        var uploadCounted = true;
-        // Read once, so one upload is eased or not as a whole.
-        var throttled = TxThrottled;
-        var headerRepeats = throttled ? WindowHeaderRepeatsThrottled : WindowHeaderRepeats;
-        BeginUpload();
+        var uploadCounted = false;
+        var throttled = false;
+        var ticket = TxBudget.Enqueue(macHex, priority, latePasses: false);
+        Slv3TxBudget.Ticket? lateTicket = null;
         try
         {
-            lock (_lock)
+            // Not an upload in flight while it queues, so a bind save is not starved by the wait. Bound by both the hub
+            // clock and real time, so a stopped clock cannot hold the upload.
+            var queuedAt = Stopwatch.GetTimestamp();
+            var startMs = _nowMs();
+            while (true)
             {
-                if (_tx is null)
+                lock (_lock)
                 {
-                    outcome.Reason = SendFailReasonLocked();
-                    return WindowUploadResult.Failed;
-                }
-                for (var i = 0; i < headerRepeats; i++)
-                {
-                    if (!SendRfPayloadLocked(channel, rxType, packets[0]))
+                    if (_tx is null)
                     {
                         outcome.Reason = SendFailReasonLocked();
                         return WindowUploadResult.Failed;
                     }
-                }
-                for (var pass = 0; pass < WindowDataPasses; pass++)
-                {
-                    for (var p = 1; p < packets.Length; p++)
+                    // Read at admission, so one upload is eased or not as a whole.
+                    throttled = TxThrottled;
+                    var headerRepeats = throttled ? WindowHeaderRepeatsThrottled : WindowHeaderRepeats;
+                    if (TxBudget.TryAdmit(ticket, headerRepeats + WindowDataPasses * (packets.Length - 1)))
                     {
-                        if (!SendRfPayloadLocked(channel, rxType, packets[p]))
+                        _uploadsInFlight++;
+                        uploadCounted = true;
+                        for (var i = 0; i < headerRepeats; i++)
                         {
-                            outcome.Reason = SendFailReasonLocked();
-                            return WindowUploadResult.Failed;
+                            if (!SendRfPayloadLocked(channel, rxType, packets[0]))
+                            {
+                                outcome.Reason = SendFailReasonLocked();
+                                return WindowUploadResult.Failed;
+                            }
                         }
+                        for (var pass = 0; pass < WindowDataPasses; pass++)
+                        {
+                            for (var p = 1; p < packets.Length; p++)
+                            {
+                                if (!SendRfPayloadLocked(channel, rxType, packets[p]))
+                                {
+                                    outcome.Reason = SendFailReasonLocked();
+                                    return WindowUploadResult.Failed;
+                                }
+                            }
+                        }
+                        NoteConfigChangedLocked();
+                        firstPassesWritten = true;
+                        _admitWaitMs[macHex] = _nowMs() - startMs;
+                        DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                        break;
+                    }
+                    if (ElapsedMs(queuedAt) >= maxQueueMs || _nowMs() - startMs >= maxQueueMs)
+                    {
+                        TxBudget.Leave(ticket, timedOut: true);
+                        outcome.Reason = Slv3UploadReason.AirBudget;
+                        return WindowUploadResult.NotAdmitted;
                     }
                 }
-                NoteConfigChangedLocked();
-                firstPassesWritten = true;
-                DeviceWatch.NoteSent(macHex, Convert.ToHexString(windowIndex), _nowMs(), ServiceLog.Info);
+                await TxBudget.WaitForChangeAsync(maxQueueMs - (int)Math.Min(ElapsedMs(queuedAt), maxQueueMs)).ConfigureAwait(false);
             }
+
             var lateCost = WindowLatePasses * (packets.Length - 1);
             var latePasses = 0;
             string lateState;
-            var needDefer = false;
-            lock (_lock)
+            if (throttled)
             {
-                var late = _latePassCounts.GetValueOrDefault(macHex);
-                if (throttled)
+                lock (_lock)
                 {
+                    var late = _latePassCounts.GetValueOrDefault(macHex);
                     _rxBusyThrottledUploads++;
                     _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
-                    lateState = "skipped-throttled";
                 }
-                else if (priorityLatePasses || RecentAirSendsLocked() + lateCost <= LatePassAirBudgetPerSecond)
-                {
-                    lateState = priorityLatePasses ? "done-priority" : "done";
-                    BookLatePassesLocked(macHex, lateCost);
-                    latePasses = WindowLatePasses;
-                }
-                else
-                {
-                    lateState = "";
-                    needDefer = true;
-                }
+                lateState = "skipped-throttled";
             }
-            if (needDefer)
+            else
             {
-                // The first passes are still on the air, so the late ones wait for it to drain under the budget
-                // instead of being dropped; only a window about to be replaced anyway gives up. The wait is not an
-                // upload in flight (a bind save must not be starved by it); the count is taken again before any late pass goes out.
-                var waitedMs = 0;
-                var startMs = _nowMs();
+                // The first passes are still on the air, so the late ones queue for the budget; only a window about to be
+                // replaced anyway gives up. The wait is not an upload in flight, as above.
+                var lateQueuedAt = Stopwatch.GetTimestamp();
+                var lateStartMs = _nowMs();
                 long? saveAtStart;
                 lock (_lock)
                 {
                     saveAtStart = _lastSaveSentMs;
-                    _uploadsInFlight--;
-                    uploadCounted = false;
+                    lateTicket = TxBudget.Enqueue(macHex, priority, latePasses: true);
                 }
                 while (true)
                 {
-                    await Task.Delay(LatePassDeferStepMs).ConfigureAwait(false);
-                    waitedMs += LatePassDeferStepMs;
                     var finished = true;
                     lock (_lock)
                     {
@@ -4195,15 +4212,15 @@ public sealed partial class Slv3Hub : IDisposable
                             _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
                             lateState = "skipped-save";
                         }
-                        else if (RecentAirSendsLocked() + lateCost <= LatePassAirBudgetPerSecond)
+                        else if (TxBudget.TryAdmit(lateTicket.Value, lateCost))
                         {
-                            lateState = $"done-deferred {Math.Max(waitedMs, (int)(_nowMs() - startMs))}";
+                            var waited = (int)Math.Max(ElapsedMs(lateQueuedAt), _nowMs() - lateStartMs);
+                            lateState = waited == 0 ? "done" : $"done-deferred {waited}";
                             BookLatePassesLocked(macHex, lateCost);
                             latePasses = WindowLatePasses;
                         }
-                        else if (waitedMs >= LatePassDeferMaxMs || _nowMs() - startMs >= LatePassDeferMaxMs)
+                        else if (ElapsedMs(lateQueuedAt) >= LatePassDeferMaxMs || _nowMs() - lateStartMs >= LatePassDeferMaxMs)
                         {
-                            // Both the clock and the count of waits bound it, so a stopped clock cannot hold the upload.
                             _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
                             lateState = "skipped-budget";
                         }
@@ -4214,19 +4231,29 @@ public sealed partial class Slv3Hub : IDisposable
                         }
                         if (finished)
                         {
-                            _uploadsInFlight++;
-                            uploadCounted = true;
+                            TxBudget.Leave(lateTicket.Value);
                         }
                     }
                     if (finished)
                     {
                         break;
                     }
+                    if (uploadCounted)
+                    {
+                        EndUpload();
+                        uploadCounted = false;
+                    }
+                    await TxBudget.WaitForChangeAsync(LatePassDeferMaxMs - (int)Math.Min(ElapsedMs(lateQueuedAt), LatePassDeferMaxMs)).ConfigureAwait(false);
+                }
+                if (!uploadCounted)
+                {
+                    BeginUpload();
+                    uploadCounted = true;
                 }
             }
             var windowIdxHex = Convert.ToHexString(windowIndex);
             DeviceWatch.NoteWindowDetail(macHex, windowIdxHex, packets.Length, lateState);
-            if (priorityLatePasses)
+            if (priority == Slv3UploadPriority.Recovery)
             {
                 DeviceWatch.NoteForcedStart(macHex, windowIdxHex, packets.Length, lateState, _nowMs(), ServiceLog.Info);
             }
@@ -4250,7 +4277,12 @@ public sealed partial class Slv3Hub : IDisposable
         }
         finally
         {
-            if (!firstPassesWritten)
+            TxBudget.Leave(ticket);
+            if (lateTicket is { } lt)
+            {
+                TxBudget.Leave(lt);
+            }
+            if (!firstPassesWritten && outcome.Reason != Slv3UploadReason.AirBudget)
             {
                 DeviceWatch.NoteSendFailed(macHex);
             }
@@ -4347,21 +4379,32 @@ public sealed partial class Slv3Hub : IDisposable
 
     // A lost data packet fails the whole upload and multi-frame loops run to dozens of packets, so animations send each part twice.
     private bool SendRgbData(
-        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, Slv3UploadKind kind, bool yieldToUploads = false)
     {
         var startedAt = Stopwatch.GetTimestamp();
         var outcome = new UploadOutcome();
-        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome);
+        var ok = SendRgbDataCore(macHex, raw, ledCount, frameCount, intervalTicks, dataPasses, out effectIndexHex, outcome, yieldToUploads);
+        // A frame yielding to the budget sent nothing; recording it every tick would push real uploads out of the ring.
+        if (outcome.Reason == Slv3UploadReason.AirBudget)
+        {
+            return false;
+        }
         Diag.OnUpload(macHex, _nowMs(), kind, ok, ElapsedMs(startedAt), -1, ok ? Slv3UploadReason.Ok : outcome.Reason);
         return ok;
     }
 
     private bool SendRgbDataCore(
-        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome)
+        string macHex, byte[] raw, int ledCount, int frameCount, int intervalTicks, int dataPasses, out string effectIndexHex, UploadOutcome outcome, bool yieldToUploads)
     {
         effectIndexHex = "";
         if (!TryPrepareUpload(macHex, raw, ledCount, frameCount, intervalTicks, window: false, out var channel, out var rxType, out var packets, out var effectIndex, out _))
         {
+            return false;
+        }
+        // A caller that sends every tick waits its turn behind queued window uploads; its next tick retries.
+        if (yieldToUploads && !TxBudget.YieldFrame(RgbHeaderRepeats + dataPasses * (packets.Length - 1)))
+        {
+            outcome.Reason = Slv3UploadReason.AirBudget;
             return false;
         }
 
@@ -4474,8 +4517,7 @@ public sealed partial class Slv3Hub : IDisposable
     // Caller holds _lock.
     private bool SendRfPayloadLocked(byte channel, byte rxType, byte[] payload)
     {
-        RecentAirSendsLocked();
-        _airSendsMs.Enqueue(_nowMs());
+        TxBudget.Add(1);
         var sent = WriteRfPayloadLocked(channel, rxType, payload);
         if (_stopFlush && !sent)
         {
@@ -4510,21 +4552,8 @@ public sealed partial class Slv3Hub : IDisposable
         return sent;
     }
 
-    /// <summary>RF payloads handed to the TX over the last <see cref="AirRateWindowMs"/>; drops older entries.</summary>
-    internal int RecentAirSends()
-    {
-        lock (_lock) return RecentAirSendsLocked();
-    }
-
-    private int RecentAirSendsLocked()
-    {
-        var cutoff = _nowMs() - AirRateWindowMs;
-        while (_airSendsMs.Count > 0 && _airSendsMs.Peek() < cutoff)
-        {
-            _airSendsMs.Dequeue();
-        }
-        return _airSendsMs.Count;
-    }
+    /// <summary>RF payloads handed to the TX over the last second.</summary>
+    internal int RecentAirSends() => TxBudget.Count();
 
     /// <summary>
     /// Reads the RX master clock (0.625 ms ticks, GetMac [7..10]) with the

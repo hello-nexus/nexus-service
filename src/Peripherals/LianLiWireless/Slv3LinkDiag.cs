@@ -34,6 +34,8 @@ internal enum Slv3UploadReason : byte
     NotPrepared,
     TxFail,
     TxTimeout,
+    // Not admitted by the TX budget in time; nothing was sent.
+    AirBudget,
 }
 
 internal enum Slv3UploadKind : byte
@@ -599,6 +601,7 @@ internal sealed class Slv3LinkDiag : IDisposable
         Slv3UploadReason.NotPrepared => "not-prepared",
         Slv3UploadReason.TxFail => "tx-fail",
         Slv3UploadReason.TxTimeout => "tx-timeout",
+        Slv3UploadReason.AirBudget => "air-budget",
         _ => "ok",
     };
 
