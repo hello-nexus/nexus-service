@@ -172,6 +172,56 @@ public sealed class PanelOfflineBackgroundRouteTests : IDisposable
         Assert.NotEqual(first, (await GetAsync()).Sha256);
     }
 
+    private static int HostOffsetMinutes() =>
+        (int)TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.UtcNow).TotalMinutes;
+
+    [Theory]
+    [InlineData("12h", true)]
+    [InlineData("24h", false)]
+    [InlineData("system", null)]
+    public async Task Clock_format_and_host_offset_come_with_a_selected_background(string timeFormat, bool? hour12)
+    {
+        AddAsset(AssetId, ".mp4", new PanelBgItem { Name = "clip.mp4", Type = "animated" });
+        SelectMedia("media", AssetId);
+        _factory.Services.GetRequiredService<IConfigStore>().Update(s => s.Units.TimeFormat = timeFormat);
+
+        var body = await GetAsync();
+
+        Assert.Equal(AssetId, body.MediaId);
+        Assert.Equal(hour12, body.Hour12);
+        Assert.Equal(HostOffsetMinutes(), body.UtcOffsetMinutes);
+    }
+
+    [Fact]
+    public async Task Clock_format_and_host_offset_come_without_a_media_background()
+    {
+        SelectMedia("shader", null);
+        _factory.Services.GetRequiredService<IConfigStore>().Update(s => s.Units.TimeFormat = "24h");
+
+        var body = await GetAsync();
+
+        Assert.Null(body.MediaId);
+        Assert.False(body.Hour12);
+        Assert.Equal(HostOffsetMinutes(), body.UtcOffsetMinutes);
+    }
+
+    [Fact]
+    public async Task Clock_format_and_host_offset_come_with_the_setting_off()
+    {
+        var store = _factory.Services.GetRequiredService<IConfigStore>();
+        store.Update(s =>
+        {
+            s.QSeries.OfflineBackground = false;
+            s.Units.TimeFormat = "12h";
+        });
+
+        var body = await GetAsync();
+
+        Assert.Null(body.MediaId);
+        Assert.True(body.Hour12);
+        Assert.Equal(HostOffsetMinutes(), body.UtcOffsetMinutes);
+    }
+
     [Fact]
     public async Task Display_settings_round_trip_the_offline_background_switch()
     {

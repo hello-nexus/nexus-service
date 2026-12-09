@@ -62,6 +62,12 @@ public sealed class PanelOfflineBackgroundResponse
 
     public string? Url { get; set; }
 
+    /// <summary>The user's time format as the panel clock reads it: null for "system", which the panel resolves from its own locale.</summary>
+    public bool? Hour12 { get; set; }
+
+    /// <summary>Host UTC offset now, in minutes east of UTC; the panel trusts its own zone only while it matches.</summary>
+    public int? UtcOffsetMinutes { get; set; }
+
     public bool Error { get; set; }
     public string Msg { get; set; } = "Ok";
 }

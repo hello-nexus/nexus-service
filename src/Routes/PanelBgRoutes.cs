@@ -332,8 +332,11 @@ public static class PanelBgRoutes
                     return Results.BadRequest(new PanelOfflineBackgroundResponse { Error = true, Msg = "invalid deviceId" });
                 }
 
-                var none = new PanelOfflineBackgroundResponse();
-                if (!store.Load().QSeries.OfflineBackground)
+                var settings = store.Load();
+                var hour12 = settings.Units.TimeFormat switch { "12h" => true, "24h" => false, _ => (bool?)null };
+                var utcOffsetMinutes = (int)TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.UtcNow).TotalMinutes;
+                var none = new PanelOfflineBackgroundResponse { Hour12 = hour12, UtcOffsetMinutes = utcOffsetMinutes };
+                if (!settings.QSeries.OfflineBackground)
                 {
                     return Results.Ok(none);
                 }
@@ -364,6 +367,8 @@ public static class PanelBgRoutes
                     Sha256 = sha256,
                     Size = size,
                     Url = $"/panel/devices/{deviceId}/background-media/{mediaId}/file",
+                    Hour12 = hour12,
+                    UtcOffsetMinutes = utcOffsetMinutes,
                 });
             }).AllowPanel();
 
