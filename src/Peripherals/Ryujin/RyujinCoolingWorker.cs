@@ -235,7 +235,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
                     ServiceLog.Info($"[asus-ryujin-cooling] the cooler answers again after {Environment.TickCount64 - failingSince} ms of failed exchanges");
                 }
                 failingSince = -1;
-                if (keepalive)
+                // A poll whose reads time out still returns true; only a parsed status reply proves the cooler answers.
+                if (keepalive && _hub.StatusFresh)
                 {
                     _hub.NotResponding = false;
                 }
@@ -309,6 +310,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         _appliedMode = ModeDefault;
         _failedPlay = "";
         _brightnessPending = false;
+        _standbyPending = null;
         var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn);
         var status = white.ReadStatus();
         if (status is null)
@@ -794,7 +796,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 ServiceLog.Warn($"[ryujin-upload] headroom duty not written: {_hub.LastFailure}");
                 return;
             }
-            ServiceLog.Info($"[ryujin-upload] duty held for the transfer from the curves at +{UploadHeadroomC:0} C: pump {(pump?.ToString() ?? "unchanged")}, fan {(fan?.ToString() ?? "unchanged")}");
+            ServiceLog.Info($"[ryujin-upload] duty requested for the transfer from the curves at +{UploadHeadroomC:0} C: pump {(pump?.ToString() ?? "unchanged")}, fan {(fan?.ToString() ?? "unchanged")}");
         }
         catch (Exception ex)
         {
