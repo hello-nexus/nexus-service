@@ -226,7 +226,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// <summary>Q-series serial adb lists as unauthorized this tick, else null.</summary>
     private string? _unauthorizedSerial;
 
-    /// <summary>Automatic USB resets issued while unauthorized; reset when a panel comes online.</summary>
+    /// <summary>Automatic USB resets issued while unauthorized, for the attached Q-series as a whole (one panel per host).</summary>
     private int _unauthorizedResets;
 
     private bool _unauthorizedCapLogged;
@@ -901,7 +901,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (!_gate.IsEnabled("qseries"))
         {
             ClearAdbInvisibleState();
-            _unauthorizedSerial = null;
+            ClearUnauthorizedState();
             PublishLinkStatus([], []);
             return;
         }
@@ -916,7 +916,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             && !_presence.UsbPresent(MediaTekAdbVendorId))
         {
             ClearAdbInvisibleState();
-            _unauthorizedSerial = null;
+            ClearUnauthorizedState();
             PublishLinkStatus([], []);
             return;
         }
@@ -1847,14 +1847,21 @@ public sealed class QSeriesPortWatcher : BackgroundService
             .Select(d => d.Serial)
             .FirstOrDefault();
 
+    /// <summary>Re-arms the reset cap. Not on a USB reset's own re-enumeration: the cooler stays on USB, so
+    /// only an online panel, a fully unplugged Q-series or Nexus Control turned off gets here.</summary>
+    private void ClearUnauthorizedState()
+    {
+        _unauthorizedSerial = null;
+        _unauthorizedResets = 0;
+        _unauthorizedCapLogged = false;
+    }
+
     /// <summary>Latches the unauthorized panel for this tick; an online panel re-arms the reset cap.</summary>
     private void NoteUnauthorizedState(IReadOnlyCollection<DeviceData> deviceList, HashSet<string> onlineQSeries)
     {
         if (onlineQSeries.Count > 0)
         {
-            _unauthorizedSerial = null;
-            _unauthorizedResets = 0;
-            _unauthorizedCapLogged = false;
+            ClearUnauthorizedState();
             return;
         }
         _unauthorizedSerial = FindUnauthorizedQSeries(
