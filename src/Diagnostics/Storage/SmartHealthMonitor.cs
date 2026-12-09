@@ -326,8 +326,11 @@ public sealed class SmartHealthMonitor : ISmartHealthSource
     private SmartDriveInfo ReadSpaceMember(SpaceMember member)
     {
         var open = StorageSpacesWmi.TryOpen(member.Path);
+        member.Device.DisplayName = member.Path;
         DiskInfoToolkit.Storage.Refresh(member.Device, refreshProbeData: true, refreshPartitions: false);
         var dit = member.Device;
+        // The model name, once the probe has read one, as DiskInfoToolkit's own Storage Spaces fallback names its disks.
+        if (!string.IsNullOrWhiteSpace(dit.ProductName)) dit.DisplayName = dit.ProductName;
         if (WarnOnce($"member:{member.Path}:{open}:{dit.BusType}:{dit.SupportsSmart}"))
             ServiceLog.Info($"[smart] storage space member {member.Path}: open {open}, bus {dit.BusType}, SMART {(dit.SupportsSmart ? "read" : "not read")}");
         return BuildDrive(dit, member.Path);
