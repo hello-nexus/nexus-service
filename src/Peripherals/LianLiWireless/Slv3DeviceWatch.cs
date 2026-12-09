@@ -46,8 +46,11 @@ internal sealed class Slv3DeviceWatch
         public int EpisodesInWindow, Suppressed, SendFailed, FailSinceConfirm;
         public long StuckSinceMs;
         public int Sent, Confirmed, Unconfirmed, Reports, IdxChanges, StuckEvents;
-        // Echoes of window uploads only; a live frame's echo does not end a revert recovery.
+        // Echoes of window uploads only; a live frame's echo does not end a revert recovery. The window sends
+        // keep their own slots so the live frames a reverted chain streams cannot evict them from the ring.
         public int WindowEchoes;
+        public readonly string[] WindowSent = { "", "", "" };
+        public int WindowSentNext;
         public long LatencySum, LatencyMax;
         public string OldestIdx = "";
         public bool GapOpen;
@@ -107,6 +110,11 @@ internal sealed class Slv3DeviceWatch
         {
             var c = For(mac);
             c.Sent++;
+            if (!live)
+            {
+                c.WindowSent[c.WindowSentNext] = idxHex;
+                c.WindowSentNext = (c.WindowSentNext + 1) % c.WindowSent.Length;
+            }
             if (!live && c.ForcedIdx.Length > 0 && !string.Equals(c.ForcedIdx, idxHex, StringComparison.OrdinalIgnoreCase))
             {
                 ResolveForced(c, mac, "not echoed before the next upload", nowMs, log);
@@ -238,6 +246,15 @@ internal sealed class Slv3DeviceWatch
         }
     }
 
+    /// <summary>Whether the chain still has a record; false once it left the device list or the link went down.</summary>
+    internal bool Knows(string mac)
+    {
+        lock (_gate)
+        {
+            return _chains.ContainsKey(mac);
+        }
+    }
+
     /// <summary>Count of window uploads the chain has echoed; a rise means the chain plays a window again.</summary>
     internal int WindowEchoCount(string mac)
     {
@@ -316,6 +333,15 @@ internal sealed class Slv3DeviceWatch
                     }
                 }
             }
+            for (var i = 0; i < c.WindowSent.Length; i++)
+            {
+                if (c.WindowSent[i].Length > 0 && string.Equals(c.WindowSent[i], idxHex, StringComparison.OrdinalIgnoreCase))
+                {
+                    c.WindowEchoes++;
+                    c.WindowSent[i] = "";
+                    break;
+                }
+            }
             var slot = -1;
             for (var i = 0; i < SentRingSize; i++)
             {
@@ -332,7 +358,6 @@ internal sealed class Slv3DeviceWatch
             var latency = nowMs - c.RingMs[slot];
             LogEcho(c, mac, "ok", c.Ring[slot], c.RingMs[slot], nowMs, log, latency);
             c.Confirmed++;
-            if (!c.RingLive[slot]) c.WindowEchoes++;
             c.ShownPackets = c.RingPackets[slot];
             c.ShownLate = c.RingLate[slot] ?? "unknown";
             c.LatencySum += latency;
