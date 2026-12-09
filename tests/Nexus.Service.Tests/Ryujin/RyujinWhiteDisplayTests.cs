@@ -2,6 +2,7 @@ using System.Linq;
 using Nexus.Service.Cooling;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Detection;
+using Nexus.Service.Devices.Handlers;
 using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Peripherals.Hid;
 using Nexus.Service.Peripherals.Ryujin;
@@ -1240,9 +1241,9 @@ public class RyujinWhiteDisplayTests
         Assert.Single(fake.Writes.ToArray(), w => w[1] == 0x5C && w[2] == 0x01);
     }
 
-    private static async Task<List<byte[]>> RunWhiteSession(Action<Nexus.Service.Persistence.RyujinDisplaySettings> seed, Func<InMemoryConfigStore, bool>? until = null)
+    private static async Task<List<byte[]>> RunWhiteSession(Action<Nexus.Service.Persistence.RyujinDisplaySettings> seed, Func<InMemoryConfigStore, bool>? until = null, string status = Healthy, Func<byte[][], bool>? untilWrites = null)
     {
-        var fake = ScriptedWhite();
+        var fake = ScriptedWhite(status);
         var prior = fake.OnWrite;
         fake.OnWrite = w =>
         {
@@ -1263,6 +1264,10 @@ public class RyujinWhiteDisplayTests
             {
                 Assert.True(SpinWait.SpinUntil(() => until(store), 10000));
             }
+            if (untilWrites is not null)
+            {
+                Assert.True(SpinWait.SpinUntil(() => untilWrites(fake.Writes.ToArray()), 10000));
+            }
             await worker.StopAsync(CancellationToken.None);
         }
         finally
@@ -1270,6 +1275,104 @@ public class RyujinWhiteDisplayTests
             hub.Detach();
         }
         return fake.Writes.ToArray().ToList();
+    }
+
+    private static void StoredForThisCooler(Nexus.Service.Persistence.RyujinDisplaySettings d)
+    {
+        d.ScreenMode = "image";
+        d.MediaSha = "AA";
+        d.UploadedSha = "AA";
+        d.MediaPid = 0x1ADA;
+    }
+
+    [Fact]
+    public async Task Playing_the_stored_slot_also_makes_it_the_image_shown_while_the_pc_is_off()
+    {
+        var writes = await RunWhiteSession(StoredForThisCooler, untilWrites: w => w.Any(x => x[1] == 0x5C && x[2] == 0x01));
+
+        Assert.Equal(Report("EC 5C 01 00 64 00 00 64 10 01 01 00 1E 10 01 01"), Assert.Single(writes, w => w[1] == 0x5C && w[2] == 0x01));
+    }
+
+    [Fact]
+    public async Task A_standby_image_already_on_the_slot_is_not_written_again()
+    {
+        var writes = await RunWhiteSession(StoredForThisCooler, status: "EC 5C 00 00 64 00 00 64 10 01 01 00 1E 10 01 01",
+            untilWrites: w => w.Count(x => x[1] == 0xDC) >= 2);
+
+        Assert.DoesNotContain(writes, w => w[1] == 0x5C && w[2] == 0x01);
+    }
+
+    [Fact]
+    public async Task A_dark_backlight_gets_no_standby_image_like_the_vendor_app()
+    {
+        var writes = await RunWhiteSession(StoredForThisCooler, status: "EC 5C 00 00 00 00 00 64 14 00 00 00 1E 14 00 00",
+            untilWrites: w => w.Count(x => x[1] == 0xDC) >= 2);
+
+        Assert.DoesNotContain(writes, w => w[1] == 0x5C && w[2] == 0x01);
+    }
+
+    [Fact]
+    public async Task Going_back_to_the_built_in_animation_sets_it_as_the_standby_image_too()
+    {
+        var writes = await RunWhiteSession(d =>
+        {
+            d.ScreenMode = "default";
+            d.ImageModePid = 0x1ADA;
+        }, status: "EC 5C 00 00 64 00 00 64 10 01 01 00 1E 10 01 01", untilWrites: w => w.Any(x => x[1] == 0x5C && x[2] == 0x01));
+
+        Assert.Equal(Report("EC 5C 01 00 64 00 00 64 14 00 00 00 1E 14 00 00"), Assert.Single(writes, w => w[1] == 0x5C && w[2] == 0x01));
+    }
+
+    [Fact]
+    public async Task A_failed_pick_plays_the_earlier_file_the_slot_still_holds()
+    {
+        var writes = await RunWhiteSession(d =>
+        {
+            d.ScreenMode = "image";
+            d.MediaSha = "BB";
+            d.UploadFailedSha = "BB";
+            d.UploadedSha = "AA";
+            d.MediaPid = 0x1ADA;
+            d.StoredPid = 0x1ADA;
+            d.StoredFileSlot = 1;
+            d.StoredBytes = 4096;
+        }, store => store.Load().Devices.RyujinDisplay.ImageModePid == 0x1ADA);
+
+        Assert.Equal(Report("EC 51 10 01 01"), Assert.Single(writes, w => w[1] == 0x51));
+        Assert.DoesNotContain(writes, w => w[1] is 0x71 or 0x72 or 0x73);
+    }
+
+    [Fact]
+    public async Task A_failed_pick_after_the_slot_was_erased_plays_nothing()
+    {
+        var writes = await RunWhiteSession(d =>
+        {
+            d.ScreenMode = "image";
+            d.MediaSha = "BB";
+            d.UploadFailedSha = "BB";
+            d.MediaPid = 0x1ADA;
+        });
+
+        Assert.DoesNotContain(writes, w => w[1] is 0x51 or 0x5D or 0x71 or 0x72 or 0x73);
+    }
+
+    [Fact]
+    public async Task A_cooler_on_usb_that_does_not_answer_is_flagged_not_responding()
+    {
+        var fake = new RyujinDeviceFake();
+        var (worker, hub, _, _, _) = BuildWorker(fake);
+        var handler = new RyujinExtremeHandler(hub, new HardwarePresence(new UsbOf(0x1ADA)));
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.NotResponding, 15000));
+            Assert.Equal("not-responding", handler.GetWarning(Array.Empty<UsbDeviceEntry>()));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
     }
 
     [Fact]

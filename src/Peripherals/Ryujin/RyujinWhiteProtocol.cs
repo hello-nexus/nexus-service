@@ -91,6 +91,31 @@ internal static class RyujinWhiteProtocol
 
     public static int Brightness(ReadOnlySpan<byte> status) => status[BrightnessOffset];
 
+    public static int Backlight(ReadOnlySpan<byte> status) => status[BacklightOffset];
+
+    // Two image groups (mode, source, index) the vendor app's boot and standby image setting writes alike; the
+    // cooler shows that image while the PC is off and plays it at power-on.
+    private const int StandbyImageA = 8;
+    private const int StandbyImageB = 13;
+
+    /// <summary>The standby image for a stored GIF slot: <c>10 01 &lt;slot&gt;</c>.</summary>
+    public static byte[] StandbyStored(int slot) => new[] { ModePlayStored, (byte)0x01, (byte)slot };
+
+    /// <summary>The standby image for the built-in animation: <c>14 00 00</c>.</summary>
+    public static readonly byte[] StandbyBuiltIn = { 0x14, 0x00, 0x00 };
+
+    public static bool HasStandbyImage(ReadOnlySpan<byte> status, ReadOnlySpan<byte> image) =>
+        status.Slice(StandbyImageA, 3).SequenceEqual(image) && status.Slice(StandbyImageB, 3).SequenceEqual(image);
+
+    /// <summary>The write for a status just read with only both standby image groups changed.</summary>
+    public static byte[] EncodeStandbyImageWrite(ReadOnlySpan<byte> status, ReadOnlySpan<byte> image)
+    {
+        var report = EncodeDisplayStatusWrite(status, null);
+        image.CopyTo(report.AsSpan(StandbyImageA, 3));
+        image.CopyTo(report.AsSpan(StandbyImageB, 3));
+        return report;
+    }
+
     /// <summary>True when a read-back carries the bytes that were written (the status code byte aside).</summary>
     public static bool StatusMatches(ReadOnlySpan<byte> written, ReadOnlySpan<byte> readBack)
     {

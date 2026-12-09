@@ -17,8 +17,8 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
     public const string DeviceId = RyujinCoolingProtocol.HandlerId;
     private string DeviceName => "ASUS " + RyujinCoolingProtocol.ModelName(_hub.ProductId);
 
-    private const string PumpChannelId = RyujinCoolingProtocol.ChannelPrefix + ":pump";
-    private const string FanChannelId = RyujinCoolingProtocol.ChannelPrefix + ":fan";
+    internal const string PumpChannelId = RyujinCoolingProtocol.ChannelPrefix + ":pump";
+    internal const string FanChannelId = RyujinCoolingProtocol.ChannelPrefix + ":fan";
     private const string LiquidSensorId = RyujinCoolingProtocol.ChannelPrefix + ":liquid";
 
     private readonly RyujinCoolingHub _hub;
@@ -125,6 +125,9 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
 
     public void DriveFanSpeed(string channelId, int dutyPercent) => Write(channelId, dutyPercent, "engine");
 
+    /// <summary>The pump and fan share one duty command, so the engine's writes in a tick go out together.</summary>
+    public void DutyWritesDone() => _hub.WakeIfPending();
+
     private int Write(string channelId, int dutyPercent, string reason)
     {
         if (channelId == PumpChannelId)
@@ -212,6 +215,25 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
         };
     }
 
+    /// <summary>
+    /// Before a transfer that leaves the cooler unattended: each channel Nexus drives goes to the higher of its
+    /// commanded duty and the one given. The commanded duty is kept, so the keepalive after the transfer puts it back.
+    /// </summary>
+    public void HoldAtLeast(int? pump, int? fan)
+    {
+        int? pumpOut;
+        int? fanOut;
+        lock (_ctrlLock)
+        {
+            pumpOut = _pumpSw && pump is { } p ? Math.Max(_pumpCommanded, RyujinCoolingProtocol.ClampPump(p)) : null;
+            fanOut = _fanSw && fan is { } f ? Math.Max(_fanCommanded, RyujinCoolingProtocol.ClampFan(f)) : null;
+        }
+        if (pumpOut is not null || fanOut is not null)
+        {
+            _hub.Request(pumpOut, fanOut, "upload headroom", wake: false);
+        }
+    }
+
     /// <summary>Resends the commanded duties; the worker calls it once per keepalive cycle.</summary>
     public void ReassertControl()
     {
@@ -258,7 +280,7 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             pumpOut = _pumpSw ? _pumpCommanded : null;
             fanOut = _fanSw ? _fanCommanded : null;
         }
-        _hub.Request(pumpOut, fanOut, reason);
+        _hub.Request(pumpOut, fanOut, reason, wake: reason != "engine");
     }
 
     private void Release(bool pump, bool fan)

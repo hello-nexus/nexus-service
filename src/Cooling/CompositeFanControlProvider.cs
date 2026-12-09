@@ -238,6 +238,16 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         }
     }
 
+    public void DutyWritesDone()
+    {
+        if (_stopped) return;
+        foreach (var e in Extras())
+        {
+            var source = e.Provider;
+            Run(source, "a duty batch", source.DutyWritesDone, write: true);
+        }
+    }
+
     // Cooling mode. Hubs and USB coolers are written first, each off-thread under CallBudget, so a
     // stalled motherboard path (whose calls run on this thread) can never keep them waiting.
     public void DriveFansToFull(IReadOnlyList<string> channelIds)
