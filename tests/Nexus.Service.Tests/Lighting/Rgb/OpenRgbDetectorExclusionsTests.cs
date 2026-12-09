@@ -88,6 +88,89 @@ public class OpenRgbDetectorExclusionsTests
         Assert.True(delta.IsEmpty);
     }
 
+    private static RgbDevice KeyboardAt(string serial, string location)
+    {
+        var d = Keyboard(serial);
+        d.Location = location;
+        return d;
+    }
+
+    [Fact]
+    public void Uncontrolled_device_beside_a_controlled_sibling_is_released_by_location()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.UncontrolledLightingDevices.Add("openrgb-s-K70A");
+
+        var delta = OpenRgbDetectorExclusions.Compute(new[] { KeyboardAt("K70A", "HID: a"), KeyboardAt("K70B", "HID: b") }, settings);
+
+        var add = Assert.Single(delta.Add);
+        Assert.Equal("openrgb-s-K70A", add.Key);
+        Assert.True(add.Value.PerDevice);
+        Assert.Equal("HID: a", add.Value.Location);
+        Assert.Equal("Corsair K70 RGB", add.Value.DetectorName);
+        Assert.Empty(delta.Remove);
+    }
+
+    [Fact]
+    public void A_location_shared_with_another_live_device_is_never_released()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.UncontrolledLightingDevices.Add("openrgb-s-K70A");
+
+        var delta = OpenRgbDetectorExclusions.Compute(new[] { KeyboardAt("K70A", "HID: a"), KeyboardAt("K70B", "HID: a") }, settings);
+
+        Assert.True(delta.IsEmpty);
+    }
+
+    [Fact]
+    public void A_settled_per_device_release_is_left_alone_and_follows_a_new_location()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.UncontrolledLightingDevices.Add("openrgb-s-K70A");
+        settings.Devices.OpenRgbDetectorExclusions["openrgb-s-K70A"] = new OpenRgbDetectorExclusion { DetectorName = "Corsair K70 RGB", Location = "HID: a", PerDevice = true };
+
+        Assert.True(OpenRgbDetectorExclusions.Compute(new[] { KeyboardAt("K70A", "HID: a"), KeyboardAt("K70B", "HID: b") }, settings).IsEmpty);
+
+        var moved = OpenRgbDetectorExclusions.Compute(new[] { KeyboardAt("K70A", "HID: c"), KeyboardAt("K70B", "HID: b") }, settings);
+        var add = Assert.Single(moved.Add);
+        Assert.True(add.Value.PerDevice);
+        Assert.Equal("HID: c", add.Value.Location);
+    }
+
+    [Fact]
+    public void A_per_device_release_becomes_detector_wide_once_every_sibling_is_uncontrolled()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.UncontrolledLightingDevices.Add("openrgb-s-K70A");
+        settings.Devices.UncontrolledLightingDevices.Add("openrgb-s-K70B");
+        settings.Devices.OpenRgbDetectorExclusions["openrgb-s-K70A"] = new OpenRgbDetectorExclusion { DetectorName = "Corsair K70 RGB", Location = "HID: a", PerDevice = true };
+
+        var delta = OpenRgbDetectorExclusions.Compute(new[] { KeyboardAt("K70A", "HID: a"), KeyboardAt("K70B", "HID: b") }, settings);
+
+        Assert.Equal(2, delta.Add.Count);
+        Assert.All(delta.Add, a => Assert.False(a.Value.PerDevice));
+    }
+
+    [Fact]
+    public void Recontrolling_one_device_of_a_disabled_detector_releases_the_others_by_location()
+    {
+        var settings = new NexusSettings();
+        settings.Devices.UncontrolledLightingDevices.Add("openrgb-s-K70B");
+        settings.Devices.OpenRgbDetectorExclusions["openrgb-s-K70A"] = new OpenRgbDetectorExclusion { DetectorName = "Corsair K70 RGB", Location = "HID: a" };
+        settings.Devices.OpenRgbDetectorExclusions["openrgb-s-K70B"] = new OpenRgbDetectorExclusion { DetectorName = "Corsair K70 RGB", Location = "HID: b" };
+
+        var delta = OpenRgbDetectorExclusions.Compute(Array.Empty<RgbDevice>(), settings);
+
+        Assert.Equal(new[] { "openrgb-s-K70A" }, delta.Remove);
+        var add = Assert.Single(delta.Add);
+        Assert.Equal("openrgb-s-K70B", add.Key);
+        Assert.True(add.Value.PerDevice);
+        Assert.Equal("HID: b", add.Value.Location);
+
+        OpenRgbDetectorExclusions.Apply(settings, delta);
+        Assert.Equal(new[] { "HID: b" }, OpenRgbDetectorExclusions.ReleasedLocations(settings));
+    }
+
     [Fact]
     public void Both_ignored_devices_of_same_model_are_added_together()
     {
@@ -432,7 +515,7 @@ public class OpenRgbDetectorExclusionsTests
     }
 
     [Fact]
-    public void A_controlled_sibling_of_the_same_detector_blocks_the_exclusion()
+    public void A_controlled_sibling_of_the_same_detector_limits_the_release_to_the_device()
     {
         // Denylisting "Corsair DRAM" would take the Dominator kit off the bus
         // too, and the user never un-controlled it.
@@ -449,7 +532,10 @@ public class OpenRgbDetectorExclusionsTests
 
         var delta = OpenRgbDetectorExclusions.Compute(new[] { Dimm(), dominator }, settings, map);
 
-        Assert.True(delta.IsEmpty);
+        var add = Assert.Single(delta.Add);
+        Assert.Equal(Dimm().StableId, add.Key);
+        Assert.True(add.Value.PerDevice);
+        Assert.Equal("I2C: i801, address 0x18", add.Value.Location);
     }
 
     [Fact]

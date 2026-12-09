@@ -188,6 +188,24 @@ public static class OpenRgbDetectorExclusions
             }
         }
 
+        // A sibling back in control needs its detector on, so the detector-wide exclusions left beside it become
+        // per-device ones; without a location the device is detected again and a later pass releases it by location.
+        var reopened = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var key in delta.Remove)
+        {
+            if (exclusions.TryGetValue(key, out var gone) && !gone.PerDevice && !string.IsNullOrEmpty(gone.DetectorName))
+            {
+                reopened.Add(gone.DetectorName);
+            }
+        }
+        foreach (var kv in exclusions)
+        {
+            if (!kv.Value.PerDevice && reopened.Contains(kv.Value.DetectorName) && !delta.Remove.Contains(kv.Key))
+            {
+                delta.Add.Add(new KeyValuePair<string, OpenRgbDetectorExclusion>(kv.Key, WithScope(kv.Value, perDevice: true, location: kv.Value.Location)));
+            }
+        }
+
         if (devices.Count == 0)
         {
             return delta;
@@ -227,6 +245,7 @@ public static class OpenRgbDetectorExclusions
             }
             if (!allExcludable)
             {
+                AddPerDevice(group.Key, group.Value, devices, settings, exclusions, delta);
                 continue;
             }
 
@@ -240,7 +259,7 @@ public static class OpenRgbDetectorExclusions
                 {
                     continue;
                 }
-                if (exclusions.TryGetValue(baseId, out var existing))
+                if (exclusions.TryGetValue(baseId, out var existing) && !existing.PerDevice)
                 {
                     // Repair turns a device name stored as the detector into the detector name.
                     // Heal swaps a stored detector the fork no longer registers for the live one.
@@ -273,5 +292,83 @@ public static class OpenRgbDetectorExclusions
         }
 
         return delta;
+    }
+
+    /// <summary>
+    /// Releases each fully uncontrolled device of a detector that keeps other devices in control, by its location.
+    /// A location shared with another live device is skipped: the daemon would release both.
+    /// </summary>
+    private static void AddPerDevice(string detectorName, List<RgbDevice> group, IReadOnlyList<RgbDevice> devices, NexusSettings settings,
+        Dictionary<string, OpenRgbDetectorExclusion> exclusions, Delta delta)
+    {
+        foreach (var d in group)
+        {
+            if (!d.HasStableHardwareId || string.IsNullOrEmpty(d.Location) || !OpenRgbZoneSupport.IsFullyUncontrolled(d, settings)
+                || delta.Remove.Contains(d.StableId))
+            {
+                continue;
+            }
+            var shared = false;
+            foreach (var other in devices)
+            {
+                if (!ReferenceEquals(other, d) && other.Location == d.Location)
+                {
+                    shared = true;
+                    break;
+                }
+            }
+            if (shared)
+            {
+                continue;
+            }
+            if (exclusions.TryGetValue(d.StableId, out var existing) && existing.PerDevice && existing.Location == d.Location)
+            {
+                continue;
+            }
+            delta.Add.Add(new KeyValuePair<string, OpenRgbDetectorExclusion>(d.StableId, new OpenRgbDetectorExclusion
+            {
+                DetectorName = detectorName,
+                DeviceName = d.Name,
+                Vendor = d.Vendor,
+                Serial = d.Serial,
+                Location = d.Location,
+                LedCount = d.LedCount,
+                Type = d.Type,
+                Zones = OpenRgbZoneSupport.IsSplitMotherboard(d) ? SnapshotZones(d) : null,
+                PerDevice = true,
+            }));
+            if (!settings.Devices.UncontrolledLightingDevices.Contains(d.StableId))
+            {
+                delta.UncontrolledAdds.Add(d.StableId);
+            }
+        }
+    }
+
+    private static OpenRgbDetectorExclusion WithScope(OpenRgbDetectorExclusion e, bool perDevice, string location) => new()
+    {
+        ExtensionData = e.ExtensionData,
+        DetectorName = e.DetectorName,
+        DeviceName = e.DeviceName,
+        Vendor = e.Vendor,
+        Serial = e.Serial,
+        Location = location,
+        LedCount = e.LedCount,
+        Type = e.Type,
+        Zones = e.Zones,
+        PerDevice = perDevice,
+    };
+
+    /// <summary>Locations the daemon releases device by device, from <see cref="OpenRgbDetectorExclusion.PerDevice"/> exclusions.</summary>
+    public static List<string> ReleasedLocations(NexusSettings settings)
+    {
+        var locations = new List<string>();
+        foreach (var e in settings.Devices.OpenRgbDetectorExclusions.Values)
+        {
+            if (e.PerDevice && !string.IsNullOrEmpty(e.Location) && !locations.Contains(e.Location))
+            {
+                locations.Add(e.Location);
+            }
+        }
+        return locations;
     }
 }

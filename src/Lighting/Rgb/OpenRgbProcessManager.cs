@@ -299,12 +299,29 @@ public sealed class OpenRgbProcessManager : IDisposable
             var names = OpenRgbGamepadDefaults.HeldOffDetectors(settings);
             foreach (var kv in settings.Devices.OpenRgbDetectorExclusions)
             {
-                if (!string.IsNullOrEmpty(kv.Value.DetectorName))
+                if (!kv.Value.PerDevice && !string.IsNullOrEmpty(kv.Value.DetectorName))
                 {
                     names.Add(kv.Value.DetectorName);
                 }
             }
             return names;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Locations of the devices released from control one by one (<see cref="Nexus.Service.Persistence.OpenRgbDetectorExclusion.PerDevice"/>); null when settings could not be read, which leaves the on-disk list as it is.</summary>
+    private System.Collections.Generic.IReadOnlyCollection<string>? ResolveReleasedLocations()
+    {
+        if (_store is null)
+        {
+            return Array.Empty<string>();
+        }
+        try
+        {
+            return OpenRgbDetectorExclusions.ReleasedLocations(_store.Load());
         }
         catch
         {
@@ -321,7 +338,7 @@ public sealed class OpenRgbProcessManager : IDisposable
     {
         var configDir = ResolveConfigDir();
         var native = ResolveNativeDisabledDetectors();
-        EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native);
+        EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedLocations: ResolveReleasedLocations());
         Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
         try
         {
@@ -348,10 +365,12 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// <param name="nativeDisabledDetectors">Detectors held off for an enabled native driver; null holds every native-claimed detector. A claimed detector outside it and outside the other lists is returned to OpenRGB's default by dropping its entry.</param>
     /// <param name="busDisabledDetectors">Detectors held off because their shared bus is toggled off (<see cref="SmbusDramDetectors"/>). Tracked in the service-owned <c>Detectors.bus_disabled</c> array with the same drop-to-re-enable rule as user exclusions.</param>
     /// <param name="linux">Overrides the OS check, for tests.</param>
+    /// <param name="releasedLocations">Written as <c>Detectors.released_locations</c>, the controller locations the daemon deletes as they register so each hands its device back; null leaves the array as it is.</param>
     internal static void EnsureDetectorOverrides(string configDir, System.Collections.Generic.IReadOnlyCollection<string>? placeholderOnlyDetectors,
         System.Collections.Generic.IReadOnlyCollection<string>? busDisabledDetectors = null,
         System.Collections.Generic.IReadOnlyCollection<string>? nativeDisabledDetectors = null,
-        bool? linux = null)
+        bool? linux = null,
+        System.Collections.Generic.IReadOnlyCollection<string>? releasedLocations = null)
     {
         var onLinux = linux ?? OperatingSystem.IsLinux();
         try
@@ -513,10 +532,35 @@ public sealed class OpenRgbProcessManager : IDisposable
                 }
             }
 
+            if (releasedLocations is not null)
+            {
+                var previous = new System.Collections.Generic.List<string>();
+                if (detectors["released_locations"] is System.Text.Json.Nodes.JsonArray prevArr)
+                {
+                    foreach (var node in prevArr)
+                    {
+                        if (node is System.Text.Json.Nodes.JsonValue pv && pv.TryGetValue<string>(out var s) && !string.IsNullOrEmpty(s))
+                        {
+                            previous.Add(s);
+                        }
+                    }
+                }
+                if (!new System.Collections.Generic.HashSet<string>(releasedLocations, StringComparer.Ordinal).SetEquals(previous))
+                {
+                    var arr = new System.Text.Json.Nodes.JsonArray();
+                    foreach (var location in releasedLocations)
+                    {
+                        arr.Add((System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(location));
+                    }
+                    detectors["released_locations"] = arr;
+                    changed = true;
+                }
+            }
+
             if (changed)
             {
                 File.WriteAllText(path, root.ToJsonString());
-                ServiceLog.Info($"[openrgb-proc] detector overrides written ({nativeDisabled.Count} native-driven, {(placeholderOnlyDetectors is null ? "unchanged" : placeholderOnlyDetectors.Count.ToString())} placeholder-only, {(busDisabledDetectors is null ? "unchanged" : busDisabledDetectors.Count.ToString())} bus-disabled) in {path}");
+                ServiceLog.Info($"[openrgb-proc] detector overrides written ({nativeDisabled.Count} native-driven, {(placeholderOnlyDetectors is null ? "unchanged" : placeholderOnlyDetectors.Count.ToString())} placeholder-only, {(busDisabledDetectors is null ? "unchanged" : busDisabledDetectors.Count.ToString())} bus-disabled, {(releasedLocations is null ? "unchanged" : releasedLocations.Count.ToString())} released) in {path}");
             }
         }
         catch (Exception ex)
@@ -661,7 +705,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             // or the user excluded. Re-asserted on every (re)launch so a
             // supervisor restart can't run an instance that re-grabs them.
             var native = ResolveNativeDisabledDetectors();
-            EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native);
+            EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedLocations: ResolveReleasedLocations());
             Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
 
             // Registrations for hardware no detector can match on its own (QMK
@@ -770,7 +814,13 @@ public sealed class OpenRgbProcessManager : IDisposable
 
         /// <summary>The request was accepted but the daemon did not exit inside the deadline; it was killed.</summary>
         KilledAtDeadline,
+
+        /// <summary>Asked to release, the daemon exited by itself but reported a controller left unreleased (exit code 4 cut, 5 skipped).</summary>
+        ExitedReleaseIncomplete,
     }
+
+    /// <summary>Daemon exit codes of a release that did not hand every device back: 4 cut mid-call, 5 left without cutting a call.</summary>
+    internal static bool IsReleaseIncompleteExitCode(int exitCode) => exitCode is 4 or 5;
 
     /// <summary>
     /// Stops the subprocess after giving it <paramref name="deadline"/> to finish its pending device writes.
@@ -823,8 +873,10 @@ public sealed class OpenRgbProcessManager : IDisposable
                         try
                         {
                             await proc.WaitForExitAsync(deadlineCts.Token).ConfigureAwait(false);
-                            outcome = GracefulStopOutcome.Exited;
                             exitCode = proc.ExitCode;
+                            outcome = release && IsReleaseIncompleteExitCode(exitCode)
+                                ? GracefulStopOutcome.ExitedReleaseIncomplete
+                                : GracefulStopOutcome.Exited;
                         }
                         catch { /* deadline hit, or the process object was disposed under us */ }
                     }
@@ -835,12 +887,12 @@ public sealed class OpenRgbProcessManager : IDisposable
 
         if (outcome != GracefulStopOutcome.NotRunning)
         {
-            ServiceLog.Info($"[openrgb-proc] graceful stop{(release ? " (release)" : "")} {outcome}{(outcome == GracefulStopOutcome.Exited ? $" code={exitCode}" : "")} after {sw.ElapsedMilliseconds}ms");
+            ServiceLog.Info($"[openrgb-proc] graceful stop{(release ? " (release)" : "")} {outcome}{(outcome is GracefulStopOutcome.Exited or GracefulStopOutcome.ExitedReleaseIncomplete ? $" code={exitCode}" : "")} after {sw.ElapsedMilliseconds}ms");
         }
         StopCaptured(proc);
         // A daemon that gave up its drain exits mid-transaction and can leave the SMBus mutex abandoned; the kill
         // path reclaims it, a graceful exit with a non-zero code has to as well.
-        if (outcome == GracefulStopOutcome.Exited && exitCode != 0)
+        if (outcome is GracefulStopOutcome.Exited or GracefulStopOutcome.ExitedReleaseIncomplete && exitCode != 0)
         {
             SmbusMutexReclaimer.Reclaim($"after OpenRGB exit code {exitCode}");
         }

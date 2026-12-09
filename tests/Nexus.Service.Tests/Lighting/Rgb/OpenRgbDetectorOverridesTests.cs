@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text.Json.Nodes;
 using Nexus.Service.Lighting.Rgb;
 
@@ -52,6 +53,20 @@ public class OpenRgbDetectorOverridesTests : IDisposable
         Assert.False(DetectorEnabled(root, "HYTE Keeb TKL"));
         Assert.False(DetectorEnabled(root, "Corsair iCUE Link System Hub"));
         Assert.Empty(PlaceholderOnly(root));
+    }
+
+    [Fact]
+    public void Released_locations_are_written_replaced_and_left_alone_when_unknown()
+    {
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), releasedLocations: new[] { "HID: a" });
+        Assert.Equal(new[] { "HID: a" }, ((JsonArray)ReadConfig()["Detectors"]!["released_locations"]!).Select(n => n!.GetValue<string>()));
+
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>());
+        Assert.Equal(new[] { "HID: a" }, ((JsonArray)ReadConfig()["Detectors"]!["released_locations"]!).Select(n => n!.GetValue<string>()));
+
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), releasedLocations: Array.Empty<string>());
+        Assert.Empty((JsonArray)ReadConfig()["Detectors"]!["released_locations"]!);
+        Assert.True(DetectorEnabled(ReadConfig(), "Corsair K70 RGB") || ReadConfig()["Detectors"]!["detectors"]!["Corsair K70 RGB"] is null);
     }
 
     [Fact]

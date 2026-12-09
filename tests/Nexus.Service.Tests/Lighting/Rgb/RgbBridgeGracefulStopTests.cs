@@ -90,12 +90,12 @@ public class RgbBridgeGracefulStopTests : IDisposable
         try { Directory.Delete(_dir, recursive: true); } catch { }
     }
 
-    private void AdoptChild(bool honorsFlag)
+    private void AdoptChild(bool honorsFlag, int exitCode = 0)
     {
         var flag = Path.Combine(_dir, "exit");
         var script = Path.Combine(_dir, "daemon.sh");
         File.WriteAllText(script, honorsFlag
-            ? $"#!/bin/sh\nwhile [ ! -e '{flag}' ]; do sleep 0.02; done\nexit 0\n"
+            ? $"#!/bin/sh\nwhile [ ! -e '{flag}' ]; do sleep 0.02; done\nexit {exitCode}\n"
             : "#!/bin/sh\nwhile true; do sleep 0.05; done\n");
         _child = Process.Start(new ProcessStartInfo("/bin/sh", script) { UseShellExecute = false, CreateNoWindow = true })!;
         _pid = _child.Id;
@@ -248,6 +248,32 @@ public class RgbBridgeGracefulStopTests : IDisposable
 
         await _bridge.StopForBounceAsync("detector-exclusions");
 
+        Assert.True(_bridge.PendingReleaseForTest);
+    }
+
+    [NonWindowsTheory]
+    [InlineData(4)]
+    [InlineData(5)]
+    public async Task A_release_the_daemon_reports_incomplete_stays_pending(int exitCode)
+    {
+        AdoptChild(honorsFlag: true, exitCode: exitCode);
+        _bridge.RequestReleaseForTest();
+
+        await _bridge.StopForBounceAsync("detector-exclusions");
+
+        Assert.True(_controller.LastRelease);
+        Assert.True(_bridge.PendingReleaseForTest);
+    }
+
+    [NonWindowsFact]
+    public async Task A_release_whose_daemon_was_killed_at_the_deadline_stays_pending()
+    {
+        AdoptChild(honorsFlag: false);
+        _bridge.RequestReleaseForTest();
+
+        await _bridge.StopForBounceAsync("detector-exclusions");
+
+        Assert.True(_controller.LastRelease);
         Assert.True(_bridge.PendingReleaseForTest);
     }
 

@@ -1611,14 +1611,15 @@ public sealed class RgbBridge : IDisposable
 
     /// <summary>
     /// The daemon stop of a bounce. A forced stop (wedged daemon, resume) cannot ask for anything and leaves a pending
-    /// release for the next stop that can; a graceful one carries it, and it is spent once the request reached the daemon.
+    /// release for the next stop that can; a graceful one carries it, and it is spent only once the daemon exited by itself
+    /// without reporting a controller left unreleased.
     /// </summary>
     internal async Task StopForBounceAsync(string reason)
     {
         var graceful = reason is not ("watchdog" or "settle-stall" or "lhm-stall" or "system-resume");
         var carry = graceful && Volatile.Read(ref _pendingRelease) != 0;
         var outcome = await StopDaemonAsync(graceful, release: carry).ConfigureAwait(false);
-        if (carry && outcome is OpenRgbProcessManager.GracefulStopOutcome.Exited or OpenRgbProcessManager.GracefulStopOutcome.KilledAtDeadline)
+        if (carry && outcome == OpenRgbProcessManager.GracefulStopOutcome.Exited)
         {
             Volatile.Write(ref _pendingRelease, 0);
         }
@@ -3018,10 +3019,12 @@ public sealed class RgbBridge : IDisposable
                 foreach (var d in settledList)
                 {
                     if (d.LedCount > 0
-                        && settingsSnapshot.Devices.OpenRgbDetectorExclusions.ContainsKey(d.StableId)
+                        && settingsSnapshot.Devices.OpenRgbDetectorExclusions.TryGetValue(d.StableId, out var exclusion)
                         && _warnedIneffectiveExclusions.Add(d.StableId))
                     {
-                        ServiceLog.Warn($"[rgb-bridge] '{d.Name}' is still detected despite its detector exclusion; detector-map.json has no entry naming its detector");
+                        ServiceLog.Warn(exclusion.PerDevice
+                            ? $"[rgb-bridge] '{d.Name}' is still detected despite its release; the daemon does not release by location"
+                            : $"[rgb-bridge] '{d.Name}' is still detected despite its detector exclusion; detector-map.json has no entry naming its detector");
                     }
                 }
             }
