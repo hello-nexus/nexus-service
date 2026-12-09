@@ -560,6 +560,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     internal static double RescueLeadMs(double renderPeriodMs, double uploadMs) =>
         renderPeriodMs + WindowLeadMs + Math.Max(uploadMs, PlanUploadMs) + RescueEchoMs;
 
+    /// <summary>Longest a rescue may queue for the TX budget and still land before the old window ends.</summary>
+    internal static int RescueMaxQueueMs(double oldWindowRemainingMs, double uploadMs) =>
+        (int)Math.Max(0, oldWindowRemainingMs - Math.Max(uploadMs, PlanUploadMs) - RescueLandSlackMs);
+
     /// <summary>
     /// Asks for, keeps or cancels a rescue. It is asked for once per replaced window when the newest upload has gone
     /// unechoed for the echo wait and the playing window has no more than the lead left. It is cancelled if the echo
@@ -1109,7 +1113,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // Nothing went out, so the chain plays what it did (its window, or live frames after a revert); a forced resend stays due.
             if (st.UploadRescue)
             {
-                // An unsent rescue does not count toward the chain's rescue cap; the rescue check re-arms it.
+                // An unsent rescue is dropped for this old window (too little of it is left) and leaves the rescue cap.
                 _hub.DeviceWatch.NoteRescueNotAdmitted(macHex);
                 st.UploadRescue = false;
             }
@@ -1336,6 +1340,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 st.UploadFrames = frames;
                 // Queued past the join limit the window is mostly played, so the upload gives up rather than send stale frames.
                 var maxQueueMs = (int)Math.Max(0, (first + frames / 2 - joinFrame) * BaseFrameMs * _windowStretch);
+                if (rescue)
+                {
+                    maxQueueMs = Math.Min(maxQueueMs, RescueMaxQueueMs((st.OldWindowEndFrame - joinFrame) * BaseFrameMs * _windowStretch, st.DiagUpMsMax));
+                }
                 st.Upload = Task.Run(() => UploadWindowAsync(macHex, st, payload, ledCount, first, divisor, interval, windowId, frames, maxQueueMs));
                 return true;
             }

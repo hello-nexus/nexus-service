@@ -480,7 +480,7 @@ internal sealed class Slv3DeviceWatch
             }
             if (++c.RescueLines <= RescueLinesPerWindow)
             {
-                log($"[slv3-rescue] chain {mac} newest window upload unechoed, re-uploading before the playing window ends, rescues without echo={c.RescuesSinceEcho}, chain shows {(c.Reported.Length > 0 ? c.Reported : "none")}");
+                log($"[slv3-rescue] chain {mac} newest window upload unechoed, queuing a re-upload before the playing window ends, rescues without echo={c.RescuesSinceEcho}, chain shows {(c.Reported.Length > 0 ? c.Reported : "none")}");
             }
         }
     }

@@ -2173,6 +2173,14 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void A_rescue_queues_for_the_budget_only_while_it_can_still_land_before_the_old_window_ends()
+    {
+        Assert.Equal(400, Slv3LightingFrameWriter.RescueMaxQueueMs(2_000, 1_400));
+        Assert.Equal(0, Slv3LightingFrameWriter.RescueMaxQueueMs(1_000, 1_400));
+        Assert.True(Slv3LightingFrameWriter.RescueMaxQueueMs(5_000, 0) < 5_000);
+    }
+
+    [Fact]
     public void A_rescue_upload_does_not_count_toward_the_observed_upload_time()
     {
         var (_, _, _, _, _, writer, _) = CreateBoundSetup();
