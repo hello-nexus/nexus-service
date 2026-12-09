@@ -22,8 +22,10 @@ namespace Nexus.Service.Peripherals.Aw5;
 /// tick, well inside its own tolerance (its vendor sends every ~2.4s; any rate works).
 ///
 /// Gated by Nexus Control on the aw5 handler, which is variant-agnostic: one toggle
-/// covers both models. Gated off, Levelplay fades to standalone on its own and
-/// CoolerMaster is blanked outright, since it would otherwise hold a stale reading.
+/// covers both models. Nexus is the only AW5 driver, so off means a dark screen, not a
+/// release: CoolerMaster is blanked once on the off edge (it holds a blank), and
+/// Levelplay gets its screen-off report every tick, since it reverts to standalone a
+/// few seconds after writes stop.
 ///
 /// Frames stop across the whole suspend/resume pair. A Levelplay SET_REPORT landing
 /// while the host tears the USB stack down wedges the panel's control pipe: every
@@ -62,10 +64,17 @@ public sealed class Aw5PanelWorker : BackgroundService
     /// </summary>
     private const int WedgedRetryEveryTicks = 30;
 
+    /// <summary>Ticks between Warn lines for a refused Levelplay screen-off report.</summary>
+    private const int BlankWarnEveryTicks = 60;
+
     private readonly Aw5Hub _hub;
     private readonly Aw5SensorReader _reader;
     private readonly DeviceControlGate _gate;
     private bool _wasGatedOn;
+
+    /// <summary>Panel paths whose first screen-off write since Nexus Control went off was logged at Info, so a bundle shows whether it took.</summary>
+    private readonly HashSet<string> _blankReported = new(StringComparer.OrdinalIgnoreCase);
+    private int _blankWarnCountdown;
     private int _loggedPanels = -1;
     private IReadOnlyList<Aw5PanelTarget> _panels = Array.Empty<Aw5PanelTarget>();
     private int _ticksSinceDiscover = int.MaxValue;
@@ -203,24 +212,27 @@ public sealed class Aw5PanelWorker : BackgroundService
         if (_suspended) return;
         if (Environment.TickCount64 < Volatile.Read(ref _resumeSettleUntil)) return;
 
-        // Gate next: a bus scan is the expensive part of a tick, and a device the
-        // user switched off needs neither the scan nor the frames.
-        if (!_gate.IsEnabled(Aw5Handler.HandlerId))
+        var gatedOn = _gate.IsEnabled(Aw5Handler.HandlerId);
+        if (gatedOn)
         {
-            // Only on the on->off edge: blanking every tick would spam a device the
-            // user asked Nexus to leave alone.
-            if (_wasGatedOn)
+            // Backoff earned by refused screen-off writes must not delay the first frame.
+            if (!_wasGatedOn)
             {
-                // A suspend/resume forgets the panels, so an off-edge landing inside
-                // that window has nothing to blank; rescan rather than leave the
-                // CoolerMaster holding a stale reading.
-                foreach (var p in _panels.Count > 0 ? _panels : _hub.Discover()) _hub.Blank(p);
-                ForgetPanels();
-                _wasGatedOn = false;
+                _failures.Clear();
+                _retryCountdown.Clear();
             }
-            return;
+            _wasGatedOn = true;
+            _blankReported.Clear();
         }
-        _wasGatedOn = true;
+        else if (_wasGatedOn)
+        {
+            // Only on the on->off edge: CoolerMaster holds a blank, so one is enough.
+            // A suspend/resume forgets the panels, so an off-edge landing inside that
+            // window rescans rather than leave the CoolerMaster holding a stale reading.
+            foreach (var p in _panels.Count > 0 ? _panels : _hub.Discover()) _hub.Blank(p);
+            ForgetPanels();
+            _wasGatedOn = false;
+        }
 
         // Tested before the increment: pre-incrementing the int.MaxValue seed
         // overflows to int.MinValue and the scan never runs at all.
@@ -240,17 +252,21 @@ public sealed class Aw5PanelWorker : BackgroundService
         if (_panels.Count == 0) return;
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, Volatile.Read(ref _powerCts).Token);
-        var reading = _reader.Read();
+        var reading = gatedOn ? _reader.Read() : default;
+        if (_blankWarnCountdown > 0) _blankWarnCountdown--;
         for (var i = 0; i < _panels.Count; i++)
         {
             var panel = _panels[i];
+            if (!gatedOn && panel.Variant != Aw5Variant.Levelplay) continue;
             if (_retryCountdown.TryGetValue(panel.Path, out var wait) && wait > 0)
             {
                 _retryCountdown[panel.Path] = wait - 1;
                 continue;
             }
 
-            var accepted = await _hub.RenderAsync(panel, reading, linked.Token);
+            var accepted = gatedOn
+                ? await _hub.RenderAsync(panel, reading, linked.Token)
+                : !linked.IsCancellationRequested && BlankLevelplay(panel);
             // A cancelled cycle is the host going down or the service stopping, not a
             // refusal; counting it would wedge-flag a healthy panel at every suspend.
             if (linked.IsCancellationRequested) return;
@@ -259,10 +275,26 @@ public sealed class Aw5PanelWorker : BackgroundService
         }
     }
 
+    private bool BlankLevelplay(Aw5PanelTarget panel)
+    {
+        var ok = _hub.BlankLevelplay(panel, out var error);
+        var outcome = ok ? "accepted" : error is { } code ? $"refused (error {code})" : "not sent (panel could not be opened)";
+        if (_blankReported.Add(panel.Path))
+        {
+            ServiceLog.Info($"[aw5] levelplay screen-off report {outcome}");
+        }
+        else if (!ok && _blankWarnCountdown == 0)
+        {
+            _blankWarnCountdown = BlankWarnEveryTicks;
+            ServiceLog.Warn($"[aw5] levelplay screen-off report {outcome}");
+        }
+        return ok;
+    }
+
     private void NoteAccepted(Aw5PanelTarget panel)
     {
         if (_failures.Remove(panel.Path))
-            ServiceLog.Info($"[aw5] {panel.Variant} panel is taking frames again");
+            ServiceLog.Info($"[aw5] {panel.Variant} panel is taking writes again");
         _retryCountdown.Remove(panel.Path);
     }
 

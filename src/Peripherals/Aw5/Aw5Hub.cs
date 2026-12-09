@@ -103,7 +103,7 @@ public sealed class Aw5Hub : IDisposable
         }
     }
 
-    /// <summary>Darkens a CoolerMaster panel at once. Levelplay has no known blank frame; it self-reverts.</summary>
+    /// <summary>Darkens a CoolerMaster panel at once; it holds the blank. Levelplay needs <see cref="BlankLevelplay"/> every cycle.</summary>
     public void Blank(Aw5PanelTarget target)
     {
         if (target.Variant != Aw5Variant.CoolerMaster) return;
@@ -111,6 +111,21 @@ public sealed class Aw5Hub : IDisposable
         if (dev is null) return;
         try { dev.Write(Aw5Protocol.BuildCoolerMasterBlankFrame()); }
         catch (Exception ex) { ServiceLog.Warn($"[aw5] blank failed: {ex.GetType().Name}: {ex.Message}"); }
+    }
+
+    /// <summary>Writes the Levelplay screen-off report. On a refusal <paramref name="error"/> carries the OS error (null: the panel could not be opened) and the handle is dropped.</summary>
+    public bool BlankLevelplay(Aw5PanelTarget target, out int? error)
+    {
+        error = null;
+        var dev = Acquire(target.Path);
+        if (dev is null) return false;
+        try
+        {
+            if (dev.Write(Aw5Protocol.BuildLevelplayBlankReport())) return true;
+            error = dev.LastWriteError;
+        }
+        catch (Exception ex) { ServiceLog.Warn($"[aw5] levelplay blank failed: {ex.GetType().Name}: {ex.Message}"); }
+        return Drop(target.Path);
     }
 
     private IHidDevice? Acquire(string path)

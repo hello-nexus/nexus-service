@@ -195,6 +195,19 @@ public static class Aw5Protocol
     }
 
     /// <summary>
+    /// Levelplay screen off: a report-id-only 0x07 sent with WriteFile on the FF01
+    /// collection instead of HidD_SetFeature. Observed once during RE to blank the panel
+    /// (plans/ibuypower-aw5-re.md), not bench-verified as a deliberate off command; the
+    /// panel reverts to standalone a few seconds after writes stop, so it is repeated.
+    /// </summary>
+    public static byte[] BuildLevelplayBlankReport()
+    {
+        var f = new byte[ReportLength];
+        f[0] = LevelplayReportId;
+        return f;
+    }
+
+    /// <summary>
     /// Maps a reading onto the panel's bar, linearly, clamped at both ends. Only a
     /// true zero empties the bar: a running CPU idling below the first step still
     /// lights one segment, so an empty bar means "no reading", not "low reading".
