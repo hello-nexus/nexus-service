@@ -1125,6 +1125,25 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void A_theme_installed_this_run_counts_as_present_until_a_file_report_names_it()
+    {
+        var panel = PanelWithFiles("default_01.mp4.h264_2240x1080");
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel);
+        hub.EnsureConnected();
+        hub._installedThisRun[12] = "download_12.gif.h264_2240x1080";
+
+        Assert.True(hub.IsCloudInstalled(12));
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal("download_12.gif.h264_2240x1080", hub.State.CurrentMedia);
+
+        panel.AvailableMediaFilenames = ["download_12.gif.h264_2240x1080"];
+        Assert.True(hub.IsCloudInstalled(12));
+        Assert.Empty(hub._installedThisRun);
+        panel.AvailableMediaFilenames = [];
+        Assert.False(hub.IsCloudInstalled(12));
+    }
+
+    [Fact]
     public void Before_any_file_report_the_saved_record_names_the_theme_with_the_usual_file()
     {
         var store = new InMemoryConfigStore();
@@ -1151,7 +1170,24 @@ public class TryxPanoramaHubTests
         hub.SetEnabled(false);
         panel.Writes.Clear();
         panel.RefuseAfterWrites = 1;
-        Assert.False(hub.SetEnabled(true));
+        Assert.True(hub.SetEnabled(true));
+        Assert.True(hub.State.ScreenEnabled);
+    }
+
+    [Fact]
+    public void Turning_the_screen_on_before_any_file_report_still_selects_the_custom_clip()
+    {
+        var panel = new RecordingTransport { AvailableMediaIds = new[] { "default_01" } };
+        var store = new InMemoryConfigStore();
+        store.Update(s => { s.Tryx.CurrentMedia = "a.mp4"; s.Tryx.CurrentMediaIsCustom = true; });
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
+        hub.EnsureConnected();
+        hub.SetEnabled(false);
+        panel.Writes.Clear();
+
+        Assert.True(hub.SetEnabled(true));
+
+        Assert.Contains(panel.Writes, w => w.AsSpan().SequenceEqual(TryxRkProtocol.BuildPreset("a.mp4", true, hub.State.Brightness)));
     }
 
     [Fact]

@@ -469,11 +469,10 @@ public sealed class TryxPanoramaHub : IDisposable
     {
         get
         {
-            if (IsConnected) return true;
-            lock (_lock)
-            {
-                return _transport is not null || (_linkDroppedMs != long.MinValue && NowMs() - _linkDroppedMs < LinkDropGraceMs);
-            }
+            // Lock-free: the connect path holds _lock across discovery and writes, and this is only a hint.
+            if (Volatile.Read(ref _transport) is not null) return true;
+            var dropped = Interlocked.Read(ref _linkDroppedMs);
+            return dropped != long.MinValue && NowMs() - dropped < LinkDropGraceMs;
         }
     }
 
@@ -1073,7 +1072,7 @@ public sealed class TryxPanoramaHub : IDisposable
         lock (_deletedAtVersion) _deletedAtVersion.Clear();
         lock (_lock)
         {
-            if (_transport is not null) _linkDroppedMs = NowMs();
+            if (_transport is not null) Interlocked.Exchange(ref _linkDroppedMs, NowMs());
             try { _transport?.Dispose(); } catch { /* best effort */ }
             _transport = null;
         }
@@ -1228,11 +1227,11 @@ public sealed class TryxPanoramaHub : IDisposable
                     // screen that was already on has nothing to bring back.
                     var reselect = !wasOn
                         && (SplitActive || State.CurrentMedia.Length > 0)
-                        && !(State.CurrentMediaIsCustom && !AvailableCustomMediaFilenames.Contains(State.CurrentMedia));
+                        && !(State.CurrentMediaIsCustom && MediaListReceived && !AvailableCustomMediaFilenames.Contains(State.CurrentMedia));
+                    // The screen is on once the config went out; a refused select is logged, not reported as a failed toggle.
                     if (reselect && !SendReliable(PresetFrame(State.CurrentMedia, Wire(true))))
                     {
                         ServiceLog.Warn($"[tryx] screen on: selecting {State.CurrentMedia} failed");
-                        ok = false;
                     }
                     if (!wasOn && (OverlayActive || SplitActive))
                     {
@@ -1948,6 +1947,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 return (false, InsufficientSpaceMsg);
             }
             if (!await InstallEncryptedPresetAsync(tmp, installName, wrappedKey, ct)) return (false, "install failed");
+            _installedThisRun[id] = installName;
             _configStore.Update(s =>
             {
                 if (!s.Tryx.InstalledCloudIds.Contains(id)) s.Tryx.InstalledCloudIds.Add(id);
@@ -1976,11 +1976,21 @@ public sealed class TryxPanoramaHub : IDisposable
         var prefix = $"download_{id}.";
         foreach (var name in AvailableMediaFilenames)
         {
-            if (name.StartsWith(prefix, StringComparison.Ordinal)) return name;
+            if (name.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                _installedThisRun.TryRemove(id, out _);
+                return name;
+            }
         }
+        var file = TryxRkProtocol.PresetMediaFile($"download_{id}");
+        // An install made this run is on the panel before any file report can show it.
+        if (_installedThisRun.TryGetValue(id, out var installed)) return installed;
         if (MediaListReceived) return null;
-        return _configStore.Load().Tryx.InstalledCloudIds.Contains(id) ? $"{prefix}mp4.h264_2240x1080" : null;
+        return _configStore.Load().Tryx.InstalledCloudIds.Contains(id) ? file : null;
     }
+
+    // Cloud themes installed since the service started, until a file report from the panel names them.
+    internal readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _installedThisRun = new();
 
     // Themes deleted on the panel, or lost to a factory reset, leave the saved record once a report shows them gone.
     private int _prunedCloudListVersion;
