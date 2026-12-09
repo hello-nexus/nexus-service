@@ -178,4 +178,16 @@ public sealed class ConsoleLockTrackerTests
         Assert.False(rig.Lcd.IsLocked);
         Assert.Equal(new[] { true, false }, rig.Raised);
     }
+
+    [Fact]
+    public void SeedRaisesALockAnEarlierEventSetBeforeAnyoneSubscribed()
+    {
+        // The event set the flag and raised to nobody; the seed must still deliver the lock.
+        var rig = new Rig();
+        rig.Event(ConsoleLockTracker.SessionLock, 2);
+        rig.Raised.Clear();
+        rig.ConsoleLocked = true;
+        rig.Tracker.Seed();
+        Assert.Equal(new[] { true }, rig.Raised);
+    }
 }

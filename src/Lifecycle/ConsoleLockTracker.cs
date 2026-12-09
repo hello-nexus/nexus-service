@@ -7,7 +7,7 @@ namespace Nexus.Service.Lifecycle;
 /// A service is told about every session, so a lock in a session that is not at the console (the one
 /// left behind by fast user switching) must not darken hardware the console user is looking at, and a
 /// logon or console takeover must re-read the console instead of trusting an earlier lock.
-/// Emits only changes. Callers serialize events, as the SCM control handler does.
+/// Emits only changes. Events and the startup seed are serialized by an internal gate.
 /// </summary>
 internal sealed class ConsoleLockTracker
 {
@@ -20,6 +20,7 @@ internal sealed class ConsoleLockTracker
     private readonly Func<int> _consoleSession;
     private readonly Func<bool?> _consoleLocked;
     private readonly Action<bool> _raise;
+    private readonly object _gate = new();
     private bool _locked;
 
     /// <param name="consoleSession">Session at the physical console, negative when none.</param>
@@ -35,17 +36,30 @@ internal sealed class ConsoleLockTracker
     /// <summary>
     /// Reads the console's lock state once without waiting for an event. A service that starts after the
     /// console was locked (restart sign-on locks the session before the service runs) is told nothing
-    /// about that lock. An unreadable state changes nothing.
+    /// about that lock. A locked read is raised even when an earlier event already set the flag, because
+    /// that event may have fired before anyone subscribed. An unlocked or unreadable state changes nothing.
     /// </summary>
     public void Seed()
     {
-        if (_consoleLocked() is { } locked)
+        lock (_gate)
         {
-            Apply(locked);
+            if (_consoleLocked() is true)
+            {
+                _locked = true;
+                _raise(true);
+            }
         }
     }
 
     public void OnSessionEvent(uint eventType, int sessionId)
+    {
+        lock (_gate)
+        {
+            OnSessionEventLocked(eventType, sessionId);
+        }
+    }
+
+    private void OnSessionEventLocked(uint eventType, int sessionId)
     {
         var console = _consoleSession();
         switch (eventType)

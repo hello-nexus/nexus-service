@@ -229,7 +229,11 @@ internal static class WindowsServiceHost
     {
         try
         {
-            s_consoleLock.Seed();
+            // A console at the sign-in screen has no user: nobody locked it, so it is not seeded as locked.
+            if (Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser() is not null)
+            {
+                s_consoleLock.Seed();
+            }
             LogConsoleState("seed");
         }
         catch { }
@@ -294,8 +298,8 @@ internal static class WindowsServiceHost
                 else if (dwEventType is ConsoleLockTracker.ConsoleConnect or ConsoleLockTracker.ConsoleDisconnect
                     or ConsoleLockTracker.SessionLock or ConsoleLockTracker.SessionUnlock)
                 {
-                    // Any of these can move the console to a session whose user the profile and overlay follow;
-                    // the source reports a change only when the resolved account differs.
+                    // Another chance to resolve a console user an earlier lookup missed; the source reports a
+                    // change only when the resolved account differs.
                     try { ConsoleSessionChanged?.Invoke(); }
                     catch { }
                 }
