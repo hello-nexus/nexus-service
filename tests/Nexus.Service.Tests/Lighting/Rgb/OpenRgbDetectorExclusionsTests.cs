@@ -211,6 +211,23 @@ public class OpenRgbDetectorExclusionsTests
     }
 
     [Fact]
+    public void A_device_coming_back_while_its_sibling_goes_off_keeps_the_detector_on()
+    {
+        // One settings change (a layout preset) turns A, released alone and undetected, back on and B off.
+        var settings = new NexusSettings();
+        settings.Devices.UncontrolledLightingDevices.Add("openrgb-s-K70B");
+        settings.Devices.OpenRgbDetectorExclusions["openrgb-s-K70A"] = ReleasedAlone("K70A", "HID: a");
+
+        var delta = OpenRgbDetectorExclusions.Compute(new[] { KeyboardAt("K70B", "HID: b") }, settings);
+
+        Assert.Equal(new[] { "openrgb-s-K70A" }, delta.Remove);
+        var add = Assert.Single(delta.Add);
+        Assert.Equal("openrgb-s-K70B", add.Key);
+        Assert.True(add.Value.PerDevice);
+        Assert.Equal("", add.Value.DetectorName);
+    }
+
+    [Fact]
     public void A_detector_wide_sibling_indistinguishable_from_the_returning_device_is_not_released()
     {
         var settings = new NexusSettings();

@@ -246,7 +246,8 @@ public static class OpenRgbDetectorExclusions
                     break;
                 }
             }
-            if (!allExcludable)
+            // A device of a reopened detector comes back undetected, so the live group is not the whole detector.
+            if (!allExcludable || reopened.Contains(group.Key))
             {
                 AddPerDevice(group.Key, group.Value, devices, settings, exclusions, delta);
                 continue;
