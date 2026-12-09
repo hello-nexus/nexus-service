@@ -1,5 +1,6 @@
 using System;
 using System.Security.Cryptography;
+using Nexus.Service.Localization;
 using Nexus.Service.Mcp;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
@@ -57,8 +58,7 @@ public static class AiRoutes
                 RecordLifecycleEvent(audit, isEnabled ? "ai_integration_enabled" : "ai_integration_disabled");
                 if (isEnabled)
                 {
-                    NotifyUser(notifier, "AI Integration turned on",
-                        "AI agents can now connect to this PC. If you did not do this, turn it off in Settings.");
+                    NotifyUser(notifier, ServiceText.Get("ai.onTitle"), ServiceText.Get("ai.onText"));
                 }
             }
             if (remoteChanged)
@@ -66,8 +66,7 @@ public static class AiRoutes
                 RecordLifecycleEvent(audit, after.AllowRemote ? "ai_remote_enabled" : "ai_remote_disabled");
                 if (after.AllowRemote)
                 {
-                    NotifyUser(notifier, "Remote AI connections turned on",
-                        "AI agents on other devices with the token can now connect to this PC. If you did not do this, turn it off in Settings.");
+                    NotifyUser(notifier, ServiceText.Get("ai.remoteTitle"), ServiceText.Get("ai.remoteText"));
                 }
             }
             // Capability flags are read live on every tool call (see

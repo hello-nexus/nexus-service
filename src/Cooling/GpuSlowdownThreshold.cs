@@ -23,9 +23,10 @@ internal static class GpuSlowdownThreshold
     internal const long RetryBackoffMs = 5 * 60_000;
 
     private static readonly object Gate = new();
-    private static readonly Dictionary<int, (Read Read, long RetryAtMs)> Cache = new();
+    // Keyed by device id: a rescan can move a GPU to another index, and a cached value belongs to the card.
+    private static readonly Dictionary<string, (Read Read, long RetryAtMs)> Cache = new();
 
-    public static int? Get(int gpu) => Resolve(gpu, () => ReadPlatform(gpu), Environment.TickCount64, Cache);
+    public static int? Get(string deviceId, int gpu) => Resolve(deviceId, () => ReadPlatform(gpu), Environment.TickCount64, Cache);
 
     private static Read ReadPlatform(int gpu)
     {
@@ -38,7 +39,7 @@ internal static class GpuSlowdownThreshold
 #endif
     }
 
-    internal static int? Resolve(int gpu, Func<Read> read, long nowMs, Dictionary<int, (Read Read, long RetryAtMs)> cache)
+    internal static int? Resolve(string gpu, Func<Read> read, long nowMs, Dictionary<string, (Read Read, long RetryAtMs)> cache)
     {
         lock (Gate)
         {

@@ -584,6 +584,10 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
                 // An open Settings page refetches on prefs, so its switch follows a hotkey press.
                 PanelTopics.BroadcastPrefs(_hub);
                 return;
+            case "perfOverlayNextPreset":
+                _store.Update(s => s.PerfOverlay = Nexus.Service.Routes.PerfOverlayRoutes.NextPreset(s.PerfOverlay));
+                PanelTopics.BroadcastPrefs(_hub);
+                return;
             case "y70Power":
                 _y70.SetToggle(!(na.On ?? true));
                 return;

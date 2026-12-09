@@ -82,6 +82,14 @@ public interface IFanControlProvider
     /// </summary>
     void ReleaseAllKeepingDrivenPorts() => ReleaseAll();
 
+    /// <summary>
+    /// Service stop: leaves every channel Nexus drove under hardware control, or at a safe duty where the
+    /// device has no control mode of its own (<see cref="ShutdownHandBack"/>), with the write on the wire
+    /// before this returns, since no worker tick follows. Defaults to <see cref="ReleaseAllKeepingDrivenPorts"/>,
+    /// which is right for a provider whose release is already a synchronous write.
+    /// </summary>
+    void HandBackForShutdown(TimeSpan budget) => ReleaseAllKeepingDrivenPorts();
+
     /// <summary>The system just resumed from sleep. A provider that keeps a header in software control by
     /// writing only the duty must take control back on the next write, because firmware can reset the mode
     /// during sleep. Default: nothing to do.</summary>

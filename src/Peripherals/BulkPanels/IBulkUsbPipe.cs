@@ -43,6 +43,9 @@ public interface IBulkUsbPipe : IDisposable
     /// <summary>USB product id of the opened device, for a driver that claims several; 0 when unknown.</summary>
     int ProductId => 0;
 
+    /// <summary>OS error code of the most recent failed write (Win32 on Windows); 0 when none is recorded or the transport keeps none.</summary>
+    int LastWriteError => 0;
+
     /// <summary>True once the transport knows the device behind this pipe is gone; a fast re-enumeration slips between presence scans.</summary>
     bool IsGone => false;
 }

@@ -42,6 +42,9 @@ public interface ISensorProvider
     /// </summary>
     IReadOnlyList<GpuReadout> GetGpus();
 
+    /// <summary>Current NvAPI_EnumPhysicalGPUs index of the NVIDIA GPU with id <paramref name="gpuId"/>; null where unknown or gone.</summary>
+    int? GetNvidiaAdapterIndex(string gpuId) => null;
+
     /// <summary>
     /// PCI subsystem ids of each discrete GPU, matched to <see cref="GetGpuModels"/> by name. Empty where the platform
     /// exposes none (Apple Silicon, a Linux service that cannot read sysfs) and for integrated adapters, whose

@@ -2888,22 +2888,34 @@ public class ThermalGuardEngineTests
     [Fact]
     public void NvmlSlowdown_SuccessAndNotSupportedAreCachedForGood_TransientRetriesAfterBackoff()
     {
-        var cache = new Dictionary<int, (GpuSlowdownThreshold.Read Read, long RetryAtMs)>();
+        var cache = new Dictionary<string, (GpuSlowdownThreshold.Read Read, long RetryAtMs)>();
         var calls = 0;
         GpuSlowdownThreshold.Read Next(GpuSlowdownThreshold.Read r) { calls++; return r; }
 
         // Transient: retried only after the backoff.
-        Assert.Null(GpuSlowdownThreshold.Resolve(0, () => Next(GpuSlowdownThreshold.Read.Transient), 1000, cache));
-        Assert.Null(GpuSlowdownThreshold.Resolve(0, () => Next(GpuSlowdownThreshold.Read.Transient), 2000, cache));
+        Assert.Null(GpuSlowdownThreshold.Resolve("/gpu-nvidia/0", () => Next(GpuSlowdownThreshold.Read.Transient), 1000, cache));
+        Assert.Null(GpuSlowdownThreshold.Resolve("/gpu-nvidia/0", () => Next(GpuSlowdownThreshold.Read.Transient), 2000, cache));
         Assert.Equal(1, calls);
-        Assert.Equal(88, GpuSlowdownThreshold.Resolve(0, () => Next(GpuSlowdownThreshold.Read.Ok(88)), 1000 + 5 * 60_000, cache));
-        Assert.Equal(88, GpuSlowdownThreshold.Resolve(0, () => Next(GpuSlowdownThreshold.Read.Transient), 10_000_000, cache));
+        Assert.Equal(88, GpuSlowdownThreshold.Resolve("/gpu-nvidia/0", () => Next(GpuSlowdownThreshold.Read.Ok(88)), 1000 + 5 * 60_000, cache));
+        Assert.Equal(88, GpuSlowdownThreshold.Resolve("/gpu-nvidia/0", () => Next(GpuSlowdownThreshold.Read.Transient), 10_000_000, cache));
         Assert.Equal(2, calls);
 
         // Not supported: never asked again.
-        Assert.Null(GpuSlowdownThreshold.Resolve(1, () => Next(GpuSlowdownThreshold.Read.NotSupported), 0, cache));
-        Assert.Null(GpuSlowdownThreshold.Resolve(1, () => Next(GpuSlowdownThreshold.Read.Ok(90)), 10_000_000, cache));
+        Assert.Null(GpuSlowdownThreshold.Resolve("/gpu-nvidia/1", () => Next(GpuSlowdownThreshold.Read.NotSupported), 0, cache));
+        Assert.Null(GpuSlowdownThreshold.Resolve("/gpu-nvidia/1", () => Next(GpuSlowdownThreshold.Read.Ok(90)), 10_000_000, cache));
         Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public void GpuSlowdownIndex_TakesTheLiveNvapiIndexForLhmIds_AndTheIdDigitsOnlyForLinuxNvml()
+    {
+        // A rescan moved LHM's /gpu-nvidia/1 to NVAPI position 0.
+        int? Live(string id) => id == "/gpu-nvidia/1" ? 0 : null;
+
+        Assert.Equal(0, ThermalGuardController.GpuSlowdownIndex("/gpu-nvidia/1", Live));
+        Assert.Null(ThermalGuardController.GpuSlowdownIndex("/gpu-nvidia/2", Live));
+        Assert.Equal(1, ThermalGuardController.GpuSlowdownIndex("nvidia:1", Live));
+        Assert.Null(ThermalGuardController.GpuSlowdownIndex("/gpu-amd/0", Live));
     }
 
     [Fact]

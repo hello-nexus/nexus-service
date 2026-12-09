@@ -45,11 +45,18 @@ public static class TouchPanelCatalog
     private static readonly UsbId[] XeneonEdgeDigitizerIds = { new(0x27C0, 0x0859) };
     private static readonly UsbId[] XeneonEdgeCompanionUsbIds = { new(0x1B1C, 0x1D0D) };
 
+    private static readonly UsbId[] HorizonDigitizerIds = { new(0xA108, 0xAD11) };
+
     private static readonly TouchPanelCatalogEntry[] Entries =
     {
         new("y70", Y70DisplayProtocol.DdcPanelHardwareNames, Y70Handler.TouchDigitizers),
         new(KnownPanelDisplays.XeneonEdgeFamily, new[] { "CRXED00" }, XeneonEdgeDigitizerIds, XeneonEdgeCompanionUsbIds),
+        // The EDID id is generic; the digitizer id is what scopes it to this panel.
+        new(KnownPanelDisplays.HorizonFamily, new[] { "IPA0100" }, HorizonDigitizerIds),
     };
+
+    public static TouchPanelCatalogEntry? ForFamily(string family) =>
+        Array.Find(Entries, e => e.Family == family);
 
     /// <summary>VID/PIDs of every companion-scoped entry's hub sibling (e.g. the Edge's control endpoint).</summary>
     public static IEnumerable<UsbId> CompanionUsbIds()
@@ -61,11 +68,13 @@ public static class TouchPanelCatalog
         }
     }
 
-    public static TouchPanelCatalogEntry? MatchDisplay(string monitorInterfacePath)
+    /// <summary>The entry for a monitor path. An entry whose EDID id is shared with other products only matches at its own pixel size.</summary>
+    public static TouchPanelCatalogEntry? MatchDisplay(string monitorInterfacePath, int? width = null, int? height = null)
     {
         if (string.IsNullOrEmpty(monitorInterfacePath)) return null;
         foreach (var entry in Entries)
         {
+            if (entry.Family == KnownPanelDisplays.HorizonFamily && !KnownPanelDisplays.IsHorizonResolution(width, height)) continue;
             foreach (var fragment in entry.DisplayHardwareIdFragments)
             {
                 if (monitorInterfacePath.IndexOf(fragment, StringComparison.OrdinalIgnoreCase) >= 0)

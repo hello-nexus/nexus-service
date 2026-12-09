@@ -563,6 +563,14 @@ if (emitOpenApiPath is not null)
 var app = builder.Build();
 Nexus.Service.Lifecycle.BootTimer.Mark("after builder.Build()");
 
+// The user-facing text the service renders itself follows the saved UI language, read on every use.
+// A test host keeps the English default so parallel tests never see another test's language.
+if (!testHost)
+{
+    var languageStore = app.Services.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+    Nexus.Service.Localization.ServiceText.UseLanguageSource(() => languageStore.Load().Theme.Language);
+}
+
 // Arm before hosted services start - LhmWarmupService constructs LhmComputer
 // (and with it the SuperIO/SPD enumeration) as soon as the pipeline runs.
 if (!testHost)
@@ -1023,8 +1031,9 @@ return 0;
 #if WINDOWS
 // Do only what the OS won't do on process exit, concurrently under one hard cap
 // (higher when the OS itself is going down - see HostShutdown): persist
-// debounced settings + dirty profile, release fans (the hubs hold the last
-// commanded PWM with no failsafe), blank the Q-series panel and fade lighting
+// debounced settings + dirty profile, hand every fan and pump back (the hubs
+// without a failsafe hold the last commanded PWM; the SmartHub's watchdog reloads
+// its flash default once the fan writes stop), blank the Q-series panel and fade lighting
 // out when the machine itself is going down (RGB RAM keeps its bus in S5 on a
 // board without ErP, so it holds its last frame), reset any connected Stream Deck
 // (it holds its last-pushed frame with no failsafe either), kill the external
@@ -1058,24 +1067,21 @@ static void FastServiceShutdown(WebApplication app)
     {
         try { sp.GetService<Nexus.Service.Cloud.CloudAccountService>()?.QuiesceForShutdown(); } catch { }
     });
-    // The Commander Core hand-back is a queued duty write: flushed here, before the daemon is asked to exit and refuses it.
-    var fanRelease = Task.Run(async () =>
+    // Every source writes its hand-back synchronously and in parallel under one deadline (see ShutdownHandBack), before the daemon is asked to exit and refuses a Commander Core one.
+    var fanRelease = Task.Run(() =>
     {
         try
         {
             // Cooling off (or undecided) forbids any fan write, shutdown included, except the one release a switch-off queued.
             if (sp.GetService<Nexus.Service.Lifecycle.FeatureGates>()?.Cooling ?? true)
             {
-                sp.GetService<IFanControlProvider>()?.ReleaseAllKeepingDrivenPorts();
+                sp.GetService<IFanControlProvider>()?.HandBackForShutdown(Nexus.Service.Cooling.ShutdownHandBack.FastTeardownBudget(osShutdown));
             }
             else
             {
                 sp.GetService<Nexus.Service.Cooling.CurveEngine>()?.DrainPendingRelease();
-            }
-            // Either release only queues the Commander Core hand-back; send it before the daemon refuses it.
-            if (sp.GetService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>() is { } commanderCore)
-            {
-                await commanderCore.FlushPendingAsync(TimeSpan.FromMilliseconds(300)).ConfigureAwait(false);
+                // The release a switch-off queued only reaches a Commander Core once flushed, and not after the daemon refuses it.
+                sp.GetService<Nexus.Service.Cooling.CommanderCoreCoolingProvider>()?.FlushPendingAsync(Nexus.Service.Cooling.ShutdownHandBack.WriteWait(Nexus.Service.Cooling.ShutdownHandBack.FastTeardownBudget(osShutdown))).GetAwaiter().GetResult();
             }
         }
         catch { }

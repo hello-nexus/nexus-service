@@ -3,6 +3,7 @@ using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Localization;
 using Nexus.Service.Devices.Firmware;
 using Nexus.Service.Lifecycle;
 using Nexus.Service.Models.Update;
@@ -758,8 +759,8 @@ public sealed class UpdateService : BackgroundService
                 {
                     TrayCommands.NoticeAsync(
                         _helperRegistry,
-                        "Nexus needs to be reinstalled",
-                        "Some Nexus files are missing or damaged. Download the installer from hellonexus.com/download and run it to repair.",
+                        ServiceText.Get("reinstall.title"),
+                        ServiceText.Get("reinstall.text"),
                         folderPath: null,
                         urgent: true,
                         severity: "act").ObserveFaults();

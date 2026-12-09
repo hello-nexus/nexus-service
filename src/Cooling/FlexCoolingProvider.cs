@@ -119,6 +119,9 @@ public sealed class FlexCoolingProvider : IFanControlProvider, ICoolingProvider
         _hub.ReleaseAllDuty();
     }
 
+    // Queued duties never go out at stop, so units Nexus drove are written now (see FlexHub.HandBackForShutdown).
+    public void HandBackForShutdown(TimeSpan budget) => _hub.HandBackForShutdown(ShutdownHandBack.SafeFanDuty, budget);
+
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
         IReadOnlyList<string> fanIds, IProgress<FanCalibrationProgress> progress, CancellationToken ct) =>
         Task.FromResult<IReadOnlyList<FanCalibration>>(Array.Empty<FanCalibration>());

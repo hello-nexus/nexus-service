@@ -67,6 +67,7 @@ public class AstralSupplementFeedTests
         public bool ReadThrows;
         public float Pin1Amps = 8f;
         public int Reads;
+        public List<int> ReadIndices = new();
 
         public bool TryGetPciSubsystemId(int adapterIndex, out uint subSystemId)
         {
@@ -77,6 +78,7 @@ public class AstralSupplementFeedTests
         public bool TryReadAstralBlock(int adapterIndex, out byte[] block)
         {
             Reads++;
+            ReadIndices.Add(adapterIndex);
             if (ReadThrows)
             {
                 throw new InvalidOperationException("driver fault");
@@ -118,6 +120,8 @@ public class AstralSupplementFeedTests
         public AstralMonitor Monitor { get; }
         public AstralGpuSupplement Supplement { get; }
         public int Shutdowns { get; private set; }
+        public int AdapterIndex;
+        public object Card { get; } = new();
 
         public Rig(TimeSpan? probeInterval = null)
         {
@@ -133,7 +137,7 @@ public class AstralSupplementFeedTests
         {
             for (var i = 0; i < seconds; i++)
             {
-                Supplement.AppendSensors(Hw, Hw, "NVIDIA GeForce RTX 5090", new List<HardwareSensor>());
+                Supplement.AppendSensors(Hw, Card, () => AdapterIndex, "NVIDIA GeForce RTX 5090", new List<HardwareSensor>());
                 Time.Now = Time.Now.AddSeconds(1);
             }
         }
@@ -208,6 +212,25 @@ public class AstralSupplementFeedTests
         rig.Idle(1);
         rig.Supplement.FallbackTick();
         Assert.Equal(after, rig.Client.Reads);
+    }
+
+    [Fact]
+    public void The_fallback_reads_at_the_live_index_and_stops_once_the_gpu_is_gone()
+    {
+        var rig = new Rig { AdapterIndex = 1 };
+        rig.ListTick();
+
+        rig.AdapterIndex = 0;
+        rig.Idle(5);
+        rig.Supplement.FallbackTick();
+        Assert.Equal(new[] { 1, 0 }, rig.Client.ReadIndices);
+
+        rig.AdapterIndex = -1;
+        rig.Idle(1);
+        rig.Supplement.FallbackTick();
+        rig.Idle(1);
+        rig.Supplement.FallbackTick();
+        Assert.Equal(new[] { 1, 0 }, rig.Client.ReadIndices);
     }
 
     [Fact]

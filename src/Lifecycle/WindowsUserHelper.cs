@@ -59,6 +59,7 @@ internal static class WindowsUserHelper
 
     // Latest perfoverlay.state push: the tray item's checkmark.
     private static volatile bool s_perfOverlayEnabled;
+    private static volatile string? s_language;
 
     public static int Run(string[] args)
     {
@@ -363,6 +364,9 @@ internal static class WindowsUserHelper
         }).Register(handlerRegistry);
 
         new PerfOverlayStateHandler(enabled => s_perfOverlayEnabled = enabled).Register(handlerRegistry);
+        // The helper has no settings store: the service pushes the saved UI language on connect and on change.
+        new UiLanguageHandler(language => s_language = language).Register(handlerRegistry);
+        Nexus.Service.Localization.ServiceText.UseLanguageSource(() => s_language);
         Platform.Windows.TrayIcon.ConfigurePerfOverlay(
             isEnabled: () => s_perfOverlayEnabled,
             onToggle: () =>

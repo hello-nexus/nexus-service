@@ -14,6 +14,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Activity;
 using Nexus.Service.Monitoring.Events;
 using Nexus.Service.Monitoring.History;
+using Nexus.Service.Monitoring.History.Binary;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 using Nexus.Service.Serialization;
@@ -63,7 +64,7 @@ public static class MonitoringHistoryRoutes
     private const int MaxMaxAppPoints = 2000;
 
     private const int MinEventsLimit = 1;
-    private const int MaxEventsLimit = 2000;
+    private const int MaxEventsLimit = 10000;
     private const int DefaultEventsLimit = 500;
     internal const int MaxCustomEventLabelLength = 120;
 
@@ -169,6 +170,26 @@ public static class MonitoringHistoryRoutes
                 ServiceLog.Warn($"[monitoring-history] query failed: {ex.Message}");
                 return Results.Ok(new MetricsHistoryResponse { Supported = false });
             }
+        }).AllowPanel();
+
+        app.MapGet("/monitoring/history/storage", (IMetricsHistoryStore store) =>
+        {
+            var choices = MetricsHistory.RetentionChoicesDays;
+            long[] bytes;
+            try
+            {
+                bytes = HistoryStorageEstimator.Estimate((store as BinaryMetricsHistoryStore)?.DbDir, choices, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
+            catch (Exception ex)
+            {
+                ServiceLog.Warn($"[monitoring-history] storage estimate failed: {ex.Message}");
+                bytes = HistoryStorageEstimator.Estimate(null, choices, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
+            return Results.Ok(new HistoryStorageResponse
+            {
+                RetentionDays = MetricsHistory.RetentionDays,
+                Choices = choices.Select((d, i) => new HistoryStorageChoice { Days = d, EstimatedBytes = bytes[i] }).ToList(),
+            });
         }).AllowPanel();
 
         // Resets every ring/segment store IMetricsHistoryStore owns (scalars
@@ -1339,6 +1360,18 @@ public sealed record MetricsHistoryResponse
     public int RetentionDays { get; init; } = MetricsHistory.RetentionDays;
     public int StepSeconds { get; init; }
     public IReadOnlyList<MetricSeriesWire> Series { get; init; } = Array.Empty<MetricSeriesWire>();
+}
+
+public sealed record HistoryStorageChoice
+{
+    public int Days { get; init; }
+    public long EstimatedBytes { get; init; }
+}
+
+public sealed record HistoryStorageResponse
+{
+    public int RetentionDays { get; init; }
+    public IReadOnlyList<HistoryStorageChoice> Choices { get; init; } = Array.Empty<HistoryStorageChoice>();
 }
 
 public sealed record PrivacySessionWire
