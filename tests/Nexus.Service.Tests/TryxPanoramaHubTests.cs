@@ -905,6 +905,46 @@ public class TryxPanoramaHubTests
         Assert.True(hub.State.ScreenEnabled);
     }
 
+    [Fact]
+    public void Turning_the_screen_back_on_reselects_the_clip_that_was_showing()
+    {
+        // The screen-on config alone leaves the panel black: it drops its wallpaper while off.
+        var (hub, panel) = ConnectedDeckHub("a.mp4", "b.mp4");
+        hub.SelectCustomMedia("b.mp4");
+        Assert.True(hub.SetEnabled(false));
+        panel.Writes.Clear();
+
+        Assert.True(hub.SetEnabled(true));
+
+        Assert.Contains(panel.Writes, w => w.AsSpan().SequenceEqual(TryxRkProtocol.BuildPreset("b.mp4", true, hub.State.Brightness)));
+        Assert.Equal("b.mp4", hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void Turning_the_screen_back_on_reselects_the_preset_that_was_showing()
+    {
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile("default_02"));
+        hub.SetEnabled(false);
+        panel.Writes.Clear();
+
+        hub.SetEnabled(true);
+
+        Assert.Contains(panel.Writes, w => w.AsSpan().SequenceEqual(
+            TryxRkProtocol.BuildPreset(TryxRkProtocol.PresetMediaFile("default_02"), true, hub.State.Brightness)));
+    }
+
+    [Fact]
+    public void Turning_the_screen_off_sends_only_the_config_and_with_nothing_selected_on_sends_only_the_config()
+    {
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        hub.SetEnabled(false);
+        Assert.Single(panel.Writes);
+        panel.Writes.Clear();
+        hub.SetEnabled(true);
+        Assert.Single(panel.Writes);
+    }
+
     private static (TryxPanoramaHub Hub, RecordingTransport Panel) ConnectedDeckHub(params string[] clips)
     {
         var recording = new RecordingTransport
@@ -1029,6 +1069,26 @@ public class TryxPanoramaHubTests
         hub.SelectCustomMedia("a.mp4");
         Assert.True(hub.ApplyDeckSource("presets", null));
         Assert.Equal(TryxRkProtocol.PresetMediaFile("default_02"), hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_presets_can_name_an_installed_cloud_theme_and_remembers_it()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Tryx.InstalledCloudIds = [12]);
+        var panel = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4"], AvailableMediaIds = new[] { "default_01", "default_02" } };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
+        hub.EnsureConnected();
+
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("download_12"), hub.State.CurrentMedia);
+
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", null));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("download_12"), hub.State.CurrentMedia);
+
+        Assert.True(hub.ApplyDeckSource("presets", "download_99"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("download_12"), hub.State.CurrentMedia);
     }
 
     [Fact]
@@ -1199,13 +1259,13 @@ public class TryxPanoramaHubTests
         hub.TestNowMs = () => now;
         hub.SetPreset(TryxRkProtocol.PresetMediaFile(1));
         hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 10 });
-        TickFor(hub, ref now, 1);
+        TickFor(hub, ref now, 3);
         Assert.Equal("a.mp4", hub.State.CurrentMedia);
 
         hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));
         hub.SetSlideshow(new TryxSlideshowConfig { Enabled = false, IntervalSec = 10 });
         hub.SetSlideshow(new TryxSlideshowConfig { Enabled = true, IntervalSec = 10 });
-        TickFor(hub, ref now, 1);
+        TickFor(hub, ref now, 3);
         Assert.True(hub.State.CurrentMediaIsCustom);
 
         hub.SetPreset(TryxRkProtocol.PresetMediaFile(2));

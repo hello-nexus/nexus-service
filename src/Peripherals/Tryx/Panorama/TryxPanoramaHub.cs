@@ -1202,6 +1202,16 @@ public sealed class TryxPanoramaHub : IDisposable
                 // The clip that comes back with the screen gets a full hold.
                 if (enable)
                 {
+                    // The panel drops its wallpaper while it is off, so the screen-on config alone brings it back
+                    // black. Select what was showing again, as a reconnect does, and push the overlay with it.
+                    if (SplitActive || State.CurrentMedia.Length > 0)
+                    {
+                        SendReliable(PresetFrame(State.CurrentMedia, Wire(true)));
+                    }
+                    if (OverlayActive || SplitActive)
+                    {
+                        SendOnly(OverlayFrame());
+                    }
                     _slideshow.Rearm(State.CurrentMedia, NowMs());
                     RearmSplitShows();
                 }
@@ -2274,10 +2284,30 @@ public sealed class TryxPanoramaHub : IDisposable
         }
         var presets = TryxPresetCatalog.Resolve(AvailableMediaIds);
         var remembered = !State.CurrentMediaIsCustom && State.CurrentMedia.Length > 0 ? State.CurrentMedia : _lastPresetMedia;
-        var presetId = presets.FirstOrDefault(p => p.Id == itemId).Id
-            ?? presets.FirstOrDefault(p => TryxRkProtocol.PresetMediaFile(p.Id) == remembered).Id
+        // The Presets section of the device page lists the built-in wallpapers and the installed cloud themes
+        // (download_N), so a key can name either; a name the panel does not hold falls back to the one last shown.
+        var presetId = DeckPresetId(itemId, presets)
+            ?? DeckPresetId(IdOfMedia(remembered), presets)
             ?? presets.FirstOrDefault().Id;
         return presetId is not null && SetPreset(TryxRkProtocol.PresetMediaFile(presetId));
+    }
+
+    private string? DeckPresetId(string? id, List<(string Id, string Name)> presets)
+    {
+        if (string.IsNullOrEmpty(id)) return null;
+        if (presets.Any(p => p.Id == id)) return id;
+        return IsCloudDownload(id) && TryxThumbnailCache.IsSafeDeviceName(id)
+            && int.TryParse(id.AsSpan(9), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var material)
+            && IsCloudInstalled(material)
+                ? id
+                : null;
+    }
+
+    // "default_03.mp4.h264_2240x1080" -> "default_03": the id the wallpaper file is named by.
+    private static string IdOfMedia(string media)
+    {
+        var cut = media.IndexOf(".mp4", StringComparison.Ordinal);
+        return cut > 0 ? media[..cut] : media;
     }
 
     public void Dispose()
