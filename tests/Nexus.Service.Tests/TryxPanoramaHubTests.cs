@@ -1130,7 +1130,7 @@ public class TryxPanoramaHubTests
         var panel = PanelWithFiles("default_01.mp4.h264_2240x1080");
         var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel);
         hub.EnsureConnected();
-        hub._installedThisRun[12] = "download_12.gif.h264_2240x1080";
+        hub.RecordInstalledThisRun(12, "download_12.gif.h264_2240x1080");
 
         Assert.True(hub.IsCloudInstalled(12));
         Assert.True(hub.ApplyDeckSource("presets", "download_12"));
@@ -1138,9 +1138,26 @@ public class TryxPanoramaHubTests
 
         panel.AvailableMediaFilenames = ["download_12.gif.h264_2240x1080"];
         Assert.True(hub.IsCloudInstalled(12));
-        Assert.Empty(hub._installedThisRun);
         panel.AvailableMediaFilenames = [];
+        panel.MediaListVersion = 2;
         Assert.False(hub.IsCloudInstalled(12));
+    }
+
+    [Fact]
+    public void A_theme_installed_this_run_is_dropped_once_a_newer_report_lacks_it()
+    {
+        var panel = PanelWithFiles("default_01.mp4.h264_2240x1080");
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel);
+        hub.EnsureConnected();
+        hub.RecordInstalledThisRun(12, "download_12.mp4.h264_2240x1080");
+
+        panel.MediaListVersion = 1;
+        Assert.True(hub.IsCloudInstalled(12));
+
+        panel.MediaListVersion = 2;
+        Assert.False(hub.IsCloudInstalled(12));
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_01"), hub.State.CurrentMedia);
     }
 
     [Fact]

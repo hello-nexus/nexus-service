@@ -1947,7 +1947,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 return (false, InsufficientSpaceMsg);
             }
             if (!await InstallEncryptedPresetAsync(tmp, installName, wrappedKey, ct)) return (false, "install failed");
-            _installedThisRun[id] = installName;
+            RecordInstalledThisRun(id, installName);
             _configStore.Update(s =>
             {
                 if (!s.Tryx.InstalledCloudIds.Contains(id)) s.Tryx.InstalledCloudIds.Add(id);
@@ -1982,15 +1982,22 @@ public sealed class TryxPanoramaHub : IDisposable
                 return name;
             }
         }
-        var file = TryxRkProtocol.PresetMediaFile($"download_{id}");
-        // An install made this run is on the panel before any file report can show it.
-        if (_installedThisRun.TryGetValue(id, out var installed)) return installed;
+        // An install made this run is on the panel before any file report can show it. A report newer than the install
+        // that still lacks it means the theme is gone again (deleted, or a factory reset), so the panel's list rules.
+        if (_installedThisRun.TryGetValue(id, out var installed))
+        {
+            if ((_transport?.MediaListVersion ?? 0) <= installed.ListVersion) return installed.File;
+            _installedThisRun.TryRemove(id, out _);
+        }
         if (MediaListReceived) return null;
-        return _configStore.Load().Tryx.InstalledCloudIds.Contains(id) ? file : null;
+        return _configStore.Load().Tryx.InstalledCloudIds.Contains(id) ? TryxRkProtocol.PresetMediaFile($"download_{id}") : null;
     }
 
     // Cloud themes installed since the service started, until a file report from the panel names them.
-    internal readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _installedThisRun = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, (string File, int ListVersion)> _installedThisRun = new();
+
+    internal void RecordInstalledThisRun(int id, string file)
+        => _installedThisRun[id] = (file, _transport?.MediaListVersion ?? 0);
 
     // Themes deleted on the panel, or lost to a factory reset, leave the saved record once a report shows them gone.
     private int _prunedCloudListVersion;
