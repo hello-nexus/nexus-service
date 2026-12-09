@@ -397,6 +397,13 @@ public sealed class GameCatalog : IGameInstallLocator
         Task.Run(RefreshNow);
     }
 
+    internal GameCatalog(ILogger<GameCatalog> logger, IReadOnlyList<(string DirKey, GameIdentity Game)> resolveIndex)
+    {
+        _logger = logger;
+        _resolveIndex = resolveIndex;
+        _lastRefreshEpoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    }
+
     /// <summary>The install directory a game key resolved from, for callers that need the game on disk rather than its identity.</summary>
     public bool TryGetInstallDir(string gameKey, out string installDir)
     {

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Extensions.Hosting;
 using Nexus.Service.Activity;
@@ -12,21 +11,21 @@ using Nexus.Service.Sensors;
 namespace Nexus.Service.Games;
 
 /// <summary>
-/// Follows the helper's own focus session with no boundary logic of its own:
-/// its 1Hz poll loop opens a session whenever nothing is open and the
-/// current focus resolves to a catalog game (start = now), samples
-/// IFpsProvider.TryReadCurrentFps once per tick, and closes on a matching
-/// IFocusDetailsProvider.SessionEnded (pid match only) or a mid-session
-/// display mode change.
-///
-/// IFocusDetailsProvider.SessionEnded is raised synchronously from the
-/// helper pipe's read loop, so its handler only enqueues the event and
-/// returns; the poll loop drains the queue and does the actual close/persist
-/// work on its own background task. Windows-only (the fps provider is), so
+/// One session per game process run, the same run boundary GameReportRecorder
+/// uses (FocusModeState.Games): its poll loop opens a session when nothing
+/// is open and the current focus resolves to a catalog game (start = now), and
+/// closes it when that game process is gone or the focused display mode
+/// changes. Losing focus (alt-tab) only pauses it: no fps is sampled and no
+/// focused time accrues while the game is not the foreground window, so the
+/// stats come from focused time alone. Windows-only (the fps provider is), so
 /// its registration is #if WINDOWS in NexusServiceCollectionExtensions.
 /// </summary>
 public sealed class FpsSessionRecorder : IHostedService, IDisposable
 {
+    // Caps the focused time one tick adds, so a suspended box does not count its sleep.
+    private const long MaxTickGapMs = 5000;
+    private const long TickMs = 1000;
+
     // Re-checks the focus monitor's display mode this often (in poll ticks),
     // not every tick - Enumerate() round-trips to the helper on Windows.
     private const int ModeCheckEveryTicks = 5;
@@ -41,7 +40,6 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
     private readonly Nexus.Service.FocusModes.FocusModeState _focus;
 
     private readonly object _lock = new();
-    private readonly ConcurrentQueue<FocusSessionEnded> _pendingEnds = new();
     private TrackedSession? _open;
     private int _modeCheckCounter;
     private CancellationTokenSource? _cts;
@@ -66,14 +64,12 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
     public Task StartAsync(CancellationToken cancellationToken)
     {
         _cts = new CancellationTokenSource();
-        _focusDetails.SessionEnded += OnFocusSessionEnded;
         _pollTask = Task.Run(() => PollLoopAsync(_cts.Token), _cts.Token);
         return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        _focusDetails.SessionEnded -= OnFocusSessionEnded;
         _cts?.Cancel();
         if (_pollTask is not null)
         {
@@ -101,7 +97,7 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
             }
 
             var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            var focusedSec = (int)Math.Max(0, (nowMs - open.StartedUtcMs) / 1000);
+            var focusedSec = (int)(open.FocusedMs / 1000);
             // Hist is cloned because it escapes the lock; the tick thread keeps
             // writing into the live session's array.
             return new FpsSessionRecord(
@@ -116,43 +112,15 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
 
     public void Dispose() => _cts?.Dispose();
 
-    // Called synchronously from the helper pipe's read loop
-    // (HelperConnection.ReadLoopAsync -> WindowsScreenTimeProvider.OnEnvelope);
-    // must stay O(1) and never block, or every helper round-trip stalls
-    // behind it.
-    private void OnFocusSessionEnded(FocusSessionEnded ended) => _pendingEnds.Enqueue(ended);
-
     private async Task PollLoopAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(TickMs));
         try
         {
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
-                ProcessPendingEnds();
-
-                if (!IsTrackingEnabled())
-                {
-                    lock (_lock) { _open = null; }
-                    continue;
-                }
-
-                TrackedSession? open;
-                lock (_lock) { open = _open; }
-
-                if (open is null)
-                {
-                    TryOpenIfFocusedOnAGame();
-                    continue;
-                }
-
-                AccumulateFpsForOpenSession(open);
-
-                if (++_modeCheckCounter >= ModeCheckEveryTicks)
-                {
-                    _modeCheckCounter = 0;
-                    CheckForModeChange(open);
-                }
+                try { Tick(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()); }
+                catch (Exception ex) { ServiceLog.Warn($"[fps-session] tick failed: {ex.Message}"); }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -160,23 +128,85 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
         }
     }
 
-    private void ProcessPendingEnds()
+    internal void Tick(long nowMs)
     {
-        while (_pendingEnds.TryDequeue(out var ended))
+        if (!IsTrackingEnabled())
         {
-            TrackedSession? toClose = null;
+            lock (_lock) { _open = null; }
+            return;
+        }
+
+        TrackedSession? open;
+        lock (_lock) { open = _open; }
+
+        // The run ends with the game process, not with focus: an alt-tab only pauses it.
+        if (open is not null && !_focus.IsGameTracked(open.Pid))
+        {
             lock (_lock)
             {
-                if (_open is not null && _open.Pid == ended.Pid)
+                if (ReferenceEquals(_open, open))
                 {
-                    toClose = _open;
                     _open = null;
                 }
             }
-            if (toClose is not null)
+            FinalizeAndPersist(open, nowMs);
+            return;
+        }
+
+        var details = _focusDetails.GetCurrentFocusDetails();
+        if (open is null)
+        {
+            TryOpenIfFocusedOnAGame(details, nowMs);
+            return;
+        }
+
+        // Another catalog process took focus (a launcher that stays resident,
+        // or a second game): its run gets its own session instead of being lost.
+        if (details is { ExePath: { Length: > 0 } otherExe } && details.Pid != open.Pid
+            && _catalog.TryResolve(otherExe, out var otherIdentity))
+        {
+            lock (_lock)
             {
-                FinalizeAndPersist(toClose, ended.EndedUtcMs);
+                if (ReferenceEquals(_open, open))
+                {
+                    _open = null;
+                }
             }
+            FinalizeAndPersist(open, nowMs);
+            OpenSession(details, otherIdentity, nowMs);
+            return;
+        }
+
+        var focused = details is not null && details.Pid == open.Pid;
+        lock (_lock)
+        {
+            var gap = Math.Clamp(nowMs - open.LastTickMs, 0, MaxTickGapMs);
+            open.LastTickMs = nowMs;
+            if (!focused)
+            {
+                open.WasFocused = false;
+                return;
+            }
+            if (open.WasFocused)
+            {
+                open.FocusedMs += gap;
+            }
+            else
+            {
+                // Back from an alt-tab: the gap was unfocused time, and a
+                // fullscreen game may still be switching display modes.
+                open.WasFocused = true;
+                open.FocusedMs += TickMs;
+                _modeCheckCounter = 0;
+            }
+        }
+
+        AccumulateFpsForOpenSession(open);
+
+        if (++_modeCheckCounter >= ModeCheckEveryTicks)
+        {
+            _modeCheckCounter = 0;
+            CheckForModeChange(open, nowMs);
         }
     }
 
@@ -213,9 +243,8 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
         }
     }
 
-    private void TryOpenIfFocusedOnAGame()
+    private void TryOpenIfFocusedOnAGame(FocusDetails? details, long nowMs)
     {
-        var details = _focusDetails.GetCurrentFocusDetails();
         if (details is null)
         {
             return;
@@ -233,10 +262,10 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
             return;
         }
 
-        OpenSession(details, identity);
+        OpenSession(details, identity, nowMs);
     }
 
-    private void OpenSession(FocusDetails details, GameIdentity identity)
+    private void OpenSession(FocusDetails details, GameIdentity identity, long nowMs)
     {
         var (dispW, dispH, refreshHz) = ResolveDisplayMode(details.MonitorDevice);
 
@@ -246,7 +275,8 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
             GameKey = identity.GameKey,
             GameName = identity.Name,
             Store = identity.Store,
-            StartedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            StartedUtcMs = nowMs,
+            LastTickMs = nowMs,
             MonitorDevice = details.MonitorDevice,
             DispW = dispW,
             DispH = dispH,
@@ -262,14 +292,16 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
             _modeCheckCounter = 0;
         }
 
-        // The focus game trigger follows the process, not this session: the
-        // session ends on the first alt-tab, while the game keeps running.
+        // Registers the process so the session lives until it exits, and so
+        // the focus game trigger follows the process too.
         _focus.NoteGameStarted(identity.GameKey, identity.Name, details.Pid);
     }
 
     // Resolution/Hz are part of the signature, so a mode change mid-session
     // closes and reopens rather than folding two resolutions into one row.
-    private void CheckForModeChange(TrackedSession open)
+    // Only checked while focused: an alt-tab out of exclusive fullscreen
+    // switches the monitor to the desktop mode and must not split the run.
+    private void CheckForModeChange(TrackedSession open, long nowMs)
     {
         var (dispW, dispH, refreshHz) = ResolveDisplayMode(open.MonitorDevice);
         if (dispW == 0 && dispH == 0)
@@ -291,14 +323,14 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
             closed = _open;
             _open = null;
         }
-        FinalizeAndPersist(closed, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        FinalizeAndPersist(closed, nowMs);
 
-        TryOpenIfFocusedOnAGame();
+        TryOpenIfFocusedOnAGame(_focusDetails.GetCurrentFocusDetails(), nowMs);
     }
 
     private void FinalizeAndPersist(TrackedSession open, long endedUtcMs)
     {
-        var focusedSec = (int)Math.Max(0, (endedUtcMs - open.StartedUtcMs) / 1000);
+        var focusedSec = (int)(open.FocusedMs / 1000);
         // Length gates the upload (MinFocusedSecToUpload), never the local row;
         // a session with no valid second measured no fps at all.
         if (open.ValidSec < 1)
@@ -399,6 +431,10 @@ public sealed class FpsSessionRecorder : IHostedService, IDisposable
         public int WinW { get; init; }
         public int WinH { get; init; }
         public ulong HardwareHash { get; init; }
+        // Accrues only while the game is the foreground window.
+        public long FocusedMs;
+        public long LastTickMs;
+        public bool WasFocused = true;
         public int ValidSec;
         // Sum of once-per-second sampled fps values, not a present count -
         // see FpsSessionRecord.Frames.
