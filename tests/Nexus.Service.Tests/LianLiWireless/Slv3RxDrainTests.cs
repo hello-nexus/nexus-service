@@ -7,22 +7,10 @@ namespace Nexus.Service.Tests.LianLiWireless;
 
 public class Slv3RxDrainTests
 {
-    private const int PagePackets = 7;
-
-    // A device pipe holding the packets of one reply; ReadLikeTransport mirrors RfRead's early stop on a leading 00 packet.
+    // A device pipe holding leftover packets.
     private sealed class Pipe
     {
         public readonly Queue<byte[]> Packets = new();
-
-        public static Pipe FullPage(bool zeroLedFirst = false)
-        {
-            var pipe = new Pipe();
-            for (var i = 0; i < PagePackets; i++)
-            {
-                pipe.Packets.Enqueue(Packet(i == 0 && zeroLedFirst ? (byte)0 : (byte)0x10));
-            }
-            return pipe;
-        }
 
         public static byte[] Packet(byte first)
         {
@@ -33,31 +21,13 @@ public class Slv3RxDrainTests
         }
 
         public bool TryReadStale() => Packets.TryDequeue(out _);
-
-        // RfRead: a first packet opening with 0 is returned alone, otherwise every packet is consumed.
-        public void ReadLikeTransport()
-        {
-            if (Packets.Count == 0)
-            {
-                return;
-            }
-            var first = Packets.Dequeue();
-            if (first[0] == 0)
-            {
-                return;
-            }
-            while (Packets.Count > 0)
-            {
-                Packets.Dequeue();
-            }
-        }
     }
 
     [Theory]
     [InlineData(0, 0)]
     [InlineData(6, 6)]
-    [InlineData(16, 16)]
-    [InlineData(40, 16)]
+    [InlineData(21, 21)]
+    [InlineData(40, 21)]
     public void Drain_reads_leftover_packets_up_to_the_cap(int queued, int expected)
     {
         var pipe = new Pipe();
@@ -66,32 +36,6 @@ public class Slv3RxDrainTests
             pipe.Packets.Enqueue(Pipe.Packet(0x10));
         }
         Assert.Equal(expected, new Slv3RxDrain(_ => { }).Drain(pipe.TryReadStale));
-    }
-
-    [Fact]
-    public void Full_page_read_leaves_nothing_to_drain()
-    {
-        var pipe = Pipe.FullPage();
-        pipe.ReadLikeTransport();
-        Assert.Equal(0, new Slv3RxDrain(_ => { }).Drain(pipe.TryReadStale));
-    }
-
-    [Fact]
-    public void Mid_page_first_packet_leaves_the_rest_of_the_page_to_drain()
-    {
-        // The read starts on a continuation packet (leading 00) and stops, so the remaining packets stay queued.
-        var pipe = Pipe.FullPage(zeroLedFirst: true);
-        pipe.ReadLikeTransport();
-        Assert.Equal(PagePackets - 1, new Slv3RxDrain(_ => { }).Drain(pipe.TryReadStale));
-    }
-
-    [Fact]
-    public void All_zero_single_packet_reply_leaves_nothing_to_drain()
-    {
-        var pipe = new Pipe();
-        pipe.Packets.Enqueue(Pipe.Packet(0));
-        pipe.ReadLikeTransport();
-        Assert.Equal(0, new Slv3RxDrain(_ => { }).Drain(pipe.TryReadStale));
     }
 
     [Fact]

@@ -9,7 +9,8 @@ namespace Nexus.Service.Peripherals.LianLiWireless;
 /// </summary>
 internal sealed class Slv3RxDrain
 {
-    internal const int MaxPackets = 16;
+    // Every packet of the largest GetDev reply, so a read cut short on its first packet is cleared in one pass.
+    internal const int MaxPackets = (Slv3Hub.MaxDeviceListPages * Slv3Protocol.PageLength + Slv3Protocol.UsbPacketSize - 1) / Slv3Protocol.UsbPacketSize;
 
     private const long LogIntervalMs = 60_000;
 
@@ -35,7 +36,7 @@ internal sealed class Slv3RxDrain
         return drained;
     }
 
-    /// <summary>Records one drained poll and, once a minute, logs the period if it found leftovers or had undrained polls.</summary>
+    /// <summary>Records one drained poll; logs the period once per log interval if it found leftovers or had undrained polls.</summary>
     internal void NotePoll(long nowMs, int drained)
     {
         string? line = null;
@@ -56,7 +57,7 @@ internal sealed class Slv3RxDrain
         }
     }
 
-    /// <summary>A poll that could not drain because a read timeout could not be set; logged at most once a minute.</summary>
+    /// <summary>A poll that could not drain because a read timeout could not be set; logged at most once per log interval.</summary>
     internal void NoteDrainFailed(long nowMs, int error)
     {
         string? failLine = null;

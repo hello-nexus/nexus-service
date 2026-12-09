@@ -757,7 +757,7 @@ public sealed partial class Slv3Hub : IDisposable
     // (up to MaxSlot, plus non-fan devices), so the poll requests
     // ceil(count/RecordsPerPage) pages. Clamp so a corrupt count can't trigger
     // a runaway read.
-    private const int MaxDeviceListPages = 3;
+    internal const int MaxDeviceListPages = 3;
     private int _lastRecordCount;
 
     public Slv3Hub(
