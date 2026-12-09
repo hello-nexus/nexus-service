@@ -175,6 +175,7 @@ public static class DisplayRoutes
                 ScreenOff = qseries.ScreenOff,
                 SleepWithHost = qseries.SleepWithHost,
                 SleepWhenLocked = qseries.SleepWhenLocked,
+                OfflineBackground = qseries.OfflineBackground,
             };
         }).AllowPanel();
         app.MapPost("/qseries/display", (QSeriesDisplayParams body, IConfigStore store, IServiceProvider sp) =>
@@ -182,7 +183,7 @@ public static class DisplayRoutes
             if (body.Brightness is int brightness && (brightness < 0 || brightness > 100))
                 return Results.BadRequest(ApiResponse.Fail("brightness must be between 0 and 100"));
             if (body.Brightness is null && body.ScreenOff is null && body.SleepWithHost is null
-                && body.SleepWhenLocked is null)
+                && body.SleepWhenLocked is null && body.OfflineBackground is null)
             {
                 return Results.Ok(ApiResponse.Ok());
             }
@@ -193,6 +194,7 @@ public static class DisplayRoutes
                 if (body.ScreenOff is bool off) s.QSeries.ScreenOff = off;
                 if (body.SleepWithHost is bool sleepWithHost) s.QSeries.SleepWithHost = sleepWithHost;
                 if (body.SleepWhenLocked is bool sleepWhenLocked) s.QSeries.SleepWhenLocked = sleepWhenLocked;
+                if (body.OfflineBackground is bool offlineBackground) s.QSeries.OfflineBackground = offlineBackground;
             });
             sp.GetService<Nexus.Service.QSeries.QSeriesPortWatcher>()?.AnnounceDisplayChange();
             return Results.Ok(ApiResponse.Ok());

@@ -47,6 +47,25 @@ public sealed class PanelBgResponse
     public string Msg { get; set; } = "Ok";
 }
 
+/// <summary>Background a Q-series panel keeps to show without the service; a null <see cref="MediaId"/> makes it drop its copy.</summary>
+public sealed class PanelOfflineBackgroundResponse
+{
+    public string? MediaId { get; set; }
+
+    /// <summary>video | gif | image (<see cref="Nexus.Service.Media.MediaKinds"/>).</summary>
+    public string? MediaKind { get; set; }
+
+    /// <summary>Lowercase hex SHA-256: the panel's cache key and download check.</summary>
+    public string? Sha256 { get; set; }
+
+    public long Size { get; set; }
+
+    public string? Url { get; set; }
+
+    public bool Error { get; set; }
+    public string Msg { get; set; } = "Ok";
+}
+
 public sealed class PanelBgStageResponse
 {
     public string? StageId { get; set; }

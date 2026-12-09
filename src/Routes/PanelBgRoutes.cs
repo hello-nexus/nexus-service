@@ -5,6 +5,7 @@ using Nexus.Service.Media;
 using Nexus.Service.Models.Klipy;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
+using Nexus.Service.Persistence;
 
 namespace Nexus.Service.Routes;
 
@@ -320,6 +321,50 @@ public static class PanelBgRoutes
                 // Without ranges the Chromium <video> on the panel has to land a
                 // multi-MB body in one uninterrupted response and cannot resume.
                 return Results.File(mediaPath, MediaKinds.ContentTypeFor(mediaPath), enableRangeProcessing: true);
+            }).AllowPanel();
+
+        // Polled by qshell, which shows its copy after restarting while the service is down.
+        app.MapGet("/panel/devices/{deviceId}/offline-background",
+            (string deviceId, PanelBgLibrary lib, PanelDeviceRegistry registry, IConfigStore store) =>
+            {
+                if (!PanelBgLibrary.IsValidId(deviceId))
+                {
+                    return Results.BadRequest(new PanelOfflineBackgroundResponse { Error = true, Msg = "invalid deviceId" });
+                }
+
+                var none = new PanelOfflineBackgroundResponse();
+                if (!store.Load().QSeries.OfflineBackground)
+                {
+                    return Results.Ok(none);
+                }
+
+                var record = registry.Get(deviceId);
+                if (record?.BackgroundMode != "media" || record.BackgroundMediaId is not { } mediaId || !PanelBgLibrary.IsValidId(mediaId))
+                {
+                    return Results.Ok(none);
+                }
+
+                var item = lib.GetItem(deviceId, mediaId);
+                if (item is null)
+                {
+                    return Results.Ok(none);
+                }
+
+                var mediaPath = lib.GetMediaPath(deviceId, mediaId, MediaExtFor(item));
+                if (!File.Exists(mediaPath))
+                {
+                    return Results.Ok(none);
+                }
+
+                var (sha256, size) = MediaFileHashes.Get(mediaPath);
+                return Results.Ok(new PanelOfflineBackgroundResponse
+                {
+                    MediaId = mediaId,
+                    MediaKind = MediaKinds.FromPath(mediaPath),
+                    Sha256 = sha256,
+                    Size = size,
+                    Url = $"/panel/devices/{deviceId}/background-media/{mediaId}/file",
+                });
             }).AllowPanel();
 
         app.MapPost("/panel/devices/{deviceId}/background-media/library/open",

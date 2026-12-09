@@ -1765,6 +1765,9 @@ public sealed class QSeriesSettings
     /// the host stays up here, so this is about not lighting a room nobody is
     /// in, not about following the host's power state.</summary>
     public bool SleepWhenLocked { get; set; } = true;
+
+    /// <summary>The panel keeps a copy of its selected background media to show while it cannot reach the service.</summary>
+    public bool OfflineBackground { get; set; } = true;
 }
 
 /// <summary>Persisted shape of one Tryx overlay item; see

@@ -593,6 +593,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelBgImportResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelBgResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelBgStageResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.Panel.PanelOfflineBackgroundResponse))]
 
 // Gallery
 [JsonSerializable(typeof(Nexus.Service.Models.Gallery.GallerySource))]
