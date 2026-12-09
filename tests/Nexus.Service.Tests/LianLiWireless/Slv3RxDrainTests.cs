@@ -95,26 +95,6 @@ public class Slv3RxDrainTests
     }
 
     [Fact]
-    public void Hour_flip_flushes_the_counters_of_the_arm_that_ended()
-    {
-        var lines = new List<string>();
-        var drain = new Slv3RxDrain(lines.Add);
-        var t = new DateTime(2026, 12, 7, 4, 59, 0, DateTimeKind.Utc);
-        drain.ShouldDrain(t);
-        drain.NotePoll(1_000, 3, true);
-        drain.NotePoll(2_000, 0, true);
-
-        drain.ShouldDrain(t.AddMinutes(1));
-        drain.NotePoll(3_000, 0, false);
-        drain.NotePoll(63_000, 0, false);
-
-        Assert.Equal(4, lines.Count);
-        Assert.Contains("on polls=2 withLeftovers=1 drainedPackets=3", lines[1]);
-        Assert.Equal("[slv3-rx-drain] off (hour ab)", lines[2]);
-        Assert.Contains("off polls=2 withLeftovers=0", lines[3]);
-    }
-
-    [Fact]
     public void A_failed_drain_timeout_is_logged_at_most_once_a_minute_and_counted_apart()
     {
         var lines = new List<string>();
@@ -122,12 +102,17 @@ public class Slv3RxDrainTests
         drain.NoteDrainFailed(1_000, 5);
         drain.NoteDrainFailed(2_000, 5);
         Assert.Single(lines);
+        drain.NotePoll(30_000, 0);
         drain.NoteDrainFailed(62_000, 5);
-        Assert.Equal(2, lines.Count);
 
-        drain.NotePoll(63_000, 0, true);
-        drain.NotePoll(130_000, 0, true);
-        Assert.Contains(lines, l => l.Contains("undrained=3"));
+        Assert.Equal(
+            new[]
+            {
+                "[slv3-rx-drain] could not set the rx read timeout (5), undrained polls in the current period: 1",
+                "[slv3-rx-drain] could not set the rx read timeout (5), undrained polls in the current period: 3",
+                "[slv3-rx-drain] polls=1 withLeftovers=0 drainedPackets=0 undrained=3 in 61000 ms",
+            },
+            lines);
     }
 
     [Fact]
@@ -135,15 +120,14 @@ public class Slv3RxDrainTests
     {
         var lines = new List<string>();
         var drain = new Slv3RxDrain(lines.Add);
-        drain.NotePoll(1_000, 0, true);
-        drain.NotePoll(2_000, 5, true);
-        drain.NotePoll(3_000, 2, true);
+        drain.NotePoll(1_000, 0);
+        drain.NotePoll(2_000, 5);
+        drain.NotePoll(3_000, 2);
         Assert.Empty(lines);
 
-        drain.NotePoll(61_000, 0, true);
+        drain.NotePoll(61_000, 0);
 
-        var line = Assert.Single(lines);
-        Assert.Contains("polls=4 withLeftovers=2 drainedPackets=7", line);
+        Assert.Equal("[slv3-rx-drain] polls=4 withLeftovers=2 drainedPackets=7 undrained=0 in 60000 ms", Assert.Single(lines));
     }
 
     [Fact]
@@ -151,54 +135,24 @@ public class Slv3RxDrainTests
     {
         var lines = new List<string>();
         var drain = new Slv3RxDrain(lines.Add);
-        drain.NotePoll(0, 3, true);
-        drain.NotePoll(60_000, 0, true);
-        drain.NotePoll(120_000, 0, true);
+        drain.NotePoll(0, 3);
+        drain.NotePoll(60_000, 0);
+        drain.NotePoll(70_000, 1);
+        drain.NotePoll(120_000, 0);
 
         Assert.Equal(2, lines.Count);
-        Assert.Contains("polls=1 withLeftovers=0 drainedPackets=0", lines[1]);
-    }
-
-    [Theory]
-    [InlineData(0, true)]
-    [InlineData(1, false)]
-    [InlineData(2, true)]
-    [InlineData(13, false)]
-    [InlineData(22, true)]
-    [InlineData(23, false)]
-    public void Drain_is_on_during_even_utc_hours(int hour, bool expected)
-    {
-        Assert.Equal(expected, Slv3RxDrain.IsEnabledAt(new DateTime(2026, 12, 7, hour, 30, 0, DateTimeKind.Utc)));
+        Assert.Equal("[slv3-rx-drain] polls=2 withLeftovers=1 drainedPackets=1 undrained=0 in 60000 ms", lines[1]);
     }
 
     [Fact]
-    public void Switch_logs_at_start_and_at_each_hour_flip_only()
+    public void A_clean_minute_logs_nothing()
     {
         var lines = new List<string>();
         var drain = new Slv3RxDrain(lines.Add);
-        var t = new DateTime(2026, 12, 7, 4, 59, 0, DateTimeKind.Utc);
-
-        Assert.True(drain.ShouldDrain(t));
-        Assert.True(drain.ShouldDrain(t.AddSeconds(30)));
-        Assert.False(drain.ShouldDrain(t.AddMinutes(1)));
-        Assert.False(drain.ShouldDrain(t.AddMinutes(30)));
-        Assert.True(drain.ShouldDrain(t.AddMinutes(61)));
-
-        Assert.Equal(
-            new[] { "[slv3-rx-drain] on (hour ab)", "[slv3-rx-drain] off (hour ab)", "[slv3-rx-drain] on (hour ab)" },
-            lines);
-    }
-
-    [Fact]
-    public void A_period_with_only_failures_is_flushed_at_the_hour_flip()
-    {
-        var lines = new List<string>();
-        var drain = new Slv3RxDrain(lines.Add);
-        var t = new DateTime(2026, 12, 7, 4, 59, 0, DateTimeKind.Utc);
-        drain.ShouldDrain(t);
-        drain.NoteDrainFailed(1_000, 5);
-        drain.ShouldDrain(t.AddMinutes(1));
-
-        Assert.Contains(lines, l => l.Contains("on polls=0") && l.Contains("undrained=1"));
+        for (var t = 0L; t <= 180_000; t += 500)
+        {
+            drain.NotePoll(t, 0);
+        }
+        Assert.Empty(lines);
     }
 }

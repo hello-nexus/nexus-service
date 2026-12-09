@@ -107,9 +107,10 @@ public sealed class Slv3Transport : ISlv3Transport
     private bool _disposed;
     private bool _dead;
     private readonly Slv3RxDrain _rxDrain = new();
-    // The drain's short read timeout is set and the normal one is not back yet; retried on every poll whatever the A/B arm.
+    // The drain's short read timeout is set and the normal one is not back yet; retried on every poll.
     private bool _readTimeoutShort;
     private bool _restoreFailLogged;
+    private int _lastRestoreError;
 
     public Slv3Transport(string devicePath, Slv3DongleRole role)
     {
@@ -220,29 +221,24 @@ public sealed class Slv3Transport : ISlv3Transport
     {
         if (_readTimeoutShort && !RestoreReadTimeoutLocked())
         {
+            _rxDrain.NoteDrainFailed(Environment.TickCount64, _lastRestoreError);
             return false;
         }
-        var enabled = _rxDrain.ShouldDrain(DateTime.UtcNow);
-        var drained = 0;
-        var failed = false;
-        if (enabled)
+        var timeout = DrainTimeoutMs;
+        if (!Slv3WinUsbInterop.WinUsb_SetPipePolicy(_winUsbHandle, Slv3Protocol.ReadPipeId,
+            Slv3WinUsbInterop.PIPE_TRANSFER_TIMEOUT, sizeof(uint), ref timeout))
         {
-            var timeout = DrainTimeoutMs;
-            if (!Slv3WinUsbInterop.WinUsb_SetPipePolicy(_winUsbHandle, Slv3Protocol.ReadPipeId,
-                Slv3WinUsbInterop.PIPE_TRANSFER_TIMEOUT, sizeof(uint), ref timeout))
-            {
-                _rxDrain.NoteDrainFailed(Environment.TickCount64, Marshal.GetLastWin32Error());
-                return true;
-            }
-            var stale = new byte[Slv3Protocol.UsbPacketSize];
-            drained = _rxDrain.Drain(() =>
-                Slv3WinUsbInterop.WinUsb_ReadPipe(_winUsbHandle, Slv3Protocol.ReadPipeId, stale, (uint)stale.Length, out var read, IntPtr.Zero)
-                && read > 0);
-            _readTimeoutShort = true;
-            failed = !RestoreReadTimeoutLocked();
+            _rxDrain.NoteDrainFailed(Environment.TickCount64, Marshal.GetLastWin32Error());
+            return true;
         }
-        _rxDrain.NotePoll(Environment.TickCount64, drained, enabled);
-        return !failed;
+        var stale = new byte[Slv3Protocol.UsbPacketSize];
+        var drained = _rxDrain.Drain(() =>
+            Slv3WinUsbInterop.WinUsb_ReadPipe(_winUsbHandle, Slv3Protocol.ReadPipeId, stale, (uint)stale.Length, out var read, IntPtr.Zero)
+            && read > 0);
+        _readTimeoutShort = true;
+        var restored = RestoreReadTimeoutLocked();
+        _rxDrain.NotePoll(Environment.TickCount64, drained);
+        return restored;
     }
 
     private bool RestoreReadTimeoutLocked()
@@ -252,15 +248,20 @@ public sealed class Slv3Transport : ISlv3Transport
             Slv3WinUsbInterop.PIPE_TRANSFER_TIMEOUT, sizeof(uint), ref timeout))
         {
             _readTimeoutShort = false;
-            _restoreFailLogged = false;
+            if (_restoreFailLogged)
+            {
+                _restoreFailLogged = false;
+                Nexus.Service.Platform.ServiceLog.Info($"[lianli-wireless] read timeout restored for {PortName}");
+            }
             return true;
         }
+        _lastRestoreError = Marshal.GetLastWin32Error();
         // Reads would keep the drain timeout and cut pages short.
         if (!_restoreFailLogged)
         {
             _restoreFailLogged = true;
             Nexus.Service.Platform.ServiceLog.Warn(
-                $"[lianli-wireless] SetPipePolicy (read timeout restore) failed for {PortName}: {Marshal.GetLastWin32Error()}");
+                $"[lianli-wireless] SetPipePolicy (read timeout restore) failed for {PortName}: {_lastRestoreError}");
         }
         return false;
     }

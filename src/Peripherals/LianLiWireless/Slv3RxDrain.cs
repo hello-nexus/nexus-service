@@ -5,62 +5,23 @@ namespace Nexus.Service.Peripherals.LianLiWireless;
 /// <summary>
 /// Reads off packets a cut-short RX read left on the dongle before each device-list poll (GetDev), and
 /// counts them. FlushPipe drops only what the host buffered, so a stale page tail on
-/// the device would head every later reply.
+/// the device would head every later reply and leave the receiver deaf until it clears.
 /// </summary>
 internal sealed class Slv3RxDrain
 {
     internal const int MaxPackets = 16;
 
-    // Diagnostic A/B for the customer build: drain on during even UTC hours, off during odd.
-    // Landing: set false (or delete the alternation) to keep the drain always on.
-    internal const bool AlternateByUtcHour = true;
-
     private const long LogIntervalMs = 60_000;
 
     private readonly Action<string> _log;
     private readonly object _gate = new();
-    private bool? _lastEnabled;
     private long _periodStartMs = -1;
     private int _polls, _pollsWithLeftovers, _packets, _failed;
-    private long _lastPollMs;
     private long _nextFailLogMs;
 
     internal Slv3RxDrain(Action<string>? log = null)
     {
         _log = log ?? Nexus.Service.Platform.ServiceLog.Info;
-    }
-
-    internal static bool IsEnabledAt(DateTime utcNow) => !AlternateByUtcHour || utcNow.Hour % 2 == 0;
-
-    /// <summary>Whether this poll should drain; logs on the first call and at every flip.</summary>
-    internal bool ShouldDrain(DateTime utcNow)
-    {
-        var enabled = IsEnabledAt(utcNow);
-        string? flushed = null;
-        string? flip = null;
-        lock (_gate)
-        {
-            if (_lastEnabled != enabled)
-            {
-                // Counters so far belong to the arm that just ended, so no line mixes arms.
-                if (_lastEnabled is { } previous && _periodStartMs >= 0)
-                {
-                    flushed = PeriodLine(previous, _lastPollMs);
-                }
-                ResetPeriod();
-                _lastEnabled = enabled;
-                flip = $"[slv3-rx-drain] {(enabled ? "on" : "off")} (hour ab)";
-            }
-        }
-        if (flushed != null)
-        {
-            _log(flushed);
-        }
-        if (flip != null)
-        {
-            _log(flip);
-        }
-        return enabled;
     }
 
     /// <summary>Calls tryReadStale until it reports no packet or the cap is hit; returns the packets drained.</summary>
@@ -74,29 +35,20 @@ internal sealed class Slv3RxDrain
         return drained;
     }
 
-    /// <summary>Records one poll (drained is 0 when the drain is off or found nothing) and emits the per-minute line.</summary>
-    internal void NotePoll(long nowMs, int drained, bool drainEnabled)
+    /// <summary>Records one drained poll and, once a minute, logs the period if it found leftovers or had undrained polls.</summary>
+    internal void NotePoll(long nowMs, int drained)
     {
         string? line = null;
         lock (_gate)
         {
-            if (_periodStartMs < 0)
-            {
-                _periodStartMs = nowMs;
-            }
-            _lastPollMs = nowMs;
+            StartPeriodLocked(nowMs);
             _polls++;
             if (drained > 0)
             {
                 _pollsWithLeftovers++;
                 _packets += drained;
             }
-            if (nowMs - _periodStartMs >= LogIntervalMs)
-            {
-                line = PeriodLine(drainEnabled, nowMs);
-                ResetPeriod();
-                _periodStartMs = nowMs;
-            }
+            line = TakePeriodLineLocked(nowMs);
         }
         if (line != null)
         {
@@ -104,39 +56,55 @@ internal sealed class Slv3RxDrain
         }
     }
 
-    /// <summary>The short read timeout could not be set: the poll is not counted as a drain; logged at most once a minute.</summary>
+    /// <summary>A poll that could not drain because a read timeout could not be set; logged at most once a minute.</summary>
     internal void NoteDrainFailed(long nowMs, int error)
     {
-        string? line = null;
+        string? failLine = null;
+        string? periodLine = null;
         lock (_gate)
         {
+            StartPeriodLocked(nowMs);
             _failed++;
-            // A period with failures only still has a start, so a flip flushes its count.
-            if (_periodStartMs < 0)
-            {
-                _periodStartMs = nowMs;
-            }
-            _lastPollMs = nowMs;
             if (nowMs >= _nextFailLogMs)
             {
                 _nextFailLogMs = nowMs + LogIntervalMs;
-                line = $"[slv3-rx-drain] could not set the drain read timeout ({error}), undrained polls in the current period: {_failed}";
+                failLine = $"[slv3-rx-drain] could not set the rx read timeout ({error}), undrained polls in the current period: {_failed}";
             }
+            periodLine = TakePeriodLineLocked(nowMs);
         }
-        if (line != null)
+        if (failLine != null)
         {
-            _log(line);
+            _log(failLine);
+        }
+        if (periodLine != null)
+        {
+            _log(periodLine);
         }
     }
 
     // Caller holds _gate.
-    private string PeriodLine(bool enabled, long nowMs) =>
-        $"[slv3-rx-drain] {(enabled ? "on" : "off")} polls={_polls} withLeftovers={_pollsWithLeftovers} drainedPackets={_packets} undrained={_failed} in {nowMs - _periodStartMs} ms";
-
-    // Caller holds _gate.
-    private void ResetPeriod()
+    private void StartPeriodLocked(long nowMs)
     {
+        if (_periodStartMs < 0)
+        {
+            _periodStartMs = nowMs;
+        }
+    }
+
+    // Caller holds _gate. Quiet periods (every poll clean) are reset without a line.
+    private string? TakePeriodLineLocked(long nowMs)
+    {
+        if (nowMs - _periodStartMs < LogIntervalMs)
+        {
+            return null;
+        }
+        string? line = null;
+        if (_pollsWithLeftovers > 0 || _failed > 0)
+        {
+            line = $"[slv3-rx-drain] polls={_polls} withLeftovers={_pollsWithLeftovers} drainedPackets={_packets} undrained={_failed} in {nowMs - _periodStartMs} ms";
+        }
         _polls = _pollsWithLeftovers = _packets = _failed = 0;
-        _periodStartMs = -1;
+        _periodStartMs = nowMs;
+        return line;
     }
 }
