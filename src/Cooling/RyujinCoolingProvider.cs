@@ -128,6 +128,19 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
     /// <summary>The pump and fan share one duty command, so the engine's writes in a tick go out together.</summary>
     public void DutyWritesDone() => _hub.WakeIfPending();
 
+    public bool BatchesDutyWrites => true;
+
+    /// <summary>The watchdog calls this off the engine's tick, where no <see cref="DutyWritesDone"/> follows.</summary>
+    public void DriveFansToFull(IReadOnlyList<string> channelIds)
+    {
+        foreach (var id in channelIds)
+        {
+            try { DriveFanSpeed(id, 100); }
+            catch (Exception ex) { ServiceLog.Warn($"[asus-ryujin-cooling] cooling-mode write to {id} failed: {ex.Message}"); }
+        }
+        DutyWritesDone();
+    }
+
     private int Write(string channelId, int dutyPercent, string reason)
     {
         if (channelId == PumpChannelId)
@@ -217,20 +230,21 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
 
     /// <summary>
     /// Before a transfer that leaves the cooler unattended: each channel Nexus drives goes to the higher of its
-    /// commanded duty and the one given. The commanded duty is kept, so the keepalive after the transfer puts it back.
+    /// commanded duty and the one given, written now. The commanded duty is kept, so the keepalive after the
+    /// transfer puts it back. Worker thread, holding the hub's I/O lock; false when the write failed.
     /// </summary>
-    public void HoldAtLeast(int? pump, int? fan)
+    public bool HoldAtLeast(int? pump, int? fan)
     {
-        int? pumpOut;
-        int? fanOut;
+        // Held across the write so an engine duty cannot replace the hold before it goes out.
         lock (_ctrlLock)
         {
-            pumpOut = _pumpSw && pump is { } p ? Math.Max(_pumpCommanded, RyujinCoolingProtocol.ClampPump(p)) : null;
-            fanOut = _fanSw && fan is { } f ? Math.Max(_fanCommanded, RyujinCoolingProtocol.ClampFan(f)) : null;
-        }
-        if (pumpOut is not null || fanOut is not null)
-        {
-            _hub.Request(pumpOut, fanOut, "upload headroom", wake: false);
+            int? pumpOut = _pumpSw && pump is { } p ? Math.Max(_pumpCommanded, RyujinCoolingProtocol.ClampPump(p)) : null;
+            int? fanOut = _fanSw && fan is { } f ? Math.Max(_fanCommanded, RyujinCoolingProtocol.ClampFan(f)) : null;
+            if (pumpOut is null && fanOut is null)
+            {
+                return true;
+            }
+            return _hub.Request(pumpOut, fanOut, "upload headroom", wake: false) && _hub.Flush();
         }
     }
 
@@ -262,8 +276,6 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
             ServiceLog.Warn("[asus-ryujin-cooling] duty write dropped: cooler not connected");
             return;
         }
-        int? pumpOut;
-        int? fanOut;
         lock (_ctrlLock)
         {
             if (pump is { } p)
@@ -277,10 +289,11 @@ public sealed class RyujinCoolingProvider : IFanControlProvider, ICoolingProvide
                 _fanSw = true;
                 _fanCommanded = f;
             }
-            pumpOut = _pumpSw ? _pumpCommanded : null;
-            fanOut = _fanSw ? _fanCommanded : null;
+            int? pumpOut = _pumpSw ? _pumpCommanded : null;
+            int? fanOut = _fanSw ? _fanCommanded : null;
+            // Inside the lock, so it cannot land between HoldAtLeast's request and its write.
+            _hub.Request(pumpOut, fanOut, reason, wake: reason != "engine");
         }
-        _hub.Request(pumpOut, fanOut, reason, wake: reason != "engine");
     }
 
     private void Release(bool pump, bool fan)

@@ -150,6 +150,26 @@ public class CompositeFanControlProviderTests
         Assert.Equal(1, extra.Releases);
     }
 
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 0)]
+    public void A_duty_batch_reaches_only_a_source_that_batches_its_writes(bool batches, int expected)
+    {
+        var extra = new BatchingFans(batches);
+
+        WithExtra(extra).DutyWritesDone();
+
+        Assert.Equal(expected, extra.Batches);
+    }
+
+    private sealed class BatchingFans : CountingRelease, IFanControlProvider
+    {
+        public BatchingFans(bool batches) => BatchesDutyWrites = batches;
+        public int Batches;
+        public bool BatchesDutyWrites { get; }
+        public void DutyWritesDone() => Batches++;
+    }
+
     private static CompositeFanControlProvider WithExtra(IFanControlProvider extra, TimeSpan? budget = null)
     {
         var noPorts = new NoPorts();

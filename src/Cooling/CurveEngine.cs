@@ -138,6 +138,7 @@ public sealed class CurveEngine : BackgroundService
             return result;
         }
         var cooling = _store.Load().Cooling;
+        var offsets = CoolingSnapshots.FanOffsets(cooling);
         foreach (var curve in CoolingSnapshots.Curves(cooling))
         {
             var outputs = CoolingSnapshots.Outputs(curve).Where(o => channelIds.Contains(o.Id)).ToList();
@@ -160,7 +161,7 @@ public sealed class CurveEngine : BackgroundService
             var speed = Math.Clamp(CoolingConfigLint.IsGlobalModifierExempt(curve) ? raw.Value : raw.Value * cooling.GlobalSpeedModifier, 0, 100);
             foreach (var output in outputs)
             {
-                var offset = cooling.FanOffsets.TryGetValue(output.Id, out var off) ? off : 0;
+                var offset = offsets.TryGetValue(output.Id, out var off) ? off : 0;
                 var duty = CoolingSafety.ClampDuty((int)Math.Round(speed) + offset);
                 result[output.Id] = result.TryGetValue(output.Id, out var other) ? Math.Max(other, duty) : duty;
             }

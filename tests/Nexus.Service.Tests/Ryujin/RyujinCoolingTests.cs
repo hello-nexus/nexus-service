@@ -114,6 +114,19 @@ public class RyujinCoolingTests
     }
 
     [Fact]
+    public void Cooling_mode_off_the_engine_tick_wakes_the_worker_for_one_full_speed_write()
+    {
+        var (hub, provider, fake) = ConnectedWithDuty();
+        while (hub.Wake.CurrentCount > 0) { hub.Wake.Wait(0); }
+
+        ((IFanControlProvider)provider).DriveFansToFull(new[] { "asus-ryujin-lcd:pump", "asus-ryujin-lcd:fan" });
+        Assert.Equal(1, hub.Wake.CurrentCount);
+        hub.Flush();
+
+        Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 100, 100 }, Assert.Single(DutyWrites(fake))[0..5]);
+    }
+
+    [Fact]
     public void A_tick_with_nothing_to_write_does_not_wake_the_worker()
     {
         var (hub, provider, _) = ConnectedWithDuty();
@@ -132,10 +145,8 @@ public class RyujinCoolingTests
         hub.Flush();
         fake.Writes.Clear();
 
-        provider.HoldAtLeast(85, 90);
-        hub.Flush();
-        provider.HoldAtLeast(50, null);
-        hub.Flush();
+        Assert.True(provider.HoldAtLeast(85, 90));
+        Assert.True(provider.HoldAtLeast(50, null));
         provider.ReassertControl();
         hub.Flush();
 
