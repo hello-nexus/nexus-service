@@ -98,6 +98,9 @@ public interface IFanControlProvider
     /// <summary>The curve engine finished one tick's duty writes. A provider that sends several channels in one command sends them now. Default: nothing to do.</summary>
     void DutyWritesDone() { }
 
+    /// <summary>True when <see cref="DutyWritesDone"/> does something; the composite calls it on no other provider.</summary>
+    bool BatchesDutyWrites => false;
+
     /// <summary>
     /// Cooling mode: drives each channel to full speed without recording a manual duty. A channel
     /// that fails does not stop the rest.

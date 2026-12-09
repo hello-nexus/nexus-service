@@ -133,7 +133,6 @@ public class CurveEngineTests
 
         var duties = engine.DutiesWithHeadroom(new[] { "x", "y", "z" }, 10f);
 
-        // 50 C on a 30-70 C, 20-100% line is 60%, plus the fan's offset.
         Assert.Equal(65, duties["x"]);
         Assert.Equal(35, duties["y"]);
         Assert.False(duties.ContainsKey("z"));
