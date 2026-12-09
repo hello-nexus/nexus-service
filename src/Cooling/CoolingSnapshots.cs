@@ -39,6 +39,8 @@ internal static class CoolingSnapshots
             return copy;
         });
 
+    public static Dictionary<string, int> FanOffsets(CoolingSettings cooling) => Retry(() => Copy(cooling.FanOffsets));
+
     public static Dictionary<string, int> GpuManualBackup(CoolingSettings cooling) => Retry(() => Copy(cooling.GpuManualBackup));
 
     private static Dictionary<string, string> Copy(Dictionary<string, string> source)

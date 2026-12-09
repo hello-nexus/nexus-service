@@ -179,7 +179,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 MarkNotResponding(CoolerOnUsb());
                 return;
             }
-            _hub.NotResponding = false;
             ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4}");
             ServiceLog.Info("[asus-ryujin-cooling] hardware-monitor layout selected");
             _appliedMode = ModeMonitor;
@@ -236,6 +235,10 @@ public sealed class RyujinCoolingWorker : BackgroundService
                     ServiceLog.Info($"[asus-ryujin-cooling] the cooler answers again after {Environment.TickCount64 - failingSince} ms of failed exchanges");
                 }
                 failingSince = -1;
+                if (keepalive)
+                {
+                    _hub.NotResponding = false;
+                }
             }
             else if (!ok)
             {
@@ -359,6 +362,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         {
             return false;
         }
+        WritePendingStandby(white);
         if (ImageWanted(wanted))
         {
             bool uploaded = false;
@@ -399,7 +403,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                     int pid = _hub.ProductId;
                     _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = pid);
                     ServiceLog.Info($"[asus-ryujin-cooling] stored-media slot {PlaySlot()} playing, held={(uploaded ? "after upload" : playing != wanted.MediaSha ? "from an earlier upload, the newer pick failed" : "from an earlier upload")}");
-                    white.SetStandbyImage(RyujinWhiteProtocol.StandbyStored(PlaySlot()), $"stored media slot {PlaySlot()}");
+                    QueueStandby(white, RyujinWhiteProtocol.StandbyStored(PlaySlot()), $"stored media slot {PlaySlot()}");
                 }
                 else
                 {
@@ -420,7 +424,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 _appliedMode = ModeDefault;
                 _failedPlay = "";
                 _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
-                white.SetStandbyImage(RyujinWhiteProtocol.StandbyBuiltIn, "the built-in animation");
+                QueueStandby(white, RyujinWhiteProtocol.StandbyBuiltIn, "the built-in animation");
             }
             else
             {
@@ -522,13 +526,14 @@ public sealed class RyujinCoolingWorker : BackgroundService
         return d.StoredPid == _hub.ProductId && d.StoredFileSlot == PlaySlot() && d.StoredBytes > 0 ? (uint)((d.StoredBytes + 1023) / 1024) : 0;
     }
 
+    /// <summary>True while this cooler's slot still holds the file Nexus last uploaded there.</summary>
+    private bool EarlierFileInSlot(RyujinDisplaySettings d) =>
+        d.UploadedSha.Length > 0 && d.StoredPid == _hub.ProductId && d.StoredFileSlot == PlaySlot() && d.StoredBytes > 0;
+
     /// <summary>
     /// After an upload that may have erased the slot and did not finish, the file Nexus had there is gone: the
     /// record of it is cleared so the next free-space check does not count it.
     /// </summary>
-    private bool EarlierFileInSlot(RyujinDisplaySettings d) =>
-        d.UploadedSha.Length > 0 && d.StoredPid == _hub.ProductId && d.StoredFileSlot == PlaySlot() && d.StoredBytes > 0;
-
     private void ForgetStoredFile()
     {
         _store.Update(s =>
@@ -597,6 +602,40 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         _appliedMode = ModeDefault;
         _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
+        // The standby bytes may still name the slot the upload erased.
+        _standbyPending = (RyujinWhiteProtocol.StandbyBuiltIn, "the built-in animation", StandbyAttempts);
+    }
+
+    private const int StandbyAttempts = 3;
+
+    /// <summary>The standby image still to write and the attempts left; retried each cycle so a failed write is not left until the next session.</summary>
+    private (byte[] Image, string What, int Left)? _standbyPending;
+
+    private void QueueStandby(RyujinWhiteDisplay white, byte[] image, string what)
+    {
+        _standbyPending = (image, what, StandbyAttempts);
+        WritePendingStandby(white);
+    }
+
+    private void WritePendingStandby(RyujinWhiteDisplay white)
+    {
+        if (_standbyPending is not { } s)
+        {
+            return;
+        }
+        if (white.SetStandbyImage(s.Image, s.What) == RyujinWhiteWrite.Ok)
+        {
+            _standbyPending = null;
+        }
+        else if (s.Left <= 1)
+        {
+            _standbyPending = null;
+            ServiceLog.Warn($"[asus-ryujin-cooling] standby image not set to {s.What} after {StandbyAttempts} attempts");
+        }
+        else
+        {
+            _standbyPending = s with { Left = s.Left - 1 };
+        }
     }
 
     private void RecordFailure(string sha, string message, string reason = ReasonFailed)
@@ -750,8 +789,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
             var duties = _engine.DutiesWithHeadroom(new[] { RyujinCoolingProvider.PumpChannelId, RyujinCoolingProvider.FanChannelId }, UploadHeadroomC);
             int? pump = duties.TryGetValue(RyujinCoolingProvider.PumpChannelId, out var p) ? p : null;
             int? fan = duties.TryGetValue(RyujinCoolingProvider.FanChannelId, out var f) ? f : null;
-            _cooling.HoldAtLeast(pump, fan);
-            _hub.Flush();
+            if (!_cooling.HoldAtLeast(pump, fan))
+            {
+                ServiceLog.Warn($"[ryujin-upload] headroom duty not written: {_hub.LastFailure}");
+                return;
+            }
             ServiceLog.Info($"[ryujin-upload] duty held for the transfer from the curves at +{UploadHeadroomC:0} C: pump {(pump?.ToString() ?? "unchanged")}, fan {(fan?.ToString() ?? "unchanged")}");
         }
         catch (Exception ex)

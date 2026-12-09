@@ -349,7 +349,10 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         foreach (var e in Extras())
         {
             var source = e.Provider;
-            Run(source, "a duty batch", source.DutyWritesDone, write: true);
+            if (source.BatchesDutyWrites)
+            {
+                Run(source, "a duty batch", source.DutyWritesDone, write: true);
+            }
         }
     }
 
