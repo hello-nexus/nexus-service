@@ -18,6 +18,7 @@ internal static class TryxUserClockFormat
     private static long _readAtMs = long.MinValue / 2;
     private static int _refreshing;
     private static volatile bool _uses12Hour;
+    private static volatile bool _known;
 
     /// <summary>Starts the first read so the first overlay frame is already correct.</summary>
     public static void Warm() => SystemUses12Hour();
@@ -33,15 +34,26 @@ internal static class TryxUserClockFormat
         return _uses12Hour;
     }
 
+    /// <summary>As <see cref="SystemUses12Hour"/>, but null until a pattern has been read, and whenever none can be.</summary>
+    public static bool? SystemUses12HourOrNull()
+    {
+        var known = _known;
+        var uses12Hour = SystemUses12Hour();
+        return known ? uses12Hour : null;
+    }
+
     private static void Refresh()
     {
         try
         {
-            _uses12Hour = TryReadShortTime() is { } pattern && ParseUses12Hour(pattern);
+            var pattern = TryReadShortTime();
+            _uses12Hour = pattern is not null && ParseUses12Hour(pattern);
+            _known = pattern is not null;
         }
         catch
         {
             _uses12Hour = false;
+            _known = false;
         }
         finally
         {

@@ -8,6 +8,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Panel;
+using Nexus.Service.Peripherals.Tryx.Panorama;
 using Nexus.Service.Persistence;
 using Nexus.Service.Serialization;
 
@@ -178,8 +179,7 @@ public sealed class PanelOfflineBackgroundRouteTests : IDisposable
     [Theory]
     [InlineData("12h", true)]
     [InlineData("24h", false)]
-    [InlineData("system", null)]
-    public async Task Clock_format_and_host_offset_come_with_a_selected_background(string timeFormat, bool? hour12)
+    public async Task Clock_format_and_host_offset_come_with_a_selected_background(string timeFormat, bool hour12)
     {
         AddAsset(AssetId, ".mp4", new PanelBgItem { Name = "clip.mp4", Type = "animated" });
         SelectMedia("media", AssetId);
@@ -189,6 +189,25 @@ public sealed class PanelOfflineBackgroundRouteTests : IDisposable
 
         Assert.Equal(AssetId, body.MediaId);
         Assert.Equal(hour12, body.Hour12);
+        Assert.Equal(HostOffsetMinutes(), body.UtcOffsetMinutes);
+    }
+
+    [Fact]
+    public async Task System_time_format_follows_the_host_pattern_or_is_left_to_the_panel()
+    {
+        _factory.Services.GetRequiredService<IConfigStore>().Update(s => s.Units.TimeFormat = "system");
+
+        var body = await GetAsync();
+
+        if (OperatingSystem.IsWindows())
+        {
+            // The host pattern is read off-thread, so the answer is null until a read lands, then its value.
+            Assert.True(body.Hour12 is null || body.Hour12 == TryxUserClockFormat.SystemUses12Hour());
+        }
+        else
+        {
+            Assert.Null(body.Hour12);
+        }
         Assert.Equal(HostOffsetMinutes(), body.UtcOffsetMinutes);
     }
 

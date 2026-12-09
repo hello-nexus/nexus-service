@@ -333,7 +333,12 @@ public static class PanelBgRoutes
                 }
 
                 var settings = store.Load();
-                var hour12 = settings.Units.TimeFormat switch { "12h" => true, "24h" => false, _ => (bool?)null };
+                var hour12 = settings.Units.TimeFormat switch
+                {
+                    "12h" => true,
+                    "24h" => false,
+                    _ => Nexus.Service.Peripherals.Tryx.Panorama.TryxUserClockFormat.SystemUses12HourOrNull(),
+                };
                 var utcOffsetMinutes = (int)TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.UtcNow).TotalMinutes;
                 var none = new PanelOfflineBackgroundResponse { Hour12 = hour12, UtcOffsetMinutes = utcOffsetMinutes };
                 if (!settings.QSeries.OfflineBackground)
