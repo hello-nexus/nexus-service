@@ -106,7 +106,41 @@ public sealed class FlexHub : IDisposable
 
     public event Action? UnitsChanged;
 
+    /// <summary>A receiver's link closed or opened, by unit mac: a USB reset seen by this hub even when it drops and reopens inside one refresh, leaving the unit list unchanged.</summary>
+    public event Action<string>? ReceiverReset;
+
     public bool IsConnected => Units.Length > 0;
+
+    /// <summary>
+    /// A USB interface arrived or left on the bus. A receiver reset shorter than a refresh leaves this hub's link looking healthy
+    /// for a while, so the bus event is the only prompt signal. Only the unit whose own receiver the event names is reported, so one
+    /// receiver re-enumerating does not read as a reset for another.
+    /// </summary>
+    public void NoteUsbInterfaceChange(string symbolicLink)
+    {
+        var device = DeviceKey(symbolicLink);
+        if (device.Length == 0)
+        {
+            return;
+        }
+        string[] macs;
+        lock (_linksLock)
+        {
+            macs = _links.Where(kv => string.Equals(DeviceKey(kv.Value.Port.ReceiverPath), device, StringComparison.OrdinalIgnoreCase))
+                .Select(kv => kv.Key).ToArray();
+        }
+        foreach (var mac in macs)
+        {
+            ReceiverReset?.Invoke(mac);
+        }
+    }
+
+    // The VID_xxxx&PID_yyyy#instance part of a symbolic link, which is the same for a device's interface paths whatever the interface guid.
+    private static string DeviceKey(string symbolicLink)
+    {
+        var parts = symbolicLink.Split('#');
+        return parts.Length >= 3 && parts[1].StartsWith("VID_", StringComparison.OrdinalIgnoreCase) ? parts[1] + "#" + parts[2] : "";
+    }
 
     /// <summary>ok with units; busy when a receiver was found but would not open (another app holds it); none otherwise.</summary>
     public string LinkStatus
@@ -141,12 +175,14 @@ public sealed class FlexHub : IDisposable
         var present = new HashSet<string>(ports.Select(p => p.ReceiverPath), StringComparer.OrdinalIgnoreCase);
         var changed = false;
         var toOpen = new List<FlexUnitPort>();
+        var resets = new List<string>();
         lock (_linksLock)
         {
             foreach (var mac in _links.Where(kv => !present.Contains(kv.Value.Port.ReceiverPath)).Select(kv => kv.Key).ToList())
             {
                 _links[mac].Dispose();
                 _links.Remove(mac);
+                resets.Add(mac);
                 changed = true;
             }
             foreach (var stale in _failedPaths.Keys.Where(p => !present.Contains(p)).ToList())
@@ -179,6 +215,7 @@ public sealed class FlexHub : IDisposable
                         link.DesiredDuty = wanted;
                     }
                     _links[info.Mac] = link;
+                    resets.Add(info.Mac);
                     changed = true;
                 }
                 else
@@ -191,6 +228,10 @@ public sealed class FlexHub : IDisposable
         if (changed)
         {
             Publish();
+            foreach (var mac in resets)
+            {
+                ReceiverReset?.Invoke(mac);
+            }
             UnitsChanged?.Invoke();
         }
     }
@@ -328,14 +369,20 @@ public sealed class FlexHub : IDisposable
             }
             if (link.Missed >= MissedBeforeDrop)
             {
+                string? goneMac = null;
                 lock (_linksLock)
                 {
                     if (link.Info is { } gone)
                     {
                         _links.Remove(gone.Mac);
+                        goneMac = gone.Mac;
                     }
                 }
                 link.Dispose();
+                if (goneMac is not null)
+                {
+                    ReceiverReset?.Invoke(goneMac);
+                }
                 dropped = true;
                 continue;
             }
@@ -689,6 +736,7 @@ public sealed class FlexHub : IDisposable
 
     public void Dispose()
     {
+        FlexUsbEvents.InterfaceChanged -= NoteUsbInterfaceChange;
         lock (_linksLock)
         {
             foreach (var l in _links.Values)

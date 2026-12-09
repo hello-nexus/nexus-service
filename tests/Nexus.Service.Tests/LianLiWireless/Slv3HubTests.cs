@@ -727,6 +727,52 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public void A_receiver_reset_does_not_rebind_a_unit_that_reports_another_master()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        tx.SentFrames.Clear();
+
+        hub.NoteWiredArrival(mac);
+        fan.MasterMac = OtherMasterMac;
+        fan.RxType = 2;
+        Ticks(hub, 3);
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_usb_reset_that_leaves_the_flex_unit_list_unchanged_still_rebinds_an_unbound_read()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var link = "\\\\?\\USB#VID_43A8&PID_0102#inst1#{AAAA}";
+        var discovery = new Nexus.Service.Tests.LianLiFlex.FakeFlexDiscovery();
+        discovery.Ports.Add(Nexus.Service.Tests.LianLiFlex.FakeFlexDiscovery.Tl(link));
+        var flex = new Nexus.Service.Peripherals.LianLiFlex.FlexHub(discovery, _ => new Nexus.Service.Tests.LianLiFlex.FakeFlexTransport(mac), () => 1_000, null, _ => { });
+        flex.Refresh();
+        hub.WiredOwned = m => flex.Find(m) is not null;
+        flex.ReceiverReset += hub.NoteWiredArrival;
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        tx.SentFrames.Clear();
+        var before = flex.Units;
+
+        // The receiver resets between refreshes: the unit set is the same, only the bus event says so.
+        flex.NoteUsbInterfaceChange(link);
+        fan.MasterMac = new byte[6];
+        fan.RxType = 254;
+        Ticks(hub, 3);
+
+        Assert.Same(before, flex.Units);
+        Assert.True(CountBindFrames(tx) >= 1);
+    }
+
+    [Fact]
     public void A_unit_whose_record_left_the_list_during_a_replug_and_returns_unbound_is_an_arrival()
     {
         var mac = Convert.ToHexString(FanMac);
@@ -784,6 +830,182 @@ public partial class Slv3HubTests
             }
             clock.AdvanceMs(30_000);
         }
+    }
+
+    private static readonly byte[] GarbledMasterMac = Convert.FromHexString("AABBCC757575");
+
+    // A USB-owned unit that is steadily USB-owned (no arrival to explain anything) and bound to us on the default channel, slot 4.
+    private static (Slv3Hub Hub, FakeSlv3Network Net, FakeTxTransport Tx, ManualClock Clock, SimulatedFan Fan) SteadyWiredBoundUnit()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, clock) = CreateOwnershipHub(new() { [mac] = 4 });
+        hub.WiredOwned = m => string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        Assert.True(hub.State.Fans[0].BoundToUs);
+        tx.SentFrames.Clear();
+        return (hub, net, tx, clock, fan);
+    }
+
+    private static void Garble(SimulatedFan fan)
+    {
+        fan.MasterMac = GarbledMasterMac;
+        fan.Channel = 117;
+        fan.RxType = 117;
+    }
+
+    [Fact]
+    public void A_usb_unit_that_reads_as_fill_bytes_after_a_blind_spell_is_bound_again_at_its_last_good_pipe()
+    {
+        var (hub, _, tx, _, fan) = SteadyWiredBoundUnit();
+        Garble(fan);
+        Ticks(hub, 3);
+
+        Assert.NotEmpty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
+        Assert.Empty(BindFramesAt(tx, 117, 117));
+    }
+
+    [Fact]
+    public void A_fill_byte_usb_unit_is_rebound_three_times_an_hour_then_left_alone()
+    {
+        var (hub, _, tx, clock, fan) = SteadyWiredBoundUnit();
+
+        for (var cycle = 1; cycle <= 4; cycle++)
+        {
+            tx.SentFrames.Clear();
+            Garble(fan);
+            Ticks(hub, 3);
+            Assert.Equal(cycle <= 3, CountBindFrames(tx) >= 1);
+            if (cycle > 3)
+            {
+                break;
+            }
+            Assert.True(hub.State.Fans[0].BoundToUs);
+            clock.AdvanceMs(30_000);
+        }
+    }
+
+    [Fact]
+    public void A_usb_unit_reporting_a_real_foreign_master_with_a_valid_pipe_is_not_rebound_without_a_reset()
+    {
+        var (hub, _, tx, _, fan) = SteadyWiredBoundUnit();
+        fan.MasterMac = OtherMasterMac;
+        fan.RxType = 2;
+        fan.Channel = 11;
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+        Assert.False(hub.State.Fans[0].BoundToUs);
+    }
+
+    [Fact]
+    public void A_fill_byte_record_whose_master_is_live_is_not_rebound()
+    {
+        var (hub, net, tx, _, fan) = SteadyWiredBoundUnit();
+        net.Fans.Add(new SimulatedFan { Mac = GarbledMasterMac, DevType = 0xFF });
+        Garble(fan);
+        Ticks(hub, 4);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_usb_unit_the_user_unbound_is_not_rebound_by_a_later_fill_byte_read()
+    {
+        var (hub, _, tx, _, fan) = SteadyWiredBoundUnit();
+        hub.SetLockBoundDevices(false);
+        Assert.True(hub.Unbind(Convert.ToHexString(FanMac), out var error), error);
+        Ticks(hub, 4);
+        tx.SentFrames.Clear();
+
+        Garble(fan);
+        Ticks(hub, 5);
+
+        Assert.Equal(0, CountBindFrames(tx));
+    }
+
+    [Fact]
+    public void A_fill_byte_record_on_a_radio_owned_chain_is_retaken_through_the_reported_pipe_only()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4, ListensOnItsPipeOnly = true };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        tx.SentFrames.Clear();
+
+        Garble(fan);
+        Ticks(hub, 5);
+
+        Assert.NotEmpty(BindFramesAt(tx, 117, 117));
+        Assert.Empty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
+        Assert.True(hub.State.Fans[0].BoundToUs);
+    }
+
+    [Fact]
+    public void An_unbind_of_a_fill_byte_record_alternates_between_the_reported_and_the_last_good_pipe()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        hub.SetLockBoundDevices(false);
+        Garble(fan);
+        Ticks(hub, 1);
+        fan.IgnoresBind = true;
+        tx.SentFrames.Clear();
+
+        Assert.True(hub.Unbind(mac, out var error), error);
+        Ticks(hub, 6);
+
+        Assert.NotEmpty(BindFramesAt(tx, 117, 117));
+        Assert.NotEmpty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
+    }
+
+    [Fact]
+    public void A_fill_byte_unit_that_listens_only_on_the_reported_pipe_is_still_reached_by_the_rebind()
+    {
+        var (hub, _, tx, clock, fan) = SteadyWiredBoundUnit();
+        fan.ListensOnItsPipeOnly = true;
+        Garble(fan);
+
+        for (var i = 0; i < 12; i++)
+        {
+            clock.AdvanceMs(1_000);
+            Assert.True(hub.DriveTick());
+        }
+
+        Assert.NotEmpty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
+        Assert.NotEmpty(BindFramesAt(tx, 117, 117));
+        Assert.True(hub.State.Fans[0].BoundToUs);
+    }
+
+    [Fact]
+    public void After_a_fill_rebind_confirms_a_later_fill_read_is_retaken_through_the_reported_pipe_only()
+    {
+        var mac = Convert.ToHexString(FanMac);
+        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var wired = true;
+        hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
+        var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
+        net.Fans.Add(fan);
+        Ticks(hub, 2);
+        Garble(fan);
+        Ticks(hub, 4);
+        Assert.NotEmpty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
+        Assert.True(hub.State.Fans[0].BoundToUs);
+
+        wired = false;
+        fan.ListensOnItsPipeOnly = true;
+        Ticks(hub, 3);
+        tx.SentFrames.Clear();
+        Garble(fan);
+        Ticks(hub, 6);
+
+        Assert.NotEmpty(BindFramesAt(tx, 117, 117));
+        Assert.Empty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
     }
 
     [Fact]

@@ -227,6 +227,7 @@ public class Slv3DeviceWatchTests
         watch.NoteReported(Mac, "FFFFFFFF", 1_200, log.Add);
         watch.Check(4_100, Bound, log.Add);
         Assert.Single(log);
+        Assert.False(watch.HasUnechoedRegular(Mac));
         Assert.Equal(0, watch.Take(Mac, 4_100)!.Value.Confirmed);
     }
 
@@ -422,5 +423,111 @@ public class Slv3DeviceWatchTests
         watch.Check(2_500, Bound, log.Add);
         watch.Remove(Mac, 3_000, log.Add);
         Assert.Contains(log, l => l.StartsWith("[slv3-gap]") && l.Contains("endedBy=drop") && l.Contains("durMs=2000"));
+    }
+
+    private static Slv3DeviceWatch ShowingWindow(List<string> log)
+    {
+        var watch = new Slv3DeviceWatch();
+        watch.NoteSent(Mac, "02080801", 900);
+        watch.NoteReported(Mac, "02080801", 1_000, log.Add);
+        return watch;
+    }
+
+    [Fact]
+    public void A_regular_upload_without_an_echo_is_a_rescue_candidate_until_it_echoes()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+        watch.NoteSent(Mac, "02080802", 5_000);
+        Assert.True(watch.HasUnechoedRegular(Mac));
+        watch.NoteReported(Mac, "02080802", 6_900, log.Add);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+    }
+
+    [Fact]
+    public void A_fast_echo_that_is_never_logged_still_clears_the_candidate()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.NoteReported(Mac, "02080802", 5_100, log.Add);
+        Assert.Empty(log);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+    }
+
+    [Fact]
+    public void A_priority_upload_is_not_a_rescue_candidate()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.NoteForcedStart(Mac, "02080802", 12, "done-priority", 5_000, log.Add);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+    }
+
+    [Fact]
+    public void A_live_frame_or_a_reverted_chain_is_not_a_rescue_candidate()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "FF000001", 5_000, live: true);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+        watch.NoteSent(Mac, "02080802", 5_100);
+        Assert.True(watch.HasUnechoedRegular(Mac));
+        watch.NoteReported(Mac, "00000000", 5_200, log.Add);
+        Assert.False(watch.HasUnechoedRegular(Mac));
+    }
+
+    [Fact]
+    public void Rescues_stop_after_three_without_an_echo_until_the_chain_echoes()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        for (var i = 0; i < Slv3DeviceWatch.MaxRescuesWithoutEcho; i++)
+        {
+            Assert.True(watch.RescueAllowed(Mac));
+            watch.NoteRescueStart(Mac, 2_000 + i, log.Add);
+        }
+        Assert.False(watch.RescueAllowed(Mac));
+        Assert.Equal(Slv3DeviceWatch.MaxRescuesWithoutEcho, log.FindAll(l => l.StartsWith("[slv3-rescue]")).Count);
+        watch.NoteSent(Mac, "02080802", 6_000);
+        watch.NoteReported(Mac, "02080802", 6_300, log.Add);
+        Assert.True(watch.RescueAllowed(Mac));
+    }
+
+    [Fact]
+    public void Rescue_log_lines_are_rate_limited()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        for (var i = 0; i < 40; i++)
+        {
+            watch.NoteRescueStart(Mac, 2_000 + i, log.Add);
+        }
+        Assert.Equal(10, log.FindAll(l => l.StartsWith("[slv3-rescue]")).Count);
+    }
+
+    [Fact]
+    public void The_unechoed_upload_reports_when_it_finished_sending()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        Assert.True(watch.TryGetUnechoedRegular(Mac, out var sentMs));
+        Assert.Equal(5_000, sentMs);
+    }
+
+    [Fact]
+    public void A_rescue_upload_is_marked_without_a_resend_line_or_forced_state()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        watch.NoteSent(Mac, "02080802", 5_000);
+        watch.NoteRescueUpload(Mac, "02080802");
+        Assert.False(watch.HasUnechoedRegular(Mac));
+        Assert.DoesNotContain(log, l => l.StartsWith("[slv3-resend]"));
+        watch.NoteSent(Mac, "02080803", 9_000);
+        Assert.DoesNotContain(log, l => l.Contains("not echoed before the next upload"));
     }
 }

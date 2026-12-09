@@ -98,6 +98,7 @@ internal sealed unsafe class UsbDeviceChangeNotifier : IHostedService
             ServiceLog.Info(action == CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL
                 ? $"[usb-notify] usb device arrival{device}; enumeration cache invalidated"
                 : $"[usb-notify] usb device removal{device}; enumeration cache invalidated");
+            Nexus.Service.Peripherals.LianLiFlex.FlexUsbEvents.Raise(link);
             Nexus.Service.QSeries.QSeriesUsbSwitchTracker.Shared.Observe(
                 action == CfgMgr32.CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL, link, Nexus.Service.Common.HostClock.MonotonicNow(Nexus.Service.Common.HostClock.Instance));
         }

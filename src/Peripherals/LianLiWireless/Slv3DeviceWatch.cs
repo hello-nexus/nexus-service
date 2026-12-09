@@ -4,9 +4,10 @@ using System.Collections.Generic;
 namespace Nexus.Service.Peripherals.LianLiWireless;
 
 /// <summary>
-/// Diagnostic only. Pairs each effect index we upload with the effect index the chain
-/// reports back in its device-list record, so a chain that stops echoing shows up even
-/// while every USB write succeeds. Nothing reads this to decide behavior.
+/// Pairs each effect index we upload with the effect index the chain reports back in its
+/// device-list record, so a chain that stops echoing shows up even while every USB write
+/// succeeds. Mostly diagnostic; the writer also asks it whether the newest regular upload is
+/// still unechoed (rescue) and whether a chain that never echoes has used up its rescues.
 /// </summary>
 internal sealed class Slv3DeviceWatch
 {
@@ -64,6 +65,11 @@ internal sealed class Slv3DeviceWatch
         public long ForcedWindowStartMs;
         public int ForcedLines;
         public bool ResendPending;
+        // Window index of the last priority upload, so a rescue never counts its own re-upload as a regular one.
+        public string PriorityIdx = "";
+        public int RescuesSinceEcho;
+        public long RescueWindowStartMs;
+        public int RescueLines;
         // Set by a revert, not by a stall-end replay: only a revert earns late passes outside the air budget.
         public bool ResendPriority;
         public readonly int[] RingPackets = new int[SentRingSize];
@@ -80,6 +86,11 @@ internal sealed class Slv3DeviceWatch
     internal const long ResendMinIntervalMs = 3_000;
 
     private const int RevertLinesPerWindow = 10;
+
+    /// <summary>A chain whose rescues went unechoed this many times in a row is deaf, so it is not rescued again until it echoes.</summary>
+    internal const int MaxRescuesWithoutEcho = 3;
+
+    private const int RescueLinesPerWindow = 10;
 
     internal const long ReplayAllMinIntervalMs = 60_000;
     private long? _lastReplayAllMs;
@@ -161,6 +172,7 @@ internal sealed class Slv3DeviceWatch
         {
             var c = For(mac);
             c.ForcedIdx = idxHex;
+            c.PriorityIdx = idxHex;
             c.ForcedSentMs = nowMs;
             c.ForcedLogged = ForcedLineAllowed(c, nowMs);
             if (c.ForcedLogged)
@@ -321,6 +333,7 @@ internal sealed class Slv3DeviceWatch
             var latency = nowMs - c.RingMs[slot];
             LogEcho(c, mac, "ok", c.Ring[slot], c.RingMs[slot], nowMs, log, latency);
             c.Confirmed++;
+            c.RescuesSinceEcho = 0;
             c.ShownPackets = c.RingPackets[slot];
             c.ShownLate = c.RingLate[slot] ?? "unknown";
             c.LatencySum += latency;
@@ -398,6 +411,76 @@ internal sealed class Slv3DeviceWatch
                     continue;
                 }
                 log($"[lianli-wireless] chain {mac} STUCK at {Stamp()}: no device echo for {nowMs - c.UnconfirmedSinceMs} ms (uploads written={c.Sent} this period, write failures since last echo={c.FailSinceConfirm}, device idx={(c.Reported.Length > 0 ? c.Reported : "none")}, last confirmed {(c.LastConfirmMs == 0 ? "never" : $"{nowMs - c.LastConfirmMs} ms ago")}, reports={c.Reports})");
+            }
+        }
+    }
+
+    /// <summary>
+    /// True when the newest regular window upload was fully sent and the chain has not echoed it, while the chain
+    /// has echoed before and still shows a real window. A chain that never echoed is not a rescue candidate.
+    /// </summary>
+    internal bool HasUnechoedRegular(string mac) => TryGetUnechoedRegular(mac, out _);
+
+    /// <summary>As <see cref="HasUnechoedRegular"/>, with the hub-clock time that upload finished sending.</summary>
+    internal bool TryGetUnechoedRegular(string mac, out long sentMs)
+    {
+        sentMs = 0;
+        lock (_gate)
+        {
+            if (!_chains.TryGetValue(mac, out var c) || c.LastConfirmMs == 0 || c.Reported.Length == 0 || IsBareIdx(c.Reported))
+            {
+                return false;
+            }
+            var slot = -1;
+            for (var i = 0; i < SentRingSize; i++)
+            {
+                if (c.Ring[i].Length > 0 && !c.RingLive[i] && (slot < 0 || c.RingMs[i] > c.RingMs[slot]))
+                {
+                    slot = i;
+                }
+            }
+            if (slot < 0 || string.Equals(c.Ring[slot], c.PriorityIdx, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+            sentMs = c.RingMs[slot];
+            return true;
+        }
+    }
+
+    /// <summary>The window upload carrying <paramref name="idxHex"/> is a rescue: not a regular upload, and not a revert resend with its own line and budget.</summary>
+    internal void NoteRescueUpload(string mac, string idxHex)
+    {
+        lock (_gate)
+        {
+            For(mac).PriorityIdx = idxHex;
+        }
+    }
+
+    /// <summary>False once the chain has had <see cref="MaxRescuesWithoutEcho"/> rescues in a row with no echo between.</summary>
+    internal bool RescueAllowed(string mac)
+    {
+        lock (_gate)
+        {
+            return !_chains.TryGetValue(mac, out var c) || c.RescuesSinceEcho < MaxRescuesWithoutEcho;
+        }
+    }
+
+    /// <summary>A rescue upload for the chain is starting.</summary>
+    internal void NoteRescueStart(string mac, long nowMs, Action<string> log)
+    {
+        lock (_gate)
+        {
+            var c = For(mac);
+            c.RescuesSinceEcho++;
+            if (nowMs - c.RescueWindowStartMs >= LineWindowMs)
+            {
+                c.RescueWindowStartMs = nowMs;
+                c.RescueLines = 0;
+            }
+            if (++c.RescueLines <= RescueLinesPerWindow)
+            {
+                log($"[slv3-rescue] chain {mac} newest window upload unechoed, re-uploading before the playing window ends, rescues without echo={c.RescuesSinceEcho}, chain shows {(c.Reported.Length > 0 ? c.Reported : "none")}");
             }
         }
     }
