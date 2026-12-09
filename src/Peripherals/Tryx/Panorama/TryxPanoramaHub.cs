@@ -85,6 +85,13 @@ public sealed class TryxPanoramaHub : IDisposable
         _overlay.Size = saved.OverlaySize;
         State.CurrentMedia = saved.CurrentMedia;
         State.CurrentMediaIsCustom = saved.CurrentMediaIsCustom;
+        _lastPresetMedia = saved.LastPresetMedia;
+        _lastCustomMedia = saved.LastCustomMedia;
+        if (saved.CurrentMedia.Length > 0)
+        {
+            if (saved.CurrentMediaIsCustom) _lastCustomMedia = saved.CurrentMedia;
+            else _lastPresetMedia = saved.CurrentMedia;
+        }
         _split = NormalizeSplit(saved.Split);
         ConfigureSplitShows(_split);
         _playMode = PlayModeFromName(saved.PlayMode);
@@ -1249,7 +1256,7 @@ public sealed class TryxPanoramaHub : IDisposable
             {
                 State.CurrentMedia = wallpaperMedia;
                 State.CurrentMediaIsCustom = false;
-                _lastPresetMedia = wallpaperMedia;
+                RememberCurrent();
                 _startFromPreset = false;
                 _configStore.Update(s =>
                 {
@@ -1741,6 +1748,7 @@ public sealed class TryxPanoramaHub : IDisposable
                 State.CurrentMedia = deviceFileName;
                 State.CurrentMediaIsCustom = true;
                 State.ScreenEnabled = true;
+                RememberCurrent();
                 _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = true; });
                 return true;
             },
@@ -2000,6 +2008,7 @@ public sealed class TryxPanoramaHub : IDisposable
             State.CurrentMedia = deviceFileName;
             State.CurrentMediaIsCustom = false;
             _startFromPreset = false;
+            RememberCurrent();
             _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = false; });
             _slideshow.Rearm(deviceFileName, NowMs());
         }
@@ -2209,7 +2218,7 @@ public sealed class TryxPanoramaHub : IDisposable
             State.CurrentMedia = deviceFileName;
             State.CurrentMediaIsCustom = true;
             State.ScreenEnabled = true;
-            _lastCustomMedia = deviceFileName;
+            RememberCurrent();
             _configStore.Update(s => { s.Tryx.CurrentMedia = deviceFileName; s.Tryx.CurrentMediaIsCustom = true; });
             _slideshow.Rearm(deviceFileName, NowMs());
         }
@@ -2217,10 +2226,30 @@ public sealed class TryxPanoramaHub : IDisposable
         return true;
     }
 
-    // In memory only: the last clip and built-in wallpaper this run put on the panel, so a Deck key can
-    // return to either. A restart falls back to the saved current media, then the first in the list.
+    // The last clip and built-in wallpaper put on the panel, so a Deck key can return to either; seeded from the
+    // saved settings, then the first in the list when none was ever shown.
     private volatile string _lastCustomMedia = "";
     private volatile string _lastPresetMedia = "";
+
+    // Whatever puts media on screen (device page, route, Deck, cloud install, an upload) calls this, so the Deck source
+    // key's "last used" does not depend on which path was taken. Saved with the Tryx settings, so a restart keeps it.
+    private void RememberCurrent()
+    {
+        var media = State.CurrentMedia;
+        if (media.Length == 0) return;
+        if (State.CurrentMediaIsCustom)
+        {
+            if (_lastCustomMedia == media) return;
+            _lastCustomMedia = media;
+            _configStore.Update(s => s.Tryx.LastCustomMedia = media);
+        }
+        else
+        {
+            if (_lastPresetMedia == media) return;
+            _lastPresetMedia = media;
+            _configStore.Update(s => s.Tryx.LastPresetMedia = media);
+        }
+    }
 
     /// <summary>Deck "source" key: target is gallery, presets or toggle (flips on the current kind).
     /// <paramref name="itemId"/> is a clip name or preset id; absent or unknown falls back to the last one

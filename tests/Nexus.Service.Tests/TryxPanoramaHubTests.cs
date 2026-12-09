@@ -858,6 +858,53 @@ public class TryxPanoramaHubTests
         Assert.False(store.Load().Tryx.CurrentMediaIsCustom);
     }
 
+    [Fact]
+    public async Task Deck_screen_toggle_turns_a_connected_panel_off_and_back_on()
+    {
+        var store = new InMemoryConfigStore();
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        var port = new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store);
+        var service = new Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService(
+            new[] { new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(port) }, null);
+        var press = new Nexus.Service.Deck.DeckNexusAction { Op = "deviceSetting", DeviceId = "tryx", SettingId = "screen", Mode = "toggle" };
+
+        Assert.Null(await Nexus.Service.Deck.DeckDeviceSetting.RunAsync(service, press, System.Threading.CancellationToken.None));
+        Assert.False(hub.State.ScreenEnabled);
+        panel.Writes.Clear();
+        hub.SendHeartbeatTick();
+        Assert.False(hub.State.ScreenEnabled);
+
+        Assert.Null(await Nexus.Service.Deck.DeckDeviceSetting.RunAsync(service, press, System.Threading.CancellationToken.None));
+        Assert.True(hub.State.ScreenEnabled);
+    }
+
+    [Fact]
+    public async Task Deck_screen_toggle_reopens_a_panel_that_dropped_its_link_while_off()
+    {
+        // The panel re-enumerates on its own, and a write reopens it (EnsureConnected). The settings adapter has to do the
+        // same: reading a snapshot of "connected" made the second press find no device and write nothing.
+        var transports = new List<RecordingTransport>();
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(
+            discovery: new StubDiscovery(),
+            transportFactory: _ => { var t = new RecordingTransport(); transports.Add(t); return t; },
+            configStore: store);
+        hub.EnsureConnected();
+        var port = new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store);
+        var service = new Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService(
+            new[] { new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(port) }, null);
+        var press = new Nexus.Service.Deck.DeckNexusAction { Op = "deviceSetting", DeviceId = "tryx", SettingId = "screen", Mode = "toggle" };
+
+        Assert.Null(await Nexus.Service.Deck.DeckDeviceSetting.RunAsync(service, press, System.Threading.CancellationToken.None));
+        Assert.False(hub.State.ScreenEnabled);
+
+        transports[0].IsOpen = false;
+        Assert.False(hub.IsConnected);
+
+        Assert.Null(await Nexus.Service.Deck.DeckDeviceSetting.RunAsync(service, press, System.Threading.CancellationToken.None));
+        Assert.True(hub.State.ScreenEnabled);
+    }
+
     private static (TryxPanoramaHub Hub, RecordingTransport Panel) ConnectedDeckHub(params string[] clips)
     {
         var recording = new RecordingTransport
@@ -925,6 +972,63 @@ public class TryxPanoramaHubTests
         hub.SelectCustomMedia("a.mp4");
         Assert.True(hub.ApplyDeckSource("presets", "../escape"));
         Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_toggle_uses_the_picked_preset_for_its_presets_side_and_the_picked_clip_for_its_gallery_side()
+    {
+        var (hub, _) = ConnectedDeckHub("a.mp4", "b.mp4");
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("toggle", "default_03"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), hub.State.CurrentMedia);
+        Assert.True(hub.ApplyDeckSource("toggle", "b.mp4"));
+        Assert.Equal("b.mp4", hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void ApplyDeckSource_picks_the_exact_preset_id_the_presets_list_offers()
+    {
+        // The editor stores the id GET /tryx/presets returns; it must be the string the hub matches on.
+        var (hub, _) = ConnectedDeckHub("a.mp4");
+        foreach (var item in TryxRoutes.ResolveAvailablePresets(hub.AvailableMediaIds))
+        {
+            Assert.True(hub.ApplyDeckSource("presets", item.Id));
+            Assert.Equal(TryxRkProtocol.PresetMediaFile(item.Id), hub.State.CurrentMedia);
+        }
+    }
+
+    [Fact]
+    public void Last_used_preset_and_clip_survive_a_restart_and_follow_every_path()
+    {
+        var store = new InMemoryConfigStore();
+        var first = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4", "b.mp4"], AvailableMediaIds = new[] { "default_01", "default_02", "default_03" } };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => first, configStore: store);
+        hub.EnsureConnected();
+        hub.SetPreset(TryxRkProtocol.PresetMediaFile("default_03"));
+        hub.SelectCustomMedia("b.mp4");
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), store.Load().Tryx.LastPresetMedia);
+        Assert.Equal("b.mp4", store.Load().Tryx.LastCustomMedia);
+
+        var second = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4", "b.mp4"], AvailableMediaIds = new[] { "default_01", "default_02", "default_03" } };
+        var restarted = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => second, configStore: store);
+        restarted.EnsureConnected();
+        Assert.True(restarted.ApplyDeckSource("toggle", null));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_03"), restarted.State.CurrentMedia);
+        Assert.True(restarted.ApplyDeckSource("toggle", null));
+        Assert.Equal("b.mp4", restarted.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void A_preset_saved_as_current_before_the_first_press_is_the_last_used_one()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => { s.Tryx.CurrentMedia = TryxRkProtocol.PresetMediaFile("default_02"); s.Tryx.CurrentMediaIsCustom = false; });
+        var panel = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4"], AvailableMediaIds = new[] { "default_01", "default_02" } };
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
+        hub.EnsureConnected();
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", null));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_02"), hub.State.CurrentMedia);
     }
 
     [Fact]

@@ -1797,6 +1797,9 @@ public sealed class TryxSettings
     /// <summary>Last-selected preset id or custom filename, re-applied on connect.</summary>
     public string CurrentMedia { get; set; } = "";
     public bool CurrentMediaIsCustom { get; set; }
+    /// <summary>The built-in preset and the custom clip most recently on screen, whichever path put them there; the Deck source key returns to them.</summary>
+    public string LastPresetMedia { get; set; } = "";
+    public string LastCustomMedia { get; set; } = "";
     public int Brightness { get; set; } = 100;
     /// <summary>Clockwise degrees (0, 90, 180, 270) the overlay layout and new uploads are turned for a screen mounted rotated.</summary>
     public int ScreenRotation { get; set; }

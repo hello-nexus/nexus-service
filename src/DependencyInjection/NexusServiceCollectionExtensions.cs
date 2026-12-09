@@ -3323,7 +3323,8 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(
                 new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(
                     sp.GetRequiredService<Nexus.Service.Peripherals.Tryx.Panorama.TryxPanoramaHub>(),
-                    sp.GetRequiredService<IConfigStore>())));
+                    sp.GetRequiredService<IConfigStore>(),
+                    sp.GetRequiredService<DeviceControlGate>())));
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter>(sp =>
             new Nexus.Service.Mcp.DeviceSettings.QSeriesCoolerSettingsAdapter(
                 new Nexus.Service.Mcp.DeviceSettings.QSeriesHubSettingsPort(
