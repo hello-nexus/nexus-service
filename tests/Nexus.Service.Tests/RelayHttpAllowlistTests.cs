@@ -86,6 +86,15 @@ public class RelayHttpAllowlistTests
     public void Rejects_SocketHighBandwidthAndOffAllowlist(string method, string path)
         => Assert.False(RelayHttpAllowlist.IsAllowed(method, path));
 
+#if DEV_TOOLS
+    [Theory]
+    [InlineData("POST", "/devices/firmware/flash-local")] // installs a file from the host's disk
+    [InlineData("POST", "/devices/firmware/flash-local/")]
+    [InlineData("POST", "/Devices/Firmware/Flash-Local")]
+    public void Rejects_DevLocalApkFlash(string method, string path)
+        => Assert.False(RelayHttpAllowlist.IsAllowed(method, path));
+#endif
+
     [Theory]
     [InlineData("GET", "/devices/firmware/status")] // firmware READ stays tunnelable (only the flash is denied)
     [InlineData("GET", "/devices/all")]

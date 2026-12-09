@@ -79,6 +79,9 @@ public static class RelayHttpAllowlist
         "/system/launch-uri", // launches a steam:// URI in the user session - desktop-only, never relayed
         "/system/pick-path", // opens a native OS dialog on the host - desktop-only, never relayed
         "/devices/firmware/flash", // irreversible flash - brick risk over a lossy tunnel
+#if DEV_TOOLS
+        "/devices/firmware/flash-local", // installs a file from the host's disk - never relayed
+#endif
         "/panel/phone/pair-qr", // mints pair tokens - the desktop dashboard only
         "/system/input/keys", // raw keystroke injection - desktop-token only
         "/system/input/text",

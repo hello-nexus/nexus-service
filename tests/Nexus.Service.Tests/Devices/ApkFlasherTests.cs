@@ -18,7 +18,16 @@ public class ApkFlasherTests : IDisposable
     private readonly TimeSpan _pollInterval = ApkFlasher.DeviceReturnPollInterval;
 
     public ApkFlasherTests() => ApkFlasher.DeviceReturnPollInterval = TimeSpan.FromMilliseconds(1);
-    public void Dispose() => ApkFlasher.DeviceReturnPollInterval = _pollInterval;
+    public void Dispose()
+    {
+        ApkFlasher.DeviceReturnPollInterval = _pollInterval;
+#if DEV_TOOLS
+        foreach (var dir in _tempDirs)
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+#endif
+    }
 
     // ── Test doubles ─────────────────────────────────────────────────────────────
 
@@ -744,10 +753,13 @@ public class ApkFlasherTests : IDisposable
 #if DEV_TOOLS
     // ── Local APK install (dev tools only) ───────────────────────────────────
 
-    private static string MakeTempApk(string name = "qshell-local.apk")
+    private readonly List<string> _tempDirs = new();
+
+    private string MakeTempApk(string name = "qshell-local.apk")
     {
         var dir = Path.Combine(Path.GetTempPath(), "apkflasher-local-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
+        _tempDirs.Add(dir);
         var path = Path.Combine(dir, name);
         File.WriteAllBytes(path, new byte[] { 1, 2, 3 });
         return path;
@@ -842,6 +854,82 @@ public class ApkFlasherTests : IDisposable
         Assert.False(flasher.TryStartLocal(MakeTempApk(), out var error));
         Assert.NotEmpty(error);
         Assert.True(gate.IsFlashing);
+    }
+
+    [Theory]
+    [InlineData("/tmp/a\"b.apk")]
+    [InlineData("/tmp/a.apk\" --evil")]
+    public void Local_RejectsDoubleQuoteInPath(string path)
+    {
+        Assert.False(ApkFlasher.TryValidateLocalApk(path, out var error));
+        Assert.Contains("double quote", error);
+    }
+
+    [Theory]
+    [InlineData(@"\\host\share\x.apk")]
+    [InlineData(@"\\?\C:\x.apk")]
+    [InlineData(@"\\.\pipe\x.apk")]
+    [InlineData("//host/share/x.apk")]
+    public void Local_RejectsNetworkAndDevicePaths(string path)
+    {
+        Assert.False(ApkFlasher.TryValidateLocalApk(path, out var error));
+        Assert.True(error.Contains("network") || error.Contains("absolute"), error);
+    }
+
+    [Fact]
+    public async Task Local_FailsWhenQshellDidNotChange()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        registry.Register(new FakeDevice("emulator-5554", QshellPackage, cmd =>
+            cmd.StartsWith("dumpsys package", StringComparison.Ordinal)
+                ? "  versionCode=7 targetSdk=33\n  lastUpdateTime=2026-01-01 10:00:00\n"
+                : cmd.StartsWith("echo ", StringComparison.Ordinal) ? cmd.Substring(5) : string.Empty));
+        var flasher = MakeFlasher(registry, gate, installRunner: (adb, serial, path) => (true, "Success"));
+
+        Assert.True(flasher.TryStartLocal(MakeTempApk(), out _));
+
+        await WaitForPhaseAsync(gate.Status, "failed");
+        Assert.Contains("did not change", gate.Status.Error);
+    }
+
+    [Fact]
+    public async Task Local_SameVersionCodeButNewLastUpdateTime_Succeeds()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        var dumps = 0;
+        registry.Register(new FakeDevice("emulator-5554", QshellPackage, cmd =>
+            cmd.StartsWith("dumpsys package", StringComparison.Ordinal)
+                ? $"  versionCode=7 targetSdk=33\n  lastUpdateTime=2026-01-01 10:00:0{++dumps}\n"
+                : cmd.StartsWith("echo ", StringComparison.Ordinal) ? cmd.Substring(5) : string.Empty));
+        var flasher = MakeFlasher(registry, gate, installRunner: (adb, serial, path) => (true, "Success"));
+
+        Assert.True(flasher.TryStartLocal(MakeTempApk(), out _));
+
+        await WaitForPhaseAsync(gate.Status, "done");
+        Assert.True(gate.Status.Success);
+    }
+
+    [Fact]
+    public async Task Local_SignatureRecovery_SaysPanelDataWasWiped()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        registry.Register(MakeDevice(oldCode: 10, newCode: 11));
+        var installs = 0;
+        var uninstalls = 0;
+        var flasher = MakeFlasher(registry, gate,
+            installRunner: (adb, serial, path) => ++installs == 1
+                ? (false, "Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]")
+                : (true, "Success"),
+            uninstallRunner: (adb, serial, pkg) => { uninstalls++; return (true, "Success"); });
+
+        Assert.True(flasher.TryStartLocal(MakeTempApk(), out _));
+
+        await WaitForPhaseAsync(gate.Status, "done");
+        Assert.Equal(1, uninstalls);
+        Assert.Contains("wiped", gate.Status.Message);
     }
 
     [Fact]

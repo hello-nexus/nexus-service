@@ -2,6 +2,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using Microsoft.AspNetCore.Http;
+#if DEV_TOOLS
+using Nexus.Service.Auth;
+#endif
 using Nexus.Service.Common.ExternalTools;
 using Nexus.Service.Devices;
 using Nexus.Service.Devices.Firmware;
@@ -145,7 +148,8 @@ public static partial class DevicesRoutes
 
 #if DEV_TOOLS
         // Dev-only: install a qshell APK from the service PC's disk. Body: { path: <absolute .apk path> }.
-        // Progress is read from /devices/firmware/flash/status.
+        // Progress is read from /devices/firmware/flash/status. Localhost-only and relay-denied.
+        // Plain install -r: a downgrade is refused, and a signing-key change uninstalls qshell first, wiping its panel data.
         app.MapPost("/devices/firmware/flash-local", (FlashLocalRequest body, ApkFlasher apkFlasher) =>
         {
             if (!ApkFlasher.TryValidateLocalApk(body.Path, out var invalid))
@@ -159,7 +163,7 @@ public static partial class DevicesRoutes
             }
             return Results.Json(new FlashStartResponse { Error = true, Msg = error, Started = false },
                 AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
-        });
+        }).LocalhostOnly();
 #endif
 
         // The stranded-device row alone (0 or 1 items), cheap enough for banners to poll.

@@ -136,7 +136,7 @@ public sealed class ApkFlasher
     }
 
 #if DEV_TOOLS
-    /// <summary>Dev-only: installs an APK from the service PC's disk through the normal flash flow, skipping manifest and download.</summary>
+    /// <summary>Dev-only: installs an APK from the service PC's disk through the normal flash flow, skipping manifest and download. Plain install -r: a downgrade is refused, and a signing-key change uninstalls qshell first (wiping its panel data).</summary>
     public bool TryStartLocal(string apkPath, out string error)
     {
         if (!TryValidateLocalApk(apkPath, out error))
@@ -148,12 +148,33 @@ public sealed class ApkFlasher
 
     internal const string LocalVersionLabel = "local";
 
+    private static readonly System.Text.RegularExpressions.Regex LastUpdateRegex =
+        new(@"lastUpdateTime=([^\r\n]+)", System.Text.RegularExpressions.RegexOptions.None, TimeSpan.FromSeconds(5));
+
+    /// <summary>versionCode plus lastUpdateTime from dumpsys, so a reinstall of the same build still reads as a change.</summary>
+    private static string PackageFingerprint(string dumpsys)
+    {
+        var m = LastUpdateRegex.Match(dumpsys);
+        return AdbHelpers.ParseVersionCode(dumpsys) + "|" + (m.Success ? m.Groups[1].Value.Trim() : "");
+    }
+
     /// <summary>Requires an absolute path to an existing .apk file.</summary>
     internal static bool TryValidateLocalApk(string? apkPath, out string error)
     {
         if (string.IsNullOrWhiteSpace(apkPath) || !System.IO.Path.IsPathFullyQualified(apkPath))
         {
             error = "path must be an absolute path.";
+            return false;
+        }
+        // The path is spliced into a quoted adb command line, and a network path would make the service touch SMB.
+        if (apkPath.Contains('"'))
+        {
+            error = "path must not contain a double quote.";
+            return false;
+        }
+        if (apkPath.StartsWith(@"\\", StringComparison.Ordinal) || apkPath.StartsWith("//", StringComparison.Ordinal))
+        {
+            error = "network and device paths are not allowed.";
             return false;
         }
         if (!string.Equals(System.IO.Path.GetExtension(apkPath), ".apk", StringComparison.OrdinalIgnoreCase))
@@ -238,22 +259,24 @@ public sealed class ApkFlasher
             var dumpsys = await device.ShellAsync("dumpsys package " + QshellPackage, ct);
             var installedVersionCode = AdbHelpers.ParseVersionCode(dumpsys);
 
-            ToolVersion? latest = null;
+            ToolVersion? latest;
 #if DEV_TOOLS
-            if (localApkPath is null)
+            if (localApkPath is not null)
             {
+                latest = null;
+            }
+            else
 #endif
-            // Invalidate cache so the flash reads a fresh manifest.
-            _cacheExpiry = DateTime.MinValue;
-            latest = await _fetchManifest(ct);
-            if (latest is null)
             {
-                Fail("Could not fetch the qshell manifest.");
-                return;
+                // Invalidate cache so the flash reads a fresh manifest.
+                _cacheExpiry = DateTime.MinValue;
+                latest = await _fetchManifest(ct);
+                if (latest is null)
+                {
+                    Fail("Could not fetch the qshell manifest.");
+                    return;
+                }
             }
-#if DEV_TOOLS
-            }
-#endif
 
 #if !DEV_TOOLS
             // A factory reset reinstalls the same build, so the manual flash's
@@ -405,6 +428,14 @@ public sealed class ApkFlasher
 
             Set("verifying", 85, "Verifying...");
             var dumpsys2 = await device.ShellAsync("dumpsys package " + QshellPackage, ct);
+#if DEV_TOOLS
+            // No manifest to compare against, so require the installed package to have changed at all.
+            if (localApkPath is not null && PackageFingerprint(dumpsys2) == PackageFingerprint(dumpsys))
+            {
+                Fail("qshell did not change after the install. The APK may be another package or the identical build.");
+                return;
+            }
+#endif
             // Skipped when the manifest has no versionCode; the install is assumed correct.
             if (latest?.VersionCode is int published && AdbHelpers.ParseVersionCode(dumpsys2) != published)
             {
@@ -419,7 +450,16 @@ public sealed class ApkFlasher
             }
 
             _flashGate.Status.Success = true;
-            Set("done", 100, factoryReset ? "Factory reset complete." : $"Updated to {latest?.Version ?? "local build"}.");
+#if DEV_TOOLS
+            if (localApkPath is not null)
+            {
+                Set("done", 100, signatureRecovery
+                    ? "Installed local build. The signing key changed, so the previous qshell was uninstalled and its panel data wiped."
+                    : "Installed local build.");
+                return;
+            }
+#endif
+            Set("done", 100, factoryReset ? "Factory reset complete." : $"Updated to {latest!.Version}.");
         }
         catch (Exception ex)
         {
