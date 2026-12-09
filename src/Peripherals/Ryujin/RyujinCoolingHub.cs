@@ -69,6 +69,11 @@ public sealed class RyujinCoolingHub : IDisposable
 
     public bool IsConnected => _connected;
 
+    private volatile bool _notResponding;
+
+    /// <summary>The cooler is on USB but stopped answering; set and cleared by the worker.</summary>
+    public bool NotResponding { get => _notResponding; set => _notResponding = value; }
+
     /// <summary>What the last failed <see cref="Flush"/> or <see cref="Poll"/> could not do, with the device write error when there is one.</summary>
     public string LastFailure { get; private set; } = "";
 
@@ -254,9 +259,10 @@ public sealed class RyujinCoolingHub : IDisposable
 
     /// <summary>
     /// Records the duty wanted for the channels given; a channel left null keeps the duty the
-    /// cooler last reported or was last sent. False while disconnected.
+    /// cooler last reported or was last sent. False while disconnected. Without <paramref name="wake"/> the
+    /// duty waits for <see cref="WakeIfPending"/> or the next cycle, so writes for both channels go out as one.
     /// </summary>
-    public bool Request(int? pumpPercent, int? fanPercent, string reason)
+    public bool Request(int? pumpPercent, int? fanPercent, string reason, bool wake = true)
     {
         lock (_stateLock)
         {
@@ -277,8 +283,24 @@ public sealed class RyujinCoolingHub : IDisposable
                 _wantReason = reason;
             }
         }
-        Wake.Release();
+        if (wake)
+        {
+            Wake.Release();
+        }
         return true;
+    }
+
+    /// <summary>Wakes the worker when a duty is waiting to be written.</summary>
+    public void WakeIfPending()
+    {
+        lock (_stateLock)
+        {
+            if (_wantPump is null && _wantFan is null)
+            {
+                return;
+            }
+        }
+        Wake.Release();
     }
 
     /// <summary>

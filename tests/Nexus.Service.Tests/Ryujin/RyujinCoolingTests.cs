@@ -97,6 +97,53 @@ public class RyujinCoolingTests
 
     private static List<byte[]> DutyWrites(RyujinDeviceFake fake) => fake.Writes.Where(w => w[1] == 0x1A).ToList();
 
+    [Fact]
+    public void An_engine_tick_driving_pump_and_fan_wakes_the_worker_once_for_one_write()
+    {
+        var (hub, provider, fake) = ConnectedWithDuty();
+        while (hub.Wake.CurrentCount > 0) { hub.Wake.Wait(0); }
+
+        provider.DriveFanSpeed("asus-ryujin-lcd:pump", 70);
+        provider.DriveFanSpeed("asus-ryujin-lcd:fan", 45);
+        Assert.Equal(0, hub.Wake.CurrentCount);
+        provider.DutyWritesDone();
+        Assert.Equal(1, hub.Wake.CurrentCount);
+        hub.Flush();
+
+        Assert.Equal(new byte[] { 0xEC, 0x1A, 0x01, 70, 45 }, Assert.Single(DutyWrites(fake))[0..5]);
+    }
+
+    [Fact]
+    public void A_tick_with_nothing_to_write_does_not_wake_the_worker()
+    {
+        var (hub, provider, _) = ConnectedWithDuty();
+        while (hub.Wake.CurrentCount > 0) { hub.Wake.Wait(0); }
+
+        provider.DutyWritesDone();
+
+        Assert.Equal(0, hub.Wake.CurrentCount);
+    }
+
+    [Fact]
+    public void The_upload_hold_raises_only_driven_channels_and_keeps_the_commanded_duty()
+    {
+        var (hub, provider, fake) = ConnectedWithDuty();
+        provider.DriveFanSpeed("asus-ryujin-lcd:pump", 70);
+        hub.Flush();
+        fake.Writes.Clear();
+
+        provider.HoldAtLeast(85, 90);
+        hub.Flush();
+        provider.HoldAtLeast(50, null);
+        hub.Flush();
+        provider.ReassertControl();
+        hub.Flush();
+
+        var duties = DutyWrites(fake).Select(w => (w[3], w[4])).ToList();
+        // The fan is not driven by Nexus, so it keeps the duty the cooler reported; a lower hold never cuts the pump.
+        Assert.Equal(new[] { ((byte)85, (byte)30), ((byte)70, (byte)30), ((byte)70, (byte)30) }, duties);
+    }
+
     // ---- wire bytes ----
 
     [Theory]

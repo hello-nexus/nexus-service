@@ -46,6 +46,9 @@ public class CurveEngineTests
         public void DriveFanSpeed(string channelId, int dutyPercent) =>
             Driven.Add((channelId, dutyPercent));
 
+        public readonly List<int> DrivenAtBatchEnd = new();
+        public void DutyWritesDone() => DrivenAtBatchEnd.Add(Driven.Count);
+
         public void ReleaseFan(string channelId) { }
         public void ReleaseAll() => OnReleaseAll?.Invoke();
 
@@ -88,6 +91,53 @@ public class CurveEngineTests
         // Unchanged duty: the dedup suppresses further writes.
         engine.Tick();
         Assert.Single(fans.Driven);
+    }
+
+    [Fact]
+    public void Each_tick_ends_with_one_duty_batch_signal_after_its_writes()
+    {
+        var (engine, fans, store) = Build();
+        store.Update(s =>
+        {
+            s.Cooling.Curves.Add(FlatCurve("x", 40));
+            s.Cooling.Curves.Add(FlatCurve("y", 50));
+        });
+        fans.Present.Add("x");
+        fans.Present.Add("y");
+
+        engine.Tick();
+        engine.Tick();
+
+        Assert.Equal(new[] { 2, 2 }, fans.DrivenAtBatchEnd);
+    }
+
+    [Fact]
+    public void Headroom_duties_read_the_curve_hotter_and_write_nothing()
+    {
+        var (engine, fans, store) = Build();
+        fans.Temperature = 40f;
+        store.Update(s =>
+        {
+            s.Cooling.Curves.Add(new CurveDocument
+            {
+                Id = "lin",
+                Name = "lin",
+                Type = "Linear",
+                Input = new CurveInputDocument { Id = "t", Type = "Temperature" },
+                Outputs = { new CurveOutputDocument { Id = "x", Type = "Fan" } },
+                Linear = new LinearCurveData { MinTemp = 30, MaxTemp = 70, MinSpeed = 20, MaxSpeed = 100 },
+            });
+            s.Cooling.Curves.Add(FlatCurve("y", 35));
+            s.Cooling.FanOffsets["x"] = 5;
+        });
+
+        var duties = engine.DutiesWithHeadroom(new[] { "x", "y", "z" }, 10f);
+
+        // 50 C on a 30-70 C, 20-100% line is 60%, plus the fan's offset.
+        Assert.Equal(65, duties["x"]);
+        Assert.Equal(35, duties["y"]);
+        Assert.False(duties.ContainsKey("z"));
+        Assert.Empty(fans.Driven);
     }
 
     [Fact]

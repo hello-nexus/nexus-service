@@ -125,6 +125,49 @@ public sealed class CurveEngine : BackgroundService
 
     public void RequestRelease() => Interlocked.Exchange(ref _pendingRelease, 1);
 
+    /// <summary>
+    /// The duty each of <paramref name="channelIds"/> would get with its curve's input reading <paramref name="marginC"/>
+    /// hotter, with the global modifier and fan offset applied; nothing is written. Only Flat, Linear and Graph curves
+    /// answer (the others carry state a lookahead must not touch), so a channel driven by any other kind is left out.
+    /// </summary>
+    public IReadOnlyDictionary<string, int> DutiesWithHeadroom(IReadOnlyCollection<string> channelIds, float marginC)
+    {
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        if (!_gates.Cooling)
+        {
+            return result;
+        }
+        var cooling = _store.Load().Cooling;
+        foreach (var curve in CoolingSnapshots.Curves(cooling))
+        {
+            var outputs = CoolingSnapshots.Outputs(curve).Where(o => channelIds.Contains(o.Id)).ToList();
+            if (outputs.Count == 0)
+            {
+                continue;
+            }
+            float? temp = curve.Input.Id.Length > 0 ? _fans.ReadTemperature(curve.Input.Id) : null;
+            double? raw = curve.Type switch
+            {
+                "Flat" => EvaluateFlat(curve.Flat),
+                "Linear" when temp is { } t => EvaluateLinear(curve.Linear, t + marginC),
+                "Graph" when temp is { } t => EvaluateGraph(curve.Graph, t + marginC),
+                _ => null,
+            };
+            if (raw is null)
+            {
+                continue;
+            }
+            var speed = Math.Clamp(CoolingConfigLint.IsGlobalModifierExempt(curve) ? raw.Value : raw.Value * cooling.GlobalSpeedModifier, 0, 100);
+            foreach (var output in outputs)
+            {
+                var offset = cooling.FanOffsets.TryGetValue(output.Id, out var off) ? off : 0;
+                var duty = CoolingSafety.ClampDuty((int)Math.Round(speed) + offset);
+                result[output.Id] = result.TryGetValue(output.Id, out var other) ? Math.Max(other, duty) : duty;
+            }
+        }
+        return result;
+    }
+
     /// <summary>Fulfills a queued release now; shutdown calls it so a stop before the next tick still hands the fans back.</summary>
     public void DrainPendingRelease() => ReleaseIfPending();
 
@@ -273,6 +316,7 @@ public sealed class CurveEngine : BackgroundService
         finally
         {
             _guard.CommitFloorApplied();
+            Isolated("duty batch", _fans.DutyWritesDone);
         }
     }
 

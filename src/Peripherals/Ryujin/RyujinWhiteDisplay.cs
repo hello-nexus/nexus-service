@@ -107,7 +107,51 @@ internal sealed class RyujinWhiteDisplay
             return RyujinWhiteWrite.Failed;
         }
         actual = RyujinWhiteProtocol.Brightness(before);
-        var write = RyujinWhiteProtocol.EncodeDisplayStatusWrite(before, percent);
+        var result = WriteStatus(RyujinWhiteProtocol.EncodeDisplayStatusWrite(before, percent), out var after);
+        if (after is not null)
+        {
+            actual = RyujinWhiteProtocol.Brightness(after);
+        }
+        if (result == RyujinWhiteWrite.Ok)
+        {
+            _info($"[asus-ryujin-cooling] display brightness {RyujinWhiteProtocol.Brightness(before)} -> {percent}, status {Hex(after!)}");
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Sets the image the cooler shows while the PC is off and plays at power-on, as the vendor app's standby
+    /// setting does: both image groups of the status, nothing else. Skipped when the status already carries it,
+    /// and, as the vendor app does, when the backlight reads 0.
+    /// </summary>
+    public RyujinWhiteWrite SetStandbyImage(byte[] image, string what)
+    {
+        var before = ReadStatus();
+        if (before is null)
+        {
+            return RyujinWhiteWrite.Failed;
+        }
+        if (RyujinWhiteProtocol.HasStandbyImage(before, image))
+        {
+            return RyujinWhiteWrite.Ok;
+        }
+        if (RyujinWhiteProtocol.Backlight(before) == 0)
+        {
+            _info($"[asus-ryujin-cooling] standby image not set to {what}: the backlight reads 0");
+            return RyujinWhiteWrite.Ok;
+        }
+        var result = WriteStatus(RyujinWhiteProtocol.EncodeStandbyImageWrite(before, image), out var after);
+        if (result == RyujinWhiteWrite.Ok)
+        {
+            _info($"[asus-ryujin-cooling] standby image set to {what}, status {Hex(after!)}");
+        }
+        return result;
+    }
+
+    /// <summary>Writes a status, waits for its acknowledgement and reads it back; a read-back that differs is logged with both reports.</summary>
+    private RyujinWhiteWrite WriteStatus(byte[] write, out byte[]? after)
+    {
+        after = null;
         Drain();
         if (!Send(write))
         {
@@ -118,18 +162,16 @@ internal sealed class RyujinWhiteDisplay
             Fail("display status write (EC 5C 01) was not acknowledged with EC 5C 00");
             return RyujinWhiteWrite.Failed;
         }
-        var after = ReadStatus();
+        after = ReadStatus();
         if (after is null)
         {
             return RyujinWhiteWrite.Failed;
         }
-        actual = RyujinWhiteProtocol.Brightness(after);
         if (!RyujinWhiteProtocol.StatusMatches(write, after))
         {
             _warn($"[asus-ryujin-cooling] display status read-back differs from the write: wrote {Hex(write)}, read {Hex(after)}");
             return RyujinWhiteWrite.Mismatch;
         }
-        _info($"[asus-ryujin-cooling] display brightness {RyujinWhiteProtocol.Brightness(before)} -> {percent}, status {Hex(after)}");
         return RyujinWhiteWrite.Ok;
     }
 
