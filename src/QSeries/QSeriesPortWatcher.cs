@@ -916,7 +916,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
             && !_presence.UsbPresent(MediaTekAdbVendorId))
         {
             ClearAdbInvisibleState();
-            ClearUnauthorizedState();
+            // Not ClearUnauthorizedState: a panel whose cooler is not on USB lands here during
+            // its own reset's re-enumeration, which would re-arm the cap every reset.
+            _unauthorizedSerial = null;
             PublishLinkStatus([], []);
             return;
         }
@@ -1847,8 +1849,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
             .Select(d => d.Serial)
             .FirstOrDefault();
 
-    /// <summary>Re-arms the reset cap. Not on a USB reset's own re-enumeration: the cooler stays on USB, so
-    /// only an online panel, a fully unplugged Q-series or Nexus Control turned off gets here.</summary>
+    /// <summary>Re-arms the reset cap: only an online panel or Nexus Control turned off, never a step a
+    /// USB reset's own re-enumeration can reach.</summary>
     private void ClearUnauthorizedState()
     {
         _unauthorizedSerial = null;
