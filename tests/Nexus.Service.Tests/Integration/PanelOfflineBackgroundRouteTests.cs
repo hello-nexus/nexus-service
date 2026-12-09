@@ -132,6 +132,23 @@ public sealed class PanelOfflineBackgroundRouteTests : IDisposable
     }
 
     [Fact]
+    public async Task Nothing_for_an_unknown_device()
+    {
+        var res = await _client.GetFromJsonAsync("/panel/devices/no-such-panel/offline-background",
+            AppJsonContext.Default.PanelOfflineBackgroundResponse);
+
+        Assert.Null(res!.MediaId);
+    }
+
+    [Fact]
+    public async Task An_invalid_device_id_is_rejected()
+    {
+        var res = await _client.GetAsync("/panel/devices/bad%20id/offline-background");
+
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+    }
+
+    [Fact]
     public async Task Nothing_when_the_setting_is_off()
     {
         AddAsset(AssetId, ".mp4", new PanelBgItem { Name = "clip.mp4", Type = "animated" });

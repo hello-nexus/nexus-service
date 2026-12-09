@@ -52,7 +52,7 @@ public sealed class PanelOfflineBackgroundResponse
 {
     public string? MediaId { get; set; }
 
-    /// <summary>video | gif | image (<see cref="Nexus.Service.Media.MediaKinds"/>).</summary>
+    /// <summary>One of <see cref="Nexus.Service.Media.MediaKinds"/>.</summary>
     public string? MediaKind { get; set; }
 
     /// <summary>Lowercase hex SHA-256: the panel's cache key and download check.</summary>
