@@ -449,6 +449,16 @@ public partial class Slv3HubTests
 
     private const int SettledPolls = 20;
 
+    // A radio-owned chain's mismatch must persist BindMismatchWindowMs before a bind goes out.
+    private static void TicksPastMismatchWindow(Slv3Hub hub, ManualClock clock)
+    {
+        for (var i = 0; i < 6; i++)
+        {
+            clock.AdvanceMs((Slv3Hub.BindMismatchWindowMs + 2_000) / 4);
+            Assert.True(hub.DriveTick());
+        }
+    }
+
     private static void Ticks(Slv3Hub hub, int count)
     {
         for (var i = 0; i < count; i++)
@@ -929,14 +939,14 @@ public partial class Slv3HubTests
     public void A_fill_byte_record_on_a_radio_owned_chain_is_retaken_through_the_reported_pipe_only()
     {
         var mac = Convert.ToHexString(FanMac);
-        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var (hub, net, tx, _, clock) = CreateOwnershipHub(new() { [mac] = 4 });
         var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4, ListensOnItsPipeOnly = true };
         net.Fans.Add(fan);
         Ticks(hub, 2);
         tx.SentFrames.Clear();
 
         Garble(fan);
-        Ticks(hub, 5);
+        TicksPastMismatchWindow(hub, clock);
 
         Assert.NotEmpty(BindFramesAt(tx, 117, 117));
         Assert.Empty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
@@ -986,7 +996,7 @@ public partial class Slv3HubTests
     public void After_a_fill_rebind_confirms_a_later_fill_read_is_retaken_through_the_reported_pipe_only()
     {
         var mac = Convert.ToHexString(FanMac);
-        var (hub, net, tx, _, _) = CreateOwnershipHub(new() { [mac] = 4 });
+        var (hub, net, tx, _, clock) = CreateOwnershipHub(new() { [mac] = 4 });
         var wired = true;
         hub.WiredOwned = m => wired && string.Equals(m, mac, StringComparison.OrdinalIgnoreCase);
         var fan = new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 4 };
@@ -1002,7 +1012,7 @@ public partial class Slv3HubTests
         Ticks(hub, 3);
         tx.SentFrames.Clear();
         Garble(fan);
-        Ticks(hub, 6);
+        TicksPastMismatchWindow(hub, clock);
 
         Assert.NotEmpty(BindFramesAt(tx, 117, 117));
         Assert.Empty(BindFramesAt(tx, Slv3Protocol.DefaultChannel, 4));
