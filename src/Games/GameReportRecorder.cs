@@ -21,6 +21,7 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
     /// <summary>Shorter runs (a launcher flash, a crash at start) keep no report.</summary>
     public const int MinRunSeconds = 60;
     private static readonly TimeSpan PacingWindow = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan FrameWindow = TimeSpan.FromSeconds(1);
 
     private readonly IFpsProvider _fps;
     private readonly IFocusDetailsProvider _focusDetails;
@@ -35,6 +36,8 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
     private readonly Dictionary<string, string> _storeByGame = new(StringComparer.Ordinal);
     private readonly int _fpsIndex = Array.IndexOf(GameReportBuilder.SeriesIds, "fps");
     private readonly int _low1Index = Array.IndexOf(GameReportBuilder.SeriesIds, "fps.low1");
+    private readonly int _frameIndex = Array.IndexOf(GameReportBuilder.SeriesIds, "frametime");
+    private readonly int _frameMaxIndex = Array.IndexOf(GameReportBuilder.SeriesIds, "frametime.max");
     private CancellationTokenSource? _cts;
     private Task? _pollTask;
 
@@ -141,15 +144,19 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
         var row = SampleHardware();
         var focusedPid = details?.Pid ?? 0;
         FramePacing? pacing = null;
+        FrameStats? frames = null;
         lock (_lock)
         {
             if (_runs.Keys.Any(k => k.Pid == focusedPid) && _fps.TryReadFramePacing(PacingWindow, out var read)) pacing = read;
+            if (pacing is not null && _fps.TryReadFrameStats(FrameWindow, out var stats)) frames = stats;
             foreach (var run in _runs.Values)
             {
                 var focused = run.Game.Pid == focusedPid;
                 var r = (float[])row.Clone();
                 r[_fpsIndex] = focused && pacing is not null ? (float)pacing.Fps : float.NaN;
                 r[_low1Index] = focused && pacing?.Low1Fps is { } low ? (float)low : float.NaN;
+                r[_frameIndex] = focused && frames is not null ? (float)frames.AvgMs : float.NaN;
+                r[_frameMaxIndex] = focused && frames is not null ? (float)frames.MaxMs : float.NaN;
                 run.Samples.Add(nowMs, r, focused);
             }
         }
@@ -164,7 +171,7 @@ public sealed class GameReportRecorder : IHostedService, IDisposable
         var src = new PerfOverlayReadings.Sources(_sensors.GetCpuSensors(), gpu?.Sensors, _sensors.GetMemorySensors(), default, default);
         for (var i = 0; i < ids.Length; i++)
         {
-            if (i == _fpsIndex || i == _low1Index) continue;
+            if (i == _fpsIndex || i == _low1Index || i == _frameIndex || i == _frameMaxIndex) continue;
             if (PerfOverlayReadings.Read(ids[i], src).V is { } v && double.IsFinite(v)) row[i] = (float)v;
         }
         return row;

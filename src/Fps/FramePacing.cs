@@ -13,6 +13,14 @@ public sealed class FramePacing
     public double? MedianMs { get; init; }
 }
 
+/// <summary>Frame times over a short window of the current target's presents.</summary>
+public sealed class FrameStats
+{
+    public double AvgMs { get; init; }
+    /// <summary>The slowest single frame in the window.</summary>
+    public double MaxMs { get; init; }
+}
+
 /// <summary>The current target's presents newer than a cursor, for a live frame-time graph.</summary>
 public sealed class LiveFrames
 {
@@ -37,6 +45,19 @@ internal static class FramePacingMath
         for (var i = 0; i < n; i++)
             intervalsMs[i] = (float)((ticks[i + 1] - ticks[i]) / (double)TimeSpan.TicksPerMillisecond);
         return n;
+    }
+
+    /// <summary>Average and worst frame time of a window; null with fewer than two intervals.</summary>
+    public static (double AvgMs, double MaxMs)? FrameTimes(ReadOnlySpan<long> ticks)
+    {
+        var n = ticks.Length - 1;
+        if (n < 2)
+            return null;
+        var max = 0L;
+        for (var i = 0; i < n; i++)
+            max = Math.Max(max, ticks[i + 1] - ticks[i]);
+        var avg = (ticks[n] - ticks[0]) / (double)n / TimeSpan.TicksPerMillisecond;
+        return (avg, max / (double)TimeSpan.TicksPerMillisecond);
     }
 
     /// <summary>Average fps, 1% low and median frame time of a window; <paramref name="scratch"/> is reordered.</summary>
