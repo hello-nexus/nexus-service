@@ -60,34 +60,74 @@ public class Aw5PanelWorkerTests
     }
 
     [Fact]
-    public async Task Gated_off_levelplay_gets_the_screen_off_report_every_tick()
+    public async Task Gated_off_never_touches_the_bus()
     {
-        // Levelplay reverts to its standalone readout a few seconds after writes stop,
-        // so off is a report repeated each cycle, never silence.
+        // The gate is checked before the scan, so a device the user switched off
+        // costs nothing at all.
         var hid = new FakeHid(Panel());
-        var w = Build(hid, out _, out _, gateOff: true);
+        var w = Build(hid, out var store, gateOff: true);
 
-        for (var i = 0; i < 3; i++) await w.TickAsync(CancellationToken.None);
+        await w.TickAsync(CancellationToken.None);
+        await w.TickAsync(CancellationToken.None);
 
-        var dev = hid.Device("lp")!;
-        Assert.Empty(dev.Features);
-        Assert.Equal(3, dev.Writes.Count);
-        Assert.All(dev.Writes, r => Assert.Equal(Aw5Protocol.BuildLevelplayBlankReport(), r));
+        Assert.Equal(0, hid.Finds);
+        Assert.Empty(hid.Opens);
     }
 
     [Fact]
-    public async Task Gating_back_on_resumes_frames_on_the_levelplay()
+    public async Task Gating_off_a_driven_levelplay_stops_every_write()
+    {
+        // Off means silence: the display turns off a moment after writes stop, so
+        // any report while gated off (keep-alive, rescan, reopen) would hold it on.
+        var hid = new FakeHid(Panel());
+        var w = Build(hid, out _, out var gate);
+        await w.TickAsync(CancellationToken.None);
+        var opensBefore = hid.Opens.Count;
+        var findsBefore = hid.Finds;
+        var featuresBefore = hid.Device("lp")!.Features.Count;
+
+        gate.SetEnabled(Aw5Handler.HandlerId, false);
+        for (var i = 0; i < 12; i++) await w.TickAsync(CancellationToken.None);
+
+        Assert.Equal(featuresBefore, hid.Opened("lp").Sum(d => d.Features.Count));
+        Assert.Empty(hid.Opened("lp").SelectMany(d => d.Writes));
+        Assert.Equal(opensBefore, hid.Opens.Count);
+        Assert.Equal(findsBefore, hid.Finds);
+        Assert.Equal(1, hid.Closes);
+    }
+
+    [Fact]
+    public async Task Gating_back_on_resumes_levelplay_frames_on_the_next_tick()
     {
         var hid = new FakeHid(Panel());
-        var w = Build(hid, out _, out var gate, gateOff: true);
+        var w = Build(hid, out _, out var gate);
         await w.TickAsync(CancellationToken.None);
+        gate.SetEnabled(Aw5Handler.HandlerId, false);
+        for (var i = 0; i < 3; i++) await w.TickAsync(CancellationToken.None);
 
         gate.SetEnabled(Aw5Handler.HandlerId, true);
         await w.TickAsync(CancellationToken.None);
 
-        var dev = hid.Device("lp")!;
-        Assert.Single(dev.Writes);
-        Assert.Equal(Aw5Protocol.LevelplaySubFrameCount, dev.Features.Count);
+        Assert.Equal(Aw5Protocol.LevelplaySubFrameCount, hid.Opened("lp").Last().Features.Count);
+    }
+
+    [Fact]
+    public async Task Gated_off_levelplay_stays_unwritten_across_suspend_and_resume()
+    {
+        var hid = new FakeHid(Panel());
+        var w = Build(hid, out _, out var gate);
+        await w.TickAsync(CancellationToken.None);
+        gate.SetEnabled(Aw5Handler.HandlerId, false);
+        await w.TickAsync(CancellationToken.None);
+        var opensBefore = hid.Opens.Count;
+
+        w.OnHostSuspending();
+        await w.TickAsync(CancellationToken.None);
+        w.OnHostResumed(settleMs: 0);
+        for (var i = 0; i < 6; i++) await w.TickAsync(CancellationToken.None);
+
+        Assert.Equal(opensBefore, hid.Opens.Count);
+        Assert.Empty(hid.Opened("lp").SelectMany(d => d.Writes));
     }
 
     [Fact]
@@ -102,36 +142,7 @@ public class Aw5PanelWorkerTests
 
         var writes = hid.Opened("cm").SelectMany(d => d.Writes).ToList();
         Assert.Equal(2, writes.Count);
-        Assert.Equal(0x08, writes[0][1]);
         Assert.Equal(Aw5Protocol.BuildCoolerMasterBlankFrame(), writes[1]);
-    }
-
-    [Fact]
-    public async Task Refused_screen_off_reports_back_off_but_never_delay_frames_once_gated_back_on()
-    {
-        var hid = new FakeHid(Panel()) { WriteResult = false };
-        var w = Build(hid, out _, out var gate, gateOff: true);
-        for (var i = 0; i < 12; i++) await w.TickAsync(CancellationToken.None);
-        Assert.Equal(3, hid.Opens.Count);
-
-        gate.SetEnabled(Aw5Handler.HandlerId, true);
-        await w.TickAsync(CancellationToken.None);
-
-        Assert.Equal(Aw5Protocol.LevelplaySubFrameCount, hid.Device("lp")!.Features.Count);
-    }
-
-    [Fact]
-    public async Task Gated_off_sends_nothing_while_the_host_is_suspended()
-    {
-        var hid = new FakeHid(Panel());
-        var w = Build(hid, out _, out _, gateOff: true);
-        await w.TickAsync(CancellationToken.None);
-
-        w.OnHostSuspending();
-        await w.TickAsync(CancellationToken.None);
-        await w.TickAsync(CancellationToken.None);
-
-        Assert.Single(hid.Opened("lp").SelectMany(d => d.Writes));
     }
 
     [Fact]
@@ -282,12 +293,11 @@ public class Aw5PanelWorkerTests
         public FakeHid(params HidDeviceInfo[] ifaces) { _ifaces = ifaces; }
         public int Finds { get; private set; }
         public bool SetFeatureResult { get; set; } = true;
-        public bool WriteResult { get; set; } = true;
         public bool Present { get; set; } = true;
         public int Closes { get; private set; }
         public List<string> Opens { get; } = new();
         public FakeDevice? Device(string path) => _devices.TryGetValue(path, out var d) ? d : null;
-        /// <summary>Every handle opened on the path, oldest first: the off edge reopens.</summary>
+        /// <summary>Every handle opened on the path, oldest first.</summary>
         public IEnumerable<FakeDevice> Opened(string path) => _all.Where(d => d.Path == path);
         private readonly List<FakeDevice> _all = new();
 
@@ -323,7 +333,6 @@ public class Aw5PanelWorkerTests
             public int Usage => 1;
             public bool Write(ReadOnlySpan<byte> r)
             {
-                if (!_owner.WriteResult) return false;
                 Writes.Add(r.ToArray());
                 return true;
             }

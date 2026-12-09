@@ -46,8 +46,8 @@ public static class Aw5Protocol
     public const int LevelplaySubFrameCount = 5;
 
     /// <summary>
-    /// Vendor cycle period. The panel reverts to its standalone reading a few seconds
-    /// after frames stop, so this doubles as the keep-alive rate.
+    /// Vendor cycle period. The panel's display turns off a moment after frames stop
+    /// (per the vendor app), so this doubles as the keep-alive rate.
     /// </summary>
     public const int LevelplayCycleMs = 1050;
 
@@ -191,19 +191,6 @@ public static class Aw5Protocol
     {
         var f = new byte[ReportLength];
         f[0] = CoolerMasterReportId;
-        return f;
-    }
-
-    /// <summary>
-    /// Levelplay screen off: a report-id-only 0x07 sent with WriteFile on the FF01
-    /// collection instead of HidD_SetFeature. Observed once during RE to blank the panel
-    /// (plans/ibuypower-aw5-re.md), not bench-verified as a deliberate off command; the
-    /// panel reverts to standalone a few seconds after writes stop, so it is repeated.
-    /// </summary>
-    public static byte[] BuildLevelplayBlankReport()
-    {
-        var f = new byte[ReportLength];
-        f[0] = LevelplayReportId;
         return f;
     }
 

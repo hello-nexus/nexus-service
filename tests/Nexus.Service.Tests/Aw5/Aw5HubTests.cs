@@ -120,7 +120,7 @@ public class Aw5HubTests
     [Fact]
     public void Blank_leaves_levelplay_alone()
     {
-        // No blanking frame is known for 0406; it reverts to standalone on its own.
+        // 0406 is turned off by silence: any write would keep its display on.
         var hid = new FakeHid(Iface(Levelplay, 0xFF01, 64, "lp"));
         var hub = new Aw5Hub(hid);
 
