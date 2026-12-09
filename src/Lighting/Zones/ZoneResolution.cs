@@ -221,6 +221,19 @@ public static class ZoneResolution
         return pos == zone.LedCount ? (u, v) : (null, null);
     }
 
+    /// <summary>
+    /// The provider-authored aspect of a zone that covers exactly one whole
+    /// segment; 0 for any other shape, where the stock aspect no longer fits.
+    /// </summary>
+    public static float DefaultAspect(DeviceStructure structure, ResolvedZone zone)
+    {
+        if (zone.Slices.Count != 1) return 0f;
+        var slice = zone.Slices[0];
+        if (slice.Segment < 0 || slice.Segment >= structure.Segments.Count) return 0f;
+        var seg = structure.Segments[slice.Segment];
+        return slice.Start == 0 && slice.Count == seg.LedCount && seg.DefaultAspectRatio is > 0f and var ar ? ar : 0f;
+    }
+
     public static ZoneOverrideContext ContextOf(DeviceStructure structure, ResolvedZone zone)
         => new(structure.DeviceId, zone.Slices);
 

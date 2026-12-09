@@ -1227,7 +1227,6 @@ public static partial class DevicesRoutes
                         PortChains = settings.Devices.PortChains,
                         ZoneLedCounts = settings.Devices.ZoneLedCounts,
                         ZonePartitions = settings.Devices.ZonePartitions,
-                        DeviceAspectRatios = settings.Devices.DeviceAspectRatios,
                     },
                 }
                 : settings;

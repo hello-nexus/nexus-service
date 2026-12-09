@@ -126,9 +126,11 @@ public static class LedLayoutResolver
     /// edit never collapses the rest of the device to a line; falls back to
     /// a linear strip. Artifacts for these cards use zone index 0.
     /// </summary>
-    public static ResolvedLedLayout ResolveSeeded(string id, int ledCount, float[]? seedU, float[]? seedV, NexusSettings settings, ZoneOverrideContext? overrides = null)
+    public static ResolvedLedLayout ResolveSeeded(string id, int ledCount, float[]? seedU, float[]? seedV, NexusSettings settings, ZoneOverrideContext? overrides = null, float seedAspect = 0f)
     {
         var layout = new ResolvedLedLayout { Id = id, LedCount = ledCount, ZoneHint = 0 };
+        if (seedAspect > 0)
+            layout.AspectRatio = seedAspect;
         var seeded = seedU is not null && seedV is not null
             && seedU.Length == ledCount && seedV.Length == ledCount;
         if (seeded)
