@@ -1448,7 +1448,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     // A chain waiting out an oversize refusal, deferring while the RX is busy, or mid-upload cannot take the turn, so it must not hold it.
     // A chain held for a busy spell cannot start either, so it must not win the forced turn or the order over chains that can.
     private bool IsWaiting(ChainRolling other, double nowMs) =>
-        other.Joinable && !other.BusyDeferred && !IsHeldForBusy(other) && nowMs >= other.RetryAtMs && other.Upload is not { IsCompleted: false };
+        other.Joinable && (!other.Recovering || other.ForceResend) && !other.BusyDeferred && !IsHeldForBusy(other) && nowMs >= other.RetryAtMs && other.Upload is not { IsCompleted: false };
 
     private void FreezeRollingChains()
     {

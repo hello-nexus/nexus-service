@@ -1108,6 +1108,21 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void A_recovering_chain_waiting_out_its_pacing_does_not_take_the_turn_from_a_healthy_chain()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var paced = new Slv3LightingFrameWriter.ChainRolling { Joinable = true, Recovering = true, LastUploadStartMs = 10 };
+        var healthy = new Slv3LightingFrameWriter.ChainRolling { Joinable = true, LastUploadStartMs = 20 };
+        writer._rolling["paced"] = paced;
+        writer._rolling["healthy"] = healthy;
+        Assert.True(writer.IsNextToUpload(healthy, 0));
+
+        paced.ForceResend = true;
+        Assert.True(writer.IsNextToUpload(paced, 0));
+        Assert.False(writer.IsNextToUpload(healthy, 0));
+    }
+
+    [Fact]
     public async Task A_recovery_upload_from_the_writer_lands_with_its_late_passes()
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
