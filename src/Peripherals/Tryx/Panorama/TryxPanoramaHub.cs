@@ -459,6 +459,24 @@ public sealed class TryxPanoramaHub : IDisposable
 
     public bool IsConnected => _transport is { IsOpen: true };
 
+    private long _linkDroppedMs = long.MinValue;
+    private const long LinkDropGraceMs = 30_000;
+
+    /// <summary>The panel is connected, or its link has just dropped. The panel re-enumerates on its own and every write
+    /// reopens the link, so a panel in that gap is still there for a caller that is about to write; unlike a discovery
+    /// pass, asking costs no device I/O.</summary>
+    public bool PanelPresent
+    {
+        get
+        {
+            if (IsConnected) return true;
+            lock (_lock)
+            {
+                return _transport is not null || (_linkDroppedMs != long.MinValue && NowMs() - _linkDroppedMs < LinkDropGraceMs);
+            }
+        }
+    }
+
     public TryxOverlayConfig Overlay => _overlay;
 
     public TryxSlideshowConfig Slideshow => _slideshow.Config;
@@ -1055,6 +1073,7 @@ public sealed class TryxPanoramaHub : IDisposable
         lock (_deletedAtVersion) _deletedAtVersion.Clear();
         lock (_lock)
         {
+            if (_transport is not null) _linkDroppedMs = NowMs();
             try { _transport?.Dispose(); } catch { /* best effort */ }
             _transport = null;
         }
@@ -1076,6 +1095,7 @@ public sealed class TryxPanoramaHub : IDisposable
             if (!_importInProgress)
             {
                 SendStateAll();
+                PruneInstalledCloudIds();
                 AdvanceSlideshowIfDue();
                 AdvanceSplitSlideshowIfDue();
             }
@@ -1194,6 +1214,7 @@ public sealed class TryxPanoramaHub : IDisposable
         lock (_txGate)
         {
             CancelFade();
+            var wasOn = State.ScreenEnabled;
             var ok = SendReliable(TryxRkProtocol.BuildConfig(Wire(enable), State.Brightness));
             if (ok)
             {
@@ -1203,12 +1224,17 @@ public sealed class TryxPanoramaHub : IDisposable
                 if (enable)
                 {
                     // The panel drops its wallpaper while it is off, so the screen-on config alone brings it back
-                    // black. Select what was showing again, as a reconnect does, and push the overlay with it.
-                    if (SplitActive || State.CurrentMedia.Length > 0)
+                    // black. Select what was showing again, as a reconnect does, and push the overlay with it. A
+                    // screen that was already on has nothing to bring back.
+                    var reselect = !wasOn
+                        && (SplitActive || State.CurrentMedia.Length > 0)
+                        && !(State.CurrentMediaIsCustom && !AvailableCustomMediaFilenames.Contains(State.CurrentMedia));
+                    if (reselect && !SendReliable(PresetFrame(State.CurrentMedia, Wire(true))))
                     {
-                        SendReliable(PresetFrame(State.CurrentMedia, Wire(true)));
+                        ServiceLog.Warn($"[tryx] screen on: selecting {State.CurrentMedia} failed");
+                        ok = false;
                     }
-                    if (OverlayActive || SplitActive)
+                    if (!wasOn && (OverlayActive || SplitActive))
                     {
                         SendOnly(OverlayFrame());
                     }
@@ -1941,14 +1967,31 @@ public sealed class TryxPanoramaHub : IDisposable
     /// <summary>Whether cloud material <paramref name="id"/> is on the panel. The panel is the
     /// source of truth when it has reported its media list (a "download_{id}." file); otherwise
     /// falls back to our persisted record, so a fresh install self-heals once the panel lists it.</summary>
-    public bool IsCloudInstalled(int id)
+    public bool IsCloudInstalled(int id) => CloudThemeFile(id) is not null;
+
+    /// <summary>The wallpaper file a cloud theme has on the panel, or null when it is not there. Once the panel has
+    /// reported its files they are the only truth; the saved record stands in only until then, with the usual name.</summary>
+    private string? CloudThemeFile(int id)
     {
         var prefix = $"download_{id}.";
         foreach (var name in AvailableMediaFilenames)
         {
-            if (name.StartsWith(prefix, StringComparison.Ordinal)) return true;
+            if (name.StartsWith(prefix, StringComparison.Ordinal)) return name;
         }
-        return _configStore.Load().Tryx.InstalledCloudIds.Contains(id);
+        if (MediaListReceived) return null;
+        return _configStore.Load().Tryx.InstalledCloudIds.Contains(id) ? $"{prefix}mp4.h264_2240x1080" : null;
+    }
+
+    // Themes deleted on the panel, or lost to a factory reset, leave the saved record once a report shows them gone.
+    private int _prunedCloudListVersion;
+
+    private void PruneInstalledCloudIds()
+    {
+        var version = _transport?.MediaListVersion ?? 0;
+        if (version == 0 || version == _prunedCloudListVersion) return;
+        _prunedCloudListVersion = version;
+        var gone = _configStore.Load().Tryx.InstalledCloudIds.Where(id => CloudThemeFile(id) is null).ToList();
+        if (gone.Count > 0) _configStore.Update(s => s.Tryx.InstalledCloudIds.RemoveAll(id => gone.Contains(id)));
     }
 
     public Task<System.IO.Stream?> OpenCloudCoverAsync(int id, CancellationToken ct)
@@ -2284,29 +2327,28 @@ public sealed class TryxPanoramaHub : IDisposable
         }
         var presets = TryxPresetCatalog.Resolve(AvailableMediaIds);
         var remembered = !State.CurrentMediaIsCustom && State.CurrentMedia.Length > 0 ? State.CurrentMedia : _lastPresetMedia;
-        // The Presets section of the device page lists the built-in wallpapers and the installed cloud themes
-        // (download_N), so a key can name either; a name the panel does not hold falls back to the one last shown.
-        var presetId = DeckPresetId(itemId, presets)
-            ?? DeckPresetId(IdOfMedia(remembered), presets)
-            ?? presets.FirstOrDefault().Id;
-        return presetId is not null && SetPreset(TryxRkProtocol.PresetMediaFile(presetId));
+        // The device page's Presets section lists the built-in wallpapers and the installed cloud themes, so a key can
+        // name either; a name the panel does not hold falls back to the one last shown, then the first built-in.
+        var file = DeckPresetFile(itemId, presets)
+            ?? DeckPresetFile(IdOfMedia(remembered), presets)
+            ?? (presets.Count > 0 ? TryxRkProtocol.PresetMediaFile(presets[0].Id) : null);
+        return file is not null && SetPreset(file);
     }
 
-    private string? DeckPresetId(string? id, List<(string Id, string Name)> presets)
+    private string? DeckPresetFile(string? id, List<(string Id, string Name)> presets)
     {
         if (string.IsNullOrEmpty(id)) return null;
-        if (presets.Any(p => p.Id == id)) return id;
+        if (presets.Any(p => p.Id == id)) return TryxRkProtocol.PresetMediaFile(id);
         return IsCloudDownload(id) && TryxThumbnailCache.IsSafeDeviceName(id)
             && int.TryParse(id.AsSpan(9), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var material)
-            && IsCloudInstalled(material)
-                ? id
+                ? CloudThemeFile(material)
                 : null;
     }
 
-    // "default_03.mp4.h264_2240x1080" -> "default_03": the id the wallpaper file is named by.
+    // The id a wallpaper file is named by: everything before the first dot.
     private static string IdOfMedia(string media)
     {
-        var cut = media.IndexOf(".mp4", StringComparison.Ordinal);
+        var cut = media.IndexOf('.');
         return cut > 0 ? media[..cut] : media;
     }
 

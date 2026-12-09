@@ -30,6 +30,7 @@ public class TryxPanoramaHubTests
         public List<byte[]> Writes { get; } = new();
         public IReadOnlyList<string> AvailableMediaIds { get; set; } = Array.Empty<string>();
         public IReadOnlyList<string> AvailableCustomMediaFilenames { get; set; } = Array.Empty<string>();
+        public IReadOnlyList<string> AvailableMediaFilenames { get; set; } = Array.Empty<string>();
         public IReadOnlyDictionary<string, long> MediaFileSizes { get; set; } = new Dictionary<string, long>();
         public int MediaListVersion { get; set; }
         public string PanelSerial { get; set; } = "";
@@ -863,7 +864,7 @@ public class TryxPanoramaHubTests
     {
         var store = new InMemoryConfigStore();
         var (hub, panel) = ConnectedDeckHub("a.mp4");
-        var port = new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store);
+        var port = new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store, EnabledGate(store));
         var service = new Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService(
             new[] { new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(port) }, null);
         var press = new Nexus.Service.Deck.DeckNexusAction { Op = "deviceSetting", DeviceId = "tryx", SettingId = "screen", Mode = "toggle" };
@@ -890,7 +891,7 @@ public class TryxPanoramaHubTests
             transportFactory: _ => { var t = new RecordingTransport(); transports.Add(t); return t; },
             configStore: store);
         hub.EnsureConnected();
-        var port = new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store);
+        var port = new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store, EnabledGate(store));
         var service = new Nexus.Service.Mcp.DeviceSettings.DeviceSettingsService(
             new[] { new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(port) }, null);
         var press = new Nexus.Service.Deck.DeckNexusAction { Op = "deviceSetting", DeviceId = "tryx", SettingId = "screen", Mode = "toggle" };
@@ -1071,24 +1072,118 @@ public class TryxPanoramaHubTests
         Assert.Equal(TryxRkProtocol.PresetMediaFile("default_02"), hub.State.CurrentMedia);
     }
 
+    private static Nexus.Service.Devices.DeviceControlGate EnabledGate(IConfigStore store)
+    {
+        var gate = new Nexus.Service.Devices.DeviceControlGate(store);
+        gate.SetEnabled("tryx", true);
+        return gate;
+    }
+
+    private static RecordingTransport PanelWithFiles(params string[] files) => new()
+    {
+        MediaListVersion = 1,
+        AvailableCustomMediaFilenames = ["a.mp4"],
+        AvailableMediaIds = new[] { "default_01", "default_02" },
+        AvailableMediaFilenames = files,
+    };
+
     [Fact]
-    public void ApplyDeckSource_presets_can_name_an_installed_cloud_theme_and_remembers_it()
+    public void ApplyDeckSource_presets_can_name_a_cloud_theme_the_panel_holds_by_its_real_file_and_remembers_it()
+    {
+        var gif = "download_12.gif.h264_2240x1080";
+        var panel = PanelWithFiles("default_01.mp4.h264_2240x1080", gif);
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel);
+        hub.EnsureConnected();
+
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal(gif, hub.State.CurrentMedia);
+
+        hub.SelectCustomMedia("a.mp4");
+        Assert.True(hub.ApplyDeckSource("presets", null));
+        Assert.Equal(gif, hub.State.CurrentMedia);
+
+        Assert.True(hub.ApplyDeckSource("presets", "download_99"));
+        Assert.Equal(gif, hub.State.CurrentMedia);
+    }
+
+    [Fact]
+    public void A_cloud_theme_only_in_the_saved_record_is_not_pinned_once_the_panel_has_reported_its_files()
     {
         var store = new InMemoryConfigStore();
         store.Update(s => s.Tryx.InstalledCloudIds = [12]);
-        var panel = new RecordingTransport { MediaListVersion = 1, AvailableCustomMediaFilenames = ["a.mp4"], AvailableMediaIds = new[] { "default_01", "default_02" } };
+        var panel = PanelWithFiles("default_01.mp4.h264_2240x1080");
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
+        hub.EnsureConnected();
+
+        Assert.False(hub.IsCloudInstalled(12));
+        Assert.True(hub.ApplyDeckSource("presets", "download_12"));
+        Assert.Equal(TryxRkProtocol.PresetMediaFile("default_01"), hub.State.CurrentMedia);
+        Assert.NotEqual(TryxRkProtocol.PresetMediaFile("download_12"), store.Load().Tryx.LastPresetMedia);
+
+        hub.SendHeartbeatTick();
+        Assert.Empty(store.Load().Tryx.InstalledCloudIds);
+    }
+
+    [Fact]
+    public void Before_any_file_report_the_saved_record_names_the_theme_with_the_usual_file()
+    {
+        var store = new InMemoryConfigStore();
+        store.Update(s => s.Tryx.InstalledCloudIds = [12]);
+        var panel = new RecordingTransport { AvailableMediaIds = new[] { "default_01" } };
         var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => panel, configStore: store);
         hub.EnsureConnected();
 
         Assert.True(hub.ApplyDeckSource("presets", "download_12"));
-        Assert.Equal(TryxRkProtocol.PresetMediaFile("download_12"), hub.State.CurrentMedia);
+        Assert.Equal("download_12.mp4.h264_2240x1080", hub.State.CurrentMedia);
+        hub.SendHeartbeatTick();
+        Assert.Equal([12], store.Load().Tryx.InstalledCloudIds);
+    }
 
+    [Fact]
+    public void Turning_the_screen_on_while_it_is_already_on_does_not_reselect_and_a_failed_select_is_reported()
+    {
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
         hub.SelectCustomMedia("a.mp4");
-        Assert.True(hub.ApplyDeckSource("presets", null));
-        Assert.Equal(TryxRkProtocol.PresetMediaFile("download_12"), hub.State.CurrentMedia);
+        panel.Writes.Clear();
+        Assert.True(hub.SetEnabled(true));
+        Assert.Single(panel.Writes);
 
-        Assert.True(hub.ApplyDeckSource("presets", "download_99"));
-        Assert.Equal(TryxRkProtocol.PresetMediaFile("download_12"), hub.State.CurrentMedia);
+        hub.SetEnabled(false);
+        panel.Writes.Clear();
+        panel.RefuseAfterWrites = 1;
+        Assert.False(hub.SetEnabled(true));
+    }
+
+    [Fact]
+    public void Turning_the_screen_on_does_not_select_a_clip_the_panel_no_longer_holds()
+    {
+        var (hub, panel) = ConnectedDeckHub("a.mp4");
+        hub.SelectCustomMedia("a.mp4");
+        hub.SetEnabled(false);
+        panel.AvailableCustomMediaFilenames = Array.Empty<string>();
+        panel.Writes.Clear();
+        Assert.True(hub.SetEnabled(true));
+        Assert.Single(panel.Writes);
+    }
+
+    [Fact]
+    public async Task Listing_settings_never_reconnects_and_a_switched_off_panel_is_not_listed_during_a_drop()
+    {
+        var transports = new List<RecordingTransport>();
+        var store = new InMemoryConfigStore();
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => { var t = new RecordingTransport(); transports.Add(t); return t; }, configStore: store);
+        hub.EnsureConnected();
+        var gate = EnabledGate(store);
+        var adapter = new Nexus.Service.Mcp.DeviceSettings.TryxPanoramaSettingsAdapter(
+            new Nexus.Service.Mcp.DeviceSettings.TryxHubSettingsPort(hub, store, gate));
+
+        transports[0].IsOpen = false;
+        Assert.Single(adapter.Describe());
+        Assert.Single(transports);
+
+        gate.SetEnabled("tryx", false);
+        Assert.Empty(adapter.Describe());
+        await Task.CompletedTask;
     }
 
     [Fact]
