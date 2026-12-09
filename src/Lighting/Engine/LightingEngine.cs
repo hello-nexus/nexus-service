@@ -726,10 +726,6 @@ public sealed partial class LightingEngine : IDisposable
                     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
                 ServiceLog.Info($"[lighting-engine] SetEffect {effect.Name}: started loop {generation}{(startedBehind ? " behind a loop still exiting" : string.Empty)}");
             }
-            else
-            {
-                ServiceLog.Info($"[lighting-engine] SetEffect {effect.Name}: reused live loop {_loopGeneration}");
-            }
         }
         // Handler may start/stop an audio-capture subprocess; must not run under the engine lock.
         OnEffectChanged?.Invoke();

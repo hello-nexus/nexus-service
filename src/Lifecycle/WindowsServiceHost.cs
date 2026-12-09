@@ -251,10 +251,10 @@ internal static class WindowsServiceHost
     private static void HandleSessionChange(uint eventType, int session, string why, bool fromPoll)
     {
         Nexus.Service.Platform.ServiceLog.Info($"[session] {why}");
-        // The sign-in screen reads as locked but nobody locked it, so a poll never feeds the tracker without a user at the console.
+        // The sign-in screen reads as locked but nobody locked it, so an inferred event or a console connect never feeds the tracker without a user at the console.
         try
         {
-            if (!fromPoll || Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser() is not null)
+            if ((!fromPoll && eventType != ConsoleLockTracker.ConsoleConnect) || Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser() is not null)
             {
                 s_consoleLock.OnSessionEvent(eventType, session);
             }

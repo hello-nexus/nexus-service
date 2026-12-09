@@ -122,6 +122,18 @@ public sealed class ConsoleSessionWatcherTests
     }
 
     [Fact]
+    public void UnrelatedEventAfterASilentConsoleMoveStillAppliesTheNewConsole()
+    {
+        using var rig = new Rig();
+        rig.Console = 2;
+        rig.Watcher.OnWtsEvent(ConsoleLockTracker.SessionLogon, 5);
+        Assert.Equal(1, rig.Switches);
+        Assert.Equal(new[] { "WTS event: console changed", "WTS event 5 for session 5" }, rig.Reasons);
+        rig.Watcher.Poll();
+        Assert.Equal(2, rig.HandlerCalls);
+    }
+
+    [Fact]
     public void DisposedWatcherDoesNoWork()
     {
         var rig = new Rig();
@@ -133,16 +145,13 @@ public sealed class ConsoleSessionWatcherTests
     }
 
     [Fact]
-    public async Task StartedTimerPollsOnItsOwn()
+    public void StartedTimerPollsOnItsOwn()
     {
-        var rig = new Rig();
+        using var rig = new Rig();
         rig.Watcher.Start(TimeSpan.FromMilliseconds(10));
         rig.Console = 2;
-        for (var i = 0; i < 200 && rig.Switches == 0; i++)
-        {
-            await Task.Delay(10);
-        }
+        // The timer is the thing under test, so the wait is bounded only to fail a dead timer; a loaded box may run it late.
+        Assert.True(SpinWait.SpinUntil(() => rig.Switches > 0, TimeSpan.FromSeconds(30)));
         Assert.Equal(1, rig.Switches);
-        rig.Watcher.Dispose();
     }
 }

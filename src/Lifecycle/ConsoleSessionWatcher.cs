@@ -67,7 +67,14 @@ internal sealed class ConsoleSessionWatcher : IDisposable
             {
                 return;
             }
-            Record();
+            var previousConsole = _lastConsole;
+            var console = _consoleSession();
+            Record(console, _consoleLocked());
+            // A console that moved without its own event (restart sign-on) would otherwise be recorded here and never applied.
+            if (console >= 0 && console != previousConsole && eventType != ConsoleLockTracker.ConsoleConnect)
+            {
+                _handle(ConsoleLockTracker.ConsoleConnect, console, "WTS event: console changed", true);
+            }
             _handle(eventType, sessionId, $"WTS event {eventType} for session {sessionId}", false);
         }
     }
