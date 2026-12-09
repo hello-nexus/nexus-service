@@ -362,8 +362,17 @@ public sealed class DiagnosticsHealthModel
             return;
         }
 
+        // A Storage Space whose member disks are listed is assessed through
+        // those members, so the space itself adds no component of its own.
+        var spacesWithMembers = StorageSpaceLayout.SpacesWithMembers(smart.Drives);
+
         foreach (var drive in smart.Drives)
         {
+            if (spacesWithMembers.Contains(drive.Id))
+            {
+                continue;
+            }
+
             var reasons = drive.DetailedReasons
                 .Select(r => new HealthComponentReason(r.Code, MapReasonSeverity(r.Severity), r.Summary, r.Detail, r.Params))
                 .ToList();

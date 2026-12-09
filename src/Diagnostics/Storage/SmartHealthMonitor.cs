@@ -306,6 +306,15 @@ public sealed class SmartHealthMonitor : ISmartHealthSource
             {
                 if (WarnOnce(member.Path))
                     ServiceLog.Warn($"[smart] failed reading storage space member {member.Path}: {failed.GetBaseException().Message}");
+                // Kept listed as unknown, so the member stays visible with an unmeasured reason.
+                drives.Add(new SmartDriveInfo
+                {
+                    Id = member.Last?.Id ?? $"storage:{member.Path}",
+                    Name = member.Last?.Name ?? member.Path,
+                    Bus = "other",
+                    Status = "unknown",
+                    MemberOf = u.SpaceId,
+                });
                 continue;
             }
             member.Last = read.Result;

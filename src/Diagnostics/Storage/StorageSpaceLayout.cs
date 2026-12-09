@@ -44,4 +44,8 @@ public static class StorageSpaceLayout
         }
         return unlisted;
     }
+
+    /// <summary>Ids of the spaces whose members are listed; such a space is assessed through its members.</summary>
+    public static HashSet<string> SpacesWithMembers(IEnumerable<SmartDriveInfo> drives) =>
+        drives.Where(d => d.MemberOf is not null).Select(d => d.MemberOf!).ToHashSet(System.StringComparer.Ordinal);
 }
