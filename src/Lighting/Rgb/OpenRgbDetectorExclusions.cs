@@ -188,21 +188,24 @@ public static class OpenRgbDetectorExclusions
             }
         }
 
-        // A sibling back in control needs its detector on, so the detector-wide exclusions left beside it become
-        // per-device ones; without a location the device is detected again and a later pass releases it by location.
+        // A device back in control needs its detector on: the detector-wide exclusions left beside it turn per-device.
+        // One indistinguishable from a device coming back, or without a location, keeps no location and is not released.
         var reopened = new HashSet<string>(StringComparer.Ordinal);
+        var returning = new HashSet<string>(StringComparer.Ordinal);
         foreach (var key in delta.Remove)
         {
-            if (exclusions.TryGetValue(key, out var gone) && !gone.PerDevice && !string.IsNullOrEmpty(gone.DetectorName))
+            if (exclusions.TryGetValue(key, out var gone) && DetectorOf(gone) is { Length: > 0 } detector)
             {
-                reopened.Add(gone.DetectorName);
+                reopened.Add(detector);
+                returning.Add(ReleaseKey(gone.Location, gone.DeviceName, gone.Serial));
             }
         }
         foreach (var kv in exclusions)
         {
             if (!kv.Value.PerDevice && reopened.Contains(kv.Value.DetectorName) && !delta.Remove.Contains(kv.Key))
             {
-                delta.Add.Add(new KeyValuePair<string, OpenRgbDetectorExclusion>(kv.Key, WithScope(kv.Value, perDevice: true, location: kv.Value.Location)));
+                var location = returning.Contains(ReleaseKey(kv.Value.Location, kv.Value.DeviceName, kv.Value.Serial)) ? "" : kv.Value.Location;
+                delta.Add.Add(new KeyValuePair<string, OpenRgbDetectorExclusion>(kv.Key, Rescoped(kv.Value, perDeviceDetector: kv.Value.DetectorName, location)));
             }
         }
 
@@ -250,6 +253,14 @@ public static class OpenRgbDetectorExclusions
             }
 
             var detectorName = group.Key;
+            // Devices of this detector already released alone are undetected, so they join the detector-wide exclusion here.
+            foreach (var kv in exclusions)
+            {
+                if (kv.Value.ReleasedFromDetector == detectorName && !delta.Remove.Contains(kv.Key) && !group.Value.Exists(d => d.StableId == kv.Key))
+                {
+                    delta.Add.Add(new KeyValuePair<string, OpenRgbDetectorExclusion>(kv.Key, Rescoped(kv.Value, perDeviceDetector: "", kv.Value.Location)));
+                }
+            }
             foreach (var d in group.Value)
             {
                 var baseId = d.StableId;
@@ -295,8 +306,8 @@ public static class OpenRgbDetectorExclusions
     }
 
     /// <summary>
-    /// Releases each fully uncontrolled device of a detector that keeps other devices in control, by its location.
-    /// A location shared with another live device is skipped: the daemon would release both.
+    /// Releases each fully uncontrolled device of a detector that keeps other devices in control, by its location, name
+    /// and serial. A device another live device matches on all three is skipped: the daemon would release both.
     /// </summary>
     private static void AddPerDevice(string detectorName, List<RgbDevice> group, IReadOnlyList<RgbDevice> devices, NexusSettings settings,
         Dictionary<string, OpenRgbDetectorExclusion> exclusions, Delta delta)
@@ -311,7 +322,7 @@ public static class OpenRgbDetectorExclusions
             var shared = false;
             foreach (var other in devices)
             {
-                if (!ReferenceEquals(other, d) && other.Location == d.Location)
+                if (!ReferenceEquals(other, d) && other.Location == d.Location && other.Name == d.Name && other.Serial == d.Serial)
                 {
                     shared = true;
                     break;
@@ -321,13 +332,14 @@ public static class OpenRgbDetectorExclusions
             {
                 continue;
             }
-            if (exclusions.TryGetValue(d.StableId, out var existing) && existing.PerDevice && existing.Location == d.Location)
+            if (exclusions.TryGetValue(d.StableId, out var existing) && existing.PerDevice
+                && existing.Location == d.Location && existing.DeviceName == d.Name && existing.Serial == d.Serial)
             {
                 continue;
             }
             delta.Add.Add(new KeyValuePair<string, OpenRgbDetectorExclusion>(d.StableId, new OpenRgbDetectorExclusion
             {
-                DetectorName = detectorName,
+                ReleasedFromDetector = detectorName,
                 DeviceName = d.Name,
                 Vendor = d.Vendor,
                 Serial = d.Serial,
@@ -335,7 +347,6 @@ public static class OpenRgbDetectorExclusions
                 LedCount = d.LedCount,
                 Type = d.Type,
                 Zones = OpenRgbZoneSupport.IsSplitMotherboard(d) ? SnapshotZones(d) : null,
-                PerDevice = true,
             }));
             if (!settings.Devices.UncontrolledLightingDevices.Contains(d.StableId))
             {
@@ -344,10 +355,16 @@ public static class OpenRgbDetectorExclusions
         }
     }
 
-    private static OpenRgbDetectorExclusion WithScope(OpenRgbDetectorExclusion e, bool perDevice, string location) => new()
+    private static string DetectorOf(OpenRgbDetectorExclusion e) => e.PerDevice ? e.ReleasedFromDetector : e.DetectorName;
+
+    private static string ReleaseKey(string location, string name, string serial) => $"{location}\n{name}\n{serial}";
+
+    /// <summary>A copy that is per-device for <paramref name="perDeviceDetector"/>, or detector-wide when it is empty.</summary>
+    private static OpenRgbDetectorExclusion Rescoped(OpenRgbDetectorExclusion e, string perDeviceDetector, string location) => new()
     {
         ExtensionData = e.ExtensionData,
-        DetectorName = e.DetectorName,
+        DetectorName = perDeviceDetector.Length > 0 ? "" : DetectorOf(e),
+        ReleasedFromDetector = perDeviceDetector,
         DeviceName = e.DeviceName,
         Vendor = e.Vendor,
         Serial = e.Serial,
@@ -355,20 +372,20 @@ public static class OpenRgbDetectorExclusions
         LedCount = e.LedCount,
         Type = e.Type,
         Zones = e.Zones,
-        PerDevice = perDevice,
     };
 
-    /// <summary>Locations the daemon releases device by device, from <see cref="OpenRgbDetectorExclusion.PerDevice"/> exclusions.</summary>
-    public static List<string> ReleasedLocations(NexusSettings settings)
+    /// <summary>The devices the daemon releases one by one (<c>Detectors.released_devices</c>): every per-device exclusion with a location.</summary>
+    public static List<(string Location, string Name, string Serial)> ReleasedDevices(NexusSettings settings)
     {
-        var locations = new List<string>();
+        var devices = new List<(string Location, string Name, string Serial)>();
         foreach (var e in settings.Devices.OpenRgbDetectorExclusions.Values)
         {
-            if (e.PerDevice && !string.IsNullOrEmpty(e.Location) && !locations.Contains(e.Location))
+            var device = (e.Location, e.DeviceName, e.Serial);
+            if (e.PerDevice && e.Location.Length > 0 && !devices.Contains(device))
             {
-                locations.Add(e.Location);
+                devices.Add(device);
             }
         }
-        return locations;
+        return devices;
     }
 }

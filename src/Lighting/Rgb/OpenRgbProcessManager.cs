@@ -312,16 +312,16 @@ public sealed class OpenRgbProcessManager : IDisposable
         }
     }
 
-    /// <summary>Locations of the devices released from control one by one (<see cref="Nexus.Service.Persistence.OpenRgbDetectorExclusion.PerDevice"/>); null when settings could not be read, which leaves the on-disk list as it is.</summary>
-    private System.Collections.Generic.IReadOnlyCollection<string>? ResolveReleasedLocations()
+    /// <summary>The devices released from control one by one (<see cref="Nexus.Service.Persistence.OpenRgbDetectorExclusion.PerDevice"/>); null when settings could not be read, which leaves the on-disk list as it is.</summary>
+    private System.Collections.Generic.IReadOnlyCollection<(string Location, string Name, string Serial)>? ResolveReleasedDevices()
     {
         if (_store is null)
         {
-            return Array.Empty<string>();
+            return Array.Empty<(string, string, string)>();
         }
         try
         {
-            return OpenRgbDetectorExclusions.ReleasedLocations(_store.Load());
+            return OpenRgbDetectorExclusions.ReleasedDevices(_store.Load());
         }
         catch
         {
@@ -338,7 +338,7 @@ public sealed class OpenRgbProcessManager : IDisposable
     {
         var configDir = ResolveConfigDir();
         var native = ResolveNativeDisabledDetectors();
-        EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedLocations: ResolveReleasedLocations());
+        EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
         Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
         try
         {
@@ -365,12 +365,12 @@ public sealed class OpenRgbProcessManager : IDisposable
     /// <param name="nativeDisabledDetectors">Detectors held off for an enabled native driver; null holds every native-claimed detector. A claimed detector outside it and outside the other lists is returned to OpenRGB's default by dropping its entry.</param>
     /// <param name="busDisabledDetectors">Detectors held off because their shared bus is toggled off (<see cref="SmbusDramDetectors"/>). Tracked in the service-owned <c>Detectors.bus_disabled</c> array with the same drop-to-re-enable rule as user exclusions.</param>
     /// <param name="linux">Overrides the OS check, for tests.</param>
-    /// <param name="releasedLocations">Written as <c>Detectors.released_locations</c>, the controller locations the daemon deletes as they register so each hands its device back; null leaves the array as it is.</param>
+    /// <param name="releasedDevices">Written as <c>Detectors.released_devices</c>: the daemon deletes a controller matching one on location, name and serial as it registers, so it hands its device back; null leaves the array as it is.</param>
     internal static void EnsureDetectorOverrides(string configDir, System.Collections.Generic.IReadOnlyCollection<string>? placeholderOnlyDetectors,
         System.Collections.Generic.IReadOnlyCollection<string>? busDisabledDetectors = null,
         System.Collections.Generic.IReadOnlyCollection<string>? nativeDisabledDetectors = null,
         bool? linux = null,
-        System.Collections.Generic.IReadOnlyCollection<string>? releasedLocations = null)
+        System.Collections.Generic.IReadOnlyCollection<(string Location, string Name, string Serial)>? releasedDevices = null)
     {
         var onLinux = linux ?? OperatingSystem.IsLinux();
         try
@@ -532,27 +532,21 @@ public sealed class OpenRgbProcessManager : IDisposable
                 }
             }
 
-            if (releasedLocations is not null)
+            if (releasedDevices is not null)
             {
-                var previous = new System.Collections.Generic.List<string>();
-                if (detectors["released_locations"] is System.Text.Json.Nodes.JsonArray prevArr)
+                var arr = new System.Text.Json.Nodes.JsonArray();
+                foreach (var (location, name, serial) in releasedDevices)
                 {
-                    foreach (var node in prevArr)
+                    arr.Add((System.Text.Json.Nodes.JsonNode)new System.Text.Json.Nodes.JsonObject
                     {
-                        if (node is System.Text.Json.Nodes.JsonValue pv && pv.TryGetValue<string>(out var s) && !string.IsNullOrEmpty(s))
-                        {
-                            previous.Add(s);
-                        }
-                    }
+                        ["location"] = location,
+                        ["name"] = name,
+                        ["serial"] = serial,
+                    });
                 }
-                if (!new System.Collections.Generic.HashSet<string>(releasedLocations, StringComparer.Ordinal).SetEquals(previous))
+                if (detectors["released_devices"]?.ToJsonString() != arr.ToJsonString())
                 {
-                    var arr = new System.Text.Json.Nodes.JsonArray();
-                    foreach (var location in releasedLocations)
-                    {
-                        arr.Add((System.Text.Json.Nodes.JsonNode?)System.Text.Json.Nodes.JsonValue.Create(location));
-                    }
-                    detectors["released_locations"] = arr;
+                    detectors["released_devices"] = arr;
                     changed = true;
                 }
             }
@@ -560,7 +554,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             if (changed)
             {
                 File.WriteAllText(path, root.ToJsonString());
-                ServiceLog.Info($"[openrgb-proc] detector overrides written ({nativeDisabled.Count} native-driven, {(placeholderOnlyDetectors is null ? "unchanged" : placeholderOnlyDetectors.Count.ToString())} placeholder-only, {(busDisabledDetectors is null ? "unchanged" : busDisabledDetectors.Count.ToString())} bus-disabled, {(releasedLocations is null ? "unchanged" : releasedLocations.Count.ToString())} released) in {path}");
+                ServiceLog.Info($"[openrgb-proc] detector overrides written ({nativeDisabled.Count} native-driven, {(placeholderOnlyDetectors is null ? "unchanged" : placeholderOnlyDetectors.Count.ToString())} placeholder-only, {(busDisabledDetectors is null ? "unchanged" : busDisabledDetectors.Count.ToString())} bus-disabled, {(releasedDevices is null ? "unchanged" : releasedDevices.Count.ToString())} released) in {path}");
             }
         }
         catch (Exception ex)
@@ -705,7 +699,7 @@ public sealed class OpenRgbProcessManager : IDisposable
             // or the user excluded. Re-asserted on every (re)launch so a
             // supervisor restart can't run an instance that re-grabs them.
             var native = ResolveNativeDisabledDetectors();
-            EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedLocations: ResolveReleasedLocations());
+            EnsureDetectorOverrides(configDir, ResolvePlaceholderDetectors(), ResolveBusDisabledDetectors(), native, releasedDevices: ResolveReleasedDevices());
             Volatile.Write(ref _appliedNativeSignature, SignatureOf(native));
 
             // Registrations for hardware no detector can match on its own (QMK

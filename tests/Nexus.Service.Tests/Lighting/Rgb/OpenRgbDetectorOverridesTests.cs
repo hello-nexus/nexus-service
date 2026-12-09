@@ -56,17 +56,18 @@ public class OpenRgbDetectorOverridesTests : IDisposable
     }
 
     [Fact]
-    public void Released_locations_are_written_replaced_and_left_alone_when_unknown()
+    public void Released_devices_are_written_replaced_and_left_alone_when_unknown()
     {
-        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), releasedLocations: new[] { "HID: a" });
-        Assert.Equal(new[] { "HID: a" }, ((JsonArray)ReadConfig()["Detectors"]!["released_locations"]!).Select(n => n!.GetValue<string>()));
+        static string Released(JsonObject root) => root["Detectors"]!["released_devices"]!.ToJsonString();
+
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), releasedDevices: new[] { ("HID: a", "Mouse", "S1") });
+        Assert.Equal("[{\"location\":\"HID: a\",\"name\":\"Mouse\",\"serial\":\"S1\"}]", Released(ReadConfig()));
 
         OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>());
-        Assert.Equal(new[] { "HID: a" }, ((JsonArray)ReadConfig()["Detectors"]!["released_locations"]!).Select(n => n!.GetValue<string>()));
+        Assert.Equal("[{\"location\":\"HID: a\",\"name\":\"Mouse\",\"serial\":\"S1\"}]", Released(ReadConfig()));
 
-        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), releasedLocations: Array.Empty<string>());
-        Assert.Empty((JsonArray)ReadConfig()["Detectors"]!["released_locations"]!);
-        Assert.True(DetectorEnabled(ReadConfig(), "Corsair K70 RGB") || ReadConfig()["Detectors"]!["detectors"]!["Corsair K70 RGB"] is null);
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), releasedDevices: Array.Empty<(string, string, string)>());
+        Assert.Equal("[]", Released(ReadConfig()));
     }
 
     [Fact]

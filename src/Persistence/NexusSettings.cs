@@ -2195,8 +2195,10 @@ public sealed class OpenRgbDetectorExclusion
     public uint Type { get; set; }
     /// <summary>Zones at exclusion time, so a split motherboard keeps one card per header while undetected. Null on snapshots taken without them, which render as one card.</summary>
     public List<OpenRgbExcludedZone>? Zones { get; set; }
-    /// <summary>Released alone by <see cref="Location"/> while other devices of its detector stay in control; the detector stays enabled.</summary>
-    public bool PerDevice { get; set; }
+    /// <summary>Detector of a device released alone (by location, name and serial) while other devices of its detector stay in control; <see cref="DetectorName"/> is then empty, so no version disables the detector for it.</summary>
+    public string ReleasedFromDetector { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PerDevice => ReleasedFromDetector.Length > 0;
 }
 
 /// <summary>One zone of a detector-excluded device's snapshot.</summary>
