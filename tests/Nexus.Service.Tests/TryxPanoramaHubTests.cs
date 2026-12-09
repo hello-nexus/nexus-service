@@ -1161,6 +1161,35 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void After_a_reconnect_a_report_that_lacks_a_theme_installed_earlier_drops_it_and_the_wait_keeps_it()
+    {
+        var store = new InMemoryConfigStore();
+        var first = PanelWithFiles("default_01.mp4.h264_2240x1080");
+        first.MediaListVersion = 5;
+        var second = new RecordingTransport { AvailableMediaIds = new[] { "default_01" } };
+        var next = new Queue<RecordingTransport>([first, second]);
+        var hub = BuildHub(discovery: new StubDiscovery(), transportFactory: _ => next.Dequeue(), configStore: store);
+        hub.EnsureConnected();
+        store.Update(s => s.Tryx.InstalledCloudIds = [12]);
+        hub.RecordInstalledThisRun(12, "download_12.mp4.h264_2240x1080");
+        Assert.True(hub.IsCloudInstalled(12));
+
+        hub.Disconnect();
+        hub.EnsureConnected();
+
+        // Waiting on the new connection's first report: the saved record still holds the theme, and the prune leaves it.
+        Assert.True(hub.IsCloudInstalled(12));
+        hub.SendHeartbeatTick();
+        Assert.Equal([12], store.Load().Tryx.InstalledCloudIds);
+
+        second.AvailableMediaFilenames = ["default_01.mp4.h264_2240x1080"];
+        second.MediaListVersion = 1;
+        Assert.False(hub.IsCloudInstalled(12));
+        hub.SendHeartbeatTick();
+        Assert.Empty(store.Load().Tryx.InstalledCloudIds);
+    }
+
+    [Fact]
     public void Before_any_file_report_the_saved_record_names_the_theme_with_the_usual_file()
     {
         var store = new InMemoryConfigStore();

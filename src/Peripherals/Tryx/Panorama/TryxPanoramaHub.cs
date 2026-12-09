@@ -983,6 +983,10 @@ public sealed class TryxPanoramaHub : IDisposable
                 {
                     var t = _transportFactory(port);
                     _transport = t;
+                    // File-list versions count from zero on every transport, so what was tracked against the old
+                    // one means nothing now; until this connection's first report the saved record covers installs.
+                    _installedThisRun.Clear();
+                    _prunedCloudListVersion = 0;
                     State.Serial = port.Serial;
                     State.AdbSerial = port.AdbSerial;
                     State.PortName = port.PortName;
