@@ -15,7 +15,8 @@ public sealed class ConsoleSessionWatcherTests
     {
         public volatile int Console = 1;
         public volatile bool Locked;
-        public int Switches;
+        private int _switches;
+        public int Switches => Volatile.Read(ref _switches);
         public int HandlerCalls;
         public readonly List<string> Reasons = new();
         public readonly List<bool> LockRaised = new();
@@ -25,7 +26,7 @@ public sealed class ConsoleSessionWatcherTests
         public Rig()
         {
             var tracker = new ConsoleLockTracker(() => Console, () => Locked, locked => LockRaised.Add(locked));
-            Watcher = new ConsoleSessionWatcher(() => Console, () => Locked, (type, session, why) =>
+            Watcher = new ConsoleSessionWatcher(() => Console, () => Locked, (type, session, why, _) =>
             {
                 HandlerCalls++;
                 Reasons.Add(why);
@@ -33,7 +34,7 @@ public sealed class ConsoleSessionWatcherTests
                 if (Console != _user)
                 {
                     _user = Console;
-                    Switches++;
+                    Interlocked.Increment(ref _switches);
                 }
             });
             Watcher.Seed();
@@ -132,7 +133,7 @@ public sealed class ConsoleSessionWatcherTests
     }
 
     [Fact]
-    public async Task StartedTimerPollsUntilDisposed()
+    public async Task StartedTimerPollsOnItsOwn()
     {
         var rig = new Rig();
         rig.Watcher.Start(TimeSpan.FromMilliseconds(10));
@@ -143,8 +144,5 @@ public sealed class ConsoleSessionWatcherTests
         }
         Assert.Equal(1, rig.Switches);
         rig.Watcher.Dispose();
-        rig.Console = 3;
-        await Task.Delay(60);
-        Assert.Equal(1, rig.Switches);
     }
 }

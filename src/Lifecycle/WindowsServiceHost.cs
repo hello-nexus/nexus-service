@@ -241,17 +241,24 @@ internal static class WindowsServiceHost
         catch { }
     }
 
-    // Shares one last-known console state between the WTS events and a 2 s poll that fires only on a difference.
+    // Shares one last-known console state between the WTS events and a poll that fires only on a difference.
     private static readonly ConsoleSessionWatcher s_watcher = new(
         () => Nexus.Service.Platform.ConsoleSessionLock.ActiveSessionId() ?? -1,
         Nexus.Service.Platform.ConsoleSessionLock.IsLocked,
         HandleSessionChange);
 
     // The one handler for a session event, whether Windows sent it or the poll inferred it.
-    private static void HandleSessionChange(uint eventType, int session, string why)
+    private static void HandleSessionChange(uint eventType, int session, string why, bool fromPoll)
     {
         Nexus.Service.Platform.ServiceLog.Info($"[session] {why}");
-        try { s_consoleLock.OnSessionEvent(eventType, session); }
+        // The sign-in screen reads as locked but nobody locked it, so a poll never feeds the tracker without a user at the console.
+        try
+        {
+            if (!fromPoll || Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser() is not null)
+            {
+                s_consoleLock.OnSessionEvent(eventType, session);
+            }
+        }
         catch { }
         try { LogConsoleState($"after {why}"); }
         catch { }
@@ -301,8 +308,8 @@ internal static class WindowsServiceHost
                 goto case SERVICE_CONTROL_STOP;
             case SERVICE_CONTROL_STOP:
                 ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
-                try { s_watcher.Dispose(); } catch { }
                 try { s_cts?.Cancel(); } catch { }
+                try { s_watcher.Dispose(); } catch { }
                 return NO_ERROR;
 
             case SERVICE_CONTROL_SESSIONCHANGE:

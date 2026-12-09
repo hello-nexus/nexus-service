@@ -15,17 +15,17 @@ internal sealed class ConsoleSessionWatcher : IDisposable
 {
     private readonly Func<int> _consoleSession;
     private readonly Func<bool?> _consoleLocked;
-    private readonly Action<uint, int, string> _handle;
+    private readonly Action<uint, int, string, bool> _handle;
     private readonly object _gate = new();
     private Timer? _timer;
-    private bool _disposed;
+    private volatile bool _disposed;
     private int _lastConsole = -1;
     private bool _lastLocked;
 
     /// <param name="consoleSession">Session at the physical console, negative when none.</param>
     /// <param name="consoleLocked">Lock state of that session, null when it cannot be read.</param>
-    /// <param name="handle">The WTS event handler: event type, session id, reason for the log line.</param>
-    public ConsoleSessionWatcher(Func<int> consoleSession, Func<bool?> consoleLocked, Action<uint, int, string> handle)
+    /// <param name="handle">The WTS event handler: event type, session id, reason for the log line, true when the poll inferred the event.</param>
+    public ConsoleSessionWatcher(Func<int> consoleSession, Func<bool?> consoleLocked, Action<uint, int, string, bool> handle)
     {
         _consoleSession = consoleSession;
         _consoleLocked = consoleLocked;
@@ -68,14 +68,19 @@ internal sealed class ConsoleSessionWatcher : IDisposable
                 return;
             }
             Record();
-            _handle(eventType, sessionId, $"WTS event {eventType} for session {sessionId}");
+            _handle(eventType, sessionId, $"WTS event {eventType} for session {sessionId}", false);
         }
     }
 
     /// <summary>One poll tick: runs the handler only when the console or its lock differs from the last known state.</summary>
     public void Poll()
     {
-        lock (_gate)
+        // A tick that finds the gate busy is skipped: the next one compares against whatever the holder recorded.
+        if (!Monitor.TryEnter(_gate))
+        {
+            return;
+        }
+        try
         {
             if (_disposed)
             {
@@ -88,26 +93,25 @@ internal sealed class ConsoleSessionWatcher : IDisposable
                 var previous = _lastConsole;
                 Record(console, locked);
                 _handle(console >= 0 ? ConsoleLockTracker.ConsoleConnect : ConsoleLockTracker.ConsoleDisconnect,
-                    console >= 0 ? console : previous, "poll: console changed");
+                    console >= 0 ? console : previous, "poll: console changed", true);
             }
             else if (locked is { } l && l != _lastLocked)
             {
                 Record(console, locked);
-                _handle(l ? ConsoleLockTracker.SessionLock : ConsoleLockTracker.SessionUnlock, console, "poll: lock changed");
+                _handle(l ? ConsoleLockTracker.SessionLock : ConsoleLockTracker.SessionUnlock, console, "poll: lock changed", true);
             }
+        }
+        finally
+        {
+            Monitor.Exit(_gate);
         }
     }
 
+    // Takes no gate: the SCM stop path must not wait on a poll in flight, which finds the flag and does nothing more.
     public void Dispose()
     {
-        Timer? timer;
-        lock (_gate)
-        {
-            _disposed = true;
-            timer = _timer;
-            _timer = null;
-        }
-        timer?.Dispose();
+        _disposed = true;
+        Interlocked.Exchange(ref _timer, null)?.Dispose();
     }
 
     private void Record() => Record(_consoleSession(), _consoleLocked());
