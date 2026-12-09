@@ -1108,13 +1108,35 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
-    public async Task A_priority_upload_passes_its_flag_to_the_hub_so_late_passes_ignore_the_air_budget()
+    public async Task A_recovery_upload_from_the_writer_lands_with_its_late_passes()
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
         var mac = Convert.ToHexString(FanMac);
-        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPriority = true };
+        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPriority = Slv3UploadPriority.Recovery };
         Assert.True(await writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53));
         Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
+    }
+
+    [Theory]
+    [InlineData(Slv3UploadPriority.Regular)]
+    [InlineData(Slv3UploadPriority.Recovery)]
+    public async Task An_upload_the_air_budget_did_not_admit_keeps_the_chain_window_and_is_not_a_failure(Slv3UploadPriority priority)
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPriority = priority, WindowFirstFrame = 900, UploadedWindowId = 7 };
+        st.Upload = writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53, maxQueueMs: 50);
+        Assert.False(await st.Upload);
+        Assert.Equal(Slv3Hub.WindowUploadResult.NotAdmitted, st.UploadResult);
+
+        writer.CollectUpload(mac, st);
+
+        Assert.Equal(900, st.WindowFirstFrame);
+        Assert.False(st.Failing);
+        Assert.Equal(0, st.DiagFailed);
+        Assert.Equal(priority == Slv3UploadPriority.Recovery, st.ForceResend);
+        Assert.Equal(priority == Slv3UploadPriority.Recovery ? long.MinValue : 7, st.UploadedWindowId);
     }
 
     [Fact]
@@ -2122,11 +2144,32 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
-    public void A_pending_rescue_keeps_priority_late_passes_when_it_starts_in_the_regular_slot()
+    public void A_pending_rescue_keeps_recovery_priority_when_it_starts_in_the_regular_slot()
     {
-        Assert.True(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling { Rescue = true }));
-        Assert.True(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling { ForcePriority = true }));
-        Assert.False(Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling()));
+        Assert.Equal(Slv3UploadPriority.Recovery, Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling { Rescue = true }));
+        Assert.Equal(Slv3UploadPriority.Recovery, Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling { ForcePriority = true }));
+        Assert.Equal(Slv3UploadPriority.Regular, Slv3LightingFrameWriter.RegularStartPriority(new Slv3LightingFrameWriter.ChainRolling()));
+    }
+
+    [Fact]
+    public void A_rescue_the_budget_did_not_admit_is_not_turned_into_a_forced_resend_and_leaves_the_rescue_cap()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        for (var i = 0; i < Slv3DeviceWatch.MaxRescuesWithoutEcho; i++)
+        {
+            hub.DeviceWatch.NoteRescueStart(mac, 2_000 + i, _ => { });
+        }
+        var st = new Slv3LightingFrameWriter.ChainRolling
+        {
+            UploadRescue = true, UploadPriority = Slv3UploadPriority.Recovery, UploadedWindowId = 7,
+            UploadResult = Slv3Hub.WindowUploadResult.NotAdmitted, Upload = Task.FromResult(false),
+        };
+        writer.CollectUpload(mac, st);
+        Assert.False(st.ForceResend);
+        Assert.False(st.UploadRescue);
+        Assert.Equal(7, st.UploadedWindowId);
+        Assert.True(hub.DeviceWatch.RescueAllowed(mac));
     }
 
     [Fact]

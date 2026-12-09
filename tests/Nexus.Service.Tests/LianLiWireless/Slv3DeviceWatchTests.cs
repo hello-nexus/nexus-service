@@ -497,6 +497,20 @@ public class Slv3DeviceWatchTests
     }
 
     [Fact]
+    public void A_rescue_the_budget_did_not_admit_is_taken_back_off_the_cap()
+    {
+        var log = new List<string>();
+        var watch = ShowingWindow(log);
+        for (var i = 0; i < Slv3DeviceWatch.MaxRescuesWithoutEcho; i++)
+        {
+            watch.NoteRescueStart(Mac, 2_000 + i, log.Add);
+        }
+        Assert.False(watch.RescueAllowed(Mac));
+        watch.NoteRescueNotAdmitted(Mac);
+        Assert.True(watch.RescueAllowed(Mac));
+    }
+
+    [Fact]
     public void Rescue_log_lines_are_rate_limited()
     {
         var log = new List<string>();

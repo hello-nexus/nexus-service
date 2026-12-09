@@ -3198,26 +3198,144 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public async Task A_priority_window_upload_gets_its_late_passes_when_the_air_budget_is_spent()
+    public async Task A_recovery_window_upload_waits_for_spent_air_instead_of_going_over_the_budget()
     {
-        var (hub, net, _, _, _, _) = CreateClockedHubCountingRxOpens();
+        var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
         Assert.True(hub.DriveTick());
         var frames = new byte[30 * 40 * 3];
         new Random(7).NextBytes(frames);
         var mac = Convert.ToHexString(FanMac);
+        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond - 10);
 
-        // The clock stands still, so the booked late passes pile up until one is skipped.
-        var skipped = false;
-        for (var i = 0; i < 60 && !skipped; i++)
+        var (peak, result) = await RunWithTickingClock(hub, clock, () => hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, priority: Slv3UploadPriority.Recovery));
+
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, result);
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond, $"air peaked at {peak}");
+        Assert.True(hub.TxBudget.TakeStats().RecoveryWaitMaxMs > 0);
+    }
+
+    [Fact]
+    public async Task Seven_chains_recovering_at_once_queue_for_the_air_and_all_land_within_the_budget()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        var macs = Enumerable.Range(0, 7).Select(i => Convert.FromHexString($"1122334455{0x60 + i:X2}")).ToArray();
+        foreach (var m in macs) net.Fans.Add(new SimulatedFan { Mac = m, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var frames = new byte[30 * 120 * 3];
+        new Random(7).NextBytes(frames);
+        tx.SentFrames.Clear();
+
+        var (peak, results) = await RunWithTickingClock(hub, clock, () => Task.WhenAll(macs.Select(m =>
+            Task.Run(() => hub.SendRgbWindowResultAsync(Convert.ToHexString(m), frames, 120, 30, 53, 100, priority: Slv3UploadPriority.Recovery)))));
+
+        Assert.All(results, r => Assert.Equal(Slv3Hub.WindowUploadResult.Sent, r));
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond, $"air peaked at {peak}");
+        var stats = hub.TxBudget.TakeStats();
+        Assert.True(stats.AirMax <= Slv3TxBudget.PayloadsPerSecond, $"budget saw {stats.AirMax}");
+        Assert.Equal(0, stats.TimedOut);
+        Assert.True(stats.QueuedMax > 1);
+        Assert.DoesNotContain(macs, m => hub.TxBudget.QueuedFor(Convert.ToHexString(m)));
+    }
+
+    [Fact]
+    public async Task A_recovery_upload_is_sent_before_a_regular_one_that_queued_first()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        net.Fans.Add(new SimulatedFan { Mac = SecondFanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var frames = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(frames);
+        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        tx.SentFrames.Clear();
+
+        var regular = Task.Run(() => hub.SendRgbWindowResultAsync(Convert.ToHexString(FanMac), frames, 40, 30, 53, 100));
+        await WaitUntil(() => hub.TxBudget.QueuedFor(Convert.ToHexString(FanMac)));
+        var recovery = Task.Run(() => hub.SendRgbWindowResultAsync(Convert.ToHexString(SecondFanMac), frames, 40, 30, 53, 100, priority: Slv3UploadPriority.Recovery));
+        await WaitUntil(() => hub.TxBudget.QueuedFor(Convert.ToHexString(SecondFanMac)));
+        Assert.Equal(0, hub.UploadsInFlight);
+
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await recovery);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await regular);
+        var firstHeader = tx.SentFrames.First(f => f.Length >= 12 && f[1] == 0 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync);
+        Assert.True(firstHeader.AsSpan(6, 6).SequenceEqual(SecondFanMac));
+    }
+
+    [Fact]
+    public async Task An_upload_not_admitted_by_its_deadline_sends_nothing_and_frees_the_queue()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var frames = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(frames);
+        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        tx.SentFrames.Clear();
+
+        Assert.Equal(Slv3Hub.WindowUploadResult.NotAdmitted, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, maxQueueMs: 100));
+        Assert.DoesNotContain(tx.SentFrames, f => f.Length >= 6 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync);
+        Assert.False(hub.TxBudget.QueuedFor(mac));
+        Assert.Equal(0, hub.UploadsInFlight);
+        Assert.Equal(1, hub.TxBudget.TakeStats().TimedOut);
+
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100));
+    }
+
+    [Fact]
+    public void A_live_frame_that_yields_to_uploads_is_held_while_the_air_is_spent_and_a_one_shot_frame_is_not()
+    {
+        var (hub, net, tx, _, _, _) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var leds = new RgbColor[40];
+        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        tx.SentFrames.Clear();
+
+        Assert.False(hub.SendRgbFrame(mac, leds, 100, 53, out _, yieldToUploads: true));
+        Assert.Empty(tx.SentFrames);
+        Assert.True(hub.SendRgbFrame(mac, leds, 100, 53, out _));
+        Assert.Equal(1, hub.TxBudget.TakeStats().FramesHeld);
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        for (var i = 0; i < 500 && !condition(); i++)
         {
-            Assert.True(await hub.SendRgbWindowAsync(mac, frames, 40, 30, 53, 100));
-            skipped = hub.TakeLatePassCounts(mac).Skipped > 0;
+            await Task.Delay(10);
         }
-        Assert.True(skipped);
+        Assert.True(condition());
+    }
 
-        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, await hub.SendRgbWindowResultAsync(mac, frames, 40, 30, 53, 100, priorityLatePasses: true));
-        Assert.Equal((1, 0), hub.TakeLatePassCounts(mac));
+    // The simulated clock runs 20 ms per 10 ms of real wait, so payloads age out of the budget's second while uploads queue.
+    private static async Task<(int Peak, T Result)> RunWithTickingClock<T>(Slv3Hub hub, ManualClock clock, Func<Task<T>> run)
+    {
+        using var stop = new CancellationTokenSource();
+        var ticker = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                await Task.Delay(10);
+                clock.AdvanceMs(20);
+            }
+        });
+        var peak = 0;
+        var sampler = Task.Run(async () =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                peak = Math.Max(peak, hub.RecentAirSends());
+                await Task.Delay(2);
+            }
+        });
+        var result = await run();
+        stop.Cancel();
+        await Task.WhenAll(ticker, sampler);
+        return (peak, result);
     }
 
     [Fact]

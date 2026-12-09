@@ -485,6 +485,18 @@ internal sealed class Slv3DeviceWatch
         }
     }
 
+    /// <summary>A rescue upload the TX budget did not admit sent nothing, so it is taken back off the cap.</summary>
+    internal void NoteRescueNotAdmitted(string mac)
+    {
+        lock (_gate)
+        {
+            if (_chains.TryGetValue(mac, out var c) && c.RescuesSinceEcho > 0)
+            {
+                c.RescuesSinceEcho--;
+            }
+        }
+    }
+
     /// <summary>The chain left the list; a stuck state ends with it.</summary>
     internal void Remove(string mac, long nowMs, Action<string> log)
     {
