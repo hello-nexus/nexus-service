@@ -68,6 +68,13 @@ public static class OsShutdownGuard
         }
     }
 
+    /// <summary>Removes the record when a Linux shutdown is cancelled. Never throws.</summary>
+    public static void Clear(string directory)
+    {
+        try { File.Delete(Path.Combine(directory, FileName)); }
+        catch { }
+    }
+
     public static OsShutdownRecord? Read(string directory)
     {
         try
