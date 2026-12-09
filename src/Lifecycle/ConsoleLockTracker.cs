@@ -12,6 +12,7 @@ namespace Nexus.Service.Lifecycle;
 internal sealed class ConsoleLockTracker
 {
     internal const uint ConsoleConnect = 0x1;
+    internal const uint ConsoleDisconnect = 0x2;
     internal const uint SessionLogon = 0x5;
     internal const uint SessionLock = 0x7;
     internal const uint SessionUnlock = 0x8;
@@ -29,6 +30,19 @@ internal sealed class ConsoleLockTracker
         _consoleSession = consoleSession;
         _consoleLocked = consoleLocked;
         _raise = raise;
+    }
+
+    /// <summary>
+    /// Reads the console's lock state once without waiting for an event. A service that starts after the
+    /// console was locked (restart sign-on locks the session before the service runs) is told nothing
+    /// about that lock. An unreadable state changes nothing.
+    /// </summary>
+    public void Seed()
+    {
+        if (_consoleLocked() is { } locked)
+        {
+            Apply(locked);
+        }
     }
 
     public void OnSessionEvent(uint eventType, int sessionId)

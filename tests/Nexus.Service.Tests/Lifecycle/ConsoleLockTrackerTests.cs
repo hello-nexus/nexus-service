@@ -140,4 +140,42 @@ public sealed class ConsoleLockTrackerTests
         rig.Event(ConsoleLockTracker.SessionLogon, 3);
         Assert.False(sleepSet.IsSleeping("titan", () => true));
     }
+
+    [Fact]
+    public void SeedRaisesALockThatPredatesTheService()
+    {
+        var rig = new Rig { ConsoleLocked = true };
+        rig.Tracker.Seed();
+        Assert.True(rig.Lcd.IsLocked);
+        Assert.Equal(new[] { true }, rig.Raised);
+    }
+
+    [Fact]
+    public void SeedOfAnUnlockedConsoleRaisesNothing()
+    {
+        var rig = new Rig();
+        rig.Tracker.Seed();
+        Assert.Empty(rig.Raised);
+    }
+
+    [Fact]
+    public void SeedWithAnUnreadableStateChangesNothing()
+    {
+        var rig = new Rig();
+        rig.Event(ConsoleLockTracker.SessionLock, 2);
+        rig.ConsoleLocked = null;
+        rig.Tracker.Seed();
+        Assert.True(rig.Lcd.IsLocked);
+    }
+
+    [Fact]
+    public void SeedFollowedByTheUnlockWakes()
+    {
+        var rig = new Rig { ConsoleLocked = true };
+        rig.Tracker.Seed();
+        rig.ConsoleLocked = false;
+        rig.Event(ConsoleLockTracker.SessionUnlock, 2);
+        Assert.False(rig.Lcd.IsLocked);
+        Assert.Equal(new[] { true, false }, rig.Raised);
+    }
 }

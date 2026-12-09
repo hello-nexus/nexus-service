@@ -221,6 +221,28 @@ internal static class WindowsServiceHost
         Nexus.Service.Platform.ConsoleSessionLock.IsLocked,
         locked => SessionLockChanged?.Invoke(locked));
 
+    /// <summary>
+    /// Reads the console lock state now and raises <see cref="SessionLockChanged"/> when it is locked. Called by
+    /// the subscriber right after it subscribes, because a lock that predates the subscription raises nothing.
+    /// </summary>
+    internal static void SeedConsoleLock()
+    {
+        try
+        {
+            s_consoleLock.Seed();
+            LogConsoleState("seed");
+        }
+        catch { }
+    }
+
+    private static void LogConsoleState(string why)
+    {
+        var console = Nexus.Service.Platform.ConsoleSessionLock.ActiveSessionId();
+        var locked = Nexus.Service.Platform.ConsoleSessionLock.IsLocked();
+        Nexus.Service.Platform.ServiceLog.Info(
+            $"[session] {why}: console session {(console is { } c ? c.ToString() : "none")}, locked={(locked is { } l ? l.ToString() : "unreadable")}");
+    }
+
     /// <summary>A user logged in. The GPU selection listens: the service starts
     /// before any session exists, and a card that needs one has nothing else to
     /// wake it.</summary>
@@ -260,6 +282,8 @@ internal static class WindowsServiceHost
                 catch { }
                 try { s_consoleLock.OnSessionEvent(dwEventType, eventSession); }
                 catch { }
+                try { LogConsoleState($"after WTS event {dwEventType} for session {eventSession}"); }
+                catch { }
                 if (dwEventType == ConsoleLockTracker.SessionLogon)
                 {
                     try { SessionLogon?.Invoke(); }
@@ -267,8 +291,11 @@ internal static class WindowsServiceHost
                     try { ConsoleSessionChanged?.Invoke(); }
                     catch { }
                 }
-                else if (dwEventType == ConsoleLockTracker.ConsoleConnect)
+                else if (dwEventType is ConsoleLockTracker.ConsoleConnect or ConsoleLockTracker.ConsoleDisconnect
+                    or ConsoleLockTracker.SessionLock or ConsoleLockTracker.SessionUnlock)
                 {
+                    // Any of these can move the console to a session whose user the profile and overlay follow;
+                    // the source reports a change only when the resolved account differs.
                     try { ConsoleSessionChanged?.Invoke(); }
                     catch { }
                 }

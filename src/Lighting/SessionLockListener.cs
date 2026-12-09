@@ -73,6 +73,7 @@ public sealed class SessionLockListener : IHostedService, IDisposable
 #if WINDOWS
         Nexus.Service.Lifecycle.WindowsServiceHost.SessionLockChanged += OnLockChanged;
         _subscribed = true;
+        Nexus.Service.Lifecycle.WindowsServiceHost.SeedConsoleLock();
 #endif
 #if MACOS
         StartMacObserver();
