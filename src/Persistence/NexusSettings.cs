@@ -1955,7 +1955,9 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
         OpenRgbMouseDpiStages ??= new();
         foreach (var key in new List<string>(OpenRgbMouseDpiStages.Keys))
         {
-            if (OpenRgbMouseDpiStages[key] is null)
+            var list = OpenRgbMouseDpiStages[key];
+            list?.RemoveAll(e => e is null || !Nexus.Service.Lighting.Rgb.DpiStage.TryParseColor(e.Color, out _, out _, out _));
+            if (list is null || list.Count == 0)
             {
                 OpenRgbMouseDpiStages.Remove(key);
             }

@@ -37,7 +37,17 @@ public sealed class MouseDpiStageService
     private readonly IOpenRgbDpiTransport _transport;
     private readonly SemaphoreSlim _gate = new(1, 1);
     // (connection generation, controller address) pairs already settled: pushed, unsupported or not needed.
-    private readonly HashSet<(int Generation, int Address)> _settled = new();
+    private readonly HashSet<(int Generation, int Address, string Id)> _settled = new();
+    private int _invalidated;
+
+    /// <summary>A push did not land (failed or cancelled); the worker should retry soon.</summary>
+    public event Action? RetryNeeded;
+
+    /// <summary>
+    /// The daemon's controllers may have been recreated (rescan, replug, new connection): every mouse is
+    /// pushed again on the next pass, since a new controller starts without stages.
+    /// </summary>
+    public void Invalidate() => Volatile.Write(ref _invalidated, 1);
 
     public MouseDpiStageService(Func<IReadOnlyList<RgbDevice>> devices, IConfigStore store, IOpenRgbDpiTransport transport)
     {
@@ -117,7 +127,7 @@ public sealed class MouseDpiStageService
                 s.Devices.OpenRgbMouseDpiStages[deviceId] = list;
             });
             var effective = stages ?? info.Defaults;
-            var key = (_transport.ConnectionGeneration, device.Address);
+            var key = (_transport.ConnectionGeneration, device.Address, device.StableId);
             var applied = false;
             try
             {
@@ -134,6 +144,7 @@ public sealed class MouseDpiStageService
                 else
                 {
                     _settled.Remove(key);
+                    RetryNeeded?.Invoke();
                 }
             }
             return new MouseDpiResult(MouseDpiOutcome.Ok, null, BuildState(deviceId, info, applied));
@@ -155,10 +166,14 @@ public sealed class MouseDpiStageService
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            if (Interlocked.Exchange(ref _invalidated, 0) != 0)
+            {
+                _settled.Clear();
+            }
             _settled.RemoveWhere(k => k.Generation != generation);
             foreach (var device in _devices())
             {
-                if (device.Type != MouseType || _settled.Contains((generation, device.Address)))
+                if (device.Type != MouseType || _settled.Contains((generation, device.Address, device.StableId)))
                 {
                     continue;
                 }
@@ -170,14 +185,14 @@ public sealed class MouseDpiStageService
                 }
                 if (infoResult.Outcome != OpenRgbDpiOutcome.Ok || infoResult.Info is not { Needed: true } info)
                 {
-                    _settled.Add((generation, device.Address));
+                    _settled.Add((generation, device.Address, device.StableId));
                     continue;
                 }
                 var stages = EffectiveStages(device.StableId, info);
                 var outcome = await _transport.SetDpiStagesAsync(device.Address, stages, ct).ConfigureAwait(false);
                 if (outcome == OpenRgbDpiOutcome.Ok)
                 {
-                    _settled.Add((generation, device.Address));
+                    _settled.Add((generation, device.Address, device.StableId));
                     ServiceLog.Info($"[dpi-stages] {device.Name}: {stages.Count} stage(s) pushed");
                 }
                 else
@@ -263,9 +278,9 @@ public sealed class MouseDpiStageService
 }
 
 /// <summary>
-/// Pushes stored DPI stages to the daemon when the device set changes. The bridge event does not fire for a
-/// daemon restart that yields the same device set, so a long safety pass also runs; a pass that left a mouse
-/// unpushed retries after a short delay.
+/// Pushes stored DPI stages to the daemon when the device set changes, the daemon reconnects or finishes a
+/// detection pass, or a push failed. A long safety pass also runs; a pass that left a mouse unpushed retries
+/// after a short delay.
 /// </summary>
 public sealed class MouseDpiStageWorker : BackgroundService
 {
@@ -284,6 +299,12 @@ public sealed class MouseDpiStageWorker : BackgroundService
 
     private void OnDeviceSetChanged()
     {
+        _service.Invalidate();
+        Signal();
+    }
+
+    private void Signal()
+    {
         try
         {
             _signal.Release();
@@ -296,6 +317,8 @@ public sealed class MouseDpiStageWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         _bridge.DeviceSetChanged += OnDeviceSetChanged;
+        _bridge.DaemonStateReset += OnDeviceSetChanged;
+        _service.RetryNeeded += Signal;
         try
         {
             var wait = RetryDelay;
@@ -324,6 +347,8 @@ public sealed class MouseDpiStageWorker : BackgroundService
         finally
         {
             _bridge.DeviceSetChanged -= OnDeviceSetChanged;
+            _bridge.DaemonStateReset -= OnDeviceSetChanged;
+            _service.RetryNeeded -= Signal;
         }
     }
 }

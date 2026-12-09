@@ -331,6 +331,55 @@ public class MouseDpiStageTests
     }
 
     [Fact]
+    public async Task An_invalidated_service_pushes_a_recreated_controller_again()
+    {
+        var (service, transport, _, _) = Make();
+        await service.SyncAsync(default);
+        await service.SyncAsync(default);
+        Assert.Single(transport.Sets);
+
+        service.Invalidate();
+        await service.SyncAsync(default);
+
+        Assert.Equal(2, transport.Sets.Count);
+    }
+
+    [Fact]
+    public async Task A_different_device_at_the_same_address_is_pushed()
+    {
+        var (service, transport, _, devices) = Make();
+        await service.SyncAsync(default);
+
+        devices[0] = Mouse(address: 3, serial: "OTHER");
+        await service.SyncAsync(default);
+
+        Assert.Equal(2, transport.Sets.Count);
+    }
+
+    [Fact]
+    public async Task A_failed_put_push_raises_the_retry_signal()
+    {
+        var (service, transport, _, _) = Make();
+        var raised = 0;
+        service.RetryNeeded += () => raised++;
+        transport.SetOutcome = OpenRgbDpiOutcome.Failed;
+
+        await service.SetAsync("openrgb-s-ABC", new[] { new DpiStage(800, 1, 2, 3) }, default);
+
+        Assert.Equal(1, raised);
+    }
+
+    [Fact]
+    public void Null_entries_and_bad_colors_inside_a_stored_list_are_dropped_on_load()
+    {
+        var json = "{\"devices\":{\"openRgbMouseDpiStages\":{\"a\":[null,{\"dpi\":800,\"color\":\"red\"}],\"b\":[null,{\"dpi\":900,\"color\":\"#ffffff\"}]}}}";
+        var settings = System.Text.Json.JsonSerializer.Deserialize(json, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings)!;
+
+        Assert.False(settings.Devices.OpenRgbMouseDpiStages.ContainsKey("a"));
+        Assert.Equal(900, Assert.Single(settings.Devices.OpenRgbMouseDpiStages["b"]).Dpi);
+    }
+
+    [Fact]
     public void Null_stage_collections_in_settings_are_normalized_on_load()
     {
         var json = "{\"devices\":{\"openRgbMouseDpiStages\":{\"a\":null,\"b\":[{\"dpi\":800,\"color\":\"#ffffff\"}]}}}";
