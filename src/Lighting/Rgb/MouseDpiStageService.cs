@@ -53,14 +53,25 @@ public sealed class MouseDpiStageService
         {
             return new MouseDpiResult(MouseDpiOutcome.NotFound, "device not found", null);
         }
-        var infoResult = await _transport.GetDpiInfoAsync(device.Address, ct).ConfigureAwait(false);
-        if (infoResult.Outcome == OpenRgbDpiOutcome.Ok && infoResult.Info is { } info)
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            return new MouseDpiResult(MouseDpiOutcome.Ok, null, BuildState(deviceId, info, applied: null));
+            var infoResult = await _transport.GetDpiInfoAsync(device.Address, ct).ConfigureAwait(false);
+            if (infoResult.Outcome == OpenRgbDpiOutcome.Ok && infoResult.Info is { } info)
+            {
+                return new MouseDpiResult(MouseDpiOutcome.Ok, null, BuildState(deviceId, info, applied: null));
+            }
+            // A mouse without host DPI is a normal answer for the UI: editable false, empty lists.
+            return infoResult.Outcome == OpenRgbDpiOutcome.Unsupported
+                ? new MouseDpiResult(MouseDpiOutcome.Ok, null, new MouseDpiState(
+                    new OpenRgbDpiInfo(false, false, 0, 0, 0, 0, -1, Array.Empty<DpiStage>(), Array.Empty<DpiStage>(), Array.Empty<DpiStage>()),
+                    Array.Empty<DpiStage>(), false, null))
+                : new MouseDpiResult(MouseDpiOutcome.NotConnected, "OpenRGB is not connected", null);
         }
-        return infoResult.Outcome == OpenRgbDpiOutcome.Unsupported
-            ? new MouseDpiResult(MouseDpiOutcome.NotEditable, "this device has no host DPI stages", null)
-            : new MouseDpiResult(MouseDpiOutcome.NotConnected, "OpenRGB is not connected", null);
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     /// <summary>Validates and stores <paramref name="stages"/> (null resets to the defaults), then pushes them.</summary>
@@ -106,15 +117,24 @@ public sealed class MouseDpiStageService
                 s.Devices.OpenRgbMouseDpiStages[deviceId] = list;
             });
             var effective = stages ?? info.Defaults;
-            var outcome = await _transport.SetDpiStagesAsync(device.Address, effective, ct).ConfigureAwait(false);
-            var applied = outcome == OpenRgbDpiOutcome.Ok;
-            if (applied)
+            var key = (_transport.ConnectionGeneration, device.Address);
+            var applied = false;
+            try
             {
-                _settled.Add((_transport.ConnectionGeneration, device.Address));
+                var outcome = await _transport.SetDpiStagesAsync(device.Address, effective, ct).ConfigureAwait(false);
+                applied = outcome == OpenRgbDpiOutcome.Ok;
             }
-            else
+            finally
             {
-                _settled.Remove((_transport.ConnectionGeneration, device.Address));
+                // Anything but a confirmed push (including a cancelled one) leaves the saved list for the worker to re-push.
+                if (applied)
+                {
+                    _settled.Add(key);
+                }
+                else
+                {
+                    _settled.Remove(key);
+                }
             }
             return new MouseDpiResult(MouseDpiOutcome.Ok, null, BuildState(deviceId, info, applied));
         }
@@ -128,8 +148,9 @@ public sealed class MouseDpiStageService
     /// Pushes the stored (else default) stages to every mouse that needs host stages and was not settled on
     /// this daemon connection. A transport failure leaves the mouse unsettled so the next pass retries.
     /// </summary>
-    public async Task SyncAsync(CancellationToken ct)
+    public async Task<bool> SyncAsync(CancellationToken ct)
     {
+        var pending = false;
         var generation = _transport.ConnectionGeneration;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
@@ -144,6 +165,7 @@ public sealed class MouseDpiStageService
                 var infoResult = await _transport.GetDpiInfoAsync(device.Address, ct).ConfigureAwait(false);
                 if (infoResult.Outcome is OpenRgbDpiOutcome.Failed or OpenRgbDpiOutcome.UnknownController)
                 {
+                    pending = true;
                     continue;
                 }
                 if (infoResult.Outcome != OpenRgbDpiOutcome.Ok || infoResult.Info is not { Needed: true } info)
@@ -158,7 +180,12 @@ public sealed class MouseDpiStageService
                     _settled.Add((generation, device.Address));
                     ServiceLog.Info($"[dpi-stages] {device.Name}: {stages.Count} stage(s) pushed");
                 }
+                else
+                {
+                    pending = true;
+                }
             }
+            return pending;
         }
         finally
         {
@@ -235,13 +262,19 @@ public sealed class MouseDpiStageService
     }
 }
 
-/// <summary>Pushes stored DPI stages to the daemon shortly after a mouse appears or the daemon restarts.</summary>
+/// <summary>
+/// Pushes stored DPI stages to the daemon when the device set changes. The bridge event does not fire for a
+/// daemon restart that yields the same device set, so a long safety pass also runs; a pass that left a mouse
+/// unpushed retries after a short delay.
+/// </summary>
 public sealed class MouseDpiStageWorker : BackgroundService
 {
-    internal static readonly TimeSpan Period = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(3);
+    internal static readonly TimeSpan SafetyInterval = TimeSpan.FromSeconds(30);
 
     private readonly MouseDpiStageService _service;
     private readonly RgbBridge _bridge;
+    private readonly SemaphoreSlim _signal = new(0, 1);
 
     public MouseDpiStageWorker(MouseDpiStageService service, RgbBridge bridge)
     {
@@ -249,26 +282,48 @@ public sealed class MouseDpiStageWorker : BackgroundService
         _bridge = bridge;
     }
 
+    private void OnDeviceSetChanged()
+    {
+        try
+        {
+            _signal.Release();
+        }
+        catch (SemaphoreFullException)
+        {
+        }
+    }
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        while (!stoppingToken.IsCancellationRequested)
+        _bridge.DeviceSetChanged += OnDeviceSetChanged;
+        try
         {
-            try
+            var wait = RetryDelay;
+            while (!stoppingToken.IsCancellationRequested)
             {
-                await Task.Delay(Period, stoppingToken).ConfigureAwait(false);
-                if (_bridge.IsActive && _bridge.IsConnected)
+                try
                 {
-                    await _service.SyncAsync(stoppingToken).ConfigureAwait(false);
+                    await _signal.WaitAsync(wait, stoppingToken).ConfigureAwait(false);
+                    wait = SafetyInterval;
+                    if (_bridge.IsActive && _bridge.IsConnected && await _service.SyncAsync(stoppingToken).ConfigureAwait(false))
+                    {
+                        wait = RetryDelay;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    wait = RetryDelay;
+                    ServiceLog.Warn($"[dpi-stages] sync failed: {ex.Message}");
                 }
             }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                ServiceLog.Warn($"[dpi-stages] sync failed: {ex.Message}");
-            }
+        }
+        finally
+        {
+            _bridge.DeviceSetChanged -= OnDeviceSetChanged;
         }
     }
 }

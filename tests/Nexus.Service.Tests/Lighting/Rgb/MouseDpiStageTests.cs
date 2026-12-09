@@ -21,6 +21,7 @@ public class MouseDpiStageTests
         public OpenRgbDpiOutcome SetOutcome { get; set; } = OpenRgbDpiOutcome.Ok;
         public List<(int Address, DpiStage[] Stages)> Sets { get; } = new();
         public int InfoCalls { get; private set; }
+        public bool ThrowOnSet { get; set; }
 
         public Task<OpenRgbDpiInfoResult> GetDpiInfoAsync(int address, CancellationToken ct = default)
         {
@@ -30,6 +31,10 @@ public class MouseDpiStageTests
 
         public Task<OpenRgbDpiOutcome> SetDpiStagesAsync(int address, IReadOnlyList<DpiStage> stages, CancellationToken ct = default)
         {
+            if (ThrowOnSet)
+            {
+                throw new OperationCanceledException();
+            }
             Sets.Add((address, stages.ToArray()));
             return Task.FromResult(SetOutcome);
         }
@@ -281,5 +286,57 @@ public class MouseDpiStageTests
         await service.SyncAsync(default);
 
         Assert.Equal(Defaults, Assert.Single(transport.Sets).Stages);
+    }
+
+    [Fact]
+    public async Task Get_on_a_mouse_without_host_dpi_is_ok_and_not_editable_while_put_is_refused()
+    {
+        var (service, transport, _, _) = Make();
+        transport.InfoResult = new OpenRgbDpiInfoResult(OpenRgbDpiOutcome.Unsupported, null);
+
+        var get = await service.GetAsync("openrgb-s-ABC", default);
+
+        Assert.Equal(MouseDpiOutcome.Ok, get.Outcome);
+        Assert.False(get.State!.Info.Needed);
+        Assert.Empty(get.State.Stages);
+        Assert.Empty(get.State.Info.Defaults);
+        Assert.Equal(MouseDpiOutcome.NotEditable, (await service.SetAsync("openrgb-s-ABC", Defaults, default)).Outcome);
+    }
+
+    [Fact]
+    public async Task A_cancelled_push_leaves_the_mouse_unsettled_so_the_worker_pushes_again()
+    {
+        var (service, transport, _, _) = Make();
+        await service.SyncAsync(default);
+        Assert.Single(transport.Sets);
+        transport.ThrowOnSet = true;
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => service.SetAsync("openrgb-s-ABC", new[] { new DpiStage(800, 1, 2, 3) }, default));
+        transport.ThrowOnSet = false;
+        var pending = await service.SyncAsync(default);
+
+        Assert.False(pending);
+        Assert.Equal(new DpiStage(800, 1, 2, 3), transport.Sets[^1].Stages[0]);
+    }
+
+    [Fact]
+    public async Task Sync_reports_a_mouse_it_could_not_push()
+    {
+        var (service, transport, _, _) = Make();
+        transport.SetOutcome = OpenRgbDpiOutcome.Failed;
+
+        Assert.True(await service.SyncAsync(default));
+        transport.SetOutcome = OpenRgbDpiOutcome.Ok;
+        Assert.False(await service.SyncAsync(default));
+    }
+
+    [Fact]
+    public void Null_stage_collections_in_settings_are_normalized_on_load()
+    {
+        var json = "{\"devices\":{\"openRgbMouseDpiStages\":{\"a\":null,\"b\":[{\"dpi\":800,\"color\":\"#ffffff\"}]}}}";
+        var settings = System.Text.Json.JsonSerializer.Deserialize(json, Nexus.Service.Serialization.PersistenceJsonContext.Default.NexusSettings)!;
+
+        Assert.False(settings.Devices.OpenRgbMouseDpiStages.ContainsKey("a"));
+        Assert.Single(settings.Devices.OpenRgbMouseDpiStages["b"]);
     }
 }

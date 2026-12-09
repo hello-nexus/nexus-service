@@ -1949,7 +1949,18 @@ public sealed class DevicesSettings : System.Text.Json.Serialization.IJsonOnDese
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "ledMapOverrides", "ledMapAspectRatios", "ledChains", "flexThermalAlert", "glacialLcdPaceScalePercent", "scheduleUnfollowed", "smartHubFirmwareControl", "undrivenLightingDevices");
+        OpenRgbMouseDpiStages ??= new();
+        foreach (var key in new List<string>(OpenRgbMouseDpiStages.Keys))
+        {
+            if (OpenRgbMouseDpiStages[key] is null)
+            {
+                OpenRgbMouseDpiStages.Remove(key);
+            }
+        }
+    }
 
     /// <summary>
     /// Hidden, no UI. Pacing of the Glacial LCD picture upload as a percent of the gaps copied
