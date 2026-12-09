@@ -2277,6 +2277,18 @@ public sealed partial class Slv3Hub : IDisposable
         return false;
     }
 
+    /// <summary>One-line receiver record of a chain for diagnostics: slot, channel, master, type, list flags, last reported idx and time since its last echo.</summary>
+    internal string DescribeChain(string macHex)
+    {
+        var (reported, sinceEchoMs) = DeviceWatch.Peek(macHex, _nowMs());
+        lock (_lock)
+        {
+            return TryGetRecordByKeyLocked(macHex, out var r)
+                ? $"rx={r.RxType} ch={r.Channel} master={Convert.ToHexString(r.MasterMac)} devType={r.DevType} flags={r.Flags:X} theme={r.WirelessThemeSwitch:X} rfVer={r.RfVersion} idx={reported} sinceEchoMs={sinceEchoMs}"
+                : $"not listed idx={reported} sinceEchoMs={sinceEchoMs}";
+        }
+    }
+
     private bool TryGetRecordByKeyLocked(string key, out Slv3DeviceRecord record)
     {
         if (_knownChains.TryGetValue(key, out var chain))

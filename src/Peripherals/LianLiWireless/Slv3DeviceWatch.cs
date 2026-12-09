@@ -246,6 +246,15 @@ internal sealed class Slv3DeviceWatch
         }
     }
 
+    /// <summary>The chain's last reported idx and ms since its last confirmed echo (-1 when none), without resetting any counter.</summary>
+    internal (string Reported, long SinceConfirmMs) Peek(string mac, long nowMs)
+    {
+        lock (_gate)
+        {
+            return _chains.TryGetValue(mac, out var c) ? (c.Reported, c.LastConfirmMs == 0 ? -1 : nowMs - c.LastConfirmMs) : ("", -1);
+        }
+    }
+
     /// <summary>Whether the chain still has a record; false once it left the device list or the link went down.</summary>
     internal bool Knows(string mac)
     {

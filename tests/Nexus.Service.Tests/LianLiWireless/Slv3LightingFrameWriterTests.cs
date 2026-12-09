@@ -1257,6 +1257,89 @@ public class Slv3LightingFrameWriterTests
         Assert.True(st.RecoverySentMs > 0);
     }
 
+    private static void CollectRecovery(Slv3LightingFrameWriter writer, Slv3LightingFrameWriter.ChainRolling st, string mac, Slv3Hub.WindowUploadResult result)
+    {
+        st.UploadPriority = Slv3UploadPriority.Recovery;
+        st.UploadResult = result;
+        st.UploadStretch = 1;
+        st.UploadFrames = Slv3LightingFrameWriter.WindowFrames;
+        st.UploadDivisor = 1;
+        st.Upload = Task.FromResult(result == Slv3Hub.WindowUploadResult.Sent);
+        writer.CollectUpload(mac, st);
+        st.ForceResend = false;
+        st.ForcePriority = false;
+    }
+
+    [Theory]
+    [InlineData(1, 3_000)]
+    [InlineData(3, 3_000)]
+    [InlineData(4, 4_000)]
+    [InlineData(5, 8_000)]
+    [InlineData(6, 16_000)]
+    [InlineData(7, 30_000)]
+    [InlineData(40, 30_000)]
+    public void The_recovery_interval_ladder_is_three_at_base_then_four_eight_sixteen_and_thirty_seconds(int sent, double expectedMs)
+    {
+        Assert.Equal(expectedMs, Slv3LightingFrameWriter.RecoveryIntervalMs(sent));
+    }
+
+    [Fact]
+    public void Unechoed_sent_windows_back_the_next_re_arm_off_along_the_ladder_and_not_admitted_does_not_advance_it()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var sent = 1; sent <= 8; sent++)
+        {
+            CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.NotAdmitted);
+            Assert.Equal(sent - 1, st.RecoverySent);
+            CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+            Assert.Equal(sent, st.RecoverySent);
+
+            var interval = Slv3LightingFrameWriter.RecoveryIntervalMs(sent);
+            writer.TickRecovery(mac, st, st.RecoverySentMs + interval - 1);
+            Assert.False(st.ForceResend);
+            writer.TickRecovery(mac, st, st.RecoverySentMs + interval);
+            Assert.True(st.ForceResend);
+        }
+    }
+
+    [Fact]
+    public void A_window_slot_echo_ends_recovery_and_the_next_revert_starts_the_ladder_over_while_a_live_report_does_not()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 0; i < 5; i++) CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        Assert.Equal(5, st.RecoverySent);
+
+        hub.DeviceWatch.NoteSent(mac, "0208080B", 20_000, NoLog, live: true);
+        hub.DeviceWatch.NoteReported(mac, "0208080B", 20_100, NoLog);
+        writer.TickRecovery(mac, st, 20_100);
+        Assert.True(st.Recovering);
+        Assert.Equal(5, st.RecoverySent);
+
+        hub.DeviceWatch.NoteSent(mac, "02080C01", 20_200, NoLog);
+        hub.DeviceWatch.NoteReported(mac, "02080C01", 20_400, NoLog);
+        writer.TickRecovery(mac, st, 20_400);
+        Assert.False(st.Recovering);
+
+        Revert(hub, mac, 60_000);
+        writer.TickRecovery(mac, st, 60_000);
+        Assert.True(st.Recovering);
+        Assert.Equal(0, st.RecoverySent);
+    }
+
+    [Fact]
+    public void The_chain_description_reports_the_receiver_record_and_echo_state()
+    {
+        var (hub, _, _, _, _, _, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        hub.DeviceWatch.NoteReported(mac, "02080801", 1_000, NoLog);
+        Assert.Contains("idx=02080801", hub.DescribeChain(mac));
+        Assert.Contains("sinceEchoMs=", hub.DescribeChain(mac));
+    }
+
     [Fact]
     public void Leaving_recovery_keeps_an_intent_raised_after_the_revert()
     {
