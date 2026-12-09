@@ -46,6 +46,8 @@ internal sealed class Slv3DeviceWatch
         public int EpisodesInWindow, Suppressed, SendFailed, FailSinceConfirm;
         public long StuckSinceMs;
         public int Sent, Confirmed, Unconfirmed, Reports, IdxChanges, StuckEvents;
+        // Echoes of window uploads only; a live frame's echo does not end a revert recovery.
+        public int WindowEchoes;
         public long LatencySum, LatencyMax;
         public string OldestIdx = "";
         public bool GapOpen;
@@ -236,6 +238,15 @@ internal sealed class Slv3DeviceWatch
         }
     }
 
+    /// <summary>Count of window uploads the chain has echoed; a rise means the chain plays a window again.</summary>
+    internal int WindowEchoCount(string mac)
+    {
+        lock (_gate)
+        {
+            return _chains.TryGetValue(mac, out var c) ? c.WindowEchoes : 0;
+        }
+    }
+
     /// <summary>An upload to the chain failed before it was fully written.</summary>
     internal void NoteSendFailed(string mac)
     {
@@ -321,6 +332,7 @@ internal sealed class Slv3DeviceWatch
             var latency = nowMs - c.RingMs[slot];
             LogEcho(c, mac, "ok", c.Ring[slot], c.RingMs[slot], nowMs, log, latency);
             c.Confirmed++;
+            if (!c.RingLive[slot]) c.WindowEchoes++;
             c.ShownPackets = c.RingPackets[slot];
             c.ShownLate = c.RingLate[slot] ?? "unknown";
             c.LatencySum += latency;

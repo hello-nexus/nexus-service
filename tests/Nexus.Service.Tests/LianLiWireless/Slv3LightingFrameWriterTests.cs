@@ -1139,6 +1139,104 @@ public class Slv3LightingFrameWriterTests
         Assert.Equal(priority == Slv3UploadPriority.Recovery ? long.MinValue : 7, st.UploadedWindowId);
     }
 
+    private static Slv3LightingFrameWriter.ChainRolling RecoveringChain(Slv3Hub hub, string mac)
+    {
+        var st = new Slv3LightingFrameWriter.ChainRolling { Recovering = true, RecoveryEchoBase = hub.DeviceWatch.WindowEchoCount(mac) };
+        return st;
+    }
+
+    [Fact]
+    public void Seven_recovering_chains_each_queue_a_recovery_priority_window()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var chains = Enumerable.Range(0, 7).Select(i => RecoveringChain(hub, $"11223344556{i}")).ToArray();
+        for (var i = 0; i < chains.Length; i++)
+        {
+            writer.ContinueRecovery($"11223344556{i}", chains[i], 1_000);
+        }
+
+        Assert.All(chains, c =>
+        {
+            Assert.True(c.ForceResend);
+            Assert.True(c.ForcePriority);
+        });
+    }
+
+    [Fact]
+    public void A_recovering_chain_gets_a_fresh_window_after_each_unechoed_one_until_a_window_echo()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = RecoveringChain(hub, mac);
+        var log = new List<string>();
+        for (var round = 0; round < 3; round++)
+        {
+            writer.ContinueRecovery(mac, st, 1_000 + round);
+            Assert.True(st.ForceResend);
+            st.ForceResend = false;
+            st.ForcePriority = false;
+            hub.DeviceWatch.NoteSent(mac, $"0208080{round}", 1_000 + round, log.Add);
+        }
+        Assert.True(st.Recovering);
+
+        hub.DeviceWatch.NoteReported(mac, "02080802", 5_000, log.Add);
+        writer.ContinueRecovery(mac, st, 5_000);
+        Assert.False(st.Recovering);
+        Assert.False(st.ForceResend);
+        writer.ContinueRecovery(mac, st, 5_100);
+        Assert.False(st.ForceResend);
+    }
+
+    [Fact]
+    public void A_live_frame_echo_does_not_end_recovery()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = RecoveringChain(hub, mac);
+        var log = new List<string>();
+        hub.DeviceWatch.NoteSent(mac, "0208080A", 1_000, log.Add, live: true);
+        hub.DeviceWatch.NoteReported(mac, "0208080A", 1_200, log.Add);
+        writer.ContinueRecovery(mac, st, 1_300);
+        Assert.True(st.Recovering);
+    }
+
+    [Fact]
+    public void Only_one_recovery_window_is_in_flight_or_queued_per_chain()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = RecoveringChain(hub, mac);
+        st.Upload = new TaskCompletionSource<bool>().Task;
+        writer.ContinueRecovery(mac, st, 1_000);
+        Assert.False(st.ForceResend);
+
+        st.Upload = null;
+        var ticket = hub.TxBudget.Enqueue(mac, Slv3UploadPriority.Recovery, latePasses: true);
+        Assert.True(hub.TxBudget.QueuedFor(mac));
+        writer.ContinueRecovery(mac, st, 1_000);
+        Assert.False(st.ForceResend);
+        hub.TxBudget.Leave(ticket);
+        writer.ContinueRecovery(mac, st, 1_000);
+        Assert.True(st.ForceResend);
+    }
+
+    [Fact]
+    public async Task A_not_admitted_recovery_window_retries_without_failing_the_chain()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        hub.TxBudget.Add(Slv3TxBudget.PayloadsPerSecond);
+        var st = RecoveringChain(hub, mac);
+        st.UploadPriority = Slv3UploadPriority.Recovery;
+        st.Upload = writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53, maxQueueMs: 50);
+        Assert.False(await st.Upload);
+        writer.CollectUpload(mac, st);
+        Assert.True(st.Recovering);
+        Assert.True(st.ForceResend);
+        Assert.False(st.Failing);
+        Assert.Equal(0, st.DiagFailed);
+    }
+
     [Fact]
     public void The_learned_divisor_survives_passes_with_unchanged_size_inputs_and_resets_when_one_changes()
     {

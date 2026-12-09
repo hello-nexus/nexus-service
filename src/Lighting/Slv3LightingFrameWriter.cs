@@ -504,6 +504,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public bool ForceResend;
         // Set with ForceResend by a revert only; a stall-end replay reorders the turn but queues for the air as a regular upload.
         public bool ForcePriority;
+        // A revert put the chain in recovery: a Recovery-priority window goes up each window until DeviceWatch sees one echoed.
+        public bool Recovering;
+        public double RecoveryStartMs;
+        public int RecoveryWindows;
+        public int RecoveryEchoBase;
         // Carried by the upload started for a forced resend, so it queues for the TX budget ahead of regular uploads.
         public Slv3UploadPriority UploadPriority;
         public double ProbeAtMs;
@@ -1027,6 +1032,31 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         _nextWindowRequestMs = 0;
     }
 
+    /// <summary>
+    /// Keeps a reverted chain on Recovery-priority windows until one of its windows is echoed. One window is in
+    /// flight at a time; a window that was not admitted or sent without an echo is replaced by a fresh one.
+    /// </summary>
+    internal void ContinueRecovery(string macHex, ChainRolling st, double nowMs)
+    {
+        if (_hub.DeviceWatch.WindowEchoCount(macHex) > st.RecoveryEchoBase)
+        {
+            st.Recovering = false;
+            st.ForceResend = false;
+            st.ForcePriority = false;
+            ServiceLog.Info($"[slv3-recovery] chain {macHex} recovered after {(long)(nowMs - st.RecoveryStartMs)} ms, windows sent={st.RecoveryWindows}");
+            return;
+        }
+        if (st.Upload is not null || st.ForceResend || _hub.TxBudget.QueuedFor(macHex))
+        {
+            return;
+        }
+        st.ForceResend = true;
+        st.ForcePriority = true;
+        st.UploadedWindowId = long.MinValue;
+        // The budget is the only gate: a busy-spell hold must not keep the chain on its stored effect.
+        st.IntentPending = true;
+    }
+
     internal void CollectUpload(string macHex, ChainRolling st)
     {
         if (st.Upload is not { IsCompleted: true } upload) return;
@@ -1146,6 +1176,18 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         if (_hub.DeviceWatch.TakeResend(macHex, out var resendPriority))
         {
             RequestResend(st, nowMs, resendPriority);
+            if (resendPriority && !st.Recovering)
+            {
+                st.Recovering = true;
+                st.RecoveryStartMs = nowMs;
+                st.RecoveryWindows = 0;
+                st.RecoveryEchoBase = _hub.DeviceWatch.WindowEchoCount(macHex);
+                ServiceLog.Info($"[slv3-recovery] chain {macHex} entered recovery after revert");
+            }
+        }
+        if (st.Recovering)
+        {
+            ContinueRecovery(macHex, st, nowMs);
         }
         var ids = new List<string>(zones.Count);
         foreach (var z in zones)
@@ -1215,6 +1257,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             st.LastUploadStartMs = nowMs;
             st.UploadPriority = st.ForcePriority ? Slv3UploadPriority.Recovery : Slv3UploadPriority.Regular;
             LastStartForced = st.ForceResend;
+            if (st.Recovering && st.UploadPriority == Slv3UploadPriority.Recovery) st.RecoveryWindows++;
             st.ForceResend = false;
             st.ForcePriority = false;
             if (ComposeWindow(macHex, structure, zones, disabled, uncontrolled, prefs, globalBrightness, nowTicks, out var payload, out var ledCount))
