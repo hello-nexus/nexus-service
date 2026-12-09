@@ -22,17 +22,17 @@ public class Slv3TxBudgetTests
     }
 
     [Fact]
-    public void A_new_upload_goes_before_late_passes_of_the_same_priority_and_recovery_late_passes_before_regular_uploads()
+    public void Every_new_upload_goes_before_any_late_passes_and_recovery_before_regular_within_each()
     {
         var budget = Create();
         var regularLate = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: true);
-        var regular = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
         var recoveryLate = budget.Enqueue("C", Slv3UploadPriority.Recovery, latePasses: true);
+        var regular = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
 
-        Assert.False(budget.TryAdmit(regular, 10));
-        Assert.True(budget.TryAdmit(recoveryLate, 10));
-        Assert.False(budget.TryAdmit(regularLate, 10));
+        Assert.False(budget.TryAdmit(recoveryLate, 10));
         Assert.True(budget.TryAdmit(regular, 10));
+        Assert.False(budget.TryAdmit(regularLate, 10));
+        Assert.True(budget.TryAdmit(recoveryLate, 10));
         Assert.True(budget.TryAdmit(regularLate, 10));
     }
 
@@ -110,6 +110,26 @@ public class Slv3TxBudgetTests
         var late = budget.Enqueue("A", Slv3UploadPriority.Recovery, latePasses: true);
         Assert.False(budget.TryAdmit(late, 125));
         Assert.True(budget.YieldFrame(10));
+    }
+
+    [Fact]
+    public void Late_passes_leave_room_for_the_next_window_of_every_chain_that_uploaded_within_the_second()
+    {
+        var budget = Create();
+        Assert.True(budget.TryAdmit(budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false), 80));
+        budget.Add(80);
+        var late = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: true);
+        Assert.False(budget.TryAdmit(late, 30));
+
+        _nowMs += 720;
+        Assert.True(budget.TryAdmit(budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false), 80));
+        budget.Add(80);
+        budget.Leave(late);
+
+        // Once no window has gone for a second, late passes take what the air has left.
+        _nowMs += Slv3TxBudget.WindowMs + 1;
+        late = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: true);
+        Assert.True(budget.TryAdmit(late, 170));
     }
 
     [Fact]

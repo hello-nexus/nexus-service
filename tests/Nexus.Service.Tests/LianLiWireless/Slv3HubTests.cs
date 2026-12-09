@@ -2966,6 +2966,42 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public async Task A_lone_chain_rolling_windows_never_waits_behind_its_own_late_passes()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var frames = new byte[30 * 96 * 3];
+        new Random(7).NextBytes(frames);
+        hub.TxBudget.TakeStats();
+
+        // The Y70 Strimer chain's window cadence and size; two first-pass bursts already fill most of a second.
+        var uploads = new List<Task<Slv3Hub.WindowUploadResult>>();
+        var peak = 0;
+        for (var t = 0; t < 6_000; t += 20)
+        {
+            if (t % 720 == 0)
+            {
+                uploads.Add(hub.SendRgbWindowResultAsync(mac, frames, 96, 30, 53, 100));
+            }
+            peak = Math.Max(peak, hub.RecentAirSends());
+            clock.AdvanceMs(20);
+            await Task.Delay(5);
+        }
+        var results = await Task.WhenAll(uploads);
+
+        Assert.True(results.All(r => r == Slv3Hub.WindowUploadResult.Sent), string.Join(',', results));
+        var stats = hub.TxBudget.TakeStats();
+        Assert.Equal(0, stats.WaitMaxMs);
+        Assert.Equal(0, stats.TimedOut);
+        Assert.Equal((0, uploads.Count), hub.TakeLatePassCounts(mac));
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond, $"air peaked at {peak}");
+        var total = tx.SentFrames.First(f => f.Length >= 24 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync)[23];
+        Assert.InRange(total, 33, 43);
+    }
+
+    [Fact]
     public async Task A_recovery_window_upload_waits_for_spent_air_instead_of_going_over_the_budget()
     {
         var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
