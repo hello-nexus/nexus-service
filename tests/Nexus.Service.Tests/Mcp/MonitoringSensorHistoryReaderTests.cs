@@ -1,7 +1,9 @@
 using System;
+using System.IO;
 using System.Linq;
 using Nexus.Service.Mcp.History;
 using Nexus.Service.Monitoring.History;
+using Nexus.Service.Monitoring.History.Binary;
 using Xunit;
 
 namespace Nexus.Service.Tests.Mcp;
@@ -11,7 +13,7 @@ namespace Nexus.Service.Tests.Mcp;
 /// lightweight stand-in for BinaryMetricsHistoryStore that supports the same
 /// IMetricsHistoryStore surface without touching disk): every id-vocabulary
 /// family routes to its typed query, Summarize's min/max/avg/latest/samples
-/// math, and KnownSensorIds' per-field data-presence filtering.
+/// math, and KnownSensorIds' registry-based discovery.
 /// </summary>
 public sealed class MonitoringSensorHistoryReaderTests
 {
@@ -202,7 +204,7 @@ public sealed class MonitoringSensorHistoryReaderTests
     }
 
     [Fact]
-    public void KnownSensorIds_OnlyListsIdsWithANonNullReadingInTheDiscoveryWindow()
+    public void KnownSensorIds_ListsTheFixedScalarsAndEveryRegisteredEntity()
     {
         var store = new InMemoryMetricsHistoryStore();
         var now = DateTime.UtcNow;
@@ -218,12 +220,51 @@ public sealed class MonitoringSensorHistoryReaderTests
         var ids = reader.KnownSensorIds();
 
         Assert.Contains("cpu.temp", ids);
-        Assert.DoesNotContain("cpu.load", ids);
+        Assert.Contains("disk.write", ids);
         Assert.Contains("gpu.gpu-0.load", ids);
-        Assert.DoesNotContain("gpu.gpu-0.temp", ids);
+        Assert.Contains("gpu.gpu-0.temp", ids);
         Assert.Contains("fan.fan-0.rpm", ids);
-        Assert.DoesNotContain("fan.fan-0.duty", ids);
+        Assert.Contains("fan.fan-0.duty", ids);
         Assert.Contains("temp.ram:0", ids);
+    }
+
+    [Fact]
+    public void Discovery_ReadsTheBinaryRegistries_EvenForEntitiesWithNoDataInTheWindow()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nexus-readerreg-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        try
+        {
+            using var store = new BinaryMetricsHistoryStore(dir);
+            // A sample from long ago: nothing falls inside the queried window below.
+            store.Append(new[]
+            {
+                new MetricSample(1_000, null, null, null, null, 40,
+                    new[] { new GpuReading("gpu-0", "RTX 5080", "", 50, 60) },
+                    new[] { new FanReading("fan-0", "Front Fan", 1200, 40) },
+                    ComponentTemps: new[] { new ComponentTempReading("ram:0", "ram", "Memory", 38) }),
+            }, null);
+            var reader = new MonitoringSensorHistoryReader(store);
+            var now = DateTime.UtcNow;
+
+            var ids = reader.KnownSensorIds();
+            var gpu = reader.QuerySensorHistory("gpu.gpu-0.temp", ToMs(now.AddMinutes(-5)), ToMs(now), maxPoints: 10);
+            var fan = reader.QuerySensorHistory("fan.fan-0.rpm", ToMs(now.AddMinutes(-5)), ToMs(now), maxPoints: 10);
+            var ram = reader.QuerySensorHistory("temp.ram:0", ToMs(now.AddMinutes(-5)), ToMs(now), maxPoints: 10);
+            var unknown = reader.QuerySensorHistory("gpu.gpu-9.temp", ToMs(now.AddMinutes(-5)), ToMs(now), maxPoints: 10);
+
+            Assert.Contains("gpu.gpu-0.temp", ids);
+            Assert.Contains("fan.fan-0.duty", ids);
+            Assert.Contains("temp.ram:0", ids);
+            Assert.Equal("RTX 5080 Temperature", gpu!.Name);
+            Assert.Equal("Front Fan RPM", fan!.Name);
+            Assert.Equal("Memory", ram!.Name);
+            Assert.Null(unknown);
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { }
+        }
     }
 
     [Fact]

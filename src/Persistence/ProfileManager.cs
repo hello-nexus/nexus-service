@@ -110,13 +110,24 @@ public sealed partial class ProfileManager : IDisposable
             }
             var manifestPath = ManifestPath();
             var manifestDamaged = false;
+            var bootNotes = string.Empty;
             if (File.Exists(manifestPath))
             {
                 _manifest = LoadManifest(manifestPath, out manifestDamaged);
             }
 
+            if (_manifestUnreadable)
+            {
+                bootNotes += " note=manifest unreadable, list rebuilt";
+            }
+            else if (manifestDamaged)
+            {
+                bootNotes += " note=manifest damaged, list rebuilt";
+            }
+
             if (_manifest.Profiles.Count == 0)
             {
+                bootNotes += " note=no profiles, default created";
                 var entry = CreateDefaultProfile();
                 _manifest.Profiles.Add(entry);
                 _manifest.ActiveProfileId = entry.Id;
@@ -126,6 +137,7 @@ public sealed partial class ProfileManager : IDisposable
             else if (string.IsNullOrEmpty(_manifest.ActiveProfileId) ||
                      _manifest.Profiles.All(p => p.Id != _manifest.ActiveProfileId))
             {
+                bootNotes += $" note=active id '{_manifest.ActiveProfileId}' missing or invalid, fell back to first profile";
                 _manifest.ActiveProfileId = _manifest.Profiles[0].Id;
                 SaveManifest();
             }
@@ -185,6 +197,14 @@ public sealed partial class ProfileManager : IDisposable
                 // A file that cannot be written must never leave profile persistence unwired.
                 RunSeedStep("boot seeds", RunBootSeeds);
             }
+
+            var bootActive = ActiveEntryForLog();
+            if (redoneSwap)
+            {
+                bootNotes += " note=library swap finished at boot";
+            }
+            ServiceLog.Info(FormatBootLine(bootActive?.Name, bootActive?.Id, _manifest.Profiles.Count,
+                DescribeLighting(_store.Load().Lighting), bootNotes));
 
             // Every settings mutation marks the active profile dirty so the
             // background flush picks it up. Without this, lighting/cooling/
@@ -521,8 +541,10 @@ public sealed partial class ProfileManager : IDisposable
 
             SaveProfileFile(id);
 
+            var from = ActiveEntryForLog();
             _manifest.Profiles.Add(entry);
             _manifest.ActiveProfileId = id;
+            LogSwitch(from, entry, "create");
             SaveManifest();
             _dirty = false;
         }
@@ -600,6 +622,7 @@ public sealed partial class ProfileManager : IDisposable
             if (switched)
             {
                 _manifest.ActiveProfileId = FallbackProfileId();
+                LogSwitch(entry, _manifest.Profiles.FirstOrDefault(p => p.Id == _manifest.ActiveProfileId), "delete-active");
                 LoadProfileIntoSettings(_manifest.ActiveProfileId);
             }
             SaveManifest();
@@ -685,7 +708,43 @@ public sealed partial class ProfileManager : IDisposable
         }
     }
 
-    public void SwitchProfile(string profileId)
+    /// <summary>Caller holds _lock.</summary>
+    private ProfileEntry? ActiveEntryForLog() => _manifest.Profiles.FirstOrDefault(p => p.Id == _manifest.ActiveProfileId);
+
+    /// <summary>Same dispatch as AutoRestoreOnStart: Sync is the mode, and in animate mode it is the effect name. Never throws.</summary>
+    internal static string DescribeLighting(LightingSettings? l)
+    {
+        try
+        {
+            var sync = l?.Sync ?? "";
+            return sync.ToLowerInvariant() switch
+            {
+                "" => "none",
+                "static" => $"static/{l!.Static?.Effect ?? "none"}",
+                "media" => $"media/{l!.LastMediaId}",
+                "music" or "screen" or "none" or "gif" => sync.ToLowerInvariant(),
+                _ => $"animate/{sync}",
+            };
+        }
+        catch (Exception)
+        {
+            return "none";
+        }
+    }
+
+    private static string LogName(string? name) =>
+        name is null ? "none" : new string(name.Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+
+    private static void LogSwitch(ProfileEntry? from, ProfileEntry? to, string source) =>
+        ServiceLog.Info(FormatSwitchLine(from?.Name, from?.Id, to?.Name, to?.Id, source));
+
+    internal static string FormatSwitchLine(string? fromName, string? fromId, string? toName, string? toId, string source) =>
+        $"[profiles] switch {LogName(fromName)} ({fromId ?? "none"}) -> {LogName(toName)} ({toId ?? "none"}) source={source}";
+
+    internal static string FormatBootLine(string? name, string? id, int count, string lighting, string notes) =>
+        $"[profiles] boot active={LogName(name)} ({id ?? "none"}) profiles={count} lighting={lighting}{notes}";
+
+    public void SwitchProfile(string profileId, string source = "unspecified")
     {
         lock (_lock)
         {
@@ -704,10 +763,12 @@ public sealed partial class ProfileManager : IDisposable
                 throw new ProfileUnreadableException(profileId);
             }
 
+            var from = ActiveEntryForLog();
             FlushActiveProfile();
             LoadProfileIntoSettings(profileId);
 
             _manifest.ActiveProfileId = profileId;
+            LogSwitch(from, entry, source);
             entry.UpdatedAt = DateTimeOffset.UtcNow.ToString("o");
             SaveManifest();
             _dirty = false;
@@ -1482,7 +1543,9 @@ public sealed partial class ProfileManager : IDisposable
                 }
                 return;
             }
+            var fromLibrary = ActiveEntryForLog();
             _manifest = manifest;
+            LogSwitch(fromLibrary, ActiveEntryForLog(), "cloud-library");
             LoadProfileIntoSettings(_manifest.ActiveProfileId);
             var surviving = SurvivingSharedCategories(_store.Load().SharedCategories.ToList(), ReadLibraryFiles(_manifest));
             _store.Update(s =>

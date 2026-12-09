@@ -87,6 +87,16 @@ public class DeviceInventoryMapperTests
         Assert.Null(row.CountSource);
     }
 
+    [Fact]
+    public void Wireless_lancool217_is_one_lighting_row_despite_its_fan_count()
+    {
+        var row = Assert.Single(DeviceInventoryMapper.FromWireless(new Slv3State { Fans = new[] { Chain("AA", 1, 2, 65) } }));
+
+        Assert.Equal("lianli-wl:lancool-217", row.ModelKey);
+        Assert.Equal("LANCOOL 217", row.Model);
+        Assert.Equal("lighting", row.Category);
+    }
+
     [Theory]
     [InlineData(0x7750, "lianli-uni:sl")]
     [InlineData(0xA100, "lianli-uni:sl")]
@@ -351,6 +361,17 @@ public class DeviceInventoryMapperTests
         Assert.Equal(0x1BCB, row.Pid);
         Assert.Equal("asus-ryujin-extreme:1bcb", DeviceInventoryMapper.FromRyujinExtreme(true, null)!.Key);
         Assert.Null(DeviceInventoryMapper.FromRyujinExtreme(false, null));
+    }
+
+    [Fact]
+    public void Ryujin_white_edition_is_its_own_model_under_the_same_handler_key()
+    {
+        var row = DeviceInventoryMapper.FromRyujinExtreme(true, "365E32673432", 0x1ADA)!;
+        Assert.Equal("asus:ryujin-3-white-lcd", row.ModelKey);
+        Assert.Equal("ROG Ryujin III White Edition", row.Model);
+        Assert.Equal("asus-ryujin-extreme:365E32673432", row.Key);
+        Assert.Equal(0x1ADA, row.Pid);
+        Assert.Equal("asus-ryujin-extreme:1ada", DeviceInventoryMapper.FromRyujinExtreme(true, null, 0x1ADA)!.Key);
     }
 
     [Fact]

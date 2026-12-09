@@ -114,7 +114,12 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     public event Action? DetectionProgress;
     public event Action<int, uint, uint>? WriteRejected;
 
-    public async Task<bool> TryConnectAsync(CancellationToken ct = default)
+    public Task<bool> TryConnectAsync(CancellationToken ct = default) => ConnectAsync(announce: true, ct);
+
+    // A connect during a stop is not news to the bridge: no list change, so no refresh is scheduled while the daemon exits.
+    public Task<bool> ReconnectForExitAsync(CancellationToken ct = default) => ConnectAsync(announce: false, ct);
+
+    private async Task<bool> ConnectAsync(bool announce, CancellationToken ct)
     {
         if (_disposed)
         {
@@ -200,7 +205,10 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
             _requestLock.Release();
         }
 
-        Raise(() => DeviceListChanged?.Invoke());
+        if (announce)
+        {
+            Raise(() => DeviceListChanged?.Invoke());
+        }
         return true;
     }
 
@@ -216,9 +224,10 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     /// little-endian uint32 of milliseconds, taken from <paramref name="drainBudget"/> right before the packet is
     /// written, after every wait for the send lock and the request lock. A daemon without the request (an older
     /// build) is waited on the old way instead: until every frame written has been ACKed, bounded by <paramref name="ct"/>,
-    /// so the kill that follows does not cut a transaction. Never throws.
+    /// so the kill that follows does not cut a transaction. <paramref name="release"/> asks the daemon to hand every
+    /// device back to hardware mode before it exits. Never throws.
     /// </summary>
-    public async Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default)
+    public async Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default, bool release = false)
     {
         var session = Volatile.Read(ref _session);
         if (session is null || session.Closed || !session.Ready)
@@ -250,8 +259,13 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                     return GracefulExitRequest.Exiting;
                 }
                 session.ExitRequested = true;
-                var body = new byte[4];
+                // The flags word is present only when a release is asked for, so every other stop sends the drain-only body.
+                var body = new byte[release ? 8 : 4];
                 BinaryPrimitives.WriteUInt32LittleEndian(body, (uint)Math.Clamp(drainBudget().TotalMilliseconds, 0, uint.MaxValue));
+                if (release)
+                {
+                    BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(4), OpenRgbProtocol.GracefulExitFlagRelease);
+                }
                 var (_, status) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.NexusGracefulExit, 0,
                     body, null, replyOnly: false, ct, onWritten: () => sent = true).ConfigureAwait(false);
                 if (status == OpenRgbProtocol.StatusUnsupported)

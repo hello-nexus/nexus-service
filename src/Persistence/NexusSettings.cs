@@ -425,8 +425,11 @@ public sealed class FpsSettings : System.Text.Json.Serialization.IJsonOnDeserial
 
     void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized() => Nexus.Service.Persistence.UnknownFields.Drop(ExtensionData, "holdBackgroundNetwork");
 
-    /// <summary>When false, capture stops entirely: no fps history series, no game sessions, no upload. Reads of existing history continue to work.</summary>
+    /// <summary>When false, fps history sessions stop being recorded and uploaded; reads of existing history continue to work. Game reports have their own switch, <see cref="SessionReportsEnabled"/>.</summary>
     public bool TrackingEnabled { get; set; } = InstallDefaults.Fps.TrackingEnabled;
+
+    /// <summary>Records one report per game run (launch to exit) with the hardware readings of that run; independent of TrackingEnabled.</summary>
+    public bool SessionReportsEnabled { get; set; } = InstallDefaults.Fps.SessionReportsEnabled;
 }
 
 /// <summary>
@@ -2192,6 +2195,10 @@ public sealed class OpenRgbDetectorExclusion
     public uint Type { get; set; }
     /// <summary>Zones at exclusion time, so a split motherboard keeps one card per header while undetected. Null on snapshots taken without them, which render as one card.</summary>
     public List<OpenRgbExcludedZone>? Zones { get; set; }
+    /// <summary>Detector of a device released alone (by location, name and serial) while other devices of its detector stay in control; <see cref="DetectorName"/> is then empty, so no version disables the detector for it.</summary>
+    public string ReleasedFromDetector { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool PerDevice => ReleasedFromDetector.Length > 0;
 }
 
 /// <summary>One zone of a detector-excluded device's snapshot.</summary>
@@ -2388,6 +2395,9 @@ public sealed class LianLiWirelessSettings : System.Text.Json.Serialization.IJso
 
     /// <summary>SL-INF Flex chains (MAC hex, uppercase) whose saved zone data was moved to the Center / Inner / Outer split.</summary>
     public List<string> FlexZonesMigrated { get; set; } = new();
+
+    /// <summary>LANCOOL 217 chains (MAC hex, uppercase) whose saved state from the old two-ring fan layout was cleared.</summary>
+    public List<string> Lancool217Migrated { get; set; } = new();
 
     /// <summary>Built-in wireless themes of TL / SL-INF LCD Flex chains on the radio, keyed by chain MAC hex (uppercase).</summary>
     public Dictionary<string, LianLiFlexWirelessLcdSettings> FlexLcd { get; set; } = new();
@@ -2776,6 +2786,9 @@ public sealed class TlLightingSettings
 
     /// <summary>The fans play the motherboard ARGB header through the controller's sync cable instead of the saved look.</summary>
     public bool ArgbSync { get; set; }
+
+    /// <summary>The motherboard header feeding the sync cable, sized to carry the longest fan chain; null until picked.</summary>
+    public string? ArgbSyncSource { get; set; }
 }
 
 public sealed class StrimerLightingSettings
@@ -2994,6 +3007,21 @@ public sealed class RyujinDisplaySettings
 
     /// <summary>Override of the slot the select plays; unset plays the slot Nexus uploads to. The upload slot is not affected.</summary>
     public int? StoredSlot { get; set; }
+
+    /// <summary>USB product id of the cooler the picked file was encoded for; 0 for a pick made before this was recorded, which was always for the Extreme.</summary>
+    public int MediaPid { get; set; }
+
+    /// <summary>Byte size of the file Nexus last stored in the White Edition's slot; 0 when it has stored none.</summary>
+    public long StoredBytes { get; set; }
+
+    /// <summary>Product id of the cooler <see cref="StoredBytes"/> was stored on.</summary>
+    public int StoredPid { get; set; }
+
+    /// <summary>The slot <see cref="StoredBytes"/> was stored in.</summary>
+    public int StoredFileSlot { get; set; }
+
+    /// <summary>Product id of the White Edition on which Nexus switched the screen to its stored GIF and has not put the built-in animation back; 0 when none.</summary>
+    public int ImageModePid { get; set; }
 }
 
 /// <summary>A picture or GIF uploaded to the Mystique screen from this PC.</summary>

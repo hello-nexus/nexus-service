@@ -119,9 +119,14 @@ Type: filesandordirs; Name: "{app}\tools\gamesync"
 ; openrgb\PawnIOLib.dll and the openrgb-arm64 payload are split out below: the regular copy
 ; imports from the native kernel image, which an emulated x64 OpenRGB-headless.exe cannot load
 ; on an ARM64 OS, so ARM64 gets the user-mode-only stub in its place.
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "openrgb-arm64,openrgb\PawnIOLib.dll"; Flags: recursesubdirs createallsubdirs ignoreversion; BeforeInstall: UnlockTarget
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "openrgb-arm64,openrgb\PawnIOLib.dll,nexus-install-manifest.json"; Flags: recursesubdirs createallsubdirs ignoreversion; BeforeInstall: UnlockTarget
 Source: "{#PublishDir}\openrgb\PawnIOLib.dll"; DestDir: "{app}\openrgb"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget; Check: not IsArm64
 Source: "{#PublishDir}\openrgb-arm64\PawnIOLib.dll"; DestDir: "{app}\openrgb"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget; Check: IsArm64
+; The install manifest MUST stay the last [Files] entry: the service verifies the installed
+; payload against it at start, so a copy killed part-way leaves either the old manifest (which
+; disagrees with any new file already written) or none, never a manifest describing files that
+; were not copied. Written by build-installer.ps1 after signing.
+Source: "{#PublishDir}\nexus-install-manifest.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist; BeforeInstall: UnlockTarget
 
 [UninstallDelete]
 ; GPU shader-program and thumbnail caches the service writes beside the exe.
@@ -209,6 +214,14 @@ function NxCloseHandle(Handle: Cardinal): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
 function NxLastError(): Cardinal;
   external 'GetLastError@kernel32.dll stdcall';
+// Exclusive-open probe and read-only clear used by UnlockTarget (see there). Setup is 32-bit, so the
+// handle fits a Cardinal.
+function NxGetFileAttributes(Name: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+function NxSetFileAttributes(Name: String; Attrs: Cardinal): Boolean;
+  external 'SetFileAttributesW@kernel32.dll stdcall';
+function NxCreateFile(Name: String; Access, Share, Security, Disposition, Flags, Template: Cardinal): Cardinal;
+  external 'CreateFileW@kernel32.dll stdcall';
 function NxCurrentProcess(): Cardinal;
   external 'GetCurrentProcess@kernel32.dll stdcall';
 function NxIsWow64(Process: Cardinal; var Wow64: Cardinal): Boolean;
@@ -1076,10 +1089,11 @@ begin
   WaitForPids(Waits, 2000);
 end;
 
-// Reaps the aside-renames UnlockTarget left behind on a previous install. By the
-// time this runs the processes that held them are gone, so a plain delete works.
-// Recursive because the locked binaries are spread across {app}, {app}\overlay
-// and {app}\tools\adb.
+// Reaps the aside-renames UnlockTarget left behind on a previous install and
+// the is-*.tmp copies a killed install left. By the time this runs the
+// processes that held them are gone, so a plain delete works. Recursive
+// because the locked binaries are spread across {app}, {app}\overlay and
+// {app}\tools\adb.
 procedure SweepStaleFiles(const Dir: String);
 var
   FindRec: TFindRec;
@@ -1100,7 +1114,10 @@ begin
           if (FindRec.Attributes and $10) <> 0 then
             SweepStaleFiles(Full)
           // Contains, not ends-with: the numbered fallbacks append a digit.
-          else if Pos(StaleSuffix, FindRec.Name) > 0 then
+          // is-*.tmp: Inno's own temp copy, left behind when an install is
+          // killed mid-copy; each can be as large as Nexus.exe.
+          else if (Pos(StaleSuffix, FindRec.Name) > 0)
+            or (WildcardMatch(Lowercase(FindRec.Name), 'is-*.tmp')) then
             DeleteFile(Full);
         end;
       end;
@@ -1114,15 +1131,48 @@ end;
 // replaces that file. BeforeInstall on a wildcard entry fires per matched file;
 // CurrentFileName is that file's destination.
 //
-// Inno retries a locked destination 4 times and then shows an Abort/Retry/Ignore
-// box. OTA passes /SUPPRESSMSGBOXES, which answers it with Abort - so one stuck
-// file rolls back the WHOLE update. Clearing the destination here keeps that
-// from ever being reachable:
-//   - delete it, which is what Inno would do anyway;
-//   - a mapped PE refuses DeleteFile with code 5 but permits a rename, so move
-//     it aside and let Inno write into the freed name. SweepStaleFiles reaps it.
-//   - if neither works the file cannot be replaced at all: log it and let Inno
-//     take its normal course, rather than silently shipping a half-old install.
+// Constraint: an unheld file stays in place until Inno moves the new one over it.
+// Inno extracts to a temp file beside the destination and only then deletes the old
+// file and renames the temp into place (Setup.Install.pas, InstallFile), so leaving
+// the old file alone keeps it whole for the whole extraction.
+//
+// A file that IS held (a mapped image, or any handle without delete sharing) cannot
+// be deleted by Inno, which after its retries shows Abort/Retry/Ignore; OTA passes
+// /SUPPRESSMSGBOXES, which answers Abort and rolls back the whole update. Such a file
+// is the only one touched here:
+//   - probe with an exclusive read/write open (share mode none); nothing is written.
+//     Write access is what makes it fail for an image-mapped file with no open handle
+//     (a loaded DLL), as well as for any other open handle: exactly the files Inno's
+//     delete cannot take. A read-only attribute would fail the probe for an unheld file
+//     and DeleteFile alike, so it is cleared first; only the attribute changes, not the
+//     file's content. installer\tools\Probe-LoadedDll.ps1 checks these flags against a
+//     loaded DLL.
+//   - on a held file, try a delete, then rename it aside; SweepStaleFiles reaps it.
+//   - if neither works, log it and let Inno take its normal course.
+// A renamed-aside file leaves its name absent until Inno writes the new one; the
+// start-up integrity check against the install manifest covers an install killed there.
+//
+// Rollback: when Setup fails late (the shutdown case: shortcut and uninstall-key writes
+// fail as read-only media) Inno rolls back by deleting only files that did NOT exist
+// before the install. A destination that existed when Inno reached it is logged with
+// utDeleteFile_ExistedBeforeInstall and is left in place (as the new version, Inno keeps
+// no backup). Rule: deleting a destination here makes Inno count it as new, so a rollback
+// would remove it; leaving an unheld file alone is what keeps it through a rollback.
+function IsHeldOrMapped(const Target: String): Boolean;
+var
+  H, Attrs: Cardinal;
+begin
+  Attrs := NxGetFileAttributes(Target);
+  // FILE_ATTRIBUTE_READONLY
+  if (Attrs <> $FFFFFFFF) and ((Attrs and 1) <> 0) then
+    NxSetFileAttributes(Target, Attrs - 1);
+  // GENERIC_READ or GENERIC_WRITE, no sharing, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL.
+  H := NxCreateFile(Target, $C0000000, 0, 0, 3, $80, 0);
+  Result := H = $FFFFFFFF;
+  if not Result then
+    NxCloseHandle(H);
+end;
+
 procedure UnlockTarget();
 var
   Target, Stale: String;
@@ -1142,6 +1192,9 @@ begin
     end;
   end;
   if not FileExists(Target) then exit;
+  // Unheld: Inno's own temp-write-then-replace keeps the old file whole until the
+  // new one is fully written.
+  if not IsHeldOrMapped(Target) then exit;
   if DeleteFile(Target) then exit;
 
   // Numbered fallbacks: a leftover aside-rename from an earlier attempt can
@@ -1256,6 +1309,10 @@ begin
   if CurUninstallStep = usUninstall then
   begin
     // Abort was offered in InitializeUninstall; a cancel cannot take effect here.
+    // Tell the running service this stop is the last one: it then has OpenRGB hand every device back to hardware mode.
+    // Install and update stops write nothing, so they never ask for it.
+    ForceDirectories(ExpandConstant('{commonappdata}\Nexus'));
+    SaveStringToFile(ExpandConstant('{commonappdata}\Nexus\release-on-stop'), '1', False);
     StopServiceIfRunning(not UninstallSilent());
     // Aside-renames are not in the uninstall log, so without this they survive
     // and leave {app} behind as a non-empty directory.

@@ -24,6 +24,7 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
 {
     private const string LoginManagerPath = "/org/freedesktop/login1";
     private const string LoginManagerInterface = "org.freedesktop.login1.Manager";
+    private const string LoginBusName = "org.freedesktop.login1";
     private const int MaxConsecutiveReconnectFailures = 5;
     private static readonly TimeSpan ReconnectDelay = TimeSpan.FromSeconds(10);
 
@@ -36,8 +37,11 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
     private readonly Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? _miniHub;
     private readonly Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? _np50;
     private readonly Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? _smartHub;
+    private readonly Nexus.Service.Lighting.SleepBlackoutCoordinator? _blackout;
+    private readonly LinuxShutdownInhibitor _inhibitor = new();
     private DBusConnection? _dbus;
     private CancellationTokenSource? _cts;
+    private volatile Task _shutdownBlank = Task.CompletedTask;
 
     /// <summary>Raised on logind's PrepareForSleep(true), before the machine suspends.</summary>
     public event Action? Suspending;
@@ -45,8 +49,12 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
     public LinuxResumeListener(RgbBridge bridge, Nexus.Service.QSeries.QSeriesPortWatcher? qseries = null, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null,
         Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? hydroShift2 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? hydroShift2Curve = null,
         Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? miniHub = null,
-        Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? np50 = null, Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? smartHub = null)
+        Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? np50 = null, Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? smartHub = null,
+        Nexus.Service.Lighting.SleepBlackoutCoordinator? blackout = null)
     {
+        _blackout = blackout;
+        AcquireShutdownDelay = _inhibitor.Acquire;
+        ReleaseShutdownDelay = _inhibitor.Release;
         _curveEngine = curveEngine;
         _miniHub = miniHub;
         _np50 = np50;
@@ -65,15 +73,71 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
         return Task.CompletedTask;
     }
 
-    public Task StopAsync(CancellationToken cancellationToken)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
         _cts?.Cancel();
         _dbus?.Dispose();
         _dbus = null;
-        return Task.CompletedTask;
+        // A shutdown blank that outlives logind's delay meets the SIGTERM here; the bridge is
+        // disposed (OpenRGB stopped) only after every StopAsync, so waiting keeps its push whole.
+        await Task.WhenAny(_shutdownBlank, Task.Delay(Nexus.Service.Lighting.SleepBlackoutCoordinator.ShutdownBudget, CancellationToken.None)).ConfigureAwait(false);
+        ReleaseShutdownDelay();
     }
 
-    public void Dispose() => _dbus?.Dispose();
+    public void Dispose()
+    {
+        _dbus?.Dispose();
+        _inhibitor.Dispose();
+    }
+
+    /// <summary>Replaceable so a test need not spawn systemd-inhibit.</summary>
+    internal Func<bool> AcquireShutdownDelay { get; set; }
+
+    internal Action ReleaseShutdownDelay { get; set; }
+
+    /// <summary>Replaceable so a test need not flip the process-wide flag or write the guard record.</summary>
+    internal Action<bool> SetOsShutdown { get; set; } = start =>
+    {
+        Nexus.Service.Lifecycle.HostShutdown.IsOsShutdown = start;
+        if (start)
+        {
+            Nexus.Service.Lifecycle.OsShutdownGuard.Record(Nexus.Service.Update.UpdateDownloader.StagingDir);
+        }
+        else
+        {
+            Nexus.Service.Lifecycle.OsShutdownGuard.Clear(Nexus.Service.Update.UpdateDownloader.StagingDir);
+        }
+    };
+
+    /// <summary>
+    /// logind's PrepareForShutdown, the Linux counterpart of the SCM preshutdown control: a reboot or
+    /// power-off, never a plain service stop or restart. Runs the same lights-off as Windows while the
+    /// delay inhibitor holds logind back, then releases it. A cancelled shutdown (false) re-arms.
+    /// </summary>
+    internal void HandlePrepareForShutdown(bool start)
+    {
+        if (!start)
+        {
+            ServiceLog.Info("[power-events] OS shutdown cancelled - restoring lighting");
+            SetOsShutdown(false);
+            _blackout?.OnHostShutdownCancelled();
+            AcquireShutdownDelay();
+            return;
+        }
+        ServiceLog.Info("[power-events] OS shutting down - turning lighting off");
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _shutdownBlank = done.Task;
+        try
+        {
+            SetOsShutdown(true);
+            _blackout?.OnHostShutdown();
+        }
+        finally
+        {
+            ReleaseShutdownDelay();
+            done.TrySetResult();
+        }
+    }
 
     private void ResumeHydroShift2()
     {
@@ -109,7 +173,14 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
         catch (Exception ex) { ServiceLog.Warn($"[power-events] SmartHub resume failed: {ex.Message}"); }
     }
 
-    private async Task RunAsync(CancellationToken ct)
+    private static async Task<string> GetLoginOwnerAsync(DBusConnection dbus)
+    {
+        var reply = await dbus.CallAsync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+            "GetNameOwner", "s", w => w.WriteString(LoginBusName)).ConfigureAwait(false);
+        return new DBusReader(reply.Body).ReadString();
+    }
+
+        private async Task RunAsync(CancellationToken ct)
     {
         // A local reference: StopAsync/Dispose null the field concurrently
         // with this loop's own use of the connection, which a field re-read
@@ -123,38 +194,78 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
             try
             {
                 await dbus.StartAsync().ConfigureAwait(false);
+                // Sender-filtered, and checked against login1's owner below: any local user may emit a signal.
                 await dbus.AddMatchAsync(
-                    $"type='signal',interface='{LoginManagerInterface}',member='PrepareForSleep'").ConfigureAwait(false);
-                Console.Error.WriteLine("[power-events] subscribed to logind PrepareForSleep for resume-bounce");
+                    $"type='signal',sender='{LoginBusName}',interface='{LoginManagerInterface}',member='PrepareForSleep'").ConfigureAwait(false);
+                await dbus.AddMatchAsync(
+                    $"type='signal',sender='{LoginBusName}',interface='{LoginManagerInterface}',member='PrepareForShutdown'").ConfigureAwait(false);
+                var loginOwner = await GetLoginOwnerAsync(dbus).ConfigureAwait(false);
+                // After the match, so a shutdown that starts once logind is waiting on us is seen.
+                var inhibited = AcquireShutdownDelay();
+                Console.Error.WriteLine($"[power-events] subscribed to logind PrepareForSleep/PrepareForShutdown (shutdown delay {(inhibited ? "requested" : "unavailable")})");
                 consecutiveFailures = 0;
 
+                // Long waits, re-armed on each timeout; a signal landing in the re-arm gap is missed,
+                // harmless for user-driven sleep/wake and a shutdown that is not repeated.
+                var sleepWait = dbus.WaitForSignalAsync(LoginManagerPath, "PrepareForSleep", 600_000);
+                var shutdownWait = dbus.WaitForSignalAsync(LoginManagerPath, "PrepareForShutdown", 600_000);
                 while (!ct.IsCancellationRequested)
                 {
+                    var fired = await Task.WhenAny(sleepWait, shutdownWait).ConfigureAwait(false);
+                    var isShutdown = fired == shutdownWait;
+                    if (isShutdown)
+                    {
+                        shutdownWait = dbus.WaitForSignalAsync(LoginManagerPath, "PrepareForShutdown", 600_000);
+                    }
+                    else
+                    {
+                        sleepWait = dbus.WaitForSignalAsync(LoginManagerPath, "PrepareForSleep", 600_000);
+                    }
                     DBusMessage signal;
                     try
                     {
-                        // Long wait, re-armed on each timeout; a suspend/resume cycle
-                        // landing in the re-arm gap is missed, harmless for a
-                        // user-driven sleep/wake that will not repeat that fast.
-                        signal = await dbus.WaitForSignalAsync(LoginManagerPath, "PrepareForSleep", 600_000)
-                            .ConfigureAwait(false);
+                        signal = await fired.ConfigureAwait(false);
                     }
                     catch (TimeoutException)
                     {
                         continue;
                     }
-
-                    // PrepareForSleep(true) fires just before suspend; false fires on
-                    // resume, the only edge that needs the bridge bounced.
-                    if (new DBusReader(signal.Body).ReadBool())
+                    if (!string.Equals(signal.Sender, loginOwner, StringComparison.Ordinal))
                     {
-                        try { Suspending?.Invoke(); }
-                        catch (Exception ex) { Console.Error.WriteLine($"[power-events] suspend subscriber failed: {ex.GetType().Name}"); }
-                        _qseries?.OnHostSuspending();
+                        // logind restarts under a new unique name without dropping our connection.
+                        try { loginOwner = await GetLoginOwnerAsync(dbus).ConfigureAwait(false); }
+                        catch (Exception ex) { Console.Error.WriteLine($"[power-events] login1 owner lookup failed: {ex.Message}"); }
+                        if (!string.Equals(signal.Sender, loginOwner, StringComparison.Ordinal))
+                        {
+                            Console.Error.WriteLine($"[power-events] ignored {signal.Member} from {signal.Sender}, not logind");
+                            continue;
+                        }
                     }
-                    else
+
+                    // Contained here: an escape to the reconnect path would abandon the other pending wait.
+                    try
                     {
-                        HandleResume();
+                        var starting = new DBusReader(signal.Body).ReadBool();
+                        if (isShutdown)
+                        {
+                            HandlePrepareForShutdown(starting);
+                        }
+                        else if (starting)
+                        {
+                            // PrepareForSleep(true) fires just before suspend; false fires on
+                            // resume, the only edge that needs the bridge bounced.
+                            try { Suspending?.Invoke(); }
+                            catch (Exception ex) { Console.Error.WriteLine($"[power-events] suspend subscriber failed: {ex.GetType().Name}"); }
+                            _qseries?.OnHostSuspending();
+                        }
+                        else
+                        {
+                            HandleResume();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"[power-events] {signal.Member} handling failed: {ex.GetType().Name}: {ex.Message}");
                     }
                 }
             }

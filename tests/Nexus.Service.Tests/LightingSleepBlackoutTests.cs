@@ -275,6 +275,43 @@ public class LightingSleepBlackoutTests : IDisposable
     }
 
     [Fact]
+    public void LinuxPrepareForShutdown_BlanksBeforeReleasingTheDelay()
+    {
+        using var engine = new LightingEngine();
+        var devices = MakeLitDevices();
+        engine.UpdateDevices(devices);
+        var listener = new Nexus.Service.Platform.Linux.LinuxResumeListener(null!, blackout: new SleepBlackoutCoordinator(engine, _store));
+        var events = new List<string>();
+        listener.SetOsShutdown = start => events.Add($"os={start}");
+        listener.AcquireShutdownDelay = () => { events.Add("acquire"); return true; };
+        listener.ReleaseShutdownDelay = () => events.Add($"release dark={devices.All(AllBlack)}");
+
+        listener.HandlePrepareForShutdown(true);
+
+        Assert.Equal(new[] { "os=True", "release dark=True" }, events);
+        Assert.True(engine.Blackout);
+    }
+
+    [Fact]
+    public void LinuxPrepareForShutdown_CancelledShutdownRelightsAndRearms()
+    {
+        using var engine = new LightingEngine();
+        engine.UpdateDevices(MakeLitDevices());
+        var listener = new Nexus.Service.Platform.Linux.LinuxResumeListener(null!, blackout: new SleepBlackoutCoordinator(engine, _store));
+        var events = new List<string>();
+        listener.SetOsShutdown = start => events.Add($"os={start}");
+        listener.AcquireShutdownDelay = () => { events.Add("acquire"); return true; };
+        listener.ReleaseShutdownDelay = () => events.Add("release");
+        listener.HandlePrepareForShutdown(true);
+        events.Clear();
+
+        listener.HandlePrepareForShutdown(false);
+
+        Assert.Equal(new[] { "os=False", "acquire" }, events);
+        Assert.True(!engine.Blackout || engine.BlackoutReleasing);
+    }
+
+    [Fact]
     public void Coordinator_OnHostShutdown_AfterLockBlackout_StaysDark()
     {
         using var engine = new LightingEngine();

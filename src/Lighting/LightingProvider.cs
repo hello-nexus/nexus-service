@@ -279,7 +279,8 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     {
         _engine.Stop();
         _rgb?.RestoreSavedOffForLightingOff();
-        _rgb?.Deactivate();
+        // Lighting off leaves every OpenRGB device out of Nexus control while the PC keeps running.
+        _rgb?.Deactivate(release: true);
         _rgb?.AwaitShutdown();
     }
 

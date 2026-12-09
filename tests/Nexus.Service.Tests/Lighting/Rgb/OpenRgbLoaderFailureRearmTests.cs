@@ -165,6 +165,8 @@ public class OpenRgbLoaderFailureRearmTests : IDisposable
         try
         {
             bridge.Activate();
+            // Activate's deferred spawn resets the count; let it run first so it cannot undo the failures below.
+            await bridge.PendingStart;
             FailRepeatedly(proc);
             Assert.True(proc.LoaderGaveUp);
 

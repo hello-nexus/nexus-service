@@ -316,8 +316,8 @@ public class Slv3LinkDiagTests
             var files = System.IO.Directory.GetFiles(dir).Select(System.IO.Path.GetFileName).OrderBy(n => n).ToArray();
             Assert.Equal(Slv3LinkDiag.RotatedFiles + 1, files.Length);
             Assert.All(files, n => Assert.True(Slv3LinkDiag.IsLogFileName(n!)));
-            Assert.Contains("gen6", System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.FileName)));
-            Assert.Contains("gen5", System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.RotatedFileName(1))));
+            Assert.Contains("gen" + (Slv3LinkDiag.RotatedFiles + 3), System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.FileName)));
+            Assert.Contains("gen" + (Slv3LinkDiag.RotatedFiles + 2), System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.RotatedFileName(1))));
             Assert.Contains("gen3", System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.RotatedFileName(Slv3LinkDiag.RotatedFiles))));
         }
         finally
@@ -327,9 +327,33 @@ public class Slv3LinkDiagTests
     }
 
     [Fact]
-    public void Retained_history_stays_a_few_megabytes()
+    public void A_failed_rotation_keeps_the_batch_and_the_next_flush_writes_it()
     {
-        Assert.InRange(Slv3LinkDiag.MaxFileBytes * (Slv3LinkDiag.RotatedFiles + 1), 1, 6L * 1024 * 1024);
+        var dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "nexus-diag-retry-" + Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try
+        {
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.FileName), new string('a', 40));
+            // A directory squatting on the first rotated name makes the move fail.
+            System.IO.Directory.CreateDirectory(System.IO.Path.Combine(dir, Slv3LinkDiag.RotatedFileName(1)));
+
+            var held = Slv3LinkDiag.TryAppend(dir, "batch1\n", 30);
+            Assert.Equal("batch1\n", held);
+
+            System.IO.Directory.Delete(System.IO.Path.Combine(dir, Slv3LinkDiag.RotatedFileName(1)));
+            Assert.Equal("", Slv3LinkDiag.TryAppend(dir, held + "batch2\n", 30));
+            Assert.Contains("batch1\nbatch2\n", System.IO.File.ReadAllText(System.IO.Path.Combine(dir, Slv3LinkDiag.FileName)));
+        }
+        finally
+        {
+            System.IO.Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Retained_history_stays_within_the_bundle_budget()
+    {
+        Assert.InRange(Slv3LinkDiag.MaxFileBytes * (Slv3LinkDiag.RotatedFiles + 1), 1, Nexus.Service.Diagnostics.SupportBundleBuilder.DefaultLogBudgetBytes);
     }
 
     [Fact]

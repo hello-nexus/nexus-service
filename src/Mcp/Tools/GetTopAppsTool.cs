@@ -15,7 +15,7 @@ public sealed class GetTopAppsTool : IMcpTool
 {
     internal const int DefaultLimit = 10;
     internal const int MaxAllowedLimit = 100;
-    private const int MaxAllowedMinutes = MetricsHistory.RetentionDays * 24 * 60;
+    private static int MaxAllowedMinutes => MetricsHistory.RetentionDays * 24 * 60;
 
     private readonly IAppUsageHistoryStore _apps;
 

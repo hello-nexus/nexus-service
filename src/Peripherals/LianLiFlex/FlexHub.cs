@@ -361,24 +361,29 @@ public sealed class FlexHub : IDisposable
         }
     }
 
-    private void ApplyDuty(FlexUnitLink link)
+    private void ApplyDuty(FlexUnitLink link, TimeSpan wait = default)
     {
-        var want = link.DesiredDuty;
-        if (want == -2 || want == link.AppliedDuty || link.Info is not { RfBound: false } info)
+        if (link.DesiredDuty == -2 || link.Info is not { RfBound: false })
         {
             return;
         }
-        var family = link.Port.Family;
-        var frame = want == -1
-            ? FlexProtocol.BuildFollowMotherboard()
-            : FlexProtocol.BuildSetPwm(FlexProtocol.EncodeDuty(family, want), family == FlexFamily.P28V2 ? info.Fans : 4);
         // An upload holds the receiver; the wanted duty stays set and goes out on the next pass.
-        if (!Monitor.TryEnter(link.Io))
+        if (!Monitor.TryEnter(link.Io, wait))
         {
             return;
         }
         try
         {
+            // Read under the lock: a duty changed while this pass waited for it (the stop hand-back) must not be overwritten by the one read before.
+            var want = link.DesiredDuty;
+            if (want == -2 || want == link.AppliedDuty || link.Info is not { RfBound: false } info)
+            {
+                return;
+            }
+            var family = link.Port.Family;
+            var frame = want == -1
+                ? FlexProtocol.BuildFollowMotherboard()
+                : FlexProtocol.BuildSetPwm(FlexProtocol.EncodeDuty(family, want), family == FlexFamily.P28V2 ? info.Fans : 4);
             if (Send(link, frame))
             {
                 link.AppliedDuty = want;
@@ -483,6 +488,39 @@ public sealed class FlexHub : IDisposable
         foreach (var unit in Units)
         {
             SetDuty(unit.Mac, null);
+        }
+    }
+
+    /// <summary>
+    /// Service stop, for receivers Nexus actually wrote a duty to (never one it left on its own): a receiver whose
+    /// PWM line from a motherboard header is present goes back to following it, any other gets
+    /// <paramref name="safePercent"/> (a receiver with no header signal stops on the follow byte). Sent now, with the
+    /// wait for an upload to let go taken from one shared <paramref name="budget"/>, not one per receiver. A receiver
+    /// bound over RF is left to its own link.
+    /// </summary>
+    public void HandBackForShutdown(int safePercent, TimeSpan budget)
+    {
+        FlexUnitLink[] links;
+        lock (_linksLock)
+        {
+            links = _links.Values.ToArray();
+        }
+        var started = Environment.TickCount64;
+        foreach (var link in links)
+        {
+            // Driven: a duty went out, or one is wanted that has not (a reopened link, a receiver that rebooted its screen and forgot what was applied).
+            var mac = link.Info?.Mac.ToUpperInvariant();
+            var driven = link.AppliedDuty >= 0 || link.DesiredDuty >= 0
+                || (mac is not null && _wantedDuty.TryGetValue(mac, out var remembered) && remembered >= 0);
+            if (!driven || link.Info is not { RfBound: false } info)
+            {
+                continue;
+            }
+            var wanted = info.PwmLinePresent ? -1 : Math.Clamp(safePercent, 0, 100);
+            _wantedDuty[info.Mac.ToUpperInvariant()] = wanted;
+            link.DesiredDuty = wanted;
+            var left = budget - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
+            ApplyDuty(link, left > TimeSpan.Zero ? left : TimeSpan.Zero);
         }
     }
 

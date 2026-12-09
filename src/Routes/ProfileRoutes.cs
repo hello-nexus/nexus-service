@@ -156,7 +156,7 @@ public static class ProfileRoutes
                         AppJsonContext.Default.ProfileAssignedToOtherResponse,
                         statusCode: StatusCodes.Status403Forbidden);
                 }
-                pm.SwitchProfile(id);
+                pm.SwitchProfile(id, "route");
                 var s = store.Load();
                 var prefs = new Preferences
                 {
@@ -641,6 +641,8 @@ public static class ProfileRoutes
                         s.Monitoring.SmartPollDefaultSeconds = SmartPollPolicy.ClampSeconds(monitoring.SmartPollDefaultSeconds.Value);
                     if (monitoring.SmartPollPerDrive.HasValue) s.Monitoring.SmartPollPerDrive = monitoring.SmartPollPerDrive.Value;
                     if (monitoring.LiveDriveActivity.HasValue) s.Monitoring.LiveDriveActivity = monitoring.LiveDriveActivity.Value;
+                    if (monitoring.HistoryRetentionDays.HasValue)
+                        s.Monitoring.HistoryRetentionDays = Nexus.Service.Monitoring.History.MetricsHistory.NormalizeRetentionDays(monitoring.HistoryRetentionDays.Value);
                 }
                 if (body.Cooling is { } cooling)
                 {

@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text.Json.Nodes;
 using Nexus.Service.Lighting.Rgb;
 
@@ -52,6 +53,21 @@ public class OpenRgbDetectorOverridesTests : IDisposable
         Assert.False(DetectorEnabled(root, "HYTE Keeb TKL"));
         Assert.False(DetectorEnabled(root, "Corsair iCUE Link System Hub"));
         Assert.Empty(PlaceholderOnly(root));
+    }
+
+    [Fact]
+    public void Released_devices_are_written_replaced_and_left_alone_when_unknown()
+    {
+        static string Released(JsonObject root) => root["Detectors"]!["released_devices"]!.ToJsonString();
+
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), releasedDevices: new[] { ("HID: a", "Mouse", "S1") });
+        Assert.Equal("[{\"location\":\"HID: a\",\"name\":\"Mouse\",\"serial\":\"S1\"}]", Released(ReadConfig()));
+
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>());
+        Assert.Equal("[{\"location\":\"HID: a\",\"name\":\"Mouse\",\"serial\":\"S1\"}]", Released(ReadConfig()));
+
+        OpenRgbProcessManager.EnsureDetectorOverrides(_dir, Array.Empty<string>(), releasedDevices: Array.Empty<(string, string, string)>());
+        Assert.Equal("[]", Released(ReadConfig()));
     }
 
     [Fact]

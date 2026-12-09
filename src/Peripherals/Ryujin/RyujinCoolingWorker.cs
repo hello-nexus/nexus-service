@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
@@ -25,7 +26,8 @@ namespace Nexus.Service.Peripherals.Ryujin;
 public sealed class RyujinCoolingWorker : BackgroundService
 {
     private const int ConnectPollMs = 5000;
-    private const int MaxConsecutiveFailures = 3;
+    /// <summary>How long a cooler still on the bus may fail every exchange before the session ends.</summary>
+    internal const long SessionLossMs = 3L * RyujinCoolingProtocol.KeepaliveMs;
 
     private readonly IHidEnumerator _hid;
     private readonly RyujinCoolingHub _hub;
@@ -44,20 +46,29 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     public const string ModeMonitor = "monitor";
     public const string ModeImage = "image";
+
+    /// <summary>The White Edition's counterpart of the monitor layout: Nexus has set nothing, or has put the built-in animation back.</summary>
+    public const string ModeDefault = "default";
     public const string ReasonFailed = "failed";
     public const string ReasonControlOff = "controlOff";
     public const string ReasonBulkUnavailable = "bulkUnavailable";
     public const string ReasonBulkInUse = "bulkInUse";
 
-    /// <summary>Where the encoded AVI of the picked file is kept.</summary>
-    internal static string MediaPath() => Path.Combine(MediaLibrary.DeviceStoreDir("asus-ryujin-extreme"), "media.avi");
+    /// <summary>Where the encoded file of the picked media is kept: an AVI for the Extreme, a GIF for the White Edition.</summary>
+    internal static string MediaPath(RyujinDisplayProfile profile) => Path.Combine(MediaLibrary.DeviceStoreDir("asus-ryujin-extreme"), profile.MediaFileName);
 
-    internal Func<string> MediaFile { get; set; } = MediaPath;
+    /// <summary>Overrides <see cref="MediaPath"/>; a test points it at its own file.</summary>
+    internal Func<string>? MediaFile { get; set; }
 
     /// <summary>Gate decisions made so far; a test waits on it instead of sleeping.</summary>
     internal int GateChecks => Volatile.Read(ref _gateChecks);
 
     private int _gateChecks;
+
+    /// <summary>Session loop iterations so far; a test waits on it instead of sleeping.</summary>
+    internal int Cycles => Volatile.Read(ref _cycles);
+
+    private int _cycles;
 
     internal Func<DateTime> Now { get; set; } = () => DateTime.Now;
 
@@ -91,21 +102,20 @@ public sealed class RyujinCoolingWorker : BackgroundService
             {
                 Interlocked.Increment(ref _gateChecks);
                 if (!_gate.IsEnabled(RyujinCoolingProtocol.HandlerId)
-                    || !_presence.UsbPresent(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductId))
+                    || !RyujinCoolingProtocol.ProductIds.Any(pid => _presence.UsbPresent(RyujinCoolingProtocol.VendorId, pid)))
                 {
                     await Task.Delay(ConnectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
-                var device = FindAndOpen();
+                var device = FindAndOpen(out int productId);
                 if (device is null)
                 {
                     await Task.Delay(ConnectPollMs, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
-                _hub.Attach(device);
-                ServiceLog.Info("[asus-ryujin-cooling] connected");
+                _hub.Attach(device, productId);
                 try
                 {
                     await RunSessionAsync(stoppingToken).ConfigureAwait(false);
@@ -122,6 +132,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
                     _hub.Detach();
                     ServiceLog.Info("[asus-ryujin-cooling] disconnected");
                 }
+                // A session that ends (a failed first exchange, a cooler that stopped answering) waits one poll
+                // interval like every other path back to this loop, instead of reopening the handle at once.
+                await Task.Delay(ConnectPollMs, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -142,41 +155,274 @@ public sealed class RyujinCoolingWorker : BackgroundService
         _appliedRotation = display.Rotation;
         _appliedCount = RyujinMonitorSensors.NormalizeCount(display.SensorCount);
         _appliedSlots = RyujinMonitorSensors.NormalizeSlots(display.Slots);
-        if (!_hub.Send(RyujinMonitorProtocol.EncodeStartup(Now(), display.Rotation, display.Brightness, _appliedCount)))
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        if (profile.IsWhite)
         {
-            ServiceLog.Warn("[asus-ryujin-cooling] startup sequence write failed");
-            return;
-        }
-        ServiceLog.Info("[asus-ryujin-cooling] hardware-monitor layout selected");
-        _appliedMode = ModeMonitor;
-
-        int failures = 0;
-        long nextCycle = 0;
-        while (!ct.IsCancellationRequested && _gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
-        {
-            if (ApplyScreenMode(ct) | ApplyDisplayChange())
+            bool started;
+            lock (_hub.Io)
             {
-                nextCycle = 0;
+                started = StartWhiteSession(display);
             }
-            if (Environment.TickCount64 >= nextCycle)
-            {
-                _cooling.ReassertControl();
-                nextCycle = Environment.TickCount64 + RyujinCoolingProtocol.KeepaliveMs;
-                if (_hub.Flush() && _hub.Poll(BuildSensorFrames))
-                {
-                    failures = 0;
-                }
-                else if (++failures >= MaxConsecutiveFailures)
-                {
-                    return;
-                }
-            }
-            else if (!_hub.Flush() && ++failures >= MaxConsecutiveFailures)
+            if (!started)
             {
                 return;
             }
+        }
+        else
+        {
+            if (!_hub.Send(RyujinMonitorProtocol.EncodeStartup(Now(), display.Rotation, display.Brightness, _appliedCount)))
+            {
+                ServiceLog.Warn($"[asus-ryujin-cooling] startup sequence write failed (Win32 error {_hub.Device?.LastWriteError ?? 0})");
+                return;
+            }
+            ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4}");
+            ServiceLog.Info("[asus-ryujin-cooling] hardware-monitor layout selected");
+            _appliedMode = ModeMonitor;
+        }
+
+        long failingSince = -1;
+        long nextCycle = 0;
+        while (!ct.IsCancellationRequested)
+        {
+            if (!_gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
+            {
+                ServiceLog.Info("[asus-ryujin-cooling] session ends: Nexus control of the cooler was turned off");
+                return;
+            }
+            Interlocked.Increment(ref _cycles);
+            bool screenRan;
+            bool displayChanged;
+            // The White's display commands talk to the device outside Poll and Send, so they hold the same conversation lock.
+            lock (_hub.Io)
+            {
+                screenRan = ApplyScreenMode(ct);
+                displayChanged = ApplyDisplayChange();
+            }
+            if (screenRan | displayChanged)
+            {
+                nextCycle = 0;
+            }
+            if (_uploadSucceeded)
+            {
+                // The upload talked to the cooler for its whole length, so a failure run open before it starts over.
+                _uploadSucceeded = false;
+                if (failingSince >= 0)
+                {
+                    failingSince = Environment.TickCount64;
+                }
+            }
+            bool ok;
+            bool keepalive = Environment.TickCount64 >= nextCycle;
+            if (keepalive)
+            {
+                _cooling.ReassertControl();
+                nextCycle = Environment.TickCount64 + RyujinCoolingProtocol.KeepaliveMs;
+                ok = _hub.Flush() && _hub.Poll(BuildSensorFrames);
+            }
+            else
+            {
+                ok = _hub.Flush();
+            }
+            // Flush may succeed without any I/O, so only a full keepalive exchange proves the cooler answers again.
+            if (ok && (keepalive || failingSince < 0))
+            {
+                if (failingSince >= 0)
+                {
+                    ServiceLog.Info($"[asus-ryujin-cooling] the cooler answers again after {Environment.TickCount64 - failingSince} ms of failed exchanges");
+                }
+                failingSince = -1;
+            }
+            else if (!ok)
+            {
+                long now = Environment.TickCount64;
+                if (failingSince < 0)
+                {
+                    failingSince = now;
+                    ServiceLog.Warn($"[asus-ryujin-cooling] exchange failed: {_hub.LastFailure}");
+                }
+                if (SessionLost(failingSince, now, CoolerOnUsb()) is { } why)
+                {
+                    ServiceLog.Warn($"[asus-ryujin-cooling] session ends: {why}; last failure: {_hub.LastFailure}");
+                    return;
+                }
+            }
             int wait = (int)Math.Max(1, nextCycle - Environment.TickCount64);
             await _hub.Wake.WaitAsync(wait, ct).ConfigureAwait(false);
+        }
+    }
+
+    private bool CoolerOnUsb() => _presence.UsbPresent(RyujinCoolingProtocol.VendorId, _hub.ProductId);
+
+    /// <summary>
+    /// Why a session whose exchanges have failed since <paramref name="failingSinceMs"/> should end, or null to keep it.
+    /// A cooler that left the bus ends it at once; one still present ends it after failing for <see cref="SessionLossMs"/>.
+    /// </summary>
+    internal static string? SessionLost(long failingSinceMs, long nowMs, bool onUsb)
+    {
+        if (!onUsb)
+        {
+            return "the cooler left the USB bus";
+        }
+        long failingFor = nowMs - failingSinceMs;
+        return failingFor >= SessionLossMs ? $"no successful exchange for {failingFor} ms" : null;
+    }
+
+    private RyujinWhiteDisplay? _whiteHid;
+    private bool _uploadSucceeded;
+
+    // Targets that failed this session; each is tried again only for a different target or a new session.
+    private string _failedPlay = "";
+    private bool _brightnessPending;
+
+    /// <summary>
+    /// The White Edition's first exchange: read its display status, mode and firmware, and change none of them.
+    /// The session counts as connected only once the cooler has answered, so a handle that opens but does not
+    /// talk (the cooler re-enumerating) ends here instead of looping through the connect log.
+    /// </summary>
+    private bool StartWhiteSession(RyujinDisplaySettings stored)
+    {
+        var device = _hub.Device;
+        if (device is null)
+        {
+            return false;
+        }
+        _appliedMode = ModeDefault;
+        _failedPlay = "";
+        _brightnessPending = false;
+        var white = _whiteHid = new RyujinWhiteDisplay(new RyujinHidBulkLink(device, null), ServiceLog.Info, ServiceLog.Warn);
+        var status = white.ReadStatus();
+        if (status is null)
+        {
+            ServiceLog.Warn($"[asus-ryujin-cooling] the cooler did not answer its display status read; not treating it as connected (HID write error {device.LastWriteError})");
+            return false;
+        }
+        ServiceLog.Info($"[asus-ryujin-cooling] connected model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4}, display status {Convert.ToHexString(status)}");
+        white.LogMode();
+        if (white.ReadFirmware() is { } firmware)
+        {
+            _hub.SetFirmware(firmware);
+            ServiceLog.Info($"[asus-ryujin-cooling] firmware {firmware}");
+        }
+        int onScreen = RyujinWhiteProtocol.Brightness(status);
+        if (onScreen is >= RyujinMonitorProtocol.MinBrightness and <= RyujinMonitorProtocol.MaxBrightness)
+        {
+            // Shown as the screen's brightness; the setting is the user's and nothing is written at connect.
+            _hub.ReadBackBrightness = onScreen;
+        }
+        else
+        {
+            ServiceLog.Warn($"[asus-ryujin-cooling] the screen reports brightness {onScreen}, outside the range Nexus sets; not shown as its setting");
+        }
+        return true;
+    }
+
+    /// <summary>True when a picked file is wanted on screen and was prepared for the attached cooler.</summary>
+    private bool ImageWanted(RyujinDisplaySettings wanted) =>
+        wanted.ScreenMode == ModeImage && wanted.MediaSha.Length > 0 && RyujinDisplayProfile.MediaPid(wanted) == _hub.ProductId;
+
+    /// <summary>A just-uploaded file is played at once; otherwise only when the screen is not on it and this target has not failed this session.</summary>
+    internal static bool ShouldPlayStored(bool uploaded, string appliedMode, string failedPlay, string target) =>
+        uploaded || (appliedMode != ModeImage && failedPlay != target);
+
+    /// <summary>True when a failed play leaves the screen on the built-in animation the upload moved it to.</summary>
+    internal static bool ScreenOnBuiltInAfterFailedPlay(bool uploaded, RyujinWhiteDisplay? uploadDisplay) =>
+        uploaded && uploadDisplay is { LeftBuiltIn: true };
+
+    /// <summary>
+    /// White Edition: plays the stored GIF when the user picked one for this cooler, and puts the built-in
+    /// animation back only when Nexus had switched it to the GIF. Nothing else is sent, so a screen set up in the
+    /// vendor app is left alone. Returns true when an upload ran, so the next cycle polls and flushes duty at once.
+    /// </summary>
+    private bool ApplyWhiteScreenMode(RyujinDisplaySettings wanted, CancellationToken ct)
+    {
+        var white = _whiteHid;
+        if (white is null)
+        {
+            return false;
+        }
+        if (ImageWanted(wanted))
+        {
+            bool uploaded = false;
+            bool uploadRan = false;
+            if (wanted.UploadedSha != wanted.MediaSha)
+            {
+                if (wanted.MediaSha == wanted.UploadFailedSha || _hub.Stopping)
+                {
+                    return false;
+                }
+                uploadRan = true;
+                if (!UploadMedia(wanted.MediaSha, ct))
+                {
+                    return true;
+                }
+                uploaded = true;
+            }
+            string target = $"stored:{PlaySlot()}:{wanted.MediaSha}";
+            if (ShouldPlayStored(uploaded, _appliedMode, _failedPlay, target))
+            {
+                if (white.PlayStored(PlaySlot()))
+                {
+                    _appliedMode = ModeImage;
+                    _failedPlay = "";
+                    int pid = _hub.ProductId;
+                    _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = pid);
+                    ServiceLog.Info($"[asus-ryujin-cooling] stored-media slot {PlaySlot()} playing, held={(uploaded ? "after upload" : "from an earlier upload")}");
+                }
+                else
+                {
+                    _failedPlay = target;
+                    if (ScreenOnBuiltInAfterFailedPlay(uploaded, _uploadDisplay))
+                    {
+                        _appliedMode = ModeDefault;
+                        _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
+                    }
+                }
+            }
+            return uploadRan;
+        }
+        if (wanted.ScreenMode != ModeImage && wanted.ImageModePid == _hub.ProductId && _failedPlay != ModeDefault)
+        {
+            if (white.PlayDefault())
+            {
+                _appliedMode = ModeDefault;
+                _failedPlay = "";
+                _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
+            }
+            else
+            {
+                _failedPlay = ModeDefault;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// White Edition: one user request is one attempt, a read, a write of the changed bytes and a read-back. The
+    /// write is skipped when the screen already reports the wanted value, and a failed attempt waits for the next request.
+    /// </summary>
+    private void ApplyWhiteBrightness(RyujinDisplaySettings wanted, bool requested)
+    {
+        if (_whiteHid is not { } white)
+        {
+            return;
+        }
+        if (requested)
+        {
+            _brightnessPending = true;
+        }
+        if (!_brightnessPending)
+        {
+            return;
+        }
+        _brightnessPending = false;
+        if (_hub.ReadBackBrightness == wanted.Brightness)
+        {
+            return;
+        }
+        white.SetBrightness(wanted.Brightness, out int? actual);
+        if (actual is { } reported)
+        {
+            _hub.ReadBackBrightness = reported;
         }
     }
 
@@ -188,11 +434,19 @@ public sealed class RyujinCoolingWorker : BackgroundService
     private bool ApplyScreenMode(CancellationToken ct)
     {
         var wanted = _store.Load().Devices.RyujinDisplay;
-        if (wanted.ScreenMode == ModeImage && wanted.MediaSha.Length > 0)
+        if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+        {
+            return ApplyWhiteScreenMode(wanted, ct);
+        }
+        if (ImageWanted(wanted))
         {
             bool uploaded = false;
             if (wanted.UploadedSha != wanted.MediaSha)
             {
+                if (_hub.Stopping)
+                {
+                    return false;
+                }
                 if (wanted.MediaSha == wanted.UploadFailedSha)
                 {
                     return _appliedMode == ModeImage && SelectMonitor(wanted);
@@ -227,7 +481,39 @@ public sealed class RyujinCoolingWorker : BackgroundService
         return _hub.Send(RyujinUploadProtocol.EncodeSelectStoredMedia(slot));
     }
 
-    private int PlaySlot() => Math.Clamp(_store.Load().Devices.RyujinDisplay.StoredSlot ?? RyujinUploadProtocol.DefaultSlot, 0, 9);
+    /// <summary>Size in KB of the file Nexus itself stored in the White Edition's slot; 0 when it stored none there.</summary>
+    private uint NexusStoredKb()
+    {
+        var d = _store.Load().Devices.RyujinDisplay;
+        return d.StoredPid == _hub.ProductId && d.StoredFileSlot == PlaySlot() && d.StoredBytes > 0 ? (uint)((d.StoredBytes + 1023) / 1024) : 0;
+    }
+
+    /// <summary>
+    /// After an upload that may have erased the slot and did not finish, the file Nexus had there is gone: the
+    /// record of it is cleared so the next free-space check does not count it.
+    /// </summary>
+    private void ForgetStoredFile()
+    {
+        _store.Update(s =>
+        {
+            var d = s.Devices.RyujinDisplay;
+            d.StoredBytes = 0;
+            d.StoredPid = 0;
+            d.StoredFileSlot = 0;
+            d.UploadedSha = "";
+        });
+    }
+
+    private int PlaySlot()
+    {
+        int? stored = _store.Load().Devices.RyujinDisplay.StoredSlot;
+        return RyujinDisplayProfile.For(_hub.ProductId).IsWhite
+            ? Math.Clamp(stored ?? RyujinWhiteProtocol.DefaultSlot, 0, RyujinWhiteProtocol.StoredSlots - 1)
+            : Math.Clamp(stored ?? RyujinUploadProtocol.DefaultSlot, 0, 9);
+    }
+
+    private IRyujinUploadLink WhiteUploadLink(Nexus.Service.Peripherals.Hid.IHidDevice device, Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe pipe, RyujinDisplayProfile profile) =>
+        new RyujinHidBulkLink(device, pipe, null, profile.BulkWritePipe);
 
     private bool SelectMonitor(RyujinDisplaySettings wanted)
     {
@@ -240,8 +526,11 @@ public sealed class RyujinCoolingWorker : BackgroundService
         return true;
     }
 
+    private RyujinWhiteDisplay? _uploadDisplay;
+
     private bool UploadMedia(string sha, CancellationToken ct)
     {
+        _uploadDisplay = null;
         try
         {
             return UploadMediaCore(sha, ct);
@@ -252,9 +541,25 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
         catch (Exception ex)
         {
+            if (_uploadDisplay is { Erased: true })
+            {
+                ForgetStoredFile();
+            }
+            NoteScreenAfterFailedUpload();
             RecordFailure(sha, $"{ex.GetType().Name}: {ex.Message}");
             return false;
         }
+    }
+
+    /// <summary>The upload moved the screen to the built-in animation and could not put the previous media back, so the applied mode is the built-in one.</summary>
+    private void NoteScreenAfterFailedUpload()
+    {
+        if (_uploadDisplay is not { LeftBuiltIn: true })
+        {
+            return;
+        }
+        _appliedMode = ModeDefault;
+        _store.Update(s => s.Devices.RyujinDisplay.ImageModePid = 0);
     }
 
     private void RecordFailure(string sha, string message, string reason = ReasonFailed)
@@ -273,7 +578,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     private bool UploadMediaCore(string sha, CancellationToken ct)
     {
-        var path = MediaFile();
+        var profile = RyujinDisplayProfile.For(_hub.ProductId);
+        var path = MediaFile?.Invoke() ?? MediaPath(profile);
         if (!File.Exists(path))
         {
             RecordFailure(sha, "the encoded file is missing");
@@ -286,7 +592,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         bool denied = false;
-        using var pipe = _bulk?.Open(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductId, RyujinUploadProtocol.BulkWritePipe, RyujinUploadProtocol.BulkReadPipe, out denied);
+        using var pipe = _bulk?.Open(RyujinCoolingProtocol.VendorId, _hub.ProductId, profile.BulkWritePipe, profile.BulkReadPipe, out denied);
         var device = _hub.Device;
         if (device is null || pipe is null)
         {
@@ -301,25 +607,63 @@ public sealed class RyujinCoolingWorker : BackgroundService
             return false;
         }
         int total = RyujinUploadProtocol.ChunkCount(avi.Length);
+        ServiceLog.Info(profile.IsWhite
+            ? $"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={profile.Width}x{profile.Height} bulk out 0x{profile.BulkWritePipe:X2} in 0x{profile.BulkReadPipe:X2} bytes={avi.Length}"
+            : $"[ryujin-upload] target model=\"{RyujinCoolingProtocol.ModelName(_hub.ProductId)}\" pid=0x{_hub.ProductId:X4} frame={profile.Width}x{profile.Height} (assumed, the device does not report it) bytes={avi.Length}");
         _hub.Upload = new RyujinUploadState("uploading", 0, total, "");
-        // The stored-media layout is selected after the upload: the screen must not be playing the file being rewritten, and a fresh select opens the new one.
-        var uploader = new RyujinUploader(new RyujinHidBulkLink(device, pipe, _hub.TakeStashedAck), ServiceLog.Info, ServiceLog.Warn)
-        {
-            Keepalive = KeepaliveDuringUpload,
-            AbortCheck = () => _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None : RyujinUploadAbort.ControlOff,
-        };
         RyujinUploadResult result;
-        _hub.BeginAckCapture();
-        try
+        Func<RyujinUploadAbort> abortCheck = () =>
+            _hub.Stopping ? RyujinUploadAbort.Cancelled
+            : _gate.IsEnabled(RyujinCoolingProtocol.HandlerId) ? RyujinUploadAbort.None
+            : RyujinUploadAbort.ControlOff;
+        Action<int, int> progress = (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, "");
+        // The device is single-conversation: held for the whole upload so a stop's duty write cannot land between a chunk and its ack.
+        lock (_hub.Io)
         {
-            result = uploader.Upload(avi, (sent, count) => _hub.Upload = new RyujinUploadState("uploading", sent, count, ""), ct);
-        }
-        finally
-        {
-            _hub.EndAckCapture();
+            if (profile.IsWhite)
+            {
+                // Nothing else is written to the cooler for the length of the transfer: no keepalive, no polls.
+                // The silence is expected, so the last status keeps counting as live for its length.
+                var white = new RyujinWhiteDisplay(WhiteUploadLink(device, pipe, profile), ServiceLog.Info, ServiceLog.Warn) { AbortCheck = abortCheck };
+                _uploadDisplay = white;
+                var window = System.Diagnostics.Stopwatch.StartNew();
+                _hub.HoldStatus(true);
+                try
+                {
+                    result = white.Upload(avi, PlaySlot(), NexusStoredKb(), progress, ct);
+                }
+                finally
+                {
+                    _hub.HoldStatus(false);
+                    ServiceLog.Info($"[ryujin-upload] HID was silent for {window.Elapsed.TotalSeconds:0.0} s while the file transferred");
+                }
+            }
+            else
+            {
+                // The stored-media layout is selected after the upload: the screen must not be playing the file being rewritten, and a fresh select opens the new one.
+                var uploader = new RyujinUploader(new RyujinHidBulkLink(device, pipe, _hub.TakeStashedAck), ServiceLog.Info, ServiceLog.Warn)
+                {
+                    Keepalive = KeepaliveDuringUpload,
+                    AbortCheck = abortCheck,
+                };
+                _hub.BeginAckCapture();
+                try
+                {
+                    result = uploader.Upload(avi, progress, ct);
+                }
+                finally
+                {
+                    _hub.EndAckCapture();
+                }
+            }
         }
         if (!result.Ok)
         {
+            if (profile.IsWhite && result.Erased)
+            {
+                ForgetStoredFile();
+            }
+            NoteScreenAfterFailedUpload();
             switch (result.Abort)
             {
                 case RyujinUploadAbort.ControlOff:
@@ -336,12 +680,21 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             return false;
         }
+        int storedPid = _hub.ProductId;
+        int storedSlot = PlaySlot();
         _store.Update(s =>
         {
             s.Devices.RyujinDisplay.UploadedSha = sha;
             s.Devices.RyujinDisplay.UploadFailedSha = "";
+            if (profile.IsWhite)
+            {
+                s.Devices.RyujinDisplay.StoredBytes = avi.Length;
+                s.Devices.RyujinDisplay.StoredPid = storedPid;
+                s.Devices.RyujinDisplay.StoredFileSlot = storedSlot;
+            }
         });
         _hub.Upload = new RyujinUploadState("done", total, total, result.Message);
+        _uploadSucceeded = true;
         return true;
     }
 
@@ -362,7 +715,14 @@ public sealed class RyujinCoolingWorker : BackgroundService
     /// <summary>Sends the settings the user changed since the last send: a rotation or sensor selection change re-selects the layout (and returns true so the next cycle sends the new sensor frames at once), a brightness change is the burst of three settings reports, each behind a DC.</summary>
     private bool ApplyDisplayChange()
     {
+        // Taken before the settings are read: a request is noted after its setting is stored.
+        bool requested = _hub.TakeBrightnessRequest();
         var wanted = _store.Load().Devices.RyujinDisplay;
+        if (RyujinDisplayProfile.For(_hub.ProductId).IsWhite)
+        {
+            ApplyWhiteBrightness(wanted, requested);
+            return false;
+        }
         int wantedCount = RyujinMonitorSensors.NormalizeCount(wanted.SensorCount);
         var wantedSlots = RyujinMonitorSensors.NormalizeSlots(wanted.Slots);
         bool sensorsChanged = wantedCount != _appliedCount || !wantedSlots.AsSpan().SequenceEqual(_appliedSlots);
@@ -396,7 +756,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
     private IReadOnlyList<byte[]> BuildSensorFrames()
     {
-        if (_appliedMode == ModeImage)
+        if (_appliedMode == ModeImage || !RyujinDisplayProfile.For(_hub.ProductId).HasHardwareMonitor)
         {
             return Array.Empty<byte[]>();
         }
@@ -426,21 +786,46 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
     }
 
-    private IHidDevice? FindAndOpen()
+    private bool _skippedLogged;
+
+    private IHidDevice? FindAndOpen(out int productId)
     {
-        HidDeviceInfo? best = null;
-        foreach (var info in _hid.Find(RyujinCoolingProtocol.VendorId, RyujinCoolingProtocol.ProductId))
+        productId = RyujinCoolingProtocol.ProductId;
+        IHidDevice? opened = null;
+        foreach (int pid in RyujinCoolingProtocol.ProductIds)
         {
-            if (info.OutputReportByteLength < RyujinCoolingProtocol.ReportLength || info.InputReportByteLength <= 0)
+            HidDeviceInfo? best = null;
+            foreach (var info in _hid.Find(RyujinCoolingProtocol.VendorId, pid))
+            {
+                if (info.OutputReportByteLength < RyujinCoolingProtocol.ReportLength || info.InputReportByteLength <= 0)
+                {
+                    continue;
+                }
+                if (best is null || info.OutputReportByteLength > best.OutputReportByteLength)
+                {
+                    best = info;
+                }
+            }
+            if (best is null)
             {
                 continue;
             }
-            if (best is null || info.OutputReportByteLength > best.OutputReportByteLength)
+            if (opened is not null)
             {
-                best = info;
+                if (!_skippedLogged)
+                {
+                    _skippedLogged = true;
+                    ServiceLog.Warn($"[asus-ryujin-cooling] a second cooler (pid=0x{pid:X4}) is present and left alone; only one is driven");
+                }
+                break;
+            }
+            // Overlapped so Read honors its timeout on Windows.
+            opened = _hid.Open(best.Path, forInput: true);
+            if (opened is not null)
+            {
+                productId = pid;
             }
         }
-        // Overlapped so Read honors its timeout on Windows.
-        return best is null ? null : _hid.Open(best.Path, forInput: true);
+        return opened;
     }
 }

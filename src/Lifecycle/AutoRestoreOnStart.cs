@@ -78,7 +78,7 @@ internal sealed class AutoRestoreOnStart : BackgroundService
             // The startup-delay window holds the open itself back, so the cap
             // has to clear it or the restore runs against an unenumerated LHM
             // and detaches every motherboard fan.
-            await PawnIoBootGate.WaitForLhmOpenAsync(LhmOpenWait + StartupDelayGate.Configured);
+            await PawnIoBootGate.WaitForLhmOpenAsync(LhmOpenWait + StartupDelayGate.Default.Configured);
             if (stoppingToken.IsCancellationRequested) return;
         }
 

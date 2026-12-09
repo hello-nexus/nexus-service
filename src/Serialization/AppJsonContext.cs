@@ -397,6 +397,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Panel.OverlayStateResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.Displays.OverlayIdentifyDto))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFeedResponse))]
+[JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayFramesResponse))]
+[JsonSerializable(typeof(Nexus.Service.Games.GameReport))]
+[JsonSerializable(typeof(Nexus.Service.Games.GameReportList))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsResponse))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Models.PerfOverlay.PerfOverlayPresetBody))]
@@ -1091,6 +1094,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayPairNoticePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayNoticePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayUpdateReadyPayload))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayInstallProblemPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayOpenDashboardPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayShowUpdaterWindowPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.TrayCloseUpdaterWindowPayload))]
@@ -1176,6 +1180,8 @@ namespace Nexus.Service.Serialization;
 // Performance overlay tray item pipe push/toggle
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayStatePayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.PerfOverlayTogglePayload))]
+// UI language push to the user-session helper
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.UiLanguagePayload))]
 #endif
 
 // Apps - manifest + listings (nexus.app/1 schema, sandboxed widget.mjs runtime)
@@ -1251,6 +1257,10 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Persistence.UpdatePrefs))]
 [JsonSerializable(typeof(Nexus.Service.Persistence.UpdatePrefsPatch))]
 [JsonSerializable(typeof(Nexus.Service.Update.StagedInstallMarker))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallManifestFile))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallAttemptRecord))]
+[JsonSerializable(typeof(Nexus.Service.Update.InstallDamageRecord))]
+[JsonSerializable(typeof(Nexus.Service.Lifecycle.OsShutdownRecord))]
 
 // Conflict warning system - sidebar alarm for competing third-party apps.
 [JsonSerializable(typeof(Nexus.Service.Models.Conflicts.DetectedConflict))]
@@ -1523,6 +1533,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Monitoring.History.MetricPoint))]
 [JsonSerializable(typeof(Nexus.Service.Routes.MetricSeriesWire))]
 [JsonSerializable(typeof(Nexus.Service.Routes.MetricsHistoryResponse))]
+[JsonSerializable(typeof(Nexus.Service.Routes.HistoryStorageChoice))]
+[JsonSerializable(typeof(Nexus.Service.Routes.HistoryStorageResponse))]
 
 // Per-app usage history (GET /monitoring/history/apps)
 [JsonSerializable(typeof(Nexus.Service.Routes.AppHistoryPointWire))]

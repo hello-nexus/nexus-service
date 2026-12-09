@@ -369,6 +369,38 @@ public class RyujinCoolingTests
     }
 
     [Fact]
+    public void A_cooler_still_on_usb_keeps_its_session_through_a_short_run_of_failures()
+    {
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000, onUsb: true));
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000 + 600, onUsb: true));
+        Assert.Null(RyujinCoolingWorker.SessionLost(1000, 1000 + RyujinCoolingWorker.SessionLossMs - 1, onUsb: true));
+        Assert.Contains("no successful exchange", RyujinCoolingWorker.SessionLost(1000, 1000 + RyujinCoolingWorker.SessionLossMs, onUsb: true));
+    }
+
+    [Fact]
+    public void A_cooler_that_left_usb_ends_its_session_at_once()
+    {
+        Assert.Contains("left the USB bus", RyujinCoolingWorker.SessionLost(1000, 1000, onUsb: false));
+    }
+
+    [Fact]
+    public void A_failed_poll_names_the_step_and_the_write_error()
+    {
+        var hub = new RyujinCoolingHub();
+        var fake = new RyujinDeviceFake { WriteResult = false };
+        hub.Attach(fake, 0x1BCB);
+        try
+        {
+            Assert.False(hub.Poll());
+            Assert.StartsWith("status request write failed", hub.LastFailure);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
     public void Writes_are_dropped_while_disconnected()
     {
         var hub = new RyujinCoolingHub();
@@ -795,5 +827,41 @@ public class RyujinCoolingTests
         public bool Write(byte pipeId, ReadOnlySpan<byte> data) => Write(data);
         public int Read(Span<byte> buffer, int timeoutMs) => 0;
         public void Dispose() { }
+    }
+
+    [Fact]
+    public void Shutdown_hand_back_writes_the_safe_pump_duty_and_the_safe_fan_duty_at_once()
+    {
+        var (hub, provider, fake) = ConnectedWithDuty(60, 30);
+        provider.DriveFanSpeed("asus-ryujin-lcd:pump", 40);
+        provider.DriveFanSpeed("asus-ryujin-lcd:fan", 25);
+        hub.Flush();
+        fake.Writes.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(
+            new byte[] { 0xEC, 0x1A, 0x01, (byte)ShutdownHandBack.SafePumpDuty, (byte)ShutdownHandBack.SafeFanDuty },
+            Assert.Single(fake.Writes)[0..5]);
+    }
+
+    [Fact]
+    public void Shutdown_hand_back_marks_the_hub_stopping_so_an_upload_ends_at_its_next_chunk()
+    {
+        var (hub, provider, _) = ConnectedWithDuty();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.True(hub.Stopping);
+    }
+
+    [Fact]
+    public void Shutdown_hand_back_writes_nothing_when_nothing_was_driven()
+    {
+        var (_, provider, fake) = ConnectedWithDuty();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(fake.Writes);
     }
 }

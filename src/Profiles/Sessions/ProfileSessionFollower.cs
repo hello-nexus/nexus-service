@@ -206,8 +206,7 @@ public sealed class ProfileSessionFollower : IHostedService, IDisposable
                 return;
             }
 
-            ServiceLog.Info($"[profiles] session follow: console user {user?.DisplayName ?? "nobody"}, switching {manifest.ActiveProfileId} to {target}");
-            _profiles.SwitchProfile(target);
+            _profiles.SwitchProfile(target, "follow");
             _onSwitched();
         }
         catch (KeyNotFoundException) { /* the target vanished; the next event re-evaluates */ }

@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
+using Nexus.Service.Devices.Detection;
 using Nexus.Service.Media;
 using Nexus.Service.Models;
 using Nexus.Service.Peripherals.Ryujin;
@@ -19,12 +20,13 @@ public static partial class DevicesRoutes
 {
     private static void MapRyujinEndpoints(WebApplication app)
     {
-        app.MapGet("/devices/asus-ryujin-extreme/display", (IConfigStore store, RyujinCoolingHub hub) =>
-            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload), AppJsonContext.Default.RyujinDisplayStateResponse));
+        app.MapGet("/devices/asus-ryujin-extreme/display", (IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
+            Results.Json(BuildRyujinDisplayState(store.Load().Devices.RyujinDisplay, hub.IsConnected, hub.Upload, RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence)), hub.ReadBackBrightness, hub.ProductId), AppJsonContext.Default.RyujinDisplayStateResponse));
 
-        app.MapPut("/devices/asus-ryujin-extreme/display", (RyujinDisplayRequest body, IConfigStore store, RyujinCoolingHub hub) =>
+        app.MapPut("/devices/asus-ryujin-extreme/display", (RyujinDisplayRequest body, IConfigStore store, RyujinCoolingHub hub, HardwarePresence presence) =>
         {
-            if (ValidateRyujinDisplay(body) is { } error)
+            var profile = RyujinDisplayProfile.For(RyujinDisplayProfile.ProductIdInUse(hub, presence));
+            if (ValidateRyujinDisplay(body, profile) is { } error)
             {
                 return Results.BadRequest(ApiResponse.Fail(error));
             }
@@ -33,6 +35,10 @@ public static partial class DevicesRoutes
                 return Results.BadRequest(ApiResponse.Fail("pick a picture or GIF first"));
             }
             store.Update(s => ApplyRyujinDisplay(s.Devices.RyujinDisplay, body));
+            if (body.Brightness is not null)
+            {
+                hub.NoteBrightnessRequest();
+            }
             hub.Wake.Release();
             return Results.Json(ApiResponse.Ok(), AppJsonContext.Default.ApiResponse);
         });
@@ -51,6 +57,12 @@ public static partial class DevicesRoutes
             {
                 limit.MaxRequestBodySize = RyujinMediaBodyLimit;
             }
+            if (RefuseMediaPick(hub) is { } refused)
+            {
+                return refused;
+            }
+            // One read for the encode profile and the record of which cooler the pick is for.
+            int pid = hub.ProductId;
             if (hub.Upload.State == "uploading" || !RyujinMediaGate.Wait(0))
             {
                 return Results.Json(ApiResponse.Fail("A picture or GIF is already being processed"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
@@ -80,14 +92,17 @@ public static partial class DevicesRoutes
                 {
                     await input.ReadExactlyAsync(source, ctx.RequestAborted);
                 }
-                var encoded = await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted);
+                var profile = RyujinDisplayProfile.For(pid);
+                var encoded = profile.IsWhite
+                    ? await RyujinGifEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted)
+                    : await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted);
                 if (!encoded.Ok)
                 {
                     return Results.BadRequest(ApiResponse.Fail(encoded.Error ?? "Conversion failed"));
                 }
-                var avi = encoded.Avi!;
+                var avi = encoded.Media!;
                 var sha = Convert.ToHexString(SHA256.HashData(avi));
-                var path = RyujinCoolingWorker.MediaPath();
+                var path = RyujinCoolingWorker.MediaPath(profile);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                 var tmp = path + ".tmp";
                 try
@@ -100,7 +115,9 @@ public static partial class DevicesRoutes
                     ServiceLog.Warn($"[ryujin-upload] encoded file not saved: {ex.Message}");
                     return Results.Json(ApiResponse.Fail("The stored file is in use; try again in a moment"), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
                 }
-                ServiceLog.Info($"[ryujin-upload] picked {file.Length} byte source as {encoded.Frames} frame(s), {avi.Length} byte AVI");
+                ServiceLog.Info(profile.IsWhite
+                    ? $"[ryujin-upload] picked {file.Length} byte source as a {avi.Length} byte {profile.Width}x{profile.Height} GIF"
+                    : $"[ryujin-upload] picked {file.Length} byte source as {encoded.Frames} frame(s), {avi.Length} byte AVI");
                 var name = Path.GetFileName(file.FileName);
                 if (name.Length > RyujinMediaNameMax)
                 {
@@ -113,6 +130,7 @@ public static partial class DevicesRoutes
                     var d = s.Devices.RyujinDisplay;
                     d.MediaName = name;
                     d.MediaSha = sha;
+                    d.MediaPid = pid;
                     d.UploadedSha = "";
                     d.UploadFailedSha = "";
                     d.ScreenMode = RyujinCoolingWorker.ModeImage;
@@ -128,27 +146,40 @@ public static partial class DevicesRoutes
         }).DisableAntiforgery();
     }
 
+    /// <summary>The message the picker maps to its own translated text when no cooler is attached.</summary>
+    internal const string NoCoolerCode = "noCooler";
+
+    /// <summary>A pick is encoded for the attached model, so none can be taken without one.</summary>
+    internal static IResult? RefuseMediaPick(RyujinCoolingHub hub) =>
+        hub.IsConnected
+            ? null
+            : Results.Json(ApiResponse.Fail(NoCoolerCode), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
+
+    private const string ReasonWrongCooler = "wrongCooler";
     private const long RyujinMediaBodyLimit = 50L * 1024 * 1024;
     private const int RyujinMediaNameMax = 120;
     private static readonly string RyujinTooLargeMessage = $"File too large (max {RyujinMediaBodyLimit / 1024 / 1024} MB)";
     private static readonly SemaphoreSlim RyujinMediaGate = new(1, 1);
 
-    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null) => BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload));
+    internal static RyujinDisplayStateResponse BuildRyujinDisplayState(RyujinDisplaySettings settings, bool connected, RyujinUploadState? upload = null, RyujinDisplayProfile? profile = null, int? readBackBrightness = null, int productId = 0) =>
+        BuildRyujinDisplayStateCore(settings, connected, EffectiveUpload(settings, upload, connected, productId), profile ?? RyujinDisplayProfile.Extreme, readBackBrightness);
 
-    private static RyujinUploadState EffectiveUpload(RyujinDisplaySettings settings, RyujinUploadState? upload) =>
+    private static RyujinUploadState EffectiveUpload(RyujinDisplaySettings settings, RyujinUploadState? upload, bool connected, int productId) =>
         upload is { State: not "idle" } ? upload
+        : connected && settings.MediaSha.Length > 0 && RyujinDisplayProfile.MediaPid(settings) != productId ? new RyujinUploadState("failed", 0, 0, "this file was prepared for a different cooler model; pick it again for this cooler", ReasonWrongCooler)
         : settings.MediaSha.Length > 0 && settings.UploadFailedSha == settings.MediaSha ? new RyujinUploadState("failed", 0, 0, "the last upload of this file failed", RyujinCoolingWorker.ReasonFailed)
         : RyujinUploadState.Idle;
 
-    private static RyujinDisplayStateResponse BuildRyujinDisplayStateCore(RyujinDisplaySettings settings, bool connected, RyujinUploadState upload) => new()
+    private static RyujinDisplayStateResponse BuildRyujinDisplayStateCore(RyujinDisplaySettings settings, bool connected, RyujinUploadState upload, RyujinDisplayProfile profile, int? readBackBrightness) => new()
     {
         IsConnected = connected,
-        Brightness = settings.Brightness,
+        Model = profile.Key,
+        Brightness = readBackBrightness ?? settings.Brightness,
         Rotation = settings.Rotation,
         SensorCount = RyujinMonitorSensors.NormalizeCount(settings.SensorCount),
         Slots = new List<string>(RyujinMonitorSensors.NormalizeSlots(settings.Slots)),
         AvailableSensors = new List<string>(RyujinMonitorSensors.Available),
-        ScreenMode = settings.ScreenMode == RyujinCoolingWorker.ModeImage ? RyujinCoolingWorker.ModeImage : RyujinCoolingWorker.ModeMonitor,
+        ScreenMode = settings.ScreenMode == RyujinCoolingWorker.ModeImage ? RyujinCoolingWorker.ModeImage : profile.HasHardwareMonitor ? RyujinCoolingWorker.ModeMonitor : RyujinCoolingWorker.ModeDefault,
         MediaName = settings.MediaName,
         MediaHeld = settings.MediaSha.Length > 0 && settings.MediaSha == settings.UploadedSha,
         UploadState = upload.State,
@@ -158,8 +189,20 @@ public static partial class DevicesRoutes
         UploadReason = upload.Reason,
     };
 
-    internal static string? ValidateRyujinDisplay(RyujinDisplayRequest body)
+    internal static string? ValidateRyujinDisplay(RyujinDisplayRequest body, RyujinDisplayProfile? profile = null)
     {
+        profile ??= RyujinDisplayProfile.Extreme;
+        if (!profile.HasHardwareMonitor)
+        {
+            if (body.Rotation is not null || body.SensorCount is not null || body.Slots is not null)
+            {
+                return "this model's screen has no rotation or sensor readings to set";
+            }
+            if (body.ScreenMode is { } whiteMode && whiteMode is not (RyujinCoolingWorker.ModeDefault or RyujinCoolingWorker.ModeImage))
+            {
+                return "screenMode must be default or image";
+            }
+        }
         if (body.Brightness is int brightness && (brightness < RyujinMonitorProtocol.MinBrightness || brightness > RyujinMonitorProtocol.MaxBrightness))
         {
             return $"brightness must be {RyujinMonitorProtocol.MinBrightness} to {RyujinMonitorProtocol.MaxBrightness}";
@@ -168,7 +211,7 @@ public static partial class DevicesRoutes
         {
             return "rotation must be 0 or 90";
         }
-        if (body.ScreenMode is { } mode && mode is not (RyujinCoolingWorker.ModeMonitor or RyujinCoolingWorker.ModeImage))
+        if (profile.HasHardwareMonitor && body.ScreenMode is { } mode && mode is not (RyujinCoolingWorker.ModeMonitor or RyujinCoolingWorker.ModeImage))
         {
             return "screenMode must be monitor or image";
         }
@@ -230,7 +273,11 @@ public sealed class RyujinDisplayRequest
 public sealed class RyujinDisplayStateResponse
 {
     public bool IsConnected { get; set; }
+
+    /// <summary>Which screen the page is for: extreme (hardware-monitor readings, rotation) or white (stored GIF, brightness).</summary>
+    public string Model { get; set; } = "extreme";
     public int Brightness { get; set; }
+
     public int Rotation { get; set; }
     public int SensorCount { get; set; }
     public List<string> Slots { get; set; } = new();

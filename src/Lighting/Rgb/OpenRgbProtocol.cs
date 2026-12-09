@@ -67,6 +67,13 @@ public static class OpenRgbProtocol
     }
 
     /// <summary>
+    /// Flags word at offset 4 of the graceful-exit body, after the drain budget. Bit 0 mirrors the fork's
+    /// NEXUS_GRACEFUL_EXIT_FLAG_RELEASE_CONTROLLERS; other bits are reserved and sent as 0. A body without the word,
+    /// or without the bit, is the drain-only exit, and older daemons ignore the flags.
+    /// </summary>
+    internal const uint GracefulExitFlagRelease = 0x00000001u;
+
+    /// <summary>
     /// Write the 16-byte header into the start of <paramref name="buffer"/>.
     /// </summary>
     public static void WriteHeader(Span<byte> buffer, uint deviceIndex, PacketId packetId, uint dataSize)

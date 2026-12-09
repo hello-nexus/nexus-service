@@ -283,6 +283,7 @@ public static class LightingDevicesCatalog
         // RF-only behind the kit's dongle: no USB identity of its own, so keyless
         // like the DDC panels (a VID:PID row would merge into the kit's).
         Native("Lian Li", "Strimer Wireless",       "light",    "-",      "-"),
+        Native("Lian Li", "LANCOOL 217 INF",        "case",     "-",      "-"),
         Native("Lian Li", "SL-LCD",                 "light",    "0x1CBE", "0x0005", screen: true),
         Native("Lian Li", "TL-LCD",                 "light",    "0x1CBE", "0x0006", screen: true),
         Native("Lian Li", "Uni Fan TL LCD",         "light",    "0x04FC", "0x7393", screen: true),
@@ -355,6 +356,7 @@ public static class LightingDevicesCatalog
         // ZMatrices LCDs - PIDs from ZMatricesModel in src/Peripherals/BulkPanels/ZMatricesPanelDriver.cs.
         Native("Aftershock", "Glacier Matrix 360",  "aio",      "0x38C1", "0x0026", screen: true, rgb: false),
         Native("ZMatrices",  "MAX E87",             "light",    "0x38C1", "0x0032", screen: true, rgb: false),
+        Native("ZMatrices",  "Arc",                 "aio",      "0x3402", "0x0C08", screen: true, rgb: false),
 
         // JPEG-over-HID cooler LCDs - PIDs from src/Peripherals/JpegPanels/JpegPanelModel.cs.
         // Screen only: Nexus drives the glass on these, not their RGB, except the HydroShift
@@ -378,6 +380,7 @@ public static class LightingDevicesCatalog
         Native("Thermalright", "Trofeo Vision 9.16", "light",   "0x0416", "0x5408", screen: true, rgb: false),
         Native("ASUS",       "Ryujin LCD",          "aio",      "0x0B05", "0x1AA2", screen: true, rgb: false),
         Native("ASUS",       "ROG Ryujin III Extreme", "aio", "0x0B05", "0x1BCB", screen: false, rgb: false),
+        Native("ASUS",       "ROG Ryujin III White Edition", "aio", "0x0B05", "0x1ADA", screen: false, rgb: false),
         Native("Lian Li",    "Universal Screen 8.8","light",    "0x1CBE", "0xA088", screen: true, rgb: false),
         Native("ASUS",       "ROG Crosshair X870E Glacial LCD", "light", "0x0B05", "0x1D93", screen: true, rgb: false),
         Native("DeepCool",   "Mystique",            "aio",      "0x3633", "0x0009", screen: true, rgb: false),

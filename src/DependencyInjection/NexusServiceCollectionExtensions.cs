@@ -564,6 +564,8 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Monitoring.History.MetricsSampleBuffer>();
         services.AddSingleton<Nexus.Service.Monitoring.History.IMetricsHistoryStore>(sp =>
         {
+            var retentionConfig = sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>();
+            Nexus.Service.Monitoring.History.MetricsHistory.RetentionProvider = () => retentionConfig.Load().Monitoring.HistoryRetentionDays;
             try
             {
                 var store = new Nexus.Service.Monitoring.History.Binary.BinaryMetricsHistoryStore();
@@ -647,17 +649,31 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Games.IGameArtResolver, Nexus.Service.Games.GameArtResolver>();
         services.AddSingleton(_ => new Nexus.Service.Games.BinaryFpsSessionStore(
             System.IO.Path.Combine(NexusDataPaths.DatabaseDir(), "fps")));
+        services.AddSingleton(_ => new Nexus.Service.Games.GameReportStore(
+            System.IO.Path.Combine(NexusDataPaths.DatabaseDir(), "game-reports")));
 
         // Every platform: the game trigger is Windows-only, the modes are not.
         services.AddSingleton<Nexus.Service.FocusModes.FocusModeState>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>());
-        services.AddSingleton(sp => new Nexus.Service.FocusModes.FocusModeEffects(
-            sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
-            sp.GetRequiredService<IConfigStore>(),
-            sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>(),
-            sp.GetRequiredService<Nexus.Service.Peripherals.Y70.IY70Provider>(),
-            sp.GetRequiredService<Nexus.Service.Panel.PanelKioskLauncher>(),
-            sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>()));
+        services.AddSingleton(sp =>
+        {
+            Action? wakeOverlay = null;
+#if WINDOWS
+            var helperRegistry = sp.GetService<Nexus.Service.Helper.HelperRegistry>();
+            if (helperRegistry is not null)
+            {
+                wakeOverlay = () => Nexus.Service.Helper.Domains.LifecycleCommands.NotifyOverlayPrefsChangedAsync(helperRegistry).ObserveFaults();
+            }
+#endif
+            return new Nexus.Service.FocusModes.FocusModeEffects(
+                sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
+                sp.GetRequiredService<IConfigStore>(),
+                sp.GetRequiredService<Nexus.Service.Sockets.MultiplexHub>(),
+                sp.GetRequiredService<Nexus.Service.Peripherals.Y70.IY70Provider>(),
+                sp.GetRequiredService<Nexus.Service.Panel.PanelKioskLauncher>(),
+                sp.GetService<Nexus.Service.Panel.Streams.StreamedPanelCoordinator>(),
+                wakeOverlay);
+        });
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeEffects>());
         services.AddHostedService(sp => new Nexus.Service.FocusModes.FocusObsTrigger(
             sp.GetRequiredService<Nexus.Service.FocusModes.FocusModeState>(),
@@ -666,6 +682,8 @@ public static class NexusServiceCollectionExtensions
 #if WINDOWS
         services.AddSingleton<Nexus.Service.Games.FpsSessionRecorder>();
         services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Games.FpsSessionRecorder>());
+        services.AddSingleton<Nexus.Service.Games.GameReportRecorder>();
+        services.AddHostedService(sp => sp.GetRequiredService<Nexus.Service.Games.GameReportRecorder>());
 
         // Uploads pending fps sessions to nexus-api, consent-gated the same
         // way fleet telemetry is; skipped entirely in an unofficial build
@@ -1510,6 +1528,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Peripherals.LianLiTl.TlFanHub>();
         services.AddSingleton<Nexus.Service.Cooling.LianLiTlCoolingProvider>();
         services.AddHostedService<Nexus.Service.Peripherals.LianLiTl.TlFanConnectionWorker>();
+        services.AddSingleton<Nexus.Service.Lighting.TlArgbSyncSizer>();
         services.AddHostedService<Nexus.Service.Lighting.TlLightingFrameWriter>();
 
         // Lian Li Galahad II Trinity AIO: hub + cooling provider + lighting + connection worker.
@@ -1643,7 +1662,7 @@ public static class NexusServiceCollectionExtensions
                 sp.GetRequiredService<Nexus.Service.Peripherals.JpegPanels.TlLcdScreens>(),
                 sp.GetRequiredService<Nexus.Service.Persistence.IConfigStore>()));
 
-        // Bulk-pipe LCDs (ASUS Ryujin, Thermalright, Lian Li Universal Screen 8.8, ZMatrices,
+        // Bulk-pipe LCDs (ASUS Ryujin, Thermalright, Lian Li Universal Screen 8.8, ZMatrices incl. Arc,
         // Lian Li HydroShift II). Their pixels ride a USB bulk endpoint rather than HID: Windows
         // reaches them where WinUSB is bound, macOS through IOUSBHost, and on Linux through usbfs
         // for the Screen 8.8 only; the other panels get no pipe there. Ryujin, Thermalright and the Screen
@@ -1674,6 +1693,7 @@ public static class NexusServiceCollectionExtensions
             new Nexus.Service.Peripherals.BulkPanels.UniversalScreen88Driver(),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.GlacierMatrix),
             new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.MaxE87),
+            new Nexus.Service.Peripherals.BulkPanels.ZMatricesPanelDriver(Nexus.Service.Peripherals.BulkPanels.ZMatricesModel.Arc),
             new Nexus.Service.Peripherals.BulkPanels.HydroShift2LcdDriver(),
             new Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver(),
         })
