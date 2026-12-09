@@ -240,13 +240,12 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
 
     public void DutyWritesDone()
     {
-        if (_stopped) return;
         foreach (var e in Extras())
         {
             var source = e.Provider;
             if (source.BatchesDutyWrites)
             {
-                Run(source, "a duty batch", source.DutyWritesDone, write: true);
+                Run(source, "a duty batch", source.DutyWritesDone);
             }
         }
     }
