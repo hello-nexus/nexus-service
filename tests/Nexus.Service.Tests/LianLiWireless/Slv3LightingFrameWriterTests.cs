@@ -1331,6 +1331,23 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void The_recovery_diag_line_is_limited_to_every_fifth_sent_window_and_one_per_period()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        // Uploads that fail or are not admitted do not advance RecoverySent, so they log at most once per period.
+        Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 1_000));
+        Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 29_999));
+        Assert.True(writer.MaybeLogRecovery(mac, st, 10_000 + 30_000));
+        Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 31_000));
+
+        st.RecoverySent = 5;
+        Assert.True(writer.MaybeLogRecovery(mac, st, 10_000 + 32_000));
+        Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 33_000));
+    }
+
+    [Fact]
     public void The_chain_description_reports_the_receiver_record_and_echo_state()
     {
         var (hub, _, _, _, _, _, _) = CreateBoundSetup();

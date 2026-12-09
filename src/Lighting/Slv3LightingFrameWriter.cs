@@ -512,6 +512,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public double RecoverySentMs;
         // Sent recovery windows since entry; an echo ends recovery, so this only counts unechoed ones.
         public int RecoverySent;
+        public int RecoveryLoggedSent;
+        public double RecoveryLoggedMs;
         public long RecoveryWindowId;
         public int RecoveryIntentGen;
         // Carried by the upload started for a forced resend, so it queues for the TX budget ahead of regular uploads.
@@ -1053,6 +1055,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 st.RecoveryWindows = 0;
                 st.RecoverySentMs = 0;
                 st.RecoverySent = 0;
+                st.RecoveryLoggedSent = 0;
+                st.RecoveryLoggedMs = nowMs;
                 st.RecoveryWindowId = prior;
                 st.RecoveryEchoBase = _hub.DeviceWatch.WindowEchoCount(macHex);
                 ServiceLog.Info($"[slv3-recovery] chain {macHex} entered recovery after revert {RecoveryState(macHex, st)}");
@@ -1107,6 +1111,22 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         6 => 16_000,
         _ => 30_000,
     };
+
+    // Every fifth sent window, else at most once per period, so a chain whose uploads fail or are not admitted cannot flood the log.
+    internal bool MaybeLogRecovery(string macHex, ChainRolling st, double nowMs)
+    {
+        var fifth = st.RecoverySent > 0 && st.RecoverySent % 5 == 0 && st.RecoverySent != st.RecoveryLoggedSent;
+        if (!fifth && nowMs - st.RecoveryLoggedMs < RecoveryLogPeriodMs)
+        {
+            return false;
+        }
+        st.RecoveryLoggedSent = st.RecoverySent;
+        st.RecoveryLoggedMs = nowMs;
+        ServiceLog.Info($"[slv3-recovery] chain {macHex} still recovering {RecoveryState(macHex, st)}");
+        return true;
+    }
+
+    private const double RecoveryLogPeriodMs = 30_000;
 
     private string RecoveryState(string macHex, ChainRolling st) =>
         $"windows={st.RecoveryWindows} sent={st.RecoverySent} backoffMs={(long)RecoveryIntervalMs(st.RecoverySent)} {_hub.DescribeChain(macHex)}";
@@ -1320,7 +1340,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             {
                 st.RecoveryWindows++;
                 st.RecoveryWindowId = _windowId;
-                if (st.RecoveryWindows % 5 == 0) ServiceLog.Info($"[slv3-recovery] chain {macHex} still recovering {RecoveryState(macHex, st)}");
+                MaybeLogRecovery(macHex, st, nowMs);
             }
             st.ForceResend = false;
             st.ForcePriority = false;
