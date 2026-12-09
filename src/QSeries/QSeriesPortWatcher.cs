@@ -220,6 +220,17 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// </summary>
     private string? _adbVisibilitySignature;
 
+    /// <summary>Automatic USB resets allowed while adb lists the panel unauthorized.</summary>
+    internal const int MaxUnauthorizedResets = 2;
+
+    /// <summary>Q-series serial adb lists as unauthorized this tick, else null.</summary>
+    private string? _unauthorizedSerial;
+
+    /// <summary>Automatic USB resets issued while unauthorized; reset when a panel comes online.</summary>
+    private int _unauthorizedResets;
+
+    private bool _unauthorizedCapLogged;
+
     /// <summary>
     /// Last USB reset time per USB instance id (the granularity a reset acts on).
     /// A different replugged device gets its own cooldown.
@@ -890,6 +901,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
         if (!_gate.IsEnabled("qseries"))
         {
             ClearAdbInvisibleState();
+            _unauthorizedSerial = null;
             PublishLinkStatus([], []);
             return;
         }
@@ -904,6 +916,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             && !_presence.UsbPresent(MediaTekAdbVendorId))
         {
             ClearAdbInvisibleState();
+            _unauthorizedSerial = null;
             PublishLinkStatus([], []);
             return;
         }
@@ -1048,6 +1061,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             await TryRebootStaleSessionAsync(device, ct);
         }
 
+        NoteUnauthorizedState(deviceList, seenSerials);
         LogAdbVisibility(deviceList, seenSerials);
         PublishLinkStatus(deviceList, seenSerials);
         // Re-read: a reset in the offline pass consumed any repair, which must not force a second one.
@@ -1239,6 +1253,20 @@ public sealed class QSeriesPortWatcher : BackgroundService
                 continue;
             }
 
+            // An unauthorized panel refuses this PC's adb key; a USB reset only
+            // re-runs the same refused handshake, so stop after a couple.
+            var unauthorized = string.Equals(serial, _unauthorizedSerial, StringComparison.OrdinalIgnoreCase);
+            if (unauthorized && !force && _unauthorizedResets >= MaxUnauthorizedResets)
+            {
+                if (!_unauthorizedCapLogged)
+                {
+                    _unauthorizedCapLogged = true;
+                    ServiceLog.Info(
+                        $"[qseries-port-watcher] {serial}: adb lists the panel as unauthorized after {_unauthorizedResets} USB reset(s); the panel refuses this PC's adb key, so automatic USB resets stop until it comes online or Repair connection is pressed");
+                }
+                continue;
+            }
+
             _cycleBackoff.NoteNotOnline(serial);
             if (!force && _cycleBackoff.Remaining(serial, MonotonicNow()) is { Ticks: > 0 } owed)
             {
@@ -1272,8 +1300,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
             ConsumeLinkRepair();
             NoteOwnPortCycle(serial, force);
+            if (unauthorized) _unauthorizedResets++;
             ServiceLog.Info(
-                $"[qseries-port-watcher] {serial}: present on USB but absent from adb for {invisibleFor.TotalSeconds:F0}s, resetting USB {instanceId}");
+                $"[qseries-port-watcher] {serial}: present on USB but {(unauthorized ? "unauthorized on" : "absent from")} adb for {invisibleFor.TotalSeconds:F0}s, resetting USB {instanceId}");
             _lastRecoveryByInstanceId[instanceId] = now;
             if (ResetPanelUsb(instanceId, out var resetOut, out var resetExit))
             {
@@ -1804,10 +1833,40 @@ public sealed class QSeriesPortWatcher : BackgroundService
             $"[qseries-port-watcher] q-series hardware present but none online via adb ({ClassifyAdbVisibility(deviceList, mediatek, _knownQSeriesSerials)}); {signature}");
     }
 
+    /// <summary>
+    /// The serial adb lists as <c>unauthorized</c> for a Q-series panel, else null.
+    /// Model is empty on such a row, so the panel proof is a serial seen online this
+    /// run or a Q-series devnode carrying the same serial.
+    /// </summary>
+    internal static string? FindUnauthorizedQSeries(
+        IEnumerable<DeviceData> adbDevices, IReadOnlyCollection<UsbDeviceEntry> mediatekEntries, ISet<string> knownQSeriesSerials) =>
+        adbDevices.Where(d => d.State == DeviceState.Unauthorized
+            && !string.IsNullOrEmpty(d.Serial)
+            && (knownQSeriesSerials.Contains(d.Serial)
+                || mediatekEntries.Any(e => IsQSeriesUsbEntry(e) && string.Equals(e.Serial, d.Serial, StringComparison.OrdinalIgnoreCase))))
+            .Select(d => d.Serial)
+            .FirstOrDefault();
+
+    /// <summary>Latches the unauthorized panel for this tick; an online panel re-arms the reset cap.</summary>
+    private void NoteUnauthorizedState(IReadOnlyCollection<DeviceData> deviceList, HashSet<string> onlineQSeries)
+    {
+        if (onlineQSeries.Count > 0)
+        {
+            _unauthorizedSerial = null;
+            _unauthorizedResets = 0;
+            _unauthorizedCapLogged = false;
+            return;
+        }
+        _unauthorizedSerial = FindUnauthorizedQSeries(
+            deviceList, _presence.UsbEntriesFor(MediaTekAdbVendorId), _knownQSeriesSerials);
+    }
+
     /// <summary>Names the fault layer: adb lists the serial but not online (protocol), adb lists nothing while the USB device is present (adb blind), or neither sees it (link absent).</summary>
     internal static string ClassifyAdbVisibility(
         IEnumerable<DeviceData> adbDevices, IReadOnlyCollection<UsbDeviceEntry> mediatekEntries, ISet<string> knownQSeriesSerials)
     {
+        if (FindUnauthorizedQSeries(adbDevices, mediatekEntries, knownQSeriesSerials) is not null)
+            return "adb unauthorized: the panel refuses this PC's adb key";
         var listed = adbDevices.Any(d => !string.IsNullOrEmpty(d.Serial)
             && (knownQSeriesSerials.Contains(d.Serial) || IsQSeries(d)
                 || mediatekEntries.Any(e => IsQSeriesUsbEntry(e) && string.Equals(e.Serial, d.Serial, StringComparison.OrdinalIgnoreCase))));
@@ -2156,6 +2215,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
             AdbOnline = online,
             OfflineSeconds = _linkDownSince is { } since ? (int)(now - since).TotalSeconds : 0,
             HostRebootPending = _hostRebootPending,
+            AdbUnauthorized = !online && usbPresent && _unauthorizedSerial is not null,
             SleepingForSessionLock = SleepingForSessionLock(),
             Serial = serial,
         };
