@@ -2966,7 +2966,7 @@ public partial class Slv3HubTests
     }
 
     [Fact]
-    public async Task A_lone_chain_rolling_windows_never_waits_behind_its_own_late_passes()
+    public async Task A_lone_media_chain_at_its_planned_cadence_sends_every_pass_without_waiting()
     {
         var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
         net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
@@ -2976,14 +2976,23 @@ public partial class Slv3HubTests
         new Random(7).NextBytes(frames);
         hub.TxBudget.TakeStats();
 
-        // The Y70 Strimer chain's window cadence and size; two first-pass bursts already fill most of a second.
+        // The Y70 Strimer chain's window size; a 60-frame window of it is over the firmware cap, so the writer uploads half the frames.
+        var probe = await hub.SendRgbWindowResultAsync(mac, frames, 96, 30, 106, 100);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, probe);
+        var plan = Nexus.Service.Lighting.Slv3LightingFrameWriter.WindowPlan(new[] { hub.WindowCompressedBytes(mac) / 30.0 });
+        Assert.Equal((60, true), (plan.Frames, plan.LatePasses));
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        hub.TakeLatePassCounts(mac);
+        hub.TxBudget.TakeStats();
+
+        var cycleMs = (int)Math.Ceiling(plan.CycleMs / 20) * 20;
         var uploads = new List<Task<Slv3Hub.WindowUploadResult>>();
         var peak = 0;
-        for (var t = 0; t < 6_000; t += 20)
+        for (var t = 0; t < 4 * cycleMs; t += 20)
         {
-            if (t % 720 == 0)
+            if (t % cycleMs == 0)
             {
-                uploads.Add(hub.SendRgbWindowResultAsync(mac, frames, 96, 30, 53, 100));
+                uploads.Add(hub.SendRgbWindowResultAsync(mac, frames, 96, 30, 106, 100));
             }
             peak = Math.Max(peak, hub.RecentAirSends());
             clock.AdvanceMs(20);
@@ -2995,10 +3004,8 @@ public partial class Slv3HubTests
         var stats = hub.TxBudget.TakeStats();
         Assert.Equal(0, stats.WaitMaxMs);
         Assert.Equal(0, stats.TimedOut);
-        Assert.Equal((0, uploads.Count), hub.TakeLatePassCounts(mac));
+        Assert.Equal((uploads.Count, 0), hub.TakeLatePassCounts(mac));
         Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond, $"air peaked at {peak}");
-        var total = tx.SentFrames.First(f => f.Length >= 24 && f[4] == Slv3Protocol.RfFrameType && f[5] == Slv3Protocol.RfRgbSync)[23];
-        Assert.InRange(total, 33, 43);
     }
 
     [Fact]

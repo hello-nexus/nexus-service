@@ -669,6 +669,13 @@ public sealed partial class Slv3Hub : IDisposable
     private const int WindowLatePasses = 2;
     private const int WindowLateGapMs = 60;
 
+    /// <summary>False while the upload plan leaves no air for late passes; they are then not sent at all.</summary>
+    internal volatile bool WindowLatePassesPlanned = true;
+
+    /// <summary>Budget payloads one window upload of <paramref name="compressedBytes"/> takes, with or without its late passes.</summary>
+    internal static int WindowAirCost(double compressedBytes, bool latePasses = true) =>
+        WindowHeaderRepeats + (WindowDataPasses + (latePasses ? WindowLatePasses : 0)) * (int)Math.Ceiling(compressedBytes / Slv3RgbFrame.DataPacketChunk);
+
     // Late passes waiting for the budget give up after this: the first passes have landed the window by then, and it is
     // replaced well after (the plan keeps at least a second of margin past the next upload).
     private const int LatePassDeferMaxMs = 1500;
@@ -4172,7 +4179,16 @@ public sealed partial class Slv3Hub : IDisposable
             var lateCost = WindowLatePasses * (packets.Length - 1);
             var latePasses = 0;
             string lateState;
-            if (throttled)
+            if (!WindowLatePassesPlanned)
+            {
+                lock (_lock)
+                {
+                    var late = _latePassCounts.GetValueOrDefault(macHex);
+                    _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                }
+                lateState = "skipped-plan";
+            }
+            else if (throttled)
             {
                 lock (_lock)
                 {

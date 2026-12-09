@@ -25,15 +25,13 @@ internal sealed class Slv3TxBudget
     private readonly Queue<(long Ms, int Count)> _sends = new();
     private int _sum;
     // New uploads before late passes (the first passes land a window; late passes are extra copies that give up when the
-    // air stays full, so they never hold a window back), then Recovery before Regular, then arrival.
+    // air stays full, so a waiting one never holds a window back), then Recovery before Regular, then arrival.
     private readonly SortedSet<Ticket> _queue = new();
     private readonly Dictionary<string, int> _queuedByMac = new(StringComparer.OrdinalIgnoreCase);
     private long _nextSeq;
     // Burst the current head last failed to fit; live frames leave it room.
     private int _headNeed;
     private TaskCompletionSource _headChanged = NewSignal();
-    // Each chain's last admitted first-pass burst, held while its next window is due within the second.
-    private readonly Dictionary<string, (long Ms, int Cost)> _lastNewByMac = new(StringComparer.OrdinalIgnoreCase);
 
     private int _airMax;
     private long _waitMaxMs;
@@ -84,19 +82,6 @@ internal sealed class Slv3TxBudget
     // A burst over the whole budget is admitted once the second holds nothing but room for it.
     private bool FitsLocked(int cost) => Count() + Math.Min(cost, PayloadsPerSecond) <= PayloadsPerSecond;
 
-    // A streaming chain's next window lands within the second; late passes booked into its room delay it past its margin.
-    private int NextWindowsReserveLocked()
-    {
-        var cutoff = _nowMs() - WindowMs;
-        var reserve = 0;
-        foreach (var (mac, last) in _lastNewByMac.ToList())
-        {
-            if (last.Ms < cutoff) _lastNewByMac.Remove(mac);
-            else reserve += last.Cost;
-        }
-        return reserve;
-    }
-
     /// <summary>Whether a live frame of <paramref name="cost"/> payloads may go now: it fits and leaves the queue head its burst. Counts the frames held back.</summary>
     internal bool YieldFrame(int cost)
     {
@@ -139,10 +124,7 @@ internal sealed class Slv3TxBudget
             {
                 return false;
             }
-            var fits = ticket.LatePasses
-                ? Count() + Math.Min(cost, PayloadsPerSecond) + NextWindowsReserveLocked() <= PayloadsPerSecond
-                : FitsLocked(cost);
-            if (!fits)
+            if (!FitsLocked(cost))
             {
                 // Late passes are optional copies that give up on their own, so live frames do not wait for them.
                 if (!ticket.LatePasses) _headNeed = Math.Min(cost, PayloadsPerSecond);
@@ -154,7 +136,6 @@ internal sealed class Slv3TxBudget
             {
                 _recoveryWaitMaxMs = Math.Max(_recoveryWaitMaxMs, waitedMs);
             }
-            if (!ticket.LatePasses) _lastNewByMac[ticket.MacHex] = (_nowMs(), Math.Min(cost, PayloadsPerSecond));
             Leave(ticket);
             return true;
         }

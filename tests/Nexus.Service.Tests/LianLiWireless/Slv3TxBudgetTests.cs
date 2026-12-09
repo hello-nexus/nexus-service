@@ -113,26 +113,6 @@ public class Slv3TxBudgetTests
     }
 
     [Fact]
-    public void Late_passes_leave_room_for_the_next_window_of_every_chain_that_uploaded_within_the_second()
-    {
-        var budget = Create();
-        Assert.True(budget.TryAdmit(budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false), 80));
-        budget.Add(80);
-        var late = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: true);
-        Assert.False(budget.TryAdmit(late, 30));
-
-        _nowMs += 720;
-        Assert.True(budget.TryAdmit(budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: false), 80));
-        budget.Add(80);
-        budget.Leave(late);
-
-        // Once no window has gone for a second, late passes take what the air has left.
-        _nowMs += Slv3TxBudget.WindowMs + 1;
-        late = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: true);
-        Assert.True(budget.TryAdmit(late, 170));
-    }
-
-    [Fact]
     public async Task A_waiter_wakes_when_the_head_leaves_without_waiting_for_the_air_to_age_out()
     {
         var budget = Create();
