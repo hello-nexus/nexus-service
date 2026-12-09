@@ -115,6 +115,24 @@ public class GalleonSdProtocolTests
     }
 
     [Fact]
+    public void Another_hosts_report_never_parses_as_a_reply_and_is_flagged_foreign()
+    {
+        // Captured on the customer's board while Web Hub ran (Windows, report id first).
+        var webHub = new byte[129];
+        new byte[] { 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x02, 0x03, 0x58 }.CopyTo(webHub, 0);
+        Assert.False(GalleonSdProtocol.ParseReply(GalleonSdProtocol.CmdGet, webHub).Parsed);
+        Assert.True(GalleonSdProtocol.IsForeignReport(webHub));
+
+        var ours = new byte[129];
+        new byte[] { 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x03, 0x58 }.CopyTo(ours, 0);
+        Assert.True(GalleonSdProtocol.ParseReply(GalleonSdProtocol.CmdGet, ours).Parsed);
+        Assert.False(GalleonSdProtocol.IsForeignReport(ours));
+
+        Assert.True(GalleonSdProtocol.IsForeignReport(webHub.AsSpan(1).ToArray()));
+        Assert.False(GalleonSdProtocol.IsForeignReport(new byte[128]));
+    }
+
+    [Fact]
     public void Hid_buffer_leads_with_report_id_zero()
     {
         var buf = GalleonSdProtocol.ToHidBuffer(GalleonSdProtocol.GetProperty(0x12));

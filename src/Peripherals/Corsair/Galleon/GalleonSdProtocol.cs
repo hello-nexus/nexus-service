@@ -40,6 +40,8 @@ public static class GalleonSdProtocol
     public const int VendorUsagePage = 0xFF42;
 
     public const int WireLength = 128;
+    /// <summary>Reply byte naming the host it answers: 00 on every reply to this host, 01 on reports another app (Web Hub) receives on the same interface.</summary>
+    public const int HostIndex = 2;
     public const int CommandIndex = 3;
     public const int ArgsIndex = 4;
 
@@ -194,16 +196,30 @@ public static class GalleonSdProtocol
     /// </summary>
     public static GalleonReply ParseReply(byte cmd, ReadOnlySpan<byte> reply)
     {
-        if (reply.Length == WireLength + 1 && reply[0] == 0)
-        {
-            reply = reply[1..];
-        }
-        if (reply.Length > ArgsIndex && reply[CommandIndex] == cmd)
+        reply = StripReportId(reply);
+        if (reply.Length > ArgsIndex && reply[HostIndex] == 0 && reply[CommandIndex] == cmd)
         {
             return new GalleonReply(true, reply[ArgsIndex]);
         }
         return default;
     }
+
+    /// <summary>True for an input report addressed to another host app on the shared interface (Web Hub), never an answer to this host.</summary>
+    public static bool IsForeignReport(ReadOnlySpan<byte> report)
+    {
+        report = StripReportId(report);
+        return report.Length > CommandIndex && report[0] == 0 && report[1] == 0 && report[HostIndex] != 0;
+    }
+
+    /// <summary>First value byte of a parsed get reply (<c>00 00 00 02 STATUS VALUE..</c>), or null when the reply is too short.</summary>
+    public static byte? GetReplyValue(ReadOnlySpan<byte> reply)
+    {
+        reply = StripReportId(reply);
+        return reply.Length > ArgsIndex + 1 ? reply[ArgsIndex + 1] : null;
+    }
+
+    private static ReadOnlySpan<byte> StripReportId(ReadOnlySpan<byte> report) =>
+        report.Length == WireLength + 1 && report[0] == 0 ? report[1..] : report;
 
     public static (float[] U, float[] V) ComputeUv()
     {

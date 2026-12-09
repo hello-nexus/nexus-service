@@ -55,6 +55,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public bool HardwareHeld { get; set; }
         public bool ProbeDone { get; set; }
         public bool ForeignHandle { get; set; }
+        public bool ForeignSeen { get; set; }
+        public long NextForeignCheckStamp { get; set; }
+        public int ForeignLogs { get; set; }
+        public int ModeCheckLogs { get; set; }
+        public int LastModeCheck { get; set; } = int.MinValue;
         public OnboardState Ob { get; } = new();
         public byte[] ParsedReply { get; } = new byte[GalleonSdProtocol.WireLength + 1];
         public int ParsedReplyLength { get; set; }
@@ -73,6 +78,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         public int WindowOk { get; set; }
         public int WindowErr { get; set; }
         public int WindowSilent { get; set; }
+        public int WindowForeign { get; set; }
         public int RepliesEver { get; set; }
         public int ErrorLogs { get; set; }
     }
@@ -80,12 +86,14 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
     private const int ConsecutiveWriteFailureThreshold = 5;
     private const int ProbeFrames = 3;
     private const int MaxErrorLogs = 20;
+    private const int MaxForeignLogs = 10;
     private const int ProbeNegotiations = 3;
     private const int HandbackAfterFailures = 3;
     private const double MinFrameGapMs = 50;
     private const double KeepAliveMs = 10_000;
     private const double StatsWindowSec = 30;
     private const double ReassertMinGapMs = 30_000;
+    private const double ForeignCheckGapMs = 2_000;
     private const double ProbeBudgetMs = 1200;
     private const int OpenReplyMs = 300;
     private const int MinProbeWaitMs = 20;
@@ -266,6 +274,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             try
             {
                 var probe = slot.FramesSent < ProbeFrames;
+                if (slot.ForeignSeen && now >= slot.NextForeignCheckStamp) CheckModeAfterForeignLocked(slot, now);
                 if (!slot.SoftwareMode && now < slot.NextNegotiateStamp)
                 {
                     slot.WindowSkipped++;
@@ -650,6 +659,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             if (remaining <= 0) return default;
             var n = slot.Device.Read(buf, remaining);
             if (n <= 0) return default;
+            if (NoteForeign(slot, buf.AsSpan(0, n))) continue;
             slot.RepliesEver++;
             var reply = GalleonSdProtocol.ParseReply(GalleonSdProtocol.CmdStartTx, buf.AsSpan(0, n));
             ServiceLog.Info($"[galleon-sd] IN  {tag} open (late): {Hex(buf.AsSpan(0, n))} parsed={reply.Parsed} status={reply.Status:X2}");
@@ -799,6 +809,11 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
             var remaining = (int)Math.Max(0, (deadline - _clock()) * 1000.0 / Stopwatch.Frequency);
             var n = slot.Device.Read(buf, remaining);
             if (n <= 0) break;
+            if (NoteForeign(slot, buf.AsSpan(0, n)))
+            {
+                if (_clock() >= deadline) break;
+                continue;
+            }
             gotAny = true;
             slot.RepliesEver++;
             slot.LastReplyHex = Hex(buf.AsSpan(0, n));
@@ -830,6 +845,15 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         }
     }
 
+    private static bool NoteForeign(Slot slot, ReadOnlySpan<byte> report)
+    {
+        if (!GalleonSdProtocol.IsForeignReport(report)) return false;
+        slot.ForeignSeen = true;
+        slot.WindowForeign++;
+        if (slot.ForeignLogs++ < MaxForeignLogs) ServiceLog.Info($"[galleon-sd] IN  another app's report: {Hex(report)}");
+        return true;
+    }
+
     private static void DrainInput(Slot slot, string? logLabel = null)
     {
         var buf = new byte[InputBufferBytes];
@@ -837,6 +861,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         {
             var n = slot.Device.Read(buf, 0);
             if (n <= 0) break;
+            NoteForeign(slot, buf.AsSpan(0, n));
             if (logLabel is not null) ServiceLog.Info($"[galleon-sd] IN  {logLabel} (stale, dropped): {Hex(buf.AsSpan(0, n))}");
         }
     }
@@ -853,6 +878,7 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         {
             var n = slot.Device.Read(buf, SettleQuietMs);
             if (n <= 0) break;
+            NoteForeign(slot, buf.AsSpan(0, n));
             ServiceLog.Info($"[galleon-sd] IN  settle (stale, dropped): {Hex(buf.AsSpan(0, n))}");
         }
     }
@@ -862,21 +888,49 @@ public sealed partial class GalleonSdHub : IGalleonLightingHub, IDisposable
         if (slot.WindowStartStamp == 0) slot.WindowStartStamp = now;
         var windowMs = StampsToMs(now - slot.WindowStartStamp);
         if (windowMs < StatsWindowSec * 1000) return;
-        ServiceLog.Info($"[galleon-sd] stream stats: frames={slot.WindowFrames} skipped={slot.WindowSkipped} replyOk={slot.WindowOk} replyErr={slot.WindowErr} noReply={slot.WindowSilent} handle={slot.Handle} window={windowMs / 1000:F0}s");
+        ServiceLog.Info($"[galleon-sd] stream stats: frames={slot.WindowFrames} skipped={slot.WindowSkipped} replyOk={slot.WindowOk} replyErr={slot.WindowErr} noReply={slot.WindowSilent} foreign={slot.WindowForeign} handle={slot.Handle} window={windowMs / 1000:F0}s");
         slot.WindowStartStamp = now;
         slot.WindowFrames = 0;
         slot.WindowSkipped = 0;
         slot.WindowOk = 0;
         slot.WindowErr = 0;
         slot.WindowSilent = 0;
+        slot.WindowForeign = 0;
+    }
+
+    // Another app (Web Hub) can switch the board out of software mode while every write here still succeeds. A mode set reaches Windows
+    // as input, so only a confirmed hardware-mode readback retakes the board; an unknown answer is logged and left alone.
+    private void CheckModeAfterForeignLocked(Slot slot, long now)
+    {
+        slot.NextForeignCheckStamp = now + (long)(ForeignCheckGapMs * Stopwatch.Frequency / 1000);
+        var reply = Exchange(slot, GalleonSdProtocol.GetProperty(GalleonSdProtocol.PropMode), "get mode (another app active)", ProbeReplyMs, log: slot.ModeCheckLogs < MaxErrorLogs, drainFirst: true);
+        slot.ForeignSeen = false;
+        var mode = reply.IsOk ? GalleonSdProtocol.GetReplyValue(slot.ParsedReply.AsSpan(0, slot.ParsedReplyLength)) : null;
+        // Logged on every change of outcome and every hardware readback, so a long Web Hub session cannot exhaust the log before a retake.
+        var outcome = reply.Parsed ? (mode ?? -1) : -2;
+        if (outcome != slot.LastModeCheck || mode == GalleonSdProtocol.ModeHardware)
+        {
+            slot.LastModeCheck = outcome;
+            slot.ModeCheckLogs++;
+            ServiceLog.Info($"[galleon-sd] another app active, mode readback parsed={reply.Parsed} status={reply.Status:X2} mode={(mode is null ? "?" : mode.Value.ToString("X2"))}");
+        }
+        if (mode != GalleonSdProtocol.ModeHardware) return;
+        if (RequestReassertLocked(slot, now))
+        {
+            slot.HandleSettled = false;
+            return;
+        }
+        slot.ForeignSeen = true;
+        slot.NextForeignCheckStamp = slot.NextReassertStamp;
     }
 
     // Each mode write reaches Windows as input, so evidence-driven re-entry is limited to one per gap.
-    private void RequestReassertLocked(Slot slot, long now)
+    private bool RequestReassertLocked(Slot slot, long now)
     {
-        if (now < slot.NextReassertStamp) return;
+        if (now < slot.NextReassertStamp) return false;
         slot.SoftwareMode = false;
         slot.NextReassertStamp = now + (long)(ReassertMinGapMs * Stopwatch.Frequency / 1000);
+        return true;
     }
 
     /// <summary>System resumed from sleep: the board may have reset to hardware mode without any error, so enter software mode again on the next frame.</summary>
