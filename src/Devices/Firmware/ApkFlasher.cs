@@ -128,8 +128,48 @@ public sealed class ApkFlasher
             error = "not handled";
             return false;
         }
-        return TryStartCore(version, factoryReset: false, out error);
+        return TryStartCore(version, factoryReset: false,
+#if DEV_TOOLS
+            localApkPath: null,
+#endif
+            out error);
     }
+
+#if DEV_TOOLS
+    /// <summary>Dev-only: installs an APK from the service PC's disk through the normal flash flow, skipping manifest and download.</summary>
+    public bool TryStartLocal(string apkPath, out string error)
+    {
+        if (!TryValidateLocalApk(apkPath, out error))
+        {
+            return false;
+        }
+        return TryStartCore(version: LocalVersionLabel, factoryReset: false, localApkPath: apkPath, out error);
+    }
+
+    internal const string LocalVersionLabel = "local";
+
+    /// <summary>Requires an absolute path to an existing .apk file.</summary>
+    internal static bool TryValidateLocalApk(string? apkPath, out string error)
+    {
+        if (string.IsNullOrWhiteSpace(apkPath) || !System.IO.Path.IsPathFullyQualified(apkPath))
+        {
+            error = "path must be an absolute path.";
+            return false;
+        }
+        if (!string.Equals(System.IO.Path.GetExtension(apkPath), ".apk", StringComparison.OrdinalIgnoreCase))
+        {
+            error = "path must point to a .apk file.";
+            return false;
+        }
+        if (!System.IO.File.Exists(apkPath))
+        {
+            error = "APK file not found.";
+            return false;
+        }
+        error = "";
+        return true;
+    }
+#endif
 
     /// <summary>
     /// Uninstall qshell (dropping its on-device data), then reinstall the current
@@ -137,9 +177,19 @@ public sealed class ApkFlasher
     /// the manual flash and DFU paths.
     /// </summary>
     public bool TryStartFactoryReset(out string error)
-        => TryStartCore(version: "", factoryReset: true, out error);
+        => TryStartCore(version: "", factoryReset: true,
+#if DEV_TOOLS
+            localApkPath: null,
+#endif
+            out error);
 
-    private bool TryStartCore(string version, bool factoryReset, out string error)
+    private bool TryStartCore(
+        string version,
+        bool factoryReset,
+#if DEV_TOOLS
+        string? localApkPath,
+#endif
+        out string error)
     {
         var device = _deviceRegistry.TryGet(QshellPackage);
         if (device is null)
@@ -161,14 +211,24 @@ public sealed class ApkFlasher
         status.Message = "Preparing...";
         status.Success = false;
         status.Error = "";
-        LastRun = Task.Run(() => RunAsync(device, factoryReset, CancellationToken.None));
+        LastRun = Task.Run(() => RunAsync(device, factoryReset,
+#if DEV_TOOLS
+            localApkPath,
+#endif
+            CancellationToken.None));
         return true;
     }
 
     /// <summary>The most recent flash task, so a test can wait for it to finish past its finally.</summary>
     internal Task? LastRun { get; private set; }
 
-    private async Task RunAsync(IAdbDeviceTarget device, bool factoryReset, CancellationToken ct)
+    private async Task RunAsync(
+        IAdbDeviceTarget device,
+        bool factoryReset,
+#if DEV_TOOLS
+        string? localApkPath,
+#endif
+        CancellationToken ct)
     {
         var rebootAfterRelease = false;
         try
@@ -178,14 +238,22 @@ public sealed class ApkFlasher
             var dumpsys = await device.ShellAsync("dumpsys package " + QshellPackage, ct);
             var installedVersionCode = AdbHelpers.ParseVersionCode(dumpsys);
 
+            ToolVersion? latest = null;
+#if DEV_TOOLS
+            if (localApkPath is null)
+            {
+#endif
             // Invalidate cache so the flash reads a fresh manifest.
             _cacheExpiry = DateTime.MinValue;
-            var latest = await _fetchManifest(ct);
+            latest = await _fetchManifest(ct);
             if (latest is null)
             {
                 Fail("Could not fetch the qshell manifest.");
                 return;
             }
+#if DEV_TOOLS
+            }
+#endif
 
 #if !DEV_TOOLS
             // A factory reset reinstalls the same build, so the manual flash's
@@ -197,8 +265,21 @@ public sealed class ApkFlasher
             }
 #endif
 
+#if DEV_TOOLS
+            string? apkPath;
+            if (localApkPath is not null)
+            {
+                apkPath = localApkPath;
+            }
+            else
+            {
+                Set("downloading", 40, "Downloading APK...");
+                apkPath = await _downloadApk(ct);
+            }
+#else
             Set("downloading", 40, "Downloading APK...");
             var apkPath = await _downloadApk(ct);
+#endif
             if (apkPath is null)
             {
                 Fail("APK download failed.");
@@ -325,7 +406,7 @@ public sealed class ApkFlasher
             Set("verifying", 85, "Verifying...");
             var dumpsys2 = await device.ShellAsync("dumpsys package " + QshellPackage, ct);
             // Skipped when the manifest has no versionCode; the install is assumed correct.
-            if (latest.VersionCode is int published && AdbHelpers.ParseVersionCode(dumpsys2) != published)
+            if (latest?.VersionCode is int published && AdbHelpers.ParseVersionCode(dumpsys2) != published)
             {
                 Fail("Version mismatch after install.");
                 return;
@@ -338,7 +419,7 @@ public sealed class ApkFlasher
             }
 
             _flashGate.Status.Success = true;
-            Set("done", 100, factoryReset ? "Factory reset complete." : $"Updated to {latest.Version}.");
+            Set("done", 100, factoryReset ? "Factory reset complete." : $"Updated to {latest?.Version ?? "local build"}.");
         }
         catch (Exception ex)
         {

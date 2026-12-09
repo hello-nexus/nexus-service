@@ -143,6 +143,25 @@ public static partial class DevicesRoutes
                 AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
         });
 
+#if DEV_TOOLS
+        // Dev-only: install a qshell APK from the service PC's disk. Body: { path: <absolute .apk path> }.
+        // Progress is read from /devices/firmware/flash/status.
+        app.MapPost("/devices/firmware/flash-local", (FlashLocalRequest body, ApkFlasher apkFlasher) =>
+        {
+            if (!ApkFlasher.TryValidateLocalApk(body.Path, out var invalid))
+            {
+                return Results.Json(new FlashStartResponse { Error = true, Msg = invalid, Started = false },
+                    AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status400BadRequest);
+            }
+            if (apkFlasher.TryStartLocal(body.Path, out var error))
+            {
+                return Results.Json(new FlashStartResponse { Started = true }, AppJsonContext.Default.FlashStartResponse);
+            }
+            return Results.Json(new FlashStartResponse { Error = true, Msg = error, Started = false },
+                AppJsonContext.Default.FlashStartResponse, statusCode: StatusCodes.Status409Conflict);
+        });
+#endif
+
         // The stranded-device row alone (0 or 1 items), cheap enough for banners to poll.
         app.MapGet("/devices/firmware/recovery", (DfuRecoveryMonitor recovery, BundledFirmwareCatalog catalog) =>
             RecoveryItem(recovery, catalog) is { } item ? new List<FirmwareStatusItem> { item } : new List<FirmwareStatusItem>());

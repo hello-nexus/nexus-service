@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Common.ExternalTools;
@@ -739,4 +740,117 @@ public class ApkFlasherTests : IDisposable
         var flasher = MakeFlasher(registry, gate);
         Assert.False(flasher.TryStartFactoryReset(out _));
     }
+
+#if DEV_TOOLS
+    // ── Local APK install (dev tools only) ───────────────────────────────────
+
+    private static string MakeTempApk(string name = "qshell-local.apk")
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "apkflasher-local-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, name);
+        File.WriteAllBytes(path, new byte[] { 1, 2, 3 });
+        return path;
+    }
+
+    [Fact]
+    public async Task Local_InstallsGivenPath_SkipsManifestAndDownload()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        registry.Register(MakeDevice(oldCode: 10, newCode: 99));
+        var apk = MakeTempApk();
+        var manifestCalls = 0;
+        var downloadCalls = 0;
+        string? installed = null;
+        var flasher = MakeFlasher(registry, gate,
+            manifest: _ => { manifestCalls++; return Task.FromResult<ToolVersion?>(null); },
+            downloader: _ => { downloadCalls++; return Task.FromResult<string?>(null); },
+            installRunner: (adb, serial, path) => { installed = path; return (true, "Success"); });
+
+        Assert.True(flasher.TryStartLocal(apk, out var error), error);
+
+        await WaitForPhaseAsync(gate.Status, "done");
+        Assert.True(gate.Status.Success);
+        Assert.Equal(apk, installed);
+        Assert.Equal(0, manifestCalls);
+        Assert.Equal(0, downloadCalls);
+        Assert.Equal("local", gate.Status.Version);
+    }
+
+    [Fact]
+    public async Task Local_InstallFailure_ReportsFailed()
+    {
+        var registry = new FakeRegistry();
+        var gate = new FlashGate();
+        registry.Register(MakeDevice());
+        var flasher = MakeFlasher(registry, gate,
+            installRunner: (adb, serial, path) => (false, "INSTALL_FAILED_OLDER_SDK"));
+
+        Assert.True(flasher.TryStartLocal(MakeTempApk(), out _));
+
+        await WaitForPhaseAsync(gate.Status, "failed");
+        Assert.Contains("INSTALL_FAILED_OLDER_SDK", gate.Status.Error);
+    }
+
+    [Fact]
+    public void Local_RejectsMissingFile()
+    {
+        var registry = new FakeRegistry();
+        registry.Register(MakeDevice());
+        var flasher = MakeFlasher(registry, new FlashGate());
+        var missing = Path.Combine(Path.GetTempPath(), "does-not-exist-" + Guid.NewGuid().ToString("N") + ".apk");
+
+        Assert.False(flasher.TryStartLocal(missing, out var error));
+        Assert.Contains("not found", error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("qshell.apk")]
+    [InlineData("relative/dir/qshell.apk")]
+    public void Local_RejectsRelativeOrEmptyPath(string path)
+    {
+        var registry = new FakeRegistry();
+        registry.Register(MakeDevice());
+        var flasher = MakeFlasher(registry, new FlashGate());
+
+        Assert.False(flasher.TryStartLocal(path, out var error));
+        Assert.Contains("absolute", error);
+    }
+
+    [Fact]
+    public void Local_RejectsNonApkExtension()
+    {
+        var registry = new FakeRegistry();
+        registry.Register(MakeDevice());
+        var flasher = MakeFlasher(registry, new FlashGate());
+
+        Assert.False(flasher.TryStartLocal(MakeTempApk("qshell.zip"), out var error));
+        Assert.Contains(".apk", error);
+    }
+
+    [Fact]
+    public void Local_WhenGateBusy_IsRefusedAndLeavesGateAlone()
+    {
+        var registry = new FakeRegistry();
+        registry.Register(MakeDevice());
+        var gate = new FlashGate();
+        Assert.True(gate.TryAcquire(out _));
+        var flasher = MakeFlasher(registry, gate);
+
+        Assert.False(flasher.TryStartLocal(MakeTempApk(), out var error));
+        Assert.NotEmpty(error);
+        Assert.True(gate.IsFlashing);
+    }
+
+    [Fact]
+    public void Local_WithoutPanel_IsRefused()
+    {
+        var flasher = MakeFlasher(new FakeRegistry(), new FlashGate());
+
+        Assert.False(flasher.TryStartLocal(MakeTempApk(), out var error));
+        Assert.Contains("No Q-series panel", error);
+    }
+#endif
 }

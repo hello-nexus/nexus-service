@@ -123,6 +123,14 @@ public sealed class FlashRequest
     public string Version { get; set; } = "";
 }
 
+#if DEV_TOOLS
+public sealed class FlashLocalRequest
+{
+    /// <summary>Absolute path of a .apk on the service PC's disk.</summary>
+    public string Path { get; set; } = "";
+}
+#endif
+
 /// <summary>
 /// Global flash progress. A single flash runs at a time; the UI polls this so
 /// progress survives tab navigation (it's server-side state, not component state).
