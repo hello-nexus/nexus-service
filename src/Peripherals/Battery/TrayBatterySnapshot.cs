@@ -15,6 +15,9 @@ public sealed class TrayBatteryRow
 
     /// <summary>True when <see cref="Percent"/> is the nominal value of a coarse step, shown with a tilde.</summary>
     public bool Coarse { get; set; }
+
+    /// <summary>Asleep, off or unavailable, shown as a word in place of a reading; null while connected.</summary>
+    public PeripheralBatteryState? Away { get; set; }
 }
 
 /// <summary>Service-to-helper push (batteries.snapshot) feeding the Windows tray tooltip and Batteries submenu.</summary>
@@ -33,7 +36,7 @@ public sealed class TrayBatteriesPayload
         {
             var a = Rows[i];
             var b = other.Rows[i];
-            if (a.Name != b.Name || a.Percent != b.Percent || a.Charging != b.Charging || a.Coarse != b.Coarse)
+            if (a.Name != b.Name || a.Percent != b.Percent || a.Charging != b.Charging || a.Coarse != b.Coarse || a.Away != b.Away)
             {
                 return false;
             }
@@ -177,18 +180,21 @@ public static class TrayBatterySnapshot
                 Percent = live ? (int)Math.Clamp(MathF.Round(r.Percent!.Value), 1f, 100f) : null,
                 Charging = charging,
                 Coarse = live && r.Level is not null,
+                Away = connected ? null : r.State,
             });
         }
         return payload;
     }
 
-    /// <summary>Submenu item text: name and percent, name and the charging word while charging, or just the name when there is neither.</summary>
+    /// <summary>Submenu item text: name and percent, or name and the state or charging word, or just the name when there is none.</summary>
     public static string MenuText(TrayBatteryRow row) =>
-        row.Charging
-            ? $"{row.Name}  {PeripheralBatteryStore.ChargingText()}"
-            : row.Percent is { } p
-                ? $"{row.Name}  {(row.Coarse ? "~" : "")}{p.ToString(CultureInfo.InvariantCulture)}%"
-                : row.Name;
+        row.Away is { } away
+            ? $"{row.Name}  {PeripheralBatteryStore.StateText(away)}"
+            : row.Charging
+                ? $"{row.Name}  {PeripheralBatteryStore.ChargingText()}"
+                : row.Percent is { } p
+                    ? $"{row.Name}  {(row.Coarse ? "~" : "")}{p.ToString(CultureInfo.InvariantCulture)}%"
+                    : row.Name;
 
     /// <summary>
     /// Tooltip: the title, then one line per device with a percent. Whole lines are dropped, never cut mid-row, once
@@ -199,7 +205,7 @@ public static class TrayBatterySnapshot
         var sb = new StringBuilder(TipTitle);
         foreach (var row in rows)
         {
-            if (row.Percent is null && !row.Charging)
+            if (row.Percent is null && !row.Charging && row.Away is null)
             {
                 continue;
             }

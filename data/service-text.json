@@ -96,7 +96,10 @@
   "battery.level.medium": "Medium",
   "battery.level.full": "Full",
   "battery.charging": "Charging",
-  "tray.batteries": "Batteries"
+  "tray.batteries": "Batteries",
+  "battery.state.asleep": "Asleep",
+  "battery.state.off": "Off",
+  "battery.state.unavailable": "Unavailable"
  },
  "de": {
   "tray.open": "Öffnen",
@@ -195,7 +198,10 @@
   "battery.level.medium": "Mittel",
   "battery.level.full": "Voll",
   "battery.charging": "Wird geladen",
-  "tray.batteries": "Akkus"
+  "tray.batteries": "Akkus",
+  "battery.state.asleep": "Im Ruhemodus",
+  "battery.state.off": "Aus",
+  "battery.state.unavailable": "Nicht verfügbar"
  },
  "pt-BR": {
   "tray.open": "Abrir",
@@ -294,7 +300,10 @@
   "battery.level.medium": "Média",
   "battery.level.full": "Cheia",
   "battery.charging": "Carregando",
-  "tray.batteries": "Baterias"
+  "tray.batteries": "Baterias",
+  "battery.state.asleep": "Em repouso",
+  "battery.state.off": "Desligado",
+  "battery.state.unavailable": "Indisponível"
  },
  "pt": {
   "tray.open": "Abrir",
@@ -393,7 +402,10 @@
   "battery.level.medium": "Média",
   "battery.level.full": "Cheia",
   "battery.charging": "A carregar",
-  "tray.batteries": "Baterias"
+  "tray.batteries": "Baterias",
+  "battery.state.asleep": "Em repouso",
+  "battery.state.off": "Desligado",
+  "battery.state.unavailable": "Indisponível"
  },
  "es": {
   "tray.open": "Abrir",
@@ -492,7 +504,10 @@
   "battery.level.medium": "Media",
   "battery.level.full": "Llena",
   "battery.charging": "Cargando",
-  "tray.batteries": "Baterías"
+  "tray.batteries": "Baterías",
+  "battery.state.asleep": "En reposo",
+  "battery.state.off": "Apagado",
+  "battery.state.unavailable": "No disponible"
  },
  "fr": {
   "tray.open": "Ouvrir",
@@ -591,7 +606,10 @@
   "battery.level.medium": "Moyenne",
   "battery.level.full": "Pleine",
   "battery.charging": "En charge",
-  "tray.batteries": "Batteries"
+  "tray.batteries": "Batteries",
+  "battery.state.asleep": "En veille",
+  "battery.state.off": "Éteint",
+  "battery.state.unavailable": "Indisponible"
  },
  "it": {
   "tray.open": "Apri",
@@ -690,7 +708,10 @@
   "battery.level.medium": "Media",
   "battery.level.full": "Piena",
   "battery.charging": "In carica",
-  "tray.batteries": "Batterie"
+  "tray.batteries": "Batterie",
+  "battery.state.asleep": "In stand-by",
+  "battery.state.off": "Spento",
+  "battery.state.unavailable": "Non disponibile"
  },
  "nl": {
   "tray.open": "Openen",
@@ -789,7 +810,10 @@
   "battery.level.medium": "Gemiddeld",
   "battery.level.full": "Vol",
   "battery.charging": "Wordt opgeladen",
-  "tray.batteries": "Batterijen"
+  "tray.batteries": "Batterijen",
+  "battery.state.asleep": "In slaapstand",
+  "battery.state.off": "Uit",
+  "battery.state.unavailable": "Niet beschikbaar"
  },
  "pl": {
   "tray.open": "Otwórz",
@@ -888,7 +912,10 @@
   "battery.level.medium": "Średni",
   "battery.level.full": "Pełny",
   "battery.charging": "Ładowanie",
-  "tray.batteries": "Baterie"
+  "tray.batteries": "Baterie",
+  "battery.state.asleep": "Uśpione",
+  "battery.state.off": "Wyłączone",
+  "battery.state.unavailable": "Niedostępne"
  },
  "ru": {
   "tray.open": "Открыть",
@@ -987,7 +1014,10 @@
   "battery.level.medium": "Средний",
   "battery.level.full": "Полный",
   "battery.charging": "Заряжается",
-  "tray.batteries": "Батареи"
+  "tray.batteries": "Батареи",
+  "battery.state.asleep": "Спящий режим",
+  "battery.state.off": "Выключено",
+  "battery.state.unavailable": "Недоступно"
  },
  "tr": {
   "tray.open": "Aç",
@@ -1086,7 +1116,10 @@
   "battery.level.medium": "Orta",
   "battery.level.full": "Dolu",
   "battery.charging": "Şarj oluyor",
-  "tray.batteries": "Piller"
+  "tray.batteries": "Piller",
+  "battery.state.asleep": "Uyku modunda",
+  "battery.state.off": "Kapalı",
+  "battery.state.unavailable": "Kullanılamıyor"
  },
  "cs": {
   "tray.open": "Otevřít",
@@ -1185,7 +1218,10 @@
   "battery.level.medium": "Střední",
   "battery.level.full": "Plná",
   "battery.charging": "Nabíjí se",
-  "tray.batteries": "Baterie"
+  "tray.batteries": "Baterie",
+  "battery.state.asleep": "Spí",
+  "battery.state.off": "Vypnuto",
+  "battery.state.unavailable": "Nedostupné"
  },
  "ja": {
   "tray.open": "開く",
@@ -1284,7 +1320,10 @@
   "battery.level.medium": "中",
   "battery.level.full": "満充電",
   "battery.charging": "充電中",
-  "tray.batteries": "バッテリー"
+  "tray.batteries": "バッテリー",
+  "battery.state.asleep": "スリープ中",
+  "battery.state.off": "オフ",
+  "battery.state.unavailable": "利用不可"
  },
  "ko": {
   "tray.open": "열기",
@@ -1383,7 +1422,10 @@
   "battery.level.medium": "보통",
   "battery.level.full": "가득",
   "battery.charging": "충전 중",
-  "tray.batteries": "배터리"
+  "tray.batteries": "배터리",
+  "battery.state.asleep": "절전 중",
+  "battery.state.off": "꺼짐",
+  "battery.state.unavailable": "사용 불가"
  },
  "zh-CN": {
   "tray.open": "打开",
@@ -1482,7 +1524,10 @@
   "battery.level.medium": "中",
   "battery.level.full": "满",
   "battery.charging": "充电中",
-  "tray.batteries": "电池"
+  "tray.batteries": "电池",
+  "battery.state.asleep": "休眠中",
+  "battery.state.off": "已关闭",
+  "battery.state.unavailable": "不可用"
  },
  "zh-TW": {
   "tray.open": "開啟",
@@ -1581,7 +1626,10 @@
   "battery.level.medium": "中",
   "battery.level.full": "滿",
   "battery.charging": "充電中",
-  "tray.batteries": "電池"
+  "tray.batteries": "電池",
+  "battery.state.asleep": "休眠中",
+  "battery.state.off": "已關閉",
+  "battery.state.unavailable": "無法使用"
  },
  "fur": {
   "tray.open": "Vierç",
@@ -1680,6 +1728,9 @@
   "battery.level.medium": "Medi",
   "battery.level.full": "Plen",
   "battery.charging": "In cjariament",
-  "tray.batteries": "Batariis"
+  "tray.batteries": "Batariis",
+  "battery.state.asleep": "In polse",
+  "battery.state.off": "Distudât",
+  "battery.state.unavailable": "No disponibil"
  }
 }
