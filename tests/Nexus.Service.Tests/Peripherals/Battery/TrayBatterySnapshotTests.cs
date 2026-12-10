@@ -52,6 +52,14 @@ public class TrayBatterySnapshotTests
     }
 
     [Fact]
+    public void Tooltip_lists_connected_devices_before_asleep_ones()
+    {
+        var rows = TrayBatterySnapshot.Build(new[] { Reading("A", 50f, state: PeripheralBatteryState.Asleep), Reading("B", 70f) }, enabled: true).Rows;
+
+        Assert.Equal("Nexus\nB  70%\nA  Asleep", TrayBatterySnapshot.Tooltip(rows));
+    }
+
+    [Fact]
     public void Unplugging_brings_the_percent_back()
     {
         var row = Assert.Single(TrayBatterySnapshot.Build(new[] { Reading("Virtuoso SE", 99f, charging: false) }, enabled: true).Rows);

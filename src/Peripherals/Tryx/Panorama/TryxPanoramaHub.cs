@@ -2498,6 +2498,10 @@ public sealed class TryxPanoramaHub : IDisposable
         {
             return sensor.Formatted;
         }
+        if (sensor.Type == "Level" && sensor.Id.StartsWith(Nexus.Service.Peripherals.Battery.PeripheralBatteryStore.IdPrefix, StringComparison.Ordinal))
+        {
+            return $"{MathF.Round(sensor.Value, MidpointRounding.AwayFromZero).ToString("F0", CultureInfo.InvariantCulture)}%";
+        }
         var number = MonitoringDecimals.FormatNumber(sensor.Value, sensor.Type, wholeNumbers)
             ?? sensor.Value.ToString(CultureInfo.InvariantCulture);
         return sensor.Type switch
