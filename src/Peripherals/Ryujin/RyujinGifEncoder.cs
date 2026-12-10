@@ -18,7 +18,7 @@ public static class RyujinGifEncoder
     private const int TimeoutSeconds = 180;
     private const int Fps = 15;
 
-    public static async Task<RyujinEncodeResult> EncodeAsync(byte[] source, string extension, CancellationToken ct)
+    public static async Task<RyujinEncodeResult> EncodeAsync(byte[] source, string extension, CancellationToken ct, CropRect? crop = null)
     {
         if (source.Length == 0)
         {
@@ -36,7 +36,7 @@ public static class RyujinGifEncoder
             var src = Path.Combine(dir, "source" + ext);
             var gif = Path.Combine(dir, "out.gif");
             await File.WriteAllBytesAsync(src, source, ct).ConfigureAwait(false);
-            await MediaImporter.RunFfmpeg(TimeoutSeconds, ct, Arguments(src, gif)).ConfigureAwait(false);
+            await MediaImporter.RunFfmpeg(TimeoutSeconds, ct, Arguments(src, gif, crop)).ConfigureAwait(false);
             if (!File.Exists(gif) || new FileInfo(gif).Length == 0)
             {
                 return new(null, 0, "ffmpeg produced no frames.");
@@ -68,11 +68,11 @@ public static class RyujinGifEncoder
         }
     }
 
-    internal static string[] Arguments(string src, string gif)
+    internal static string[] Arguments(string src, string gif, CropRect? crop = null)
     {
         var w = RyujinWhiteProtocol.Width.ToString(CultureInfo.InvariantCulture);
         var h = RyujinWhiteProtocol.Height.ToString(CultureInfo.InvariantCulture);
-        var filter = $"fps={Fps},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},split[a][b];[a]palettegen[p];[b][p]paletteuse";
+        var filter = $"{RyujinMediaEncoder.CropPrefix(crop)}fps={Fps},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h},split[a][b];[a]palettegen[p];[b][p]paletteuse";
         return new[]
         {
             "-y", "-i", src, "-vf", filter, "-frames:v", RyujinWhiteProtocol.MaxFrames.ToString(CultureInfo.InvariantCulture), "-loop", "0", gif,

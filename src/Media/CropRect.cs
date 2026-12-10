@@ -57,6 +57,25 @@ public readonly record struct CropRect(double X, double Y, double W, double H, i
     }
 
     /// <summary>
+    /// Parses an optional upload "crop" field: absent or blank is valid and yields null (upload
+    /// uncropped), a malformed value is refused so a bad rectangle never silently uploads uncropped.
+    /// </summary>
+    public static bool TryParseOptional(string? raw, out CropRect? crop)
+    {
+        crop = null;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return true;
+        }
+        if (!TryParse(raw, out var parsed))
+        {
+            return false;
+        }
+        crop = parsed;
+        return true;
+    }
+
+    /// <summary>
     /// Parses the trailing orientation fields shared by every crop wire form:
     /// rotate (0/90/180/270 CW degrees) and mirror (0/1). Rejects anything else
     /// so a malformed field falls back to no-orientation rather than a bad filter.

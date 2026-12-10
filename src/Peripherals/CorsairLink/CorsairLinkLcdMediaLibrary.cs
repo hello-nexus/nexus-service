@@ -129,12 +129,17 @@ public sealed class CorsairLinkLcdMediaLibrary
         catch { return false; }
     }
 
+    /// <summary>The cropper's rectangle and orientation first (when given), then the scale to the panel.</summary>
+    internal static string VideoFilter(CropRect? crop) =>
+        (crop is { IsIdentity: false } c ? c.ToFfmpegCrop() + "," : string.Empty)
+        + $"scale={CorsairLinkLcd.PanelWidth}:{CorsairLinkLcd.PanelHeight}";
+
     /// <summary>
     /// Imports a still image (JPEG/PNG/BMP/WebP) or animated GIF as 480x480 LCD JPEG frames.
     /// Uses ffmpeg for conversion. GIF frame delays are parsed from the raw file bytes;
     /// no C# pixel decoding is performed.
     /// </summary>
-    public async Task<LcdImportResult> ImportAsync(string sourcePath, string originalName)
+    public async Task<LcdImportResult> ImportAsync(string sourcePath, string originalName, CropRect? crop = null)
     {
         if (FfmpegResolver.Path is null)
         {
@@ -162,7 +167,7 @@ public sealed class CorsairLinkLcdMediaLibrary
             {
                 await MediaImporter.RunFfmpeg(
                     "-y", "-i", sourcePath,
-                    "-vf", "scale=480:480",
+                    "-vf", VideoFilter(crop),
                     // The LCD decodes only 4:2:0 JPEG; ffmpeg keeps an RGB source at 4:4:4.
                     "-pix_fmt", "yuvj420p",
                     "-frames:v", "1",
@@ -173,7 +178,7 @@ public sealed class CorsairLinkLcdMediaLibrary
             {
                 await MediaImporter.RunFfmpeg(
                     "-y", "-i", sourcePath,
-                    "-vf", "scale=480:480",
+                    "-vf", VideoFilter(crop),
                     // The LCD decodes only 4:2:0 JPEG; ffmpeg keeps an RGB source at 4:4:4.
                     "-pix_fmt", "yuvj420p",
                     "-vsync", "0",

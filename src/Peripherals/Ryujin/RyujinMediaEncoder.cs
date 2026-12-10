@@ -29,7 +29,7 @@ public static class RyujinMediaEncoder
     private const int FrameBytes = RyujinMediaAvi.Width * RyujinMediaAvi.Height * 4;
     private static readonly int[] Qualities = { 90, 75, 60, 45, 30 };
 
-    public static async Task<RyujinEncodeResult> EncodeAsync(byte[] source, string extension, CancellationToken ct)
+    public static async Task<RyujinEncodeResult> EncodeAsync(byte[] source, string extension, CancellationToken ct, CropRect? crop = null)
     {
         if (source.Length == 0)
         {
@@ -48,7 +48,7 @@ public static class RyujinMediaEncoder
             var (raw, decoded) = (string.Empty, 0);
             try
             {
-                (raw, decoded) = await DecodeAsync(src, dir, withFps: true, ct).ConfigureAwait(false);
+                (raw, decoded) = await DecodeAsync(src, dir, withFps: true, crop, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -57,7 +57,7 @@ public static class RyujinMediaEncoder
             }
             if (decoded == 0)
             {
-                (raw, decoded) = await DecodeAsync(src, dir, withFps: false, ct).ConfigureAwait(false);
+                (raw, decoded) = await DecodeAsync(src, dir, withFps: false, crop, ct).ConfigureAwait(false);
             }
             if (decoded == 0)
             {
@@ -134,12 +134,12 @@ public static class RyujinMediaEncoder
         return true;
     }
 
-    private static async Task<(string Raw, int Frames)> DecodeAsync(string src, string dir, bool withFps, CancellationToken ct)
+    private static async Task<(string Raw, int Frames)> DecodeAsync(string src, string dir, bool withFps, CropRect? crop, CancellationToken ct)
     {
         var raw = Path.Combine(dir, withFps ? "frames-fps.raw" : "frames.raw");
         var w = RyujinMediaAvi.Width.ToString(CultureInfo.InvariantCulture);
         var h = RyujinMediaAvi.Height.ToString(CultureInfo.InvariantCulture);
-        var filter = $"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}";
+        var filter = $"{CropPrefix(crop)}scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}";
         if (withFps)
         {
             filter += $",fps={RyujinMediaAvi.Fps}:eof_action=pass";
@@ -153,6 +153,9 @@ public static class RyujinMediaEncoder
         long length = File.Exists(raw) ? new FileInfo(raw).Length : 0;
         return (raw, (int)Math.Min(count, length / FrameBytes));
     }
+
+    /// <summary>The cropper's rectangle and orientation as a filter prefix, empty when there is none or it is the identity.</summary>
+    internal static string CropPrefix(CropRect? crop) => crop is { IsIdentity: false } c ? c.ToFfmpegCrop() + "," : string.Empty;
 
     internal static string SafeExtension(string extension)
     {

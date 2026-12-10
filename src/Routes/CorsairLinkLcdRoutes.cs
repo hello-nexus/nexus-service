@@ -47,6 +47,14 @@ public static partial class DevicesRoutes
                     statusCode: 400);
             }
 
+            if (!CropRect.TryParseOptional(form["crop"].ToString(), out var crop))
+            {
+                return Results.Json(
+                    new LcdUploadResponse { Error = true, Msg = "Invalid crop" },
+                    AppJsonContext.Default.LcdUploadResponse,
+                    statusCode: 400);
+            }
+
             var tempPath = Path.Combine(
                 Path.GetTempPath(),
                 $"nexus-lcd-{Guid.NewGuid()}{Path.GetExtension(file.FileName)}");
@@ -57,7 +65,7 @@ public static partial class DevicesRoutes
                     await file.CopyToAsync(stream);
                 }
 
-                var result = await library.ImportAsync(tempPath, file.FileName);
+                var result = await library.ImportAsync(tempPath, file.FileName, crop);
                 if (!result.Ok)
                 {
                     return Results.Json(
@@ -196,6 +204,8 @@ public static partial class DevicesRoutes
                     Rotation = s.LcdRotation,
                     SleepWhenLocked = s.SleepWhenLocked,
                     DeviceMediaId = s.LcdDeviceMediaId,
+                    ScreenWidth = CorsairLinkLcd.PanelWidth,
+                    ScreenHeight = CorsairLinkLcd.PanelHeight,
                 },
                 AppJsonContext.Default.LcdStateResponse);
         });
@@ -230,6 +240,10 @@ public sealed class LcdStateResponse
     public byte Rotation { get; set; }
     public bool SleepWhenLocked { get; set; }
     public string? DeviceMediaId { get; set; }
+
+    /// <summary>The panel's pixel size, so the dashboard's cropper uses the real aspect.</summary>
+    public int ScreenWidth { get; set; }
+    public int ScreenHeight { get; set; }
 }
 
 public sealed class LcdDeviceScreenRequest

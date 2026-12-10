@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Nexus.Service.Klipy;
+using Nexus.Service.Media;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Klipy;
 using Nexus.Service.Peripherals.Nzxt;
@@ -189,6 +190,11 @@ public static partial class DevicesRoutes
             {
                 return refused;
             }
+            // Optional "x,y,w,h[,rotate,mirror]" from the dashboard cropper; absent keeps the centered cover fit.
+            if (!CropRect.TryParseOptional(request.Query["crop"].ToString(), out var crop))
+            {
+                return Results.BadRequest(ApiResponse.Fail("Invalid crop"));
+            }
             var source = Path.Combine(Path.GetTempPath(), $"nexus-kraken-{Guid.NewGuid():N}.src");
             try
             {
@@ -211,7 +217,7 @@ public static partial class DevicesRoutes
                 {
                     return Results.BadRequest(ApiResponse.Fail("empty body"));
                 }
-                return await ShowGifAsync(hub, source, request.HttpContext.RequestAborted).ConfigureAwait(false);
+                return await ShowGifAsync(hub, source, request.HttpContext.RequestAborted, crop).ConfigureAwait(false);
             }
             finally
             {
@@ -414,11 +420,11 @@ public static partial class DevicesRoutes
         return hub.Model.FirmwareGif ? null : Results.BadRequest(ApiResponse.Fail("this kraken does not play gifs"));
     }
 
-    private static async Task<IResult> ShowGifAsync(KrakenHub hub, string sourcePath, System.Threading.CancellationToken ct)
+    private static async Task<IResult> ShowGifAsync(KrakenHub hub, string sourcePath, System.Threading.CancellationToken ct, CropRect? crop = null)
     {
         try
         {
-            var fitted = await KrakenGif.FitAsync(sourcePath, hub.LcdWidth, hub.LcdHeight, ct).ConfigureAwait(false);
+            var fitted = await KrakenGif.FitAsync(sourcePath, hub.LcdWidth, hub.LcdHeight, ct, crop).ConfigureAwait(false);
             // A rotation that lands during the conversion makes the upload Stale; redo it.
             for (int attempt = 0; attempt < 3; attempt++)
             {

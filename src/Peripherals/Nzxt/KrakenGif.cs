@@ -25,10 +25,10 @@ public static class KrakenGif
     private const string MaxFps = "25";
     private const int TimeoutSeconds = 60;
 
-    /// <summary>Fits <paramref name="sourcePath"/> to the panel, unrotated.</summary>
-    public static async Task<byte[]> FitAsync(string sourcePath, int width, int height, CancellationToken ct)
+    /// <summary>Fits <paramref name="sourcePath"/> to the panel, unrotated, after the cropper's rectangle when one is given.</summary>
+    public static async Task<byte[]> FitAsync(string sourcePath, int width, int height, CancellationToken ct, CropRect? crop = null)
     {
-        var fit = $"[0:v]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}";
+        var fit = $"[0:v]{(crop is { IsIdentity: false } c ? c.ToFfmpegCrop() + "," : string.Empty)}scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}";
         // Dropping alpha keeps whatever RGB sat under it, so a transparent source is matted
         // onto black. The matte runs at the canvas rate, so only sources that need it pay.
         var graph = await PanelBgImporter.HasTransparencyAsync(sourcePath).ConfigureAwait(false)

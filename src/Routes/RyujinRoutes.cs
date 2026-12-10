@@ -87,6 +87,10 @@ public static partial class DevicesRoutes
                 {
                     return Results.Json(ApiResponse.Fail(RyujinTooLargeMessage), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status413PayloadTooLarge);
                 }
+                if (!CropRect.TryParseOptional(form["crop"].ToString(), out var crop))
+                {
+                    return Results.BadRequest(ApiResponse.Fail("Invalid crop"));
+                }
                 var source = new byte[file.Length];
                 await using (var input = file.OpenReadStream())
                 {
@@ -94,8 +98,8 @@ public static partial class DevicesRoutes
                 }
                 var profile = RyujinDisplayProfile.For(pid);
                 var encoded = profile.IsWhite
-                    ? await RyujinGifEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted)
-                    : await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted);
+                    ? await RyujinGifEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted, crop)
+                    : await RyujinMediaEncoder.EncodeAsync(source, Path.GetExtension(file.FileName), ctx.RequestAborted, crop);
                 if (!encoded.Ok)
                 {
                     return Results.BadRequest(ApiResponse.Fail(encoded.Error ?? "Conversion failed"));
@@ -187,6 +191,8 @@ public static partial class DevicesRoutes
         UploadTotal = upload.Total,
         UploadMessage = upload.Message,
         UploadReason = upload.Reason,
+        ScreenWidth = profile.Width,
+        ScreenHeight = profile.Height,
     };
 
     internal static string? ValidateRyujinDisplay(RyujinDisplayRequest body, RyujinDisplayProfile? profile = null)
@@ -290,4 +296,8 @@ public sealed class RyujinDisplayStateResponse
     public int UploadTotal { get; set; }
     public string UploadMessage { get; set; } = "";
     public string UploadReason { get; set; } = "";
+
+    /// <summary>The screen's pixel size, so the dashboard's cropper uses the real aspect.</summary>
+    public int ScreenWidth { get; set; }
+    public int ScreenHeight { get; set; }
 }
