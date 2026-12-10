@@ -79,6 +79,7 @@ service runs as LocalSystem and cannot see user-scope variables):
 | `NEXUS_D3D_PREVENT_THREADING` | Windows only. `1` creates the ANGLE renderer's D3D11 device with the driver's internal threading off. |
 | `NEXUS_DISABLE_DDC` | Linux only. `1` skips DDC/CI display brightness probing over the I2C buses. |
 | `NEXUS_API_BASE`, `NEXUS_CLOUD_API` | Cloud API base override for the account and LED-mapping clients, and for the store catalog proxy respectively. |
+| `NEXUS_KEYCHAIN_TOKENS` | macOS only. `1` stores the cloud account's refresh token sealed under a key in the login Keychain instead of plain. Off by default: a build from before this option cannot read a sealed token and signs the account out. |
 
 ## Source layout
 

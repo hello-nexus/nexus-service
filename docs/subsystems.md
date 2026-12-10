@@ -342,6 +342,15 @@ Sync payloads carry the shareable categories only: no integration credential
 and no machine-scoped state leaves the box. `NEXUS_API_BASE` overrides the API
 base URL.
 
+The refresh token is the only account credential on disk. On Windows it is
+DPAPI-protected. On macOS the service can read a token sealed with AES-GCM
+under a key held in the user's login Keychain (`Security/MacLoginKeychain.cs`,
+`MacKeychainTokenCipher.cs`); sealing new tokens is off unless
+`NEXUS_KEYCHAIN_TOKENS=1`, because a build without the reader would present
+the sealed text as the token and be signed out. With it on, tokens stored
+plain are sealed at the first refresh, and a Keychain that cannot be used
+leaves them plain. On Linux the token stays plain.
+
 The account's subscription is managed through `/cloud/billing/*`
 (`CloudBillingService`): each call is relayed to `nexus-api`'s `/billing/*` as
 the active account, and the cloud's status and body come back untouched. The

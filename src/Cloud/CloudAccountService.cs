@@ -95,6 +95,11 @@ public sealed class CloudAccountService
     private readonly ICloudApiClient _api;
     private readonly IConfigStore _store;
     private readonly TimeProvider _clock;
+    private readonly ISecretCipher _tokens;
+
+    // Set when a platform cipher was supplied: tokens stored before it existed are then moved under it.
+    private readonly bool _sealStoredTokens;
+    private int _storedTokensChecked;
 
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset ExpiresAt)> _accessTokens = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _refreshGates = new();
@@ -127,11 +132,25 @@ public sealed class CloudAccountService
     {
     }
 
-    internal CloudAccountService(ICloudApiClient api, IConfigStore store, TimeProvider clock)
+    internal CloudAccountService(ICloudApiClient api, IConfigStore store, TimeProvider clock, ISecretCipher? tokens = null)
     {
         _api = api;
         _store = store;
         _clock = clock;
+        _tokens = tokens ?? DefaultTokenCipher.Instance;
+        _sealStoredTokens = tokens is not null;
+    }
+
+    /// <summary>The refresh token's protection wherever no platform cipher is supplied: DPAPI on Windows, as stored elsewhere.</summary>
+    private sealed class DefaultTokenCipher : ISecretCipher
+    {
+        public static readonly DefaultTokenCipher Instance = new();
+
+        public string Protect(string? plain) => SecretProtector.Protect(plain);
+
+        public string Unprotect(string? stored) => SecretProtector.Unprotect(stored);
+
+        public bool IsProtected(string? stored) => SecretProtector.IsProtected(stored);
     }
 
     public string? ActiveAccountId => _store.Load().Auth?.ActiveCloudAccountId;
@@ -209,7 +228,7 @@ public sealed class CloudAccountService
                 s.Auth.CloudAccounts.Add(rec);
             }
             ApplyAccountFields(rec, account);
-            rec.RefreshToken = SecretProtector.Protect(session.RefreshToken);
+            rec.RefreshToken = _tokens.Protect(session.RefreshToken);
             s.Auth.ActiveCloudAccountId = account.Id;
         });
         _store.FlushNow();
@@ -248,7 +267,7 @@ public sealed class CloudAccountService
     public async Task LogoutAsync(string accountId, CancellationToken ct)
     {
         var storedRefreshToken = _store.Load().Auth?.CloudAccounts.FirstOrDefault(a => a.AccountId == accountId)?.RefreshToken;
-        var refreshToken = SecretProtector.Unprotect(storedRefreshToken);
+        var refreshToken = _tokens.Unprotect(storedRefreshToken);
         RemoveAccountLocally(accountId);
 
         if (!string.IsNullOrEmpty(refreshToken))
@@ -389,8 +408,9 @@ public sealed class CloudAccountService
 
     private async Task<(string? Token, bool Unreachable)> RefreshCoreAsync(string accountId)
     {
+        SealStoredTokensOnce();
         var storedRefreshToken = _store.Load().Auth?.CloudAccounts.FirstOrDefault(a => a.AccountId == accountId)?.RefreshToken;
-        var refreshToken = SecretProtector.Unprotect(storedRefreshToken);
+        var refreshToken = _tokens.Unprotect(storedRefreshToken);
         if (string.IsNullOrEmpty(refreshToken))
         {
             return (null, false);
@@ -426,7 +446,7 @@ public sealed class CloudAccountService
             {
                 return;
             }
-            rec.RefreshToken = SecretProtector.Protect(session.RefreshToken);
+            rec.RefreshToken = _tokens.Protect(session.RefreshToken);
             if (session.Account is not null)
             {
                 ApplyAccountFields(rec, session.Account);
@@ -438,6 +458,40 @@ public sealed class CloudAccountService
         var expiresAt = _clock.GetUtcNow().AddMinutes(AccessTokenLifetimeMinutes);
         _accessTokens[accountId] = (session.AccessToken, expiresAt);
         return (session.AccessToken, false);
+    }
+
+    /// <summary>
+    /// Moves refresh tokens that were stored plain under the platform cipher, once per run, for every
+    /// account and not only the one refreshing. A token the cipher hands back unprotected stays as it
+    /// is, so a cipher that cannot work here changes nothing.
+    /// </summary>
+    private void SealStoredTokensOnce()
+    {
+        if (!_sealStoredTokens || Interlocked.Exchange(ref _storedTokensChecked, 1) != 0)
+        {
+            return;
+        }
+        var changed = false;
+        _store.Update(s =>
+        {
+            foreach (var rec in s.Auth?.CloudAccounts ?? new List<CloudAccountRecord>())
+            {
+                if (string.IsNullOrEmpty(rec.RefreshToken) || _tokens.IsProtected(rec.RefreshToken))
+                {
+                    continue;
+                }
+                var stored = _tokens.Protect(rec.RefreshToken);
+                if (_tokens.IsProtected(stored))
+                {
+                    rec.RefreshToken = stored;
+                    changed = true;
+                }
+            }
+        });
+        if (changed)
+        {
+            _store.FlushNow();
+        }
     }
 
     /// <summary>Stops new refreshes and waits for in-flight ones, so a token the server already rotated is on disk before the process exits. Idempotent; a second caller blocks until the first finishes.</summary>

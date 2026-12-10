@@ -15,11 +15,14 @@ namespace Nexus.Service.Security;
 ///
 /// macOS / Linux: pass-through. The dev workstation does not have DPAPI; values
 /// stay plain in the local config and get encrypted on first save once they
-/// land on a Windows host.
+/// land on a Windows host. The cloud refresh token alone has a macOS path,
+/// <see cref="MacKeychainTokenCipher"/>.
 /// </summary>
 public static class SecretProtector
 {
     private const string Prefix = "dpapi:";
+
+    internal static bool IsProtected(string? stored) => stored is not null && stored.StartsWith(Prefix, StringComparison.Ordinal);
 
     public static string Protect(string? plain)
     {

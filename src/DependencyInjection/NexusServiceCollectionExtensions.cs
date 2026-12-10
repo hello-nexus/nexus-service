@@ -3297,7 +3297,22 @@ public static class NexusServiceCollectionExtensions
         {
             services.AddSingleton<Nexus.Service.Cloud.ICloudApiClient, Nexus.Service.Cloud.OfflineCloudApiClient>();
         }
-        services.AddSingleton<Nexus.Service.Cloud.CloudAccountService>();
+        if (OperatingSystem.IsMacOS())
+        {
+            // The refresh token is sealed under a key in the login Keychain; DPAPI covers Windows inside the service.
+            var tokens = new Nexus.Service.Security.MacKeychainTokenCipher(
+                new Nexus.Service.Security.MacLoginKeychain(),
+                Nexus.Service.Security.MacKeychainTokenCipher.WritesEnabled);
+            services.AddSingleton(sp => new Nexus.Service.Cloud.CloudAccountService(
+                sp.GetRequiredService<Nexus.Service.Cloud.ICloudApiClient>(),
+                sp.GetRequiredService<IConfigStore>(),
+                TimeProvider.System,
+                tokens));
+        }
+        else
+        {
+            services.AddSingleton<Nexus.Service.Cloud.CloudAccountService>();
+        }
         services.AddSingleton<Nexus.Service.Cloud.CloudBillingService>();
         services.AddSingleton<Nexus.Service.Persistence.MachineCaseStore>();
         services.AddSingleton<Nexus.Service.Persistence.SystemPreviewStore>();
