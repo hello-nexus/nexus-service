@@ -1,5 +1,5 @@
 {
-  "count": 2053,
+  "count": 2055,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -6280,6 +6280,14 @@
       "controller": "GigabyteCastor3Controller",
       "kind": "hid",
       "type": "cooler"
+    },
+    {
+      "name": "Gigabyte AORUS GeForce RTX 5060 Ti",
+      "vid": null,
+      "pid": null,
+      "controller": "GigabyteRGBFusion2BlackwellGPUController",
+      "kind": "i2c",
+      "type": "gpu"
     },
     {
       "name": "Gigabyte AORUS GeForce RTX 5080 MASTER",
@@ -14525,6 +14533,14 @@
       "name": "Skyloong GK68HE Pro",
       "vid": "0x3151",
       "pid": "0x5029",
+      "controller": "RoyuanKeyboardController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "VGN Neon 75 HE",
+      "vid": "0x3151",
+      "pid": "0x502D",
       "controller": "RoyuanKeyboardController",
       "kind": "hid",
       "type": "keyboard"
