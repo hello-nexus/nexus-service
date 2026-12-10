@@ -175,6 +175,23 @@ public class PeripheralBatteryStoreTests
 
         Assert.DoesNotContain(provider.GetSensorExtras().Batteries, b => b.Id.StartsWith(PeripheralBatteryStore.IdPrefix, StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void A_charging_level_carries_the_charging_word_and_flag_and_unplugging_restores_the_percent()
+    {
+        var store = new PeripheralBatteryStore();
+        store.Update(Corsair, "k", "Name", percent: 1f, charging: true);
+
+        var level = Sensor(Assert.Single(store.Components()), "/level");
+        Assert.True(level.Charging);
+        Assert.Equal("Charging", level.Formatted);
+        Assert.Equal(1f, level.Value);
+
+        store.Update(Corsair, "k", "Name", percent: 99f, charging: false);
+        level = Sensor(Assert.Single(store.Components()), "/level");
+        Assert.Null(level.Charging);
+        Assert.Equal("99%", level.Formatted);
+    }
 }
 
 public class XboxBatteryIngestTests

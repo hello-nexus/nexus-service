@@ -706,7 +706,7 @@ public static class TrayIcon
                                     AppendMenu(batterySub, MF_STRING | MF_GRAYED, 0, Nexus.Service.Peripherals.Battery.TrayBatterySnapshot.MenuText(row));
                                 }
                                 AppendMenu(menu, MF_SEPARATOR, 0, string.Empty);
-                                AppendMenu(menu, MF_POPUP, batterySub, "Batteries");
+                                AppendMenu(menu, MF_POPUP, batterySub, ServiceText.Get("tray.batteries"));
                                 // Once appended, the parent menu owns and destroys it.
                                 batterySubOwned = true;
                             }
