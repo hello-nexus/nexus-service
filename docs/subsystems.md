@@ -361,8 +361,10 @@ the active account, and the cloud's status and body come back untouched,
 except that a missing or ended cloud session answers 403 `no_session`, never
 401, which the dashboard reserves for its own pairing token. The
 service keeps only the last billing summary, to know whether the account may
-use paid features. Card entry happens on a hosted checkout page opened in the
-default browser.
+use paid features. Card entry never happens in the app's own origin: it is either a hosted
+checkout page opened in the default browser, or the checkout page the cloud
+API serves, shown in a frame. For the frame these builds add the cloud API's
+origin to the page policy's `frame-src`; a release build's policy is unchanged.
 
 ## AI Integration
 

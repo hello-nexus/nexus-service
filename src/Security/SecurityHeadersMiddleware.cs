@@ -72,6 +72,30 @@ internal static class SecurityHeadersMiddleware
         "base-uri 'self'; " +
         "object-src 'none'";
 
+#if DEV_TOOLS || INTERNAL_ALPHA
+    // The account's Billing tab frames the checkout page the cloud API serves; a build without that tab keeps the policy above as it is.
+    internal static readonly string Policy = WithBillingEmbed(ContentSecurityPolicy, Nexus.Service.Cloud.CloudApiEndpoint.BaseUrl);
+#else
+    internal const string Policy = ContentSecurityPolicy;
+#endif
+
+    /// <summary>
+    /// The policy with the cloud API's origin added to frame-src, and nothing else changed. A base
+    /// that is not an absolute http or https URL adds nothing. The frames that page opens in turn
+    /// are governed by its own policy, not this one.
+    /// </summary>
+    internal static string WithBillingEmbed(string policy, string? cloudApiBase)
+    {
+        if (!Uri.TryCreate(cloudApiBase, UriKind.Absolute, out var api)
+            || (api.Scheme != Uri.UriSchemeHttps && api.Scheme != Uri.UriSchemeHttp))
+        {
+            return policy;
+        }
+        var start = policy.IndexOf("frame-src ", StringComparison.Ordinal);
+        var end = start < 0 ? -1 : policy.IndexOf(';', start);
+        return end < 0 ? policy : policy.Insert(end, " " + api.GetLeftPart(UriPartial.Authority));
+    }
+
     public static IApplicationBuilder UseNexusSecurityHeaders(this IApplicationBuilder app) =>
         app.Use(async (ctx, next) =>
         {
@@ -105,7 +129,7 @@ internal static class SecurityHeadersMiddleware
                 var isHtml = contentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase);
                 if (isHtml || noCacheShell)
                 {
-                    ctx.Response.Headers["Content-Security-Policy"] = ContentSecurityPolicy;
+                    ctx.Response.Headers["Content-Security-Policy"] = Policy;
                     ctx.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 }
 
