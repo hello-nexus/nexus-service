@@ -1,5 +1,6 @@
 using Nexus.Service.Media;
 using Nexus.Service.Peripherals.CorsairLink;
+using Nexus.Service.Peripherals.Nzxt;
 using Nexus.Service.Peripherals.Ryujin;
 using Nexus.Service.Routes;
 
@@ -81,5 +82,14 @@ public class MediaCropperUploadTests
         Assert.Equal(scale, CorsairLinkLcdMediaLibrary.VideoFilter(null));
         Assert.Equal(scale, CorsairLinkLcdMediaLibrary.VideoFilter(new CropRect(0, 0, 1, 1)));
         Assert.Equal($"crop=iw*0.5:ih*1:iw*0.25:ih*0,{scale}", CorsairLinkLcdMediaLibrary.VideoFilter(new CropRect(0.25, 0, 0.5, 1)));
+    }
+
+    [Fact]
+    public void Kraken_Fit_CropsThenCoverFitsToThePanel()
+    {
+        const string fit = "scale=640:640:force_original_aspect_ratio=increase:flags=lanczos,crop=640:640";
+        Assert.Equal($"[0:v]{fit}", KrakenGif.FitFilter(640, 640, null));
+        Assert.Equal($"[0:v]{fit}", KrakenGif.FitFilter(640, 640, new CropRect(0, 0, 1, 1)));
+        Assert.Equal($"[0:v]hflip,transpose=1,crop=iw*0.5:ih*0.5:iw*0.25:ih*0.25,{fit}", KrakenGif.FitFilter(640, 640, new CropRect(0.25, 0.25, 0.5, 0.5, 90, true)));
     }
 }

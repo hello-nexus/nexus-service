@@ -28,7 +28,7 @@ public static class KrakenGif
     /// <summary>Fits <paramref name="sourcePath"/> to the panel, unrotated, after the cropper's rectangle when one is given.</summary>
     public static async Task<byte[]> FitAsync(string sourcePath, int width, int height, CancellationToken ct, CropRect? crop = null)
     {
-        var fit = $"[0:v]{(crop is { IsIdentity: false } c ? c.ToFfmpegCrop() + "," : string.Empty)}scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}";
+        var fit = FitFilter(width, height, crop);
         // Dropping alpha keeps whatever RGB sat under it, so a transparent source is matted
         // onto black. The matte runs at the canvas rate, so only sources that need it pay.
         var graph = await PanelBgImporter.HasTransparencyAsync(sourcePath).ConfigureAwait(false)
@@ -36,6 +36,10 @@ public static class KrakenGif
             : fit;
         return await RunAsync(sourcePath, graph, ct).ConfigureAwait(false);
     }
+
+    /// <summary>The fit chain: the cropper's rectangle and orientation first when given, then a cover fit to the panel.</summary>
+    internal static string FitFilter(int width, int height, CropRect? crop) =>
+        $"[0:v]{(crop is { IsIdentity: false } c ? c.ToFfmpegCrop() + "," : string.Empty)}scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height}";
 
     /// <summary>Rotates a fitted GIF clockwise by <paramref name="quarterTurns"/>; 0 returns it as is.</summary>
     public static async Task<byte[]> RotateAsync(byte[] gif, int quarterTurns, CancellationToken ct)

@@ -48,6 +48,7 @@ public static partial class DevicesRoutes
                     LcdWidth = hub.LcdWidth,
                     LcdHeight = hub.LcdHeight,
                     LcdGif = hub.HasLcd && hub.Model.FirmwareGif,
+                    LcdGifCrop = true,
                     LcdBrightness = snap.LcdBrightness,
                     LcdSleepWhenLocked = store.Load().Devices.KrakenLcdSleepWhenLocked,
                     LcdOrientation = snap.LcdOrientationQuarterTurns * 90,
@@ -473,6 +474,9 @@ public sealed class KrakenStateResponse
     public int LcdHeight { get; set; }
     /// <summary>True when the pump animates an uploaded GIF itself.</summary>
     public bool LcdGif { get; set; }
+
+    /// <summary>This service crops an uploaded GIF itself (the crop query); the dashboard shows its cropper only then.</summary>
+    public bool LcdGifCrop { get; set; }
     public int LcdBrightness { get; set; }
     public bool LcdSleepWhenLocked { get; set; }
     public int LcdOrientation { get; set; }
