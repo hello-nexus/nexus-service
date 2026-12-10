@@ -1375,10 +1375,10 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Theory]
-    [InlineData(Slv3WedgeMode.Off, true)]
-    [InlineData(Slv3WedgeMode.Late, false)]
-    [InlineData(Slv3WedgeMode.Probe, false)]
-    public void A_recovering_chain_gets_no_live_frames_in_late_and_probe_modes(Slv3WedgeMode mode, bool streams)
+    [InlineData(Slv3WedgeMode.Off)]
+    [InlineData(Slv3WedgeMode.Late)]
+    [InlineData(Slv3WedgeMode.Probe)]
+    public void A_recovering_chain_with_no_window_to_upload_still_streams_live_frames(Slv3WedgeMode mode)
     {
         var (hub, _, tx, _, _, writer, frames) = CreateBoundSetup();
         hub.WedgeMode = mode;
@@ -1395,7 +1395,7 @@ public class Slv3LightingFrameWriterTests
 
         writer.Tick();
 
-        Assert.Equal(streams, RgbSyncFrames(tx).Count > 0);
+        Assert.NotEmpty(RgbSyncFrames(tx));
     }
 
     [Fact]
@@ -1409,8 +1409,9 @@ public class Slv3LightingFrameWriterTests
         {
             CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
             Assert.Equal(sent, st.RecoverySent);
+            st.RecoverySentMs = 10_000 + (sent - 1) * 30_000;
             var due = 10_000 + sent * 30_000;
-            // None of the 3, 4, 8 and 16 s steps arms a window.
+            // None of the shorter backoff steps arms a window.
             foreach (var early in new[] { 3_000, 4_000, 8_000, 16_000, 29_999 })
             {
                 writer.TickRecovery(mac, st, due - 30_000 + early);
@@ -1421,6 +1422,59 @@ public class Slv3LightingFrameWriterTests
             writer.TickRecovery(mac, st, due);
             Assert.True(st.ForceResend);
         }
+    }
+
+    [Fact]
+    public void Live_frames_are_held_only_while_a_recovery_window_can_go_out()
+    {
+        var ready = new Slv3LightingFrameWriter.ChainRolling { Recovering = true, Joinable = true };
+        Assert.True(Slv3LightingFrameWriter.HoldsLiveForRecovery(ready, 100));
+        ready.RetryAtMs = 500;
+        Assert.False(Slv3LightingFrameWriter.HoldsLiveForRecovery(ready, 100));
+        Assert.True(Slv3LightingFrameWriter.HoldsLiveForRecovery(ready, 500));
+        ready.Joinable = false;
+        Assert.False(Slv3LightingFrameWriter.HoldsLiveForRecovery(ready, 500));
+        Assert.False(Slv3LightingFrameWriter.HoldsLiveForRecovery(new Slv3LightingFrameWriter.ChainRolling { Joinable = true }, 0));
+    }
+
+    [Fact]
+    public void Probe_mode_never_sends_two_windows_less_than_one_period_apart_after_a_hold()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        hub.WedgeMode = Slv3WedgeMode.Probe;
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        // The hold delayed the second window far past its slot; it is sent late.
+        st.RecoverySentMs = 100_000;
+        st.RecoverySent = 2;
+        writer.TickRecovery(mac, st, 100_000 + 29_999);
+        Assert.False(st.ForceResend);
+        writer.TickRecovery(mac, st, 100_000 + 30_000);
+        Assert.True(st.ForceResend);
+    }
+
+    [Fact]
+    public void A_not_admitted_recovery_window_re_arms_at_regular_priority_once_the_chain_left_recovery()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        st.ForceResend = false;
+        st.ForcePriority = false;
+        st.UploadPriority = Slv3UploadPriority.Recovery;
+        st.UploadResult = Slv3Hub.WindowUploadResult.NotAdmitted;
+        st.Upload = Task.FromResult(false);
+        st.Recovering = false;
+        writer.CollectUpload(mac, st);
+        Assert.True(st.ForceResend);
+        Assert.False(st.ForcePriority);
+
+        st.Recovering = true;
+        st.UploadResult = Slv3Hub.WindowUploadResult.NotAdmitted;
+        st.Upload = Task.FromResult(false);
+        writer.CollectUpload(mac, st);
+        Assert.True(st.ForcePriority);
     }
 
     [Theory]

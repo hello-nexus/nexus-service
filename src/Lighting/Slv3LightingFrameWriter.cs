@@ -268,9 +268,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 continue;
             }
 
-            // Wedge experiment: a recovering chain gets no live frames.
-            if (_hub.WedgeMode != Slv3WedgeMode.Off && _rolling.TryGetValue(macHex, out var recovering) && recovering.Recovering)
+            // Wedge experiment: a recovering chain gets no live frames while a Recovery window can actually go out;
+            // one that cannot upload (oversize backoff, no joinable window) streams live as usual.
+            if (_hub.WedgeMode != Slv3WedgeMode.Off && _rolling.TryGetValue(macHex, out var recovering) && HoldsLiveForRecovery(recovering, nowMs))
             {
+                _engine.Live.TouchZones(zones);
                 continue;
             }
 
@@ -1104,8 +1106,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         }
         if (_hub.WedgeMode == Slv3WedgeMode.Probe)
         {
-            // The k-th window is due k periods after recovery began; no backoff steps in between.
-            if (nowMs < st.RecoveryStartMs + st.RecoverySent * Slv3WedgeModeSetting.ProbeIntervalMs)
+            // The k-th window is due k periods after recovery began, and never sooner than one period after the last
+            // send, so slots missed during a hold do not go out back to back.
+            var due = st.RecoveryStartMs + st.RecoverySent * Slv3WedgeModeSetting.ProbeIntervalMs;
+            if (st.RecoverySentMs > 0) due = Math.Max(due, st.RecoverySentMs + Slv3WedgeModeSetting.ProbeIntervalMs);
+            if (nowMs < due)
             {
                 return;
             }
@@ -1149,6 +1154,9 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         $"mode={Slv3WedgeModeSetting.Name(_hub.WedgeMode)} windows={st.RecoveryWindows} sent={st.RecoverySent} " +
         $"backoffMs={(long)(_hub.WedgeMode == Slv3WedgeMode.Probe ? Slv3WedgeModeSetting.ProbeIntervalMs : RecoveryIntervalMs(st.RecoverySent))} {_hub.DescribeChain(macHex)}";
 
+    internal static bool HoldsLiveForRecovery(ChainRolling st, double nowMs) =>
+        st.Recovering && st.Joinable && nowMs >= st.RetryAtMs;
+
     // Published at most every WedgeSnapshotPeriodMs from the tick thread, so the device watch can read it from another thread.
     private const double WedgeSnapshotPeriodMs = 250;
     private double _nextWedgeSnapshotMs;
@@ -1179,7 +1187,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             var window = windowId == long.MinValue ? "none" : windowId.ToString();
             var age = startMs <= 0 ? "never" : ((long)(now - startMs)).ToString();
-            parts.Add($"{mac} win={window} ageMs={age} sent={sent} pend={pending}{(recoverySent >= 0 ? $" recSent={recoverySent}" : "")}");
+            parts.Add($"{mac} win={window} ageMs={age} sentSinceHealth={sent} pend={pending}{(recoverySent >= 0 ? $" recSent={recoverySent}" : "")}");
         }
         return string.Join("; ", parts);
     }
@@ -1213,7 +1221,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             if (st.UploadPriority == Slv3UploadPriority.Recovery)
             {
                 st.ForceResend = true;
-                st.ForcePriority = true;
+                // A chain that left recovery meanwhile re-arms at regular priority.
+                st.ForcePriority = st.Recovering;
                 st.UploadedWindowId = long.MinValue;
             }
             return;
