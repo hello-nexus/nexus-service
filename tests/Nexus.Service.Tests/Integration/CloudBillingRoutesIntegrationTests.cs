@@ -180,16 +180,50 @@ public sealed class CloudBillingRoutesIntegrationTests : IClassFixture<CloudBill
     }
 
     [Fact]
-    public async Task Signed_out_answers_401_in_the_cloud_error_format_without_calling_the_cloud()
+    public async Task Signed_out_answers_forbidden_no_session_without_calling_the_cloud()
     {
         SignOut();
         var before = _factory.Api.SendRawCalls;
 
         var res = await DesktopClient().GetAsync("/cloud/billing/me");
 
-        Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
+        // Never the unauthorized status: the dashboard takes that as its own pairing token being refused.
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
         Assert.Equal("{\"code\":\"no_session\",\"message\":\"Not logged in.\"}", await res.Content.ReadAsStringAsync());
         Assert.Equal(before, _factory.Api.SendRawCalls);
+    }
+
+    [Theory]
+    [InlineData("GET", "/cloud/billing/me")]
+    [InlineData("GET", "/cloud/billing/invoices")]
+    [InlineData("POST", "/cloud/billing/checkout")]
+    public async Task A_session_the_cloud_refuses_answers_forbidden_no_session_too(string verb, string path)
+    {
+        SignIn();
+        _factory.Api.OnSendRaw = (_, _, _, _) => Raw(401, "{\"code\":\"unauthorized\",\"message\":\"Token expired.\"}");
+        using var request = new HttpRequestMessage(new HttpMethod(verb), path);
+
+        var res = await DesktopClient().SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        Assert.Equal("{\"code\":\"no_session\",\"message\":\"Not logged in.\"}", await res.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Config_is_asked_as_the_signed_in_account()
+    {
+        SignIn();
+        string? token = null;
+        _factory.Api.OnSendRaw = (_, _, _, t) =>
+        {
+            token = t;
+            return Raw(200, "{\"enabled\":true,\"plans\":[{\"id\":\"pro\"}]}");
+        };
+
+        var res = await DesktopClient().GetAsync("/cloud/billing/config");
+
+        Assert.Equal("access-billing", token);
+        Assert.Equal("{\"enabled\":true,\"plans\":[{\"id\":\"pro\"}]}", await res.Content.ReadAsStringAsync());
     }
 
     [Fact]

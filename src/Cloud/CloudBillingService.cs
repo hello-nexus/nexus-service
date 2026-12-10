@@ -66,24 +66,32 @@ public sealed class CloudBillingService
     }
 
     /// <summary>
-    /// Relays one billing call to nexus-api's /billing/<paramref name="name"/> as the active account.
-    /// Success covers every response the cloud sent, error statuses included; a failed result is
-    /// local: no account (the no_session refusal) or the cloud out of reach (Offline).
+    /// Relays one billing call to nexus-api's /billing/<paramref name="name"/> as the active account;
+    /// only the plan list also goes out without one. Success covers every response the cloud sent,
+    /// error statuses included; a failed result is local: no account (the no_session refusal) or the
+    /// cloud out of reach (Offline).
     /// </summary>
     public async Task<CloudApiResult<CloudRawResponse>> ForwardAsync(HttpMethod method, string name, string? rawJsonBody, CancellationToken ct)
     {
         var path = "/billing/" + name;
-        if (name == Config)
-        {
-            return await _api.SendRawAsync(method, path, rawJsonBody, null, ct).ConfigureAwait(false);
-        }
         var accountId = _accounts.ActiveAccountId;
         if (string.IsNullOrEmpty(accountId))
         {
-            return CloudApiResult<CloudRawResponse>.Fail(401, "no_session", "Not logged in.");
+            // The plan list is public; the cloud answers it per caller, so it goes out bare only when nobody is signed in.
+            return name == Config
+                ? await _api.SendRawAsync(method, path, rawJsonBody, null, ct).ConfigureAwait(false)
+                : CloudApiResult<CloudRawResponse>.Fail(401, "no_session", "Not logged in.");
         }
         var result = await _accounts.WithAuthAsync(
             accountId, token => _api.SendRawAsync(method, path, rawJsonBody, token, ct), ct).ConfigureAwait(false);
+        if (name == Config)
+        {
+            // A session the cloud just ended still gets the public answer.
+            var sessionEnded = !result.Offline && (!result.Success || result.StatusCode == 401);
+            return sessionEnded
+                ? await _api.SendRawAsync(method, path, rawJsonBody, null, ct).ConfigureAwait(false)
+                : result;
+        }
         if (name == Me)
         {
             Store(accountId, Interpret(result));
@@ -138,7 +146,7 @@ public sealed class CloudBillingService
         {
             if (_cached is { Snapshot: { State: CloudBillingState.Ok, Me: { } me } } hit && hit.AccountId == accountId)
             {
-                var updated = new CloudBillingMe { Features = me.Features, WingmanCloud = allowance };
+                var updated = new CloudBillingMe { Enabled = me.Enabled, Features = me.Features, WingmanCloud = allowance };
                 _cached = hit with { Snapshot = new CloudBillingSnapshot(CloudBillingState.Ok, updated) };
             }
         }

@@ -14,7 +14,7 @@ namespace Nexus.Service.Tests.Wingman;
 public sealed class NexusCloudWingmanProviderTests : IDisposable
 {
     private const string EntitledMe =
-        "{\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":10,\"resetsAt\":\"2027-01-10T00:00:00Z\",\"exhausted\":false}}";
+        "{\"enabled\":true,\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":10,\"resetsAt\":\"2027-01-10T00:00:00Z\",\"exhausted\":false}}";
 
     private readonly StubAiServer _server = new();
     private readonly FakeCloudApiClient _api = new();
@@ -47,8 +47,16 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
 
     public void Dispose() => _server.Dispose();
 
-    private NexusCloudWingmanProvider Provider(TimeSpan? idle = null, string? baseUrl = null) => new(
-        new CloudAiClient(new PlainHttpClientFactory(), baseUrl ?? _server.BaseUrl), _accounts, _billing, _clock, idle ?? TimeSpan.FromSeconds(30));
+    private readonly List<TimeSpan> _waits = new();
+
+    private NexusCloudWingmanProvider Provider(TimeSpan? idle = null, string? baseUrl = null, TimeSpan? headers = null, int? maxBodyBytes = null) => new(
+        new CloudAiClient(new PlainHttpClientFactory(), baseUrl ?? _server.BaseUrl, headers), _accounts, _billing, _clock, idle ?? TimeSpan.FromSeconds(30),
+        maxBodyBytes ?? 7_500_000,
+        (wait, _) =>
+        {
+            _waits.Add(wait);
+            return Task.CompletedTask;
+        });
 
     private WingmanJob Job(string question = "How hot is my CPU?", bool widget = false, IReadOnlyList<WingmanTurn>? history = null)
     {
@@ -376,6 +384,134 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         Assert.Null(result.Error);
         Assert.Empty(result.Actions);
         Assert.Single(_server.Requests);
+        // Only a used-up allowance carries a reset time, and only when the refusal states one.
+        Assert.Equal(reason == WingmanReasons.AllowanceExhausted ? "2027-01-10T00:00:00Z" : null, result.ResetsAt);
+    }
+
+    // ── rate limits, timeouts and request size ──────────────────────────
+
+    [Theory]
+    [InlineData("{\"code\":\"rate_limited\",\"message\":\"Slow down.\",\"retryAfterSec\":2}", 2)]
+    [InlineData("{\"code\":\"rate_limited\",\"message\":\"Too many at once.\",\"concurrencyRetryAfterSec\":1.5}", 1.5)]
+    [InlineData("{\"code\":\"rate_limited\",\"message\":\"Both.\",\"retryAfterSec\":4,\"concurrencyRetryAfterSec\":1}", 4)]
+    [InlineData("{\"code\":\"rate_limited\",\"message\":\"Edge.\",\"retryAfterSec\":5}", 5)]
+    public async Task A_rate_limit_with_a_short_wait_is_waited_out_once_and_the_round_sent_again(string errorBody, double seconds)
+    {
+        _server.EnqueueStream(Start(), ToolUse(0, "toolu_a", "set_static_color", "{}"), End("tool_use"));
+        _server.EnqueueError(429, errorBody);
+        _server.EnqueueStream(Start(), Text(0, "Done."), End("end_turn"));
+
+        var result = await Provider().RunAsync(Job(), CancellationToken.None);
+
+        Assert.Equal("Done.", result.Answer);
+        Assert.Null(result.Error);
+        Assert.Single(result.Actions);
+        Assert.Equal(new[] { TimeSpan.FromSeconds(seconds) }, _waits);
+        Assert.Equal(3, _server.Requests.Count);
+        // The same round, byte for byte: the tool is not run a second time.
+        Assert.Equal(_server.Requests[1].Body, _server.Requests[2].Body);
+        Assert.Single(_lights.SeenArgs);
+    }
+
+    [Theory]
+    [InlineData("{\"code\":\"rate_limited\",\"message\":\"Slow down.\",\"retryAfterSec\":6}", "Try again in 6 seconds")]
+    [InlineData("{\"code\":\"rate_limited\",\"message\":\"Slow down.\",\"concurrencyRetryAfterSec\":30}", "Try again shortly")]
+    [InlineData("{\"code\":\"rate_limited\",\"message\":\"Slow down.\"}", "Try again shortly")]
+    public async Task A_rate_limit_with_a_long_or_no_wait_ends_the_job_without_waiting(string errorBody, string expected)
+    {
+        _server.EnqueueError(429, errorBody);
+
+        var result = await Provider().RunAsync(Job(), CancellationToken.None);
+
+        Assert.Contains(expected, result.Error);
+        Assert.Empty(_waits);
+        Assert.Single(_server.Requests);
+    }
+
+    [Fact]
+    public async Task A_second_rate_limit_after_the_wait_ends_the_job()
+    {
+        _server.EnqueueError(429, "{\"code\":\"rate_limited\",\"message\":\"Slow down.\",\"retryAfterSec\":1}");
+        _server.EnqueueError(429, "{\"code\":\"rate_limited\",\"message\":\"Slow down.\",\"retryAfterSec\":1}");
+
+        var result = await Provider().RunAsync(Job(), CancellationToken.None);
+
+        Assert.Contains("Wingman Cloud is busy", result.Error);
+        Assert.Single(_waits);
+        Assert.Equal(2, _server.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_cloud_that_accepts_the_request_and_never_answers_is_a_timeout_not_a_dead_network()
+    {
+        _server.Enqueue(new StubAiServer.Reply(200, "text/event-stream", "", Silent: true));
+
+        var result = await Provider(headers: TimeSpan.FromMilliseconds(300)).RunAsync(Job(), CancellationToken.None);
+
+        Assert.Null(result.UnavailableReason);
+        Assert.Contains("took too long to answer", result.Error);
+        Assert.False(result.Stopped);
+    }
+
+    [Fact]
+    public async Task A_history_too_large_to_send_loses_its_oldest_images_first_and_every_thinking_block()
+    {
+        var png = new byte[6000];
+        Random.Shared.NextBytes(png);
+        _sensors.Next = McpToolExecutionResult.Ok("rendered", new[] { new McpImage("image/png", png) });
+        _server.EnqueueStream(Start(), Thinking(0, "sig-1"), ToolUse(1, "toolu_a", "get_sensors", "{}"), End("tool_use"));
+        _server.EnqueueStream(Start(), Thinking(0, "sig-2"), ToolUse(1, "toolu_b", "get_sensors", "{}"), End("tool_use"));
+        _server.EnqueueStream(Start(), Text(0, "Looks right."), End("end_turn"));
+
+        // Room for one rendered image and no more.
+        var result = await Provider(maxBodyBytes: 13_000).RunAsync(Job(), CancellationToken.None);
+
+        Assert.Equal("Looks right.", result.Answer);
+        Assert.True(_server.Requests[1].Body.Length <= 13_000);
+        Assert.True(_server.Requests[2].Body.Length <= 13_000);
+        var second = Body(1).GetProperty("messages");
+        Assert.Equal("image", second[2].GetProperty("content")[0].GetProperty("content")[1].GetProperty("type").GetString());
+        Assert.Equal("thinking", second[1].GetProperty("content")[0].GetProperty("type").GetString());
+
+        var third = Body(2).GetProperty("messages").EnumerateArray().ToList();
+        var oldest = third[2].GetProperty("content")[0];
+        Assert.Equal("toolu_a", oldest.GetProperty("tool_use_id").GetString());
+        Assert.Equal("rendered", oldest.GetProperty("content")[0].GetProperty("text").GetString());
+        Assert.Equal(NexusCloudWingmanProvider.ImagePlaceholder, oldest.GetProperty("content")[1].GetProperty("text").GetString());
+        var newest = third[4].GetProperty("content")[0];
+        Assert.Equal("toolu_b", newest.GetProperty("tool_use_id").GetString());
+        Assert.Equal("image", newest.GetProperty("content")[1].GetProperty("type").GetString());
+        // Rewriting a turn already sent ends the validity of thinking signed over it, so none goes back.
+        Assert.All(new[] { third[1], third[3] }, turn =>
+            Assert.Equal("tool_use", Assert.Single(turn.GetProperty("content").EnumerateArray()).GetProperty("type").GetString()));
+    }
+
+    [Fact]
+    public async Task A_history_that_fits_is_sent_untouched()
+    {
+        _sensors.Next = McpToolExecutionResult.Ok("rendered", new[] { new McpImage("image/png", new byte[] { 1, 2, 3 }) });
+        _server.EnqueueStream(Start(), Thinking(0, "sig-1"), ToolUse(1, "toolu_a", "get_sensors", "{}"), End("tool_use"));
+        _server.EnqueueStream(Start(), Text(0, "ok"), End("end_turn"));
+
+        await Provider().RunAsync(Job(), CancellationToken.None);
+
+        var messages = Body(1).GetProperty("messages");
+        Assert.Equal("thinking", messages[1].GetProperty("content")[0].GetProperty("type").GetString());
+        Assert.Equal("image", messages[2].GetProperty("content")[0].GetProperty("content")[1].GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void A_body_that_cannot_be_made_to_fit_is_returned_as_it_is()
+    {
+        var messages = new List<NexusCloudWingmanProvider.Message>
+        {
+            new("user", new[] { "{\"type\":\"text\",\"text\":\"" + new string('x', 5000) + "\"}" }),
+        };
+
+        var body = NexusCloudWingmanProvider.FitBody("wingman.chat", "s", Array.Empty<IMcpTool>(), messages, 1000);
+
+        Assert.Contains(new string('x', 5000), body);
+        Assert.Single(messages);
     }
 
     [Fact]
@@ -457,7 +593,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         await provider.RunAsync(Job(), CancellationToken.None);
         _api.OnSendRaw = (_, _, _, _) => CloudApiResult<CloudRawResponse>.Ok(new CloudRawResponse
         {
-            Body = "{\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":100,\"resetsAt\":\"2027-02-01T00:00:00Z\",\"exhausted\":true}}",
+            Body = "{\"enabled\":true,\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":100,\"resetsAt\":\"2027-02-01T00:00:00Z\",\"exhausted\":true}}",
         }, 200);
 
         Assert.Equal(WingmanReasons.AllowanceExhausted, await provider.UnavailableReasonAsync("auto", CancellationToken.None));
@@ -579,17 +715,35 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         Assert.Empty(_lights.SeenArgs);
         Assert.Empty(result.Actions);
         Assert.Equal("Let me set", result.Answer);
+        Assert.True(result.Truncated);
         Assert.Single(_server.Requests);
+    }
+
+    [Fact]
+    public async Task An_answer_cut_off_at_the_output_limit_is_marked_truncated_and_a_complete_one_is_not()
+    {
+        _server.EnqueueStream(Start(), Text(0, "The first half of a long"), End("max_tokens"));
+        _server.EnqueueStream(Start(), Text(0, "A whole answer."), End("end_turn"));
+
+        var cut = await Provider().RunAsync(Job(), CancellationToken.None);
+        var whole = await Provider().RunAsync(Job(), CancellationToken.None);
+
+        Assert.Equal("The first half of a long", cut.Answer);
+        Assert.True(cut.Truncated);
+        Assert.Null(cut.Error);
+        Assert.False(whole.Truncated);
     }
 
     // ── availability ────────────────────────────────────────────────────
 
     [Theory]
-    [InlineData(200, "{\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":3,\"resetsAt\":\"2027-01-10T00:00:00Z\",\"exhausted\":false}}", null)]
-    [InlineData(200, "{\"features\":[\"wingman_cloud\"],\"wingmanCloud\":null}", null)]
-    [InlineData(200, "{\"access\":\"none\",\"features\":[]}", WingmanReasons.NotEntitled)]
-    [InlineData(200, "{\"features\":[\"something_else\"]}", WingmanReasons.NotEntitled)]
-    [InlineData(200, "{\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":100,\"resetsAt\":\"2027-01-10T00:00:00Z\",\"exhausted\":true}}", WingmanReasons.AllowanceExhausted)]
+    [InlineData(200, "{\"enabled\":true,\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":3,\"resetsAt\":\"2027-01-10T00:00:00Z\",\"exhausted\":false}}", null)]
+    [InlineData(200, "{\"enabled\":true,\"features\":[\"wingman_cloud\"],\"wingmanCloud\":null}", null)]
+    [InlineData(200, "{\"enabled\":true,\"access\":\"none\",\"features\":[]}", WingmanReasons.NotEntitled)]
+    [InlineData(200, "{\"enabled\":true,\"features\":[\"something_else\"]}", WingmanReasons.NotEntitled)]
+    [InlineData(200, "{\"enabled\":false,\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":3,\"resetsAt\":\"2027-01-10T00:00:00Z\",\"exhausted\":false}}", WingmanReasons.NotEntitled)]
+    [InlineData(200, "{\"features\":[\"wingman_cloud\"]}", WingmanReasons.NotEntitled)]
+    [InlineData(200, "{\"enabled\":true,\"features\":[\"wingman_cloud\"],\"wingmanCloud\":{\"usedPercent\":100,\"resetsAt\":\"2027-01-10T00:00:00Z\",\"exhausted\":true}}", WingmanReasons.AllowanceExhausted)]
     [InlineData(404, "{\"message\":\"Cannot GET /billing/me\"}", WingmanReasons.AiDisabled)]
     [InlineData(500, "{}", WingmanReasons.Offline)]
     public async Task Availability_follows_the_accounts_billing_summary(int status, string me, string? reason)

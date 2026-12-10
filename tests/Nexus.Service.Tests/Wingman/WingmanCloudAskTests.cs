@@ -67,11 +67,63 @@ public sealed class WingmanCloudAskTests : IDisposable
 
         Assert.Equal(WingmanAskKind.Unavailable, outcome.Kind);
         Assert.Equal(WingmanReasons.AllowanceExhausted, outcome.Code);
+        Assert.Equal("2027-01-10T00:00:00Z", outcome.ResetsAt);
         Assert.Equal(0, _cloud.Calls);
         Assert.False(status.Available);
         Assert.Equal(WingmanReasons.AllowanceExhausted, status.Reason);
         var allowance = Assert.Single(status.Providers).Allowance!;
         Assert.Equal((100, "2027-01-10T00:00:00Z", true), (allowance.UsedPercent, allowance.ResetsAt, allowance.Exhausted));
+    }
+
+    [Fact]
+    public async Task A_refusal_that_states_when_the_allowance_resets_passes_the_time_on()
+    {
+        _cloud.Result = new WingmanJobResult { UnavailableReason = WingmanReasons.AllowanceExhausted, ResetsAt = "2027-02-01T00:00:00Z" };
+
+        var outcome = await Service().AskAsync("hello", CancellationToken.None);
+
+        Assert.Equal(WingmanReasons.AllowanceExhausted, outcome.Code);
+        Assert.Equal("2027-02-01T00:00:00Z", outcome.ResetsAt);
+    }
+
+    [Fact]
+    public async Task Other_refusals_carry_no_reset_time()
+    {
+        _cloud.Reason = WingmanReasons.NotEntitled;
+        _cloud.Allowance = new CloudWingmanAllowance { UsedPercent = 10, ResetsAt = "2027-01-10T00:00:00Z" };
+
+        var outcome = await Service().AskAsync("hello", CancellationToken.None);
+
+        Assert.Equal(WingmanReasons.NotEntitled, outcome.Code);
+        Assert.Null(outcome.ResetsAt);
+    }
+
+    [Theory]
+    [InlineData("2027-02-01T00:00:00Z", "{\"reason\":\"allowance_exhausted\",\"resetsAt\":\"2027-02-01T00:00:00Z\",\"error\":true,\"msg\":\"m\"}")]
+    [InlineData(null, "{\"reason\":\"signed_out\",\"error\":true,\"msg\":\"m\"}")]
+    public void The_ask_refusal_wire_shape_carries_the_reset_time_only_when_there_is_one(string? resetsAt, string expected)
+    {
+        var body = new WingmanUnavailableResponse
+        {
+            Error = true, Msg = "m", Reason = resetsAt is null ? WingmanReasons.SignedOut : WingmanReasons.AllowanceExhausted, ResetsAt = resetsAt,
+        };
+
+        var json = System.Text.Json.JsonSerializer.Serialize(body, Nexus.Service.Serialization.AppJsonContext.Default.WingmanUnavailableResponse);
+
+        Assert.Equal(expected, json);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_exchange_says_when_its_answer_was_cut_off(bool truncated)
+    {
+        _cloud.Result = new WingmanJobResult { Answer = "Half of", Truncated = truncated };
+
+        var outcome = await Service().AskAsync("hello", CancellationToken.None);
+
+        Assert.Equal(truncated, outcome.Exchange!.Truncated);
+        Assert.Equal(truncated, _stream.Recent(1).Single().Truncated);
     }
 
     [Fact]

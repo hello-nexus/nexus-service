@@ -37,7 +37,7 @@ public static class WingmanRoutes
                     return Results.Json(ApiResponse.Fail(outcome.Reason ?? "Busy."), AppJsonContext.Default.ApiResponse, statusCode: StatusCodes.Status409Conflict);
                 case WingmanAskKind.Unavailable:
                     return Results.Json(
-                        new WingmanUnavailableResponse { Error = true, Msg = outcome.Reason ?? "Unavailable.", Reason = outcome.Code ?? "" },
+                        new WingmanUnavailableResponse { Error = true, Msg = outcome.Reason ?? "Unavailable.", Reason = outcome.Code ?? "", ResetsAt = outcome.ResetsAt },
                         AppJsonContext.Default.WingmanUnavailableResponse,
                         statusCode: StatusCodes.Status409Conflict);
                 case WingmanAskKind.Invalid:

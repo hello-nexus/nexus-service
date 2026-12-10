@@ -13,8 +13,10 @@ namespace Nexus.Service.Routes;
 /// <summary>
 /// The dashboard's Billing tab: each /cloud/billing/x call goes to nexus-api's
 /// /billing/x as the active account, and the cloud's status and body come back
-/// untouched. Desktop bearer only. A failure that never reached the cloud
-/// answers in the cloud's own error shape, so the page reads one format.
+/// untouched, with one exception: no cloud session, local or as the cloud
+/// reports it, answers forbidden with the no_session code. Desktop bearer
+/// only. A failure that never reached the cloud answers in the cloud's own
+/// error shape, so the page reads one format.
 /// </summary>
 public static class CloudBillingRoutes
 {
@@ -50,6 +52,12 @@ public static class CloudBillingRoutes
 
     private static IResult Relay(CloudApiResult<CloudRawResponse> result)
     {
+        // The dashboard reads an unauthorized answer from the service as its own pairing token being refused and
+        // pairs again. A missing or ended cloud session is a different thing, so it never leaves with that status.
+        if (!result.Offline && result.StatusCode == StatusCodes.Status401Unauthorized)
+        {
+            return Error(StatusCodes.Status403Forbidden, "no_session", "Not logged in.");
+        }
         if (result.Success && result.Value is not null)
         {
             return CloudRoutes.RawPassthrough(result.Value, result.StatusCode);

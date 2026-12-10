@@ -210,6 +210,8 @@ public sealed class CloudAvatarUploadResponse
 /// <summary>The part of nexus-api's GET /billing/me the service itself reads; the route relays the full body untouched.</summary>
 public sealed class CloudBillingMe
 {
+    /// <summary>False while billing is switched off for this caller: its features then grant nothing.</summary>
+    public bool Enabled { get; set; }
     public List<string> Features { get; set; } = new();
     public CloudWingmanAllowance? WingmanCloud { get; set; }
 }
@@ -222,13 +224,16 @@ public sealed class CloudWingmanAllowance
     public bool Exhausted { get; set; }
 }
 
-/// <summary>Error body of nexus-api's AI route: the usual code and message, plus when a used-up allowance resets or how long a rate limit asks to wait.</summary>
+/// <summary>Error body of nexus-api's AI route: the usual code and message, plus when a used-up allowance resets or how many seconds a limit asks to wait.</summary>
 public sealed class CloudAiErrorBody
 {
     public string? Code { get; set; }
     public string? Message { get; set; }
     public string? ResetsAt { get; set; }
-    public int? RetryAfterSec { get; set; }
+    public double? RetryAfterSec { get; set; }
+
+    /// <summary>Set when the refusal is the per-account limit on requests in flight, not the request rate.</summary>
+    public double? ConcurrencyRetryAfterSec { get; set; }
 }
 
 /// <summary>Error body shape assumed for non-2xx cloud responses: a stable machine code (e.g. "email_unverified", "invalid_credentials") plus a human message. RetryAt (ISO timestamp) is set for cooldown errors like username_cooldown.</summary>

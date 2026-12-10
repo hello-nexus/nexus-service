@@ -37,11 +37,21 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
     // How long a server-side "disabled" answer is trusted before an ask may try again.
     private static readonly TimeSpan DisabledHold = TimeSpan.FromSeconds(60);
 
+    // The longest wait the cloud may ask for that is still waited out inside a job; a longer one ends it.
+    private static readonly TimeSpan MaxRetryWait = TimeSpan.FromSeconds(5);
+
+    // Kept under the size nexus-api accepts for one request, with room for its own framing.
+    private const int DefaultMaxBodyBytes = 7_500_000;
+
+    internal const string ImagePlaceholder = "[image removed to keep the request within the size limit]";
+
     private readonly ICloudAiClient _ai;
     private readonly CloudAccountService _accounts;
     private readonly CloudBillingService _billing;
     private readonly TimeProvider _clock;
     private readonly TimeSpan _streamIdleTimeout;
+    private readonly int _maxBodyBytes;
+    private readonly Func<TimeSpan, CancellationToken, Task> _wait;
     private long _disabledUntilTicks;
 
     public NexusCloudWingmanProvider(ICloudAiClient ai, CloudAccountService accounts, CloudBillingService billing)
@@ -50,13 +60,16 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
     }
 
     internal NexusCloudWingmanProvider(
-        ICloudAiClient ai, CloudAccountService accounts, CloudBillingService billing, TimeProvider clock, TimeSpan streamIdleTimeout)
+        ICloudAiClient ai, CloudAccountService accounts, CloudBillingService billing, TimeProvider clock, TimeSpan streamIdleTimeout,
+        int maxBodyBytes = DefaultMaxBodyBytes, Func<TimeSpan, CancellationToken, Task>? wait = null)
     {
         _ai = ai;
         _accounts = accounts;
         _billing = billing;
         _clock = clock;
         _streamIdleTimeout = streamIdleTimeout;
+        _maxBodyBytes = maxBodyBytes;
+        _wait = wait ?? Task.Delay;
     }
 
     public string Id => ProviderId;
@@ -93,7 +106,8 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
         CloudBillingState.SignedOut => WingmanReasons.SignedOut,
         CloudBillingState.Offline => WingmanReasons.Offline,
         CloudBillingState.Unavailable => WingmanReasons.AiDisabled,
-        _ when snapshot.Me is not { } me || !me.Features.Contains(EntitlementFeature) => WingmanReasons.NotEntitled,
+        // Billing switched off for this caller refuses every ask, whatever features the summary still lists.
+        _ when snapshot.Me is not { Enabled: true } me || !me.Features.Contains(EntitlementFeature) => WingmanReasons.NotEntitled,
         _ when snapshot.Me?.WingmanCloud is { Exhausted: true } => WingmanReasons.AllowanceExhausted,
         _ => null,
     };
@@ -133,9 +147,8 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
         {
             for (var round = 0; round < MaxRounds; round++)
             {
-                var body = RenderBody(feature, job.SystemPrompt, advertised, messages);
-                var sent = await _accounts.WithAuthAsync(
-                    accountId, token => _ai.PostMessagesAsync(token, body, cts.Token), cts.Token).ConfigureAwait(false);
+                var body = FitBody(feature, job.SystemPrompt, advertised, messages, _maxBodyBytes);
+                var sent = await SendAsync(accountId, body, cts.Token).ConfigureAwait(false);
                 AnthropicTurn reply;
                 // Closed before any tool runs: a tool can take minutes and the stream is spent by then.
                 using (var response = sent.Value)
@@ -188,6 +201,10 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
                     case "max_tokens" when reply.Text.Length == 0:
                         result.Error = "The answer was cut off before it was complete. Try a narrower question.";
                         return result;
+                    case "max_tokens":
+                        result.Answer = reply.Text;
+                        result.Truncated = true;
+                        return result;
                     default:
                         result.Answer = reply.Text;
                         return result;
@@ -222,6 +239,10 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
     private void Refuse(WingmanJobResult result, CloudApiResult<CloudAiResponse> sent)
     {
         var (reason, error) = Classify(sent);
+        if (reason == WingmanReasons.AllowanceExhausted)
+        {
+            result.ResetsAt = ErrorBody(sent)?.ResetsAt;
+        }
         if (reason is WingmanReasons.NotEntitled or WingmanReasons.AllowanceExhausted)
         {
             _billing.Invalidate();
@@ -247,18 +268,15 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
         {
             return (WingmanReasons.Offline, null);
         }
+        if (!sent.Success && sent.ErrorCode == CloudAiClient.TimedOutCode)
+        {
+            return (null, "Wingman Cloud took too long to answer. Try again.");
+        }
         if (!sent.Success || sent.StatusCode == 401)
         {
             return (WingmanReasons.SignedOut, null);
         }
-        CloudAiErrorBody? body = null;
-        try
-        {
-            body = JsonSerializer.Deserialize(sent.Value?.ErrorBody ?? "", AppJsonContext.Default.CloudAiErrorBody);
-        }
-        catch (JsonException)
-        {
-        }
+        var body = ErrorBody(sent);
         var status = sent.StatusCode;
         switch (body?.Code)
         {
@@ -286,9 +304,51 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
         };
     }
 
-    private static string RateLimited(int? retryAfterSec) => retryAfterSec is > 0
-        ? $"Wingman Cloud is busy. Try again in {retryAfterSec} seconds."
+    private static string RateLimited(double? retryAfterSec) => retryAfterSec is > 0
+        ? $"Wingman Cloud is busy. Try again in {Math.Ceiling(retryAfterSec.Value):0} seconds."
         : "Wingman Cloud is busy. Try again shortly.";
+
+    private static CloudAiErrorBody? ErrorBody(CloudApiResult<CloudAiResponse> sent)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize(sent.Value?.ErrorBody ?? "", AppJsonContext.Default.CloudAiErrorBody);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Sends one round. A rate or concurrency refusal that names a short wait is waited out and the
+    /// round sent once more; the tools that already ran are not thrown away over a limit that clears
+    /// in seconds. Anything longer, or a second refusal, is returned as it is.
+    /// </summary>
+    private async Task<CloudApiResult<CloudAiResponse>> SendAsync(string accountId, string body, CancellationToken ct)
+    {
+        var sent = await _accounts.WithAuthAsync(accountId, token => _ai.PostMessagesAsync(token, body, ct), ct).ConfigureAwait(false);
+        if (RetryWait(sent) is not { } wait)
+        {
+            return sent;
+        }
+        sent.Value?.Dispose();
+        // The length is the cloud's own retry hint from the refusal body.
+        await _wait(wait, ct).ConfigureAwait(false);
+        return await _accounts.WithAuthAsync(accountId, token => _ai.PostMessagesAsync(token, body, ct), ct).ConfigureAwait(false);
+    }
+
+    /// <summary>The wait a rate-limited answer asks for, when it is short enough to sit out; null otherwise.</summary>
+    internal static TimeSpan? RetryWait(CloudApiResult<CloudAiResponse> sent)
+    {
+        if (!sent.Success || sent.StatusCode != 429 || ErrorBody(sent) is not { } body)
+        {
+            return null;
+        }
+        // Both limits may be in play: the longer hint is the one that clears both.
+        var seconds = Math.Max(body.RetryAfterSec ?? 0, body.ConcurrencyRetryAfterSec ?? 0);
+        return seconds > 0 && seconds <= MaxRetryWait.TotalSeconds ? TimeSpan.FromSeconds(seconds) : null;
+    }
 
     private static void Add(WingmanUsage total, WingmanUsage request)
     {
@@ -337,6 +397,124 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
     }
 
     // ── request body ────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The request for one round, kept under <paramref name="maxBytes"/>. Rendered images returned by
+    /// tools are what makes a job outgrow the limit, so the oldest are swapped for a text note, one
+    /// tool result at a time, until the body fits. That rewrites turns already sent, which ends the
+    /// validity of every thinking block signed over them: those are dropped from the history in the
+    /// same step. <paramref name="messages"/> is changed in place, so later rounds send the same history.
+    /// </summary>
+    internal static string FitBody(string feature, string systemPrompt, IReadOnlyList<IMcpTool> tools, List<Message> messages, int maxBytes)
+    {
+        var body = RenderBody(feature, systemPrompt, tools, messages);
+        var thinkingDropped = false;
+        while (Encoding.UTF8.GetByteCount(body) > maxBytes && DropOldestImages(messages))
+        {
+            if (!thinkingDropped)
+            {
+                DropThinking(messages);
+                thinkingDropped = true;
+            }
+            body = RenderBody(feature, systemPrompt, tools, messages);
+        }
+        return body;
+    }
+
+    /// <summary>Swaps the images of the oldest tool result that still carries any for a text note. False when none is left.</summary>
+    private static bool DropOldestImages(List<Message> messages)
+    {
+        for (var m = 0; m < messages.Count; m++)
+        {
+            if (messages[m].Role != "user")
+            {
+                continue;
+            }
+            for (var b = 0; b < messages[m].Blocks.Count; b++)
+            {
+                if (WithoutImages(messages[m].Blocks[b]) is not { } stripped)
+                {
+                    continue;
+                }
+                var blocks = messages[m].Blocks.ToArray();
+                blocks[b] = stripped;
+                messages[m] = new Message("user", blocks);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>The tool result with each image swapped for the placeholder, or null when the block holds no image.</summary>
+    private static string? WithoutImages(string blockJson)
+    {
+        if (!blockJson.Contains("\"image\"", StringComparison.Ordinal))
+        {
+            return null;
+        }
+        using var doc = JsonDocument.Parse(blockJson);
+        var root = doc.RootElement;
+        if (!root.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array
+            || !content.EnumerateArray().Any(IsImage))
+        {
+            return null;
+        }
+        return Render(w =>
+        {
+            w.WriteStartObject();
+            foreach (var p in root.EnumerateObject())
+            {
+                if (!p.NameEquals("content"))
+                {
+                    p.WriteTo(w);
+                    continue;
+                }
+                w.WriteStartArray("content");
+                foreach (var item in content.EnumerateArray())
+                {
+                    if (IsImage(item))
+                    {
+                        w.WriteStartObject();
+                        w.WriteString("type", "text");
+                        w.WriteString("text", ImagePlaceholder);
+                        w.WriteEndObject();
+                    }
+                    else
+                    {
+                        item.WriteTo(w);
+                    }
+                }
+                w.WriteEndArray();
+            }
+            w.WriteEndObject();
+        });
+    }
+
+    private static bool IsImage(JsonElement item) => TypeOf(item) == "image";
+
+    private static string? TypeOf(JsonElement block) =>
+        block.ValueKind == JsonValueKind.Object && block.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+
+    /// <summary>Removes every thinking block from the assistant turns. A turn that would be left empty keeps its blocks.</summary>
+    private static void DropThinking(List<Message> messages)
+    {
+        for (var m = 0; m < messages.Count; m++)
+        {
+            if (messages[m].Role != "assistant")
+            {
+                continue;
+            }
+            var kept = messages[m].Blocks.Where(b =>
+            {
+                using var doc = JsonDocument.Parse(b);
+                return TypeOf(doc.RootElement) is not ("thinking" or "redacted_thinking");
+            }).ToArray();
+            if (kept.Length > 0 && kept.Length < messages[m].Blocks.Count)
+            {
+                messages[m] = new Message("assistant", kept);
+            }
+        }
+    }
 
     /// <summary>
     /// The request for one round. Tools and system never change within a job and every round only

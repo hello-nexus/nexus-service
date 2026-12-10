@@ -17,7 +17,7 @@ public enum WingmanRunKind { Done, NotFound, NotAllowed, Disabled, Busy }
 public readonly record struct WingmanRunOutcome(WingmanRunKind Kind, bool Ok = false, string Summary = "");
 
 /// <summary>Reason is the human message; Code is the WingmanReasons code, set for Unavailable.</summary>
-public readonly record struct WingmanAskOutcome(WingmanAskKind Kind, WingmanExchange? Exchange, string? Reason, string? Code = null, string? SessionId = null);
+public readonly record struct WingmanAskOutcome(WingmanAskKind Kind, WingmanExchange? Exchange, string? Reason, string? Code = null, string? SessionId = null, string? ResetsAt = null);
 
 /// <summary>Owns the one-job-at-a-time rule, the persisted provider/model/effort
 /// choice, context assembly and the stream. Providers do the model work.</summary>
@@ -325,7 +325,8 @@ public sealed class WingmanService
         var unavailable = await provider.UnavailableReasonAsync(model, ct).ConfigureAwait(false);
         if (unavailable is not null)
         {
-            return new(WingmanAskKind.Unavailable, null, WingmanReasons.Message(unavailable), unavailable);
+            var resetsAt = unavailable == WingmanReasons.AllowanceExhausted ? provider.Allowance?.ResetsAt : null;
+            return new(WingmanAskKind.Unavailable, null, WingmanReasons.Message(unavailable), unavailable, ResetsAt: resetsAt);
         }
         if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
         {
@@ -364,7 +365,7 @@ public sealed class WingmanService
             started.Stop();
             if (result.UnavailableReason is { } refused && result.Actions.Count == 0 && !result.Stopped)
             {
-                return new(WingmanAskKind.Unavailable, null, WingmanReasons.Message(refused), refused);
+                return new(WingmanAskKind.Unavailable, null, WingmanReasons.Message(refused), refused, ResetsAt: result.ResetsAt);
             }
             if (!string.IsNullOrEmpty(result.Model))
             {
@@ -406,6 +407,7 @@ public sealed class WingmanService
                 Usage = result.Usage,
                 Error = result.Error,
                 Stopped = stopped,
+                Truncated = result.Truncated && !stopped,
                 DurationMs = started.ElapsedMilliseconds,
             };
             var finalSession = sessionId;

@@ -44,7 +44,8 @@ public interface ICloudAiClient
 {
     /// <summary>
     /// Posts one Messages-shaped request. Success covers every response the cloud sent, with its real
-    /// status: a stream on 2xx, the error body otherwise. Only a network failure sets Offline.
+    /// status: a stream on 2xx, the error body otherwise. Only a network failure sets Offline; a cloud
+    /// that was reached and did not answer in time is a failed result with <see cref="CloudAiClient.TimedOutCode"/>.
     /// </summary>
     Task<CloudApiResult<CloudAiResponse>> PostMessagesAsync(string accessToken, string rawJsonBody, CancellationToken ct);
 }
@@ -53,21 +54,26 @@ public sealed class CloudAiClient : ICloudAiClient
 {
     public const string MessagesPath = "/ai/v1/messages";
 
+    /// <summary>Error code of the failed result for a cloud that accepted the connection and then sent no answer in time.</summary>
+    public const string TimedOutCode = "upstream_timeout";
+
     // Bounds the wait for response headers only: the event stream is read after SendAsync returns.
-    private static readonly TimeSpan HeadersTimeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan DefaultHeadersTimeout = TimeSpan.FromSeconds(60);
 
     private readonly IHttpClientFactory _http;
     private readonly string _baseUrl;
+    private readonly TimeSpan _headersTimeout;
 
     public CloudAiClient(IHttpClientFactory http)
-        : this(http, CloudApiEndpoint.BaseUrl)
+        : this(http, CloudApiEndpoint.BaseUrl, DefaultHeadersTimeout)
     {
     }
 
-    internal CloudAiClient(IHttpClientFactory http, string baseUrl)
+    internal CloudAiClient(IHttpClientFactory http, string baseUrl, TimeSpan? headersTimeout = null)
     {
         _http = http;
         _baseUrl = baseUrl;
+        _headersTimeout = headersTimeout ?? DefaultHeadersTimeout;
     }
 
     public async Task<CloudApiResult<CloudAiResponse>> PostMessagesAsync(string accessToken, string rawJsonBody, CancellationToken ct)
@@ -77,7 +83,7 @@ public sealed class CloudAiClient : ICloudAiClient
         try
         {
             client = _http.CreateClient();
-            client.Timeout = HeadersTimeout;
+            client.Timeout = _headersTimeout;
             ClientCredential.Apply(client);
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
             using var request = new HttpRequestMessage(HttpMethod.Post, _baseUrl + MessagesPath)
@@ -99,7 +105,12 @@ public sealed class CloudAiClient : ICloudAiClient
             var body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             return CloudApiResult<CloudAiResponse>.Ok(new CloudAiResponse(body), (int)res.StatusCode);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            // The client's own timeout: the cloud was reached and is slow, which is not the network being down.
+            return CloudApiResult<CloudAiResponse>.Fail(504, TimedOutCode, "The cloud did not answer in time.");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return CloudApiResult<CloudAiResponse>.NetworkError(ex.Message);
         }

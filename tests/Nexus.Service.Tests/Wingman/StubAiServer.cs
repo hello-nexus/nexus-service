@@ -15,7 +15,8 @@ internal sealed class StubAiServer : IDisposable
     public sealed record Request(string Line, string Headers, string Body);
 
     /// <param name="HoldOpen">Keep the connection open after the body, as a server that stopped sending would.</param>
-    public sealed record Reply(int Status, string ContentType, string Body, bool HoldOpen = false);
+    /// <param name="Silent">Accept the request and send nothing back, not even headers.</param>
+    public sealed record Reply(int Status, string ContentType, string Body, bool HoldOpen = false, bool Silent = false);
 
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
@@ -90,6 +91,10 @@ internal sealed class StubAiServer : IDisposable
                     reply = _replies.Count > 0 ? _replies.Dequeue() : Fallback;
                 }
                 _firstRequest.TrySetResult();
+                if (reply.Silent)
+                {
+                    await Task.Delay(Timeout.Infinite, _cts.Token).ConfigureAwait(false);
+                }
                 var body = Encoding.UTF8.GetBytes(reply.Body);
                 var length = reply.ContentType == "text/event-stream" ? "" : $"Content-Length: {body.Length}\r\n";
                 var head = $"HTTP/1.1 {reply.Status} X\r\nContent-Type: {reply.ContentType}\r\n{length}Connection: close\r\n\r\n";

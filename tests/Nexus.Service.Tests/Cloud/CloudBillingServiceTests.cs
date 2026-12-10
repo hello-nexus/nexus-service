@@ -91,7 +91,44 @@ public sealed class CloudBillingServiceTests
     }
 
     [Fact]
-    public async Task Forward_config_goes_out_without_an_account()
+    public async Task Forward_config_goes_out_as_the_account_when_one_is_signed_in()
+    {
+        var f = Make();
+        string? token = null;
+        f.Api.OnSendRaw = (_, path, _, t) =>
+        {
+            token = t;
+            Assert.Equal("/billing/config", path);
+            return Raw(200, "{\"enabled\":true,\"termsVersion\":\"2026-12\",\"plans\":[{\"id\":\"pro\"}]}");
+        };
+
+        var result = await f.Billing.ForwardAsync(HttpMethod.Get, CloudBillingService.Config, null, CancellationToken.None);
+
+        Assert.Equal("access-1", token);
+        Assert.Equal(200, result.StatusCode);
+    }
+
+    [Fact]
+    public async Task Forward_config_falls_back_to_the_public_answer_when_the_session_has_ended()
+    {
+        var f = Make();
+        f.Api.OnRefresh = _ => CloudApiResult<CloudAuthSession>.Fail(401, "invalid_refresh_token", "revoked");
+        var tokens = new List<string?>();
+        f.Api.OnSendRaw = (_, _, _, t) =>
+        {
+            tokens.Add(t);
+            return Raw(200, "{\"enabled\":false,\"plans\":[]}");
+        };
+
+        var result = await f.Billing.ForwardAsync(HttpMethod.Get, CloudBillingService.Config, null, CancellationToken.None);
+
+        Assert.Equal(new string?[] { null }, tokens);
+        Assert.True(result.Success);
+        Assert.Equal(200, result.StatusCode);
+    }
+
+    [Fact]
+    public async Task Forward_config_goes_out_bare_when_nobody_is_signed_in()
     {
         var f = Make(signedIn: false);
         string? token = "unset";

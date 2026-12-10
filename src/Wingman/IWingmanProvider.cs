@@ -106,4 +106,10 @@ public sealed class WingmanJobResult
 
     /// <summary>A <see cref="WingmanReasons"/> code when the provider was refused before it did anything: the ask ends unavailable and stores no exchange.</summary>
     public string? UnavailableReason { get; set; }
+
+    /// <summary>When a used-up allowance resets, as the refusal itself stated it; null when it did not say.</summary>
+    public string? ResetsAt { get; set; }
+
+    /// <summary>The answer stops where the model ran out of output room, not where it meant to end.</summary>
+    public bool Truncated { get; set; }
 }

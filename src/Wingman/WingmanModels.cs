@@ -27,6 +27,9 @@ public sealed class WingmanExchange
     /// <summary>The user cancelled the ask. Actions that already ran stay listed; there is no answer or error.</summary>
     public bool Stopped { get; set; }
 
+    /// <summary>The answer was cut off at the model's output limit.</summary>
+    public bool Truncated { get; set; }
+
     public long DurationMs { get; set; }
 }
 
@@ -126,6 +129,9 @@ public sealed class WingmanStatusResponse
 public sealed class WingmanUnavailableResponse : Nexus.Service.Models.ApiResponse
 {
     public string Reason { get; set; } = "";
+
+    /// <summary>For a used-up allowance: when it resets. Absent for every other reason, or when the cloud did not say.</summary>
+    public string? ResetsAt { get; set; }
 }
 
 public sealed class WingmanConfigRequest
