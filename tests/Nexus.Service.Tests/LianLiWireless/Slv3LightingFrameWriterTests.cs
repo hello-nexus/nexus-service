@@ -637,88 +637,150 @@ public class Slv3LightingFrameWriterTests
         Assert.True(tx.SentFrames.Count > countAfterFirst);
     }
 
-    [Theory]
-    [InlineData(1, 132, 1, 700, 30)]
-    [InlineData(1, 142, 1, 747, 30)]
-    [InlineData(1, 143, 2, 1424, 60)]
-    [InlineData(1, 174, 2, 1716, 60)]
-    [InlineData(2, 264, 3, 2642, 60)]
-    [InlineData(4, 528, 4, 5283, 60)]
-    [InlineData(5, 702, 5, 6999, 60)]
-    [InlineData(6, 600, 5, 6120, 60)]
-    [InlineData(7, 720, 5, 7328, 60)]
-    [InlineData(8, 798, 6, 8141, 60)]
-    public void WindowPlan_sizes_the_round_to_half_the_air_budget(int chains, int leds, int stretch, int cycleMs, int frames)
+    private static double[] Estimated(params int[] leds) => leds.Select(l => l * Slv3LightingFrameWriter.EstimatedBytesPerLedFrame).ToArray();
+
+    // Compressed bytes per frame from a window's data packets at its frame count.
+    private static double Measured(int dataPackets, int frames) => dataPackets * Slv3RgbFrame.DataPacketChunk / (double)frames;
+
+    private static double PlanAirPerSecond(IReadOnlyList<double> bytesPerFrame, (int Stretch, double CycleMs, int Frames, bool LatePasses) plan) =>
+        bytesPerFrame.Sum(b => Slv3Hub.WindowAirCost(Math.Min(b * plan.Frames, TinyUz.MaxCompressedLength), plan.LatePasses)) / (plan.CycleMs / 1000);
+
+    public static TheoryData<double[]> Setups() => new()
     {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
-        Assert.Equal(stretch, plan.Stretch);
-        Assert.Equal(cycleMs, plan.CycleMs, 0);
-        Assert.Equal(frames, plan.Frames);
+        Estimated(26),
+        Estimated(132),
+        Estimated(174),
+        Estimated(132, 132),
+        Estimated(116, 132, 78, 78, 78, 26, 88),
+        Estimated(100, 100, 100, 100, 100, 100, 100, 98),
+        Estimated(174, 174, 174, 174, 174, 174, 174),
+        // The Y70 Strimer chain on a Media GIF: 33 to 43 packet windows at 30 frames.
+        new[] { Measured(32, 30) },
+        new[] { Measured(42, 30) },
+        // weebba_'s seven chains on one GIF, typical data packets of 60-frame windows.
+        new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) },
+    };
+
+    [Theory]
+    [MemberData(nameof(Setups))]
+    public void WindowPlan_keeps_every_pass_of_a_round_within_its_share_of_the_tx_budget(double[] bytesPerFrame)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        var air = PlanAirPerSecond(bytesPerFrame, plan);
+        Assert.True(air <= Slv3TxBudget.PayloadsPerSecond * Slv3LightingFrameWriter.WindowAirShare + 0.01, $"average air {air:F1}/s");
+        if (plan.Frames == Slv3LightingFrameWriter.LongWindowFrames && plan.LatePasses)
+        {
+            Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
+            // A window holds more than the round it must outlast.
+            Assert.True(plan.Frames * Slv3LightingFrameWriter.WindowIntervalTicks / 1.6 * plan.Stretch > plan.CycleMs * 4 / 3);
+        }
     }
 
     [Theory]
-    [InlineData(1, 132)]
-    [InlineData(1, 60)]
-    public void WindowPlan_keeps_short_windows_when_the_frame_interval_is_not_stretched(int chains, int leds)
+    [MemberData(nameof(Setups))]
+    public void WindowPlan_picks_the_smallest_stretch_that_fits_the_round_and_keeps_a_margin(double[] bytesPerFrame)
     {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        if (plan.Stretch <= 1) return;
+        var lower = plan.Stretch - 1;
+        var fits = plan.CycleMs <= 750 * 2 * lower && Slv3LightingFrameWriter.WindowMarginMs(lower, plan.Frames, plan.CycleMs, 200) >= 1000;
+        Assert.False(fits);
+    }
+
+    [Fact]
+    public void WindowPlan_slows_a_lone_media_chain_whose_full_uploads_outrun_the_budget_at_full_rate()
+    {
+        var bytesPerFrame = new[] { Measured(36, 30) };
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.Equal((2, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
+        // At full rate the chain needed more than the whole budget once late passes count.
+        var fullRate = Slv3Hub.WindowAirCost(bytesPerFrame[0] * 30) / 0.72;
+        Assert.True(fullRate > Slv3TxBudget.PayloadsPerSecond, $"{fullRate:F0}/s");
+    }
+
+    [Fact]
+    public void WindowPlan_fits_seven_media_chains_from_their_measured_windows()
+    {
+        var bytesPerFrame = new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) };
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.Equal((2, 60, true), (plan.Stretch, plan.Frames, plan.LatePasses));
+        Assert.InRange(plan.CycleMs, 1900, 2000);
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(26)]
+    public void WindowPlan_keeps_short_windows_when_the_frame_interval_is_not_stretched(int leds)
+    {
+        var plan = Slv3LightingFrameWriter.WindowPlan(Estimated(leds));
         Assert.Equal(1, plan.Stretch);
         Assert.Equal(Slv3LightingFrameWriter.WindowFrames, plan.Frames);
     }
 
-    [Theory]
-    [InlineData(2, 264)]
-    [InlineData(4, 528)]
-    [InlineData(7, 720)]
-    [InlineData(8, 798)]
-    [InlineData(1, 174)]
-    public void WindowPlan_long_windows_halve_uploads_without_a_longer_frame_interval(int chains, int leds)
+    [Fact]
+    public void WindowPlan_leaves_late_passes_to_spare_air_when_the_round_cannot_keep_its_margin_at_the_longest_interval()
     {
-        var shortStretch = (int)Math.Ceiling(Math.Max(Math.Max(450, (8 * chains + 0.47 * leds) * 10), 150 * chains) / 750);
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
-        Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
-        // The margin guard may add one step over the short plan.
-        Assert.True(plan.Stretch <= Math.Min(6, shortStretch + 1));
-        // A window holds more than the round it must outlast, whatever the chain count.
-        var windowMs = plan.Frames * Slv3LightingFrameWriter.WindowIntervalTicks / 1.6 * plan.Stretch;
-        Assert.True(windowMs > plan.CycleMs * 4 / 3);
-    }
-
-    [Theory]
-    [InlineData(1, 143)]
-    [InlineData(1, 174)]
-    [InlineData(2, 264)]
-    [InlineData(4, 528)]
-    [InlineData(5, 702)]
-    [InlineData(6, 600)]
-    [InlineData(7, 720)]
-    [InlineData(8, 798)]
-    public void WindowPlan_long_windows_pick_the_smallest_stretch_that_keeps_average_air_at_half_the_budget_and_a_margin(int chains, int leds)
-    {
-        var plan = Slv3LightingFrameWriter.WindowPlan(chains, leds);
-        Assert.Equal(Slv3LightingFrameWriter.LongWindowFrames, plan.Frames);
-        // Payloads per round (headers plus both data passes) over the round: half the per-second budget.
-        var payloads = 8 * chains + 0.47 * 2 * leds;
-        var averageAir = payloads / (plan.CycleMs / 1000);
-        Assert.True(averageAir <= 100.5, $"average air {averageAir:F0}/s");
-        // The margin a window keeps after its replacement lands.
+        var bytesPerFrame = Estimated(174, 174, 174, 174, 174, 174, 174);
+        var plan = Slv3LightingFrameWriter.WindowPlan(bytesPerFrame);
+        Assert.Equal((60, false), (plan.Frames, plan.LatePasses));
         Assert.True(Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) >= 1000);
-        // One step lower would not fit the round into 75 percent of the window, or would leave less margin.
-        if (plan.Stretch > 1)
-        {
-            var lower = plan.Stretch - 1;
-            var fits = plan.CycleMs <= 750 * 2 * lower
-                && Slv3LightingFrameWriter.WindowMarginMs(lower, plan.Frames, plan.CycleMs, 200) >= 1000;
-            Assert.False(fits);
-        }
     }
 
     [Fact]
-    public void WindowPlan_for_the_long_setup_is_the_first_long_plan_again()
+    public void New_content_drops_the_chain_size_estimate_and_a_plan_change_keeps_it()
     {
-        var plan = Slv3LightingFrameWriter.WindowPlan(8, 798);
-        Assert.Equal(6, plan.Stretch);
-        Assert.Equal(60, plan.Frames);
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        Assert.True(writer.ResetDivisorIfSizeChanged(mac, st, new Slv3LightingFrameWriter.SizeInputs(7, 132, 30, 1, false), 0));
+        st.BytesPerFrame = 257;
+
+        Assert.True(writer.ResetDivisorIfSizeChanged(mac, st, new Slv3LightingFrameWriter.SizeInputs(7, 132, 60, 2, false), 0));
+        Assert.Equal(257, st.BytesPerFrame);
+
+        Assert.True(writer.ResetDivisorIfSizeChanged(mac, st, new Slv3LightingFrameWriter.SizeInputs(8, 132, 60, 2, false), 0));
+        Assert.Equal(0, st.BytesPerFrame);
+    }
+
+    [Fact]
+    public async Task A_plan_without_late_passes_uploads_windows_without_them()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var full = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(full);
+        hub.TakeLatePassCounts(mac);
+
+        hub.WindowLatePassesPlanned = false;
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 40, 1001, 1, 53);
+        Assert.True(await st.Upload);
+        Assert.Equal((0, 1), hub.TakeLatePassCounts(mac));
+    }
+
+    [Fact]
+    public async Task A_landed_window_sets_the_chain_size_estimate_and_a_smaller_one_lowers_it_gradually()
+    {
+        var (_, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var full = new byte[30 * 40 * 3];
+        new Random(7).NextBytes(full);
+
+        var st = new Slv3LightingFrameWriter.ChainRolling();
+        st.Upload = writer.UploadWindowAsync(mac, st, full, 40, 1001, 1, 53);
+        Assert.True(await st.Upload);
+        st.UploadStretch = 1;
+        st.UploadFirstFrame = 1001;
+        writer.CollectUpload(mac, st);
+        var measured = st.LastCompressedBytes / 30.0;
+        Assert.True(measured > 0);
+        Assert.Equal(measured, st.BytesPerFrame, 6);
+
+        st.Upload = writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1031, 1, 53);
+        Assert.True(await st.Upload);
+        st.UploadFirstFrame = 1031;
+        writer.CollectUpload(mac, st);
+        Assert.Equal(measured * 0.9, st.BytesPerFrame, 6);
     }
 
     [Fact]
@@ -1593,10 +1655,10 @@ public class Slv3LightingFrameWriterTests
     {
         var (hub, _, _, _, _, _, _) = CreateBoundSetup();
         hub.WedgeMode = Slv3WedgeMode.Probe;
-        var context = hub.DescribeWedgeContext(withChains: true);
+        var context = hub.DescribeTxContext(withChains: true);
         Assert.StartsWith("mode=probe tx10s=", context);
         Assert.Contains(" busy=0 busyStartAgoMs=never busyEndAgoMs=never queue=0 chains=[", context);
-        Assert.DoesNotContain("chains", hub.DescribeWedgeContext(withChains: false));
+        Assert.DoesNotContain("chains", hub.DescribeTxContext(withChains: false));
     }
 
     [Fact]
@@ -2013,17 +2075,18 @@ public class Slv3LightingFrameWriterTests
     [Fact]
     public void The_busy_defer_deadline_leaves_a_render_wait_an_upload_a_turn_and_the_plan_margin()
     {
-        // The 8-chain plan's turn, the render lead and the assumed upload.
-        var deadline = Slv3LightingFrameWriter.BusyDeferDeadlineMs(727, 150, 727);
-        Assert.Equal(727 + 100 + 200 + 727 + 1000, deadline);
+        // The seven-chain Media plan's turn, the render lead and the assumed upload.
+        var plan = Slv3LightingFrameWriter.WindowPlan(new[] { Measured(11, 60), Measured(7, 60), Measured(7, 60), Measured(8, 60), Measured(7, 60), Measured(14, 60), Measured(3, 60) });
+        var turn = plan.CycleMs / 7;
+        var deadline = Slv3LightingFrameWriter.BusyDeferDeadlineMs(turn, 150, turn);
+        Assert.Equal(turn + 100 + 200 + turn + 1000, deadline, 6);
         // A slower observed upload raises it.
-        Assert.Equal(deadline + 300, Slv3LightingFrameWriter.BusyDeferDeadlineMs(727, 500, 727));
-        // At the 8-chain plan a turn arrives with more window left than the deadline, so a deferral has room and still leaves a retry.
-        var plan = Slv3LightingFrameWriter.WindowPlan(8, 798);
+        Assert.Equal(deadline + 300, Slv3LightingFrameWriter.BusyDeferDeadlineMs(turn, 500, turn), 6);
+        // A turn arrives with more window left than the deadline, so a deferral has room and still leaves a retry.
         var turnWindowRemainingMs = Slv3LightingFrameWriter.WindowMarginMs(plan.Stretch, plan.Frames, plan.CycleMs, 200) + 400;
         Assert.True(turnWindowRemainingMs > deadline);
         // A released chain keeps a full retry: the deadline is at least what one retry takes.
-        Assert.True(deadline >= 727 + 100 + 200 + 727);
+        Assert.True(deadline >= turn + 100 + 200 + turn);
     }
 
     [Fact]

@@ -22,17 +22,17 @@ public class Slv3TxBudgetTests
     }
 
     [Fact]
-    public void A_new_upload_goes_before_late_passes_of_the_same_priority_and_recovery_late_passes_before_regular_uploads()
+    public void Every_new_upload_goes_before_any_late_passes_and_recovery_before_regular_within_each()
     {
         var budget = Create();
         var regularLate = budget.Enqueue("A", Slv3UploadPriority.Regular, latePasses: true);
-        var regular = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
         var recoveryLate = budget.Enqueue("C", Slv3UploadPriority.Recovery, latePasses: true);
+        var regular = budget.Enqueue("B", Slv3UploadPriority.Regular, latePasses: false);
 
-        Assert.False(budget.TryAdmit(regular, 10));
-        Assert.True(budget.TryAdmit(recoveryLate, 10));
-        Assert.False(budget.TryAdmit(regularLate, 10));
+        Assert.False(budget.TryAdmit(recoveryLate, 10));
         Assert.True(budget.TryAdmit(regular, 10));
+        Assert.False(budget.TryAdmit(regularLate, 10));
+        Assert.True(budget.TryAdmit(recoveryLate, 10));
         Assert.True(budget.TryAdmit(regularLate, 10));
     }
 

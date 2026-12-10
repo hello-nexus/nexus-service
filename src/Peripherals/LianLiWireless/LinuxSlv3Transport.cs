@@ -81,6 +81,7 @@ public sealed unsafe partial class LinuxSlv3Transport : ISlv3Transport
     public string PortName { get; }
 
     public bool LastWriteTimedOut { get; private set; }
+    public int LastWriteError { get; private set; }
 
     public bool RfSend(ReadOnlySpan<byte> frame)
     {
@@ -92,6 +93,7 @@ public sealed unsafe partial class LinuxSlv3Transport : ISlv3Transport
         lock (_ioLock)
         {
             LastWriteTimedOut = false;
+            LastWriteError = 0;
             if (_fd < 0)
             {
                 return false;
@@ -112,6 +114,7 @@ public sealed unsafe partial class LinuxSlv3Transport : ISlv3Transport
             // Same policy as the WinUSB transport: the RX reset re-enumerates the TX
             // (the old node then fails ENODEV), so anything but a timeout closes this
             // TX handle and the hub reopens it.
+            LastWriteError = err;
             LastWriteTimedOut = err == ETIMEDOUT;
             if (Role == Slv3DongleRole.Tx && err != ETIMEDOUT && !_dead)
             {

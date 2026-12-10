@@ -2966,6 +2966,49 @@ public partial class Slv3HubTests
     }
 
     [Fact]
+    public async Task A_lone_media_chain_at_its_planned_cadence_sends_every_pass_without_waiting()
+    {
+        var (hub, net, tx, _, _, clock) = CreateClockedHubCountingRxOpens();
+        net.Fans.Add(new SimulatedFan { Mac = FanMac, MasterMac = net.MasterMac, RxType = 3 });
+        Assert.True(hub.DriveTick());
+        var mac = Convert.ToHexString(FanMac);
+        var frames = new byte[30 * 96 * 3];
+        new Random(7).NextBytes(frames);
+        hub.TxBudget.TakeStats();
+
+        // The Y70 Strimer chain's window size; a 60-frame window of it is over the firmware cap, so the writer uploads half the frames.
+        var probe = await hub.SendRgbWindowResultAsync(mac, frames, 96, 30, 106, 100);
+        Assert.Equal(Slv3Hub.WindowUploadResult.Sent, probe);
+        var plan = Nexus.Service.Lighting.Slv3LightingFrameWriter.WindowPlan(new[] { hub.WindowCompressedBytes(mac) / 30.0 });
+        Assert.Equal((60, true), (plan.Frames, plan.LatePasses));
+        clock.AdvanceMs(Slv3TxBudget.WindowMs + 1);
+        hub.TakeLatePassCounts(mac);
+        hub.TxBudget.TakeStats();
+
+        var cycleMs = (int)Math.Ceiling(plan.CycleMs / 20) * 20;
+        var uploads = new List<Task<Slv3Hub.WindowUploadResult>>();
+        var peak = 0;
+        for (var t = 0; t < 4 * cycleMs; t += 20)
+        {
+            if (t % cycleMs == 0)
+            {
+                uploads.Add(hub.SendRgbWindowResultAsync(mac, frames, 96, 30, 106, 100));
+            }
+            peak = Math.Max(peak, hub.RecentAirSends());
+            clock.AdvanceMs(20);
+            await Task.Delay(5);
+        }
+        var results = await Task.WhenAll(uploads);
+
+        Assert.True(results.All(r => r == Slv3Hub.WindowUploadResult.Sent), string.Join(',', results));
+        var stats = hub.TxBudget.TakeStats();
+        Assert.Equal(0, stats.WaitMaxMs);
+        Assert.Equal(0, stats.TimedOut);
+        Assert.Equal((uploads.Count, 0), hub.TakeLatePassCounts(mac));
+        Assert.True(peak <= Slv3TxBudget.PayloadsPerSecond, $"air peaked at {peak}");
+    }
+
+    [Fact]
     public async Task A_recovery_window_upload_waits_for_spent_air_instead_of_going_over_the_budget()
     {
         var (hub, net, _, _, _, clock) = CreateClockedHubCountingRxOpens();
