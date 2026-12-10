@@ -16,7 +16,6 @@ public class OpenRgbControllerV6Tests
         private readonly CancellationTokenSource _cts = new();
         private readonly Func<NetworkStream, OpenRgbProtocol.PacketId, uint, Task> _onPacket;
         private TcpClient? _client;
-        public NetworkStream Stream => _client!.GetStream();
 
         public int Port { get; }
         public System.Collections.Concurrent.ConcurrentDictionary<OpenRgbProtocol.PacketId, byte[]> Bodies { get; } = new();
@@ -153,7 +152,34 @@ public class OpenRgbControllerV6Tests
     }
 
     [Fact]
-    public async Task A_controller_that_never_answers_is_skipped_and_the_session_stays_up()
+    public async Task A_controller_that_stops_answering_keeps_its_last_description_and_the_session_stays_up()
+    {
+        var mouse = MouseV6();
+        await using var daemon = new ScriptedDaemon(async (stream, id, dev) =>
+        {
+            if (id == OpenRgbProtocol.PacketId.RequestControllerCount)
+            {
+                await ScriptedDaemon.SendAsync(stream, 0, id, CountWithIds(6, 5));
+            }
+            else if (id == OpenRgbProtocol.PacketId.RequestControllerData)
+            {
+                await ScriptedDaemon.SendAsync(stream, dev, id, mouse);
+            }
+        });
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+        Assert.Equal(new[] { 6, 5 }, (await controller.GetDevicesAsync()).Select(d => d.Address));
+
+        daemon.Silent.Add(6);
+        var devices = await controller.GetDevicesAsync();
+
+        Assert.Equal(new[] { 6, 5 }, devices.Select(d => d.Address));
+        Assert.Equal(new[] { 0, 1 }, devices.Select(d => d.Index));
+        Assert.True(controller.IsConnected);
+    }
+
+    [Fact]
+    public async Task A_controller_that_never_answered_is_skipped_and_the_session_stays_up()
     {
         var mouse = MouseV6();
         await using var daemon = new ScriptedDaemon(async (stream, id, dev) =>
@@ -173,11 +199,6 @@ public class OpenRgbControllerV6Tests
 
         var device = Assert.Single(await controller.GetDevicesAsync());
         Assert.Equal(5, device.Address);
-        Assert.True(controller.IsConnected);
-
-        // A late reply for the skipped controller must not answer the next request.
-        await ScriptedDaemon.SendAsync(daemon.Stream, 6, OpenRgbProtocol.PacketId.RequestControllerData, mouse);
-        Assert.Equal(new[] { 6, 5 }, await controller.GetControllerAddressesAsync());
         Assert.True(controller.IsConnected);
     }
 

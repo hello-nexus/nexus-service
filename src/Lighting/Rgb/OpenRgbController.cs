@@ -3,6 +3,7 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -337,6 +338,7 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         await WaitRequestLockAsync(ct).ConfigureAwait(false);
         try
         {
+            var generation = ConnectionGeneration;
             var addresses = await ReadAddressesLockedAsync(session, ct).ConfigureAwait(false);
             var devices = new List<RgbDevice>(addresses.Count);
             var dataBody = OpenRgbProtocol.BuildRequestControllerDataBody(OpenRgbProtocol.CurrentProtocolVersion);
@@ -351,7 +353,14 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                 catch (ControllerReplyTimeoutException)
                 {
                     // The daemon answers each controller from its own queue, so one stuck behind a slow device write leaves the rest readable.
-                    ServiceLog.Warn($"[openrgb] controller id={addresses[i]} did not answer within {IoTimeout.TotalSeconds:F0}s; skipped this refresh");
+                    // Its last description keeps it, and every later device's slot, in place for this refresh.
+                    var kept = generation == _lastDevicesGeneration && _lastDevices.TryGetValue(addresses[i], out var last) ? last : null;
+                    ServiceLog.Warn($"[openrgb] controller id={addresses[i]} did not answer within {IoTimeout.TotalSeconds:F0}s; {(kept is null ? "skipped" : "kept its last description")} this refresh");
+                    if (kept is not null)
+                    {
+                        kept.Index = i;
+                        devices.Add(kept);
+                    }
                     continue;
                 }
                 if (body is null)
@@ -370,6 +379,8 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                     ServiceLog.Warn($"[openrgb] failed to parse controller id={addresses[i]} ({body.Length}B): {ex.GetType().Name}: {ex.Message}");
                 }
             }
+            _lastDevices = devices.ToDictionary(d => d.Address);
+            _lastDevicesGeneration = generation;
             return devices;
         }
         finally
@@ -597,6 +608,9 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
     }
 
     private int _connectionGeneration;
+    // Last GetDevicesAsync result by daemon address, for the connection it was read on; guarded by _requestLock.
+    private Dictionary<int, RgbDevice> _lastDevices = new();
+    private int _lastDevicesGeneration = -1;
 
     public int ConnectionGeneration => Volatile.Read(ref _connectionGeneration);
 
