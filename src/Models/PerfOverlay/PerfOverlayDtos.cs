@@ -20,6 +20,17 @@ public sealed class PerfOverlayFeedResponse
     public double? MedianMs { get; set; }
 }
 
+/// <summary>GET /overlay/perf/frames: the presents since the overlay's cursor, polled continuously while a frame-time graph is shown.</summary>
+public sealed class PerfOverlayFramesResponse
+{
+    /// <summary>Passed back as ?after= so the next poll gets only newer presents; 0 when nothing is presenting.</summary>
+    public long Cursor { get; set; }
+    /// <summary>Per present, oldest first: ms between it and this response.</summary>
+    public float[] Ago { get; set; } = System.Array.Empty<float>();
+    /// <summary>Per present, oldest first: its frame time in ms.</summary>
+    public float[] Ms { get; set; } = System.Array.Empty<float>();
+}
+
 /// <summary>One configured item's current reading.</summary>
 public sealed class PerfOverlayReading
 {
@@ -30,8 +41,6 @@ public sealed class PerfOverlayReading
     public double? Total { get; set; }
     /// <summary>"ok" | "warn" | "critical"; only set for graded metrics (temperatures, RAM).</summary>
     public string? Level { get; set; }
-    /// <summary>The worst frame time of the last second (frametime only): the graph's one point per tick.</summary>
-    public double? Peak { get; set; }
     /// <summary>Per-core load in percent (cpu.cores only).</summary>
     public double[]? Cores { get; set; }
 }

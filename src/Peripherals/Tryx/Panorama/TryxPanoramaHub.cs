@@ -2641,6 +2641,37 @@ public sealed class TryxPanoramaHub : IDisposable
         finally { Monitor.Exit(_txGate); }
     }
 
+    /// <summary>
+    /// Service stop: like <see cref="ReleaseCoolerFan"/>, but waits up to <paramref name="gateWait"/> for the panel, and a
+    /// panel whose own fan config was never read (no baseline) is given <paramref name="safePower"/> instead of keeping the last power.
+    /// </summary>
+    public void ReleaseCoolerFanForShutdown(TimeSpan gateWait, int safePower)
+    {
+        lock (_coolerLock) _coolerTarget = null;
+        if (!IsConnected) return;
+        if (!Monitor.TryEnter(_txGate, gateWait))
+        {
+            ServiceLog.Warn("[tryx] panel busy at stop, VRM fan hand-back not sent");
+            return;
+        }
+        try
+        {
+            bool noBaseline;
+            lock (_coolerLock) noBaseline = _coolerBaseline is null;
+            if (_coolerRestorePending && noBaseline)
+            {
+                if (SendOnly(TryxRkProtocol.BuildCoolerFixedPower(safePower)))
+                {
+                    _coolerSentPower = safePower;
+                    State.CoolerFanPower = safePower;
+                }
+                return;
+            }
+            ApplyCoolerTarget();
+        }
+        finally { Monitor.Exit(_txGate); }
+    }
+
     // A fresh connection asks for the speeds again and re-sends the target, since the panel may
     // have reset its fan while it re-enumerated. The last readings stay until new ones arrive.
     private void ResetCoolerSession()

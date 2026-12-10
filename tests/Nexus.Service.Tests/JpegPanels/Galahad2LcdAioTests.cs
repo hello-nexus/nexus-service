@@ -465,4 +465,38 @@ public class Galahad2LcdAioTests
         public bool SetOutputReport(ReadOnlySpan<byte> report) => false;
         public void Dispose() { }
     }
+
+    [Fact]
+    public void A_stop_writes_the_safe_pump_duty_at_once_to_a_driven_pump_and_leaves_nothing_for_a_tick()
+    {
+        var (aio, device) = Attached();
+        device.Replies.Enqueue(StatusReply(0, 2127, 1, 30, 0));
+        aio.Tick(1000);
+        aio.SetPumpDuty(60);
+        device.Replies.Enqueue(new byte[] { 0x01, 0x8A });
+        device.Replies.Enqueue(StatusReply(0, 3600, 1, 30, 0));
+        aio.Tick(2000);
+        device.Writes.Clear();
+
+        Assert.True(aio.HandBackForShutdown(ShutdownHandBack.SafePumpDuty));
+
+        Assert.Equal(new byte[] { 0x01, 0x8A, 0, 0, 0, 2, 0x00, (byte)ShutdownHandBack.SafePumpDuty }, Assert.Single(device.Writes)[..8]);
+        device.Writes.Clear();
+        device.Replies.Enqueue(StatusReply(0, 3600, 1, 30, 0));
+        aio.Tick(3000);
+        Assert.DoesNotContain(device.Writes, w => w[1] == 0x8A);
+    }
+
+    [Fact]
+    public void A_stop_writes_nothing_to_a_pump_that_was_never_driven()
+    {
+        var (aio, device) = Attached();
+        device.Replies.Enqueue(StatusReply(0, 2127, 1, 30, 0));
+        aio.Tick(1000);
+        device.Writes.Clear();
+
+        Assert.True(aio.HandBackForShutdown(ShutdownHandBack.SafePumpDuty));
+
+        Assert.Empty(device.Writes);
+    }
 }

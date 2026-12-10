@@ -42,11 +42,11 @@ public class OpenRgbGracefulStopTests : IDisposable
     private string ExitFlag => Path.Combine(_dir, "exit");
 
     /// <summary>A child that runs until the flag file appears, then exits 0 (an honoring daemon), or forever (one that ignores the request).</summary>
-    private (OpenRgbProcessManager Manager, int Pid) Spawn(bool honorsFlag)
+    private (OpenRgbProcessManager Manager, int Pid) Spawn(bool honorsFlag, int exitCode = 0)
     {
         var script = Path.Combine(_dir, "daemon.sh");
         File.WriteAllText(script, honorsFlag
-            ? $"#!/bin/sh\nwhile [ ! -e '{ExitFlag}' ]; do sleep 0.02; done\nexit 0\n"
+            ? $"#!/bin/sh\nwhile [ ! -e '{ExitFlag}' ]; do sleep 0.02; done\nexit {exitCode}\n"
             : "#!/bin/sh\nwhile true; do sleep 0.05; done\n");
         var child = Process.Start(new ProcessStartInfo("/bin/sh", script) { UseShellExecute = false, CreateNoWindow = true })!;
         _spawned.Add(child);
@@ -70,6 +70,25 @@ public class OpenRgbGracefulStopTests : IDisposable
         Assert.Equal(GracefulStopOutcome.Exited, outcome);
         Assert.True(sw.Elapsed < Deadline, $"stop took {sw.Elapsed}");
         Assert.True(IsGone(pid));
+    }
+
+    [NonWindowsTheory]
+    [InlineData(0, false, GracefulStopOutcome.Exited)]
+    [InlineData(3, true, GracefulStopOutcome.Exited)]
+    [InlineData(4, true, GracefulStopOutcome.ExitedReleaseIncomplete)]
+    [InlineData(5, true, GracefulStopOutcome.ExitedReleaseIncomplete)]
+    [InlineData(5, false, GracefulStopOutcome.Exited)]
+    public async Task An_exit_code_reporting_an_unfinished_release_counts_only_when_one_was_asked_for(int exitCode, bool release, GracefulStopOutcome expected)
+    {
+        var (manager, _) = Spawn(honorsFlag: true, exitCode: exitCode);
+
+        var outcome = await manager.StopGracefulAsync(_ =>
+        {
+            File.WriteAllText(ExitFlag, "");
+            return Task.FromResult(GracefulExitRequest.Drained);
+        }, Deadline, release);
+
+        Assert.Equal(expected, outcome);
     }
 
     [NonWindowsFact]

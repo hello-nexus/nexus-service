@@ -95,4 +95,65 @@ public sealed class LightingDevicePageReasonWireTests : IClassFixture<DevicePage
         Assert.False(lightingPage!.Value.TryGetProperty("devicePageReason", out _));
         Assert.Equal("firmware", devicePage!.Value.GetProperty("devicePageReason").GetString());
     }
+
+    [Fact]
+    public async Task LightingDevicesAll_CarriesTheActiveProfileId()
+    {
+        // The test host skips AppBootstrap.InitializeProfiles, so the manager starts without a library.
+        var profiles = _factory.Services.GetRequiredService<ProfileManager>();
+        profiles.Initialize();
+        var first = profiles.ActiveProfileId;
+        var other = profiles.CreateProfile("Wire switch target");
+        Assert.NotEqual(first, other.Id);
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+            "Bearer", _factory.Services.GetRequiredService<TokenService>().Token);
+
+        try
+        {
+            profiles.SwitchProfile(first);
+            Assert.Equal(first, await ReadActiveProfileId(client));
+
+            profiles.SwitchProfile(other.Id);
+
+            Assert.Equal(other.Id, await ReadActiveProfileId(client));
+        }
+        finally
+        {
+            profiles.SwitchProfile(first);
+        }
+    }
+
+    private static async Task<string?> ReadActiveProfileId(HttpClient client)
+    {
+        var res = await client.GetAsync("/devices/lighting-devices/all");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("activeProfileId").GetString();
+    }
+
+    [Fact]
+    public void ReadUnderStableProfile_RebuildsABuildThatStraddledASwitch()
+    {
+        var ids = new Queue<string>(["default", "ghost", "ghost", "ghost"]);
+        var builds = 0;
+
+        var res = Nexus.Service.Routes.DevicesRoutes.ReadUnderStableProfile(
+            () => ids.Dequeue(), () => { builds++; return new GetLightingDevicesResponse { IsInit = true }; });
+
+        Assert.NotNull(res);
+        Assert.Equal(2, builds);
+        Assert.Equal("ghost", res!.ActiveProfileId);
+    }
+
+    [Fact]
+    public void ReadUnderStableProfile_GivesUpWhenTheProfileNeverHoldsStill()
+    {
+        var n = 0;
+
+        var res = Nexus.Service.Routes.DevicesRoutes.ReadUnderStableProfile(
+            () => $"p{n++}", () => new GetLightingDevicesResponse());
+
+        Assert.Null(res);
+    }
 }

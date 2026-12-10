@@ -364,6 +364,17 @@ public class DeviceInventoryMapperTests
     }
 
     [Fact]
+    public void Ryujin_white_edition_is_its_own_model_under_the_same_handler_key()
+    {
+        var row = DeviceInventoryMapper.FromRyujinExtreme(true, "365E32673432", 0x1ADA)!;
+        Assert.Equal("asus:ryujin-3-white-lcd", row.ModelKey);
+        Assert.Equal("ROG Ryujin III White Edition", row.Model);
+        Assert.Equal("asus-ryujin-extreme:365E32673432", row.Key);
+        Assert.Equal(0x1ADA, row.Pid);
+        Assert.Equal("asus-ryujin-extreme:1ada", DeviceInventoryMapper.FromRyujinExtreme(true, null, 0x1ADA)!.Key);
+    }
+
+    [Fact]
     public void Response_serializes_camel_case_and_omits_unknown_fields()
     {
         var json = JsonSerializer.Serialize(

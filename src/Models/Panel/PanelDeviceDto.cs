@@ -109,7 +109,7 @@ public sealed class PanelDeviceRecord : IPanelPersonalization, System.Text.Json.
     public List<PanelGaugeGradientStop>? GaugeGradient { get; set; }
     public double? WidgetOpacity { get; set; }
     public bool? WidgetLabels { get; set; }
-    /// <summary>Percent 0-100. Null is unset; the client applies its own default.</summary>
+    /// <summary>Percent 0-200. Null is unset; the client applies its own default.</summary>
     public double? WidgetPadding { get; set; }
     /// <summary>Widget text colour: "adaptive" (light or dark per widget from its backdrop), "theme", or "custom". Null is unset; the client applies its own default.</summary>
     public string? TextColorMode { get; set; }

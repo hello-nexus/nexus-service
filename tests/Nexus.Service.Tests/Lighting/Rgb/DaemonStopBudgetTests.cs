@@ -18,6 +18,8 @@ public class DaemonStopBudgetTests
     [InlineData(450)]
     [InlineData(700)]
     [InlineData(1400)]
+    [InlineData(2500)]
+    [InlineData(3200)]
     public void A_plain_stop_cap_always_holds(int elapsedMs)
     {
         var cap = HostShutdown.FastTeardownBudget;
@@ -42,9 +44,18 @@ public class DaemonStopBudgetTests
     [Fact]
     public void A_fresh_plain_stop_gets_what_the_cap_leaves_after_the_kill_tail()
     {
-        var deadline = DaemonStopBudget.Deadline(HostShutdown.FastTeardownBudget, TimeSpan.Zero, Max);
+        var deadline = DaemonStopBudget.Deadline(HostShutdown.FastTeardownBudget, TimeSpan.Zero, TimeSpan.FromDays(1));
 
         Assert.Equal(HostShutdown.FastTeardownBudget - DaemonStopBudget.KillTail, deadline);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(500)]
+    [InlineData(900)]
+    public void A_plain_stop_after_a_typical_lights_off_still_gets_the_full_graceful_deadline(int elapsedMs)
+    {
+        Assert.Equal(Max, DaemonStopBudget.Deadline(HostShutdown.FastTeardownBudget, TimeSpan.FromMilliseconds(elapsedMs), Max));
     }
 
     [Fact]

@@ -18,7 +18,8 @@ internal static class SmartNotResponding
             Code,
             ReasonSeverity.Watch,
             $"{label} is not responding",
-            "Windows is taking too long to read this drive, which usually means it is failing or its cable or port has problems. Its readings are paused until it responds.");
+            "Windows is taking too long to read this drive, which usually means it is failing or its cable or port has problems. Its readings are paused until it responds.",
+            string.IsNullOrWhiteSpace(name) ? null : new System.Collections.Generic.Dictionary<string, string> { ["name"] = name });
     }
 
     /// <summary>Identity only, for a drive never read successfully.</summary>

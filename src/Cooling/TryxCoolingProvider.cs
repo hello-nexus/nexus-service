@@ -94,6 +94,9 @@ public sealed class TryxCoolingProvider : IFanControlProvider, ICoolingProvider,
 
     public void ReleaseAll() => _hub.ReleaseCoolerFan();
 
+    public void HandBackForShutdown(TimeSpan budget) =>
+        _hub.ReleaseCoolerFanForShutdown(budget, ShutdownHandBack.SafeFanDuty);
+
     // The ramp would take the fan to 0%, so it is not calibrated.
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
         IReadOnlyList<string> fanIds,

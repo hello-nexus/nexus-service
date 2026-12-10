@@ -3,6 +3,8 @@
 set -euo pipefail
 
 echo "==> Stopping + disabling the system service (sudo)"
+# The service consumes this at its stop and has OpenRGB hand every device back to hardware mode first.
+sudo sh -c 'mkdir -p /var/lib/nexus && echo 1 > /var/lib/nexus/release-on-stop' 2>/dev/null || true
 sudo systemctl disable --now nexus.service 2>/dev/null || true
 sudo rm -f /etc/systemd/system/nexus.service
 sudo systemctl daemon-reload 2>/dev/null || true

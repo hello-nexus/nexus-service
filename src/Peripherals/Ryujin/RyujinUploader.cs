@@ -20,11 +20,17 @@ internal interface IRyujinUploadLink
     void ClearInbound()
     {
     }
+
+    /// <summary>OS error code of the last failed HID write; 0 when none is recorded.</summary>
+    int LastWriteError => 0;
+
+    /// <summary>OS error code of the last failed bulk write; 0 when none is recorded.</summary>
+    int LastBulkError => 0;
 }
 
 internal enum RyujinUploadAbort { None, Cancelled, ControlOff, DeviceFailure }
 
-internal sealed record RyujinUploadResult(bool Ok, string Message, int Chunks, double TotalMs, RyujinUploadAbort Abort = RyujinUploadAbort.None);
+internal sealed record RyujinUploadResult(bool Ok, string Message, int Chunks, double TotalMs, RyujinUploadAbort Abort = RyujinUploadAbort.None, bool Erased = false);
 
 /// <summary>
 /// Sends one AVI as fast as the device acknowledges it, and repeats it paced like Armoury Crate when that
@@ -63,7 +69,7 @@ internal sealed class RyujinUploader
             _link.Pause(ms);
             return;
         }
-        for (int left = ms; left > 0; left -= ReadSliceMs)
+        for (int left = ms; left > 0 && !Stopping; left -= ReadSliceMs)
         {
             MaybeKeepalive();
             _link.Pause(Math.Min(left, ReadSliceMs));
@@ -86,6 +92,9 @@ internal sealed class RyujinUploader
 
     /// <summary>Checked before each chunk; anything but None aborts the upload with that reason, decided at that moment.</summary>
     public Func<RyujinUploadAbort>? AbortCheck { get; init; }
+
+    /// <summary>A service stop also ends the reply waits, the paced gaps and the end listen, so the stop's safe duty write gets the device.</summary>
+    private bool Stopping => AbortCheck?.Invoke() == RyujinUploadAbort.Cancelled;
 
     /// <summary>How long to listen for the device's answer to the end command.</summary>
     public int EndWaitMs { get; init; } = 5000;
@@ -220,7 +229,7 @@ internal sealed class RyujinUploader
         while (true)
         {
             int left = (int)((deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency);
-            if (left <= 0)
+            if (left <= 0 || Stopping)
             {
                 return;
             }
@@ -246,7 +255,7 @@ internal sealed class RyujinUploader
         while (true)
         {
             int left = (int)((deadline - Stopwatch.GetTimestamp()) * 1000 / Stopwatch.Frequency);
-            if (left <= 0)
+            if (left <= 0 || Stopping)
             {
                 return false;
             }
@@ -295,23 +304,30 @@ internal sealed class RyujinUploader
 
     private RyujinUploadResult Fail(string mode, string message, int sent, Stopwatch clock, RyujinUploadAbort abort = RyujinUploadAbort.DeviceFailure)
     {
+        if (abort == RyujinUploadAbort.Cancelled || Stopping)
+        {
+            _info($"[ryujin-upload] stopped mode={mode} chunks_sent={sent} total_ms={clock.Elapsed.TotalMilliseconds:0}: the service is stopping");
+            return new RyujinUploadResult(false, AbortedMessage, sent, clock.Elapsed.TotalMilliseconds, RyujinUploadAbort.Cancelled);
+        }
         _warn($"[ryujin-upload] failed mode={mode} chunks_sent={sent} total_ms={clock.Elapsed.TotalMilliseconds:0} reason={message}");
         return new RyujinUploadResult(false, message, sent, clock.Elapsed.TotalMilliseconds, abort);
     }
 }
 
-/// <summary>The real link: HID writes go through the shared write gate, chunks go out on the bulk pipe.</summary>
+/// <summary>The real link: HID writes go through the shared write gate, chunks go out on the bulk pipe (none for a link that only talks HID).</summary>
 internal sealed class RyujinHidBulkLink : IRyujinUploadLink
 {
     private readonly Nexus.Service.Peripherals.Hid.IHidDevice _hid;
-    private readonly Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe _pipe;
+    private readonly Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe? _pipe;
+    private readonly byte _writePipe;
     private readonly Func<byte[]?>? _stashed;
 
-    public RyujinHidBulkLink(Nexus.Service.Peripherals.Hid.IHidDevice hid, Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe pipe, Func<byte[]?>? stashed = null)
+    public RyujinHidBulkLink(Nexus.Service.Peripherals.Hid.IHidDevice hid, Nexus.Service.Peripherals.BulkPanels.IBulkUsbPipe? pipe, Func<byte[]?>? stashed = null, byte writePipe = RyujinUploadProtocol.BulkWritePipe)
     {
         _hid = hid;
         _pipe = pipe;
         _stashed = stashed;
+        _writePipe = writePipe;
     }
 
     public bool WriteReport(byte[] report)
@@ -323,7 +339,7 @@ internal sealed class RyujinHidBulkLink : IRyujinUploadLink
     }
 
     public bool WriteChunk(ReadOnlySpan<byte> chunk) =>
-        _pipe.WriteCounted(RyujinUploadProtocol.BulkWritePipe, chunk) == chunk.Length;
+        _pipe is not null && _pipe.WriteCounted(_writePipe, chunk) == chunk.Length;
 
     public int ReadReport(Span<byte> buffer, int timeoutMs)
     {
@@ -336,6 +352,10 @@ internal sealed class RyujinHidBulkLink : IRyujinUploadLink
     }
 
     public void Pause(int ms) => Thread.Sleep(ms);
+
+    public int LastWriteError => _hid.LastWriteError;
+
+    public int LastBulkError => _pipe?.LastWriteError ?? 0;
 
     public void ClearInbound()
     {

@@ -83,7 +83,14 @@ public sealed class RgbDevice
         IsSaveOnly && IsEVisionKeyboard ? EVisionDefaultCapHz
         : IsDygma ? DygmaDefaultCapHz
         : IsLogitechG560 ? LogitechG560DefaultCapHz
+        : IsOnI2cBus ? I2cBusDefaultCapHz
         : null;
+
+    /// <summary>Each frame to an I2C/SMBus controller is a run of bus transactions that is CPU-heavy in the daemon.</summary>
+    public const int I2cBusDefaultCapHz = 30;
+
+    /// <summary>OpenRGB i2c_smbus controllers prefix their location "I2C: ", except a few that only end in ", address 0xNN".</summary>
+    public bool IsOnI2cBus => Location.StartsWith("I2C:", StringComparison.Ordinal) || Location.Contains(", address 0x", StringComparison.Ordinal);
 
     /// <summary>Default write cap in Hz for Dygma keyboards: each write is a full text command the firmware parses on the keyboard, and the engine's frame stream starves its input handling.</summary>
     public const int DygmaDefaultCapHz = 10;

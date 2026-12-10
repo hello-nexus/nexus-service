@@ -87,7 +87,7 @@ public sealed class HistoryToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task QuerySensorHistory_unknown_sensor_with_nothing_recorded_says_so()
+    public async Task QuerySensorHistory_unknown_sensor_on_a_fresh_store_reports_none_recorded_yet()
     {
         var tool = Tool(new MonitoringSensorHistoryReader(new InMemoryMetricsHistoryStore()));
 
@@ -95,7 +95,43 @@ public sealed class HistoryToolsTests : IDisposable
             JsonSerializer.SerializeToElement(new { sensorId = "does.not.exist", minutes = 10 }), CancellationToken.None);
 
         Assert.True(result.IsError);
-        Assert.Contains("none recorded", result.Text, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("(none recorded yet)", result.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("cpu.temp", result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task QuerySensorHistory_unknown_sensor_on_an_empty_binary_store_reports_none_recorded_yet()
+    {
+        using var store = new Nexus.Service.Monitoring.History.Binary.BinaryMetricsHistoryStore(Path.Combine(_dir, "fresh"));
+        var tool = Tool(new MonitoringSensorHistoryReader(store));
+
+        var result = await tool.ExecuteAsync(
+            JsonSerializer.SerializeToElement(new { sensorId = "does.not.exist", minutes = 10 }), CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("(none recorded yet)", result.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task QuerySensorHistory_unknown_sensor_after_ResetAll_forgets_entities_with_no_data()
+    {
+        using var store = new Nexus.Service.Monitoring.History.Binary.BinaryMetricsHistoryStore(Path.Combine(_dir, "reset"));
+        var now = new DateTimeOffset(DateTime.UtcNow).ToUnixTimeSeconds();
+        store.Append(new[]
+        {
+            new MetricSample(now, null, null, null, null, 40,
+                new[] { new GpuReading("gpu-0", "RTX", "", 50, 60) }, new[] { new FanReading("fan-0", "Front", 1200, 40) }),
+        }, null);
+        var tool = Tool(new MonitoringSensorHistoryReader(store));
+        var before = await tool.ExecuteAsync(
+            JsonSerializer.SerializeToElement(new { sensorId = "does.not.exist", minutes = 10 }), CancellationToken.None);
+        Assert.Contains("gpu.gpu-0.temp", before.Text, StringComparison.Ordinal);
+
+        store.ResetAll();
+        var after = await tool.ExecuteAsync(
+            JsonSerializer.SerializeToElement(new { sensorId = "does.not.exist", minutes = 10 }), CancellationToken.None);
+
+        Assert.Contains("(none recorded yet)", after.Text, StringComparison.Ordinal);
     }
 
     [Fact]

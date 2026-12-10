@@ -23,6 +23,7 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
     private readonly TlFanHub _hub;
     private readonly IConfigStore _store;
     private readonly FeatureGates _gates;
+    private readonly TlArgbSyncSizer? _syncSizer;
     private CancellationTokenSource? _cts;
     private Task? _loop;
 
@@ -34,11 +35,17 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
     // reconnect or restart may survive on the controller.
     private bool _argbSyncCommitted = true;
 
-    public TlLightingFrameWriter(TlFanHub hub, IConfigStore store, FeatureGates? gates = null)
+    // The sync header can appear after the fans (OpenRGB starts later), so the
+    // size check repeats on a slower cadence than the look commit.
+    private const int SyncSizeEveryTicks = 10;
+    private int _syncSizeTicks;
+
+    public TlLightingFrameWriter(TlFanHub hub, IConfigStore store, FeatureGates? gates = null, TlArgbSyncSizer? syncSizer = null)
     {
         _hub = hub;
         _store = store;
         _gates = gates ?? FeatureGates.AllEnabled;
+        _syncSizer = syncSizer;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -121,6 +128,7 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
         var sig = ComputeSig(ls, snap, _hub.ConnectGeneration, order);
         if (_lastSig is not null && string.Equals(_lastSig, sig, StringComparison.Ordinal))
         {
+            SizeSyncHeader(ls);
             return;
         }
 
@@ -129,6 +137,24 @@ public sealed class TlLightingFrameWriter : IHostedService, IDisposable
             ServiceLog.Warn("[lianli-tl] lighting commit incomplete; one or more writes failed");
         }
         _lastSig = sig;
+        SizeSyncHeader(ls);
+    }
+
+    // Its own guard: a failed resize must never cost a lighting commit.
+    private void SizeSyncHeader(TlLightingSettings ls)
+    {
+        if (!ls.ArgbSync || _syncSizer is null || _syncSizeTicks++ % SyncSizeEveryTicks != 0)
+        {
+            return;
+        }
+        try
+        {
+            _syncSizer.Ensure();
+        }
+        catch (Exception ex)
+        {
+            ServiceLog.Error($"[lianli-tl] sync header sizing error: {ex.Message}");
+        }
     }
 
     private bool Commit(TlLightingSettings ls, TlHubSnapshot snap, string? order)

@@ -25,6 +25,8 @@ public interface IY70Provider
     /// <summary>The reapply that runs once the helper's write gate has settled: re-sends the display prep, then the brightness.</summary>
     void ReapplySettledBrightness() => ReapplyBrightness();
     bool GetToggle();
+    /// <summary>True while the screen is off for any reason: the stored toggle or a focus-mode screen-off.</summary>
+    bool IsScreenOff => GetToggle();
     void SetToggle(bool toggle);
     /// <summary>Drives screen power without persisting; false restores the stored preference.</summary>
     void SetGameModeScreenOff(bool screenOff);

@@ -100,6 +100,57 @@ public sealed class RgbBridgeDefaultRateCapTests : IDisposable
     }
 
     [Fact]
+    public void I2c_bus_controllers_default_to_thirty_hz_and_usb_and_hid_devices_stay_uncapped()
+    {
+        var gpu = Device(0, "GPU", "Gigabyte");
+        gpu.Location = "I2C: NVIDIA NvAPI I2C on GPU 0, address 0x47";
+        var dram = Device(1, "DRAM", "ENE");
+        dram.Location = "SMBus I801, address 0x71";
+        var board = Device(2, "MB", "ASUS");
+        board.Location = "HID: \\\\?\\hid#vid_0b05";
+        var strip = Device(3, "SK", "Skydimo");
+        strip.Location = "USB: COM3";
+
+        _bridge.SyncPhysicalBuffers(new[] { gpu, dram, board, strip });
+
+        Assert.Equal(30, _bridge.DefaultRatesHz[gpu.StableId]);
+        Assert.Equal(30, _bridge.DefaultRatesHz[dram.StableId]);
+        Assert.False(_bridge.DefaultRatesHz.ContainsKey(board.StableId));
+        Assert.False(_bridge.DefaultRatesHz.ContainsKey(strip.StableId));
+        Assert.True(DeviceRateCap.IsValid(RgbDevice.I2cBusDefaultCapHz));
+    }
+
+    [Fact]
+    public void An_i2c_controller_under_a_sixty_fps_stream_writes_thirty_times_a_second_and_a_user_cap_wins()
+    {
+        var gpu = Device(0, "GPU", "Gigabyte");
+        gpu.Location = "I2C: NVIDIA NvAPI I2C on GPU 0, address 0x47";
+        _bridge.SyncPhysicalBuffers(new[] { gpu });
+        var caps = new Dictionary<int, int>();
+        var frames = new[] { new DeviceFrame(0, "d", 1) };
+        var ids = new HashSet<string> { "d" };
+        var phys = new Dictionary<int, string> { [0] = gpu.StableId };
+
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int>(), caps, _bridge.DefaultRatesHz);
+        Assert.Equal(30, caps[0]);
+
+        var buf = new RgbColor[1];
+        var passes = 0;
+        for (var n = 0; n < 600; n++)
+        {
+            buf[0] = new RgbColor((byte)n, 0, 0);
+            if (_bridge.ShouldPush(0, buf, caps[0], n * 1000L / 60))
+            {
+                passes++;
+            }
+        }
+        Assert.InRange(passes, 295, 305);
+
+        RgbBridge.ComputePhysicalCaps(frames, ids, phys, new Dictionary<string, int> { [gpu.StableId] = 15 }, caps, _bridge.DefaultRatesHz);
+        Assert.Equal(15, caps[0]);
+    }
+
+    [Fact]
     public void Dygma_default_cap_limits_a_changing_stream_to_ten_per_second_and_user_cap_wins()
     {
         var raise = Device(0, "RZ", "Dygma");

@@ -84,18 +84,16 @@ public class ScalarMinuteRollupRingTests : IDisposable
     }
 
     [Fact]
-    public void Ring_WrapsPastMinuteCapacity_OldMinuteReadsAsAbsent()
+    public void Ring_KeepsMinutesBeyondTheLegacyCapacity_UntilPruned()
     {
         using var ring = CreateRing(minuteCapacity: 5);
         ring.RebuildMinute(0, CpuOnly(sum: 10, cnt: 1, max: 10));
-        ring.RebuildMinute(300, CpuOnly(sum: 20, cnt: 1, max: 20)); // minute index 5 == minute index 0, mod 5
+        ring.RebuildMinute(300, CpuOnly(sum: 20, cnt: 1, max: 20));
 
         var slots = ring.QueryDecimated(0, 359, stepSeconds: 60);
 
-        Assert.DoesNotContain(slots, s => s.Slot == 0);
-        var survivor = Assert.Single(slots);
-        Assert.Equal(300, survivor.Slot);
-        Assert.Equal(20, survivor.CpuAvg);
+        Assert.Equal(new[] { 0L, 300L }, slots.Select(s => s.Slot).ToArray());
+        Assert.Equal(20, slots[1].CpuAvg);
     }
 
     [Fact]

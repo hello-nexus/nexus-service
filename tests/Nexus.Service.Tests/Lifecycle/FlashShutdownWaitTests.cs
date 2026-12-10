@@ -90,7 +90,7 @@ public sealed class FlashShutdownWaitTests
         Assert.Equal(TimeSpan.FromMinutes(3), HostShutdown.FlashWaitBudget);
         Assert.True(HostShutdown.StopWaitBound > HostShutdown.FlashWaitBudget + HostShutdown.OsShutdownTeardownBudget);
         Assert.Equal(HostShutdown.StopWaitBound, HostShutdown.PreshutdownTimeout);
-        Assert.Equal(TimeSpan.FromMilliseconds(1_500), HostShutdown.FastTeardownBudget);
+        Assert.Equal(TimeSpan.FromMilliseconds(4_000), HostShutdown.FastTeardownBudget);
         Assert.Equal(TimeSpan.FromMilliseconds(6_000), HostShutdown.OsShutdownTeardownBudget);
     }
 }

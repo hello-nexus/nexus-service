@@ -14,11 +14,11 @@ namespace Nexus.Service.Sensors.Astral;
 /// enrichment (<see cref="AstralAibVendors"/>) applies to every recognized
 /// vendor regardless of whether the Astral probe ever succeeds.
 ///
-/// State is keyed by the adapter index LibreHardwareMonitor's NvidiaGroup
-/// assigns (parsed out of the LHM hardware Identifier, "/gpu-nvidia/{index}")
-/// - the same index this instance's IAstralNvApiClient uses against its own
-/// NvAPI_EnumPhysicalGPUs call, since LHM's public IHardware surface exposes
-/// no PCI ids to match on directly.
+/// State is keyed by the stable LHM hardware id and belongs to one card object;
+/// a new card under a reused id starts fresh. Every read asks the caller's
+/// index source for the GPU's current NvAPI_EnumPhysicalGPUs position, which
+/// IAstralNvApiClient re-enumerates per call, so a rescan that reorders GPUs
+/// never points a read at another card.
 /// </summary>
 internal sealed class AstralGpuSupplement : IDisposable
 {
@@ -43,7 +43,7 @@ internal sealed class AstralGpuSupplement : IDisposable
     private bool _slow;
     private bool _lapseLogged;
     private DateTimeOffset _lastTickWarn = DateTimeOffset.MinValue;
-    private readonly Dictionary<int, GpuState> _states = new();
+    private readonly Dictionary<string, GpuState> _states = new();
 
     public AstralGpuSupplement(IAstralNvApiClient client, AstralMonitor? monitor = null)
         : this(client, TimeProvider.System, TimeSpan.FromSeconds(1), monitor)
@@ -63,7 +63,8 @@ internal sealed class AstralGpuSupplement : IDisposable
 
     private sealed class GpuState
     {
-        public int AdapterIndex;
+        public object Card = null!;
+        public Func<int> AdapterIndex = () => -1;
         public bool HasSubSystemId;
         public uint SubSystemId;
         public DateTimeOffset NextProbeUtc;
@@ -81,18 +82,18 @@ internal sealed class AstralGpuSupplement : IDisposable
     }
 
     /// <summary>
-    /// AIB-enriched display name for the NVIDIA GPU at <paramref name="hwIdentifier"/>.
+    /// AIB-enriched display name for the NVIDIA GPU <paramref name="hwId"/> (LHM hardware object <paramref name="card"/>), whose current NVAPI index <paramref name="adapterIndex"/> returns (-1 once gone).
     /// Returns <paramref name="lhmName"/> unchanged when the subsystem vendor
     /// can't be read or isn't recognized.
     /// </summary>
-    public string EnrichName(string hwIdentifier, string lhmName)
+    public string EnrichName(string hwId, object card, Func<int> adapterIndex, string lhmName)
     {
         // LibreHardwareSensorProvider is a DI singleton; GetGpus() is called
         // from both the monitoring broadcaster's background loop and HTTP
         // request threads, so all reads/writes of _states go through this lock.
         lock (_lock)
         {
-            if (!TryGetState(hwIdentifier, out var state))
+            if (!TryGetState(hwId, card, adapterIndex, out var state))
             {
                 return lhmName;
             }
@@ -105,13 +106,13 @@ internal sealed class AstralGpuSupplement : IDisposable
     /// adapter's subsystem vendor is ASUS and a probe has ever succeeded.
     /// Probes at most once per <see cref="_probeInterval"/> per adapter.
     /// </summary>
-    public void AppendSensors(string hwIdentifier, string hwId, string hwName, List<HardwareSensor> result)
+    public void AppendSensors(string hwId, object card, Func<int> adapterIndex, string hwName, List<HardwareSensor> result)
     {
         Span<float> amps = stackalloc float[AstralTelemetryParser.PinCount];
         Delivery delivery = default;
         lock (_lock)
         {
-            if (!TryGetState(hwIdentifier, out var state))
+            if (!TryGetState(hwId, card, adapterIndex, out var state))
             {
                 return;
             }
@@ -121,7 +122,7 @@ internal sealed class AstralGpuSupplement : IDisposable
                 return;
             }
 
-            (state.HwId, state.HwName) = (hwId, hwName);
+            state.HwName = hwName;
             var now = Mono();
             if (now >= state.NextProbeUtc)
             {
@@ -149,7 +150,14 @@ internal sealed class AstralGpuSupplement : IDisposable
     // replay the retained readout as a fresh sample. The G-sensor backs off after misses.
     private Delivery ReadAndPrepare(GpuState state, DateTimeOffset now, Span<float> amps)
     {
-        if (!Probe(state, state.AdapterIndex, out var readout) || _monitor is null)
+        var index = state.AdapterIndex();
+        if (index < 0)
+        {
+            // The GPU is gone; one that takes its id later starts fresh.
+            _states.Remove(state.HwId);
+            return default;
+        }
+        if (!Probe(state, index, out var readout) || _monitor is null)
         {
             return default;
         }
@@ -157,7 +165,7 @@ internal sealed class AstralGpuSupplement : IDisposable
         state.LastGoodUtc = now;
         EnsureFallback();
         state.Name ??= AstralAibVendors.EnrichName(state.HwName, state.SubSystemId, true);
-        state.CalibrationKey ??= CalibrationKey(state.AdapterIndex, state.SubSystemId);
+        state.CalibrationKey ??= CalibrationKey(state.HwId, state.SubSystemId);
         for (var i = 0; i < amps.Length; i++)
         {
             amps[i] = readout.Pins[i].CurrentAmps;
@@ -166,12 +174,12 @@ internal sealed class AstralGpuSupplement : IDisposable
         AstralAngles? angles = null;
         if (now >= state.NextGSensorUtc)
         {
-            var ok = _client.TryReadGSensorBlock(state.AdapterIndex, out var block);
+            var ok = _client.TryReadGSensorBlock(index, out var block);
             angles = ok ? AstralGSensorParser.Parse(block) : null;
             if (!state.LoggedFirstGSensor)
             {
                 state.LoggedFirstGSensor = true;
-                ServiceLog.Info($"[astral] gpu{state.AdapterIndex} first G-sensor read {(angles is null ? "failed" : "ok")}, raw={Convert.ToHexString(block)}");
+                ServiceLog.Info($"[astral] gpu{index} first G-sensor read {(angles is null ? "failed" : "ok")}, raw={Convert.ToHexString(block)}");
             }
             if (angles is null)
             {
@@ -329,22 +337,31 @@ internal sealed class AstralGpuSupplement : IDisposable
         return false;
     }
 
-    internal static string CalibrationKey(int adapterIndex, uint subSystemId) => $"gpu{adapterIndex}:{subSystemId:X8}";
+    // The id's number is unique among present GPUs and equals the NVAPI index at startup, so keys saved before ids
+    // were made unique still match.
+    internal static string CalibrationKey(string hwId, uint subSystemId)
+    {
+        var slash = hwId.LastIndexOf('/');
+        var tail = slash >= 0 ? hwId[(slash + 1)..] : hwId;
+        return $"gpu{tail}:{subSystemId:X8}";
+    }
 
-    private bool TryGetState(string hwIdentifier, out GpuState state)
+    private bool TryGetState(string hwId, object card, Func<int> adapterIndex, out GpuState state)
     {
         state = null!;
-        if (!TryParseAdapterIndex(hwIdentifier, out var index))
+        var index = adapterIndex();
+        if (string.IsNullOrEmpty(hwId) || index < 0)
         {
             return false;
         }
 
-        if (!_states.TryGetValue(index, out var existing))
+        if (!_states.TryGetValue(hwId, out var existing) || !ReferenceEquals(existing.Card, card))
         {
-            existing = new GpuState { AdapterIndex = index };
-            _states[index] = existing;
+            existing = new GpuState { HwId = hwId, Card = card };
+            _states[hwId] = existing;
         }
         state = existing;
+        state.AdapterIndex = adapterIndex;
 
         if (!state.HasSubSystemId && _client.TryGetPciSubsystemId(index, out var subSystemId))
         {
@@ -404,17 +421,5 @@ internal sealed class AstralGpuSupplement : IDisposable
         summary.Append($"connector={r.ConnectorCurrentAmps:F3}A/{r.ConnectorPowerWatts:F1}W");
 
         ServiceLog.Info($"[astral] gpu{adapterIndex} first 0x56 read ok, raw={hex}, {summary}");
-    }
-
-    private static bool TryParseAdapterIndex(string hwIdentifier, out int index)
-    {
-        index = -1;
-        if (string.IsNullOrEmpty(hwIdentifier))
-        {
-            return false;
-        }
-        var slash = hwIdentifier.LastIndexOf('/');
-        var tail = slash >= 0 ? hwIdentifier[(slash + 1)..] : hwIdentifier;
-        return int.TryParse(tail, out index);
     }
 }

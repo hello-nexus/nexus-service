@@ -190,4 +190,39 @@ public class Galahad2CoolingProviderTests
 
         hub.Dispose();
     }
+
+    // ---- Shutdown hand-back ----
+
+    [Fact]
+    public void HandBackForShutdown_writes_the_safe_duties_to_channels_that_were_driven()
+    {
+        var (hub, provider, fake) = BuildConnected();
+        using (hub)
+        {
+            provider.SetFanSpeed("lianli-aio:pump", 60);
+            provider.SetFanSpeed("lianli-aio:fan", 30);
+            provider.ReleaseAll();
+            fake.Writes.Clear();
+
+            provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+            Assert.Equal(
+                new[] { Galahad2Protocol.EncodeSetPump(ShutdownHandBack.SafePumpDuty), Galahad2Protocol.EncodeSetFan(ShutdownHandBack.SafeFanDuty) },
+                fake.Writes);
+        }
+    }
+
+    [Fact]
+    public void HandBackForShutdown_leaves_an_untouched_cooler_alone()
+    {
+        var (hub, provider, fake) = BuildConnected();
+        using (hub)
+        {
+            fake.Writes.Clear();
+
+            provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+            Assert.Empty(fake.Writes);
+        }
+    }
 }

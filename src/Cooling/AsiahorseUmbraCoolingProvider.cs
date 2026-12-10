@@ -23,6 +23,8 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
     private bool _fanSw;
     // Survives a reconnect, which resets the hub snapshot.
     private int _fanDuty = -1;
+    // A duty write leaves the controller on its own PWM output until the fan mode says otherwise.
+    private bool _dutyWritten;
 
     public AsiahorseUmbraCoolingProvider(UmbraHub hub, IConfigStore store)
     {
@@ -107,6 +109,21 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
         lock (_ctrlLock)
         {
             _fanSw = false;
+        }
+    }
+
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        bool written;
+        lock (_ctrlLock)
+        {
+            written = _dutyWritten;
+            _fanSw = false;
+            _dutyWritten = false;
+        }
+        if (written && _hub.IsConnected && !_hub.SetFanSync(true))
+        {
+            ServiceLog.Warn("[asiahorse-umbra-cooling] shutdown hand-back to the motherboard PWM header failed");
         }
     }
 
@@ -211,6 +228,7 @@ public sealed class AsiahorseUmbraCoolingProvider : IFanControlProvider, ICoolin
         lock (_ctrlLock)
         {
             _fanSw = true;
+            _dutyWritten = true;
             _fanDuty = duty;
         }
         if (!_hub.SetFanDuty(duty))

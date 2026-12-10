@@ -99,6 +99,14 @@ public sealed class Galahad2LcdCoolingProvider : IFanControlProvider, ICoolingPr
 
     public void ReleaseAll() => _aio.SetPumpDuty(null);
 
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        if (!_aio.HandBackForShutdown(ShutdownHandBack.SafePumpDuty))
+        {
+            Nexus.Service.Platform.ServiceLog.Warn("[lianli-aio-lcd-cooling] shutdown pump hand-back write failed");
+        }
+    }
+
     // A calibration ramp would only floor the pump, so it is not calibrated.
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
         IReadOnlyList<string> fanIds,

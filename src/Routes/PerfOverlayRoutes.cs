@@ -94,6 +94,13 @@ public static class PerfOverlayRoutes
                 return Results.Unauthorized();
             return Results.Json(feed.Read(), AppJsonContext.Default.PerfOverlayFeedResponse);
         });
+
+        app.MapGet("/overlay/perf/frames", (HttpContext ctx, long? after, PerfOverlayFeed feed, TokenService tokens) =>
+        {
+            if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
+                return Results.Unauthorized();
+            return Results.Json(feed.ReadFrames(after ?? 0), AppJsonContext.Default.PerfOverlayFramesResponse);
+        });
     }
 
     /// <summary>The problem with a built-in's new name, or null: a missing name is an error and only an explicit empty one clears it.</summary>
@@ -299,6 +306,23 @@ public static class PerfOverlayRoutes
             result.Add(row);
         }
         return result;
+    }
+
+    /// <summary>Turns a hidden overlay on as it is; a shown one moves to the next preset in the picker's order (built-ins, then saved), wrapping.</summary>
+    internal static PerfOverlaySettings NextPreset(PerfOverlaySettings? current)
+    {
+        var s = PerfOverlayRules.Normalized(current);
+        if (!s.Enabled)
+        {
+            s.Enabled = true;
+            return s;
+        }
+        var ids = new List<string>(PerfOverlayPresets.BuiltInIds);
+        foreach (var saved in s.SavedPresets)
+        {
+            ids.Add(saved.Id);
+        }
+        return Apply(s, new PerfOverlaySettingsPatch { Preset = ids[(ids.IndexOf(s.Preset) + 1) % ids.Count] });
     }
 
     /// <summary>The stored settings with <paramref name="patch"/> applied: preset first, then the scalars, then the item list; normalizing stores a changed look into the selected preset.</summary>

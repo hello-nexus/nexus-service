@@ -99,9 +99,7 @@ public class RgbBridgeFirstPartyExclusionTests : IDisposable
         // Wait until the bridge has fetched the device list.
         Assert.True(await _controller.WaitForFetchAsync(TimeSpan.FromSeconds(5)));
 
-        // The engine is updated on the refresh task after _bridge.Devices is set;
-        // poll the engine itself so the assertions run against the seeded frames,
-        // not a window where the refresh committed Devices but not yet the engine.
+        // Poll the engine itself so the assertions run against the seeded frames.
         var deadline = DateTime.UtcNow.AddSeconds(5);
         while (DateTime.UtcNow < deadline && _engine.Devices.Length == 0)
         {

@@ -15,7 +15,7 @@ namespace Nexus.Service.Mcp.Tools;
 /// errors point to.</summary>
 public sealed class GetHistorySummaryTool : IMcpTool
 {
-    private const int MaxAllowedMinutes = MetricsHistory.RetentionDays * 24 * 60;
+    private static int MaxAllowedMinutes => MetricsHistory.RetentionDays * 24 * 60;
 
     private readonly MonitoringSensorHistoryReader _reader;
 

@@ -161,6 +161,20 @@ public sealed class HydroShift2Aio : BackgroundService
         }
     }
 
+    /// <summary>
+    /// Service stop: lets go of the pump and every fan, then sends the hand-back at once rather than on a tick that
+    /// never comes. Sends nothing when Nexus was not driving the unit.
+    /// </summary>
+    public void HandBackForShutdown()
+    {
+        SetPumpDuty(null);
+        for (int slot = 0; slot < HydroShift2Protocol.FanSlots; slot++)
+        {
+            SetFanDuty(slot, null);
+        }
+        SendPumpFanIfDue(Environment.TickCount64);
+    }
+
     public void SetFanDuty(int slot, int? dutyPercent)
     {
         lock (_lock)

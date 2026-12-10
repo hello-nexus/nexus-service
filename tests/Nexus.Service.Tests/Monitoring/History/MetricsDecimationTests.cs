@@ -20,7 +20,21 @@ public class MetricsDecimationTests
     [Fact]
     public void StepSecondsFor_falls_back_to_the_widest_step_when_nothing_covers_the_window()
     {
-        Assert.Equal(3600, MetricsDecimation.StepSecondsFor(365L * 86_400, 1));
+        Assert.Equal(MetricsHistory.StepLadderSeconds[^1], MetricsDecimation.StepSecondsFor(365L * 86_400, 1));
+    }
+
+    [Theory]
+    [InlineData(90, 600)]
+    [InlineData(182, 600)]
+    [InlineData(365, 600)]
+    [InlineData(365, 2000)]
+    public void StepSecondsFor_keeps_every_offered_retention_window_within_maxPoints(int days, int maxPoints)
+    {
+        var window = days * 86_400L;
+        var step = MetricsDecimation.StepSecondsFor(window, maxPoints);
+
+        Assert.True((window + step - 1) / step <= maxPoints, $"step {step}");
+        Assert.Equal(0, step % 60);
     }
 
     [Fact]

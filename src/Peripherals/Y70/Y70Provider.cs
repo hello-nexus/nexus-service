@@ -201,6 +201,8 @@ public sealed class Y70Provider : IY70Provider, IDisposable
 
     public bool GetToggle() => _store.Load().Y70.ScreenOff;
 
+    public bool IsScreenOff => _gameModeScreenOff || _store.Load().Y70.ScreenOff;
+
     public void SetToggle(bool screenOff)
     {
         // Under _powerLock so a concurrent reapply never reads the old ScreenOff between the drive and the persist.

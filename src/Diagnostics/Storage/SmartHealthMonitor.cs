@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json.Serialization;
 #if WINDOWS
 using System.Diagnostics;
+using System.Threading.Tasks;
 using Nexus.Service.Platform;
 using Nexus.Service.Sensors;
 using LibreHardwareMonitor.Hardware;
@@ -38,6 +39,8 @@ public sealed record SmartDriveInfo
     public IReadOnlyList<string> StatusReasons { get; init; } = Array.Empty<string>();
     public IReadOnlyList<SmartAttributeWire> Attributes { get; init; } = Array.Empty<SmartAttributeWire>();
     public SmartNvmeWire? Nvme { get; init; }
+    /// <summary>Id of the Storage Space entry this physical drive is a pool member of; null for a standalone drive.</summary>
+    public string? MemberOf { get; init; }
 
     /// <summary>Full classification (severity/summary/detail) behind StatusReasons's
     /// codes. Not part of the GET /diagnostics/smart wire shape - only the health
@@ -106,6 +109,11 @@ public sealed class SmartHealthMonitor : ISmartHealthSource
     private readonly HashSet<string> _warnedDrives = new();
     private SmartSnapshot _cached = new() { Supported = true, Drives = Array.Empty<SmartDriveInfo>() };
     private bool _hasSnapshot;
+    // Storage WMI's first query after boot starts its provider, which can take seconds.
+    private static readonly TimeSpan SpacesQueryBudget = TimeSpan.FromSeconds(10);
+    // Both guarded by _lock.
+    private readonly Dictionary<uint, SpaceMember> _spaceMembers = new();
+    private Task<List<StorageSpaceMembers>>? _spacesQuery;
 
     public SmartHealthMonitor(LhmComputer lhm)
     {
@@ -181,9 +189,14 @@ public sealed class SmartHealthMonitor : ISmartHealthSource
 
             var anyNotResponding = false;
             var deadline = Stopwatch.StartNew();
+            var diskNumbers = new List<uint?>();
+            var anySpace = false;
             foreach (var read in reads)
             {
-                var finished = read.Job is { } job && job.Wait(DriveReadBudget > deadline.Elapsed ? DriveReadBudget - deadline.Elapsed : TimeSpan.Zero);
+                // Identity only, so safe while the drive's worker is busy.
+                var number = read.Drive.Storage?.StorageDeviceNumber;
+                anySpace |= read.Drive.Storage?.BusType == DiskInfoToolkit.Devices.StorageBusType.Spaces;
+                var finished = read.Job is { } job && job.Wait(Remaining(deadline));
                 if (finished)
                 {
                     if (read.Error is { } error)
@@ -195,6 +208,7 @@ public sealed class SmartHealthMonitor : ISmartHealthSource
                     {
                         _lastDriveByHardware[read.Hardware] = info;
                         drives.Add(info);
+                        diskNumbers.Add(number);
                     }
                     continue;
                 }
@@ -206,6 +220,15 @@ public sealed class SmartHealthMonitor : ISmartHealthSource
                 }
                 anyNotResponding = true;
                 drives.Add(_lastDriveByHardware.TryGetValue(read.Hardware, out var previous) ? SmartNotResponding.Annotate(previous) : NotRespondingPlaceholder(read));
+                diskNumbers.Add(number);
+            }
+            if (anySpace)
+            {
+                anyNotResponding |= AddStorageSpaceMembers(drives, diskNumbers);
+            }
+            else
+            {
+                ForgetSpaceMembers(_ => true);
             }
             // Forget drives that left the machine.
             var present = new HashSet<object>(reads.Select(r => r.Hardware), ReferenceEqualityComparer.Instance);
@@ -226,6 +249,117 @@ public sealed class SmartHealthMonitor : ISmartHealthSource
             _sinceRefresh.Restart();
             _hasSnapshot = true;
         }
+    }
+
+    private static TimeSpan Remaining(Stopwatch deadline) =>
+        DriveReadBudget > deadline.Elapsed ? DriveReadBudget - deadline.Elapsed : TimeSpan.Zero;
+
+    // Caller holds _lock. Returns whether the query or a member read did not finish in time.
+    private bool AddStorageSpaceMembers(List<SmartDriveInfo> drives, List<uint?> diskNumbers)
+    {
+        // A query still hung from an earlier refresh is checked, not waited on again, and never started twice.
+        var fresh = _spacesQuery is null;
+        var query = _spacesQuery ??= Task.Run(StorageSpacesWmi.Read);
+        if (!query.Wait(fresh ? SpacesQueryBudget : TimeSpan.Zero))
+        {
+            if (WarnOnce("spaces:slow"))
+                ServiceLog.Warn("[smart] Storage Spaces query not answering; members not listed");
+            return true;
+        }
+        _spacesQuery = null;
+        if (query.Exception is { } error)
+        {
+            if (WarnOnce("spaces:failed"))
+                ServiceLog.Warn($"[smart] Storage Spaces query failed: {error.GetBaseException().Message}");
+            // A provider still starting is retried on the short interval.
+            return error.GetBaseException() is TimeoutException;
+        }
+
+        var unlisted = StorageSpaceLayout.Assign(drives, diskNumbers, query.Result);
+        ForgetSpaceMembers(n => unlisted.All(u => u.DiskNumber != n));
+        foreach (var u in unlisted)
+        {
+            if (!_spaceMembers.TryGetValue(u.DiskNumber, out var member))
+                _spaceMembers[u.DiskNumber] = member = new SpaceMember(u.DiskNumber);
+            // A read still stuck from an earlier refresh is not started again.
+            if (member.Read is null || member.Read.IsCompleted)
+                member.Read = Task.Run(() => ReadSpaceMember(member));
+        }
+
+        var anyNotResponding = false;
+        // Measured from the query's answer, so a slow first query does not leave the members no time to read.
+        var memberDeadline = Stopwatch.StartNew();
+        foreach (var u in unlisted)
+        {
+            var member = _spaceMembers[u.DiskNumber];
+            var read = member.Read!;
+            if (!read.Wait(Remaining(memberDeadline)))
+            {
+                if (WarnOnce("stuck:" + member.Path))
+                    ServiceLog.Warn($"[smart] storage space member {member.Path} not responding; keeping its last known state");
+                anyNotResponding = true;
+                var stuck = member.Last is { } last ? SmartNotResponding.Annotate(last) : SmartNotResponding.Placeholder($"storage:{member.Path}", member.Path, "", "other", null);
+                drives.Add(stuck with { MemberOf = u.SpaceId });
+                continue;
+            }
+            if (read.Exception is { } failed)
+            {
+                if (WarnOnce(member.Path))
+                    ServiceLog.Warn($"[smart] failed reading storage space member {member.Path}: {failed.GetBaseException().Message}");
+                // Kept listed as unknown, so the member stays visible with an unmeasured reason.
+                drives.Add(new SmartDriveInfo
+                {
+                    Id = member.Last?.Id ?? $"storage:{member.Path}",
+                    Name = member.Last?.Name ?? member.Path,
+                    Bus = "other",
+                    Status = "unknown",
+                    MemberOf = u.SpaceId,
+                });
+                continue;
+            }
+            member.Last = read.Result;
+            drives.Add(read.Result with { MemberOf = u.SpaceId });
+        }
+        return anyNotResponding;
+    }
+
+    // A member whose read is still running is kept, so it is never read twice at once.
+    private void ForgetSpaceMembers(Func<uint, bool> gone)
+    {
+        foreach (var n in _spaceMembers.Keys.Where(n => gone(n) && _spaceMembers[n].Read?.IsCompleted != false).ToList())
+        {
+            _spaceMembers.Remove(n);
+        }
+    }
+
+    private SmartDriveInfo ReadSpaceMember(SpaceMember member)
+    {
+        var open = StorageSpacesWmi.TryOpen(member.Path);
+        member.Device.DisplayName = member.Path;
+        DiskInfoToolkit.Storage.Refresh(member.Device, refreshProbeData: true, refreshPartitions: false);
+        var dit = member.Device;
+        // The model name, once the probe has read one, as DiskInfoToolkit's own Storage Spaces fallback names its disks.
+        if (!string.IsNullOrWhiteSpace(dit.ProductName)) dit.DisplayName = dit.ProductName;
+        if (WarnOnce($"member:{member.Path}:{open}:{dit.BusType}:{dit.SupportsSmart}"))
+            ServiceLog.Info($"[smart] storage space member {member.Path}: open {open}, bus {dit.BusType}, SMART {(dit.SupportsSmart ? "read" : "not read")}");
+        return BuildDrive(dit, member.Path);
+    }
+
+    // A pool member Windows hides from disk enumeration, read through its own disk path with the standard probes.
+    private sealed class SpaceMember(uint number)
+    {
+        public string Path { get; } = $@"\\.\PhysicalDrive{number}";
+        public DiskInfoToolkit.Devices.StorageDevice Device { get; } = new()
+        {
+            DevicePath = $@"\\.\PhysicalDrive{number}",
+            AlternateDevicePath = $@"\\.\PhysicalDrive{number}",
+            DisplayName = $@"\\.\PhysicalDrive{number}",
+            DeviceInstanceID = "",
+            ParentInstanceID = "",
+            StorageDeviceNumber = number,
+        };
+        public Task<SmartDriveInfo>? Read { get; set; }
+        public SmartDriveInfo? Last { get; set; }
     }
 
     private sealed class DriveRead(IHardware hardware, string hardwareId, LibreHardwareMonitor.Hardware.Storage.StorageDevice drive)

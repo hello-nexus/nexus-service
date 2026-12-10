@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Models.Cooling;
@@ -19,6 +20,8 @@ public sealed class LianLiTlCoolingProvider : IFanControlProvider, ICoolingProvi
     private readonly object _ctrlLock = new();
     private readonly HashSet<string> _softwareControlled = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _pendingDuty = new(StringComparer.Ordinal);
+    // The hub has no hand-back, so every fan ever written gets a safe duty at stop.
+    private readonly HashSet<string> _written = new(StringComparer.Ordinal);
 
     public LianLiTlCoolingProvider(TlFanHub hub)
     {
@@ -105,6 +108,29 @@ public sealed class LianLiTlCoolingProvider : IFanControlProvider, ICoolingProvi
         {
             _softwareControlled.Clear();
             _pendingDuty.Clear();
+        }
+    }
+
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        string[] ids;
+        lock (_ctrlLock) ids = _written.ToArray();
+        if (!_hub.IsConnected)
+        {
+            return;
+        }
+        var snap = _hub.Snapshot;
+        foreach (var id in ids)
+        {
+            if (!TryParseAddress(id, out int port, out int fan))
+            {
+                continue;
+            }
+            int ch = snap.GetChannelIndex(port, fan);
+            if (ch >= 0 && !_hub.SetSpeed(ch, ShutdownHandBack.SafeFanDuty))
+            {
+                ServiceLog.Warn($"[lianli-tl-cooling] shutdown hand-back of {id} failed");
+            }
         }
     }
 
@@ -226,6 +252,7 @@ public sealed class LianLiTlCoolingProvider : IFanControlProvider, ICoolingProvi
         lock (_ctrlLock)
         {
             _softwareControlled.Add(channelId);
+            _written.Add(channelId);
             _pendingDuty[channelId] = duty;
         }
         if (!_hub.SetSpeed(ch, duty))

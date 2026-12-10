@@ -11,16 +11,17 @@ public static class HotkeyDefaults
     public const string BrightnessUp = "builtin:lighting-brightness-up";
     public const string BrightnessDown = "builtin:lighting-brightness-down";
     public const string PerfOverlayToggle = "builtin:perf-overlay-toggle";
+    public const string PerfOverlayNextPreset = "builtin:perf-overlay-next-preset";
 
     /// <summary>Built-ins added after the first seed; an install seeded before gets each of them once.</summary>
-    public static readonly string[] AddedLater = { PerfOverlayToggle };
+    public static readonly string[] AddedLater = { PerfOverlayToggle, PerfOverlayNextPreset };
 
     /// <summary>Fraction of full scale one brightness hotkey press moves the master level.</summary>
     public const double BrightnessStep = 0.1;
 
     public static bool IsBuiltin(string id) => id.StartsWith("builtin:", System.StringComparison.Ordinal);
 
-    /// <summary>Cmd+Opt on macOS, Ctrl+Alt elsewhere. The performance overlay toggle only on Windows, the overlay's only OS.</summary>
+    /// <summary>Cmd+Opt on macOS, Ctrl+Alt elsewhere. The performance overlay keys only on Windows, the overlay's only OS.</summary>
     public static List<HotkeyBinding> Build(bool macos, bool windows)
     {
         var prefix = macos ? "Meta+Alt+" : "Ctrl+Alt+";
@@ -34,6 +35,7 @@ public static class HotkeyDefaults
         if (windows)
         {
             defaults.Add(Make(PerfOverlayToggle, "Ctrl+Alt+F10", "perfOverlayToggle", null));
+            defaults.Add(Make(PerfOverlayNextPreset, "Ctrl+Alt+F11", "perfOverlayNextPreset", null));
         }
         return defaults;
     }

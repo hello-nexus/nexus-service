@@ -240,7 +240,10 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         _config.Update(s => s.Cooling.ManualSpeeds.Remove(channelId));
     }
 
-    public void ReleaseAll()
+    public void ReleaseAll() => ReleaseAllCore(null);
+
+    // releaseDeadlineTick bounds the ADLX waits of a stop, so every card's wait comes out of one shared deadline.
+    private void ReleaseAllCore(long? releaseDeadlineTick)
     {
         // Revoke without restoring, before the loop below: this runs on shutdown
         // and profile switch, where every fan must end on BIOS control. Revoking
@@ -255,7 +258,7 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
             try
             {
                 if (m.AmdFan is not { } amd) m.ControlSensor.Control.SetDefault();
-                else if (!amd.TryRelease(AmdReleaseWait)) ServiceLog.Warn($"[fan-control] {m.Id}: ADLX busy, release skipped");
+                else if (!amd.TryRelease(AmdWaitFor(releaseDeadlineTick))) ServiceLog.Warn($"[fan-control] {m.Id}: ADLX busy, release skipped");
             }
             catch { /* swallow */ }
         }
@@ -265,6 +268,38 @@ public sealed class WindowsFanControlProvider : IFanControlProvider, ICoolingPro
         // profile switch, where the persisted intent must survive so
         // CurveEngine's replay can re-apply it. The explicit per-fan BIOS
         // choice goes through ReleaseFan, which removes its entry.
+    }
+
+    private static TimeSpan AmdWaitFor(long? deadlineTick)
+    {
+        if (deadlineTick is not { } deadline) return AmdReleaseWait;
+        var left = TimeSpan.FromMilliseconds(Math.Max(0, deadline - Environment.TickCount64));
+        return left < AmdReleaseWait ? left : AmdReleaseWait;
+    }
+
+    // A card whose ADLX restore did not land (driver busy, write refused) keeps the duty Nexus gave it, and the retry
+    // is a timer that dies with the process, so it is given a safe duty instead. Board and NVIDIA fans have no such gap:
+    // their release is a SuperIO or driver default written inline.
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        // Half of the budget for the releases and the rest for the safe-duty fallback, so a busy driver that burns the
+        // release waits still leaves the fallback time to run inside the stop.
+        var started = Environment.TickCount64;
+        ReleaseAllCore(started + (long)(budget.TotalMilliseconds / 2));
+        var mappings = Volatile.Read(ref _channels);
+        if (mappings is null) return;
+        foreach (var m in mappings)
+        {
+            try
+            {
+                var left = budget - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
+                if (m.AmdFan is { } amd && !amd.TryHoldSafeDuty(ShutdownHandBack.SafeFanDuty, left > TimeSpan.Zero ? left : TimeSpan.Zero))
+                {
+                    ServiceLog.Warn($"[fan-control] {m.Id}: safe duty at stop not written (ADLX busy or refused)");
+                }
+            }
+            catch { /* swallow */ }
+        }
     }
 
     // ── Calibration ──

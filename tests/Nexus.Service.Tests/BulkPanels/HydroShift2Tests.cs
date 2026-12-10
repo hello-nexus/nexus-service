@@ -340,6 +340,33 @@ public class HydroShift2Tests
     }
 
     [Fact]
+    public void A_stop_sends_the_default_pump_and_fan_hand_back_at_once_to_a_driven_unit()
+    {
+        var (aio, pipe) = Attached();
+        aio.SetPumpDuty(50);
+        aio.SetFanDuty(0, 20);
+        aio.Tick(10_000);
+        var before = pipe.SyncPumpFans.Count;
+
+        aio.HandBackForShutdown();
+
+        Assert.Equal(before + 1, pipe.SyncPumpFans.Count);
+        Assert.Equal(HydroShift2Protocol.PumpTimer(2080), pipe.SyncPumpFans[^1].Timer);
+        Assert.Equal(new byte[] { 80, 80, 80 }, pipe.SyncPumpFans[^1].Fans);
+    }
+
+    [Fact]
+    public void A_stop_sends_nothing_to_a_unit_that_was_never_driven()
+    {
+        var (aio, pipe) = Attached();
+        aio.Tick(10_000);
+
+        aio.HandBackForShutdown();
+
+        Assert.Empty(pipe.SyncPumpFans);
+    }
+
+    [Fact]
     public void A_driven_round_head_pump_uses_its_own_range_and_table()
     {
         var (aio, pipe) = Attached(productId: HydroShift2Protocol.ProductIdCircle);

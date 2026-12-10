@@ -61,8 +61,8 @@ public class GpuRingStoreTests : IDisposable
         store.Append(new[] { GpuSample(0, new GpuReading("gpu-0", "A", "", 10, 40)) });
         store.Append(new[] { GpuSample(0, new GpuReading("gpu-1", "B", "", 20, 50)) });
 
-        Assert.True(File.Exists(Path.Combine(_dir, "0.ring")));
-        Assert.True(File.Exists(Path.Combine(_dir, "1.ring")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "0.ring.hist")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "1.ring.hist")));
 
         var readings = store.Query(0, 0)[0];
         Assert.Contains(readings, r => r.GpuId == "gpu-0" && r.LoadPercent == 10);
@@ -78,8 +78,8 @@ public class GpuRingStoreTests : IDisposable
             GpuSample(0, new GpuReading("gpu-0", "A", "", 10, 40), new GpuReading("gpu-1", "B", "", 20, 50)),
         });
 
-        Assert.True(File.Exists(Path.Combine(_dir, "0.ring")));
-        Assert.True(File.Exists(Path.Combine(_dir, "1.ring")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "0.ring.hist")));
+        Assert.True(Directory.Exists(Path.Combine(_dir, "1.ring.hist")));
 
         var readings = store.Query(0, 0)[0];
         Assert.Contains(readings, r => r.GpuId == "gpu-0" && r.LoadPercent == 10);
@@ -99,15 +99,15 @@ public class GpuRingStoreTests : IDisposable
     }
 
     [Fact]
-    public void SecondRing_WrapsPastCapacity_OldTimestampReadsAsAbsent()
+    public void SecondRing_KeepsTimestampsBeyondTheLegacyCapacity()
     {
         using var store = CreateStore(secondCapacity: 10);
         store.Append(new[] { GpuSample(5, new GpuReading("gpu-0", "A", "", 10, 40)) });
-        store.Append(new[] { GpuSample(15, new GpuReading("gpu-0", "A", "", 20, 50)) }); // 15 mod 10 == 5 mod 10
+        store.Append(new[] { GpuSample(15, new GpuReading("gpu-0", "A", "", 20, 50)) });
 
         var byTs = store.Query(0, 100);
 
-        Assert.False(byTs.ContainsKey(5));
+        Assert.True(byTs.ContainsKey(5));
         var reading = Assert.Single(byTs[15]);
         Assert.Equal(20, reading.LoadPercent);
     }

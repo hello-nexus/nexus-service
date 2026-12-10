@@ -137,6 +137,7 @@ public static class DeckIconDefaults
                     "y70Power" => "Monitor",
                     "y70Brightness" => "Monitor",
                     "y70Rotation" => "Monitor",
+                    "perfOverlayNextPreset" => "Layers",
                     _ => "Zap",
                 };
             case "monitoring": return "Activity";

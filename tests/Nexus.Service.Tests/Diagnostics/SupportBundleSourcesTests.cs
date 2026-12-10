@@ -96,9 +96,9 @@ public class SupportBundleSourcesTests : IDisposable
         var exe = @"Original Setup EXE: C:\Users\alice\Downloads\Nexus-Setup.exe";
         for (var i = 1; i <= 4; i++)
         {
-            Write($"temp1/Setup Log 2026-01-0{i} #001.txt", InnoLog(exe), now.AddHours(-i));
+            Write($"alice/AppData/Local/Temp/Setup Log 2026-01-0{i} #001.txt", InnoLog(exe), now.AddHours(-i));
         }
-        Write("temp1/Setup Log 2026-01-09 #001.txt", InnoLog(@"Original Setup EXE: C:\x\Other.exe"), now);
+        Write("alice/AppData/Local/Temp/Setup Log 2026-01-09 #001.txt", InnoLog(@"Original Setup EXE: C:\x\Other.exe"), now);
         Write("systemtemp/Setup Log 2026-01-05 #001.txt", InnoLog(exe), now.AddHours(-10));
         var src = new SupportBundleBuilder.Sources
         {
@@ -107,7 +107,7 @@ public class SupportBundleSourcesTests : IDisposable
             UpdatesDirectory = Base().UpdatesDirectory,
             UserNames = new[] { "alice" },
             MachineName = "GAMING-PC",
-            InstallerLogDirectories = new[] { ("alice", Path.Combine(_root, "temp1")) },
+            InstallerLogDirectories = new[] { ("alice", Path.Combine(_root, "alice", "AppData", "Local", "Temp")) },
             InstallerSystemDirectories = new[] { Path.Combine(_root, "systemtemp") },
         };
         var entries = Entries(SupportBundleBuilder.Build(src)).Where(e => e.Key.StartsWith("installer/")).ToList();
@@ -142,7 +142,7 @@ public class SupportBundleSourcesTests : IDisposable
     [Fact]
     public void Splash_log_ships_from_each_profile_updater_dir_redacted()
     {
-        Write("p1/updater/splash.log", @"2026-01-01 exit C:\Users\alice\AppData on GAMING-PC");
+        Write("alice/AppData/Local/Nexus/updater/splash.log", @"2026-01-01 exit C:\Users\alice\AppData on GAMING-PC");
         var src = new SupportBundleBuilder.Sources
         {
             LogsDirectory = Base().LogsDirectory,
@@ -150,7 +150,7 @@ public class SupportBundleSourcesTests : IDisposable
             UpdatesDirectory = Base().UpdatesDirectory,
             UserNames = new[] { "alice" },
             MachineName = "GAMING-PC",
-            SplashLogDirectories = new[] { ("alice", Path.Combine(_root, "p1", "updater")) },
+            SplashLogDirectories = new[] { ("alice", Path.Combine(_root, "alice", "AppData", "Local", "Nexus", "updater")) },
         };
         var entries = Entries(SupportBundleBuilder.Build(src));
         var text = Assert.Single(entries, e => e.Key.StartsWith("splash/")).Value;
@@ -175,7 +175,7 @@ public class SupportBundleSourcesTests : IDisposable
         Assert.DoesNotContain("logs/random-notes.txt", entries.Keys);
     }
 
-    [Fact]
+    [NonWindowsFact]
     public void Launchd_files_ship_tail_capped_and_redacted()
     {
         var big = Write("tmp/nexus-service.log", new string('a', (int)SupportBundleBuilder.MaxLogBytes + 100) + @" /Users/alice/x");

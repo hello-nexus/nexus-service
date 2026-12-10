@@ -5,20 +5,30 @@ using Xunit;
 namespace Nexus.Service.Tests.Lifecycle;
 
 /// <summary>
-/// The gate holds process-wide state armed once at startup, so every case here
-/// must leave it disabled - arming a real window would leak a delay into
-/// whatever else the parallel suite runs.
+/// Each case arms its own gate: arming <see cref="StartupDelayGate.Default"/> would leak a real
+/// delay into whatever else the parallel suite runs (an RgbBridge activation waits on it).
 /// </summary>
 public sealed class StartupDelayGateTests
 {
+    private readonly StartupDelayGate _gate = new();
+
     private static readonly TimeSpan AtBoot = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan LongAfterBoot = TimeSpan.FromHours(6);
 
     [Fact]
+    public void Arming_a_gate_leaves_the_process_wide_one_alone()
+    {
+        _gate.ArmForBootStart(30, AtBoot);
+
+        Assert.True(StartupDelayGate.Default.WaitAsync().IsCompleted);
+        Assert.Equal(TimeSpan.Zero, StartupDelayGate.Default.Configured);
+    }
+
+    [Fact]
     public void Unarmed_gate_is_already_elapsed()
     {
-        Assert.True(StartupDelayGate.WaitAsync().IsCompleted);
-        Assert.Equal(TimeSpan.Zero, StartupDelayGate.Configured);
+        Assert.True(_gate.WaitAsync().IsCompleted);
+        Assert.Equal(TimeSpan.Zero, _gate.Configured);
     }
 
     [Theory]
@@ -27,10 +37,10 @@ public sealed class StartupDelayGateTests
     [InlineData(int.MinValue)]
     public void A_non_positive_window_stays_disabled(int seconds)
     {
-        StartupDelayGate.ArmForBootStart(seconds, AtBoot);
+        _gate.ArmForBootStart(seconds, AtBoot);
 
-        Assert.True(StartupDelayGate.WaitAsync().IsCompleted);
-        Assert.Equal(TimeSpan.Zero, StartupDelayGate.Configured);
+        Assert.True(_gate.WaitAsync().IsCompleted);
+        Assert.Equal(TimeSpan.Zero, _gate.Configured);
     }
 
     [Theory]
@@ -39,37 +49,30 @@ public sealed class StartupDelayGateTests
     [InlineData(int.MaxValue)]
     public void A_start_long_after_boot_never_waits(int seconds)
     {
-        StartupDelayGate.ArmForBootStart(seconds, LongAfterBoot);
+        _gate.ArmForBootStart(seconds, LongAfterBoot);
 
-        Assert.True(StartupDelayGate.WaitAsync().IsCompleted);
-        Assert.Equal(TimeSpan.Zero, StartupDelayGate.Configured);
+        Assert.True(_gate.WaitAsync().IsCompleted);
+        Assert.Equal(TimeSpan.Zero, _gate.Configured);
     }
 
     [Fact]
     public void Arming_disabled_clears_a_previous_window()
     {
-        StartupDelayGate.ArmForBootStart(30, AtBoot);
-        Assert.Equal(TimeSpan.FromSeconds(30), StartupDelayGate.Configured);
+        _gate.ArmForBootStart(30, AtBoot);
+        Assert.Equal(TimeSpan.FromSeconds(30), _gate.Configured);
 
-        StartupDelayGate.ArmForBootStart(0, AtBoot);
+        _gate.ArmForBootStart(0, AtBoot);
 
-        Assert.True(StartupDelayGate.WaitAsync().IsCompleted);
-        Assert.Equal(TimeSpan.Zero, StartupDelayGate.Configured);
+        Assert.True(_gate.WaitAsync().IsCompleted);
+        Assert.Equal(TimeSpan.Zero, _gate.Configured);
     }
 
     [Fact]
     public void A_boot_start_clamps_the_window_to_the_maximum()
     {
-        try
-        {
-            StartupDelayGate.ArmForBootStart(int.MaxValue, AtBoot);
+        _gate.ArmForBootStart(int.MaxValue, AtBoot);
 
-            Assert.Equal(TimeSpan.FromSeconds(StartupDelayGate.MaxSeconds), StartupDelayGate.Configured);
-            Assert.False(StartupDelayGate.WaitAsync().IsCompleted);
-        }
-        finally
-        {
-            StartupDelayGate.ArmForBootStart(0, AtBoot);
-        }
+        Assert.Equal(TimeSpan.FromSeconds(StartupDelayGate.MaxSeconds), _gate.Configured);
+        Assert.False(_gate.WaitAsync().IsCompleted);
     }
 }

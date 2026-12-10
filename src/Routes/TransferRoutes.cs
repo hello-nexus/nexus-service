@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
+using Nexus.Service.Localization;
 using Nexus.Service.Auth;
 using Nexus.Service.Models;
 using Nexus.Service.Models.Transfer;
@@ -121,9 +122,9 @@ public static class TransferRoutes
                 // platform consumer - osascript notifications have no click.
                 var sender = BalloonSender(from);
                 var text = saved.Count == 1
-                    ? $"{saved[0].Name} from {sender}."
-                    : $"{saved.Count} files from {sender}.";
-                inbox.RaiseAttention(new TransferAttentionNotice("Nexus transfer received", text, dir));
+                    ? ServiceText.Get("transfer.oneFile", saved[0].Name, sender)
+                    : ServiceText.Get("transfer.manyFiles", saved.Count, sender);
+                inbox.RaiseAttention(new TransferAttentionNotice(ServiceText.Get("transfer.title"), text, dir));
             }
 
             return Results.Ok(new TransferItemsResponse
@@ -155,7 +156,7 @@ public static class TransferRoutes
             if (!hub.TopicHasSubscribers(PanelTopics.Transfer))
             {
                 inbox.RaiseAttention(new TransferAttentionNotice(
-                    "Nexus transfer received", $"Clipboard from {BalloonSender(from)}. Ready to paste.", null));
+                    ServiceText.Get("transfer.title"), ServiceText.Get("transfer.clipboard", BalloonSender(from)), null));
             }
             return ApiResponse.Ok();
         }).AllowPanel();
@@ -171,7 +172,7 @@ public static class TransferRoutes
     private static string BalloonSender(string from)
     {
         if (string.IsNullOrEmpty(from))
-            return "your phone";
+            return ServiceText.Get("transfer.yourPhone");
         var chars = from.ToCharArray();
         for (var i = 0; i < chars.Length; i++)
         {

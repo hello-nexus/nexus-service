@@ -131,6 +131,39 @@ public sealed class InMemoryMetricsHistoryStore : IMetricsHistoryStore, IPrivacy
         }
     }
 
+    public bool HasScalarData()
+    {
+        lock (_lock)
+        {
+            return _rows.Count > 0;
+        }
+    }
+
+    public IReadOnlyList<(string Id, string Name)> GpusWithData()
+    {
+        lock (_lock)
+        {
+            return _rows.Values.SelectMany(s => s.Gpus).GroupBy(g => g.GpuId).Select(g => (g.Key, g.Last().Name)).ToList();
+        }
+    }
+
+    public IReadOnlyList<(string Id, string Name)> FansWithData()
+    {
+        lock (_lock)
+        {
+            return _rows.Values.SelectMany(s => s.Fans).GroupBy(f => f.FanId).Select(g => (g.Key, g.Last().Name)).ToList();
+        }
+    }
+
+    public IReadOnlyList<(string Id, string Name)> ComponentTempsWithData()
+    {
+        lock (_lock)
+        {
+            return _rows.Values.SelectMany(s => s.ComponentTemps ?? Array.Empty<ComponentTempReading>())
+                .GroupBy(c => c.ComponentId).Select(g => (g.Key, g.Last().Name)).ToList();
+        }
+    }
+
     public IReadOnlyList<FanDecimatedSlot> QueryFanDecimated(long fromSec, long toSec, int stepSeconds)
     {
         lock (_lock)

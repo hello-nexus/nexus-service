@@ -42,6 +42,10 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
 
     public int ProductId { get; }
 
+    private int _lastWriteError;
+
+    public int LastWriteError => Volatile.Read(ref _lastWriteError);
+
     public WindowsBulkUsbPipe(string devicePath, byte writePipeId, byte readPipeId, int productId = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(devicePath);
@@ -183,7 +187,12 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
                 : Slv3WinUsbInterop.WinUsb_ReadPipe(
                     _winUsbHandle, pipeId, buffer, (uint)length, out transferred, ovPtr);
 
-            if (!ok && Marshal.GetLastWin32Error() == (int)Slv3WinUsbInterop.ERROR_IO_PENDING)
+            int startError = ok ? 0 : Marshal.GetLastWin32Error();
+            if (write)
+            {
+                Volatile.Write(ref _lastWriteError, startError == (int)Slv3WinUsbInterop.ERROR_IO_PENDING ? 0 : startError);
+            }
+            if (!ok && startError == (int)Slv3WinUsbInterop.ERROR_IO_PENDING)
             {
                 // A cancel that landed before the transfer was queued found nothing to abort.
                 if (ct.IsCancellationRequested)
@@ -194,6 +203,10 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
                 {
                     Slv3WinUsbInterop.WinUsb_AbortPipe(_winUsbHandle, pipeId);
                     bool settled = Slv3WinUsbInterop.WinUsb_GetOverlappedResult(_winUsbHandle, ovPtr, out var moved, wait: true);
+                    if (write)
+                    {
+                        Volatile.Write(ref _lastWriteError, settled ? 0 : Marshal.GetLastWin32Error());
+                    }
                     // A timed-out read is a quiet panel, not a broken one; a report that completed in the abort window still counts, a cancelled partial one does not.
                     if (!write)
                     {
@@ -204,6 +217,7 @@ public sealed unsafe class WindowsBulkUsbPipe : IBulkUsbPipe
                 ok = Slv3WinUsbInterop.WinUsb_GetOverlappedResult(_winUsbHandle, ovPtr, out transferred, wait: true);
                 if (!ok && write)
                 {
+                    Volatile.Write(ref _lastWriteError, Marshal.GetLastWin32Error());
                     return (int)transferred;
                 }
             }

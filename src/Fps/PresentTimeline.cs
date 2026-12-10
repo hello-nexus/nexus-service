@@ -23,6 +23,9 @@ internal sealed class PresentTimeline
 
     public int Count => _count;
 
+    /// <summary>The newest present's ticks, or 0 when empty.</summary>
+    public long Newest => _count == 0 ? 0 : At(_count - 1);
+
     public void Reset()
     {
         _next = 0;
@@ -49,8 +52,8 @@ internal sealed class PresentTimeline
             _count++;
     }
 
-    /// <summary>Copies the timestamps within <paramref name="windowTicks"/> of the newest into <paramref name="dest"/>, oldest first; returns how many.</summary>
-    public int CopyWindow(long windowTicks, long[] dest)
+    /// <summary>Copies the timestamps within <paramref name="windowTicks"/> of the newest into <paramref name="dest"/>, oldest first; returns how many. <paramref name="withAnchor"/> adds the present before the window, so the interval crossing the window start is measured too.</summary>
+    public int CopyWindow(long windowTicks, long[] dest, bool withAnchor = false)
     {
         if (_count == 0)
             return 0;
@@ -58,10 +61,39 @@ internal sealed class PresentTimeline
         var first = _count - 1;
         while (first > 0 && newest - At(first - 1) <= windowTicks)
             first--;
+        if (withAnchor && first > 0)
+            first--;
         var n = Math.Min(_count - first, dest.Length);
         var start = _count - n;
         for (var i = 0; i < n; i++)
             dest[i] = At(start + i);
+        return n;
+    }
+
+    /// <summary>
+    /// Copies the presents newer than <paramref name="afterTicks"/>, no older than <paramref name="minTicks"/> and no newer than
+    /// <paramref name="maxTicks"/>, oldest first, preceded by the present before the first of them so every copied present has
+    /// a frame time; returns how many, anchor included. A full <paramref name="dest"/> keeps the newest. The ceiling holds back
+    /// presents a late older one may still be inserted before, so a returned cursor never has an unseen present behind it.
+    /// </summary>
+    public int CopySince(long afterTicks, long minTicks, long maxTicks, Span<long> dest)
+    {
+        if (_count == 0 || dest.Length < 2)
+            return 0;
+        var end = _count;
+        while (end > 0 && At(end - 1) > maxTicks)
+            end--;
+        var floor = Math.Max(afterTicks + 1, minTicks);
+        var first = end;
+        while (first > 0 && At(first - 1) >= floor)
+            first--;
+        if (first == end)
+            return 0;
+        var anchor = Math.Max(0, first - 1);
+        anchor = Math.Max(anchor, end - dest.Length);
+        var n = end - anchor;
+        for (var i = 0; i < n; i++)
+            dest[i] = At(anchor + i);
         return n;
     }
 

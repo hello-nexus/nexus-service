@@ -95,15 +95,14 @@ public class SensorSeriesStoreTests : IDisposable
     [Fact]
     public void Prune_keeps_the_minute_tier_for_ninety_days_and_the_raw_tier_for_the_shorter_floor()
     {
-        using var store = new BinaryMetricsHistoryStore(_dir);
+        using var store = new BinaryMetricsHistoryStore(_dir, () => 7);
         var now = 1_800_000_000L;
-        // Offsets keep the three seconds on different raw-ring slots (the raw tier wraps every two days).
         var old = now - 100L * 86_400 - 3600;
         var mid = now - 60L * 86_400 - 7200;
         store.Append(new[] { Sample(old, ("a", 1)), Sample(mid, ("a", 2)), Sample(now, ("a", 3)) }, null);
 
-        // The sampler's hourly prune passes now minus the raw retention (7 days).
-        store.Append(Array.Empty<MetricSample>(), now - MetricsHistory.RetentionDays * 86_400L);
+        // The sampler's hourly prune passes now minus the raw retention.
+        store.Append(Array.Empty<MetricSample>(), now - 7 * 86_400L);
 
         Assert.Empty(store.QuerySensorSeriesDecimated(old - 60, old + 60, 60));
         Assert.Equal(2, store.QuerySensorSeriesDecimated(mid - 60, mid + 60, 60).Single().Avg);
@@ -119,7 +118,7 @@ public class SensorSeriesStoreTests : IDisposable
         store.Append(new[] { Sample(t0, ("../escape", 1)) }, null);
 
         Assert.Empty(store.QuerySensorSeriesDecimated(t0, t0, 1));
-        Assert.False(File.Exists(Path.Combine(_dir, "escape.ring")));
+        Assert.False(Directory.Exists(Path.Combine(_dir, "escape.ring.hist")));
     }
 
     [Fact]
@@ -192,10 +191,10 @@ public class SensorSeriesStoreTests : IDisposable
         reopened.PruneSensorSeries(new System.Collections.Generic.HashSet<string> { "keep" });
 
         Assert.Equal(new[] { "keep" }, reopened.QuerySensorSeriesDecimated(t0, t0, 1).Select(s => s.SeriesId).ToArray());
-        Assert.False(File.Exists(Path.Combine(dir, "dead.ring")));
-        Assert.False(File.Exists(Path.Combine(dir, "dead.min")));
+        Assert.False(Directory.Exists(Path.Combine(dir, "dead.ring.hist")));
+        Assert.False(Directory.Exists(Path.Combine(dir, "dead.min.hist")));
         Assert.False(File.Exists(Path.Combine(dir, "stray.min")));
-        Assert.True(File.Exists(Path.Combine(dir, "keep.ring")));
+        Assert.True(Directory.Exists(Path.Combine(dir, "keep.ring.hist")));
     }
 
     [Fact]

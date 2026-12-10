@@ -135,7 +135,8 @@ public sealed class DeckNexusAction
     /// <summary>
     /// rgbEffect | lightingBrightness | lightingPreset | fanProfile |
     /// coolingPreset | y70Power | y70Brightness | y70Rotation | toggleWindow |
-    /// lightingPowerToggle | lightingBrightnessStep | displayPreset | perfOverlayToggle.
+    /// lightingPowerToggle | lightingBrightnessStep | displayPreset | perfOverlayToggle |
+    /// perfOverlayNextPreset.
     /// Op ids are the stored wire contract; nexus-web labels rgbEffect
     /// "Lighting effect" and fanProfile "Cooling mode".
     /// </summary>

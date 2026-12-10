@@ -20,9 +20,8 @@ namespace Nexus.Service.Mcp.Tools;
 public sealed class GetTemperatureHistoryTool : IMcpTool
 {
     internal const int DefaultHours = 24;
-    // Mirrors GET /diagnostics/temperatures' own cap so this tool can never
-    // return a wider window than the REST route allows.
-    internal const int MaxHours = DiagnosticsHealthRoutes.MaxTemperatureHours;
+    // Mirrors GET /diagnostics/temperatures' own cap.
+    internal static int MaxHours => DiagnosticsHealthRoutes.MaxTemperatureHours;
 
     private readonly IMetricsHistoryStore _store;
     private readonly IScreenTimeStore _screenTime;

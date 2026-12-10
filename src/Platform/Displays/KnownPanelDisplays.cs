@@ -11,7 +11,7 @@ namespace Nexus.Service.Platform.Displays;
 /// <see cref="DefaultOrientation"/> is the orientation applied once when the
 /// model is first auto-promoted from a different one (null = leave as is).
 /// </summary>
-public sealed record KnownPanelDisplay(string Family, double Dpi, bool Touch, string? DefaultOrientation = null);
+public sealed record KnownPanelDisplay(string Family, double? Dpi, bool Touch, string? DefaultOrientation = null);
 
 /// <summary>
 /// Curated displays commonly promoted to Nexus panels, matched by the EDID
@@ -45,6 +45,26 @@ public static class KnownPanelDisplays
     private static readonly KnownPanelDisplay HyteY60 = new(
         HyteY60Family, 158, Touch: false, DefaultOrientation: Nexus.Service.Models.Displays.DisplayOrientations.PortraitFlipped);
 
+    public const string HorizonFamily = "horizon";
+
+    /// <summary>Orientation applied once when the Horizon panel is first promoted from landscape.</summary>
+    public const string HorizonDefaultOrientation = Nexus.Service.Models.Displays.DisplayOrientations.PortraitFlipped;
+
+    // Horizon: vertical touch bar. The EDID carries no physical size, so no dpi.
+    private static readonly KnownPanelDisplay Horizon = new(
+        HorizonFamily, null, Touch: true, DefaultOrientation: HorizonDefaultOrientation);
+
+    private const int HorizonNativeWidth = 1920;
+    private const int HorizonNativeHeight = 440;
+
+    private const string HorizonEdidManufacturer = "IPA";
+    private const string HorizonEdidModel = "0100";
+
+    // The EDID id is generic, so the native panel size must match too.
+    internal static bool IsHorizonResolution(int? width, int? height) =>
+        (width == HorizonNativeWidth && height == HorizonNativeHeight)
+        || (width == HorizonNativeHeight && height == HorizonNativeWidth);
+
     private const int Y60NativeWidth = 1920;
     private const int Y60NativeHeight = 515;
 
@@ -58,7 +78,8 @@ public static class KnownPanelDisplays
 
     /// <summary>True when this EDID identity is generic and only identifies a known display together with its resolution.</summary>
     public static bool NeedsResolutionGate(string? manufacturer, string? model) =>
-        EqualsIgnoreCase(manufacturer, "RTK") && EqualsIgnoreCase(model, "BC32");
+        (EqualsIgnoreCase(manufacturer, "RTK") && EqualsIgnoreCase(model, "BC32"))
+        || (EqualsIgnoreCase(manufacturer, HorizonEdidManufacturer) && EqualsIgnoreCase(model, HorizonEdidModel));
 
     public static KnownPanelDisplay? Match(string? manufacturer, string? model, string? name, int? width = null, int? height = null)
     {
@@ -68,6 +89,8 @@ public static class KnownPanelDisplays
         {
             return HyteY60;
         }
+        if (IsHorizonResolution(width, height) && EqualsIgnoreCase(manufacturer, HorizonEdidManufacturer) && EqualsIgnoreCase(model, HorizonEdidModel))
+            return Horizon;
         // Corsair EISA id "CRX", Xeneon Edge product code 0xED00.
         if (EqualsIgnoreCase(manufacturer, "CRX") && EqualsIgnoreCase(model, "ED00"))
             return XeneonEdge;

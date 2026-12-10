@@ -27,6 +27,27 @@ public static partial class DevicesRoutes
         return true;
     }
 
+    /// <summary>
+    /// Only a header the request sets must be listed: the stored one may be
+    /// unlisted for a while (OpenRGB still scanning), and sync must still turn
+    /// on then; the sizer refuses to resize an unlisted header.
+    /// </summary>
+    internal static string? ValidateSyncSource(string? sourcePatch, string? stored, Func<IEnumerable<LianLiArgbSourceDto>> listed)
+    {
+        if (string.IsNullOrEmpty(sourcePatch) || sourcePatch == stored)
+        {
+            return null;
+        }
+        foreach (var source in listed())
+        {
+            if (source.Id == sourcePatch)
+            {
+                return null;
+            }
+        }
+        return "ARGB sync source is not an addressable port";
+    }
+
     private static void MapLianLiTlEndpoints(WebApplication app)
     {
         // GET /devices/lianli-tl/state - connected flag, per-fan port/fanIndex/rpm/duty.
@@ -52,7 +73,7 @@ public static partial class DevicesRoutes
         });
 
         // GET /devices/lianli-tl/lighting - saved look plus the modes this controller renders.
-        app.MapGet("/devices/lianli-tl/lighting", (IConfigStore store) =>
+        app.MapGet("/devices/lianli-tl/lighting", (IConfigStore store, TlFanHub tlHub, Nexus.Service.Lighting.Zones.ZoneTopology topology) =>
         {
             var ls = store.Load().Devices.TlLighting;
             var catalog = Nexus.Service.Lighting.TlLightingModes.All;
@@ -72,12 +93,32 @@ public static partial class DevicesRoutes
                 Modes = modes,
                 MaxColors = Nexus.Service.Lighting.TlLightingModes.MaxColors,
                 ArgbSync = ls.ArgbSync,
+                ArgbSyncSource = ls.ArgbSyncSource,
+                ArgbSyncSources = ArgbHeaderSources(
+                    topology, "", Nexus.Service.Peripherals.LianLiTl.TlFanProtocol.LedsPerFan,
+                    Nexus.Service.Lighting.TlArgbSyncSizer.LongestPortFans(tlHub.Snapshot.PortFanCounts)),
             }, AppJsonContext.Default.LianLiTlLightingResponse);
         });
 
         // PUT /devices/lianli-tl/lighting - patch the look; the writer commits it.
-        app.MapPut("/devices/lianli-tl/lighting", (LianLiTlLightingRequest body, IConfigStore store, Nexus.Service.Sockets.MultiplexHub hub) =>
+        app.MapPut("/devices/lianli-tl/lighting", (
+            LianLiTlLightingRequest body,
+            IConfigStore store,
+            TlFanHub tlHub,
+            Nexus.Service.Lighting.Zones.ZoneTopology topology,
+            Nexus.Service.Lighting.TlArgbSyncSizer sizer,
+            Nexus.Service.Lifecycle.FeatureGates gates,
+            Nexus.Service.Sockets.MultiplexHub hub) =>
         {
+            if (ValidateSyncSource(
+                    body.ArgbSyncSource,
+                    store.Load().Devices.TlLighting.ArgbSyncSource,
+                    () => ArgbHeaderSources(
+                        topology, "", Nexus.Service.Peripherals.LianLiTl.TlFanProtocol.LedsPerFan,
+                        Nexus.Service.Lighting.TlArgbSyncSizer.LongestPortFans(tlHub.Snapshot.PortFanCounts))) is { } sourceError)
+            {
+                return Results.BadRequest(ApiResponse.Fail(sourceError));
+            }
             if (body.Mode is not null && Nexus.Service.Lighting.TlLightingModes.Find(body.Mode).Key != body.Mode)
             {
                 return Results.BadRequest(ApiResponse.Fail("unknown mode"));
@@ -123,9 +164,14 @@ public static partial class DevicesRoutes
                 if (body.Scope is not null) { ls.Scope = body.Scope; }
                 if (body.Colors is not null) { ls.Colors = new List<string>(body.Colors); }
                 if (body.ArgbSync is { } argbSync) { ls.ArgbSync = argbSync; }
+                if (body.ArgbSyncSource is not null) { ls.ArgbSyncSource = body.ArgbSyncSource.Length > 0 ? body.ArgbSyncSource : null; }
             });
+            if ((body.ArgbSync is not null || body.ArgbSyncSource is not null) && gates.Lighting)
+            {
+                sizer.Ensure();
+            }
             // The Lighting page card's device page reason follows ArgbSync.
-            if (body.ArgbSync is not null)
+            if (body.ArgbSync is not null || body.ArgbSyncSource is not null)
             {
                 Nexus.Service.Sockets.PanelTopics.BroadcastLighting(hub);
             }
@@ -145,6 +191,8 @@ public sealed class LianLiTlLightingResponse
     public LianLiTlModeDto[] Modes { get; set; } = Array.Empty<LianLiTlModeDto>();
     public int MaxColors { get; set; }
     public bool ArgbSync { get; set; }
+    public string? ArgbSyncSource { get; set; }
+    public LianLiArgbSourceDto[] ArgbSyncSources { get; set; } = Array.Empty<LianLiArgbSourceDto>();
 }
 
 public sealed class LianLiTlModeDto
@@ -162,6 +210,7 @@ public sealed class LianLiTlLightingRequest
     public string? Scope { get; set; }
     public string[]? Colors { get; set; }
     public bool? ArgbSync { get; set; }
+    public string? ArgbSyncSource { get; set; }
 }
 
 public sealed class LianLiTlStateResponse

@@ -179,7 +179,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
         var previousContext = TrySetPerMonitorAwareV2();
         try
         {
-            var monitorsById = new Dictionary<IntPtr, (string Id, string Manufacturer, string Model, string MonitorInterfacePath)>();
+            var monitorsById = new Dictionary<IntPtr, (string Id, string Manufacturer, string Model, string MonitorInterfacePath, int Width, int Height)>();
             bool Cb(IntPtr hMonitor, IntPtr _, IntPtr __, IntPtr ___)
             {
                 try
@@ -187,7 +187,8 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                     var info = new MONITORINFOEX { cbSize = (uint)Marshal.SizeOf<MONITORINFOEX>() };
                     if (!GetMonitorInfoW(hMonitor, ref info)) return true;
                     var (id, _, manufacturer, model, _) = WindowsDisplayIdentity.ResolveIdentity(info.szDevice);
-                    monitorsById[hMonitor] = (id, manufacturer, model, WindowsDisplayIdentity.ReadMonitorInterfacePath(info.szDevice));
+                    monitorsById[hMonitor] = (id, manufacturer, model, WindowsDisplayIdentity.ReadMonitorInterfacePath(info.szDevice),
+                        info.rcMonitor.Right - info.rcMonitor.Left, info.rcMonitor.Bottom - info.rcMonitor.Top);
                 }
                 catch (Exception ex)
                 {
@@ -198,7 +199,7 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, Cb, IntPtr.Zero);
 
             var snapshot = new TouchMapSnapshot { TouchInputEnabled = ReadTouchInputEnabled() };
-            foreach (var (id, manufacturer, model, monitorInterfacePath) in monitorsById.Values)
+            foreach (var (id, manufacturer, model, monitorInterfacePath, pixelWidth, pixelHeight) in monitorsById.Values)
             {
                 // A non-interface DeviceID (older driver, no EDD_GET_DEVICE_INTERFACE_NAME
                 // support) cannot be written to Digimon; drop the display from
@@ -210,6 +211,8 @@ public sealed class WindowsDisplayTopologyProvider : IDisplayTopologyProvider
                     MonitorInterfacePath = monitorInterfacePath,
                     Manufacturer = manufacturer,
                     Model = model,
+                    Width = pixelWidth,
+                    Height = pixelHeight,
                 });
             }
 

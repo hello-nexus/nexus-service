@@ -17,7 +17,7 @@ public sealed class QuerySensorHistoryTool : IMcpTool
 {
     internal const int DefaultMaxPoints = 200;
     internal const int MaxAllowedPoints = 2000;
-    private const int MaxAllowedMinutes = MetricsHistory.RetentionDays * 24 * 60;
+    private static int MaxAllowedMinutes => MetricsHistory.RetentionDays * 24 * 60;
 
     private readonly MonitoringSensorHistoryReader _reader;
     private readonly ISensorProvider _sensors;

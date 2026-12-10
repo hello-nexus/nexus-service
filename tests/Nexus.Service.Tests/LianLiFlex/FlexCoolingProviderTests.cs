@@ -77,4 +77,82 @@ public class FlexCoolingProviderTests
         hub.Tick();
         Assert.Empty(tx.Of(FlexProtocol.CmdSetPwm));
     }
+
+    [Fact]
+    public void Stop_hand_back_returns_a_driven_unit_to_the_header_while_its_pwm_line_is_present()
+    {
+        var (provider, hub, tx, clock) = Create();
+        provider.SetFanSpeed("lianli-flex:6D1007F517E1:port0", 60);
+        clock.Now += 1000;
+        hub.Tick();
+        var before = tx.Of(FlexProtocol.CmdSetPwm).Count();
+
+        provider.HandBackForShutdown(System.TimeSpan.FromSeconds(1));
+
+        var sent = tx.Of(FlexProtocol.CmdSetPwm).ToList();
+        Assert.Equal(before + 1, sent.Count);
+        Assert.Equal(FlexProtocol.BuildFollowMotherboard(), sent.Last());
+    }
+
+    [Fact]
+    public void Stop_hand_back_gives_a_driven_unit_with_no_header_signal_the_safe_duty()
+    {
+        var (provider, hub, tx, clock) = Create();
+        provider.SetFanSpeed("lianli-flex:6D1007F517E1:port0", 20);
+        clock.Now += 1000;
+        hub.Tick();
+        tx.Info[29] = (byte)(tx.Info[29] & 0x0F);
+        clock.Now += 10_000;
+        hub.Tick();
+        var family = hub.Units.Single().Family;
+
+        provider.HandBackForShutdown(System.TimeSpan.FromSeconds(1));
+
+        Assert.Equal(
+            FlexProtocol.BuildSetPwm(FlexProtocol.EncodeDuty(family, ShutdownHandBack.SafeFanDuty), 4),
+            tx.Of(FlexProtocol.CmdSetPwm).Last());
+    }
+
+    [Fact]
+    public void Stop_hand_back_writes_nothing_to_a_unit_nexus_never_drove()
+    {
+        var (provider, hub, tx, clock) = Create();
+        clock.Now += 1000;
+        hub.Tick();
+
+        provider.HandBackForShutdown(System.TimeSpan.FromSeconds(1));
+
+        Assert.Empty(tx.Of(FlexProtocol.CmdSetPwm));
+    }
+
+    [Fact]
+    public void Stop_hand_back_does_not_resend_a_follow_frame_already_applied()
+    {
+        var (provider, hub, tx, clock) = Create();
+        provider.SetFanSpeed("lianli-flex:6D1007F517E1:port0", 60);
+        clock.Now += 1000;
+        hub.Tick();
+        provider.ReleaseFan("lianli-flex:6D1007F517E1:port0");
+        clock.Now += 1000;
+        hub.Tick();
+        var before = tx.Of(FlexProtocol.CmdSetPwm).Count();
+
+        provider.HandBackForShutdown(System.TimeSpan.FromSeconds(1));
+
+        Assert.Equal(before, tx.Of(FlexProtocol.CmdSetPwm).Count());
+    }
+
+    [Fact]
+    public void Stop_hand_back_counts_a_duty_wanted_but_not_yet_applied_as_driven()
+    {
+        var (provider, hub, tx, clock) = Create();
+        clock.Now += 1000;
+        hub.Tick();
+        // Wanted, never sent: what a receiver that rebooted its screen or a reopened link holds.
+        provider.SetFanSpeed("lianli-flex:6D1007F517E1:port0", 60);
+
+        provider.HandBackForShutdown(System.TimeSpan.FromSeconds(1));
+
+        Assert.Equal(FlexProtocol.BuildFollowMotherboard(), tx.Of(FlexProtocol.CmdSetPwm).Single());
+    }
 }

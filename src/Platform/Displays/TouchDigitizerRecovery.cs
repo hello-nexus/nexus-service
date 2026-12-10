@@ -41,12 +41,42 @@ public static class TouchDigitizerRecoveryGate
     private const int ProblemNone = 0;
     private const int ProblemFailedStart = 10;
 
+    /// <summary>
+    /// The decision outcome judged over everything except the Horizon panel, so a healthy
+    /// Horizon cannot mask a missing Y70 digitizer. The snapshot is returned unchanged
+    /// (and the given outcome kept) when it carries no Horizon display or digitizer.
+    /// </summary>
+    private static TouchMappingOutcome OutcomeWithoutHorizon(TouchMapSnapshot snapshot, TouchMappingOutcome outcome)
+    {
+        var scoped = new TouchMapSnapshot
+        {
+            PointerQueryOk = snapshot.PointerQueryOk,
+            TouchInputEnabled = snapshot.TouchInputEnabled,
+            UnnamedTouchPointers = snapshot.UnnamedTouchPointers,
+        };
+        var dropped = false;
+        foreach (var display in snapshot.Displays)
+        {
+            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
+            if (entry?.Family == KnownPanelDisplays.HorizonFamily) { dropped = true; continue; }
+            scoped.Displays.Add(display);
+        }
+        var horizon = TouchPanelCatalog.ForFamily(KnownPanelDisplays.HorizonFamily);
+        foreach (var digitizer in snapshot.Digitizers)
+        {
+            if (horizon is not null && TouchPanelCatalog.MatchesDigitizer(horizon, digitizer.InterfacePath)) { dropped = true; continue; }
+            scoped.Digitizers.Add(digitizer);
+        }
+        return dropped ? TouchMappingDecision.Decide(scoped).Outcome : outcome;
+    }
+
     public static (DigitizerHealth Health, string? HidPath) Assess(
         TouchMapSnapshot snapshot,
         TouchMappingOutcome outcome,
         Func<int, int, IReadOnlyList<HidDeviceInfo>> findHid,
         Func<string, int?> readProblemCode)
     {
+        outcome = OutcomeWithoutHorizon(snapshot, outcome);
         if (outcome is TouchMappingOutcome.AlreadyCorrect or TouchMappingOutcome.NeedsRepair)
             return (DigitizerHealth.Healthy, null);
         if (outcome != TouchMappingOutcome.NoDigitizer) return (DigitizerHealth.Unknown, null);
@@ -57,11 +87,13 @@ public static class TouchDigitizerRecoveryGate
         TouchPanelCatalogEntry? y70 = null;
         foreach (var display in snapshot.Displays)
         {
-            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath);
+            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
             if (entry is null) continue;
             // A companion-scoped panel (VID/PID shared with the Y70) makes the
             // HID collection ambiguous: leave every such box alone.
             if (entry.IsCompanionScoped) return (DigitizerHealth.Unknown, null);
+            // Only the Y70 digitizer has a vetted restart; any other catalog panel is left alone.
+            if (entry.Family != "y70") continue;
             y70 = entry;
         }
         if (y70 is null) return (DigitizerHealth.Unknown, null);

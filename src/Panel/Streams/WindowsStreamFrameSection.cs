@@ -34,10 +34,10 @@ internal sealed unsafe partial class WindowsStreamFrameSection : IDisposable
     public string Name { get; }
 
     /// <summary>
-    /// SID of the user the overlay runs as: the console session's user when this process is
-    /// SYSTEM, otherwise the process user. Null when nobody can be resolved.
+    /// SID of the user the overlay runs as: the user of <paramref name="overlaySession"/> (the console
+    /// session when unknown) when this process is SYSTEM, otherwise the process user. Null when nobody can be resolved.
     /// </summary>
-    public static string? ResolveOverlayUserSid()
+    public static string? ResolveOverlayUserSid(int? overlaySession = null)
     {
         try
         {
@@ -46,7 +46,7 @@ internal sealed unsafe partial class WindowsStreamFrameSection : IDisposable
             {
                 return self.User?.Value;
             }
-            var session = WTSGetActiveConsoleSessionId();
+            var session = overlaySession is >= 0 ? (uint)overlaySession.Value : WTSGetActiveConsoleSessionId();
             if (session == 0xFFFFFFFF || !WTSQueryUserToken(session, out var raw) || raw == 0)
             {
                 return null;

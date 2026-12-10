@@ -18,13 +18,14 @@ public sealed class FocusModeEffects : IHostedService
     private readonly IY70Provider _y70;
     private readonly PanelKioskLauncher _kiosk;
     private readonly StreamedPanelCoordinator? _streams;
+    private readonly Action? _wakeOverlay;
 
     private bool _panelsOffApplied;
 
     public FocusModeEffects(
         FocusModeState state, IConfigStore config, MultiplexHub hub,
         IY70Provider y70, PanelKioskLauncher kiosk,
-        StreamedPanelCoordinator? streams = null)
+        StreamedPanelCoordinator? streams = null, Action? wakeOverlay = null)
     {
         _state = state;
         _config = config;
@@ -32,6 +33,7 @@ public sealed class FocusModeEffects : IHostedService
         _y70 = y70;
         _kiosk = kiosk;
         _streams = streams;
+        _wakeOverlay = wakeOverlay;
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -92,6 +94,11 @@ public sealed class FocusModeEffects : IHostedService
 
         try { _y70.SetGameModeScreenOff(off); }
         catch (Exception ex) { ServiceLog.Warn($"[focus] y70 screen power failed: {ex.Message}"); }
+
+        // The screen-off flag is in memory only, so no settings change tells the overlay; without this
+        // the kiosk stays hidden up to a poll interval after focus mode ends.
+        try { _wakeOverlay?.Invoke(); }
+        catch { }
     }
 
     private bool LoadPanelAutoLaunch()

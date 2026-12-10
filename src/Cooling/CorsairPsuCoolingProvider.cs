@@ -120,6 +120,26 @@ public sealed class CorsairPsuCoolingProvider : IFanControlProvider, ICoolingPro
 
     public void ReleaseAll() => RestoreHardware("release all");
 
+    // A busy PSU bus makes the ordinary release give up after its short wait and leave it to a retry that no
+    // longer runs at stop, so this waits out the whole budget for the bus instead.
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        _restoreWanted = true;
+        if (!Monitor.TryEnter(CorsairPsuBus.Gate, budget))
+        {
+            ServiceLog.Warn("[corsair-psu] hardware mode restore at stop gave up waiting on the PSU bus");
+            return;
+        }
+        try
+        {
+            TryRestoreHardware("shutdown");
+        }
+        finally
+        {
+            ExitGate();
+        }
+    }
+
     // The mode and the session may not survive sleep. Stays recorded as software so a release still restores hardware mode.
     public void RetakeControlAfterResume()
     {

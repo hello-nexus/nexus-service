@@ -4,6 +4,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Nexus.Service.Lighting.Engine.Effects;
+using Nexus.Service.Platform;
 
 namespace Nexus.Service.Lighting.Engine;
 
@@ -29,6 +30,7 @@ public sealed partial class LightingEngine : IDisposable
     private readonly object _lock = new();
     private CancellationTokenSource? _cts;
     private Task? _loopTask;
+    private int _loopGeneration;
     private volatile IEffect? _currentEffect;
     private volatile DeviceFrame[] _devices = Array.Empty<DeviceFrame>();
     private volatile bool _paused;
@@ -688,15 +690,41 @@ public sealed partial class LightingEngine : IDisposable
                 }
             }
             catch { }
-            if (_loopTask is null || _loopTask.IsCompleted)
+            // A loop whose token Stop cancelled is on its way out and does not count: it will not render the
+            // effect just stored, so this call owns starting the next one.
+            var ownsLiveLoop = _loopTask is not null && !_loopTask.IsCompleted
+                && _cts is not null && !_cts.IsCancellationRequested;
+            if (!ownsLiveLoop)
             {
-                _cts?.Dispose();
+                var previous = _loopTask;
+                var previousCts = _cts;
+                var previousRunning = previous is not null && !previous.IsCompleted;
+                // The outgoing loop may still be inside its last tick and holds its token, so the source is disposed once that loop has finished.
+                if (!previousRunning)
+                {
+                    previousCts?.Dispose();
+                }
+                else
+                {
+                    previous!.ContinueWith(_ => previousCts?.Dispose(), TaskScheduler.Default);
+                }
                 _cts = new CancellationTokenSource();
                 _stopped = false;
                 var token = _cts.Token;
+                var generation = ++_loopGeneration;
+                var startedBehind = previousRunning;
                 // Dedicated thread: on Windows the loop blocks on its high-resolution timer instead of awaiting.
+                // A new loop waits for the previous one on that same thread, before it starts, because both share the canvas and the pin state.
                 _loopTask = Task.Factory.StartNew(
-                    () => RunLoopAsync(token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+                    () =>
+                    {
+                        if (startedBehind)
+                        {
+                            try { previous!.Wait(); } catch { }
+                        }
+                        return RunLoopAsync(token, generation);
+                    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap();
+                ServiceLog.Info($"[lighting-engine] SetEffect {effect.Name}: started loop {generation}{(startedBehind ? " behind a loop still exiting" : string.Empty)}");
             }
         }
         // Handler may start/stop an audio-capture subprocess; must not run under the engine lock.
@@ -792,6 +820,7 @@ public sealed partial class LightingEngine : IDisposable
         lock (_lock)
         {
             var old = _currentEffect;
+            ServiceLog.Info($"[lighting-engine] Stop: loop {_loopGeneration} {(_loopTask is not null && !_loopTask.IsCompleted ? "live" : "not running")}, effect {old?.Name ?? "none"}");
             _currentEffect = null;
             _paused = false;
             _frozen = false;
@@ -816,7 +845,7 @@ public sealed partial class LightingEngine : IDisposable
                 dev.Clear();
             }
 
-            // Stopped before the final black frame so the dashboard feed drops frames that arrive after it; that one frame is marked final and still reports. A tick racing this on the shared frame buffer is not excluded.
+            // Stopped before the final black frame so the dashboard feed drops frames that arrive after it; that one frame is marked final and still reports. The broadcast gate keeps a tick that is still publishing from interleaving with it.
             _stopped = true;
             try
             { SerializeAndBroadcast(final: true); }
@@ -827,8 +856,29 @@ public sealed partial class LightingEngine : IDisposable
         OnEffectChanged?.Invoke();
     }
 
-    private async Task RunLoopAsync(CancellationToken ct)
+    private const long TickFaultLogIntervalMs = 10_000;
+    private long _tickFaultLoggedAtMs = long.MinValue;
+    private int _tickFaultsSuppressed;
+
+    // A failing tick repeats at frame rate: the full exception goes out once per interval, the rest are counted. Loop thread only.
+    private void LogTickFault(IEffect effect, Exception ex)
     {
+        var now = Environment.TickCount64;
+        if (_tickFaultLoggedAtMs != long.MinValue && now - _tickFaultLoggedAtMs < TickFaultLogIntervalMs)
+        {
+            _tickFaultsSuppressed++;
+            return;
+        }
+        var suppressed = _tickFaultsSuppressed;
+        _tickFaultsSuppressed = 0;
+        _tickFaultLoggedAtMs = now;
+        Console.Error.WriteLine($"[lighting-engine] {effect.Name} threw ({suppressed} similar suppressed since the last report): {ex}");
+    }
+
+    private async Task RunLoopAsync(CancellationToken ct, int generation)
+    {
+        ServiceLog.Info($"[lighting-engine] loop {generation} started: {_currentEffect?.Name ?? "no effect"}");
+        var exitReason = "completed";
         // Windows paces on the high-resolution ticker; elsewhere PeriodicTimer
         // allocates once per loop vs Task.Delay allocating a fresh Task every
         // frame. Period is reloaded each tick so live FrameIntervalMs changes
@@ -1033,7 +1083,7 @@ public sealed partial class LightingEngine : IDisposable
                         ServiceAheadRequests(effect, aheadDevices);
                     }
                 }
-                catch (Exception ex) { Console.Error.WriteLine($"[lighting-engine] {effect.Name} threw: {ex.Message}"); }
+                catch (Exception ex) { LogTickFault(effect, ex); }
 
                 var nextPeriodMs = Math.Max(1, FrameIntervalMs);
                 if (nextPeriodMs != periodMs)
@@ -1058,9 +1108,16 @@ public sealed partial class LightingEngine : IDisposable
                 }
                 catch (OperationCanceledException) { break; }
             }
+            exitReason = ct.IsCancellationRequested ? "cancelled" : "completed";
+        }
+        catch
+        {
+            exitReason = "faulted";
+            throw;
         }
         finally
         {
+            ServiceLog.Info($"[lighting-engine] loop {generation} exited: {exitReason}");
             DisposePinRenders();
             DisposeAssignState();
             _canvas.Clear();
@@ -2431,7 +2488,19 @@ public sealed partial class LightingEngine : IDisposable
         }
     }
 
-    private void SerializeAndBroadcast(bool final = false)
+    // Stop() publishes its final frame from the caller's thread while a tick may still be mid-publish; the frame
+    // buffer and the OnFrame writers' per-frame scratch collections are single-threaded.
+    private readonly object _broadcastGate = new();
+
+    internal void SerializeAndBroadcast(bool final = false)
+    {
+        lock (_broadcastGate)
+        {
+            SerializeAndBroadcastLocked(final);
+        }
+    }
+
+    private void SerializeAndBroadcastLocked(bool final)
     {
         var devices = _devices;
         var canvasBytes = _canvas.ByteCount;

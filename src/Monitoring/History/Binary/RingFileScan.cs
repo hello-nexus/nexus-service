@@ -21,9 +21,12 @@ namespace Nexus.Service.Monitoring.History.Binary;
 /// </summary>
 internal static class RingFileScan
 {
-    public static List<(long Key, byte[] Body)> Enumerate(RingFile ring, long fromKey, long toKey)
+    public static List<(long Key, ArraySegment<byte> Body)> Enumerate(ISlotFile ring, long fromKey, long toKey) =>
+        ring.Enumerate(fromKey, toKey);
+
+    internal static List<(long Key, ArraySegment<byte> Body)> EnumerateRing(RingFile ring, long fromKey, long toKey)
     {
-        var result = new List<(long Key, byte[] Body)>();
+        var result = new List<(long Key, ArraySegment<byte> Body)>();
         if (toKey < fromKey)
         {
             return result;
@@ -36,7 +39,7 @@ internal static class RingFileScan
             {
                 if (ring.TryReadSlotAtIndex(index, scratch, out var key) && key >= fromKey && key <= toKey)
                 {
-                    result.Add((key, (byte[])scratch.Clone()));
+                    result.Add((key, new ArraySegment<byte>((byte[])scratch.Clone())));
                 }
             }
             result.Sort((a, b) => a.Key.CompareTo(b.Key));
@@ -47,7 +50,7 @@ internal static class RingFileScan
             {
                 if (ring.TryReadSlot(key, scratch))
                 {
-                    result.Add((key, (byte[])scratch.Clone()));
+                    result.Add((key, new ArraySegment<byte>((byte[])scratch.Clone())));
                 }
             }
         }

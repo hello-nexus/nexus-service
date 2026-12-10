@@ -187,6 +187,41 @@ public class TlFanHubLifecycleTests
         Assert.Contains(addrP0F0, addresses);
         Assert.Contains(addrP1F2, addresses);
     }
+
+    [Fact]
+    public void Cooling_provider_shutdown_hand_back_writes_the_safe_duty_to_fans_that_were_driven()
+    {
+        var fake = new TlDeviceFake(BuildHandshakeReply((port: 1, fanIdx: 0, rpm: 1200), (port: 1, fanIdx: 1, rpm: 1200)));
+        using var hub = new TlFanHub();
+        hub.Attach(fake);
+        Assert.True(hub.DiscoverFans());
+        var provider = new Nexus.Service.Cooling.LianLiTlCoolingProvider(hub);
+        var driven = provider.GetFanChannels()[0];
+        provider.SetFanSpeed(driven.Id, 20);
+        provider.ReleaseAll();
+        fake.Writes.Clear();
+        var snap = hub.Snapshot;
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        var expected = TlFanProtocol.EncodeSetFanSpeed(snap.Port[0], snap.FanIndex[0], Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty);
+        Assert.Equal(expected, Assert.Single(fake.Writes));
+    }
+
+    [Fact]
+    public void Cooling_provider_shutdown_hand_back_writes_nothing_when_no_fan_was_driven()
+    {
+        var fake = new TlDeviceFake(BuildHandshakeReply((port: 1, fanIdx: 0, rpm: 1200)));
+        using var hub = new TlFanHub();
+        hub.Attach(fake);
+        Assert.True(hub.DiscoverFans());
+        var provider = new Nexus.Service.Cooling.LianLiTlCoolingProvider(hub);
+        fake.Writes.Clear();
+
+        provider.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(fake.Writes);
+    }
 }
 
 public class TlLightingFrameWriterArgbSyncTests

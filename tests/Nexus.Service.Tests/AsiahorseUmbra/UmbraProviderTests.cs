@@ -298,4 +298,30 @@ public class UmbraProviderTests
         Assert.Empty(_fake.Writes);
         Assert.Equal(FanModes.Auto, cooling.GetFanChannels().Single().Mode);
     }
+
+    [Fact]
+    public void HandBackForShutdown_returns_a_driven_controller_to_the_motherboard_header()
+    {
+        Connect();
+        var cooling = new AsiahorseUmbraCoolingProvider(_hub, _store);
+        cooling.SetFanSpeed("asiahorse-umbra:fan", 20);
+        cooling.ReleaseAll();
+        _fake.Writes.Clear();
+
+        cooling.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Equal(new byte[] { 0x08, 0x00 }, _fake.Writes.Single()[4..6]);
+    }
+
+    [Fact]
+    public void HandBackForShutdown_writes_nothing_when_no_duty_was_ever_sent()
+    {
+        Connect();
+        var cooling = new AsiahorseUmbraCoolingProvider(_hub, _store);
+        _fake.Writes.Clear();
+
+        cooling.HandBackForShutdown(TimeSpan.FromSeconds(1));
+
+        Assert.Empty(_fake.Writes);
+    }
 }

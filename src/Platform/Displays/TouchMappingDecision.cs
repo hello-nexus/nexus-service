@@ -68,7 +68,7 @@ public static class TouchMappingDecision
 
         foreach (var display in snapshot.Displays)
         {
-            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath);
+            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
             if (entry is null) continue;
             matchedPanel = true;
 
@@ -211,6 +211,6 @@ public static class TouchMappingDecision
     /// re-parsing MonitorInterfacePath.
     /// </summary>
     private static bool IsTouchExpected(TouchMapDisplayInfo display) =>
-        TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath) is not null
-        || KnownPanelDisplays.Match(display.Manufacturer, display.Model, name: null)?.Touch == true;
+        TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height) is not null
+        || KnownPanelDisplays.Match(display.Manufacturer, display.Model, name: null, display.Width, display.Height)?.Touch == true;
 }

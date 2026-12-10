@@ -75,6 +75,77 @@ public class Aw5PanelWorkerTests
     }
 
     [Fact]
+    public async Task Gating_off_a_driven_levelplay_stops_every_write()
+    {
+        // Off means silence: the display turns off a moment after writes stop, so
+        // any report while gated off (keep-alive, rescan, reopen) would hold it on.
+        var hid = new FakeHid(Panel());
+        var w = Build(hid, out _, out var gate);
+        await w.TickAsync(CancellationToken.None);
+        var opensBefore = hid.Opens.Count;
+        var findsBefore = hid.Finds;
+        var featuresBefore = hid.Device("lp")!.Features.Count;
+
+        gate.SetEnabled(Aw5Handler.HandlerId, false);
+        for (var i = 0; i < 12; i++) await w.TickAsync(CancellationToken.None);
+
+        Assert.Equal(featuresBefore, hid.Opened("lp").Sum(d => d.Features.Count));
+        Assert.Empty(hid.Opened("lp").SelectMany(d => d.Writes));
+        Assert.Equal(opensBefore, hid.Opens.Count);
+        Assert.Equal(findsBefore, hid.Finds);
+        Assert.Equal(1, hid.Closes);
+    }
+
+    [Fact]
+    public async Task Gating_back_on_resumes_levelplay_frames_on_the_next_tick()
+    {
+        var hid = new FakeHid(Panel());
+        var w = Build(hid, out _, out var gate);
+        await w.TickAsync(CancellationToken.None);
+        gate.SetEnabled(Aw5Handler.HandlerId, false);
+        for (var i = 0; i < 3; i++) await w.TickAsync(CancellationToken.None);
+
+        gate.SetEnabled(Aw5Handler.HandlerId, true);
+        await w.TickAsync(CancellationToken.None);
+
+        Assert.Equal(Aw5Protocol.LevelplaySubFrameCount, hid.Opened("lp").Last().Features.Count);
+    }
+
+    [Fact]
+    public async Task Gated_off_levelplay_stays_unwritten_across_suspend_and_resume()
+    {
+        var hid = new FakeHid(Panel());
+        var w = Build(hid, out _, out var gate);
+        await w.TickAsync(CancellationToken.None);
+        gate.SetEnabled(Aw5Handler.HandlerId, false);
+        await w.TickAsync(CancellationToken.None);
+        var opensBefore = hid.Opens.Count;
+
+        w.OnHostSuspending();
+        await w.TickAsync(CancellationToken.None);
+        w.OnHostResumed(settleMs: 0);
+        for (var i = 0; i < 6; i++) await w.TickAsync(CancellationToken.None);
+
+        Assert.Equal(opensBefore, hid.Opens.Count);
+        Assert.Empty(hid.Opened("lp").SelectMany(d => d.Writes));
+    }
+
+    [Fact]
+    public async Task Gating_off_blanks_a_coolermaster_once_and_then_leaves_it_alone()
+    {
+        var hid = new FakeHid(CoolerMaster());
+        var w = Build(hid, out _, out var gate);
+        await w.TickAsync(CancellationToken.None);
+
+        gate.SetEnabled(Aw5Handler.HandlerId, false);
+        for (var i = 0; i < 3; i++) await w.TickAsync(CancellationToken.None);
+
+        var writes = hid.Opened("cm").SelectMany(d => d.Writes).ToList();
+        Assert.Equal(2, writes.Count);
+        Assert.Equal(Aw5Protocol.BuildCoolerMasterBlankFrame(), writes[1]);
+    }
+
+    [Fact]
     public async Task Suspending_stops_frames_and_drops_the_handles()
     {
         // A frame landing during the host's USB teardown wedges the panel; see the
@@ -170,10 +241,18 @@ public class Aw5PanelWorkerTests
         Assert.True(hid.Device("lp")!.Features.Count > 0, "the returning panel is written at once, not after the stale backoff");
     }
 
+    private static HidDeviceInfo CoolerMaster() => new()
+    {
+        VendorId = Vid, ProductId = 0x0407, OutputReportByteLength = 64, Path = "cm",
+    };
+
     private static Aw5PanelWorker Build(FakeHid hid, out InMemoryConfigStore store, bool gateOff = false)
+        => Build(hid, out store, out _, gateOff);
+
+    private static Aw5PanelWorker Build(FakeHid hid, out InMemoryConfigStore store, out DeviceControlGate gate, bool gateOff = false)
     {
         store = new InMemoryConfigStore();
-        var gate = new DeviceControlGate(store);
+        gate = new DeviceControlGate(store);
         if (gateOff) gate.SetEnabled(Aw5Handler.HandlerId, false);
         return new Aw5PanelWorker(new Aw5Hub(hid), new Aw5SensorReader(new FakeSensors()),
             gate);
@@ -218,6 +297,9 @@ public class Aw5PanelWorkerTests
         public int Closes { get; private set; }
         public List<string> Opens { get; } = new();
         public FakeDevice? Device(string path) => _devices.TryGetValue(path, out var d) ? d : null;
+        /// <summary>Every handle opened on the path, oldest first.</summary>
+        public IEnumerable<FakeDevice> Opened(string path) => _all.Where(d => d.Path == path);
+        private readonly List<FakeDevice> _all = new();
 
         public IReadOnlyList<HidDeviceInfo> Find(int vendorId, int productId)
         {
@@ -231,6 +313,7 @@ public class Aw5PanelWorkerTests
             Opens.Add(path);
             var d = new FakeDevice(path, this);
             _devices[path] = d;
+            _all.Add(d);
             return d;
         }
 
@@ -241,13 +324,18 @@ public class Aw5PanelWorkerTests
             private readonly FakeHid _owner;
             public FakeDevice(string path, FakeHid owner) { Path = path; _owner = owner; }
             public List<byte[]> Features { get; } = new();
+            public List<byte[]> Writes { get; } = new();
             public int VendorId => Vid;
             public int ProductId => 0x0406;
             public string Path { get; }
             public string? Serial => null;
             public int UsagePage => 0xFF01;
             public int Usage => 1;
-            public bool Write(ReadOnlySpan<byte> r) => true;
+            public bool Write(ReadOnlySpan<byte> r)
+            {
+                Writes.Add(r.ToArray());
+                return true;
+            }
             public bool SetFeature(ReadOnlySpan<byte> r)
             {
                 if (!_owner.SetFeatureResult) return false;

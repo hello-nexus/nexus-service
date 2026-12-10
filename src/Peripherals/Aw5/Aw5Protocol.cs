@@ -46,8 +46,8 @@ public static class Aw5Protocol
     public const int LevelplaySubFrameCount = 5;
 
     /// <summary>
-    /// Vendor cycle period. The panel reverts to its standalone reading a few seconds
-    /// after frames stop, so this doubles as the keep-alive rate.
+    /// Vendor cycle period. The panel's display turns off a moment after frames stop
+    /// (per the vendor app), so this doubles as the keep-alive rate.
     /// </summary>
     public const int LevelplayCycleMs = 1050;
 

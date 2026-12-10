@@ -23,9 +23,9 @@ public static class ProfileRoutes
     /// Switches the active profile and tells every open view. A switch swaps the entire prefs block,
     /// so everyone refetches via the broadcasts. The switch route and the app action share this.
     /// </summary>
-    public static void SwitchAndAnnounce(ProfileManager pm, MultiplexHub hub, string id)
+    public static void SwitchAndAnnounce(ProfileManager pm, MultiplexHub hub, string id, string source = "unspecified")
     {
-        pm.SwitchProfile(id);
+        pm.SwitchProfile(id, source);
         PanelTopics.BroadcastPrefs(hub);
         PanelTopics.BroadcastLighting(hub);
         PanelTopics.BroadcastCooling(hub);
@@ -168,7 +168,7 @@ public static class ProfileRoutes
                         AppJsonContext.Default.ProfileAssignedToOtherResponse,
                         statusCode: StatusCodes.Status403Forbidden);
                 }
-                SwitchAndAnnounce(pm, hub, id);
+                SwitchAndAnnounce(pm, hub, id, "route");
                 var s = store.Load();
                 var prefs = new Preferences
                 {
@@ -655,6 +655,8 @@ public static class ProfileRoutes
                         s.Monitoring.SmartPollDefaultSeconds = SmartPollPolicy.ClampSeconds(monitoring.SmartPollDefaultSeconds.Value);
                     if (monitoring.SmartPollPerDrive.HasValue) s.Monitoring.SmartPollPerDrive = monitoring.SmartPollPerDrive.Value;
                     if (monitoring.LiveDriveActivity.HasValue) s.Monitoring.LiveDriveActivity = monitoring.LiveDriveActivity.Value;
+                    if (monitoring.HistoryRetentionDays.HasValue)
+                        s.Monitoring.HistoryRetentionDays = Nexus.Service.Monitoring.History.MetricsHistory.NormalizeRetentionDays(monitoring.HistoryRetentionDays.Value);
                 }
                 if (body.Cooling is { } cooling)
                 {
