@@ -14,7 +14,7 @@ using Nexus.Service.Serialization;
 namespace Nexus.Service.Wingman;
 
 /// <summary>
-/// Wingman Cloud: the model runs behind nexus-api's metered route, on the
+/// Wingman Pro: the model runs behind nexus-api's metered route, on the
 /// signed-in account's subscription. The tool loop runs here, so every tool
 /// call goes through the <see cref="McpToolRegistry"/> and consent and audit
 /// apply as they do for the local provider. The cloud picks the model and its
@@ -25,7 +25,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
     public const string ProviderId = "nexus-cloud";
     public const string ModelId = "auto";
 
-    /// <summary>The plan feature that grants Wingman Cloud, as listed in the account's billing summary.</summary>
+    /// <summary>The plan feature that grants Wingman Pro, as listed in the account's billing summary.</summary>
     public const string EntitlementFeature = "wingman_cloud";
     public const string FeatureChat = "wingman.chat";
     public const string FeatureWidget = "wingman.widget";
@@ -73,7 +73,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
     }
 
     public string Id => ProviderId;
-    public string Label => "Wingman Cloud";
+    public string Label => "Wingman Pro";
     public bool SupportsAuthoring => true;
     public string DefaultModel => ModelId;
     public IReadOnlyList<WingmanModelDto> Models { get; } = new[] { new WingmanModelDto { Id = ModelId, Label = "Automatic" } };
@@ -168,12 +168,12 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
                 }
                 if (reply.Error is not null)
                 {
-                    result.Error = $"Wingman Cloud failed: {reply.Error}";
+                    result.Error = $"Wingman Pro failed: {reply.Error}";
                     return result;
                 }
                 if (!reply.Completed)
                 {
-                    result.Error = "The connection to Wingman Cloud was lost.";
+                    result.Error = "The connection to Wingman Pro was lost.";
                     return result;
                 }
 
@@ -196,7 +196,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
                         messages.Add(new Message("assistant", reply.Blocks));
                         continue;
                     case "refusal":
-                        result.Error = "Wingman Cloud declined this request.";
+                        result.Error = "Wingman Pro declined this request.";
                         return result;
                     case "max_tokens" when reply.Text.Length == 0:
                         result.Error = "The answer was cut off before it was complete. Try a narrower question.";
@@ -213,7 +213,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            result.Error = "Wingman Cloud timed out.";
+            result.Error = "Wingman Pro timed out.";
             return result;
         }
         catch (OperationCanceledException)
@@ -223,7 +223,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
         }
         catch (Exception ex)
         {
-            result.Error = $"The Wingman Cloud request failed: {ex.Message}";
+            result.Error = $"The Wingman Pro request failed: {ex.Message}";
             return result;
         }
 
@@ -270,7 +270,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
         }
         if (!sent.Success && sent.ErrorCode == CloudAiClient.TimedOutCode)
         {
-            return (null, "Wingman Cloud took too long to answer. Try again.");
+            return (null, "Wingman Pro took too long to answer. Try again.");
         }
         if (!sent.Success || sent.StatusCode == 401)
         {
@@ -289,7 +289,7 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
             case "rate_limited":
                 return (null, RateLimited(body.RetryAfterSec));
             case "upstream_error":
-                return (null, "Wingman Cloud could not reach its model. Try again.");
+                return (null, "Wingman Pro could not reach its model. Try again.");
         }
         return status switch
         {
@@ -297,16 +297,16 @@ public sealed class NexusCloudWingmanProvider : IWingmanProvider
             // Refused for something a subscription does not change, such as the build itself.
             403 => (WingmanReasons.AiDisabled, null),
             429 => (null, RateLimited(body?.RetryAfterSec)),
-            >= 500 => (null, "Wingman Cloud could not reach its model. Try again."),
+            >= 500 => (null, "Wingman Pro could not reach its model. Try again."),
             _ => (null, string.IsNullOrEmpty(body?.Message)
-                ? $"Wingman Cloud refused the request ({status})."
-                : $"Wingman Cloud refused the request ({status}): {body.Message}"),
+                ? $"Wingman Pro refused the request ({status})."
+                : $"Wingman Pro refused the request ({status}): {body.Message}"),
         };
     }
 
     private static string RateLimited(double? retryAfterSec) => retryAfterSec is > 0
-        ? $"Wingman Cloud is busy. Try again in {Math.Ceiling(retryAfterSec.Value):0} seconds."
-        : "Wingman Cloud is busy. Try again shortly.";
+        ? $"Wingman Pro is busy. Try again in {Math.Ceiling(retryAfterSec.Value):0} seconds."
+        : "Wingman Pro is busy. Try again shortly.";
 
     private static CloudAiErrorBody? ErrorBody(CloudApiResult<CloudAiResponse> sent)
     {

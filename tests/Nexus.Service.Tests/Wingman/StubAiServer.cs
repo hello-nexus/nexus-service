@@ -7,7 +7,7 @@ namespace Nexus.Service.Tests.Wingman;
 
 /// <summary>
 /// A loopback stand-in for nexus-api's AI route on a raw TCP listener, so the
-/// Wingman Cloud provider is exercised through its real HTTP and event-stream
+/// Wingman Pro provider is exercised through its real HTTP and event-stream
 /// path. Each request takes the next scripted reply.
 /// </summary>
 internal sealed class StubAiServer : IDisposable

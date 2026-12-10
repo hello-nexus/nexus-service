@@ -69,7 +69,7 @@ public abstract class WidgetToolBase : IWingmanAuthoringTool
     {
         if (!_gate.Active)
         {
-            return Task.FromResult(McpToolExecutionResult.Error("Widget creation needs Wingman Cloud."));
+            return Task.FromResult(McpToolExecutionResult.Error("Widget creation needs Wingman Pro."));
         }
         return RunAsync(args, ct);
     }

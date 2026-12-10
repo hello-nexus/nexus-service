@@ -27,7 +27,7 @@ public sealed record CloudBillingSnapshot(CloudBillingState State, CloudBillingM
 /// <summary>
 /// The subscription side of the cloud account: relays the dashboard's billing
 /// calls to nexus-api untouched, and keeps the last billing summary so Wingman
-/// Cloud can tell an entitled account without a request per status read.
+/// Pro can tell an entitled account without a request per status read.
 /// </summary>
 public sealed class CloudBillingService
 {

@@ -49,7 +49,7 @@ public static class WingmanPrompt
         "Fix a widget that fails to load with get_widget_errors and update_widget. Internet hosts a widget asks for wait for the user's approval: tell them. Device actions it declares run without approval.";
 
     private const string NoAuthoringNote =
-        " Creating or editing widgets needs Wingman Cloud. If asked, say so in one sentence and do not try.";
+        " Creating or editing widgets needs Wingman Pro. If asked, say so in one sentence and do not try.";
 
     /// <summary>The system prompt for a provider: widget authoring guidance only when it may author.</summary>
     public static string For(bool supportsAuthoring) => System + (supportsAuthoring ? AuthoringNote : NoAuthoringNote);

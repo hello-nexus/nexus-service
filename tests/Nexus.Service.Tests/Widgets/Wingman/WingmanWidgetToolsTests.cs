@@ -214,7 +214,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
         _gate.Close();
         var result = await Call("create_widget", CreateArgs());
         Assert.True(result.IsError);
-        Assert.Contains("Wingman Cloud", result.Text);
+        Assert.Contains("Wingman Pro", result.Text);
         Assert.Empty(_store.Entries());
     }
 
@@ -275,7 +275,7 @@ public sealed class WingmanWidgetToolsTests : IDisposable
     public void A_provider_does_not_support_authoring_unless_it_says_so()
     {
         Assert.False(((IWingmanProvider)new NoFlagProvider()).SupportsAuthoring);
-        Assert.Contains("Wingman Cloud", WingmanPrompt.For(false));
+        Assert.Contains("Wingman Pro", WingmanPrompt.For(false));
         Assert.Contains("get_widget_authoring_guide", WingmanPrompt.For(true));
         Assert.DoesNotContain("get_widget_authoring_guide", WingmanPrompt.For(false));
     }

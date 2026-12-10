@@ -177,7 +177,7 @@ public sealed class WingmanCloudAskTests : IDisposable
     private sealed class CloudProvider : IWingmanProvider
     {
         public string Id => "nexus-cloud";
-        public string Label => "Wingman Cloud";
+        public string Label => "Wingman Pro";
         public bool IsAvailable => Reason is null;
         public bool SupportsAuthoring => true;
         public string DefaultModel => "auto";

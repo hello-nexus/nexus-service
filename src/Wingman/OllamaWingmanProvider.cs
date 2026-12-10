@@ -21,7 +21,7 @@ public sealed class OllamaWingmanProvider : IWingmanProvider
 {
     public const string ProviderId = "ollama";
 
-    /// <summary>Local models do not author widgets; that needs Wingman Cloud.</summary>
+    /// <summary>Local models do not author widgets; that needs Wingman Pro.</summary>
     public bool SupportsAuthoring => false;
     public const int MaxRounds = 6;
     private const int SummaryChars = 200;

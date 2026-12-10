@@ -39,7 +39,7 @@ public sealed class CloudAiResponse : IDisposable
     }
 }
 
-/// <summary>Seam over nexus-api's metered model route, so the Wingman Cloud loop is testable without a server.</summary>
+/// <summary>Seam over nexus-api's metered model route, so the Wingman Pro loop is testable without a server.</summary>
 public interface ICloudAiClient
 {
     /// <summary>

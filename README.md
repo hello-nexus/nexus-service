@@ -182,7 +182,7 @@ dotnet publish -c Release -r linux-x64 -o publish-linux
   firmware downgrade paths, D213 panel discovery, the simulated Nexus 2
   install). Distribution builds leave it unset.
 - `-p:InternalAlpha=true` compiles in Wingman (the local assistant, Wingman
-  Cloud and the widget authoring tools) and the account billing routes
+  Pro and the widget authoring tools) and the account billing routes
   (`/cloud/billing/*`) without the rest of the dev tools, for builds handed to
   internal testers. Such a build always uses the production cloud API. Public
   distribution builds leave it unset.

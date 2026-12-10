@@ -10,7 +10,7 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Wingman;
 
-/// <summary>The Wingman Cloud loop against a loopback event-stream server, through the real HTTP client.</summary>
+/// <summary>The Wingman Pro loop against a loopback event-stream server, through the real HTTP client.</summary>
 public sealed class NexusCloudWingmanProviderTests : IDisposable
 {
     private const string EntitledMe =
@@ -436,7 +436,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
 
         var result = await Provider().RunAsync(Job(), CancellationToken.None);
 
-        Assert.Contains("Wingman Cloud is busy", result.Error);
+        Assert.Contains("Wingman Pro is busy", result.Error);
         Assert.Single(_waits);
         Assert.Equal(2, _server.Requests.Count);
     }
@@ -693,7 +693,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
 
         var result = await Provider().RunAsync(Job(), CancellationToken.None);
 
-        Assert.Equal("Wingman Cloud failed: Overloaded", result.Error);
+        Assert.Equal("Wingman Pro failed: Overloaded", result.Error);
         Assert.Equal("", result.Answer);
         Assert.Single(result.Actions);
         Assert.Null(result.UnavailableReason);
@@ -706,7 +706,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
 
         var result = await Provider().RunAsync(Job(), CancellationToken.None);
 
-        Assert.Equal("The connection to Wingman Cloud was lost.", result.Error);
+        Assert.Equal("The connection to Wingman Pro was lost.", result.Error);
     }
 
     [Fact]
@@ -825,7 +825,7 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         var provider = Provider();
 
         Assert.Equal("nexus-cloud", provider.Id);
-        Assert.Equal("Wingman Cloud", provider.Label);
+        Assert.Equal("Wingman Pro", provider.Label);
         Assert.True(provider.SupportsAuthoring);
         Assert.Equal(provider.DefaultModel, Assert.Single(provider.Models).Id);
         Assert.True(provider.IsAvailable);

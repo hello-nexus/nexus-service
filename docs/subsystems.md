@@ -397,7 +397,7 @@ origin to the page policy's `frame-src`; a release build's policy is unchanged.
   `McpToolRegistry` the MCP listener uses and runs every tool call through it,
   so the same consent and audit gate applies. Surfaced at `/ai/assistant/*`
   (`Routes/AiAssistantRoutes.cs`) with progress on the `aiAssistant` topic.
-- Wingman Cloud (dev-tools and internal-alpha builds carrying the build
+- Wingman Pro (dev-tools and internal-alpha builds carrying the build
   credential only): the
   Wingman agent's cloud provider (`Wingman/NexusCloudWingmanProvider.cs`). The
   model runs behind `nexus-api`'s metered `POST /ai/v1/messages` on the

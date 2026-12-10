@@ -120,7 +120,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         Assert.Equal("disabled", body.GetProperty("reason").GetString());
         Assert.False(body.GetProperty("busy").GetBoolean());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("pending").ValueKind);
-        // A build carrying the build credential lists Wingman Cloud as well.
+        // A build carrying the build credential lists Wingman Pro as well.
         var provider = body.GetProperty("providers").EnumerateArray().First(p => p.GetProperty("id").GetString() == "ollama");
         Assert.Equal(3, provider.GetProperty("models").GetArrayLength());
     }

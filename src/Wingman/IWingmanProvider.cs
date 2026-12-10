@@ -17,7 +17,7 @@ public interface IWingmanProvider
     IReadOnlyList<WingmanModelDto> Models { get; }
     Task<WingmanJobResult> RunAsync(WingmanJob job, CancellationToken ct);
 
-    /// <summary>True for a provider that may author widgets (Wingman Cloud). Off by default: the widget tools are never advertised to a provider without it.</summary>
+    /// <summary>True for a provider that may author widgets (Wingman Pro). Off by default: the widget tools are never advertised to a provider without it.</summary>
     bool SupportsAuthoring => false;
 
     /// <summary>Why a job on <paramref name="model"/> cannot run right now (a <see cref="WingmanReasons"/>
@@ -59,11 +59,11 @@ public static class WingmanReasons
         RuntimeUnreachable => "The local assistant runtime is not answering.",
         NoModel => "No model is installed yet.",
         ModelNotInstalled => "The selected model is not installed.",
-        SignedOut => "Sign in to your Nexus account to use Wingman Cloud.",
-        NotEntitled => "This account's plan does not include Wingman Cloud.",
-        AllowanceExhausted => "This period's Wingman Cloud allowance is used up.",
-        AiDisabled => "Wingman Cloud is not available right now.",
-        Offline => "Wingman Cloud is not reachable. Check the internet connection.",
+        SignedOut => "Sign in to your Nexus account to use Wingman Pro.",
+        NotEntitled => "This account's plan does not include Wingman Pro.",
+        AllowanceExhausted => "This period's Wingman Pro allowance is used up.",
+        AiDisabled => "Wingman Pro is not available right now.",
+        Offline => "Wingman Pro is not reachable. Check the internet connection.",
         _ => "Wingman is not available.",
     };
 }

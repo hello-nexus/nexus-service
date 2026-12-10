@@ -216,7 +216,7 @@ public sealed class CloudBillingMe
     public CloudWingmanAllowance? WingmanCloud { get; set; }
 }
 
-/// <summary>Wingman Cloud allowance as nexus-api reports it, in /billing/me and in the AI stream's trailing nexus.usage event.</summary>
+/// <summary>Wingman Pro allowance as nexus-api reports it, in /billing/me and in the AI stream's trailing nexus.usage event.</summary>
 public sealed class CloudWingmanAllowance
 {
     public int UsedPercent { get; set; }
