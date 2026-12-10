@@ -2491,6 +2491,14 @@ public sealed class TryxPanoramaHub : IDisposable
     // units, not interchangeable formatting of the same magnitude. Framerate/FrameTime
     // come from IFpsProvider, not LHM; the web Tryx overlay picker formats "fps"
     // sensors identically, so these two cases must match it exactly.
+    // Linux and peripheral ids start "battery/", Windows LHM ids "/battery/"; health and wear levels keep their decimals.
+    private static bool IsBatteryChargeLevel(HardwareSensor sensor) =>
+        sensor.Type == "Level"
+        && (sensor.Id.StartsWith("battery/", StringComparison.Ordinal) || sensor.Id.StartsWith("/battery/", StringComparison.Ordinal))
+        && !NotChargeLevel.IsMatch(sensor.Id) && !NotChargeLevel.IsMatch(sensor.Name);
+
+    private static readonly System.Text.RegularExpressions.Regex NotChargeLevel = new("health|degrad|wear", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
     internal static string FormatSensorValue(HardwareSensor sensor, bool wholeNumbers = false)
     {
         // A peripheral level carries a word instead of a number while charging or coarse.
@@ -2498,7 +2506,7 @@ public sealed class TryxPanoramaHub : IDisposable
         {
             return sensor.Formatted;
         }
-        if (sensor.Type == "Level" && sensor.Id.StartsWith(Nexus.Service.Peripherals.Battery.PeripheralBatteryStore.IdPrefix, StringComparison.Ordinal))
+        if (IsBatteryChargeLevel(sensor))
         {
             return $"{MathF.Round(sensor.Value, MidpointRounding.AwayFromZero).ToString("F0", CultureInfo.InvariantCulture)}%";
         }
