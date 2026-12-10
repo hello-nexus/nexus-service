@@ -68,7 +68,7 @@ public sealed class CloudBillingService
     /// <summary>
     /// Relays one billing call to nexus-api's /billing/<paramref name="name"/> as the active account.
     /// Success covers every response the cloud sent, error statuses included; a failed result is
-    /// local: no account (401 no_session) or the cloud out of reach (Offline).
+    /// local: no account (the no_session refusal) or the cloud out of reach (Offline).
     /// </summary>
     public async Task<CloudApiResult<CloudRawResponse>> ForwardAsync(HttpMethod method, string name, string? rawJsonBody, CancellationToken ct)
     {
