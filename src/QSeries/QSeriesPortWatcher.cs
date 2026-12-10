@@ -231,6 +231,8 @@ public sealed class QSeriesPortWatcher : BackgroundService
 
     private bool _unauthorizedCapLogged;
 
+    private readonly AdbUserKeyGuard _adbKeyGuard = new();
+
     /// <summary>
     /// Last USB reset time per USB instance id (the granularity a reset acts on).
     /// A different replugged device gets its own cooldown.
@@ -1868,6 +1870,14 @@ public sealed class QSeriesPortWatcher : BackgroundService
         }
         _unauthorizedSerial = FindUnauthorizedQSeries(
             deviceList, _presence.UsbEntriesFor(MediaTekAdbVendorId), _knownQSeriesSerials);
+        if (_unauthorizedSerial is null || AdbLocator.ResolveAdbPath() is not { } adbPath) return;
+        _adbKeyGuard.NoteUnauthorized(
+            _unauthorizedSerial,
+            () => AdbUserKey.ResolveKeyDirectory(adbPath),
+            // A running server keeps the key it loaded at start; the next tick's start path generates a new one.
+            () => ServiceLog.Info(RunAdb(adbPath, "kill-server", out var err)
+                ? "[qseries-adb-key] adb server stopped to load a new key"
+                : $"[qseries-adb-key] adb kill-server failed: {err}"));
     }
 
     /// <summary>Names the fault layer: adb lists the serial but not online (protocol), adb lists nothing while the USB device is present (adb blind), or neither sees it (link absent).</summary>
@@ -1908,7 +1918,7 @@ public sealed class QSeriesPortWatcher : BackgroundService
     /// fresh boot, crash) - AdvancedSharpAdbClient won't spawn it. adb.exe resolved
     /// via <see cref="Nexus.Service.Panel.AdbLocator"/> (bundled copy, then PATH/SDK).
     /// </summary>
-    private static bool TryStartAdbServer()
+    private bool TryStartAdbServer()
     {
         var adbPath = AdbLocator.ResolveAdbPath();
         if (adbPath is null)
@@ -1916,6 +1926,9 @@ public sealed class QSeriesPortWatcher : BackgroundService
             ServiceLog.Info("[qseries-port-watcher] adb.exe not found in PATH or common locations; cannot start adb-server");
             return false;
         }
+        // adb generates a key only when none exists; one it cannot parse leaves it keyless and every panel unauthorized.
+        // A server another component started meanwhile may be writing a new key, so the check waits for the unauthorized path.
+        if (!AdbServerListening()) _adbKeyGuard.EnsureUsable(AdbUserKey.ResolveKeyDirectory(adbPath));
         try
         {
             using var p = Process.Start(new ProcessStartInfo
@@ -1949,6 +1962,23 @@ public sealed class QSeriesPortWatcher : BackgroundService
             return false;
         }
     }
+
+    private static bool AdbServerListening()
+    {
+        try
+        {
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            socket.ConnectAsync(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, AdbServerPort), cts.Token).AsTask().GetAwaiter().GetResult();
+            return true;
+        }
+        catch (Exception ex) when (ex is SocketException or OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private const int AdbServerPort = 5037;
 
     private const string QshellPackage = "com.hellonexus.qshell";
 
