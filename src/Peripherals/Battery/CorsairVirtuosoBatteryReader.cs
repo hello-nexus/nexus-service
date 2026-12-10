@@ -22,6 +22,9 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
     private const int IdleMs = 10_000;
     private const int EventReadMs = 1000;
     private const int MinWakeGapMs = 30_000;
+    // The dongle re-enumerates around headset power changes and the first reads after a reopen often go unanswered.
+    private const int FastRetryWindowMs = 5 * 60_000;
+    private const int FastRetryMs = 30_000;
     private const int OtherReportLogCap = 20;
 
     private readonly IHidEnumerator _hid;
@@ -40,6 +43,8 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
     private long _nextPollMs;
     private long _lastPollMs;
     private bool _quiet;
+    private long _fastRetryUntilMs;
+    private PeripheralBatteryState? _state;
     private int _otherReports;
 
     public CorsairVirtuosoBatteryReader(IHidEnumerator hid, PeripheralBatteryStore store, PeripheralBatteryLog log, Func<int, bool> usbPresent)
@@ -75,6 +80,9 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
             {
                 Detach("dongle no longer present", failure: false);
             }
+            // The idle identity means the dongle is plugged in with the headset off, so the headset is listed even if never read.
+            var idle = _usbPresent(CorsairVirtuosoProtocol.IdleProductId);
+            SetState(PeripheralBatteryState.Off, create: idle, idle ? $"dongle idle (1B1C:{CorsairVirtuosoProtocol.IdleProductId:X4})" : "dongle absent");
             _wasAbsent = true;
             return TimeSpan.FromMilliseconds(IdleMs);
         }
@@ -106,15 +114,46 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
         return TimeSpan.Zero;
     }
 
-    /// <summary>Closes the handle and drops the headset from the store (kill switch, shutdown).</summary>
+    /// <summary>Closes the handle and drops the headset from the store (kill switch, shutdown); the only path that removes it.</summary>
     public void Shutdown()
     {
         _backoff.Reset();
         _wasAbsent = false;
         if (_device is not null)
         {
-            Detach("reader stopped", failure: false);
+            _device.Dispose();
+            _device = null;
+            _log.Write(Log, "handle closed: reader stopped");
         }
+        if (_store.Contains(CorsairVirtuosoProtocol.DeviceKey))
+        {
+            _store.Remove(CorsairVirtuosoProtocol.DeviceKey);
+            _log.Write(Log, "store: headset removed (reader stopped)");
+        }
+        _state = null;
+    }
+
+    // Keeps the headset listed with a state instead of dropping it; creates the entry only when asked to.
+    private void SetState(PeripheralBatteryState state, bool create, string why)
+    {
+        if (!_store.Contains(CorsairVirtuosoProtocol.DeviceKey))
+        {
+            if (!create)
+            {
+                return;
+            }
+            _store.Update(PeripheralBatteryStore.SourceCorsair, CorsairVirtuosoProtocol.DeviceKey, CorsairVirtuosoProtocol.ProductName, state: state);
+            _log.Write(Log, $"store: headset created as {state} ({why})");
+            _state = state;
+            return;
+        }
+        if (_state == state)
+        {
+            return;
+        }
+        _store.MarkState(CorsairVirtuosoProtocol.DeviceKey, state);
+        _log.Write(Log, $"store: headset {(_state?.ToString() ?? "unknown")} -> {state} ({why})");
+        _state = state;
     }
 
     private void NoteFailure(string what)
@@ -150,6 +189,7 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
         _battery.Reset();
         _charging.Reset();
         _quiet = false;
+        _fastRetryUntilMs = _nowMs() + FastRetryWindowMs;
         _log.Write(Log, $"matched 1B1C:{pid:X4} command interface, vendor page, in={info.InputReportByteLength} out={info.OutputReportByteLength}, shared handle opened");
         return true;
     }
@@ -158,8 +198,8 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
     {
         _device?.Dispose();
         _device = null;
-        _store.Remove(CorsairVirtuosoProtocol.DeviceKey);
         _log.Write(Log, $"handle closed: {reason}");
+        SetState(failure ? PeripheralBatteryState.Unavailable : PeripheralBatteryState.Off, create: false, reason);
         if (failure)
         {
             NoteFailure(reason);
@@ -179,8 +219,12 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
         if (level is CorsairVirtuosoProtocol.Verdict.NoReply or CorsairVirtuosoProtocol.Verdict.BadStatus)
         {
             _quiet = true;
-            _store.MarkState(CorsairVirtuosoProtocol.DeviceKey, PeripheralBatteryState.Asleep);
-            _log.Write(Log, $"no usable battery reply ({level}); marked asleep, next poll on the normal cadence or when the dongle reports activity");
+            if (now < _fastRetryUntilMs)
+            {
+                _nextPollMs = now + FastRetryMs;
+            }
+            SetState(PeripheralBatteryState.Asleep, create: true, $"no usable battery reply ({level})");
+            _log.Write(Log, $"next poll in {(_nextPollMs - now) / 1000} s or when the dongle reports activity");
             return;
         }
         _quiet = false;
@@ -200,14 +244,10 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
             last = outcome.Verdict;
             if (outcome.Verdict != CorsairVirtuosoProtocol.Verdict.Accepted)
             {
-                if (_device is not null && outcome.Verdict != CorsairVirtuosoProtocol.Verdict.NoReply)
-                {
-                    _log.Write(Log, $"get 0x{property:X2} rejected: {outcome.Verdict} (value {outcome.Value})");
-                }
                 return last;
             }
             // Any accepted read means the headset is awake, whether or not the value changed.
-            _store.MarkState(CorsairVirtuosoProtocol.DeviceKey, PeripheralBatteryState.Connected);
+            SetState(PeripheralBatteryState.Connected, create: false, "reply accepted");
             var published = filter.Offer(outcome.Value, out var needsConfirm);
             if (published is { } value)
             {
@@ -227,11 +267,13 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
         if (property == CorsairVirtuosoProtocol.PropBattery)
         {
             _store.Update(PeripheralBatteryStore.SourceCorsair, CorsairVirtuosoProtocol.DeviceKey, CorsairVirtuosoProtocol.ProductName, percent: value / 10f);
+            _state = PeripheralBatteryState.Connected;
             _log.Write(Log, $"battery {value / 10f:F1}% ({value} per-mille) published");
             return;
         }
         var charging = CorsairVirtuosoProtocol.Charging(value);
         _store.Update(PeripheralBatteryStore.SourceCorsair, CorsairVirtuosoProtocol.DeviceKey, CorsairVirtuosoProtocol.ProductName, charging: charging);
+        _state = PeripheralBatteryState.Connected;
         _log.Write(Log, $"charging value {value} published as {(charging is null ? "unchanged (unknown value)" : charging.Value ? "charging" : "discharging")}");
     }
 
@@ -276,7 +318,10 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
         {
             _backoff.RecordSuccess();
         }
-        return CorsairVirtuosoProtocol.Evaluate(property, window);
+        var outcome = CorsairVirtuosoProtocol.Evaluate(property, window);
+        var raw = window.Count == 0 ? "none" : string.Join(" | ", window.Select(w => Convert.ToHexString(w.Report.AsSpan(0, Math.Min(6, w.Report.Length)))));
+        _log.Write(Log, $"get 0x{property:X2}: {outcome.Verdict} value {outcome.Value}, replies {raw}");
+        return outcome;
     }
 
     // Leaves out whatever queued before our request, keeping the events among it.
@@ -322,6 +367,7 @@ public sealed class CorsairVirtuosoBatteryReader : IBatteryReader
             {
                 _charging.Force(value);
                 _store.Update(PeripheralBatteryStore.SourceCorsair, CorsairVirtuosoProtocol.DeviceKey, CorsairVirtuosoProtocol.ProductName, charging: known);
+                _state = PeripheralBatteryState.Connected;
             }
             Wake();
             return;

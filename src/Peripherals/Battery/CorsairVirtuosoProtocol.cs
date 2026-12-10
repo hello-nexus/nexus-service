@@ -14,6 +14,8 @@ public static class CorsairVirtuosoProtocol
     public const int VendorId = 0x1B1C;
     /// <summary>Only 0A3E is verified on this dongle; no other product id is read.</summary>
     public const int ProductId = 0x0A3E;
+    /// <summary>The same dongle re-enumerates as 0A46 while the headset is off or out of range; never opened.</summary>
+    public const int IdleProductId = 0x0A46;
     public const int VendorUsagePage = 0xFF42;
     /// <summary>The interface (MI_04) that carries the vendor collection; matched on the path before any open.</summary>
     public const string InterfaceMarker = "&mi_04";
