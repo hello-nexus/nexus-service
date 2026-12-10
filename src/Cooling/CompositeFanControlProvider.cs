@@ -39,6 +39,12 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
     private readonly IConfigStore? _store;
     private readonly ConditionalWeakTable<IFanControlProvider, SourceGate> _gates = new();
     private readonly PumpHeaderMatcher _pumpHeader = new();
+    // Set when the stop hand-back begins: on a Windows service stop the curve engine keeps ticking until the process exits,
+    // and a drive or release after the hand-back would undo it.
+    private volatile bool _stopped;
+    // Calls into a source count in and then test the latch (SourceGate.InFlight), so a write that passed the latch before it
+    // flipped is seen by that source's drain, and one that comes after is refused.
+    private readonly SourceGate _motherboardGate = new();
 
     /// <summary>How long a hub or USB cooler may take to answer before callers stop waiting on it.</summary>
     internal TimeSpan CallBudget { get; set; } = TimeSpan.FromSeconds(5);
@@ -192,20 +198,21 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
     public int SetFanSpeed(string channelId, int dutyPercent)
     {
         var clamped = CoolingSafety.ClampDuty(dutyPercent);
+        if (_stopped) return clamped;
         // Report the clamped value back rather than the live duty: the caller
         // asked for it, nothing rejected it, and the channel simply is not ours
         // to drive. A read of the channel still shows what the hardware does.
         if (IsUncontrolled(channelId)) return clamped;
         var source = Route(channelId);
-        return Call(source, "a fan write", () => source.SetFanSpeed(channelId, clamped), clamped, gate => SupersedeRelease(gate, channelId));
+        return Call(source, "a fan write", () => source.SetFanSpeed(channelId, clamped), clamped, gate => SupersedeRelease(gate, channelId), write: true);
     }
 
     public void DriveFanSpeed(string channelId, int dutyPercent)
     {
-        if (IsUncontrolled(channelId)) return;
+        if (_stopped || IsUncontrolled(channelId)) return;
         var source = Route(channelId);
         var clamped = CoolingSafety.ClampDuty(dutyPercent);
-        Run(source, "a fan write", () => source.DriveFanSpeed(channelId, clamped), gate => SupersedeRelease(gate, channelId));
+        Run(source, "a fan write", () => source.DriveFanSpeed(channelId, clamped), gate => SupersedeRelease(gate, channelId), write: true);
     }
 
     public bool ReleaseRestoresHardwareControl(string channelId) =>
@@ -213,13 +220,14 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
 
     public void ReleaseFan(string channelId)
     {
+        if (_stopped) return;
         var source = Route(channelId);
         Run(source, "a fan release", () => source.ReleaseFan(channelId),
             gate =>
             {
                 gate.FullDriveMissed?.Remove(channelId);
                 (gate.ReleasesMissed ??= new HashSet<string>(StringComparer.Ordinal)).Add(channelId);
-            });
+            }, write: true);
     }
 
     // Every provider is attempted: one that throws must not leave the others holding a
@@ -228,13 +236,110 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
 
     public void ReleaseAllKeepingDrivenPorts() => ReleaseEverything(keepDrivenPorts: true);
 
+    // Every source hands back at once on its own thread, all against one deadline, so a stalled source costs
+    // only itself. A source still overrunning is skipped: its call would only queue behind the stuck one. One that
+    // answered again and is replaying its missed releases is handed back once the replay ends, within the same deadline.
+    // The composite stops accepting drive and release calls first, so a curve tick cannot undo what is written here.
+    // Dedicated threads, because a teardown on a low-core host cannot wait on thread-pool injection.
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        _stopped = true;
+        // Fence: the latch is visible to every write's count-then-test before this thread reads any source's in-flight count.
+        Interlocked.MemoryBarrier();
+        var started = Environment.TickCount64;
+        Volatile.Write(ref _stopDeadlineTick, started + (long)budget.TotalMilliseconds);
+        TimeSpan Remaining()
+        {
+            var left = budget - TimeSpan.FromMilliseconds(Environment.TickCount64 - started);
+            return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+        }
+        var pending = new List<(string Name, Task Task)>();
+        void Start(string name, IFanControlProvider source, SourceGate gate)
+        {
+            pending.Add((name, Task.Factory.StartNew(() =>
+            {
+                try
+                {
+                    // A write past the latch before it flipped lands first, and a source replaying releases it missed while stalled
+                    // finishes its replay: a replayed release on a no-header fan would stop it. Both waits come out of the shared
+                    // budget and are this source's own, so one wedged source never costs the others their time.
+                    lock (gate.Lock)
+                    {
+                        while (Volatile.Read(ref gate.InFlight) > 0 || gate.Replaying)
+                        {
+                            var left = Remaining();
+                            if (left <= TimeSpan.Zero)
+                            {
+                                Console.Error.WriteLine($"[cooling] shutdown hand-back of {name} skipped: a write or a replay was still running");
+                                gate.SkippedAtStop = true;
+                                SkippedHook?.Invoke(name);
+                                return;
+                            }
+                            WaitingHook?.Invoke(name);
+                            Monitor.Wait(gate.Lock, left);
+                        }
+                        // Already handed back (an earlier call, or a late one): a second stop path must not run alongside it.
+                        if (gate.HandedBack)
+                        {
+                            return;
+                        }
+                        gate.HandedBack = true;
+                    }
+                    source.HandBackForShutdown(Remaining());
+                }
+                catch (Exception ex) { Console.Error.WriteLine($"[cooling] shutdown hand-back of {name} failed: {ex.Message}"); }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)));
+        }
+        Start("the motherboard fans", _motherboard, _motherboardGate);
+        try
+        {
+            foreach (var source in GatedSources())
+            {
+                var gate = _gates.GetValue(source, _ => new SourceGate());
+                bool stalled;
+                lock (gate.Lock)
+                {
+                    stalled = gate.Overruns > 0;
+                    // A source skipped here that answers before the process exits is handed back late, by its recovery.
+                    if (stalled) gate.SkippedAtStop = true;
+                }
+                if (stalled)
+                {
+                    Console.Error.WriteLine($"[cooling] shutdown hand-back of {source.GetType().Name} skipped: it is not answering");
+                    continue;
+                }
+                Start(source.GetType().Name, source, gate);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[cooling] listing providers to hand back failed: {ex.Message}");
+        }
+        Task.WaitAll(pending.Select(p => p.Task).ToArray(), Remaining());
+        foreach (var (name, task) in pending)
+        {
+            if (!task.IsCompleted)
+                Console.Error.WriteLine($"[cooling] shutdown hand-back of {name} did not finish within {budget.TotalMilliseconds:0} ms");
+        }
+    }
+
+    // Absolute tick of the shared stop deadline, for a source handed back late.
+    private long _stopDeadlineTick;
+
+    /// <summary>Test seam: runs, under the source's gate, just before a hand-back thread waits for a write or replay to end.</summary>
+    internal Action<string>? WaitingHook { get; set; }
+
+    /// <summary>Test seam: runs, under the source's gate, when a hand-back thread gives up on a source at the deadline.</summary>
+    internal Action<string>? SkippedHook { get; set; }
+
     public void RetakeControlAfterResume()
     {
-        _motherboard.RetakeControlAfterResume();
+        if (_stopped) return;
+        Call(_motherboard, "a resume retake", () => { _motherboard.RetakeControlAfterResume(); return true; }, false, write: true);
         foreach (var e in Extras())
         {
             var source = e.Provider;
-            Run(source, "a resume retake", source.RetakeControlAfterResume);
+            Run(source, "a resume retake", source.RetakeControlAfterResume, write: true);
         }
     }
 
@@ -242,6 +347,7 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
     // stalled motherboard path (whose calls run on this thread) can never keep them waiting.
     public void DriveFansToFull(IReadOnlyList<string> channelIds)
     {
+        if (_stopped) return;
         var bySource = new Dictionary<IFanControlProvider, List<string>>();
         foreach (var id in channelIds)
         {
@@ -256,7 +362,7 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
             try
             {
                 Run(source, "a cooling-mode write", () => source.DriveFansToFull(ids),
-                    gate => (gate.FullDriveMissed ??= new HashSet<string>(StringComparer.Ordinal)).UnionWith(ids));
+                    gate => (gate.FullDriveMissed ??= new HashSet<string>(StringComparer.Ordinal)).UnionWith(ids), write: true);
             }
             catch (Exception ex)
             {
@@ -265,13 +371,14 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         }
         if (bySource.TryGetValue(_motherboard, out var boardIds))
         {
-            try { _motherboard.DriveFansToFull(boardIds); }
+            try { Call(_motherboard, "a cooling-mode write", () => { _motherboard.DriveFansToFull(boardIds); return true; }, false, write: true); }
             catch (Exception ex) { Console.Error.WriteLine($"[cooling] cooling-mode write to the motherboard fans failed: {ex.Message}"); }
         }
     }
 
     private void ReleaseEverything(bool keepDrivenPorts)
     {
+        if (_stopped) return;
         var failureLogged = false;
         void Attempt(string what, Action release)
         {
@@ -285,7 +392,11 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
                 }
             }
         }
-        Attempt("the motherboard fans", keepDrivenPorts ? _motherboard.ReleaseAllKeepingDrivenPorts : _motherboard.ReleaseAll);
+        Attempt("the motherboard fans", () => Call(_motherboard, "a release", () =>
+        {
+            if (keepDrivenPorts) _motherboard.ReleaseAllKeepingDrivenPorts(); else _motherboard.ReleaseAll();
+            return true;
+        }, false, write: true));
         List<IFanControlProvider> sources;
         try { sources = GatedSources().ToList(); }
         catch (Exception ex)
@@ -303,11 +414,30 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
                     // A full release already skipped is the stronger intent.
                     if (!keepDrivenPorts) gate.ReleaseAllMissed = ReleaseAllKinds.Full;
                     else if (gate.ReleaseAllMissed == ReleaseAllKinds.None) gate.ReleaseAllMissed = ReleaseAllKinds.KeepingPorts;
-                }));
+                }, write: true));
         }
     }
 
+    // A calibration ramp writes fans: refused once the stop began, and its start counted in flight. The ramp itself is
+    // ended by the motherboard hand-back (its release revokes the calibration lease).
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(
+        IReadOnlyList<string> fanIds,
+        IProgress<FanCalibrationProgress> progress,
+        CancellationToken ct)
+    {
+        if (!EnterWrite(_motherboardGate, _motherboard))
+            return Task.FromResult<IReadOnlyList<FanCalibration>>(Array.Empty<FanCalibration>());
+        try
+        {
+            return CalibrateCore(fanIds, progress, ct);
+        }
+        finally
+        {
+            ExitWrite(_motherboardGate, _motherboard);
+        }
+    }
+
+    private Task<IReadOnlyList<FanCalibration>> CalibrateCore(
         IReadOnlyList<string> fanIds,
         IProgress<FanCalibrationProgress> progress,
         CancellationToken ct)
@@ -366,6 +496,11 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         public ReleaseAllKinds ReleaseAllMissed;
         public HashSet<string>? ReleasesMissed;
         public HashSet<string>? FullDriveMissed;
+        // Writes into this source past the stop latch and not yet returned (the hand-back drains them before it starts).
+        public int InFlight;
+        // Set at stop: the source was handed back, or was skipped as stalled and is owed a late hand-back if it recovers.
+        public bool HandedBack;
+        public bool SkippedAtStop;
     }
 
     private enum ReleaseAllKinds { None, KeepingPorts, Full }
@@ -384,16 +519,66 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
         foreach (var e in Extras()) yield return e.Provider;
     }
 
-    private void Run(IFanControlProvider source, string what, Action action, Action<SourceGate>? onSkipped = null)
-        => Call(source, what, () => { action(); return true; }, false, onSkipped);
+    private void Run(IFanControlProvider source, string what, Action action, Action<SourceGate>? onSkipped = null, bool write = false)
+        => Call(source, what, () => { action(); return true; }, false, onSkipped, write);
+
+    // A write counts in and then tests the latch: either it sees the latch and backs out, or the source's drain sees it.
+    private bool EnterWrite(SourceGate gate, IFanControlProvider source)
+    {
+        Interlocked.Increment(ref gate.InFlight);
+        if (!_stopped) return true;
+        ExitWrite(gate, source);
+        return false;
+    }
+
+    private void ExitWrite(SourceGate gate, IFanControlProvider source)
+    {
+        if (Interlocked.Decrement(ref gate.InFlight) != 0 || !_stopped) return;
+        bool late;
+        lock (gate.Lock)
+        {
+            Monitor.PulseAll(gate.Lock);
+            // The source was skipped at the deadline for a write that has now landed. A stalled or replaying one is left to its recovery.
+            late = gate.SkippedAtStop && !gate.HandedBack && gate.Overruns == 0 && !gate.Replaying;
+            if (late) gate.HandedBack = true;
+        }
+        if (late)
+        {
+            var name = source.GetType().Name;
+            Task.Factory.StartNew(() => RunLateHandBack(source, name), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+    }
+
+    // The hand-back a source missed at the deadline. What is left of the stop deadline is usually nothing by now, so it gets
+    // the least a blocking write is given (ShutdownHandBack.WriteWait): the process is still alive, and the write is worth trying.
+    private void RunLateHandBack(IFanControlProvider source, string name)
+    {
+        var left = TimeSpan.FromMilliseconds(Math.Max(0, Volatile.Read(ref _stopDeadlineTick) - Environment.TickCount64));
+        try { source.HandBackForShutdown(ShutdownHandBack.WriteWait(left)); }
+        catch (Exception ex) { Console.Error.WriteLine($"[cooling] {name} late shutdown hand-back failed: {ex.Message}"); }
+    }
 
     /// <summary>Runs <paramref name="call"/> within <see cref="CallBudget"/>, or returns <paramref name="whileStalled"/> for a source that has not answered.</summary>
-    private T Call<T>(IFanControlProvider source, string what, Func<T> call, T whileStalled, Action<SourceGate>? onSkipped = null)
+    private T Call<T>(IFanControlProvider source, string what, Func<T> call, T whileStalled, Action<SourceGate>? onSkipped = null, bool write = false)
+    {
+        var gate = ReferenceEquals(source, _motherboard) ? _motherboardGate : _gates.GetValue(source, _ => new SourceGate());
+        if (write && !EnterWrite(gate, source))
+            return whileStalled;
+        try
+        {
+            return CallCore(source, gate, what, call, whileStalled, onSkipped);
+        }
+        finally
+        {
+            if (write) ExitWrite(gate, source);
+        }
+    }
+
+    private T CallCore<T>(IFanControlProvider source, SourceGate gate, string what, Func<T> call, T whileStalled, Action<SourceGate>? onSkipped)
     {
         // A stalled motherboard path must stall the tick, so the watchdog hands those fans to the BIOS.
         if (ReferenceEquals(source, _motherboard))
             return call();
-        var gate = _gates.GetValue(source, _ => new SourceGate());
         lock (gate.Lock)
         {
             if (gate.Overruns > 0 || gate.Replaying)
@@ -424,7 +609,7 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
     }
 
     // Runs once an overrun call returns; the last one replays the skipped releases, then reopens the source.
-    private static void Recover(IFanControlProvider source, SourceGate gate, string name, long startedMs)
+    private void Recover(IFanControlProvider source, SourceGate gate, string name, long startedMs)
     {
         lock (gate.Lock)
         {
@@ -438,6 +623,7 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
             ReleaseAllKinds all;
             HashSet<string>? ids;
             HashSet<string>? full;
+            var late = false;
             lock (gate.Lock)
             {
                 all = gate.ReleaseAllMissed;
@@ -448,9 +634,34 @@ public sealed class CompositeFanControlProvider : IFanControlProvider, ICoolingP
                 gate.FullDriveMissed = null;
                 if (all == ReleaseAllKinds.None && ids is null && full is null)
                 {
-                    gate.Replaying = false;
-                    return;
+                    // A source skipped at stop that has answered since is owed its hand-back, which replaces any replay.
+                    if (_stopped && gate.SkippedAtStop && !gate.HandedBack)
+                    {
+                        gate.HandedBack = true;
+                        late = true;
+                    }
+                    else
+                    {
+                        gate.Replaying = false;
+                        Monitor.PulseAll(gate.Lock);
+                        return;
+                    }
                 }
+            }
+            if (late)
+            {
+                RunLateHandBack(source, name);
+                lock (gate.Lock)
+                {
+                    gate.Replaying = false;
+                    Monitor.PulseAll(gate.Lock);
+                }
+                return;
+            }
+            // After the stop hand-back began a replayed release would undo it (a release on a no-header fan stops it): dropped.
+            if (_stopped)
+            {
+                continue;
             }
             try
             {

@@ -250,8 +250,9 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 rollingChains++;
                 continue;
             }
-            // A HydroShift II streams live even under a preset stored before presets excluded it.
+            // A HydroShift II or LANCOOL 217 streams live even under a preset stored before presets excluded it.
             if (!Slv3LightingDeviceProvider.IsHydroShiftStructure(structure)
+                && !Slv3LightingDeviceProvider.IsLancool217Structure(structure)
                 && settings.Devices.LianLiWireless.Chains.TryGetValue(macHex, out var chainLighting)
                 && chainLighting.Mode != LianLiWirelessChainLighting.ModeCustom
                 && TickPreset(macHex, structure, zones, disabled, chainLighting, globalBrightness, nowTicks))

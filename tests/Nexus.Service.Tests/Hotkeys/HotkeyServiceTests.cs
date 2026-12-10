@@ -141,7 +141,17 @@ public sealed class HotkeyServiceTests : IDisposable
         Assert.Equal(HotkeyCombo.Canonicalize("Ctrl+Alt+F10"), toggle.Combo);
         Assert.True(toggle.Enabled);
         Assert.Equal("perfOverlayToggle", toggle.Target.Action!.NexusAction!.Op);
-        Assert.Equal(new[] { HotkeyDefaults.PerfOverlayToggle }, _store.Load().Hotkeys.SeededLaterDefaults);
+        Assert.Equal(new[] { HotkeyDefaults.PerfOverlayToggle, HotkeyDefaults.PerfOverlayNextPreset }, _store.Load().Hotkeys.SeededLaterDefaults);
+    }
+
+    [Fact]
+    public void The_performance_overlay_next_preset_is_a_windows_default_on_ctrl_alt_f11()
+    {
+        Service(macos: false, windows: true).SeedDefaults();
+        var next = _store.Load().Hotkeys.Bindings.Single(b => b.Id == HotkeyDefaults.PerfOverlayNextPreset);
+        Assert.Equal(HotkeyCombo.Canonicalize("Ctrl+Alt+F11"), next.Combo);
+        Assert.True(next.Enabled);
+        Assert.Equal("perfOverlayNextPreset", next.Target.Action!.NexusAction!.Op);
     }
 
     [Theory]
@@ -177,6 +187,25 @@ public sealed class HotkeyServiceTests : IDisposable
 
         service.SeedDefaults();
         Assert.Single(_store.Load().Hotkeys.Bindings, b => b.Id == HotkeyDefaults.PerfOverlayToggle);
+    }
+
+    [Fact]
+    public void An_install_that_has_the_toggle_gets_next_preset_once_and_unbound_when_its_combo_is_taken()
+    {
+        _store.Update(s =>
+        {
+            s.Hotkeys.Bindings = HotkeyDefaults.Build(macos: false, windows: true).Where(b => b.Id != HotkeyDefaults.PerfOverlayNextPreset).ToList();
+            s.Hotkeys.Bindings[0].Combo = HotkeyCombo.Canonicalize("Ctrl+Alt+F11");
+            s.Hotkeys.DefaultsSeeded = true;
+            s.Hotkeys.SeededLaterDefaults = new() { HotkeyDefaults.PerfOverlayToggle };
+        });
+        var service = Service(macos: false, windows: true);
+
+        service.SeedDefaults();
+        service.SeedDefaults();
+        var next = Assert.Single(_store.Load().Hotkeys.Bindings, b => b.Id == HotkeyDefaults.PerfOverlayNextPreset);
+        Assert.Null(next.Combo);
+        Assert.Equal(new[] { HotkeyDefaults.PerfOverlayToggle, HotkeyDefaults.PerfOverlayNextPreset }, _store.Load().Hotkeys.SeededLaterDefaults);
     }
 
     [Fact]

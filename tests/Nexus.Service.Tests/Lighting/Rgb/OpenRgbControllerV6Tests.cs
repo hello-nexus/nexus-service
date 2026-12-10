@@ -20,6 +20,8 @@ public class OpenRgbControllerV6Tests
         public int Port { get; }
         public System.Collections.Concurrent.ConcurrentDictionary<OpenRgbProtocol.PacketId, byte[]> Bodies { get; } = new();
         public Func<OpenRgbProtocol.PacketId, uint?> StatusFor { get; set; } = _ => OpenRgbProtocol.StatusOk;
+        /// <summary>Controller ids whose packets get neither reply nor ACK, like one queued behind a hung device write.</summary>
+        public HashSet<uint> Silent { get; } = new();
 
         public ScriptedDaemon(Func<NetworkStream, OpenRgbProtocol.PacketId, uint, Task> onPacket)
         {
@@ -47,6 +49,10 @@ public class OpenRgbControllerV6Tests
                         await stream.ReadExactlyAsync(body, _cts.Token);
                     }
                     Bodies[id] = body;
+                    if (Silent.Contains(dev))
+                    {
+                        continue;
+                    }
                     switch (id)
                     {
                         case OpenRgbProtocol.PacketId.RequestProtocolVersion:
@@ -143,6 +149,57 @@ public class OpenRgbControllerV6Tests
         Assert.Equal(5, device.Address);
         Assert.Equal("Corsair M65 PRO", device.Name);
         Assert.True(sw.Elapsed < OpenRgbController.IoTimeout, $"enumeration waited {sw.Elapsed} on the vanished controller");
+    }
+
+    [Fact]
+    public async Task A_controller_that_stops_answering_keeps_its_last_description_and_the_session_stays_up()
+    {
+        var mouse = MouseV6();
+        await using var daemon = new ScriptedDaemon(async (stream, id, dev) =>
+        {
+            if (id == OpenRgbProtocol.PacketId.RequestControllerCount)
+            {
+                await ScriptedDaemon.SendAsync(stream, 0, id, CountWithIds(6, 5));
+            }
+            else if (id == OpenRgbProtocol.PacketId.RequestControllerData)
+            {
+                await ScriptedDaemon.SendAsync(stream, dev, id, mouse);
+            }
+        });
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+        Assert.Equal(new[] { 6, 5 }, (await controller.GetDevicesAsync()).Select(d => d.Address));
+
+        daemon.Silent.Add(6);
+        var devices = await controller.GetDevicesAsync();
+
+        Assert.Equal(new[] { 6, 5 }, devices.Select(d => d.Address));
+        Assert.Equal(new[] { 0, 1 }, devices.Select(d => d.Index));
+        Assert.True(controller.IsConnected);
+    }
+
+    [Fact]
+    public async Task A_controller_that_never_answered_is_skipped_and_the_session_stays_up()
+    {
+        var mouse = MouseV6();
+        await using var daemon = new ScriptedDaemon(async (stream, id, dev) =>
+        {
+            if (id == OpenRgbProtocol.PacketId.RequestControllerCount)
+            {
+                await ScriptedDaemon.SendAsync(stream, 0, id, CountWithIds(6, 5));
+            }
+            else if (id == OpenRgbProtocol.PacketId.RequestControllerData && dev == 5)
+            {
+                await ScriptedDaemon.SendAsync(stream, 5, id, mouse);
+            }
+        });
+        daemon.Silent.Add(6);
+        await using var controller = new OpenRgbController(port: daemon.Port);
+        Assert.True(await controller.TryConnectAsync());
+
+        var device = Assert.Single(await controller.GetDevicesAsync());
+        Assert.Equal(5, device.Address);
+        Assert.True(controller.IsConnected);
     }
 
     [Fact]

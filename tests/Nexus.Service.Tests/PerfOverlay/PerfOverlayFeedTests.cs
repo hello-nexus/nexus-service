@@ -22,6 +22,14 @@ public class PerfOverlayFeedTests
             pacing = Pacing;
             return Pacing is not null;
         }
+        public LiveFrames? Frames;
+        public long LastCursor = -1;
+        public bool TryReadFramesSince(long cursor, TimeSpan maxAge, out LiveFrames? frames)
+        {
+            LastCursor = cursor;
+            frames = Frames;
+            return Frames is not null;
+        }
         public void Dispose() { }
     }
 
@@ -76,7 +84,7 @@ public class PerfOverlayFeedTests
     public void On_returns_one_reading_per_configured_item_in_order_from_the_primary_gpu()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 180.04, FrameMs = 5.554, PeakMs = 21.456 };
+        fps.Pacing = new FramePacing { Fps = 180.04, FrameMs = 5.554 };
         Show(store, "fps", "gpu.temp", "cpu.load", "frametime:graph");
         var r = feed.Read();
         Assert.Equal(new[] { "fps", "gpu.temp", "cpu.load", "frametime" }, r.Items.Select(i => i.Id));
@@ -85,8 +93,6 @@ public class PerfOverlayFeedTests
         Assert.Equal(42, r.Items[2].V);
         Assert.Equal(5.55, r.Items[3].V);
         Assert.True(r.Presenting);
-        Assert.Equal(21.46, r.Items[3].Peak);
-        Assert.Null(r.Items[0].Peak);
         Assert.True(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
     }
 
@@ -126,7 +132,7 @@ public class PerfOverlayFeedTests
     public void Without_fps_items_the_pacing_is_not_read()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, PeakMs = 10 };
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10 };
         Show(store, "cpu.load");
         var r = feed.Read();
         Assert.Equal(0, fps.PacingReads);
@@ -134,28 +140,49 @@ public class PerfOverlayFeedTests
     }
 
     [Fact]
-    public void The_frame_time_item_carries_the_worst_frame_of_the_second_and_the_median_only_while_a_graph_is_shown()
+    public void The_median_is_sent_only_while_a_frame_time_graph_is_shown()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, MedianMs = 9.5, PeakMs = 48.25 };
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, MedianMs = 9.5 };
         Show(store, "frametime:number");
         var number = feed.Read();
         Assert.Equal(10, number.Items[0].V);
-        Assert.Equal(48.25, number.Items[0].Peak);
         Assert.Null(number.MedianMs);
 
         Show(store, "frametime:graph");
         var graph = feed.Read();
         Assert.Equal(10, graph.Items[0].V);
-        Assert.Equal(48.25, graph.Items[0].Peak);
         Assert.Equal(9.5, graph.MedianMs);
+    }
+
+    [Fact]
+    public void Live_frames_are_read_only_while_a_frame_time_graph_is_shown()
+    {
+        var (feed, fps, store, _) = Build();
+        fps.Frames = new LiveFrames { Cursor = 99, AgoMs = new[] { 20f, 4f }, FrameMs = new[] { 16.6f, 16.7f } };
+        Show(store, "frametime:number");
+        Assert.Empty(feed.ReadFrames(5).Ms);
+        Assert.Equal(-1, fps.LastCursor);
+
+        Show(store, "frametime:graph");
+        var r = feed.ReadFrames(5);
+        Assert.Equal(5, fps.LastCursor);
+        Assert.Equal(99, r.Cursor);
+        Assert.Equal(new[] { 16.6f, 16.7f }, r.Ms);
+        Assert.Equal(new[] { 20f, 4f }, r.Ago);
+        var json = System.Text.Json.JsonSerializer.Serialize(r, Nexus.Service.Serialization.AppJsonContext.Default.PerfOverlayFramesResponse);
+        Assert.Contains("\"cursor\":99", json);
+        Assert.Contains("\"ms\":[16.6,16.7]", json);
+
+        store.Update(s => s.PerfOverlay.Enabled = false);
+        Assert.Empty(feed.ReadFrames(5).Ms);
     }
 
     [Fact]
     public void A_read_never_asks_for_per_frame_samples_one_pacing_read_per_tick()
     {
         var (feed, fps, store, _) = Build();
-        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10, PeakMs = 12 };
+        fps.Pacing = new FramePacing { Fps = 100, FrameMs = 10 };
         Show(store, "fps", "frametime:graph", "fps.low1");
         feed.Read();
         Assert.Equal(1, fps.PacingReads);

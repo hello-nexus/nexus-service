@@ -359,6 +359,75 @@ public class CommanderCoreCoolingProviderTests
     }
 
     [Fact]
+    public async Task A_stop_hand_back_writes_the_safe_duties_to_every_channel_of_a_commanded_device_before_it_returns()
+    {
+        var rig = new Rig();
+        rig.Transport.Status = Aio();
+        await rig.Poll();
+        var channels = rig.Provider.GetFanChannels();
+        rig.Provider.DriveFanSpeed(channels[0].Id, 80);
+        rig.Provider.DriveFanSpeed(channels[1].Id, 90);
+        await rig.Poll();
+        rig.Transport.Status = Aio(CommanderCore, 80, 90, 40, 40);
+        await rig.Poll();
+        var written = rig.Transport.Writes.Count;
+
+        await Task.Run(() => rig.Provider.HandBackForShutdown(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal(written + 1, rig.Transport.Writes.Count);
+        Assert.Equal(
+            new[] { (0, ShutdownHandBack.SafePumpDuty), (1, ShutdownHandBack.SafeFanDuty), (2, ShutdownHandBack.SafeFanDuty), (3, ShutdownHandBack.SafeFanDuty) },
+            rig.Transport.Writes[^1].Table.ToArray());
+    }
+
+    [Fact]
+    public async Task A_pump_Nexus_commanded_at_its_default_gets_the_safe_pump_duty_when_only_a_fan_was_driven()
+    {
+        var rig = new Rig();
+        rig.Transport.Status = Aio();
+        await rig.Poll();
+        rig.Provider.DriveFanSpeed(rig.Provider.GetFanChannels()[1].Id, 90);
+        await rig.Poll();
+        rig.Transport.Status = Aio(CommanderCore, 70, 90, 50, 50);
+        await rig.Poll();
+
+        await Task.Run(() => rig.Provider.HandBackForShutdown(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal((0, ShutdownHandBack.SafePumpDuty), rig.Transport.Writes[^1].Table[0]);
+    }
+
+    [Fact]
+    public async Task A_stop_hand_back_sends_once_and_does_not_resend_on_a_later_poll()
+    {
+        var rig = new Rig();
+        rig.Transport.Status = Aio();
+        await rig.Poll();
+        rig.Provider.DriveFanSpeed(rig.Provider.GetFanChannels()[1].Id, 90);
+        await rig.Poll();
+        rig.Transport.Status = Aio(CommanderCore, 70, 90, 50, 50);
+        await rig.Poll();
+        await Task.Run(() => rig.Provider.HandBackForShutdown(TimeSpan.FromSeconds(2)));
+        var written = rig.Transport.Writes.Count;
+
+        await rig.Poll();
+
+        Assert.Equal(written, rig.Transport.Writes.Count);
+    }
+
+    [Fact]
+    public async Task A_stop_hand_back_writes_nothing_when_nexus_never_drove_a_channel()
+    {
+        var rig = new Rig();
+        rig.Transport.Status = Aio();
+        await rig.Poll();
+        var written = rig.Transport.Writes.Count;
+
+        await Task.Run(() => rig.Provider.HandBackForShutdown(TimeSpan.FromSeconds(2)));
+
+        Assert.Equal(written, rig.Transport.Writes.Count);
+    }
+
+    [Fact]
     public async Task A_release_queued_by_the_curve_engine_while_cooling_is_off_is_sent_by_the_flush()
     {
         var rig = new Rig();

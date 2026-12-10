@@ -185,6 +185,16 @@ public sealed class SleepBlackoutCoordinator
     }
 
     /// <summary>
+    /// A shutdown cancelled after <see cref="OnHostShutdown"/> (Linux only): lifts the controller
+    /// write skip and the blackout. The off state already committed to a device stays until the next start.
+    /// </summary>
+    public void OnHostShutdownCancelled()
+    {
+        _bridge?.EndShutdownBlank();
+        OnResumed();
+    }
+
+    /// <summary>
     /// Call when the session locks. Unlike every other path here nothing is
     /// tearing down: the machine keeps running, so this returns immediately and
     /// lets the render loop paint the ramp, with no budget, no inline wait and

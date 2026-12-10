@@ -12,6 +12,20 @@ namespace Nexus.Service.Platform;
 /// </summary>
 internal static class ConsoleSessionLock
 {
+    /// <summary>Session at the physical console, null when there is none.</summary>
+    internal static int? ActiveSessionId()
+    {
+        try
+        {
+            var id = WTSGetActiveConsoleSessionId();
+            return id == 0xFFFFFFFF ? null : (int)id;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// True/false when the console session's lock state could be read, null when
     /// it could not (no console session, or the query failed). Callers must treat

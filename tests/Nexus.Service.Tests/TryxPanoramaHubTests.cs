@@ -1943,6 +1943,44 @@ public class TryxPanoramaHubTests
     }
 
     [Fact]
+    public void Stop_hand_back_writes_back_the_panels_own_config_when_it_was_read()
+    {
+        var (hub, transport) = BuildCoolerHub();
+        hub.SetCoolerFanTarget(90);
+        hub.SendHeartbeatTick();
+
+        hub.ReleaseCoolerFanForShutdown(TimeSpan.FromSeconds(1), Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty);
+
+        Assert.Equal(TryxRkProtocol.BuildCoolerConfig(PanelFanConfig), transport.Writes[^1]);
+    }
+
+    [Fact]
+    public void Stop_hand_back_writes_the_safe_power_when_the_panels_config_was_never_read()
+    {
+        var (hub, transport) = BuildCoolerHub();
+        transport.CoolerConfigBody = null;
+        hub.SetCoolerFanTarget(20);
+        for (var i = 0; i < 4; i++) hub.SendHeartbeatTick();
+        Assert.Equal(1, CountFrames(transport, TryxRkProtocol.BuildCoolerFixedPower(20)));
+
+        hub.ReleaseCoolerFanForShutdown(TimeSpan.FromSeconds(1), Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty);
+
+        Assert.Equal(TryxRkProtocol.BuildCoolerFixedPower(Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty), transport.Writes[^1]);
+    }
+
+    [Fact]
+    public void Stop_hand_back_sends_nothing_when_nexus_never_drove_the_fan()
+    {
+        var (hub, transport) = BuildCoolerHub();
+        hub.SendHeartbeatTick();
+        var before = transport.Writes.Count;
+
+        hub.ReleaseCoolerFanForShutdown(TimeSpan.FromSeconds(1), Nexus.Service.Cooling.ShutdownHandBack.SafeFanDuty);
+
+        Assert.Equal(before, transport.Writes.Count);
+    }
+
+    [Fact]
     public void SendHeartbeatTick_retries_an_unanswered_cooler_config_read_before_the_first_write()
     {
         var (hub, transport) = BuildCoolerHub();

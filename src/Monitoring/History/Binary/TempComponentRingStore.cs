@@ -37,17 +37,19 @@ internal sealed class TempComponentRingStore : IDisposable
     private const int MinuteBodyLength = ValueMaxOffset + sizeof(short);
 
     private readonly string _dir;
+    private readonly SlotStoreContext? _context;
     private readonly long _secondCapacity;
     private readonly long _minuteCapacity;
     private readonly TempComponentRegistry _registry;
-    private RingFile[] _secondRings = Array.Empty<RingFile>();
-    private RingFile[] _minuteRings = Array.Empty<RingFile>();
+    private ISlotFile[] _secondRings = Array.Empty<ISlotFile>();
+    private ISlotFile[] _minuteRings = Array.Empty<ISlotFile>();
     private long _pruneFloorSec;
 
-    public TempComponentRingStore(string dir, long secondCapacity, long minuteCapacity, int entityCapacity, long initialPruneFloorSec)
+    public TempComponentRingStore(string dir, long secondCapacity, long minuteCapacity, int entityCapacity, long initialPruneFloorSec, SlotStoreContext? context = null)
     {
         Directory.CreateDirectory(dir);
         _dir = dir;
+        _context = context;
         _secondCapacity = secondCapacity;
         _minuteCapacity = minuteCapacity;
         _pruneFloorSec = initialPruneFloorSec;
@@ -69,16 +71,16 @@ internal sealed class TempComponentRingStore : IDisposable
         while (second.Length <= upToIndexInclusive)
         {
             var i = second.Length;
-            var nextSecond = new RingFile[second.Length + 1];
+            var nextSecond = new ISlotFile[second.Length + 1];
             Array.Copy(second, nextSecond, second.Length);
-            nextSecond[i] = RingFile.CreateOrOpen(
-                Path.Combine(_dir, $"{i}.ring"), _secondCapacity, SecondBodyLength, _pruneFloorSec);
+            nextSecond[i] = SlotFiles.Open(
+                Path.Combine(_dir, $"{i}.ring"), SecondBodyLength, "h", SlotFiles.SecondKeysPerBlock, SlotFiles.SecondBlocksPerFile, _pruneFloorSec, _context);
             second = nextSecond;
 
-            var nextMinute = new RingFile[minute.Length + 1];
+            var nextMinute = new ISlotFile[minute.Length + 1];
             Array.Copy(minute, nextMinute, minute.Length);
-            nextMinute[i] = RingFile.CreateOrOpen(
-                Path.Combine(_dir, $"{i}.min"), _minuteCapacity, MinuteBodyLength, MinuteTier.ToPruneFloorIndex(_pruneFloorSec));
+            nextMinute[i] = SlotFiles.Open(
+                Path.Combine(_dir, $"{i}.min"), MinuteBodyLength, "iih", SlotFiles.MinuteKeysPerBlock, SlotFiles.MinuteBlocksPerFile, MinuteTier.ToPruneFloorIndex(_pruneFloorSec), _context);
             minute = nextMinute;
         }
         Volatile.Write(ref _minuteRings, minute);
@@ -274,7 +276,7 @@ internal sealed class TempComponentRingStore : IDisposable
     }
 
     private static Dictionary<long, MetricPoint> Slots(
-        IReadOnlyList<(long Key, byte[] Body)> rows, long fromSec, long toSec, int stepSeconds) =>
+        IReadOnlyList<(long Key, ArraySegment<byte> Body)> rows, long fromSec, long toSec, int stepSeconds) =>
         MetricsDecimation.Decimate(
                 rows.Select(r => new MetricSamplePoint(r.Key, FixedPointCodec.UnscaleX10(BinaryPrimitives.ReadInt16LittleEndian(r.Body.AsSpan(ValueOffset))))),
                 fromSec, toSec, stepSeconds)
@@ -325,6 +327,22 @@ internal sealed class TempComponentRingStore : IDisposable
             ring.Clear();
         }
         return _secondRings.Length + _minuteRings.Length;
+    }
+
+    /// <summary>Registered components (id, name) in ring-index order whose raw ring still holds data; consults each ring's block index, never its slots. The name is the first one registered.</summary>
+    public IReadOnlyList<(string Id, string Name)> EntitiesWithData()
+    {
+        var rings = Volatile.Read(ref _secondRings);
+        var entries = _registry.Entries;
+        var result = new List<(string Id, string Name)>();
+        for (var i = 0; i < Math.Min(entries.Count, rings.Length); i++)
+        {
+            if (rings[i].HasData())
+            {
+                result.Add((entries[i].Id, entries[i].Name));
+            }
+        }
+        return result;
     }
 
     public void Dispose()

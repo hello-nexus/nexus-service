@@ -279,7 +279,8 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
     {
         _engine.Stop();
         _rgb?.RestoreSavedOffForLightingOff();
-        _rgb?.Deactivate();
+        // Lighting off leaves every OpenRGB device out of Nexus control while the PC keeps running.
+        _rgb?.Deactivate(release: true);
         _rgb?.AwaitShutdown();
     }
 
@@ -1468,6 +1469,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
         "sharplines" => new(0.00f, 0.00f, 50f, 1.00f, 1.00f, 1f),
         "breathing" => new(0.00f, 0.00f, 50f, 1.00f, 1.00f, 1f),
         "clockfill" => new(0.00f, 0.00f, 50f, 1.00f, 1.00f, 1f),
+        "progressbar" => new(0.00f, 0.00f, 50f, 1.00f, 1.00f, 1f),
         "fire" => new(0.00f, 0.15f, 70f, 1.10f, 1.05f, 1f),
         "plasma" => new(0.85f, 0.30f, 60f, 1.00f, 1.00f, 1f),
         "spiral" => new(0.00f, 0.00f, 55f, 1.00f, 1.00f, 1f),
@@ -1726,6 +1728,7 @@ public sealed partial class LightingProvider : ILightingProvider, IDisposable
             "sharplines" => ShaderLibrary.Get("sharplines"),
             "breathing" => ShaderLibrary.Get("breathing"),
             "clockfill" => ShaderLibrary.Get("clockfill"),
+            "progressbar" => ShaderLibrary.Get("progressbar"),
             "constellation" => ShaderLibrary.Get("constellation"),
             "cybertunnel" => ShaderLibrary.Get("cybertunnel"),
             "hyperspace" => ShaderLibrary.Get("hyperspace"),

@@ -56,8 +56,8 @@ public class ScalarRingStoreTests : IDisposable
             store.Append(new[] { Scalars(10, cpu: 42.3, mem: 61.7) });
         }
 
-        var expectedLength = 100 * (8 + ScalarRingStore.BodyLength + 4 + 8); // capacity * (lead + body + crc + trail)
-        Assert.Equal(expectedLength, new FileInfo(path).Length);
+        Assert.True(Directory.Exists(path + ".hist"));
+        Assert.False(File.Exists(path));
 
         using var reopened = new ScalarRingStore(path, 100, long.MinValue);
         var row = Assert.Single(reopened.Query(0, 100));

@@ -91,7 +91,8 @@ public class AppUsageStoreWriterTests : IDisposable
 
         var points = Apps.QueryAppSeries("cpu", "a.exe", 0, 10_000);
         Assert.Equal(new long[] { 1000, 1005 }, points.Select(p => p.TsSec));
-        Assert.Equal(cleanLength * 2, new FileInfo(segPath).Length); // debris gone, two equal records
+        // Debris gone; both records are keyframes of the same size after the file's magic header.
+        Assert.Equal(cleanLength * 2 - AppTickCodec.MagicBytes, new FileInfo(segPath).Length);
     }
 
     [Fact]

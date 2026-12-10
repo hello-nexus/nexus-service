@@ -84,7 +84,7 @@ namespace Nexus.Service.Monitoring.History.Binary;
 /// may call TryReadSlot/TryReadSlotAtIndex concurrently with the writer and
 /// with each other, with no locking, per the write protocol above.</para>
 /// </summary>
-internal sealed unsafe class RingFile : IDisposable
+internal sealed unsafe class RingFile : ISlotFile
 {
     /// <summary>Sentinel LeadStamp/TrailStamp value meaning "this slot has
     /// never been written". No real epoch-second timestamp can equal
@@ -356,6 +356,12 @@ internal sealed unsafe class RingFile : IDisposable
     {
         _accessor.Flush();
     }
+
+    /// <summary>The legacy ring has no index to consult, so it always reports data.</summary>
+    public bool HasData() => true;
+
+    public System.Collections.Generic.List<(long Key, ArraySegment<byte> Body)> Enumerate(long fromKey, long toKey) =>
+        RingFileScan.EnumerateRing(this, fromKey, toKey);
 
     public void Dispose()
     {

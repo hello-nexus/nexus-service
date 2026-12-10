@@ -69,6 +69,7 @@ internal static class UpdaterSplashWindow
             psi.ArgumentList.Add(UpdaterSplashArgs.Flag);
             psi.ArgumentList.Add(fromVersion);
             psi.ArgumentList.Add(toVersion);
+            psi.ArgumentList.Add(Nexus.Service.Localization.ServiceText.Current());
             return Process.Start(psi)?.Id ?? 0;
         }
         finally
@@ -237,7 +238,8 @@ internal static class UpdaterSplashWindow
 
     private static int RunWindow(string[] args)
     {
-        if (!UpdaterSplashArgs.TryParse(args, out var from, out var to)) return 1;
+        if (!UpdaterSplashArgs.TryParse(args, out var from, out var to, out var language)) return 1;
+        Nexus.Service.Localization.ServiceText.UseLanguageSource(() => language);
         // One splash at a time: a second request leaves the first on screen.
         if (FindWindow(null, UpdaterSplashArgs.Title) != IntPtr.Zero) return 0;
 
@@ -362,7 +364,7 @@ internal static class UpdaterSplashWindow
             int icon = Scale(36);
             DrawIconEx(mem, (w - icon) / 2, Scale(44), s_icon, icon, icon, 0, IntPtr.Zero, DiNormal);
         }
-        DrawLine(mem, "Updating Nexus", s_titleFont, 16, s_pal.Title, Scale(94), w);
+        DrawLine(mem, Nexus.Service.Localization.ServiceText.Get("splash.title"), s_titleFont, 16, s_pal.Title, Scale(94), w);
         DrawLine(mem, s_versionLine, s_verFont, 12, s_pal.Ver, Scale(122), w);
 
         // Track with a highlight sweeping left to right, clipped to the track.
@@ -375,7 +377,7 @@ internal static class UpdaterSplashWindow
         var shine = new RECT { L = Math.Max(sl, tx), T = ty, R = Math.Min(sl + sw, tx + tw), B = ty + th };
         if (shine.R > shine.L) FillColor(mem, shine, s_pal.Shine);
 
-        DrawLine(mem, "Nexus will reopen automatically.", s_noteFont, 11, s_pal.Note, Scale(172), w);
+        DrawLine(mem, Nexus.Service.Localization.ServiceText.Get("splash.note"), s_noteFont, 11, s_pal.Note, Scale(172), w);
 
         BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SrcCopy);
         SelectObject(mem, oldBmp);

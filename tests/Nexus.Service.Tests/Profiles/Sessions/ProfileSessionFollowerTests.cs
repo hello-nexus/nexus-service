@@ -203,7 +203,7 @@ public class ProfileSessionFollowerTests
     }
 
     [Fact]
-    public async Task A_burst_of_session_events_leaves_one_pending_evaluation_that_switches_once()
+    public async Task A_burst_of_session_events_switches_at_once_and_leaves_one_trailing_check()
     {
         using var f = new SessionFixture();
         var mine = f.Add("Mine");
@@ -219,7 +219,7 @@ public class ProfileSessionFollowerTests
         f.Source.SignIn(FakeSessionSource.Std());
         f.Source.SignIn(FakeSessionSource.Std());
 
-        Assert.Equal(0, f.Switched);
+        Assert.Equal(1, f.Switched);
         Assert.Single(scheduler.Pending);
         Assert.Equal(2, scheduler.Cancelled);
 
@@ -227,6 +227,29 @@ public class ProfileSessionFollowerTests
 
         Assert.Equal(1, f.Switched);
         Assert.Equal(mine, f.Active);
+    }
+
+    [Fact]
+    public async Task After_dispose_a_session_change_neither_switches_nor_schedules()
+    {
+        using var f = new SessionFixture();
+        var mine = f.Add("Mine");
+        f.Profiles.SwitchProfile(f.Profiles.GetManifest().Profiles[0].Id);
+        var before = f.Active;
+        Assign(f, mine, "S-1-5-21-1-1001");
+        var scheduler = new ManualScheduler();
+        var debounced = new ProfileSessionFollower(f.Store, f.Profiles, f.Source, () => f.Switched++, () => f.ViewChanged++, TimeSpan.FromSeconds(1), scheduler.Schedule);
+        await debounced.StartAsync(CancellationToken.None);
+        scheduler.Pending.Clear();
+        debounced.Dispose();
+        f.Source.SignIn(FakeSessionSource.Std());
+
+        debounced.Schedule();
+        debounced.Evaluate();
+
+        Assert.Equal(before, f.Active);
+        Assert.Equal(0, f.Switched);
+        Assert.Empty(scheduler.Pending);
     }
 
     [Fact]
@@ -389,5 +412,59 @@ public class ProfileSessionFollowerTests
         Assert.DoesNotContain("session", json);
         Assert.Single(desktop.Assignments!);
         Assert.NotNull(desktop.Session);
+    }
+
+    private static (ProfileSessionFollower follower, ManualScheduler sched, SessionFixture f) Debounced()
+    {
+        var f = new SessionFixture();
+        var sched = new ManualScheduler();
+        var follower = new ProfileSessionFollower(f.Store, f.Profiles, f.Source, () => f.Switched++, () => f.ViewChanged++, TimeSpan.FromMilliseconds(750), sched.Schedule);
+        follower.StartAsync(default).GetAwaiter().GetResult();
+        return (follower, sched, f);
+    }
+
+    [Fact]
+    public void A_console_user_change_switches_before_the_debounce_fires()
+    {
+        var (follower, sched, f) = Debounced();
+        using (f)
+        using (follower)
+        {
+            var mine = f.Add("Mine");
+            f.Profiles.SwitchProfile(f.Profiles.GetManifest().Profiles[0].Id);
+            Assign(f, mine, "S-1-5-21-1-1001");
+
+            f.Source.SignIn(FakeSessionSource.Std());
+
+            Assert.Equal(mine, f.Active);
+            Assert.Equal(1, f.Switched);
+            Assert.Single(sched.Pending);
+        }
+    }
+
+    [Fact]
+    public void A_burst_of_console_changes_settles_on_the_final_user_and_the_trailing_check_does_not_switch_again()
+    {
+        var (follower, sched, f) = Debounced();
+        using (f)
+        using (follower)
+        {
+            var a = f.Add("A");
+            var b = f.Add("B");
+            Assign(f, a, "S-1-5-21-1-1001");
+            Assign(f, b, "S-1-5-21-1-1002");
+
+            f.Source.SignIn(FakeSessionSource.Std("S-1-5-21-1-1001"));
+            f.Source.SignIn(FakeSessionSource.Std("S-1-5-21-1-1002"));
+
+            Assert.Equal(b, f.Active);
+            var switches = f.Switched;
+            Assert.Single(sched.Pending);
+
+            sched.Pending[0]();
+
+            Assert.Equal(b, f.Active);
+            Assert.Equal(switches, f.Switched);
+        }
     }
 }

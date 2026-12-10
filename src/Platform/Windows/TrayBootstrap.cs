@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
+using Nexus.Service.Localization;
 using Nexus.Service.Cloud;
 using Nexus.Service.Panel;
 using Nexus.Service.Persistence;
@@ -29,34 +30,31 @@ internal static class TrayBootstrap
     /// and shines the Conflicting apps row (Dashboard.tsx reads the query).
     /// </summary>
     private const string ConflictSettingsPath = "/?manageConflicts=1";
-    private const string ConflictNoticeTitle = "Conflicting apps closed";
-    private const string ConflictNoticeButton = "Open Settings";
-
-    private const string ConflictLaunchEndButton = "End task";
-    private const string ConflictSettingEndButton = "Turn off";
+    private static string ConflictNoticeTitle => ServiceText.Get("conflict.closedTitle");
+    private static string ConflictNoticeButton => ServiceText.Get("conflict.openSettings");
 
     private static string ConflictLaunchEndLabel(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
-        app.IsSetting ? ConflictSettingEndButton : ConflictLaunchEndButton;
+        ServiceText.Get(app.IsSetting ? "conflict.turnOff" : "conflict.endTask");
 
     // A setting is turned on and off, not opened and closed.
     private static string ConflictLaunchTitle(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
-        app.IsSetting ? $"{app.DisplayName} turned on" : $"{app.DisplayName} opened";
+        ServiceText.Get(app.IsSetting ? "conflict.turnedOn" : "conflict.opened", app.DisplayName);
 
     private static string ConflictSurvivorTitle(Nexus.Service.Models.Conflicts.DetectedConflict app) =>
-        app.IsSetting ? $"Nexus couldn't turn off {app.DisplayName}" : $"Nexus couldn't close {app.DisplayName}";
+        ServiceText.Get(app.IsSetting ? "conflict.cantTurnOff" : "conflict.cantClose", app.DisplayName);
 
     private static string? SettingDisplayName() =>
         Nexus.Service.Conflicts.ConflictWatcher.FindById(Nexus.Service.Conflicts.WindowsDynamicLighting.ConflictId)?.DisplayName;
 
     private static string ConflictNoticeTitleFor(IReadOnlyList<string> names) =>
-        names.Count == 1 && names[0] == SettingDisplayName() ? $"{names[0]} turned off" : ConflictNoticeTitle;
+        names.Count == 1 && names[0] == SettingDisplayName() ? ServiceText.Get("conflict.turnedOff", names[0]) : ConflictNoticeTitle;
 
     private static string ConflictLaunchText(Nexus.Service.Models.Conflicts.DetectedConflict app) => app.Category switch
     {
-        "lighting" => "It can fight Nexus for control of your lighting.",
-        "cooling" => "It can fight Nexus for control of your fans.",
-        "peripherals" => "It can fight Nexus for control of your peripherals.",
-        _ => "It can fight Nexus for control of your hardware.",
+        "lighting" => ServiceText.Get("conflict.fightLighting"),
+        "cooling" => ServiceText.Get("conflict.fightFans"),
+        "peripherals" => ServiceText.Get("conflict.fightPeripherals"),
+        _ => ServiceText.Get("conflict.fightHardware"),
     };
 
     private static string FormatConflictNotice(IReadOnlyList<string> allNames)
@@ -65,12 +63,12 @@ internal static class TrayBootstrap
         var names = allNames.Where(n => n != setting).ToList();
         var settingOff = names.Count < allNames.Count;
         var apps = names.Count == 1
-            ? $"Closed {names[0]} so Nexus can control your hardware."
-            : $"Closed {names.Count} conflicting apps so Nexus can control your hardware: {string.Join(", ", names)}.";
+            ? ServiceText.Get("conflict.closedOne", names[0])
+            : ServiceText.Get("conflict.closedMany", names.Count, string.Join(", ", names));
         if (!settingOff) return apps;
         return names.Count == 0
-            ? $"Nexus turned off {setting} so it can control your lighting."
-            : $"{apps} Nexus also turned off {setting}.";
+            ? ServiceText.Get("conflict.turnedOffLighting", setting ?? "")
+            : ServiceText.Get("conflict.alsoTurnedOff", apps, setting ?? "");
     }
 
     // Interactive Windows session: hides console, shows tray with right-click menu.
@@ -150,7 +148,7 @@ internal static class TrayBootstrap
                     {
                         return;
                     }
-                    if (!LibraryProfileView.TrySwitch(pm, libraryStore, id))
+                    if (!LibraryProfileView.TrySwitch(pm, libraryStore, id, "tray"))
                     {
                         return;
                     }
@@ -287,7 +285,7 @@ internal static class TrayBootstrap
                     {
                         Title = notice.Title,
                         Text = notice.Text,
-                        CancelLabel = notice.ActionId is null ? "" : "Cancel shutdown",
+                        CancelLabel = notice.ActionId is null ? "" : ServiceText.Get("astral.cancel"),
                         CancelId = notice.ActionId,
                         WindowPath = path ?? "",
                     }, target).ObserveFaults();
@@ -370,9 +368,9 @@ internal static class TrayBootstrap
             try
             {
                 TrayCommands.NoticeAsync(
-                    helperRegistry, "Nexus needs its hardware driver",
-                    "Nexus can't reach its hardware driver. Open Nexus to fix it.",
-                    null, windowPath: "/", buttonLabel: "Fix it").ObserveFaults();
+                    helperRegistry, ServiceText.Get("driver.title"),
+                    ServiceText.Get("driver.text"),
+                    null, windowPath: "/", buttonLabel: ServiceText.Get("driver.fix")).ObserveFaults();
             }
             catch (Exception ex) { Console.Error.WriteLine($"[pawnio-notify] show failed: {ex.Message}"); }
         }
@@ -569,6 +567,28 @@ internal static class TrayBootstrap
             });
         }
         helperRegistry.Connected += _ => PushPerfOverlay(force: true);
+
+        // The helper renders the tray menu and balloons, so it needs the saved UI language: sent to each helper on
+        // connect and to all of them when the setting changes.
+        string? lastLanguage = null;
+        helperRegistry.Connected += conn =>
+        {
+            try { UiLanguageCommands.PushAsync(conn, trayStore.Load().Theme.Language).ObserveFaults(); }
+            catch (Exception ex) { Console.Error.WriteLine($"[ui-language] push on connect failed: {ex.Message}"); }
+        };
+        trayStore.OnChanged += () =>
+        {
+            try
+            {
+                var language = trayStore.Load().Theme.Language;
+                if (string.Equals(System.Threading.Interlocked.Exchange(ref lastLanguage, language), language, StringComparison.Ordinal))
+                {
+                    return;
+                }
+                UiLanguageCommands.PushAsync(helperRegistry, language).ObserveFaults();
+            }
+            catch (Exception ex) { Console.Error.WriteLine($"[ui-language] push on change failed: {ex.Message}"); }
+        };
         trayStore.OnChanged += () => PushPerfOverlay(force: false);
         helperRegistry.InboundEnvelope += (_, env) =>
         {
@@ -805,7 +825,7 @@ internal static class TrayBootstrap
                     Console.Error.WriteLine($"[profiles-switch] refused: profile {p.Id} is assigned to another user");
                     return;
                 }
-                if (!LibraryProfileView.TrySwitch(pm, trayStore, p.Id)) return;
+                if (!LibraryProfileView.TrySwitch(pm, trayStore, p.Id, "helper")) return;
                 PanelTopics.BroadcastPrefs(hub);
                 PanelTopics.BroadcastLighting(hub);
                 PanelTopics.BroadcastCooling(hub);

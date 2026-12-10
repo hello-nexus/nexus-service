@@ -439,6 +439,28 @@ public class DiagnosticsHealthModelTests
     }
 
     [Fact]
+    public void StorageSpaceWithListedMembers_IsAssessedThroughItsMembers()
+    {
+        var smart = new SmartSnapshot
+        {
+            Supported = true,
+            Drives = new List<SmartDriveInfo>
+            {
+                new() { Id = "storage:{SPACE}", Name = "Microsoft Storage Space Device", Status = "unknown" },
+                new() { Id = "storage:MEMBER1", Name = "Pooled NVMe", Status = "good", MemberOf = "storage:{SPACE}" },
+                new() { Id = "storage:{EMPTY}", Name = "Space Without Members", Status = "unknown" },
+            },
+        };
+
+        var result = Compute(smart: smart);
+
+        Assert.DoesNotContain(result.Components, c => c.Id == "storage:{SPACE}");
+        Assert.Equal(HealthStatuses.Ok, Assert.Single(result.Components, c => c.Id == "storage:MEMBER1").Status);
+        var unlisted = Assert.Single(result.Components, c => c.Id == "storage:{EMPTY}");
+        Assert.Equal("storage.noSmartSource", Assert.Single(unlisted.Reasons).Code);
+    }
+
+    [Fact]
     public void EveryUnknownComponent_ExplainsItself()
     {
         // The aggregation lets a healthy sibling outrank an unknown, so an

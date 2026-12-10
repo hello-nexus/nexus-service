@@ -46,6 +46,7 @@ public class ShaderLibraryTests
     [InlineData("sharplines")]
     [InlineData("breathing")]
     [InlineData("clockfill")]
+    [InlineData("progressbar")]
     [InlineData("spectrumaurora")]
     [InlineData("neonwaveform")]
     [InlineData("liquidbeat")]

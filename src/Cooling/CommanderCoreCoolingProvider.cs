@@ -65,6 +65,7 @@ public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICooling
     private Dictionary<string, Device> _devices = new(StringComparer.Ordinal);
     // Keyed by channel id so a duty survives a daemon restart that renumbers the controller.
     private readonly Dictionary<string, int> _desired = new(StringComparer.Ordinal);
+    private volatile bool _stopping;
     // Devices (by StableId) whose daemon holds a commanded table not yet handed back; outlives a device dropping out of the list.
     private readonly HashSet<string> _commanded = new(StringComparer.Ordinal);
 
@@ -223,7 +224,20 @@ public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICooling
             }
             table = BuildTable(dev, status, out var anyControlled);
             var now = _now();
-            if (!anyControlled)
+            if (!anyControlled && _stopping)
+            {
+                if (!dev.Dirty)
+                {
+                    return;
+                }
+                table = BuildStopTable(dev, status);
+                if (table.Count == 0)
+                {
+                    dev.Dirty = false;
+                    return;
+                }
+            }
+            else if (!anyControlled)
             {
                 // Nothing is commanded: an empty table hands back whatever the daemon still holds, whether this
                 // service commanded it or the daemon reports a duty that is not the hand-back one.
@@ -298,6 +312,27 @@ public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICooling
             dev.WarnedAtUtc = _now();
         }
         ServiceLog.Warn($"[cmdcore-cooling] duty write to {dev.Id} not accepted ({outcome})");
+    }
+
+    // The stop hand-back. Once Nexus has sent a device a table it commanded every connected channel in it (a channel
+    // with no duty of its own went out at its default), so each of them is written the safe duty for its kind:
+    // SafePumpDuty for the pump, SafeFanDuty for a fan. A device Nexus never commanded gets nothing, and so does a
+    // channel that is not connected.
+    private List<(int Channel, int Duty)> BuildStopTable(Device dev, CommanderCoreStatus status)
+    {
+        var table = new List<(int, int)>();
+        if (!_commanded.Contains(dev.Key))
+        {
+            return table;
+        }
+        for (var i = 0; i < status.Channels.Count; i++)
+        {
+            if (status.Channels[i].Connected)
+            {
+                table.Add((i, IsPump(status, i) ? ShutdownHandBack.SafePumpDuty : ShutdownHandBack.SafeFanDuty));
+            }
+        }
+        return table;
     }
 
     private List<(int Channel, int Duty)> BuildTable(Device dev, CommanderCoreStatus status, out bool anyControlled)
@@ -469,6 +504,22 @@ public sealed class CommanderCoreCoolingProvider : IFanControlProvider, ICooling
             }
         }
         Wake();
+    }
+
+    // A queued table never reaches the daemon at stop, so the safe-duty table is sent here, before the daemon is
+    // asked to exit and refuses it. Bounded by the shared stop budget.
+    public void HandBackForShutdown(TimeSpan budget)
+    {
+        ReleaseAll();
+        lock (_lock)
+        {
+            _stopping = true;
+            foreach (var dev in _devices.Values)
+            {
+                dev.Dirty = _commanded.Contains(dev.Key);
+            }
+        }
+        FlushPendingAsync(ShutdownHandBack.WriteWait(budget)).GetAwaiter().GetResult();
     }
 
     public Task<IReadOnlyList<FanCalibration>> CalibrateAsync(

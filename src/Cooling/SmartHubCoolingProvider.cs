@@ -21,8 +21,9 @@ namespace Nexus.Service.Cooling;
 /// Unlike the MiniHub, each port is written independently
 /// (<c>FF CC 02 &lt;ch&gt; &lt;duty&gt; &lt;en&gt;</c>), so a per-port write
 /// touches only that port. The hub has no onboard-curve handoff command, so
-/// "release" just drops the channel from software control - the port holds
-/// its last commanded duty.
+/// "release" just drops the channel from software control. The port does not
+/// hold its duty for good: the firmware watchdog is fed only by fan writes and
+/// reloads the flash default when they stop, so a stop needs no write here.
 /// </summary>
 public sealed class SmartHubCoolingProvider : IFanControlProvider, ICoolingProvider
 {

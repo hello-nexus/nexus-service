@@ -35,8 +35,11 @@ public interface IRgbController : IAsyncDisposable
     /// the wait for its answer. Freezes frame output first; the daemon drains the frames it already holds. A daemon that
     /// cannot honor it answers <see cref="GracefulExitRequest.Unsupported"/>, after the frames written so far were ACKed.
     /// </summary>
-    Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default) =>
+    Task<GracefulExitRequest> RequestGracefulExitAsync(Func<TimeSpan> drainBudget, CancellationToken ct = default, bool release = false) =>
         Task.FromResult(GracefulExitRequest.NotSent);
+
+    /// <summary>Restores the session a stop needs to send its request, without telling anyone the device list may have changed.</summary>
+    Task<bool> ReconnectForExitAsync(CancellationToken ct = default) => TryConnectAsync(ct);
 
     /// <summary>Controller addresses in list order; touches no controller, so a controller stuck on its bus cannot stall it.</summary>
     Task<IReadOnlyList<int>> GetControllerAddressesAsync(CancellationToken ct = default);

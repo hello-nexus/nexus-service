@@ -43,7 +43,7 @@ are in [`docs/network-transport.md`](docs/network-transport.md).
 
 ## Develop
 
-Prerequisites: .NET 10 SDK. Node.js 22 if you want the embedded dashboard;
+Prerequisites: .NET 10 SDK 10.0.404 or newer (pinned by `global.json`). Node.js 22 if you want the embedded dashboard;
 the build pulls it in from a sibling `nexus-web` checkout.
 
 Windows builds compile LibreHardwareMonitor from the `external/LibreHardwareMonitor`

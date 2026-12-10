@@ -13,12 +13,14 @@ public enum TouchMappingPassResult
     NoPanel,
     NoDigitizer,
     AlreadyCorrect,
+    Ambiguous,
     Repaired,
     Failed,
 }
 
 /// <summary>Detail is a short machine-readable reason, populated on Failed
-/// ("devnode-restart-failed", "verify-timeout"); empty otherwise.</summary>
+/// ("devnode-restart-failed", "verify-timeout") and Ambiguous
+/// ("ambiguous-digitizers"); empty otherwise.</summary>
 public sealed record TouchMappingPassOutcome(TouchMappingPassResult Result, string Detail = "", TimeSpan? RecheckAfter = null);
 
 /// <summary>
@@ -116,6 +118,9 @@ public sealed class TouchMappingGuard
             case TouchMappingOutcome.AlreadyCorrect:
                 Log("digitizer already mapped to its panel display; no-op");
                 return new TouchMappingPassOutcome(TouchMappingPassResult.AlreadyCorrect);
+            case TouchMappingOutcome.Ambiguous:
+                Log("several matching digitizers and none on the panel display; not remapping (use the setup wizard)");
+                return new TouchMappingPassOutcome(TouchMappingPassResult.Ambiguous, "ambiguous-digitizers");
         }
 
         var anyRestartFailed = false;
