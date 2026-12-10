@@ -134,6 +134,14 @@
     <DefineConstants>$(DefineConstants);DEV_TOOLS</DefineConstants>
   </PropertyGroup>
 
+  <!-- INTERNAL_ALPHA: builds for internal testers only. Publish with
+       -p:InternalAlpha=true to include Wingman and the account billing routes
+       without the rest of the dev tools. Off by default, so a release publish
+       carries neither. Mirrors the web INTERNAL_ALPHA build define. -->
+  <PropertyGroup Condition="'$(InternalAlpha)' == 'true'">
+    <DefineConstants>$(DefineConstants);INTERNAL_ALPHA</DefineConstants>
+  </PropertyGroup>
+
   <!-- LibreHardwareMonitorLib picks WINDOWS or LINUX from the build host OS, so a Windows binary
        built on macOS or Linux would silently ship without any sensor backend. -->
   <Target Name="LhmNeedsWindowsHost" BeforeTargets="ResolveProjectReferences"

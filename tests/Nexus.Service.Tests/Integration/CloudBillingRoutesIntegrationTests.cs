@@ -14,6 +14,7 @@ using Nexus.Service.Tests.Cloud;
 
 namespace Nexus.Service.Tests.Integration;
 
+#if DEV_TOOLS || INTERNAL_ALPHA
 public sealed class CloudBillingAppFactory : NexusAppFactory
 {
     public FakeCloudApiClient Api { get; } = new();
@@ -216,3 +217,35 @@ public sealed class CloudBillingRoutesIntegrationTests : IClassFixture<CloudBill
         Assert.Equal(before, _factory.Api.SendRawCalls);
     }
 }
+#else
+/// <summary>Release contract: a build with neither DEV_TOOLS nor INTERNAL_ALPHA maps no billing route.</summary>
+public sealed class CloudBillingRoutesIntegrationTests : IClassFixture<NexusAppFactory>
+{
+    private readonly NexusAppFactory _factory;
+
+    public CloudBillingRoutesIntegrationTests(NexusAppFactory factory) => _factory = factory;
+
+    [Theory]
+    [InlineData("GET", "/cloud/billing/config")]
+    [InlineData("GET", "/cloud/billing/me")]
+    [InlineData("GET", "/cloud/billing/invoices")]
+    [InlineData("POST", "/cloud/billing/checkout")]
+    [InlineData("POST", "/cloud/billing/cancel")]
+    [InlineData("POST", "/cloud/billing/resume")]
+    [InlineData("POST", "/cloud/billing/withdraw")]
+    [InlineData("POST", "/cloud/billing/payment-method")]
+    public async Task Billing_routes_are_absent_in_a_release_build(string verb, string path)
+    {
+        var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", _factory.Services.GetRequiredService<TokenService>().Token);
+        using var request = new HttpRequestMessage(new HttpMethod(verb), path);
+
+        var res = await client.SendAsync(request);
+
+        // 405 for a POST, 404 for a GET; either means no handler owns the route.
+        Assert.Contains(res.StatusCode, new[] { HttpStatusCode.NotFound, HttpStatusCode.MethodNotAllowed });
+        Assert.Null(_factory.Services.GetService<CloudBillingService>());
+    }
+}
+#endif

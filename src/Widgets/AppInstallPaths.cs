@@ -55,7 +55,7 @@ public static class AppInstallPaths
     {
         var roots = new List<Root>(Enumerate(baseDir));
         if (LocalRoot() is { } local) roots.Add(new Root(local, Source.Local));
-#if DEV_TOOLS
+#if DEV_TOOLS || INTERNAL_ALPHA
         // Last in shadowing order: a Wingman widget never shadows a bundled, Marketplace or side-loaded app.
         if (WingmanRoot() is { } wingman) roots.Add(new Root(wingman, Source.Wingman));
 #endif
@@ -124,7 +124,7 @@ public static class AppInstallPaths
                 return;
             SecureDir(Path.Combine(appData, "apps"));
             SecureDir(Path.Combine(appData, LocalRootName));
-#if DEV_TOOLS
+#if DEV_TOOLS || INTERNAL_ALPHA
             SecureDir(Path.Combine(appData, WingmanDirName));
 #endif
         }

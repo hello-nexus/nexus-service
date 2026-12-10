@@ -15,6 +15,7 @@
     <!-- Mirror the service's DEV_TOOLS define (-p:DevTools=true) so dev-only
          route contracts compile in the same flavour as the referenced assembly. -->
     <DefineConstants Condition="'$(DevTools)' == 'true'">$(DefineConstants);DEV_TOOLS</DefineConstants>
+    <DefineConstants Condition="'$(InternalAlpha)' == 'true'">$(DefineConstants);INTERNAL_ALPHA</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>

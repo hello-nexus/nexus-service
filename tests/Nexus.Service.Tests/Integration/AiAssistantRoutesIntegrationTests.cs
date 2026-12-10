@@ -8,16 +8,16 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Nexus.Service.Auth;
 using Nexus.Service.Mcp.Assistant;
-#if DEV_TOOLS
+#if DEV_TOOLS || INTERNAL_ALPHA
 using Nexus.Service.Persistence;
 #endif
 
 namespace Nexus.Service.Tests.Integration;
 
-#if DEV_TOOLS
+#if DEV_TOOLS || INTERNAL_ALPHA
 /// <summary>
 /// GET /ai/assistant/status and POST /ai/assistant/query over the real
-/// request pipeline. Compiles under -p:DevTools=true only, like the routes. NexusAppFactory sets NEXUS_TEST_HOST=1, which the
+/// request pipeline. Compiles under -p:DevTools=true or -p:InternalAlpha=true only, like the routes. NexusAppFactory sets NEXUS_TEST_HOST=1, which the
 /// DI-wired OllamaRuntimeManager reads to refuse the runtime install,
 /// so status stays "notInstalled" and no
 /// real loopback connection or download ever happens under this factory.
@@ -120,7 +120,8 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
         Assert.Equal("disabled", body.GetProperty("reason").GetString());
         Assert.False(body.GetProperty("busy").GetBoolean());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("pending").ValueKind);
-        var provider = Assert.Single(body.GetProperty("providers").EnumerateArray());
+        // A build carrying the build credential lists Wingman Cloud as well.
+        var provider = body.GetProperty("providers").EnumerateArray().First(p => p.GetProperty("id").GetString() == "ollama");
         Assert.Equal(3, provider.GetProperty("models").GetArrayLength());
     }
 
@@ -309,7 +310,7 @@ public sealed class AiAssistantRoutesIntegrationTests : IDisposable
 }
 #else
 /// <summary>
-/// Release contract: a build without DEV_TOOLS maps no /ai/assistant/* route,
+/// Release contract: a build with neither DEV_TOOLS nor INTERNAL_ALPHA maps no /ai/assistant/* route,
 /// so the assistant (Ollama download, model pulls, query) is unreachable and
 /// the MCP surface at /ai/* is all a public build exposes.
 /// </summary>

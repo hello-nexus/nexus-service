@@ -39,7 +39,7 @@ are in [`docs/network-transport.md`](docs/network-transport.md).
 | `9402`, `9445` | HTTP and HTTPS, loopback | Wired Android phone: the host side of its `adb reverse` for 9400 and 9443. Requests here are treated as a remote client, never as the desktop. Derived from the main ports; skipped silently if taken. |
 | `9420` | HTTP, loopback (all interfaces when remote connections are allowed) | MCP server, when AI Integration is enabled. Endpoint `POST /mcp`, plus `POST /mcp/wingman`, the same server narrowed to Wingman's tool set. Its own bearer token. |
 | `6742` | TCP, loopback | OpenRGB SDK server of the headless child process. |
-| `11434` | HTTP, loopback | Managed Ollama runtime behind the local assistant (dev-tools builds only). |
+| `11434` | HTTP, loopback | Managed Ollama runtime behind the local assistant (dev-tools and internal-alpha builds only). |
 
 ## Develop
 
@@ -78,7 +78,7 @@ service runs as LocalSystem and cannot see user-scope variables):
 | `NEXUS_LED_SPACE` | Windows only. `0` closes the LED-space look-ahead window path so every window renders through the canvas path. |
 | `NEXUS_D3D_PREVENT_THREADING` | Windows only. `1` creates the ANGLE renderer's D3D11 device with the driver's internal threading off. |
 | `NEXUS_DISABLE_DDC` | Linux only. `1` skips DDC/CI display brightness probing over the I2C buses. |
-| `NEXUS_API_BASE`, `NEXUS_CLOUD_API` | Cloud API base override for the account and LED-mapping clients, and for the store catalog proxy respectively. |
+| `NEXUS_API_BASE`, `NEXUS_CLOUD_API` | Cloud API base override for the account and LED-mapping clients, and for the store catalog proxy respectively. An internal-alpha build's account client ignores it and uses production. |
 | `NEXUS_KEYCHAIN_TOKENS` | macOS only. `1` stores the cloud account's refresh token sealed under a key in the login Keychain instead of plain. Off by default: a build from before this option cannot read a sealed token and signs the account out. |
 
 ## Source layout
@@ -181,6 +181,11 @@ dotnet publish -c Release -r linux-x64 -o publish-linux
 - `-p:DevTools=true` compiles in internal tooling (the local AI assistant,
   firmware downgrade paths, D213 panel discovery, the simulated Nexus 2
   install). Distribution builds leave it unset.
+- `-p:InternalAlpha=true` compiles in Wingman (the local assistant, Wingman
+  Cloud and the widget authoring tools) and the account billing routes
+  (`/cloud/billing/*`) without the rest of the dev tools, for builds handed to
+  internal testers. Such a build always uses the production cloud API. Public
+  distribution builds leave it unset.
 - `NEXUS_CLIENT_TOKEN` (or `-p:NexusClientToken=`) is the build credential
   minted by release CI, with `~/.nexus-build/client-token` as the local
   fallback. Its presence defines `OFFICIAL_BUILD`, which wires up the cloud
@@ -202,8 +207,8 @@ The flag starts the host only far enough to register endpoints. The
 generator exists only in `Debug` builds (the default for `dotnet run`); a
 release build neither accepts `--emit-openapi` nor ships the OpenAPI packages.
 A `DEBUG` build also serves the document at `/openapi/v1.json`. The committed copy is
-the release flavour; dev-tools-only routes appear only when regenerated with
-`-p:DevTools=true`.
+the release flavour; routes behind a build flag appear only when regenerated
+with `-p:DevTools=true` or `-p:InternalAlpha=true`.
 
 ## Installers
 

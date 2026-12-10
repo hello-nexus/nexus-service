@@ -3313,7 +3313,9 @@ public static class NexusServiceCollectionExtensions
         {
             services.AddSingleton<Nexus.Service.Cloud.CloudAccountService>();
         }
+#if DEV_TOOLS || INTERNAL_ALPHA
         services.AddSingleton<Nexus.Service.Cloud.CloudBillingService>();
+#endif
         services.AddSingleton<Nexus.Service.Persistence.MachineCaseStore>();
         services.AddSingleton<Nexus.Service.Persistence.SystemPreviewStore>();
         services.AddSingleton<Nexus.Service.Cloud.SystemCaseService>(sp =>
@@ -3396,11 +3398,11 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.ApplyLightingScenarioTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetStaticColorTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.SetBrightnessTool>();
-        // The render routes and the dispatch route resolve this in every build; only the tool that starts captures is dev-tools.
+        // The render routes and the dispatch route resolve this in every build; the tool that starts captures ships only with Wingman.
         services.AddSingleton(_ => new Nexus.Service.Panel.Streams.WidgetCaptureSignals(
             Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.LiveActions,
             Nexus.Service.Widgets.Wingman.WingmanWidgetLimits.Current.Render.StandIns));
-#if DEV_TOOLS
+#if DEV_TOOLS || INTERNAL_ALPHA
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.GetWidgetAuthoringGuideTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.CreateWidgetTool>();
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.UpdateWidgetTool>();
@@ -3416,8 +3418,8 @@ public static class NexusServiceCollectionExtensions
 #endif
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.StopLightingTool>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanConfirmGate>();
-#if DEV_TOOLS
-        // Wingman is a dev-tools surface: only its builds serve the routes that answer the prompt.
+#if DEV_TOOLS || INTERNAL_ALPHA
+        // Only a build that serves Wingman's routes can answer the prompt this tool raises.
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.EndProcessTool>();
 #endif
         services.AddSingleton<Nexus.Service.Mcp.DeviceSettings.IDeviceSettingsAdapter, Nexus.Service.Mcp.DeviceSettings.KeebFirmwareLightingAdapter>();

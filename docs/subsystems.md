@@ -340,7 +340,7 @@ machine owns; copying config between machines is an explicit import
 only the categories the user picks.
 Sync payloads carry the shareable categories only: no integration credential
 and no machine-scoped state leaves the box. `NEXUS_API_BASE` overrides the API
-base URL.
+base URL, except in an internal-alpha build, which always uses production.
 
 The refresh token is the only account credential on disk. On Windows it is
 DPAPI-protected. On macOS the service can read a token sealed with AES-GCM
@@ -351,8 +351,8 @@ the sealed text as the token and be signed out. With it on, tokens stored
 plain are sealed at the first refresh, and a Keychain that cannot be used
 leaves them plain. On Linux the token stays plain.
 
-The account's subscription is managed through `/cloud/billing/*`
-(`CloudBillingService`): each call is relayed to `nexus-api`'s `/billing/*` as
+In dev-tools and internal-alpha builds the account's subscription is managed
+through `/cloud/billing/*` (`CloudBillingService`): each call is relayed to `nexus-api`'s `/billing/*` as
 the active account, and the cloud's status and body come back untouched. The
 service keeps only the last billing summary, to know whether the account may
 use paid features. Card entry happens on a hosted checkout page opened in the
@@ -373,8 +373,8 @@ default browser.
   (`db/ai-history/events.log`). Configured via `/ai/status`, `/ai/config`,
   `/ai/token/rotate` (`Routes/AiRoutes.cs`). User guide:
   https://hellonexus.com/docs/guides/ai/mcp-server.
-- Local assistant (dev-tools builds only; a release build compiles out its DI
-  registration and routes): a natural-language query bar backed by a
+- Local assistant (dev-tools and internal-alpha builds only; a release build
+  compiles out its DI registration and routes): a natural-language query bar backed by a
   self-managed [Ollama](https://ollama.com) runtime and a small local model,
   off until the user installs it (`Mcp/Assistant/`). The service downloads the
   official portable Ollama archive over HTTPS, verifies its SHA-256 against
@@ -389,7 +389,8 @@ default browser.
   `McpToolRegistry` the MCP listener uses and runs every tool call through it,
   so the same consent and audit gate applies. Surfaced at `/ai/assistant/*`
   (`Routes/AiAssistantRoutes.cs`) with progress on the `aiAssistant` topic.
-- Wingman Cloud (dev-tools builds carrying the build credential only): the
+- Wingman Cloud (dev-tools and internal-alpha builds carrying the build
+  credential only): the
   Wingman agent's cloud provider (`Wingman/NexusCloudWingmanProvider.cs`). The
   model runs behind `nexus-api`'s metered `POST /ai/v1/messages` on the
   signed-in account's subscription; the tool loop stays in the service, so

@@ -1,4 +1,4 @@
-#if DEV_TOOLS
+#if DEV_TOOLS || INTERNAL_ALPHA
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
