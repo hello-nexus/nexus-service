@@ -50,7 +50,7 @@ public static class NativeDetectorClaims
                 "Nollie 32_OS2_1", "Nollie 16_OS2_1", "Nollie 8_OS2_1", "Prism8 8_OS2_1", "Nollie 1_OS2_1",
             },
             new[] { "nollie" }),
-        new(Kraken, new[] { "NZXT Kraken 2024 ELITE Series RGB", "NZXT Kraken X3 Series", "NZXT Kraken X3 Series RGB" }, new[] { "nzxt-kraken" }),
+        new(Kraken, new[] { "NZXT Kraken 2024 ELITE Series RGB", "NZXT Kraken 2024 Plus", "NZXT Kraken X3 Series", "NZXT Kraken X3 Series RGB" }, new[] { "nzxt-kraken" }),
         new(StreamDeck, new[] { "Elgato Stream Deck MK.2" }, new[] { "streamdeck" }),
         // The older single "HYTE Nexus" detector is Legacy: the current daemon drops it as unregistered, so it is only released. macOS has no native discovery for either device.
         new(HyteNexus, new[] { "HYTE THICC Q60", "HYTE Nexus Portal NP50" }, new[] { "np50", "qseries" }, NotOnMac: true, Legacy: new[] { "HYTE Nexus" }),

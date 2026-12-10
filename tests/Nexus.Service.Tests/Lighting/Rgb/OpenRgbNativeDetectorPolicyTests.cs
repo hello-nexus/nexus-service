@@ -316,6 +316,15 @@ public class OpenRgbNativeDetectorPolicyTests : IDisposable
         }
     }
 
+    /// <summary>The Plus V2 (0x3014) is unlit natively, but its LCD stream shares the HID device OpenRGB's Kraken 2024 Plus detector opens.</summary>
+    [Fact]
+    public void The_kraken_plus_v2_detector_is_claimed()
+    {
+        var map = new Dictionary<string, string> { ["Unit"] = "NZXT Kraken 2024 Plus" };
+        Assert.True(NativeDetectorClaims.Owns(NativeDetectorClaims.Kraken, Row("Unit"), map));
+        Assert.Contains("NZXT Kraken 2024 Plus", Resolve(_ => true));
+    }
+
     [Theory]
     [MemberData(nameof(ClaimedKrakenDetectors))]
     public void A_listed_kraken_detector_is_claimed(int pid, string detector)
