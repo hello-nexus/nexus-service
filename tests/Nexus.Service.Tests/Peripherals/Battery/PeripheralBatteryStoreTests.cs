@@ -7,6 +7,8 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Peripherals.Battery;
 
+// Reads or sets the process-wide UI language, so it never runs beside another test that does.
+[Collection("ServiceTextGlobal")]
 public class PeripheralBatteryStoreTests
 {
     private const string Corsair = PeripheralBatteryStore.SourceCorsair;

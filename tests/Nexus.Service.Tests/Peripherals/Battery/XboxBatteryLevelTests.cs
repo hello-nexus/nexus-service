@@ -4,6 +4,8 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Peripherals.Battery;
 
+// Reads or sets the process-wide UI language, so it never runs beside another test that does.
+[Collection("ServiceTextGlobal")]
 public class XboxBatteryLevelTests
 {
     // 100, 700 and 1000 of 1000 are the capacities Windows reported for a pad over a dongle (HeyOkay/HaloBattery issue 596).

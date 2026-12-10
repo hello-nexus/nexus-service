@@ -4,6 +4,8 @@ using Xunit;
 
 namespace Nexus.Service.Tests;
 
+// Reads or sets the process-wide UI language, so it never runs beside another test that does.
+[Collection("ServiceTextGlobal")]
 public class TryxPanoramaSensorFormatTests
 {
     private static HardwareSensor Sensor(string type, float value) => new()
@@ -65,5 +67,15 @@ public class TryxPanoramaSensorFormatTests
         level.Id = "battery/peripheral/k/level";
 
         Assert.Equal("62%", TryxPanoramaHub.FormatSensorValue(level));
+
+        var laptop = Sensor("Level", 87.4f);
+        laptop.Id = "/battery/0/level/0";
+        laptop.Name = "Charge Level";
+        Assert.Equal("87%", TryxPanoramaHub.FormatSensorValue(laptop));
+
+        var wear = Sensor("Level", 3.4f);
+        wear.Id = "/battery/0/level/1";
+        wear.Name = "Degradation Level";
+        Assert.Equal("3.4%", TryxPanoramaHub.FormatSensorValue(wear));
     }
 }
