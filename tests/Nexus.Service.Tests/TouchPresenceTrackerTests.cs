@@ -31,7 +31,7 @@ public sealed class TouchPresenceTrackerTests
     public void Present_digitizer_reports_ok_immediately()
     {
         var tracker = new TouchPresenceTracker();
-        var (changed, recheck) = tracker.Observe(Snapshot(true, Y70DigitizerPath), T0);
+        var (changed, recheck) = tracker.Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
         Assert.Equal(new[] { "y70" }, changed);
         Assert.Null(recheck);
         Assert.Equal("ok", tracker.StateFor("y70"));
@@ -41,18 +41,18 @@ public sealed class TouchPresenceTrackerTests
     public void Absence_stays_ok_until_it_persists_then_reports_missing()
     {
         var tracker = new TouchPresenceTracker();
-        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0);
+        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
 
-        var (changed, recheck) = tracker.Observe(Snapshot(true, DroppedDevicePath), T0.AddSeconds(5));
+        var (changed, recheck) = tracker.Observe(Snapshot(true, DroppedDevicePath), T0.AddSeconds(5), helperConnected: true);
         Assert.Empty(changed);
         Assert.Equal("ok", tracker.StateFor("y70"));
         Assert.Equal(TimeSpan.FromSeconds(30), recheck);
 
-        (changed, recheck) = tracker.Observe(Snapshot(true, DroppedDevicePath), T0.AddSeconds(29));
+        (changed, recheck) = tracker.Observe(Snapshot(true, DroppedDevicePath), T0.AddSeconds(29), helperConnected: true);
         Assert.Empty(changed);
         Assert.Equal("ok", tracker.StateFor("y70"));
 
-        (changed, recheck) = tracker.Observe(Snapshot(true, DroppedDevicePath), T0.AddSeconds(35));
+        (changed, recheck) = tracker.Observe(Snapshot(true, DroppedDevicePath), T0.AddSeconds(35), helperConnected: true);
         Assert.Equal(new[] { "y70" }, changed);
         Assert.Null(recheck);
         Assert.Equal("missing", tracker.StateFor("y70"));
@@ -62,15 +62,15 @@ public sealed class TouchPresenceTrackerTests
     public void Resume_reenumeration_inside_the_window_never_flaps()
     {
         var tracker = new TouchPresenceTracker();
-        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0);
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(1));
-        var (changed, _) = tracker.Observe(Snapshot(true, Y70DigitizerPath), T0.AddSeconds(8));
+        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(1), helperConnected: true);
+        var (changed, _) = tracker.Observe(Snapshot(true, Y70DigitizerPath), T0.AddSeconds(8), helperConnected: true);
         Assert.Empty(changed);
         Assert.Equal("ok", tracker.StateFor("y70"));
 
         // A later absence restarts the window from its own first observation.
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(20));
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(45));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(20), helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(45), helperConnected: true);
         Assert.Equal("ok", tracker.StateFor("y70"));
     }
 
@@ -78,11 +78,11 @@ public sealed class TouchPresenceTrackerTests
     public void Recovery_from_missing_is_immediate()
     {
         var tracker = new TouchPresenceTracker();
-        tracker.Observe(Snapshot(true, null), T0);
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(31));
+        tracker.Observe(Snapshot(true, null), T0, helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(31), helperConnected: true);
         Assert.Equal("missing", tracker.StateFor("y70"));
 
-        var (changed, _) = tracker.Observe(Snapshot(true, Y70DigitizerPath), T0.AddSeconds(32));
+        var (changed, _) = tracker.Observe(Snapshot(true, Y70DigitizerPath), T0.AddSeconds(32), helperConnected: true);
         Assert.Equal(new[] { "y70" }, changed);
         Assert.Equal("ok", tracker.StateFor("y70"));
     }
@@ -92,11 +92,11 @@ public sealed class TouchPresenceTrackerTests
     {
         var tracker = new TouchPresenceTracker();
         Assert.Null(tracker.StateFor("y70"));
-        tracker.Observe(Snapshot(true, null), T0);
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(31));
+        tracker.Observe(Snapshot(true, null), T0, helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(31), helperConnected: true);
         Assert.True(tracker.HasAttachedPanel());
 
-        var (changed, _) = tracker.Observe(Snapshot(false, null), T0.AddSeconds(40));
+        var (changed, _) = tracker.Observe(Snapshot(false, null), T0.AddSeconds(40), helperConnected: true);
         Assert.Equal(new[] { "y70" }, changed);
         Assert.Null(tracker.StateFor("y70"));
         Assert.False(tracker.HasAttachedPanel());
@@ -106,8 +106,8 @@ public sealed class TouchPresenceTrackerTests
     public void Helper_gone_clears_the_state()
     {
         var tracker = new TouchPresenceTracker();
-        tracker.Observe(Snapshot(true, null), T0);
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(31));
+        tracker.Observe(Snapshot(true, null), T0, helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(31), helperConnected: true);
         Assert.Equal("missing", tracker.StateFor("y70"));
 
         var (changed, recheck) = tracker.Observe(null, T0.AddSeconds(40), helperConnected: false);
@@ -121,7 +121,7 @@ public sealed class TouchPresenceTrackerTests
     public void Failed_query_with_a_helper_connected_keeps_state_and_pending_absence()
     {
         var tracker = TrackerWithOk();
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2), helperConnected: true);
 
         var (changed, recheck) = tracker.Observe(null, T0.AddSeconds(10), helperConnected: true);
         Assert.Empty(changed);
@@ -130,7 +130,7 @@ public sealed class TouchPresenceTrackerTests
         Assert.True(tracker.HasAttachedPanel());
 
         // The pending absence continues from its original start, with no flap.
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(33));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(33), helperConnected: true);
         Assert.Equal("missing", tracker.StateFor("y70"));
         tracker.Observe(null, T0.AddSeconds(40), helperConnected: true);
         Assert.Equal("missing", tracker.StateFor("y70"));
@@ -147,10 +147,33 @@ public sealed class TouchPresenceTrackerTests
         Assert.Null(tracker.StateFor("y70"));
     }
 
+    [Fact]
+    public void Retry_backs_off_then_stops_until_reset()
+    {
+        var retry = new TouchPresenceRetry();
+        Assert.True(retry.IsFirstFailure);
+        Assert.Equal(TimeSpan.FromSeconds(5), retry.NextDelay(true));
+        Assert.False(retry.IsFirstFailure);
+        Assert.Equal(TimeSpan.FromSeconds(30), retry.NextDelay(true));
+        Assert.Equal(TimeSpan.FromMinutes(2), retry.NextDelay(true));
+        Assert.Null(retry.NextDelay(true));
+
+        retry.Reset();
+        Assert.True(retry.IsFirstFailure);
+        Assert.Equal(TimeSpan.FromSeconds(5), retry.NextDelay(true));
+    }
+
+    [Fact]
+    public void Retry_is_not_scheduled_without_a_tracked_panel()
+    {
+        var retry = new TouchPresenceRetry();
+        Assert.Null(retry.NextDelay(false));
+    }
+
     private static TouchPresenceTracker TrackerWithOk()
     {
         var tracker = new TouchPresenceTracker();
-        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0);
+        tracker.Observe(Snapshot(true, Y70DigitizerPath), T0, helperConnected: true);
         return tracker;
     }
 
@@ -166,8 +189,8 @@ public sealed class TouchPresenceTrackerTests
         blind.TouchInputEnabled = touchEnabled;
         blind.UnnamedTouchPointers = unnamed;
 
-        tracker.Observe(blind, T0.AddSeconds(5));
-        var (changed, recheck) = tracker.Observe(blind, T0.AddSeconds(120));
+        tracker.Observe(blind, T0.AddSeconds(5), helperConnected: true);
+        var (changed, recheck) = tracker.Observe(blind, T0.AddSeconds(120), helperConnected: true);
 
         Assert.Empty(changed);
         Assert.Null(recheck);
@@ -180,7 +203,7 @@ public sealed class TouchPresenceTrackerTests
         var tracker = new TouchPresenceTracker();
         var blind = Snapshot(true, null);
         blind.TouchInputEnabled = false;
-        tracker.Observe(blind, T0);
+        tracker.Observe(blind, T0, helperConnected: true);
         Assert.Null(tracker.StateFor("y70"));
         Assert.True(tracker.HasAttachedPanel());
     }
@@ -189,16 +212,16 @@ public sealed class TouchPresenceTrackerTests
     public void Absence_pending_before_sleep_does_not_count_through_it()
     {
         var tracker = TrackerWithOk();
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2), helperConnected: true);
 
         // Resume: the first post-wake check is long after the pending absence began.
         tracker.ResetPending();
-        var (changed, recheck) = tracker.Observe(Snapshot(true, null), T0.AddMinutes(30));
+        var (changed, recheck) = tracker.Observe(Snapshot(true, null), T0.AddMinutes(30), helperConnected: true);
         Assert.Empty(changed);
         Assert.Equal("ok", tracker.StateFor("y70"));
         Assert.Equal(TimeSpan.FromSeconds(30), recheck);
 
-        tracker.Observe(Snapshot(true, null), T0.AddMinutes(30).AddSeconds(31));
+        tracker.Observe(Snapshot(true, null), T0.AddMinutes(30).AddSeconds(31), helperConnected: true);
         Assert.Equal("missing", tracker.StateFor("y70"));
     }
 
@@ -206,8 +229,8 @@ public sealed class TouchPresenceTrackerTests
     public void A_silent_gap_restarts_the_absence_window_even_without_a_reset()
     {
         var tracker = TrackerWithOk();
-        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2));
-        tracker.Observe(Snapshot(true, null), T0.AddMinutes(30));
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2), helperConnected: true);
+        tracker.Observe(Snapshot(true, null), T0.AddMinutes(30), helperConnected: true);
         Assert.Equal("ok", tracker.StateFor("y70"));
     }
 
@@ -217,7 +240,7 @@ public sealed class TouchPresenceTrackerTests
         var tracker = new TouchPresenceTracker();
         var snapshot = new TouchMapSnapshot { PointerQueryOk = true, TouchInputEnabled = true };
         snapshot.Displays.Add(new TouchMapDisplayInfo { Id = "x", MonitorInterfacePath = @"\\?\DISPLAY#CRXED00#5&1a2b3c4d&0&UID1#{e6f07b5f}" });
-        tracker.Observe(snapshot, T0);
+        tracker.Observe(snapshot, T0, helperConnected: true);
         Assert.False(tracker.HasAttachedPanel());
         Assert.Null(tracker.StateFor("xeneon-edge"));
     }
@@ -228,7 +251,7 @@ public sealed class TouchPresenceTrackerTests
         var tracker = new TouchPresenceTracker();
         var snapshot = new TouchMapSnapshot();
         snapshot.Displays.Add(new TouchMapDisplayInfo { Id = "x", MonitorInterfacePath = @"\\?\DISPLAY#DEL41B7#5&abc#{e6f07b5f}" });
-        tracker.Observe(snapshot, T0);
+        tracker.Observe(snapshot, T0, helperConnected: true);
         Assert.Null(tracker.StateFor("y70"));
         Assert.False(tracker.HasAttachedPanel());
     }

@@ -103,7 +103,7 @@ public sealed class TouchPresenceTracker
     /// snapshot with no helper connected clears the state; a null snapshot
     /// while a helper is connected is a failed query and changes nothing.
     /// </summary>
-    public (IReadOnlyList<string> Changed, TimeSpan? RecheckAfter) Observe(TouchMapSnapshot? snapshot, TimeSpan now, bool helperConnected = true)
+    public (IReadOnlyList<string> Changed, TimeSpan? RecheckAfter) Observe(TouchMapSnapshot? snapshot, TimeSpan now, bool helperConnected)
     {
         if (snapshot is null) return (helperConnected ? Array.Empty<string>() : Clear(), null);
         var presence = TouchMappingDecision.PanelDigitizerPresence(snapshot);
@@ -153,4 +153,31 @@ public sealed class TouchPresenceTracker
         }
         return (changed, recheck);
     }
+}
+
+/// <summary>
+/// Retry schedule for a failed snapshot query: only while a reportable panel
+/// is tracked, backing off, then stopping until the next trigger.
+/// </summary>
+public sealed class TouchPresenceRetry
+{
+    private static readonly TimeSpan[] Steps =
+    {
+        TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2),
+    };
+
+    private int _attempt;
+
+    /// <summary>True for the first failure since the last success or trigger, so it is logged once.</summary>
+    public bool IsFirstFailure => _attempt == 0;
+
+    /// <summary>The delay before the next retry, or null when none is wanted (no panel tracked, or the steps are spent). Counts as one failure.</summary>
+    public TimeSpan? NextDelay(bool panelTracked)
+    {
+        if (!panelTracked || _attempt >= Steps.Length) return null;
+        return Steps[_attempt++];
+    }
+
+    /// <summary>A success or a fresh trigger starts the schedule over.</summary>
+    public void Reset() => _attempt = 0;
 }

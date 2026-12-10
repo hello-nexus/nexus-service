@@ -22,7 +22,7 @@ namespace Nexus.Service.Platform.Displays;
 public sealed class TouchPresenceService : BackgroundService
 {
     private const int EventDebounceMs = 1000;
-    private static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(5);
+    private readonly TouchPresenceRetry _retry = new();
 
     private readonly HelperRegistry _helpers;
     private readonly ITouchMapSnapshotSource _snapshots;
@@ -58,7 +58,7 @@ public sealed class TouchPresenceService : BackgroundService
             TouchPresenceSignal.Changed -= OnBusChange;
             _timer.Dispose();
         });
-        ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+        Kick();
         return Task.CompletedTask;
     }
 
@@ -68,18 +68,18 @@ public sealed class TouchPresenceService : BackgroundService
         // Sleep/wake arrives as a displays change: a digitizer that dropped
         // before it must stay absent a fresh full window after it.
         _tracker.ResetPending();
-        ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+        Kick();
     }
 
     private void OnHelperEdge(HelperConnection _)
     {
         _tracker.ResetPending();
-        ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+        Kick();
     }
 
     // Disconnect fires per helper connection; whether any helper remains is
     // decided by the next check (a null snapshot with no helper clears).
-    private void OnHelperGone(HelperConnection _) => ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+    private void OnHelperGone(HelperConnection _) => Kick();
 
     private void PublishChanged(System.Collections.Generic.IReadOnlyList<string> changed)
     {
@@ -95,7 +95,7 @@ public sealed class TouchPresenceService : BackgroundService
     // is worth a snapshot. A panel attaching arrives through displays.changed.
     private void OnBusChange()
     {
-        if (_tracker.HasAttachedPanel()) ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+        if (_tracker.HasAttachedPanel()) Kick();
     }
 
     /// <summary>Schedules an evaluation unless one is already due sooner.</summary>
@@ -108,6 +108,19 @@ public sealed class TouchPresenceService : BackgroundService
             _dueUtc = now + delay;
             try { _timer.Change(delay, Timeout.InfiniteTimeSpan); } catch (ObjectDisposedException) { }
         }
+    }
+
+    // An external trigger restarts the retry schedule.
+    private void Kick()
+    {
+        _retry.Reset();
+        ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+    }
+
+    private void RetryFailed(string reason)
+    {
+        if (_retry.IsFirstFailure) ServiceLog.Warn($"[touch-presence] check failed: {reason}");
+        if (_retry.NextDelay(_tracker.HasAttachedPanel()) is { } delay) ArmAt(delay);
     }
 
     // Single-flight: overlapping passes could apply out of order, so a
@@ -137,13 +150,13 @@ public sealed class TouchPresenceService : BackgroundService
                     var (changed, recheck) = _tracker.Observe(snapshot, stamp, helperConnected);
                     PublishChanged(changed);
                     if (recheck is { } delay) ArmAt(delay + TimeSpan.FromMilliseconds(250));
-                    // A failed query leaves the state as is; retry rather than stop tracking.
-                    else if (snapshot is null && helperConnected) ArmAt(RetryAfter);
+                    if (snapshot is not null || !helperConnected) _retry.Reset();
+                    // A failed query leaves the state as is; retry with backoff while a panel is tracked.
+                    else RetryFailed("snapshot query failed");
                 }
                 catch (Exception ex)
                 {
-                    ServiceLog.Warn($"[touch-presence] check failed: {ex.Message}");
-                    ArmAt(RetryAfter);
+                    RetryFailed(ex.Message);
                 }
                 lock (_timerLock)
                 {
