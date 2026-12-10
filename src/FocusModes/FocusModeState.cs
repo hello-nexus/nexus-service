@@ -16,9 +16,8 @@ public sealed record TrackedGame(
 /// mode in settings order whose trigger is firing, so list order is the user's
 /// precedence control between (say) a game and a stream.
 ///
-/// The game trigger tracks the game's PROCESS, not the fps focus session that
-/// reports it: that session ends on the first alt-tab, so following it would
-/// toggle every effect each time the player switches away.
+/// The game trigger tracks the game's PROCESS, not the foreground window:
+/// following focus would toggle every effect each time the player switches away.
 /// </summary>
 public sealed class FocusModeState : BackgroundService
 {
@@ -83,7 +82,7 @@ public sealed class FocusModeState : BackgroundService
         get { lock (_lock) { return _games.Values.OrderBy(g => g.StartedUtcMs).ToList(); } }
     }
 
-    /// <summary>Records a running game; re-noting a tracked pid keeps the original stamp, since a session opens again on every alt-tab back.</summary>
+    /// <summary>Records a running game; re-noting a tracked pid keeps the original stamp, since the game report recorder notes the focused game every tick.</summary>
     public void NoteGameStarted(string gameKey, string name, int pid)
     {
         if (pid <= 0) return;
@@ -95,6 +94,12 @@ public sealed class FocusModeState : BackgroundService
             _pending[pid] = new TrackedGame(
                 gameKey, name, pid, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), startTime);
         }
+    }
+
+    /// <summary>True while pid is a game process this tracks, settled or still inside the activation delay; false once it has exited.</summary>
+    public bool IsGameTracked(int pid)
+    {
+        lock (_lock) { return _games.ContainsKey(pid) || _pending.ContainsKey(pid); }
     }
 
     /// <summary>Reports whether OBS is streaming or recording; drives the obs trigger.</summary>

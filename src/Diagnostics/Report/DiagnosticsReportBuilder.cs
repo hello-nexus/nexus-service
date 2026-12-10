@@ -412,7 +412,8 @@ public static class DiagnosticsReportBuilder
         }
         else
         {
-            var drives = s.Smart.Drives;
+            var spacesWithMembers = StorageSpaceLayout.SpacesWithMembers(s.Smart.Drives);
+            var drives = s.Smart.Drives.Where(d => !spacesWithMembers.Contains(d.Id)).ToList();
             var overflow = drives.Count > MaxStorageRows;
             var shownCount = overflow ? MaxStorageRows - 1 : Math.Min(drives.Count, MaxStorageRows);
 
