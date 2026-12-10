@@ -316,13 +316,25 @@ public class OpenRgbNativeDetectorPolicyTests : IDisposable
         }
     }
 
-    /// <summary>The Plus V2 (0x3014) is unlit natively, but its LCD stream shares the HID device OpenRGB's Kraken 2024 Plus detector opens.</summary>
+    /// <summary>Unlit models count too: their LCD stream shares the HID device an OpenRGB detector would open.</summary>
     [Fact]
-    public void The_kraken_plus_v2_detector_is_claimed()
+    public void Every_openrgb_detector_on_a_native_kraken_pid_is_claimed()
     {
-        var map = new Dictionary<string, string> { ["Unit"] = "NZXT Kraken 2024 Plus" };
-        Assert.True(NativeDetectorClaims.Owns(NativeDetectorClaims.Kraken, Row("Unit"), map));
-        Assert.Contains("NZXT Kraken 2024 Plus", Resolve(_ => true));
+        var claimed = NativeDetectorClaims.All.Single(c => c.Key == NativeDetectorClaims.Kraken).Detectors;
+        var resolved = Resolve(_ => true);
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "openrgb-supported-devices.json")));
+        var checkedRows = 0;
+        foreach (var row in doc.RootElement.GetProperty("devices").EnumerateArray())
+        {
+            if (!string.Equals(row.GetProperty("vid").GetString(), "0x1E71", StringComparison.OrdinalIgnoreCase)) continue;
+            var pid = Convert.ToInt32(row.GetProperty("pid").GetString(), 16);
+            if (Nexus.Service.Peripherals.Nzxt.KrakenModel.Find(pid) is null) continue;
+            var name = row.GetProperty("name").GetString()!;
+            Assert.Contains(name, claimed);
+            Assert.Contains(name, resolved);
+            checkedRows++;
+        }
+        Assert.True(checkedRows > 0);
     }
 
     [Theory]
