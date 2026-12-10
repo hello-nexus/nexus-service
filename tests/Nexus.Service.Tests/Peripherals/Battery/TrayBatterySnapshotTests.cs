@@ -31,13 +31,32 @@ public class TrayBatterySnapshotTests
 
     [Theory]
     [InlineData(61f, false, "Virtuoso SE  61%")]
-    [InlineData(40f, true, "Virtuoso SE  40% +")]
+    [InlineData(40f, true, "Virtuoso SE  Charging")]
     [InlineData(60.6f, null, "Virtuoso SE  61%")]
-    public void Menu_text_shows_percent_and_charging_mark(float percent, bool? charging, string expected)
+    public void Menu_text_shows_percent_or_the_charging_word(float percent, bool? charging, string expected)
     {
         var row = Assert.Single(TrayBatterySnapshot.Build(new[] { Reading("Virtuoso SE", percent, charging) }, enabled: true).Rows);
 
         Assert.Equal(expected, TrayBatterySnapshot.MenuText(row));
+    }
+
+    [Fact]
+    public void A_charging_device_shows_the_word_instead_of_its_percent_in_menu_and_tooltip()
+    {
+        var rows = TrayBatterySnapshot.Build(new[] { Reading("Virtuoso SE", 1f, charging: true), Reading("Unplugged", null, charging: true) }, enabled: true).Rows;
+
+        Assert.All(rows, r => Assert.Null(r.Percent));
+        Assert.All(rows, r => Assert.True(r.Charging));
+        Assert.Equal("Nexus\nUnplugged  Charging\nVirtuoso SE  Charging", TrayBatterySnapshot.Tooltip(rows.OrderBy(r => r.Name).ToList()));
+        Assert.DoesNotContain("%", TrayBatterySnapshot.Tooltip(rows));
+    }
+
+    [Fact]
+    public void Unplugging_brings_the_percent_back()
+    {
+        var row = Assert.Single(TrayBatterySnapshot.Build(new[] { Reading("Virtuoso SE", 99f, charging: false) }, enabled: true).Rows);
+
+        Assert.Equal("Virtuoso SE  99%", TrayBatterySnapshot.MenuText(row));
     }
 
     [Theory]
@@ -84,7 +103,7 @@ public class TrayBatterySnapshotTests
             Reading("Xbox Ctrl", 40f, charging: true),
         }, enabled: true).Rows;
 
-        Assert.Equal("Nexus\nVirtuoso SE  61%\nG915  99%\nXbox Ctrl  40% +", TrayBatterySnapshot.Tooltip(rows));
+        Assert.Equal("Nexus\nVirtuoso SE  61%\nG915  99%\nXbox Ctrl  Charging", TrayBatterySnapshot.Tooltip(rows));
     }
 
     [Fact]

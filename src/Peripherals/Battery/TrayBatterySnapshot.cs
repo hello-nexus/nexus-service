@@ -144,7 +144,7 @@ public sealed class TrayBatteryPublisher
     }
 }
 
-/// <summary>Builds and formats the tray battery text. English-free: device names, numbers and a charging mark.</summary>
+/// <summary>Builds and formats the tray battery text: device names, numbers and the localized charging word.</summary>
 public static class TrayBatterySnapshot
 {
     public const string Type = "batteries.snapshot";
@@ -156,7 +156,7 @@ public static class TrayBatterySnapshot
 
     /// <summary>
     /// Rows for the helper. Empty when the kill switch is off. A device that is asleep, off or unavailable keeps its
-    /// row but carries no percent, so the tray never shows a stale or zero value.
+    /// row but carries no percent, so the tray never shows a stale or zero value. A charging device carries no percent either.
     /// </summary>
     public static TrayBatteriesPayload Build(IReadOnlyList<PeripheralBatteryReading> readings, bool enabled)
     {
@@ -167,23 +167,28 @@ public static class TrayBatterySnapshot
         }
         foreach (var r in readings)
         {
-            var live = r.State == PeripheralBatteryState.Connected && r.Percent is > 0f;
+            var connected = r.State == PeripheralBatteryState.Connected;
+            // While charging the percent is the charge voltage, not the cell, so the row shows the charging word instead.
+            var charging = connected && r.Charging == true;
+            var live = connected && !charging && r.Percent is > 0f;
             payload.Rows.Add(new TrayBatteryRow
             {
                 Name = r.Name,
                 Percent = live ? (int)Math.Clamp(MathF.Round(r.Percent!.Value), 1f, 100f) : null,
-                Charging = live && r.Charging == true,
+                Charging = charging,
                 Coarse = live && r.Level is not null,
             });
         }
         return payload;
     }
 
-    /// <summary>Submenu item text: name and percent, a trailing plus while charging, or just the name when there is no percent.</summary>
+    /// <summary>Submenu item text: name and percent, name and the charging word while charging, or just the name when there is neither.</summary>
     public static string MenuText(TrayBatteryRow row) =>
-        row.Percent is { } p
-            ? $"{row.Name}  {(row.Coarse ? "~" : "")}{p.ToString(CultureInfo.InvariantCulture)}%{(row.Charging ? " +" : "")}"
-            : row.Name;
+        row.Charging
+            ? $"{row.Name}  {PeripheralBatteryStore.ChargingText()}"
+            : row.Percent is { } p
+                ? $"{row.Name}  {(row.Coarse ? "~" : "")}{p.ToString(CultureInfo.InvariantCulture)}%"
+                : row.Name;
 
     /// <summary>
     /// Tooltip: the title, then one line per device with a percent. Whole lines are dropped, never cut mid-row, once
@@ -194,7 +199,7 @@ public static class TrayBatterySnapshot
         var sb = new StringBuilder(TipTitle);
         foreach (var row in rows)
         {
-            if (row.Percent is null)
+            if (row.Percent is null && !row.Charging)
             {
                 continue;
             }

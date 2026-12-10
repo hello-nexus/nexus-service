@@ -222,6 +222,33 @@ public partial class SensorAlertEngineTests
     }
 
     [Fact]
+    public void Step_a_charging_battery_never_raises_a_low_alert()
+    {
+        var rule = TempRule(low: 20, high: null, raise: 0);
+        var st = Fresh();
+        var charging = new SensorSample(true, 1, "%", Charging: true);
+
+        Assert.False(SensorAlertEngine.Step(rule, charging, T0, st).HasFlag(SensorAlertEffect.Raised));
+        Assert.False(SensorAlertEngine.Step(rule, charging, T0.AddSeconds(30), st).HasFlag(SensorAlertEffect.Raised));
+        Assert.Equal(SensorAlertStates.Ok, st.Phase);
+    }
+
+    [Fact]
+    public void Step_plugging_in_clears_an_open_low_alert_after_the_clear_delay()
+    {
+        var rule = TempRule(low: 20, high: null, raise: 0, clear: 5);
+        var st = Fresh();
+        SensorAlertEngine.Step(rule, new SensorSample(true, 10, "%"), T0, st);
+        Assert.Equal(SensorAlertStates.Active, st.Phase);
+
+        SensorAlertEngine.Step(rule, new SensorSample(true, 1, "%", Charging: true), T0.AddSeconds(1), st);
+        var effect = SensorAlertEngine.Step(rule, new SensorSample(true, 1, "%", Charging: true), T0.AddSeconds(7), st);
+
+        Assert.True(effect.HasFlag(SensorAlertEffect.Cleared));
+        Assert.Equal(SensorAlertStates.Ok, st.Phase);
+    }
+
+    [Fact]
     public void Step_clears_only_after_hysteresis_and_the_clear_delay()
     {
         var rule = TempRule(raise: 0, clear: 5);

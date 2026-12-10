@@ -94,7 +94,9 @@
   "battery.level.critical": "Critical",
   "battery.level.low": "Low",
   "battery.level.medium": "Medium",
-  "battery.level.full": "Full"
+  "battery.level.full": "Full",
+  "battery.charging": "Charging",
+  "tray.batteries": "Batteries"
  },
  "de": {
   "tray.open": "Öffnen",
@@ -191,7 +193,9 @@
   "battery.level.critical": "Kritisch",
   "battery.level.low": "Niedrig",
   "battery.level.medium": "Mittel",
-  "battery.level.full": "Voll"
+  "battery.level.full": "Voll",
+  "battery.charging": "Wird geladen",
+  "tray.batteries": "Akkus"
  },
  "pt-BR": {
   "tray.open": "Abrir",
@@ -288,7 +292,9 @@
   "battery.level.critical": "Crítica",
   "battery.level.low": "Baixa",
   "battery.level.medium": "Média",
-  "battery.level.full": "Cheia"
+  "battery.level.full": "Cheia",
+  "battery.charging": "Carregando",
+  "tray.batteries": "Baterias"
  },
  "pt": {
   "tray.open": "Abrir",
@@ -385,7 +391,9 @@
   "battery.level.critical": "Crítica",
   "battery.level.low": "Baixa",
   "battery.level.medium": "Média",
-  "battery.level.full": "Cheia"
+  "battery.level.full": "Cheia",
+  "battery.charging": "A carregar",
+  "tray.batteries": "Baterias"
  },
  "es": {
   "tray.open": "Abrir",
@@ -482,7 +490,9 @@
   "battery.level.critical": "Crítica",
   "battery.level.low": "Baja",
   "battery.level.medium": "Media",
-  "battery.level.full": "Llena"
+  "battery.level.full": "Llena",
+  "battery.charging": "Cargando",
+  "tray.batteries": "Baterías"
  },
  "fr": {
   "tray.open": "Ouvrir",
@@ -579,7 +589,9 @@
   "battery.level.critical": "Critique",
   "battery.level.low": "Faible",
   "battery.level.medium": "Moyenne",
-  "battery.level.full": "Pleine"
+  "battery.level.full": "Pleine",
+  "battery.charging": "En charge",
+  "tray.batteries": "Batteries"
  },
  "it": {
   "tray.open": "Apri",
@@ -676,7 +688,9 @@
   "battery.level.critical": "Critica",
   "battery.level.low": "Bassa",
   "battery.level.medium": "Media",
-  "battery.level.full": "Piena"
+  "battery.level.full": "Piena",
+  "battery.charging": "In carica",
+  "tray.batteries": "Batterie"
  },
  "nl": {
   "tray.open": "Openen",
@@ -773,7 +787,9 @@
   "battery.level.critical": "Kritiek",
   "battery.level.low": "Laag",
   "battery.level.medium": "Gemiddeld",
-  "battery.level.full": "Vol"
+  "battery.level.full": "Vol",
+  "battery.charging": "Wordt opgeladen",
+  "tray.batteries": "Batterijen"
  },
  "pl": {
   "tray.open": "Otwórz",
@@ -870,7 +886,9 @@
   "battery.level.critical": "Krytyczny",
   "battery.level.low": "Niski",
   "battery.level.medium": "Średni",
-  "battery.level.full": "Pełny"
+  "battery.level.full": "Pełny",
+  "battery.charging": "Ładowanie",
+  "tray.batteries": "Baterie"
  },
  "ru": {
   "tray.open": "Открыть",
@@ -967,7 +985,9 @@
   "battery.level.critical": "Критический",
   "battery.level.low": "Низкий",
   "battery.level.medium": "Средний",
-  "battery.level.full": "Полный"
+  "battery.level.full": "Полный",
+  "battery.charging": "Заряжается",
+  "tray.batteries": "Батареи"
  },
  "tr": {
   "tray.open": "Aç",
@@ -1064,7 +1084,9 @@
   "battery.level.critical": "Kritik",
   "battery.level.low": "Düşük",
   "battery.level.medium": "Orta",
-  "battery.level.full": "Dolu"
+  "battery.level.full": "Dolu",
+  "battery.charging": "Şarj oluyor",
+  "tray.batteries": "Piller"
  },
  "cs": {
   "tray.open": "Otevřít",
@@ -1161,7 +1183,9 @@
   "battery.level.critical": "Kritická",
   "battery.level.low": "Nízká",
   "battery.level.medium": "Střední",
-  "battery.level.full": "Plná"
+  "battery.level.full": "Plná",
+  "battery.charging": "Nabíjí se",
+  "tray.batteries": "Baterie"
  },
  "ja": {
   "tray.open": "開く",
@@ -1258,7 +1282,9 @@
   "battery.level.critical": "危険",
   "battery.level.low": "低",
   "battery.level.medium": "中",
-  "battery.level.full": "満充電"
+  "battery.level.full": "満充電",
+  "battery.charging": "充電中",
+  "tray.batteries": "バッテリー"
  },
  "ko": {
   "tray.open": "열기",
@@ -1355,7 +1381,9 @@
   "battery.level.critical": "위험",
   "battery.level.low": "낮음",
   "battery.level.medium": "보통",
-  "battery.level.full": "가득"
+  "battery.level.full": "가득",
+  "battery.charging": "충전 중",
+  "tray.batteries": "배터리"
  },
  "zh-CN": {
   "tray.open": "打开",
@@ -1452,7 +1480,9 @@
   "battery.level.critical": "严重不足",
   "battery.level.low": "低",
   "battery.level.medium": "中",
-  "battery.level.full": "满"
+  "battery.level.full": "满",
+  "battery.charging": "充电中",
+  "tray.batteries": "电池"
  },
  "zh-TW": {
   "tray.open": "開啟",
@@ -1549,7 +1579,9 @@
   "battery.level.critical": "嚴重不足",
   "battery.level.low": "低",
   "battery.level.medium": "中",
-  "battery.level.full": "滿"
+  "battery.level.full": "滿",
+  "battery.charging": "充電中",
+  "tray.batteries": "電池"
  },
  "fur": {
   "tray.open": "Vierç",
@@ -1646,6 +1678,8 @@
   "battery.level.critical": "Critic",
   "battery.level.low": "Bas",
   "battery.level.medium": "Medi",
-  "battery.level.full": "Plen"
+  "battery.level.full": "Plen",
+  "battery.charging": "In cjariament",
+  "tray.batteries": "Batariis"
  }
 }

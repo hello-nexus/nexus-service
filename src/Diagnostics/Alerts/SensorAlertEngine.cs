@@ -13,7 +13,7 @@ using Nexus.Service.Sensors;
 namespace Nexus.Service.Diagnostics.Alerts;
 
 /// <summary>One resolved reading. Valid is false for a missing, stale, non-finite or implausible sensor.</summary>
-internal readonly record struct SensorSample(bool Valid, double Value, string Units, string Source = "", string? HealedName = null, bool Coarse = false);
+internal readonly record struct SensorSample(bool Valid, double Value, string Units, string Source = "", string? HealedName = null, bool Coarse = false, bool Charging = false);
 
 /// <summary>A finished alert the user has not dismissed yet. Time is wall clock, for display and the expiry.</summary>
 internal sealed record EndedAlert(DateTimeOffset EndedUtc, double Peak, double Threshold, string Direction);
@@ -263,7 +263,8 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         st.Units = sample.Units;
         st.Coarse = sample.Coarse;
         var v = sample.Value;
-        var direction = Breach(rule, v);
+        // A charging peripheral's level is the charge voltage, not the cell: it never breaches, and an open alert clears.
+        var direction = sample.Charging ? null : Breach(rule, v);
 
         if (st.Phase == SensorAlertStates.Ok && direction is not null)
         {
@@ -309,7 +310,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
                 open.Direction = st.Direction ?? open.Direction;
                 open.Threshold = (st.Direction == "below" ? rule.Low : rule.High) ?? open.Threshold;
             }
-            effect |= StepActive(rule, v, now, stamp, st);
+            effect |= StepActive(rule, v, now, stamp, st, sample.Charging);
             return Finish(st, now, effect);
         }
 
@@ -327,10 +328,10 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         return Finish(st, now, effect);
     }
 
-    private static SensorAlertEffect StepActive(SensorAlertRule rule, double v, DateTimeOffset now, DateTimeOffset wall, SensorAlertRuntime st)
+    private static SensorAlertEffect StepActive(SensorAlertRule rule, double v, DateTimeOffset now, DateTimeOffset wall, SensorAlertRuntime st, bool charging = false)
     {
         var hyst = SensorAlertRules.Hysteresis(rule);
-        var inside = (rule.High is not { } hi || v <= hi - hyst) && (rule.Low is not { } lo || v >= lo + hyst);
+        var inside = charging || ((rule.High is not { } hi || v <= hi - hyst) && (rule.Low is not { } lo || v >= lo + hyst));
         if (inside)
         {
             st.ClearSince ??= now;
@@ -475,7 +476,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         {
             return new SensorSample(false, 0, "");
         }
-        return new SensorSample(IsUsable(found), found.Value, found.Units, found.Parent.Name, healedName, found.Coarse == true);
+        return new SensorSample(IsUsable(found), found.Value, found.Units, found.Parent.Name, healedName, found.Coarse == true, found.Charging == true);
     }
 
     // Id pass only: a rule stored under the Cooling name resolves by its id, never by name.

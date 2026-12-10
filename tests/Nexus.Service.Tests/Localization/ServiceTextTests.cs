@@ -37,6 +37,7 @@ public class ServiceTextTests
     // Words that are the same in English and the locale (a shared loanword or a proper noun).
     private static readonly HashSet<(string Locale, string Key)> SameAsEnglish = new()
     {
+        ("fr", "tray.batteries"),
     };
 
     private static readonly Regex Placeholder = new(@"\{[0-9a-z]+\}", RegexOptions.Compiled);

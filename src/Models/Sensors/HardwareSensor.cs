@@ -33,6 +33,9 @@ public class HardwareSensor
     /// <summary>True when <see cref="Value"/> is the top of a coarse step (a four-step controller battery), not a measurement; <see cref="Formatted"/> then carries the localized step word. Null otherwise, so it stays off the wire.</summary>
     public bool? Coarse { get; set; }
 
+    /// <summary>True on a peripheral charge level while the device reports it is charging: <see cref="Formatted"/> then carries the localized word instead of the percent, and low-level alerts hold off. Null otherwise, so it stays off the wire.</summary>
+    public bool? Charging { get; set; }
+
     /// <summary>True when the provider had no usable reading and the published <see cref="Value"/> is a placeholder zero (hold window over). Internal signal for threshold alerts; never on the wire.</summary>
     [JsonIgnore]
     public bool Stale { get; set; }

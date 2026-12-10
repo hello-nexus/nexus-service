@@ -198,6 +198,8 @@ public sealed class PeripheralBatteryStore
         var sensors = new List<HardwareSensor>();
         if (e.Percent is { } percent)
         {
+            // A charging gauge reads the charge voltage, not the cell, so the percent is meaningless until unplugged.
+            var chargingNow = e.Charging == true;
             sensors.Add(new HardwareSensor
             {
                 Id = id + "/level",
@@ -206,8 +208,9 @@ public sealed class PeripheralBatteryStore
                 Value = percent,
                 Units = "%",
                 TheoreticalMaximum = 100f,
-                Formatted = e.Level is { } level ? LevelText(level) : FormatPercent(percent),
+                Formatted = chargingNow ? ChargingText() : e.Level is { } level ? LevelText(level) : FormatPercent(percent),
                 Coarse = e.Level is null ? null : true,
+                Charging = chargingNow ? true : null,
                 Parent = parent,
                 Stale = stale,
             });
@@ -249,6 +252,14 @@ public sealed class PeripheralBatteryStore
         var key = "battery.level." + level.ToLowerInvariant();
         var text = Nexus.Service.Localization.ServiceText.Get(key);
         return text == key ? level : text;
+    }
+
+    /// <summary>The charging word in the UI language, read on every build so a language change applies at once.</summary>
+    public static string ChargingText()
+    {
+        const string key = "battery.charging";
+        var text = Nexus.Service.Localization.ServiceText.Get(key);
+        return text == key ? "Charging" : text;
     }
 
     private static string FormatPercent(float percent) =>
