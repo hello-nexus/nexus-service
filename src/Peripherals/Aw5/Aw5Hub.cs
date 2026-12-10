@@ -103,7 +103,7 @@ public sealed class Aw5Hub : IDisposable
         }
     }
 
-    /// <summary>Darkens a CoolerMaster panel at once. Levelplay has no known blank frame; it self-reverts.</summary>
+    /// <summary>Darkens a CoolerMaster panel at once. Levelplay is left alone: it stops being written, and its display turns off a moment later (per the vendor app).</summary>
     public void Blank(Aw5PanelTarget target)
     {
         if (target.Variant != Aw5Variant.CoolerMaster) return;
