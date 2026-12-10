@@ -1141,6 +1141,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton(sp => new System.Lazy<Nexus.Service.Deck.IDeckSurfaceControl>(
             () => sp.GetRequiredService<Nexus.Service.Peripherals.StreamDeck.StreamDeckConnectionWorker>()));
         services.AddSingleton<Nexus.Service.Audio.AudioFilePlayer>();
+        services.AddSingleton(sp => new Nexus.Service.Soundpad.SoundpadService(sp));
         services.AddSingleton<Nexus.Service.Audio.AudioMixerService>();
         services.AddSingleton<Nexus.Service.Activity.VolumeTargetResolver>();
         // Explicit factory, not convention: RgbBridge is registered on the
@@ -1163,7 +1164,8 @@ public static class NexusServiceCollectionExtensions
             sp.GetRequiredService<Nexus.Service.Lighting.Smart.SmartLightProvider>(),
             sp.GetRequiredService<Nexus.Service.Lighting.Engine.LightingEngine>(),
             sp.GetRequiredService<Nexus.Service.Panel.PanelDeviceRegistry>(),
-            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>()));
+            sp.GetRequiredService<Nexus.Service.Lifecycle.FeatureGates>(),
+            sp.GetRequiredService<Nexus.Service.Soundpad.SoundpadService>()));
         services.AddSingleton<Nexus.Service.Deck.IDeckActionExecutor>(sp =>
             sp.GetRequiredService<Nexus.Service.Deck.DeckActionExecutor>());
         // Global hotkeys: OS-level registration only (Carbon on macOS, the user

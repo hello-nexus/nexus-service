@@ -710,7 +710,7 @@ public sealed class DeckActionExecutorTests : IDisposable
     // FeatureGates.AllEnabled (decoupled from _store), so it cannot observe
     // a gate flip - these tests build their own executor wired to a real
     // FeatureGates(_store) instead.
-    private DeckActionExecutor BuildExecutorWithRealGates()
+    private DeckActionExecutor BuildExecutorWithRealGates(Nexus.Service.Soundpad.SoundpadService? soundpad = null)
     {
         var system = new Nexus.Service.Actions.SystemActions(
             _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
@@ -722,7 +722,42 @@ public sealed class DeckActionExecutorTests : IDisposable
             new Nexus.Service.Audio.AudioFilePlayer(),
             _mediaLibrary, bridge: null, _smart, _engine,
             new Nexus.Service.Panel.PanelDeviceRegistry(_store),
-            new Nexus.Service.Lifecycle.FeatureGates(_store));
+            new Nexus.Service.Lifecycle.FeatureGates(_store),
+            soundpad);
+    }
+
+    [Fact]
+    public async Task Soundpad_Play_SendsPlayCommandForTheBoundIndex()
+    {
+        var soundpad = new Nexus.Service.Tests.Soundpad.FakeSoundpad { Running = true };
+        var executor = BuildExecutorWithRealGates(soundpad);
+
+        await executor.ExecuteAsync(new DeckAction { Type = "soundpad", Op = "play", SoundIndex = 3 }, "dev", 0, "dev:0", CancellationToken.None);
+
+        Assert.Equal(("ok", (string?)null), executor.LastOutcome);
+        Assert.Equal("DoPlaySound(3, true, true)", soundpad.Sent.Last());
+    }
+
+    [Fact]
+    public async Task Soundpad_Stop_SendsStopCommand()
+    {
+        var soundpad = new Nexus.Service.Tests.Soundpad.FakeSoundpad { Running = true };
+        var executor = BuildExecutorWithRealGates(soundpad);
+
+        await executor.ExecuteAsync(new DeckAction { Type = "soundpad", Op = "stop" }, "dev", 0, "dev:0", CancellationToken.None);
+
+        Assert.Equal(("ok", (string?)null), executor.LastOutcome);
+        Assert.Equal(new[] { "DoStopSound()" }, soundpad.Sent);
+    }
+
+    [Fact]
+    public async Task Soundpad_NotRunning_FailsTheDispatchWithItsState()
+    {
+        var executor = BuildExecutorWithRealGates(new Nexus.Service.Tests.Soundpad.FakeSoundpad { Running = false });
+
+        await executor.ExecuteAsync(new DeckAction { Type = "soundpad", Op = "play", SoundIndex = 1 }, "dev", 0, "dev:0", CancellationToken.None);
+
+        Assert.Equal(("failed", (string?)"soundpad notRunning"), executor.LastOutcome);
     }
 
     [Fact]

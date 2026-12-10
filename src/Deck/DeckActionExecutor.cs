@@ -66,6 +66,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
     private enum DispatchOutcome { Ok, Unknown }
 
     private readonly FeatureGates _gates;
+    private readonly Nexus.Service.Soundpad.SoundpadService _soundpad;
 
     public DeckActionExecutor(
         SystemActions system,
@@ -84,7 +85,8 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         Nexus.Service.Lighting.Smart.SmartLightProvider smart,
         Nexus.Service.Lighting.Engine.LightingEngine engine,
         Nexus.Service.Panel.PanelDeviceRegistry panels,
-        FeatureGates? gates = null)
+        FeatureGates? gates = null,
+        Nexus.Service.Soundpad.SoundpadService? soundpad = null)
     {
         _system = system;
         _lightingDevices = lightingDevices;
@@ -103,6 +105,7 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
         _engine = engine;
         _panels = panels;
         _gates = gates ?? FeatureGates.AllEnabled;
+        _soundpad = soundpad ?? new Nexus.Service.Soundpad.SoundpadService(null);
     }
 
     /// <summary>Test seam: the most recent dispatch's outcome ("ok" | "unknown" | "failed") and, for a failure, its error text - mirrors the [streamdeck] dispatch log line without needing a console-capture harness.</summary>
@@ -233,6 +236,17 @@ public sealed class DeckActionExecutor : IDeckActionExecutor
             case "playAudio":
                 _audioPlayer.Play(action.Path, action.Volume);
                 return DispatchOutcome.Ok;
+            case "soundpad":
+            {
+                var result = action.Op == "stop"
+                    ? await _soundpad.StopAsync(ct).ConfigureAwait(false)
+                    : await _soundpad.PlayAsync(action.SoundIndex ?? 0, action.Path, ct).ConfigureAwait(false);
+                if (result != "ok")
+                {
+                    throw new InvalidOperationException($"soundpad {result}");
+                }
+                return DispatchOutcome.Ok;
+            }
             default:
                 // "page" is worker-handled (StreamDeckConnectionWorker
                 // intercepts it before ever reaching the executor) and

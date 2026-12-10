@@ -41,7 +41,8 @@ public static class DeckIconDefaults
             case "nexus": return DeckCategory.Nexus;
             case "monitoring": return DeckCategory.Monitoring;
             case "weather": return DeckCategory.Weather;
-            case "playAudio": return DeckCategory.Media;
+            case "playAudio":
+            case "soundpad": return DeckCategory.Media;
             case "sequence": return DeckCategory.Sequence;
             case "toggle": return DeckCategory.Toggle;
             case "page":
@@ -143,6 +144,7 @@ public static class DeckIconDefaults
             case "monitoring": return "Activity";
             case "weather": return "CloudSun";
             case "playAudio": return "Music";
+            case "soundpad": return action.Op == "stop" ? "VolumeX" : "Speaker";
             case "sequence": return "ListOrdered";
             case "toggle": return "ToggleLeft";
             case "page":

@@ -994,6 +994,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(SetAudioDeviceOrderBody))]
 [JsonSerializable(typeof(SetAudioSpatialBody))]
 [JsonSerializable(typeof(PlayAudioBody))]
+[JsonSerializable(typeof(Nexus.Service.Soundpad.SoundpadListResult))]
+[JsonSerializable(typeof(Nexus.Service.Soundpad.SoundpadPlayBody))]
 // Per-app volume mixer
 [JsonSerializable(typeof(AudioSessionDto))]
 [JsonSerializable(typeof(List<AudioSessionDto>))]
@@ -1106,6 +1108,9 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ConflictEndPayload))]
 // Clipboard
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ClipboardSetTextPayload))]
+// Soundpad remote control
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.SoundpadRcRequest))]
+[JsonSerializable(typeof(Nexus.Service.Helper.Domains.SoundpadRcReply))]
 // Screen-time
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ScreenTimeSessionPayload))]
 [JsonSerializable(typeof(Nexus.Service.Helper.Domains.ScreenTimeFocusPayload))]

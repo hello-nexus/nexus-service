@@ -24,7 +24,7 @@ public sealed class DeckAction
     /// launchApp | openFile | openFolder | openUrl | system | hotkey | text |
     /// power | audioOutput | audioInput | nexus | sequence | toggle | page |
     /// pageIndicator | deckBrightness | deckSleep | hotkeySwitch | monitoring |
-    /// weather | playAudio.
+    /// weather | playAudio | soundpad.
     /// </summary>
     public string Type { get; set; } = "";
 
@@ -55,7 +55,7 @@ public sealed class DeckAction
     public DeckAction? Off { get; set; }
     public DeckToggleState? State { get; set; }
 
-    /// <summary>page: next | prev | goto. deckBrightness: set | up | down.</summary>
+    /// <summary>page: next | prev | goto. deckBrightness: set | up | down. soundpad: play | stop.</summary>
     public string? Op { get; set; }
     /// <summary>page goto: 0-based target page index.</summary>
     public int? Target { get; set; }
@@ -103,6 +103,9 @@ public sealed class DeckAction
 
     /// <summary>playAudio: playback volume percent, 0-100. Unset falls back to AudioFilePlayer's default.</summary>
     public int? Volume { get; set; }
+
+    /// <summary>soundpad play: 1-based index in Soundpad's "All sounds" list; Path holds the sound's file so a shifted index is re-found.</summary>
+    public int? SoundIndex { get; set; }
 }
 
 public sealed class DeckSystemAction

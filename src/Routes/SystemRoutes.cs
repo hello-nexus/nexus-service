@@ -351,6 +351,21 @@ public static class SystemRoutes
             return ApiResponse.Ok();
         });
 
+        app.MapGet("/system/soundpad/sounds", async (Nexus.Service.Soundpad.SoundpadService soundpad, CancellationToken ct) =>
+            await soundpad.ListAsync(ct).ConfigureAwait(false)).AllowPanel();
+
+        app.MapPost("/system/soundpad/play", async (Nexus.Service.Soundpad.SoundpadPlayBody body, Nexus.Service.Soundpad.SoundpadService soundpad, CancellationToken ct) =>
+        {
+            var result = await soundpad.PlayAsync(body.Index, body.Path, ct).ConfigureAwait(false);
+            return result == "ok" ? ApiResponse.Ok() : ApiResponse.Fail(result);
+        }).AllowPanel();
+
+        app.MapPost("/system/soundpad/stop", async (Nexus.Service.Soundpad.SoundpadService soundpad, CancellationToken ct) =>
+        {
+            var result = await soundpad.StopAsync(ct).ConfigureAwait(false);
+            return result == "ok" ? ApiResponse.Ok() : ApiResponse.Fail(result);
+        }).AllowPanel();
+
         // ── Per-app volume mixer ──
         // Strips are pushed on the audio/mixer topic while a mixer is open; these
         // cover the first paint and every write.
