@@ -100,6 +100,7 @@ public sealed class CloudAccountService
     // Set when a platform cipher was supplied: tokens stored before it existed are then moved under it.
     private readonly bool _sealStoredTokens;
     private int _storedTokensChecked;
+    private int _tokenStoreOutageLogged;
 
     private readonly ConcurrentDictionary<string, (string Token, DateTimeOffset ExpiresAt)> _accessTokens = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _refreshGates = new();
@@ -149,6 +150,13 @@ public sealed class CloudAccountService
         public string Protect(string? plain) => SecretProtector.Protect(plain);
 
         public string Unprotect(string? stored) => SecretProtector.Unprotect(stored);
+
+        // A value DPAPI cannot open reads as empty, which leaves the account as it always was here.
+        public SecretRead TryUnprotect(string? stored, out string plain)
+        {
+            plain = SecretProtector.Unprotect(stored);
+            return SecretRead.Read;
+        }
 
         public bool IsProtected(string? stored) => SecretProtector.IsProtected(stored);
     }
@@ -216,6 +224,8 @@ public sealed class CloudAccountService
     private string ApplySession(CloudAuthSession session)
     {
         var account = session.Account!;
+        // Protected before the store is entered: the cipher may wait on the Keychain, and the store's lock is shared by every writer.
+        var storedRefreshToken = _tokens.Protect(session.RefreshToken);
         string? previousActiveId = null;
         _store.Update(s =>
         {
@@ -228,7 +238,7 @@ public sealed class CloudAccountService
                 s.Auth.CloudAccounts.Add(rec);
             }
             ApplyAccountFields(rec, account);
-            rec.RefreshToken = _tokens.Protect(session.RefreshToken);
+            rec.RefreshToken = storedRefreshToken;
             s.Auth.ActiveCloudAccountId = account.Id;
         });
         _store.FlushNow();
@@ -410,7 +420,23 @@ public sealed class CloudAccountService
     {
         SealStoredTokensOnce();
         var storedRefreshToken = _store.Load().Auth?.CloudAccounts.FirstOrDefault(a => a.AccountId == accountId)?.RefreshToken;
-        var refreshToken = _tokens.Unprotect(storedRefreshToken);
+        var read = _tokens.TryUnprotect(storedRefreshToken, out var refreshToken);
+        if (read == SecretRead.Unavailable)
+        {
+            // The key store may answer later, so this is an outage, not a sign-out.
+            if (Interlocked.Exchange(ref _tokenStoreOutageLogged, 1) == 0)
+            {
+                Console.Error.WriteLine("[cloud] the stored session cannot be read right now (key store not answering); treating the cloud as unreachable");
+            }
+            return (null, true);
+        }
+        if (read == SecretRead.Unreadable)
+        {
+            // An account that lists as signed in and can never get a token helps nobody: it is signed out for real.
+            Console.Error.WriteLine($"[cloud] the stored session for {accountId} was sealed under a key this build cannot use; signing it out");
+            RemoveAccountLocally(accountId);
+            return (null, false);
+        }
         if (string.IsNullOrEmpty(refreshToken))
         {
             return (null, false);
@@ -439,6 +465,7 @@ public sealed class CloudAccountService
         }
 
         var session = result.Value;
+        var rotatedRefreshToken = _tokens.Protect(session.RefreshToken);
         _store.Update(s =>
         {
             var rec = s.Auth?.CloudAccounts.FirstOrDefault(a => a.AccountId == accountId);
@@ -446,7 +473,7 @@ public sealed class CloudAccountService
             {
                 return;
             }
-            rec.RefreshToken = _tokens.Protect(session.RefreshToken);
+            rec.RefreshToken = rotatedRefreshToken;
             if (session.Account is not null)
             {
                 ApplyAccountFields(rec, session.Account);
@@ -463,7 +490,7 @@ public sealed class CloudAccountService
     /// <summary>
     /// Moves refresh tokens that were stored plain under the platform cipher, once per run, for every
     /// account and not only the one refreshing. A token the cipher hands back unprotected stays as it
-    /// is, so a cipher that cannot work here changes nothing.
+    /// is, so a cipher that cannot work here, or one with sealing off, writes nothing to the store at all.
     /// </summary>
     private void SealStoredTokensOnce()
     {
@@ -471,22 +498,37 @@ public sealed class CloudAccountService
         {
             return;
         }
-        var changed = false;
-        _store.Update(s =>
+        // Sealed before the store is touched: the cipher may wait on the Keychain, and the store's lock is shared by every writer.
+        var sealedByPlain = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var plain in (_store.Load().Auth?.CloudAccounts ?? new List<CloudAccountRecord>()).Select(a => a.RefreshToken).ToList())
         {
+            if (string.IsNullOrEmpty(plain) || _tokens.IsProtected(plain) || sealedByPlain.ContainsKey(plain))
+            {
+                continue;
+            }
+            var stored = _tokens.Protect(plain);
+            if (_tokens.IsProtected(stored))
+            {
+                sealedByPlain[plain] = stored;
+            }
+        }
+        if (sealedByPlain.Count == 0)
+        {
+            return;
+        }
+        var changed = _store.TryUpdate(s =>
+        {
+            var any = false;
             foreach (var rec in s.Auth?.CloudAccounts ?? new List<CloudAccountRecord>())
             {
-                if (string.IsNullOrEmpty(rec.RefreshToken) || _tokens.IsProtected(rec.RefreshToken))
-                {
-                    continue;
-                }
-                var stored = _tokens.Protect(rec.RefreshToken);
-                if (_tokens.IsProtected(stored))
+                // Only a token that is still the one sealed above: a rotation in between stored its own.
+                if (sealedByPlain.TryGetValue(rec.RefreshToken, out var stored))
                 {
                     rec.RefreshToken = stored;
-                    changed = true;
+                    any = true;
                 }
             }
+            return any;
         });
         if (changed)
         {

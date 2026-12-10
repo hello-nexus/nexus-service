@@ -349,11 +349,17 @@ under a key held in the user's login Keychain (`Security/MacLoginKeychain.cs`,
 `NEXUS_KEYCHAIN_TOKENS=1`, because a build without the reader would present
 the sealed text as the token and be signed out. With it on, tokens stored
 plain are sealed at the first refresh, and a Keychain that cannot be used
-leaves them plain. On Linux the token stays plain.
+leaves them plain. The Keychain item is bound to the build's code signature:
+a build signed with another identity cannot open it, and an account whose
+token it sealed is signed out there. A locked Keychain is treated as the
+cloud being unreachable and the account is kept. On Linux the token stays
+plain.
 
 In dev-tools and internal-alpha builds the account's subscription is managed
 through `/cloud/billing/*` (`CloudBillingService`): each call is relayed to `nexus-api`'s `/billing/*` as
-the active account, and the cloud's status and body come back untouched. The
+the active account, and the cloud's status and body come back untouched,
+except that a missing or ended cloud session answers 403 `no_session`, never
+401, which the dashboard reserves for its own pairing token. The
 service keeps only the last billing summary, to know whether the account may
 use paid features. Card entry happens on a hosted checkout page opened in the
 default browser.

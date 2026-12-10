@@ -9,11 +9,13 @@ namespace Nexus.Service.Security;
 /// One generic-password item in the user's login Keychain, through
 /// Security.framework. The service runs as a per-user LaunchAgent, so the
 /// login Keychain is the one in reach. The item keeps the default access
-/// list: this app, as identified by its code signature, reads it without a
-/// prompt, across updates signed by the same developer.
+/// list, which names the creating app by its designated requirement: a build
+/// reads it without a prompt only while that requirement is the same. An
+/// update signed with the same identity keeps it; a build signed with another
+/// certificate, or ad hoc, does not, even from the same developer.
 ///
-/// Keychain prompts are switched off around every call: a differently signed
-/// build is refused at once instead of the service blocking on a dialog.
+/// Keychain prompts are switched off around every call: a build the item was
+/// not made for is refused at once instead of the service blocking on a dialog.
 /// </summary>
 [SupportedOSPlatform("macos")]
 internal sealed class MacLoginKeychain : IMacKeyStore
@@ -25,6 +27,9 @@ internal sealed class MacLoginKeychain : IMacKeyStore
     private const string CoreFoundation = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
     private const uint Utf8 = 0x08000100;
     private const int ErrSecItemNotFound = -25300;
+
+    // What a read answers, with prompts off, for an item made under another code signature.
+    private const int ErrSecAuthFailed = -25293;
 
     // The prompt switch is process-wide, so calls that flip it must not overlap.
     private static readonly object Gate = new();
@@ -71,7 +76,7 @@ internal sealed class MacLoginKeychain : IMacKeyStore
                     if (status != 0 || data == IntPtr.Zero)
                     {
                         LogOnce("read", status);
-                        return MacKeyRead.Unavailable;
+                        return status == ErrSecAuthFailed ? MacKeyRead.Refused : MacKeyRead.Unavailable;
                     }
                     try
                     {

@@ -95,25 +95,92 @@ public sealed class CloudAccountTokenProtectionTests
     }
 
     [Fact]
-    public async Task A_sealed_token_this_build_cannot_read_keeps_the_account_and_works_again_once_it_can()
+    public async Task A_locked_keychain_reads_as_an_outage_keeps_the_account_and_works_again_once_it_opens()
     {
         StoreAccounts(("acct-1", "plain-1"));
         await Service().GetValidAccessTokenAsync("acct-1", CancellationToken.None);
         var sealedToken = Stored("acct-1");
-        _keys.Unreadable = true;
+        _keys.Locked = true;
         var svc = Service();
+        var loggedOut = new List<string>();
+        svc.OnAccountLoggedOut += loggedOut.Add;
 
         var access = await svc.GetValidAccessTokenAsync("acct-1", CancellationToken.None);
+        var call = await svc.WithAuthAsync("acct-1", _ => Task.FromResult(CloudApiResult<CloudVoid>.Ok(CloudVoid.Instance)), CancellationToken.None);
 
         Assert.Null(access);
+        Assert.True(call.Offline);
         Assert.Equal(1, _api.RefreshCalls);
         Assert.Equal(sealedToken, Stored("acct-1"));
         Assert.Equal("acct-1", svc.ActiveAccountId);
         Assert.Single(svc.ListAccounts());
+        Assert.Empty(loggedOut);
 
-        _keys.Unreadable = false;
+        _keys.Locked = false;
 
         Assert.Equal("access-for-plain-1+rotated", await svc.GetValidAccessTokenAsync("acct-1", CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_sealed_token_this_build_can_never_open_signs_that_account_out_cleanly(bool refused, bool keyDeleted)
+    {
+        StoreAccounts(("acct-1", "plain-1"), ("acct-2", "plain-2"));
+        await Service().GetValidAccessTokenAsync("acct-1", CancellationToken.None);
+        _keys.Refused = refused;
+        if (keyDeleted)
+        {
+            _keys.Stored = null;
+        }
+        var svc = Service(seal: false);
+        var loggedOut = new List<string>();
+        svc.OnAccountLoggedOut += loggedOut.Add;
+
+        var access = await svc.GetValidAccessTokenAsync("acct-1", CancellationToken.None);
+        var call = await svc.WithAuthAsync("acct-1", _ => Task.FromResult(CloudApiResult<CloudVoid>.Ok(CloudVoid.Instance)), CancellationToken.None);
+
+        Assert.Null(access);
+        Assert.Equal(1, _api.RefreshCalls);
+        Assert.Equal(new[] { "acct-1" }, loggedOut);
+        Assert.Null(svc.ActiveAccountId);
+        Assert.Equal("acct-2", Assert.Single(svc.ListAccounts()).AccountId);
+        // Signed out, not offline: the page offers the sign-in form.
+        Assert.False(call.Offline);
+        Assert.Equal(401, call.StatusCode);
+        Assert.Equal("no_session", call.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task Sealing_writes_the_settings_only_when_a_token_changes(bool seal, bool expectWrite)
+    {
+        StoreAccounts(("acct-1", "plain-1"), ("acct-2", "plain-2"));
+        // The refresh itself fails, so any settings write seen is the sealing step's own.
+        _api.OnRefresh = _ => CloudApiResult<CloudAuthSession>.NetworkError("offline");
+        var writes = 0;
+        _store.OnChanged += () => writes++;
+
+        await Service(seal).GetValidAccessTokenAsync("acct-1", CancellationToken.None);
+
+        Assert.Equal(expectWrite ? 1 : 0, writes);
+        Assert.Equal(expectWrite ? 1 : 0, _store.FlushedRefreshTokens.Count);
+        Assert.Equal(seal, Stored("acct-1").StartsWith(MacKeychainTokenCipher.Prefix, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sealing_on_with_nothing_left_to_seal_writes_nothing()
+    {
+        StoreAccounts(("acct-1", "plain-1"));
+        await Service().GetValidAccessTokenAsync("acct-1", CancellationToken.None);
+        _api.OnRefresh = _ => CloudApiResult<CloudAuthSession>.NetworkError("offline");
+        var writes = 0;
+        _store.OnChanged += () => writes++;
+
+        await Service().GetValidAccessTokenAsync("acct-1", CancellationToken.None);
+
+        Assert.Equal(0, writes);
     }
 
     [Fact]

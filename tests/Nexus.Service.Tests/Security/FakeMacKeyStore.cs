@@ -7,8 +7,11 @@ internal sealed class FakeMacKeyStore : IMacKeyStore
 {
     public byte[]? Stored { get; set; }
 
-    /// <summary>The item exists (or the Keychain is locked) but this build may not read it.</summary>
-    public bool Unreadable { get; set; }
+    /// <summary>The Keychain is locked: nothing can be read or added until it opens.</summary>
+    public bool Locked { get; set; }
+
+    /// <summary>The item exists and belongs to a differently signed build.</summary>
+    public bool Refused { get; set; }
 
     /// <summary>The Keychain accepts no new item.</summary>
     public bool RefuseCreate { get; set; }
@@ -22,9 +25,13 @@ internal sealed class FakeMacKeyStore : IMacKeyStore
     {
         Reads++;
         key = null;
-        if (Unreadable)
+        if (Locked)
         {
             return MacKeyRead.Unavailable;
+        }
+        if (Refused)
+        {
+            return MacKeyRead.Refused;
         }
         if (Stored is null)
         {
@@ -37,7 +44,7 @@ internal sealed class FakeMacKeyStore : IMacKeyStore
     public bool Create(byte[] key)
     {
         Creates++;
-        if (RefuseCreate || Unreadable || Stored is not null)
+        if (RefuseCreate || Locked || Refused || Stored is not null)
         {
             return false;
         }

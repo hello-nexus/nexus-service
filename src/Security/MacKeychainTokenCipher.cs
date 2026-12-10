@@ -51,7 +51,7 @@ internal sealed class MacKeychainTokenCipher : ISecretCipher
         {
             return plain;
         }
-        var key = Key(create: true);
+        var (key, _) = Key(create: true);
         if (key is null)
         {
             return plain;
@@ -72,31 +72,42 @@ internal sealed class MacKeychainTokenCipher : ISecretCipher
         }
     }
 
-    public string Unprotect(string? stored)
+    public string Unprotect(string? stored) => TryUnprotect(stored, out var plain) == SecretRead.Read ? plain : "";
+
+    public SecretRead TryUnprotect(string? stored, out string plain)
     {
+        plain = "";
         if (!IsProtected(stored))
         {
-            return SecretProtector.Unprotect(stored);
+            plain = SecretProtector.Unprotect(stored);
+            return SecretRead.Read;
         }
-        if (!AesGcm.IsSupported || Key(create: false) is not { } key)
+        if (!AesGcm.IsSupported)
         {
-            return "";
+            return SecretRead.Unavailable;
+        }
+        var (key, read) = Key(create: false);
+        if (key is null)
+        {
+            // A locked Keychain opens again; a key that is gone, or that belongs to another build, does not come back.
+            return read == MacKeyRead.Unavailable ? SecretRead.Unavailable : SecretRead.Unreadable;
         }
         try
         {
             var packed = Convert.FromBase64String(stored![Prefix.Length..]);
             if (packed.Length < NonceBytes + TagBytes)
             {
-                return "";
+                return SecretRead.Unreadable;
             }
             var data = new byte[packed.Length - NonceBytes - TagBytes];
             using var aes = new AesGcm(key, TagBytes);
             aes.Decrypt(packed.AsSpan(0, NonceBytes), packed.AsSpan(NonceBytes + TagBytes), packed.AsSpan(NonceBytes, TagBytes), data);
-            return Encoding.UTF8.GetString(data);
+            plain = Encoding.UTF8.GetString(data);
+            return SecretRead.Read;
         }
         catch (Exception ex) when (ex is FormatException or CryptographicException)
         {
-            return "";
+            return SecretRead.Unreadable;
         }
     }
 
@@ -104,29 +115,30 @@ internal sealed class MacKeychainTokenCipher : ISecretCipher
     /// The key, from memory or the Keychain. A failed read is not remembered, so a Keychain that
     /// was locked at startup is picked up on a later call. A key is created only when the
     /// Keychain says there is none; one that exists but cannot be read is left alone, since
-    /// another build of the app may be able to read it.
+    /// another build of the app may be able to read it. A null key comes with what the Keychain said.
     /// </summary>
-    private byte[]? Key(bool create)
+    private (byte[]? Key, MacKeyRead Read) Key(bool create)
     {
         lock (_lock)
         {
             if (_key is not null)
             {
-                return _key;
+                return (_key, MacKeyRead.Found);
             }
             var read = _keys.Read(out var existing);
             if (read == MacKeyRead.Found && existing is { Length: KeyBytes })
             {
-                return _key = existing;
+                return (_key = existing, read);
             }
             if (read != MacKeyRead.Missing || !create)
             {
-                return null;
+                return (null, read);
             }
             var fresh = RandomNumberGenerator.GetBytes(KeyBytes);
             _keys.Create(fresh);
             // Only a key the Keychain hands back is used: nothing is sealed under a key that did not persist.
-            return _keys.Read(out var stored) == MacKeyRead.Found && stored is { Length: KeyBytes } ? _key = stored : null;
+            read = _keys.Read(out var stored);
+            return read == MacKeyRead.Found && stored is { Length: KeyBytes } ? (_key = stored, read) : (null, read);
         }
     }
 }

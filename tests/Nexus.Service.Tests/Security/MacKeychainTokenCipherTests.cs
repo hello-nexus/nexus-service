@@ -96,11 +96,12 @@ public sealed class MacKeychainTokenCipherTests
         var keys = new FakeMacKeyStore();
         var stored = new MacKeychainTokenCipher(keys, sealNewValues: true).Protect(Token);
         var original = (byte[])keys.Stored!.Clone();
-        keys.Unreadable = true;
+        keys.Refused = true;
         var otherBuild = new MacKeychainTokenCipher(keys, sealNewValues: true);
 
         Assert.Equal(Token, otherBuild.Protect(Token));
         Assert.Equal("", otherBuild.Unprotect(stored));
+        Assert.Equal(SecretRead.Unreadable, otherBuild.TryUnprotect(stored, out _));
         Assert.Equal(1, keys.Creates);
         Assert.Equal(original, keys.Stored);
     }
@@ -110,11 +111,13 @@ public sealed class MacKeychainTokenCipherTests
     {
         var keys = new FakeMacKeyStore();
         var stored = new MacKeychainTokenCipher(keys, sealNewValues: true).Protect(Token);
-        keys.Unreadable = true;
+        keys.Locked = true;
         var cipher = new MacKeychainTokenCipher(keys, sealNewValues: true);
         Assert.Equal("", cipher.Unprotect(stored));
+        Assert.Equal(SecretRead.Unavailable, cipher.TryUnprotect(stored, out _));
+        Assert.Equal(Token, cipher.Protect(Token));
 
-        keys.Unreadable = false;
+        keys.Locked = false;
 
         Assert.Equal(Token, cipher.Unprotect(stored));
         Assert.StartsWith(MacKeychainTokenCipher.Prefix, cipher.Protect(Token));
@@ -182,6 +185,28 @@ public sealed class MacKeychainTokenCipherTests
 
         Assert.Equal(Token, cipher.Protect(Token));
         Assert.Equal(8, keys.Stored!.Length);
+    }
+
+    [Fact]
+    public void A_read_says_whether_nothing_came_back_for_good_or_only_for_now()
+    {
+        var keys = new FakeMacKeyStore();
+        var cipher = new MacKeychainTokenCipher(keys, sealNewValues: true);
+        var stored = cipher.Protect(Token);
+
+        Assert.Equal(SecretRead.Read, cipher.TryUnprotect(stored, out var plain));
+        Assert.Equal(Token, plain);
+        Assert.Equal(SecretRead.Read, cipher.TryUnprotect("plain-token", out plain));
+        Assert.Equal("plain-token", plain);
+        Assert.Equal(SecretRead.Read, cipher.TryUnprotect(null, out plain));
+        Assert.Equal("", plain);
+
+        // The key was deleted from the Keychain: what it sealed is gone for good.
+        var keyGone = new MacKeychainTokenCipher(new FakeMacKeyStore(), sealNewValues: true);
+        Assert.Equal(SecretRead.Unreadable, keyGone.TryUnprotect(stored, out plain));
+        Assert.Equal("", plain);
+
+        Assert.Equal(SecretRead.Unreadable, cipher.TryUnprotect(MacKeychainTokenCipher.Prefix + "AAAA", out _));
     }
 
     [Fact]

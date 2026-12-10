@@ -9,13 +9,26 @@ namespace Nexus.Service.Tests.Security;
 /// </summary>
 public sealed class MacLoginKeychainLiveTests
 {
-    private static bool Enabled =>
-        OperatingSystem.IsMacOS() && Environment.GetEnvironmentVariable("NEXUS_TEST_REAL_KEYCHAIN") == "1";
+    /// <summary>A fact that reports skipped, not passed, wherever the real Keychain is not opted into.</summary>
+    private sealed class LiveKeychainFactAttribute : FactAttribute
+    {
+        public LiveKeychainFactAttribute()
+        {
+            if (!OperatingSystem.IsMacOS())
+            {
+                Skip = "The login Keychain exists on macOS only.";
+            }
+            else if (Environment.GetEnvironmentVariable("NEXUS_TEST_REAL_KEYCHAIN") != "1")
+            {
+                Skip = "Touches the real login Keychain: set NEXUS_TEST_REAL_KEYCHAIN=1 to run it.";
+            }
+        }
+    }
 
-    [Fact]
+    [LiveKeychainFact]
     public void The_key_item_is_created_read_back_never_replaced_and_seals_a_token()
     {
-        if (!Enabled || !OperatingSystem.IsMacOS())
+        if (!OperatingSystem.IsMacOS())
         {
             return;
         }
