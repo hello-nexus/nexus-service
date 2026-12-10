@@ -57,4 +57,13 @@ public class TryxPanoramaSensorFormatTests
         Assert.Equal("Charging", TryxPanoramaHub.FormatSensorValue(charging));
         Assert.Equal("Low", TryxPanoramaHub.FormatSensorValue(coarse));
     }
+
+    [Fact]
+    public void FormatSensorValue_ShowsAPeripheralBatteryLevelAsAWholePercent()
+    {
+        var level = Sensor("Level", 61.5f);
+        level.Id = "battery/peripheral/k/level";
+
+        Assert.Equal("62%", TryxPanoramaHub.FormatSensorValue(level));
+    }
 }

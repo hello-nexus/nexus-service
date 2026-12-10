@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 
@@ -197,13 +198,14 @@ public static class TrayBatterySnapshot
                     : row.Name;
 
     /// <summary>
-    /// Tooltip: the title, then one line per device with a percent. Whole lines are dropped, never cut mid-row, once
-    /// the Win32 limit would be passed. With no live rows it is the title alone.
+    /// Tooltip: the title, then a line per connected device with a percent or charging, then a line per device that is
+    /// not connected. Whole lines are dropped, never cut mid-row, once the Win32 limit would be passed.
     /// </summary>
     public static string Tooltip(IReadOnlyList<TrayBatteryRow> rows)
     {
         var sb = new StringBuilder(TipTitle);
-        foreach (var row in rows)
+        // Connected rows first, so a list of sleeping devices never pushes a live reading past the limit.
+        foreach (var row in rows.Where(r => r.Away is null).Concat(rows.Where(r => r.Away is not null)))
         {
             if (row.Percent is null && !row.Charging && row.Away is null)
             {

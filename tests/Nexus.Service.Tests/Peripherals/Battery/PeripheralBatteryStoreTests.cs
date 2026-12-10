@@ -153,7 +153,7 @@ public class PeripheralBatteryStoreTests
         var components = store.Components();
 
         Assert.Equal("99%", Sensor(components.Single(c => c.Name == "A"), "/level").Formatted);
-        Assert.Equal("61.5%", Sensor(components.Single(c => c.Name == "B"), "/level").Formatted);
+        Assert.Equal("62%", Sensor(components.Single(c => c.Name == "B"), "/level").Formatted);
     }
 
     [Fact]

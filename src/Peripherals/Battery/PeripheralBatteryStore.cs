@@ -277,8 +277,7 @@ public sealed class PeripheralBatteryStore
         return text == key ? english : text;
     }
 
+    // Battery levels show as whole percents on every surface.
     private static string FormatPercent(float percent) =>
-        (percent == MathF.Round(percent)
-            ? percent.ToString("F0", CultureInfo.InvariantCulture)
-            : percent.ToString("F1", CultureInfo.InvariantCulture)) + "%";
+        MathF.Round(percent, MidpointRounding.AwayFromZero).ToString("F0", CultureInfo.InvariantCulture) + "%";
 }
