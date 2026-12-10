@@ -99,4 +99,19 @@ public class Slv3RxDrainTests
         }
         Assert.Empty(lines);
     }
+
+    [Fact]
+    public void Describe_reports_the_open_period_and_the_totals_without_resetting_them()
+    {
+        var drain = new Slv3RxDrain(_ => { });
+        drain.NotePoll(1_000, 0);
+        drain.NotePoll(2_000, 3);
+        drain.NoteDrainFailed(3_000, 5);
+        var first = drain.Describe(4_000);
+        Assert.Equal("polls=2 withLeftovers=1 packets=3 undrained=1 periodMs=3000 totalWithLeftovers=1 totalPackets=3 totalUndrained=1", first);
+        Assert.Equal(first, drain.Describe(4_000));
+
+        drain.NotePoll(70_000, 2);
+        Assert.Equal("polls=0 withLeftovers=0 packets=0 undrained=0 periodMs=0 totalWithLeftovers=2 totalPackets=5 totalUndrained=1", drain.Describe(70_000));
+    }
 }

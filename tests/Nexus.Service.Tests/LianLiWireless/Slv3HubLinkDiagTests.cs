@@ -125,4 +125,26 @@ public partial class Slv3HubTests
 
         Assert.Contains(DrainDiag(hub), l => l.Contains(" UP ") && l.Contains("FAIL") && l.Contains(expected) && l.Contains("window=5"));
     }
+
+    [Fact]
+    public void Wedge_context_names_tx_state_rx_drain_throttle_and_chain_count_and_is_wired_into_the_watch()
+    {
+        var clock = new ManualClock();
+        var (hub, net, _, _) = CreateConnectedHub(clock.NowMs);
+        net.Fans.Add(new SimulatedFan { Mac = FanMac });
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.True(hub.DriveTick());
+            clock.AdvanceMs(336);
+        }
+
+        Assert.NotNull(hub.DeviceWatch.WedgeContext);
+        var context = hub.DescribeWedgeContext(clock.NowMs());
+        Assert.Contains("tx writes 10s ok=", context);
+        Assert.Contains("tx reply=", context);
+        Assert.Contains("tx reset=never resets=0", context);
+        Assert.Contains("rx drain ", context);
+        Assert.Contains("txThrottled=False", context);
+        Assert.Contains("chains=1", context);
+    }
 }
