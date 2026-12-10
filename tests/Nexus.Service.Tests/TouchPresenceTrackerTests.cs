@@ -110,11 +110,41 @@ public sealed class TouchPresenceTrackerTests
         tracker.Observe(Snapshot(true, null), T0.AddSeconds(31));
         Assert.Equal("missing", tracker.StateFor("y70"));
 
-        var (changed, recheck) = tracker.Observe(null, T0.AddSeconds(40));
+        var (changed, recheck) = tracker.Observe(null, T0.AddSeconds(40), helperConnected: false);
         Assert.Equal(new[] { "y70" }, changed);
         Assert.Null(recheck);
         Assert.Null(tracker.StateFor("y70"));
         Assert.Equal(new[] { "y70" }, TrackerWithOk().Clear());
+    }
+
+    [Fact]
+    public void Failed_query_with_a_helper_connected_keeps_state_and_pending_absence()
+    {
+        var tracker = TrackerWithOk();
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2));
+
+        var (changed, recheck) = tracker.Observe(null, T0.AddSeconds(10), helperConnected: true);
+        Assert.Empty(changed);
+        Assert.Null(recheck);
+        Assert.Equal("ok", tracker.StateFor("y70"));
+        Assert.True(tracker.HasAttachedPanel());
+
+        // The pending absence continues from its original start, with no flap.
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(33));
+        Assert.Equal("missing", tracker.StateFor("y70"));
+        tracker.Observe(null, T0.AddSeconds(40), helperConnected: true);
+        Assert.Equal("missing", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Another_helper_disconnecting_does_not_clear_while_one_remains()
+    {
+        var tracker = TrackerWithOk();
+        // A second session's helper left; the routed one still answers or merely times out.
+        tracker.Observe(null, T0.AddSeconds(5), helperConnected: true);
+        Assert.Equal("ok", tracker.StateFor("y70"));
+        tracker.Observe(null, T0.AddSeconds(10), helperConnected: false);
+        Assert.Null(tracker.StateFor("y70"));
     }
 
     private static TouchPresenceTracker TrackerWithOk()

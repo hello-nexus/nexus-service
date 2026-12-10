@@ -23,7 +23,7 @@ public sealed class DeviceListItem
     public bool RequiresBeta { get; set; }
     /// <summary>Short code for a partial-detection issue (e.g. "usb-disconnected"), or null when there is nothing to flag.</summary>
     public string? Warning { get; set; }
-    /// <summary>"ok" or "missing" for a catalog touch panel: "missing" means its display is attached but its touch digitizer has been absent for 30 seconds (Windows only). Omitted when the device has no touch digitizer or its panel is not attached.</summary>
+    /// <summary>"ok" or "missing" for a catalog touch panel: "missing" means its display is attached but its touch digitizer has stayed absent past the debounce window (Windows only). Omitted when the device has no touch digitizer or its panel is not attached.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? TouchState { get; set; }
     /// <summary>ConflictAppCatalog id of the third-party app that competes with this device (e.g. "icue", "lian-li-l-connect"), or null when none maps. Drives the device page's "close the app first" gate.</summary>

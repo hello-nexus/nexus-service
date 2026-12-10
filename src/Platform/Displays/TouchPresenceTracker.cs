@@ -100,11 +100,12 @@ public sealed class TouchPresenceTracker
     /// Folds one snapshot, read at <paramref name="now"/>, in. Returns the
     /// families whose reported state changed, and how long until a pending
     /// absence would turn "missing" (null when nothing is pending). A null
-    /// snapshot (no helper) clears the state.
+    /// snapshot with no helper connected clears the state; a null snapshot
+    /// while a helper is connected is a failed query and changes nothing.
     /// </summary>
-    public (IReadOnlyList<string> Changed, TimeSpan? RecheckAfter) Observe(TouchMapSnapshot? snapshot, TimeSpan now)
+    public (IReadOnlyList<string> Changed, TimeSpan? RecheckAfter) Observe(TouchMapSnapshot? snapshot, TimeSpan now, bool helperConnected = true)
     {
-        if (snapshot is null) return (Clear(), null);
+        if (snapshot is null) return (helperConnected ? Array.Empty<string>() : Clear(), null);
         var presence = TouchMappingDecision.PanelDigitizerPresence(snapshot);
         var changed = new List<string>();
         TimeSpan? recheck = null;

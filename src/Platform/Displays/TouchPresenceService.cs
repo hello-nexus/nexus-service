@@ -22,6 +22,7 @@ namespace Nexus.Service.Platform.Displays;
 public sealed class TouchPresenceService : BackgroundService
 {
     private const int EventDebounceMs = 1000;
+    private static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(5);
 
     private readonly HelperRegistry _helpers;
     private readonly ITouchMapSnapshotSource _snapshots;
@@ -76,13 +77,9 @@ public sealed class TouchPresenceService : BackgroundService
         ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
     }
 
-    // Logoff or a helper crash: nothing can be judged, so drop the state
-    // rather than let a stale value linger on the device list.
-    private void OnHelperGone(HelperConnection _)
-    {
-        PublishChanged(_tracker.Clear());
-        ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
-    }
+    // Disconnect fires per helper connection; whether any helper remains is
+    // decided by the next check (a null snapshot with no helper clears).
+    private void OnHelperGone(HelperConnection _) => ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
 
     private void PublishChanged(System.Collections.Generic.IReadOnlyList<string> changed)
     {
@@ -136,11 +133,18 @@ public sealed class TouchPresenceService : BackgroundService
                     lock (_timerLock) _dirty = false;
                     var snapshot = await _snapshots.GetSnapshotAsync().ConfigureAwait(false);
                     var stamp = HostClock.MonotonicNow(HostClock.Instance);
-                    var (changed, recheck) = _tracker.Observe(snapshot, stamp);
+                    var helperConnected = _helpers.GetAny() is not null;
+                    var (changed, recheck) = _tracker.Observe(snapshot, stamp, helperConnected);
                     PublishChanged(changed);
                     if (recheck is { } delay) ArmAt(delay + TimeSpan.FromMilliseconds(250));
+                    // A failed query leaves the state as is; retry rather than stop tracking.
+                    else if (snapshot is null && helperConnected) ArmAt(RetryAfter);
                 }
-                catch (Exception ex) { Console.Error.WriteLine($"[touch-presence] check failed: {ex.Message}"); }
+                catch (Exception ex)
+                {
+                    ServiceLog.Warn($"[touch-presence] check failed: {ex.Message}");
+                    ArmAt(RetryAfter);
+                }
                 lock (_timerLock)
                 {
                     if (!_dirty)
