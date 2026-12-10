@@ -198,7 +198,7 @@ public sealed class PeripheralBatteryStore
         var sensors = new List<HardwareSensor>();
         if (e.Percent is { } percent)
         {
-            // The percent may not reflect the cell while charging; a stale device shows its state instead.
+            // The percent may not reflect the cell while charging; a stale device keeps its last reading.
             var chargingNow = e.Charging == true && !stale;
             sensors.Add(new HardwareSensor
             {
