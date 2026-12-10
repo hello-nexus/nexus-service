@@ -2500,6 +2500,9 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Platform.Displays.IEdgeSwipePolicy,
             Nexus.Service.Platform.Displays.WindowsEdgeSwipePolicy>();
         services.AddHostedService<Nexus.Service.Platform.Displays.TouchMappingGuardService>();
+        // Live touch-missing state for the device list; read-only, no repair.
+        services.AddSingleton<Nexus.Service.Platform.Displays.TouchPresenceTracker>();
+        services.AddHostedService<Nexus.Service.Platform.Displays.TouchPresenceService>();
         services.AddSingleton<Nexus.Service.Platform.Displays.TouchDigitizerRecovery>();
         // Screen-mirror frames also flow through the helper - DXGI desktop
         // duplication is Session 0-blind, so the helper captures + downsamples

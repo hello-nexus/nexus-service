@@ -134,6 +134,31 @@ public static class TouchMappingDecision
     }
 
     /// <summary>
+    /// Per catalog family whose panel display is attached: whether any
+    /// digitizer matching that family is enumerated. Same candidate rules as
+    /// <see cref="Decide"/> (VID/PID, companion hub, most-specific-wins).
+    /// </summary>
+    public static Dictionary<string, bool> PanelDigitizerPresence(TouchMapSnapshot snapshot)
+    {
+        var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var display in snapshot.Displays)
+        {
+            var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
+            if (entry is null) continue;
+            var present = result.TryGetValue(entry.Family, out var seen) && seen;
+            foreach (var candidate in snapshot.Digitizers)
+            {
+                if (present) break;
+                if (!TouchPanelCatalog.MatchesDigitizer(entry, candidate)) continue;
+                if (!entry.IsCompanionScoped && TouchPanelCatalog.IsClaimedByCompanionScopedEntry(candidate)) continue;
+                present = true;
+            }
+            result[entry.Family] = present;
+        }
+        return result;
+    }
+
+    /// <summary>
     /// Identity of the physical device behind a digitizer: its USB device
     /// instance id when useUsbId is set, otherwise the HID path with the
     /// interface/collection suffix cut and the trailing instance segment
