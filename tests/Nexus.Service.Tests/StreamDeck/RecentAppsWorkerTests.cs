@@ -66,7 +66,7 @@ public sealed class RecentAppsWorkerTests : IDisposable
         var system = new Nexus.Service.Actions.SystemActions(
             new FakeInputterProvider(), new FakeClipboardProvider(), new FakeSystemPowerProvider(),
             new FakeAudioDeviceProvider(), new FakeVolumeProvider(), _shortcuts,
-            new ServiceCollection().BuildServiceProvider());
+            new ServiceCollection().BuildServiceProvider(), new FakeShellLauncher());
         _activator = new RecentAppsActivator(_processActions, _shortcuts, system, _windowSet);
 
         _worker = new StreamDeckConnectionWorker(

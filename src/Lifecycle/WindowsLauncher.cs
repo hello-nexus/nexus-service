@@ -268,7 +268,7 @@ internal static class WindowsLauncher
                 {
                     UseShellExecute = true,
                 };
-                Process.Start(psi);
+                Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
             }
             catch (Exception ex2)
             {

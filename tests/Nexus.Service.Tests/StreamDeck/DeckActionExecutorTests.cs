@@ -231,6 +231,7 @@ public sealed class DeckActionExecutorTests : IDisposable
     private readonly Nexus.Service.Media.MediaLibrary _mediaLibrary;
     private readonly MultiplexHub _hub;
     private readonly DeckActionExecutor _executor;
+    private readonly FakeShellLauncher _launcher = new();
 
     public DeckActionExecutorTests()
     {
@@ -245,7 +246,7 @@ public sealed class DeckActionExecutorTests : IDisposable
 
         var system = new Nexus.Service.Actions.SystemActions(
             _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
-            new ServiceCollection().BuildServiceProvider());
+            new ServiceCollection().BuildServiceProvider(), _launcher);
         var displayBrightness = new DisplayBrightnessController(_displayProvider);
         _hub = new MultiplexHub();
 
@@ -433,16 +434,21 @@ public sealed class DeckActionExecutorTests : IDisposable
     }
 
     [Fact]
+    public async Task OpenUrl_HandsTheUrlToTheInjectedLauncher()
+    {
+        await Run(new DeckAction { Type = "openUrl", Url = "https://example.com/a" });
+        var psi = Assert.Single(_launcher.Started);
+        Assert.Equal("https://example.com/a", psi.FileName);
+        Assert.True(psi.UseShellExecute);
+    }
+
+    [Fact]
     public async Task OpenFile_WithMissingPath_IsANoOp()
     {
         await Run(new DeckAction { Type = "openFile", Path = "" });
         // No exception, no crash - nothing else to assert without touching the real filesystem.
     }
 
-    // "taskManager" and "monitoringPage" call real OS launch paths (SystemActions
-    // has no injectable seam for them, matching OpenPathAsync/OpenUrlAsync above)
-    // - only the no-op presses are exercised here for the same reason
-    // OpenFile_WithMissingPath_IsANoOp avoids a real filesystem touch.
     [Fact]
     public async Task Monitoring_PressNone_IsANoOp()
     {
@@ -714,7 +720,7 @@ public sealed class DeckActionExecutorTests : IDisposable
     {
         var system = new Nexus.Service.Actions.SystemActions(
             _inputter, _clipboard, _power, _audio, _volume, _shortcuts,
-            new ServiceCollection().BuildServiceProvider());
+            new ServiceCollection().BuildServiceProvider(), new FakeShellLauncher());
         var displayBrightness = new DisplayBrightnessController(_displayProvider);
         return new DeckActionExecutor(
             system, _lightingDevices, _lighting, _fans, _store, _y70, displayBrightness, _media, new MultiplexHub(),

@@ -2745,6 +2745,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IPawnIoSystem, WindowsPawnIoSystem>();
         services.AddSingleton<PawnIoGate>();
 
+        services.AddSingleton<Nexus.Service.Platform.IShellLauncher>(Nexus.Service.Platform.ShellLauncher.Default);
         // Extracted body of SystemRoutes.cs so the Stream Deck executor can
         // drive the same OS-level actions headless (no loopback HTTP call).
         services.AddSingleton<Nexus.Service.Actions.SystemActions>();
