@@ -481,9 +481,61 @@ public sealed class NexusCloudWingmanProviderTests : IDisposable
         var newest = third[4].GetProperty("content")[0];
         Assert.Equal("toolu_b", newest.GetProperty("tool_use_id").GetString());
         Assert.Equal("image", newest.GetProperty("content")[1].GetProperty("type").GetString());
+        Assert.All(Enumerable.Range(0, 3), i =>
+            Assert.Equal(new[] { "feature", "system", "tools", "messages" }, Body(i).EnumerateObject().Select(p => p.Name)));
         // Rewriting a turn already sent ends the validity of thinking signed over it, so none goes back.
         Assert.All(new[] { third[1], third[3] }, turn =>
             Assert.Equal("tool_use", Assert.Single(turn.GetProperty("content").EnumerateArray()).GetProperty("type").GetString()));
+    }
+
+    [Fact]
+    public void A_trimmed_round_carries_no_thinking_effort_or_output_setting_and_no_thinking_block()
+    {
+        var image = Convert.ToBase64String(new byte[3000]);
+        var messages = new List<NexusCloudWingmanProvider.Message>
+        {
+            new("user", new[] { "{\"type\":\"text\",\"text\":\"Build a clock widget\"}" }),
+            new("assistant", new[]
+            {
+                "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig-1\"}",
+                "{\"type\":\"tool_use\",\"id\":\"toolu_a\",\"name\":\"get_sensors\",\"input\":{}}",
+            }),
+            new("user", new[]
+            {
+                "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_a\",\"content\":[{\"type\":\"text\",\"text\":\"rendered\"},"
+                + "{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"" + image + "\"}}]}",
+            }),
+            new("assistant", new[]
+            {
+                "{\"type\":\"redacted_thinking\",\"data\":\"b3BhcXVl\"}",
+                "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig-2\"}",
+                "{\"type\":\"text\",\"text\":\"Checking the render.\"}",
+                "{\"type\":\"tool_use\",\"id\":\"toolu_b\",\"name\":\"get_sensors\",\"input\":{}}",
+            }),
+            new("user", new[] { "{\"type\":\"tool_result\",\"tool_use_id\":\"toolu_b\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}" }),
+        };
+
+        var trimmed = NexusCloudWingmanProvider.FitBody("wingman.widget", "You are Wingman.", new IMcpTool[] { _sensors }, messages, 2000);
+        var again = NexusCloudWingmanProvider.FitBody("wingman.widget", "You are Wingman.", new IMcpTool[] { _sensors }, messages, 2000);
+
+        using var doc = JsonDocument.Parse(trimmed);
+        // The whole request: the cloud sets model, output ceiling, thinking and effort itself and refuses any other field.
+        Assert.Equal(new[] { "feature", "system", "tools", "messages" }, doc.RootElement.EnumerateObject().Select(p => p.Name));
+        Assert.DoesNotContain("\"thinking\"", trimmed);
+        Assert.DoesNotContain("redacted_thinking", trimmed);
+        Assert.DoesNotContain("output_config", trimmed);
+        Assert.DoesNotContain("effort", trimmed);
+        Assert.DoesNotContain(image, trimmed);
+        var sent = doc.RootElement.GetProperty("messages").EnumerateArray().ToList();
+        Assert.Equal(new[] { "user", "assistant", "user", "assistant", "user" }, sent.Select(m => m.GetProperty("role").GetString()));
+        Assert.Equal(new[] { "tool_use" }, sent[1].GetProperty("content").EnumerateArray().Select(b => b.GetProperty("type").GetString()));
+        Assert.Equal(new[] { "text", "tool_use" }, sent[3].GetProperty("content").EnumerateArray().Select(b => b.GetProperty("type").GetString()));
+        // Every tool call still has its result, in the same place.
+        Assert.Equal("toolu_a", sent[2].GetProperty("content")[0].GetProperty("tool_use_id").GetString());
+        Assert.Equal(NexusCloudWingmanProvider.ImagePlaceholder, sent[2].GetProperty("content")[0].GetProperty("content")[1].GetProperty("text").GetString());
+        Assert.Equal("toolu_b", sent[4].GetProperty("content")[0].GetProperty("tool_use_id").GetString());
+        // The history stays trimmed for the rest of the job: a later round sends the same bytes.
+        Assert.Equal(trimmed, again);
     }
 
     [Fact]
