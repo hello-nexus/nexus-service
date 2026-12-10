@@ -60,18 +60,19 @@ public class TrayBatterySnapshotTests
     }
 
     [Theory]
-    [InlineData(PeripheralBatteryState.Asleep)]
-    [InlineData(PeripheralBatteryState.Off)]
-    [InlineData(PeripheralBatteryState.Unavailable)]
-    public void Stale_device_keeps_its_menu_row_without_a_percent_and_leaves_the_tooltip(PeripheralBatteryState state)
+    [InlineData(PeripheralBatteryState.Asleep, "Asleep")]
+    [InlineData(PeripheralBatteryState.Off, "Off")]
+    [InlineData(PeripheralBatteryState.Unavailable, "Unavailable")]
+    public void Stale_device_shows_its_state_word_in_menu_and_tooltip_never_a_percent(PeripheralBatteryState state, string word)
     {
         var rows = TrayBatterySnapshot.Build(new[] { Reading("G915", 80f, charging: true, state: state) }, enabled: true).Rows;
 
         var row = Assert.Single(rows);
         Assert.Null(row.Percent);
         Assert.False(row.Charging);
-        Assert.Equal("G915", TrayBatterySnapshot.MenuText(row));
-        Assert.Equal("Nexus", TrayBatterySnapshot.Tooltip(rows));
+        Assert.Equal(state, row.Away);
+        Assert.Equal($"G915  {word}", TrayBatterySnapshot.MenuText(row));
+        Assert.Equal($"Nexus\nG915  {word}", TrayBatterySnapshot.Tooltip(rows));
     }
 
     [Theory]

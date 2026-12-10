@@ -262,6 +262,21 @@ public sealed class PeripheralBatteryStore
         return text == key ? "Charging" : text;
     }
 
+    /// <summary>The asleep, off or unavailable word in the UI language.</summary>
+    public static string StateText(PeripheralBatteryState state)
+    {
+        var english = state switch
+        {
+            PeripheralBatteryState.Asleep => "Asleep",
+            PeripheralBatteryState.Off => "Off",
+            PeripheralBatteryState.Unavailable => "Unavailable",
+            _ => "Connected",
+        };
+        var key = "battery.state." + english.ToLowerInvariant();
+        var text = Nexus.Service.Localization.ServiceText.Get(key);
+        return text == key ? english : text;
+    }
+
     private static string FormatPercent(float percent) =>
         (percent == MathF.Round(percent)
             ? percent.ToString("F0", CultureInfo.InvariantCulture)
