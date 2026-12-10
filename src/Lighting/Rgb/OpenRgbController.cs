@@ -342,8 +342,18 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
             var dataBody = OpenRgbProtocol.BuildRequestControllerDataBody(OpenRgbProtocol.CurrentProtocolVersion);
             for (var i = 0; i < addresses.Count; i++)
             {
-                var (body, _) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RequestControllerData, (uint)addresses[i],
-                    dataBody, OpenRgbProtocol.PacketId.RequestControllerData, replyOnly: false, ct).ConfigureAwait(false);
+                byte[]? body;
+                try
+                {
+                    (body, _) = await RequestLockedAsync(session, OpenRgbProtocol.PacketId.RequestControllerData, (uint)addresses[i],
+                        dataBody, OpenRgbProtocol.PacketId.RequestControllerData, replyOnly: false, ct, dropOnTimeout: false).ConfigureAwait(false);
+                }
+                catch (ControllerReplyTimeoutException)
+                {
+                    // The daemon answers each controller from its own queue, so one stuck behind a slow device write leaves the rest readable.
+                    ServiceLog.Warn($"[openrgb] controller id={addresses[i]} did not answer within {IoTimeout.TotalSeconds:F0}s; skipped this refresh");
+                    continue;
+                }
                 if (body is null)
                 {
                     // Removed between the count and this request.
@@ -679,9 +689,9 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
         return body is null ? Array.Empty<int>() : OpenRgbProtocol.ParseControllerAddresses(body, OpenRgbProtocol.CurrentProtocolVersion);
     }
 
-    /// <summary>Send one request and wait for its completion (caller holds <see cref="_requestLock"/>). A timeout drops the connection.</summary>
+    /// <summary>Send one request and wait for its completion (caller holds <see cref="_requestLock"/>). A timeout drops the connection unless <paramref name="dropOnTimeout"/> is false.</summary>
     private async Task<(byte[]? body, uint status)> RequestLockedAsync(Session session, OpenRgbProtocol.PacketId request, uint address,
-        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct, Action? onWritten = null)
+        byte[]? body, OpenRgbProtocol.PacketId? reply, bool replyOnly, CancellationToken ct, Action? onWritten = null, bool dropOnTimeout = true)
     {
         if (session.ExitRequested && request != OpenRgbProtocol.PacketId.NexusGracefulExit)
         {
@@ -699,6 +709,11 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
             }
             catch (TimeoutException)
             {
+                if (!dropOnTimeout)
+                {
+                    // A late reply or ACK for this address finds no matching Pending and is discarded by Dispatch.
+                    throw new ControllerReplyTimeoutException();
+                }
                 CloseSession(session);
                 throw new IOException($"OpenRGB read timed out after {IoTimeout.TotalSeconds:F0}s");
             }
@@ -898,6 +913,10 @@ public sealed class OpenRgbController : IRgbController, INexusCoolingTransport, 
                 // Server name, progress, profile/log broadcasts: nothing to act on.
                 return;
         }
+    }
+
+    private sealed class ControllerReplyTimeoutException : IOException
+    {
     }
 
     private static bool IsFrame(OpenRgbProtocol.PacketId id)
