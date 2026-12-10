@@ -22,7 +22,8 @@ namespace Nexus.Service.Widgets.AppActions;
 public static class FpsActions
 {
     private const int MinLimit = FpsRoutes.MinSessionsOverviewLimit;
-    private const int MaxLimit = FpsRoutes.MaxSessionsOverviewLimit;
+    // The SDK contract documents 1 to 500; the route's own cap is higher for the Monitoring page.
+    private const int MaxLimit = 500;
 
     public static void RegisterAll(AppActionRegistry registry)
     {
