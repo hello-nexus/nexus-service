@@ -168,7 +168,7 @@ public static class TrayBatterySnapshot
         foreach (var r in readings)
         {
             var connected = r.State == PeripheralBatteryState.Connected;
-            // While charging the percent is the charge voltage, not the cell, so the row shows the charging word instead.
+            // The percent may not reflect the cell while charging, so the row shows the charging word instead.
             var charging = connected && r.Charging == true;
             var live = connected && !charging && r.Percent is > 0f;
             payload.Rows.Add(new TrayBatteryRow

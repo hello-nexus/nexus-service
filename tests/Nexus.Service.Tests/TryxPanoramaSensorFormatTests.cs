@@ -43,4 +43,18 @@ public class TryxPanoramaSensorFormatTests
     {
         Assert.Equal(expected, TryxPanoramaHub.FormatSensorValue(Sensor(type, value), wholeNumbers: true));
     }
+
+    [Fact]
+    public void FormatSensorValue_ShowsTheWordOfAChargingOrCoarseLevel()
+    {
+        var charging = Sensor("Level", 1f);
+        charging.Charging = true;
+        charging.Formatted = "Charging";
+        var coarse = Sensor("Level", 55f);
+        coarse.Coarse = true;
+        coarse.Formatted = "Low";
+
+        Assert.Equal("Charging", TryxPanoramaHub.FormatSensorValue(charging));
+        Assert.Equal("Low", TryxPanoramaHub.FormatSensorValue(coarse));
+    }
 }

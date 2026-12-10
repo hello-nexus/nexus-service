@@ -263,7 +263,7 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         st.Units = sample.Units;
         st.Coarse = sample.Coarse;
         var v = sample.Value;
-        // A charging peripheral's level is the charge voltage, not the cell: it never breaches, and an open alert clears.
+        // A charging peripheral's percent may not reflect the cell: it never breaches, and an open alert clears.
         var direction = sample.Charging ? null : Breach(rule, v);
 
         if (st.Phase == SensorAlertStates.Ok && direction is not null)
@@ -294,13 +294,14 @@ public sealed class SensorAlertEngine : Nexus.Service.Monitoring.History.ISensor
         }
         else if (st.Phase == SensorAlertStates.Active)
         {
-            if (direction is not null && direction != st.Direction)
+            // A charging reading never becomes the episode's peak.
+            if (!sample.Charging && direction is not null && direction != st.Direction)
             {
                 // A band with both limits can be left through the other side.
                 st.Direction = direction;
                 st.Extreme = v;
             }
-            else
+            else if (!sample.Charging)
             {
                 st.Extreme = Extend(st.Direction, st.Extreme, v);
             }

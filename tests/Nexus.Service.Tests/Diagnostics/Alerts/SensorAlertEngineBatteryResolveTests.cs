@@ -45,6 +45,18 @@ public class SensorAlertEngineBatteryResolveTests
     }
 
     [Fact]
+    public void A_charging_peripheral_level_resolves_with_the_charging_flag()
+    {
+        var mine = Level(PeripheralBatteryStore.IdPrefix + "corsair-a/level", "Virtuoso", 1f);
+        mine.Charging = true;
+
+        var sample = SensorAlertEngine.Resolve(new[] { mine }, Rule(mine.Id, "Virtuoso"), out _);
+
+        Assert.True(sample.Valid);
+        Assert.True(sample.Charging);
+    }
+
+    [Fact]
     public void Non_peripheral_sensors_still_heal_by_name()
     {
         var moved = Level("battery/ups/level", "UPS", 70f);
