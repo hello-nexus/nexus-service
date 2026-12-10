@@ -3479,6 +3479,12 @@ public static class NexusServiceCollectionExtensions
         services.AddHostedService(sp => sp.GetRequiredService<OllamaRuntimeManager>());
         services.AddSingleton<IGpuMemoryProbe>(sp => new SensorGpuMemoryProbe(sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>()));
         services.AddSingleton<Nexus.Service.Wingman.IWingmanProvider, Nexus.Service.Wingman.OllamaWingmanProvider>();
+        // Wingman Cloud runs on the account's subscription, so only a build that can reach the cloud offers it.
+        if (Nexus.Service.Common.ClientCredential.IsOfficial)
+        {
+            services.AddSingleton<Nexus.Service.Cloud.ICloudAiClient, Nexus.Service.Cloud.CloudAiClient>();
+            services.AddSingleton<Nexus.Service.Wingman.IWingmanProvider, Nexus.Service.Wingman.NexusCloudWingmanProvider>();
+        }
         services.AddSingleton<Nexus.Service.Wingman.WingmanStreamStore>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanSessionStore>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanService>();

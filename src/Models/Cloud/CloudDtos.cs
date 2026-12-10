@@ -222,6 +222,15 @@ public sealed class CloudWingmanAllowance
     public bool Exhausted { get; set; }
 }
 
+/// <summary>Error body of nexus-api's AI route: the usual code and message, plus when a used-up allowance resets or how long a rate limit asks to wait.</summary>
+public sealed class CloudAiErrorBody
+{
+    public string? Code { get; set; }
+    public string? Message { get; set; }
+    public string? ResetsAt { get; set; }
+    public int? RetryAfterSec { get; set; }
+}
+
 /// <summary>Error body shape assumed for non-2xx cloud responses: a stable machine code (e.g. "email_unverified", "invalid_credentials") plus a human message. RetryAt (ISO timestamp) is set for cooldown errors like username_cooldown.</summary>
 public sealed class CloudErrorBody
 {

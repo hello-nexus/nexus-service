@@ -231,6 +231,7 @@ public sealed class WingmanService
                 Available = p.IsAvailable,
                 SupportsAuthoring = p.SupportsAuthoring,
                 Models = p.Models.ToList(),
+                Allowance = p.Allowance,
             });
         }
         return status;
@@ -345,7 +346,7 @@ public sealed class WingmanService
             var snapshot = await BuildSnapshotAsync(jobCts.Token).ConfigureAwait(false);
             snapshot = WithSessionWidget(snapshot, sessionId);
             var authoringToken = provider.SupportsAuthoring ? _gate.Open() : null;
-            var job = new WingmanJob(text.Trim(), WingmanPrompt.For(provider.SupportsAuthoring), history, model, effort, _tools, snapshot, WingmanToolScope.Select(_tools), authoringToken);
+            var job = new WingmanJob(text.Trim(), WingmanPrompt.For(provider.SupportsAuthoring), history, model, effort, _tools, snapshot, WingmanToolScope.Select(_tools), authoringToken, sessionId is not null);
             var started = Stopwatch.StartNew();
             WingmanJobResult result;
             try
@@ -361,6 +362,14 @@ public sealed class WingmanService
                 result = new WingmanJobResult { Error = $"Wingman failed: {ex.Message}" };
             }
             started.Stop();
+            if (result.UnavailableReason is { } refused && result.Actions.Count == 0 && !result.Stopped)
+            {
+                return new(WingmanAskKind.Unavailable, null, WingmanReasons.Message(refused), refused);
+            }
+            if (!string.IsNullOrEmpty(result.Model))
+            {
+                model = result.Model;
+            }
             var stopped = result.Stopped;
             if (stopped)
             {

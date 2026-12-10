@@ -100,6 +100,9 @@ public sealed class WingmanProviderDto
     public bool Available { get; set; }
     public bool SupportsAuthoring { get; set; }
     public List<WingmanModelDto> Models { get; set; } = new();
+
+    /// <summary>The provider's metered allowance as last reported; absent for a provider without one or before the first read.</summary>
+    public Nexus.Service.Models.Cloud.CloudWingmanAllowance? Allowance { get; set; }
 }
 
 public sealed class WingmanStatusResponse

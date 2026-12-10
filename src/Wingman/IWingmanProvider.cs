@@ -24,6 +24,9 @@ public interface IWingmanProvider
     /// code), or null when it can. A state to wait out, never an error.</summary>
     Task<string?> UnavailableReasonAsync(string model, CancellationToken ct) =>
         Task.FromResult<string?>(IsAvailable ? null : WingmanReasons.ProviderUnavailable);
+
+    /// <summary>The metered allowance this provider runs on, as last reported; null for a provider without one.</summary>
+    Nexus.Service.Models.Cloud.CloudWingmanAllowance? Allowance => null;
 }
 
 /// <summary>Machine-readable codes for GET /wingman/status "reason" and the ask refusal.</summary>
@@ -39,6 +42,11 @@ public static class WingmanReasons
     public const string ModelDownloading = "model_downloading";
     public const string NoModel = "no_model";
     public const string ModelNotInstalled = "model_not_installed";
+    public const string SignedOut = "signed_out";
+    public const string NotEntitled = "not_entitled";
+    public const string AllowanceExhausted = "allowance_exhausted";
+    public const string AiDisabled = "ai_disabled";
+    public const string Offline = "offline";
 
     public static string Message(string reason) => reason switch
     {
@@ -51,6 +59,11 @@ public static class WingmanReasons
         RuntimeUnreachable => "The local assistant runtime is not answering.",
         NoModel => "No model is installed yet.",
         ModelNotInstalled => "The selected model is not installed.",
+        SignedOut => "Sign in to your Nexus account to use Wingman Cloud.",
+        NotEntitled => "This account's plan does not include Wingman Cloud.",
+        AllowanceExhausted => "This period's Wingman Cloud allowance is used up.",
+        AiDisabled => "Wingman Cloud is not available right now.",
+        Offline => "Wingman Cloud is not reachable. Check the internet connection.",
         _ => "Wingman is not available.",
     };
 }
@@ -58,6 +71,7 @@ public static class WingmanReasons
 /// <summary>Everything a provider needs. Tool calls must go through
 /// <see cref="Tools"/> so consent and audit apply.</summary>
 /// <param name="AuthoringToken">The per-job token a provider's MCP client sends in <see cref="WingmanAuthoringGate.JobHeader"/>; null when the provider cannot author.</param>
+/// <param name="WidgetSession">True for an ask made in a widget's own chat, false for the main stream.</param>
 public sealed record WingmanJob(
     string Question,
     string SystemPrompt,
@@ -67,7 +81,8 @@ public sealed record WingmanJob(
     McpToolRegistry Tools,
     string? Snapshot = null,
     IReadOnlyList<IMcpTool>? AdvertisedTools = null,
-    string? AuthoringToken = null)
+    string? AuthoringToken = null,
+    bool WidgetSession = false)
 {
     /// <summary>The tools to advertise to the model; every registered tool when the caller set no scope.</summary>
     public IReadOnlyList<IMcpTool> ToolsToAdvertise => AdvertisedTools ?? Tools.Tools.ToList();
@@ -85,4 +100,10 @@ public sealed class WingmanJobResult
 
     /// <summary>Set by a provider that ended early because the job token was cancelled.</summary>
     public bool Stopped { get; set; }
+
+    /// <summary>The model that answered, when the provider and not the user picks it; null keeps the selected one.</summary>
+    public string? Model { get; set; }
+
+    /// <summary>A <see cref="WingmanReasons"/> code when the provider was refused before it did anything: the ask ends unavailable and stores no exchange.</summary>
+    public string? UnavailableReason { get; set; }
 }

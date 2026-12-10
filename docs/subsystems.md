@@ -380,6 +380,14 @@ default browser.
   `McpToolRegistry` the MCP listener uses and runs every tool call through it,
   so the same consent and audit gate applies. Surfaced at `/ai/assistant/*`
   (`Routes/AiAssistantRoutes.cs`) with progress on the `aiAssistant` topic.
+- Wingman Cloud (dev-tools builds carrying the build credential only): the
+  Wingman agent's cloud provider (`Wingman/NexusCloudWingmanProvider.cs`). The
+  model runs behind `nexus-api`'s metered `POST /ai/v1/messages` on the
+  signed-in account's subscription; the tool loop stays in the service, so
+  tool calls run through the same `McpToolRegistry` gate. The question, the PC
+  snapshot and tool results leave the machine for that request. Availability
+  and the allowance meter come from the account's billing summary and are
+  reported on `GET /wingman/status`.
 
 ## Lifecycle
 

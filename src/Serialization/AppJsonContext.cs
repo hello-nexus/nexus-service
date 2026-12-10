@@ -549,6 +549,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudErrorBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudBillingMe))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudWingmanAllowance))]
+[JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudAiErrorBody))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudAccountSummaryDto))]
 [JsonSerializable(typeof(List<Nexus.Service.Models.Cloud.CloudAccountSummaryDto>))]
 [JsonSerializable(typeof(Nexus.Service.Models.Cloud.CloudAccountsResponse))]
