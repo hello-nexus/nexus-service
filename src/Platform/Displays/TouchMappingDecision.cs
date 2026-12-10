@@ -134,18 +134,21 @@ public static class TouchMappingDecision
     }
 
     /// <summary>
-    /// Per catalog family whose panel display is attached: whether any
-    /// digitizer matching that family is enumerated. Same candidate rules as
-    /// <see cref="Decide"/> (VID/PID, companion hub, most-specific-wins).
+    /// Per catalog family whose panel display is attached: true when a
+    /// matching digitizer is enumerated, false when it is absent, null when
+    /// absence cannot be judged (pointer query failed, an unnamed touch
+    /// pointer, or touch input switched off, all of which empty the digitizer
+    /// list without a drop). Same candidate rules as <see cref="Decide"/>.
     /// </summary>
-    public static Dictionary<string, bool> PanelDigitizerPresence(TouchMapSnapshot snapshot)
+    public static Dictionary<string, bool?> PanelDigitizerPresence(TouchMapSnapshot snapshot)
     {
-        var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+        var judgeable = snapshot.PointerQueryOk && snapshot.UnnamedTouchPointers == 0 && snapshot.TouchInputEnabled;
+        var result = new Dictionary<string, bool?>(StringComparer.Ordinal);
         foreach (var display in snapshot.Displays)
         {
             var entry = TouchPanelCatalog.MatchDisplay(display.MonitorInterfacePath, display.Width, display.Height);
             if (entry is null) continue;
-            var present = result.TryGetValue(entry.Family, out var seen) && seen;
+            var present = result.TryGetValue(entry.Family, out var seen) && seen == true;
             foreach (var candidate in snapshot.Digitizers)
             {
                 if (present) break;
@@ -153,7 +156,7 @@ public static class TouchMappingDecision
                 if (!entry.IsCompanionScoped && TouchPanelCatalog.IsClaimedByCompanionScopedEntry(candidate)) continue;
                 present = true;
             }
-            result[entry.Family] = present;
+            result[entry.Family] = present ? true : (judgeable ? false : null);
         }
         return result;
     }

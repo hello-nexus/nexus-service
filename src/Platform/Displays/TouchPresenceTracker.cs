@@ -21,11 +21,12 @@ public static class TouchPresenceSignal
 }
 
 /// <summary>
-/// Live touch state of each catalog touch panel: "ok" while its digitizer is
-/// enumerated, "missing" once the digitizer has been absent for
-/// <see cref="MissingAfter"/> while the panel display stays attached. A panel
-/// whose display is not attached has no state (null). Detection only: it
-/// reads snapshots and never touches the device.
+/// Live touch state of each reportable catalog touch panel: "ok" while its
+/// digitizer is enumerated, "missing" once the digitizer has been absent for
+/// <see cref="MissingAfter"/> while the panel display stays attached. No
+/// state (null) while the panel display is not attached, the helper is gone,
+/// or absence cannot be judged. Detection only: it reads snapshots and never
+/// touches the device. Times are monotonic readings that count suspended time.
 /// </summary>
 public sealed class TouchPresenceTracker
 {
@@ -35,35 +36,75 @@ public sealed class TouchPresenceTracker
     /// <summary>A drop must persist this long before it is reported; a resume re-enumeration recovers well inside it.</summary>
     public static readonly TimeSpan MissingAfter = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// Longest silence between observations of a pending absence. Rechecks are
+    /// armed within <see cref="MissingAfter"/>, so a longer gap means the host
+    /// slept or stalled and the absence window starts over.
+    /// </summary>
+    public static readonly TimeSpan MaxObserveGap = TimeSpan.FromSeconds(45);
+
     private sealed class Entry
     {
-        public DateTime? AbsentSinceUtc;
-        public string State = Ok;
+        public TimeSpan? AbsentSince;
+        public TimeSpan LastObserved;
+        public string? State;
     }
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Entry> _byFamily = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _reportable;
 
-    /// <summary>"ok" or "missing" for a catalog family, null when its panel display is not attached or not yet observed.</summary>
+    /// <summary>reportableFamilies: the catalog families a device handler surfaces the state for; others are not tracked.</summary>
+    public TouchPresenceTracker(IEnumerable<string>? reportableFamilies = null)
+    {
+        _reportable = new HashSet<string>(reportableFamilies ?? new[] { "y70" }, StringComparer.Ordinal);
+    }
+
+    /// <summary>"ok" or "missing" for a catalog family, null when its panel display is not attached or not yet judged.</summary>
     public string? StateFor(string family)
     {
         lock (_gate) return _byFamily.TryGetValue(family, out var entry) ? entry.State : null;
     }
 
-    /// <summary>True when the last observation saw a catalog touch panel display attached.</summary>
+    /// <summary>True when the last observation saw a reportable touch panel display attached.</summary>
     public bool HasAttachedPanel()
     {
         lock (_gate) return _byFamily.Count > 0;
     }
 
-    /// <summary>
-    /// Folds one snapshot in. Returns the families whose reported state
-    /// changed, and how long until a pending absence would turn "missing"
-    /// (null when nothing is pending). A null snapshot (no helper) changes nothing.
-    /// </summary>
-    public (IReadOnlyList<string> Changed, TimeSpan? RecheckAfter) Observe(TouchMapSnapshot? snapshot, DateTime nowUtc)
+    /// <summary>Drops every pending absence (resume, helper reconnect): a fresh full window must elapse. Reported states stay.</summary>
+    public void ResetPending()
     {
-        if (snapshot is null) return (Array.Empty<string>(), null);
+        lock (_gate)
+        {
+            foreach (var entry in _byFamily.Values) entry.AbsentSince = null;
+        }
+    }
+
+    /// <summary>Forgets everything (helper gone, so nothing can be judged). Returns the families that had a reported state.</summary>
+    public IReadOnlyList<string> Clear()
+    {
+        lock (_gate)
+        {
+            var changed = new List<string>();
+            foreach (var (family, entry) in _byFamily)
+            {
+                if (entry.State is not null) changed.Add(family);
+            }
+            _byFamily.Clear();
+            return changed;
+        }
+    }
+
+    /// <summary>
+    /// Folds one snapshot, read at <paramref name="now"/>, in. Returns the
+    /// families whose reported state changed, and how long until a pending
+    /// absence would turn "missing" (null when nothing is pending). A null
+    /// snapshot (no helper) clears the state.
+    /// </summary>
+    public (IReadOnlyList<string> Changed, TimeSpan? RecheckAfter) Observe(TouchMapSnapshot? snapshot, TimeSpan now)
+    {
+        if (snapshot is null) return (Clear(), null);
         var presence = TouchMappingDecision.PanelDigitizerPresence(snapshot);
         var changed = new List<string>();
         TimeSpan? recheck = null;
@@ -72,30 +113,37 @@ public sealed class TouchPresenceTracker
             foreach (var family in new List<string>(_byFamily.Keys))
             {
                 if (presence.ContainsKey(family)) continue;
+                if (_byFamily[family].State is not null) changed.Add(family);
                 _byFamily.Remove(family);
-                changed.Add(family);
             }
             foreach (var (family, present) in presence)
             {
-                var isNew = !_byFamily.TryGetValue(family, out var entry);
-                entry ??= _byFamily[family] = new Entry();
-                var before = isNew ? null : entry.State;
-                if (present)
+                if (!_reportable.Contains(family)) continue;
+                if (!_byFamily.TryGetValue(family, out var entry)) entry = _byFamily[family] = new Entry();
+                var before = entry.State;
+                var gapped = now - entry.LastObserved > MaxObserveGap;
+                entry.LastObserved = now;
+                if (present is null)
                 {
-                    entry.AbsentSinceUtc = null;
+                    // Cannot judge: keep the reported state, never accrue absence.
+                    entry.AbsentSince = null;
+                }
+                else if (present == true)
+                {
+                    entry.AbsentSince = null;
                     entry.State = Ok;
                 }
                 else
                 {
-                    entry.AbsentSinceUtc ??= nowUtc;
-                    var remaining = MissingAfter - (nowUtc - entry.AbsentSinceUtc.Value);
+                    if (entry.AbsentSince is null || gapped) entry.AbsentSince = now;
+                    var remaining = MissingAfter - (now - entry.AbsentSince.Value);
                     if (remaining <= TimeSpan.Zero)
                     {
                         entry.State = Missing;
                     }
                     else
                     {
-                        entry.State = Ok;
+                        entry.State ??= Ok;
                         if (recheck is null || remaining < recheck) recheck = remaining;
                     }
                 }

@@ -4,6 +4,7 @@ using System.Runtime.Versioning;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
+using Nexus.Service.Common;
 using Nexus.Service.Devices;
 using Nexus.Service.Helper;
 using Nexus.Service.Helper.Domains;
@@ -29,6 +30,8 @@ public sealed class TouchPresenceService : BackgroundService
     private readonly Timer _timer;
     private readonly object _timerLock = new();
     private DateTime? _dueUtc;
+    private bool _running;
+    private bool _dirty;
 
     public TouchPresenceService(
         HelperRegistry helpers, ITouchMapSnapshotSource snapshots, TouchPresenceTracker tracker, DeviceBroadcaster broadcaster)
@@ -44,11 +47,13 @@ public sealed class TouchPresenceService : BackgroundService
     {
         _helpers.InboundEnvelope += OnEnvelope;
         _helpers.Connected += OnHelperEdge;
+        _helpers.Disconnected += OnHelperGone;
         TouchPresenceSignal.Changed += OnBusChange;
         stoppingToken.Register(() =>
         {
             _helpers.InboundEnvelope -= OnEnvelope;
             _helpers.Connected -= OnHelperEdge;
+            _helpers.Disconnected -= OnHelperGone;
             TouchPresenceSignal.Changed -= OnBusChange;
             _timer.Dispose();
         });
@@ -58,10 +63,36 @@ public sealed class TouchPresenceService : BackgroundService
 
     private void OnEnvelope(HelperConnection _, HelperEnvelope env)
     {
-        if (env.Type == DisplayTopologyCommands.ChangedType) ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+        if (env.Type != DisplayTopologyCommands.ChangedType) return;
+        // Sleep/wake arrives as a displays change: a digitizer that dropped
+        // before it must stay absent a fresh full window after it.
+        _tracker.ResetPending();
+        ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
     }
 
-    private void OnHelperEdge(HelperConnection _) => ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+    private void OnHelperEdge(HelperConnection _)
+    {
+        _tracker.ResetPending();
+        ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+    }
+
+    // Logoff or a helper crash: nothing can be judged, so drop the state
+    // rather than let a stale value linger on the device list.
+    private void OnHelperGone(HelperConnection _)
+    {
+        PublishChanged(_tracker.Clear());
+        ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
+    }
+
+    private void PublishChanged(System.Collections.Generic.IReadOnlyList<string> changed)
+    {
+        if (changed.Count == 0) return;
+        foreach (var family in changed)
+        {
+            ServiceLog.Info($"[touch-presence] {family} touch is now {_tracker.StateFor(family) ?? "n/a"}");
+        }
+        _broadcaster.BroadcastNow();
+    }
 
     // HID/USB churn is constant on a busy desktop; only a known catalog panel
     // is worth a snapshot. A panel attaching arrives through displays.changed.
@@ -82,26 +113,43 @@ public sealed class TouchPresenceService : BackgroundService
         }
     }
 
+    // Single-flight: overlapping passes could apply out of order, so a
+    // trigger during a pass just marks it dirty and the pass reruns.
     private void Evaluate()
     {
-        lock (_timerLock) _dueUtc = null;
+        lock (_timerLock)
+        {
+            _dueUtc = null;
+            if (_running)
+            {
+                _dirty = true;
+                return;
+            }
+            _running = true;
+        }
         _ = Task.Run(async () =>
         {
-            try
+            while (true)
             {
-                var snapshot = await _snapshots.GetSnapshotAsync().ConfigureAwait(false);
-                var (changed, recheck) = _tracker.Observe(snapshot, DateTime.UtcNow);
-                if (changed.Count > 0)
+                try
                 {
-                    foreach (var family in changed)
-                    {
-                        ServiceLog.Info($"[touch-presence] {family} touch is now {_tracker.StateFor(family) ?? "n/a"}");
-                    }
-                    _broadcaster.BroadcastNow();
+                    lock (_timerLock) _dirty = false;
+                    var snapshot = await _snapshots.GetSnapshotAsync().ConfigureAwait(false);
+                    var stamp = HostClock.MonotonicNow(HostClock.Instance);
+                    var (changed, recheck) = _tracker.Observe(snapshot, stamp);
+                    PublishChanged(changed);
+                    if (recheck is { } delay) ArmAt(delay + TimeSpan.FromMilliseconds(250));
                 }
-                if (recheck is { } delay) ArmAt(delay + TimeSpan.FromMilliseconds(250));
+                catch (Exception ex) { Console.Error.WriteLine($"[touch-presence] check failed: {ex.Message}"); }
+                lock (_timerLock)
+                {
+                    if (!_dirty)
+                    {
+                        _running = false;
+                        return;
+                    }
+                }
             }
-            catch (Exception ex) { Console.Error.WriteLine($"[touch-presence] check failed: {ex.Message}"); }
         });
     }
 }

@@ -15,11 +15,11 @@ public sealed class TouchPresenceTrackerTests
     private const string DroppedDevicePath =
         @"\\?\HID#VID_0000&PID_0002&MI_00#a&2d89150c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
 
-    private static readonly DateTime T0 = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+    private static readonly TimeSpan T0 = TimeSpan.FromHours(1);
 
     private static TouchMapSnapshot Snapshot(bool panelAttached, string? digitizerPath)
     {
-        var snapshot = new TouchMapSnapshot();
+        var snapshot = new TouchMapSnapshot { PointerQueryOk = true, TouchInputEnabled = true };
         if (panelAttached)
             snapshot.Displays.Add(new TouchMapDisplayInfo { Id = "d1", MonitorInterfacePath = Y70MonitorPath });
         if (digitizerPath is not null)
@@ -103,14 +103,93 @@ public sealed class TouchPresenceTrackerTests
     }
 
     [Fact]
-    public void Missing_snapshot_changes_nothing()
+    public void Helper_gone_clears_the_state()
+    {
+        var tracker = new TouchPresenceTracker();
+        tracker.Observe(Snapshot(true, null), T0);
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(31));
+        Assert.Equal("missing", tracker.StateFor("y70"));
+
+        var (changed, recheck) = tracker.Observe(null, T0.AddSeconds(40));
+        Assert.Equal(new[] { "y70" }, changed);
+        Assert.Null(recheck);
+        Assert.Null(tracker.StateFor("y70"));
+        Assert.Equal(new[] { "y70" }, TrackerWithOk().Clear());
+    }
+
+    private static TouchPresenceTracker TrackerWithOk()
     {
         var tracker = new TouchPresenceTracker();
         tracker.Observe(Snapshot(true, Y70DigitizerPath), T0);
-        var (changed, recheck) = tracker.Observe(null, T0.AddMinutes(5));
+        return tracker;
+    }
+
+    [Theory]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 0)]
+    [InlineData(true, true, 1)]
+    public void Unjudgeable_snapshot_never_reports_missing_and_keeps_state(bool pointerQueryOk, bool touchEnabled, int unnamed)
+    {
+        var tracker = TrackerWithOk();
+        var blind = Snapshot(true, null);
+        blind.PointerQueryOk = pointerQueryOk;
+        blind.TouchInputEnabled = touchEnabled;
+        blind.UnnamedTouchPointers = unnamed;
+
+        tracker.Observe(blind, T0.AddSeconds(5));
+        var (changed, recheck) = tracker.Observe(blind, T0.AddSeconds(120));
+
         Assert.Empty(changed);
         Assert.Null(recheck);
         Assert.Equal("ok", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Unjudgeable_snapshot_before_any_state_leaves_it_unset()
+    {
+        var tracker = new TouchPresenceTracker();
+        var blind = Snapshot(true, null);
+        blind.TouchInputEnabled = false;
+        tracker.Observe(blind, T0);
+        Assert.Null(tracker.StateFor("y70"));
+        Assert.True(tracker.HasAttachedPanel());
+    }
+
+    [Fact]
+    public void Absence_pending_before_sleep_does_not_count_through_it()
+    {
+        var tracker = TrackerWithOk();
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2));
+
+        // Resume: the first post-wake check is long after the pending absence began.
+        tracker.ResetPending();
+        var (changed, recheck) = tracker.Observe(Snapshot(true, null), T0.AddMinutes(30));
+        Assert.Empty(changed);
+        Assert.Equal("ok", tracker.StateFor("y70"));
+        Assert.Equal(TimeSpan.FromSeconds(30), recheck);
+
+        tracker.Observe(Snapshot(true, null), T0.AddMinutes(30).AddSeconds(31));
+        Assert.Equal("missing", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void A_silent_gap_restarts_the_absence_window_even_without_a_reset()
+    {
+        var tracker = TrackerWithOk();
+        tracker.Observe(Snapshot(true, null), T0.AddSeconds(2));
+        tracker.Observe(Snapshot(true, null), T0.AddMinutes(30));
+        Assert.Equal("ok", tracker.StateFor("y70"));
+    }
+
+    [Fact]
+    public void Only_reportable_families_are_tracked()
+    {
+        var tracker = new TouchPresenceTracker();
+        var snapshot = new TouchMapSnapshot { PointerQueryOk = true, TouchInputEnabled = true };
+        snapshot.Displays.Add(new TouchMapDisplayInfo { Id = "x", MonitorInterfacePath = @"\\?\DISPLAY#CRXED00#5&1a2b3c4d&0&UID1#{e6f07b5f}" });
+        tracker.Observe(snapshot, T0);
+        Assert.False(tracker.HasAttachedPanel());
+        Assert.Null(tracker.StateFor("xeneon-edge"));
     }
 
     [Fact]
