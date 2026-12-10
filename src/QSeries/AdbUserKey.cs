@@ -19,6 +19,12 @@ internal static class AdbUserKey
     private const ushort MachineI386 = 0x14c;
     private const string BeginMarker = "-----BEGIN ";
 
+    /// <summary>The labels BoringSSL's <c>check_pem</c> accepts for <c>PEM_read_PrivateKey</c>; blocks with any other label are skipped.</summary>
+    private static readonly HashSet<string> PrivateKeyLabels = new(StringComparer.Ordinal)
+    {
+        "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY", "DSA PRIVATE KEY", "ANY PRIVATE KEY",
+    };
+
     /// <summary>The <c>.android</c> directory the adb at <paramref name="adbPath"/> really reads.</summary>
     internal static string ResolveKeyDirectory(string adbPath)
     {
@@ -107,7 +113,7 @@ internal static class AdbUserKey
             var labelEnd = text.IndexOf("-----", i + BeginMarker.Length, StringComparison.Ordinal);
             if (labelEnd < 0) break;
             var label = text.Substring(i + BeginMarker.Length, labelEnd - i - BeginMarker.Length);
-            if (!label.EndsWith("PRIVATE KEY", StringComparison.Ordinal)) continue;
+            if (!PrivateKeyLabels.Contains(label)) continue;
             if (!PemEncoding.TryFind(text.AsSpan(i), out var fields) || fields.Location.Start.Value != 0)
             {
                 if (text.IndexOf($"-----END {label}-----", i, StringComparison.Ordinal) < 0)
@@ -118,9 +124,9 @@ internal static class AdbUserKey
                 reason = $"'{label}' block uses PEM features this check does not parse";
                 return AdbKeyState.Unknown;
             }
+            using var rsa = RSA.Create();
             try
             {
-                using var rsa = RSA.Create();
                 rsa.ImportFromPem(text.AsSpan(i, fields.Location.End.Value));
                 return AdbKeyState.Valid;
             }
@@ -148,13 +154,13 @@ internal static class AdbUserKey
     {
         var key = Path.Combine(keyDir, KeyFileName);
         var pub = key + ".pub";
-        var n = 1;
-        string Target(string file) => file + AsideSuffix + (n == 1 ? string.Empty : "-" + n);
-        while (File.Exists(Target(key)) || File.Exists(Target(pub))) n++;
+        static string Target(string file, int n) => file + AsideSuffix + (n == 1 ? string.Empty : "-" + n);
+        var free = 1;
+        while (File.Exists(Target(key, free)) || File.Exists(Target(pub, free))) free++;
         foreach (var file in new[] { key, pub })
         {
             if (!File.Exists(file)) continue;
-            var target = Target(file);
+            var target = Target(file, free);
             File.Move(file, target);
             moved.Add($"{Path.GetFileName(file)} -> {Path.GetFileName(target)}");
         }

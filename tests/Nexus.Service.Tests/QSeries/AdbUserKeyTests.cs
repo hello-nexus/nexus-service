@@ -141,6 +141,14 @@ public sealed class AdbUserKeyTests : IDisposable
     }
 
     [Fact]
+    public void Private_block_with_a_label_adb_skips_does_not_hide_the_key()
+    {
+        const string openssh = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n";
+        Assert.Equal(AdbKeyState.Valid, AdbUserKey.Classify(openssh + ValidPem(), out _));
+        Assert.Equal(AdbKeyState.Invalid, AdbUserKey.Classify(openssh, out _));
+    }
+
+    [Fact]
     public void Bom_or_utf16_text_hides_the_begin_line()
     {
         var pem = ValidPem();
@@ -217,7 +225,6 @@ public sealed class AdbUserKeyTests : IDisposable
         Assert.True(File.Exists(KeyPath + AdbUserKey.AsideSuffix));
         Assert.True(File.Exists(KeyPath + ".pub" + AdbUserKey.AsideSuffix));
 
-        // A second bad key in the same run is left in place: at most one move per run.
         File.WriteAllText(KeyPath, string.Empty);
         guard.NoteUnauthorized("OTHER", () => _dir, () => restarts++);
         Assert.False(guard.EnsureUsable(_dir));
