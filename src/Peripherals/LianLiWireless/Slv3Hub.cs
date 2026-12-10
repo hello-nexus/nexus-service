@@ -782,6 +782,7 @@ public sealed partial class Slv3Hub : IDisposable
         _transportFactory = transportFactory;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
         TxBudget = new Slv3TxBudget(_lock, _nowMs);
+        DeviceWatch.WedgeContext = DescribeWedgeContext;
         if (lockState is not null)
         {
             _lockSleep = new Nexus.Service.Lighting.LcdLockSleepSet(lockState);
@@ -1178,6 +1179,7 @@ public sealed partial class Slv3Hub : IDisposable
             return;
         }
         _txRecoveries++;
+        _txLog.NoteReset(nowMs);
         if (_txHungResets++ == 0)
         {
             _txHungSinceMs = nowMs;
@@ -1304,6 +1306,7 @@ public sealed partial class Slv3Hub : IDisposable
                 slot = _portCycleTimesMs.Count;
             }
             Interlocked.Increment(ref _portCycles);
+            _txLog.NoteReset(nowMs);
             ServiceLog.Warn($"[lianli-wireless] TX ignored {resets} RX reset(s) over {hungMinutes} min, cycling its USB port {target} ({slot}/{MaxPortCyclesPerWindow} today)");
             var ok = cycler.TryCycle(instanceId, out var detail);
             ServiceLog.Warn($"[lianli-wireless] TX port cycle {(ok ? "done" : "failed")}: {detail}");
@@ -1399,6 +1402,7 @@ public sealed partial class Slv3Hub : IDisposable
             return false;
         }
         var reply = _tx.RfRead(Slv3Protocol.UsbPacketSize);
+        _txLog.NoteReply(_nowMs(), reply);
         if (!Slv3Protocol.TryParseGetMac(reply, out var mac, out _, out var fw))
         {
             probe = TxProbe.NoReply;
@@ -3009,6 +3013,7 @@ public sealed partial class Slv3Hub : IDisposable
         Diag.EndPoll(nowMs, gotList: true);
         ExpireChainsLocked(nowMs);
         DeviceWatch.Check(nowMs, key => _knownChains.TryGetValue(key, out var k) && IsBoundToUsLocked(k.Record), ServiceLog.Info);
+        Diag.OnStuck(nowMs, DeviceWatch.StuckChains(nowMs));
 
         // Page estimate follows the larger of the reply's count and the tracked
         // set, so a partial report can't shrink the next read below the full list.
@@ -4554,7 +4559,9 @@ public sealed partial class Slv3Hub : IDisposable
         var sent = true;
         foreach (var frame in Slv3Protocol.BuildUsbSendRf(channel, rxType, payload))
         {
-            if (_tx!.RfSend(frame))
+            var written = _tx!.RfSend(frame);
+            _txLog.NoteWrite(_nowMs(), written, written ? 0 : _tx.LastWriteError);
+            if (written)
             {
                 continue;
             }
@@ -4592,6 +4599,7 @@ public sealed partial class Slv3Hub : IDisposable
                 return false;
             }
             var reply = _tx.RfRead(Slv3Protocol.UsbPacketSize);
+            _txLog.NoteReply(_nowMs(), reply);
             var after = DateTime.UtcNow.Ticks;
             if (!Slv3Protocol.TryParseGetMac(reply, out _, out rfTimer, out _))
             {

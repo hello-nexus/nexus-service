@@ -18,6 +18,7 @@ internal sealed class Slv3RxDrain
     private readonly object _gate = new();
     private long _periodStartMs = -1;
     private int _polls, _pollsWithLeftovers, _packets, _failed;
+    private long _totalLeftoverPolls, _totalPackets, _totalFailed;
     private long _nextFailLogMs;
 
     internal Slv3RxDrain(Action<string>? log = null)
@@ -48,12 +49,24 @@ internal sealed class Slv3RxDrain
             {
                 _pollsWithLeftovers++;
                 _packets += drained;
+                _totalLeftoverPolls++;
+                _totalPackets += drained;
             }
             line = TakePeriodLineLocked(nowMs);
         }
         if (line != null)
         {
             _log(line);
+        }
+    }
+
+    /// <summary>The open period's counts and the totals since the link opened, without resetting anything.</summary>
+    internal string Describe(long nowMs)
+    {
+        lock (_gate)
+        {
+            var periodMs = _periodStartMs < 0 ? 0 : nowMs - _periodStartMs;
+            return $"polls={_polls} withLeftovers={_pollsWithLeftovers} packets={_packets} undrained={_failed} periodMs={periodMs} totalWithLeftovers={_totalLeftoverPolls} totalPackets={_totalPackets} totalUndrained={_totalFailed}";
         }
     }
 
@@ -66,6 +79,7 @@ internal sealed class Slv3RxDrain
         {
             StartPeriodLocked(nowMs);
             _failed++;
+            _totalFailed++;
             if (nowMs >= _nextFailLogMs)
             {
                 _nextFailLogMs = nowMs + LogIntervalMs;

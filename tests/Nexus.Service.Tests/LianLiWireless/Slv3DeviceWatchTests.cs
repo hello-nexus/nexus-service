@@ -423,4 +423,67 @@ public class Slv3DeviceWatchTests
         watch.Remove(Mac, 3_000, log.Add);
         Assert.Contains(log, l => l.StartsWith("[slv3-gap]") && l.Contains("endedBy=drop") && l.Contains("durMs=2000"));
     }
+
+    [Fact]
+    public void Wedge_logs_the_dongle_state_at_the_revert_and_again_at_the_first_echo()
+    {
+        var watch = new Slv3DeviceWatch { WedgeContext = now => $"ctx@{now}" };
+        var log = new List<string>();
+        watch.NoteSent(Mac, "02080801", 1_000);
+        watch.NoteReported(Mac, "02080801", 1_400, log.Add);
+        watch.NoteReported(Mac, "00000000", 6_000, log.Add);
+        watch.NoteReported(Mac, "00000000", 6_400, log.Add);
+        watch.NoteSent(Mac, "02080802", 100_000);
+        watch.NoteReported(Mac, "02080802", 126_000, log.Add);
+
+        var wedge = log.FindAll(l => l.StartsWith("[slv3-wedge]"));
+        Assert.Equal(2, wedge.Count);
+        Assert.StartsWith($"[slv3-wedge] onset chain {Mac} idx 02080801 -> 00000000 at ", wedge[0]);
+        Assert.EndsWith(": ctx@6000", wedge[0]);
+        Assert.StartsWith($"[slv3-wedge] end chain {Mac} endedBy=echo idx=02080802 durMs=120000 at ", wedge[1]);
+        Assert.EndsWith(": ctx@126000", wedge[1]);
+    }
+
+    [Fact]
+    public void Wedge_is_stuck_for_dump_purposes_until_it_ends_and_an_idx_that_never_held_an_effect_opens_none()
+    {
+        var watch = new Slv3DeviceWatch();
+        var log = new List<string>();
+        watch.NoteReported(Mac, "00000000", 500, log.Add);
+        Assert.Empty(watch.StuckChains(600));
+
+        watch.NoteSent(Mac, "02080801", 1_000);
+        watch.NoteReported(Mac, "02080801", 1_400, log.Add);
+        watch.NoteReported(Mac, "00000000", 2_000, log.Add);
+        var stuck = Assert.Single(watch.StuckChains(2_500));
+        Assert.Equal((Mac, 500L), stuck);
+        Assert.Single(log, l => l.StartsWith("[slv3-wedge] onset") && l.EndsWith("no dongle state"));
+
+        watch.NoteSent(Mac, "02080802", 3_000);
+        watch.NoteReported(Mac, "02080802", 3_100, log.Add);
+        Assert.Empty(watch.StuckChains(3_200));
+    }
+
+    [Fact]
+    public void Wedge_ends_with_the_chain_leaving_and_flapping_is_rate_limited_per_window()
+    {
+        var watch = new Slv3DeviceWatch { WedgeContext = _ => "ctx" };
+        var log = new List<string>();
+        watch.NoteSent(Mac, "02080801", 0);
+        watch.NoteReported(Mac, "02080801", 100, log.Add);
+        watch.NoteReported(Mac, "00000000", 200, log.Add);
+        watch.Remove(Mac, 5_000, log.Add);
+        Assert.Contains(log, l => l.StartsWith("[slv3-wedge] end") && l.Contains("endedBy=drop") && l.Contains("idx=none") && l.Contains("durMs=4800"));
+
+        log.Clear();
+        for (var i = 0; i < 15; i++)
+        {
+            var t = 10_000L + i * 1_000;
+            watch.NoteSent(Mac, $"0208080{i % 10}", t);
+            watch.NoteReported(Mac, $"0208080{i % 10}", t + 100, log.Add);
+            watch.NoteReported(Mac, "00000000", t + 200, log.Add);
+        }
+        Assert.Equal(10, log.FindAll(l => l.StartsWith("[slv3-wedge] onset")).Count);
+        Assert.Equal(10, log.FindAll(l => l.StartsWith("[slv3-wedge] end")).Count);
+    }
 }

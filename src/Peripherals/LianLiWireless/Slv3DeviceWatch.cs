@@ -71,6 +71,12 @@ internal sealed class Slv3DeviceWatch
         // Detail of the upload the chain last echoed, kept after its ring slot is released.
         public int ShownPackets = -1;
         public string ShownLate = "unknown";
+        // From the revert to a bare idx until the chain next echoes an upload.
+        public bool WedgeOpen;
+        public bool WedgeLogged;
+        public long WedgeStartMs;
+        public long WedgeWindowStartMs;
+        public int WedgeLines;
     }
 
     /// <summary>
@@ -80,6 +86,10 @@ internal sealed class Slv3DeviceWatch
     internal const long ResendMinIntervalMs = 3_000;
 
     private const int RevertLinesPerWindow = 10;
+    private const int WedgeLinesPerWindow = 10;
+
+    /// <summary>Supplies the TX and RX dongle state for a wedge line; called with the watch's lock held, so it must not call back in.</summary>
+    internal Func<long, string>? WedgeContext { get; set; }
 
     internal const long ReplayAllMinIntervalMs = 60_000;
     private long? _lastReplayAllMs;
@@ -261,6 +271,7 @@ internal sealed class Slv3DeviceWatch
                 foreach (var (mac, c) in _chains)
                 {
                     EndGap(c, mac, nowMs, "link", "", log);
+                    EndWedge(c, mac, nowMs, "link", "", log);
                 }
             }
             _chains.Clear();
@@ -294,6 +305,7 @@ internal sealed class Slv3DeviceWatch
             if (IsRevert(previous, idxHex))
             {
                 var logged = LogRevert(c, mac, previous, idxHex, nowMs, log);
+                StartWedge(c, mac, previous, idxHex, nowMs, log);
                 if (nowMs - c.LastResendMs >= ResendMinIntervalMs || c.LastResendMs == 0)
                 {
                     c.LastResendMs = nowMs;
@@ -316,6 +328,10 @@ internal sealed class Slv3DeviceWatch
             }
             if (slot < 0)
             {
+                if (!IsBareIdx(idxHex))
+                {
+                    EndWedge(c, mac, nowMs, "report", idxHex, log);
+                }
                 return;
             }
             var latency = nowMs - c.RingMs[slot];
@@ -350,6 +366,7 @@ internal sealed class Slv3DeviceWatch
                 }
             }
             EndGap(c, mac, nowMs, "echo", idxHex, log);
+            EndWedge(c, mac, nowMs, "echo", idxHex, log);
             c.UnconfirmedSinceMs = oldest;
             c.OldestIdx = oldestIdx;
             c.FailSinceConfirm = 0;
@@ -410,12 +427,30 @@ internal sealed class Slv3DeviceWatch
             if (_chains.TryGetValue(mac, out var gapChain))
             {
                 EndGap(gapChain, mac, nowMs, "drop", "", log);
+                EndWedge(gapChain, mac, nowMs, "drop", "", log);
             }
             if (_chains.Remove(mac, out var c) && c.Stuck && !c.StuckSilent)
             {
                 log($"[lianli-wireless] chain {mac} STUCK ended at {Stamp()}: chain dropped after {nowMs - c.StuckSinceMs} ms stuck");
             }
         }
+    }
+
+    /// <summary>Chains stuck now or wedged since a revert, with how long each has gone without an echo.</summary>
+    internal List<(string Mac, long StuckMs)> StuckChains(long nowMs)
+    {
+        var stuck = new List<(string, long)>();
+        lock (_gate)
+        {
+            foreach (var (mac, c) in _chains)
+            {
+                if (c.Stuck || c.WedgeOpen)
+                {
+                    stuck.Add((mac, nowMs - (c.Stuck ? c.StuckSinceMs : c.WedgeStartMs)));
+                }
+            }
+        }
+        return stuck;
     }
 
     /// <summary>Counters since the last call, then reset. Null for a chain never seen.</summary>
@@ -517,6 +552,42 @@ internal sealed class Slv3DeviceWatch
         c.GapSuppressed = 0;
         var beforeMs = c.LastConfirmMs == 0 ? "never" : $"{c.GapStartMs - c.LastConfirmMs}";
         log($"[slv3-gap] chain {mac} start={WallStamp(c.GapStartMs, nowMs)} end={WallStamp(nowMs, nowMs)} durMs={nowMs - c.GapStartMs} sentIdx={c.GapStartIdx} confirmedIdx={(confirmedIdx.Length > 0 ? confirmedIdx : "none")} endedBy={endedBy} sentInGap={c.GapSent} reportsInGap={c.GapReports} sendFailInGap={c.GapFails} lastConfirmBeforeMs={beforeMs}{(skipped > 0 ? $" suppressedBefore={skipped}" : "")}");
+    }
+
+    // Caller holds _gate. Opens the wedge at the revert; one line says what the dongles were doing at that moment.
+    private void StartWedge(Chain c, string mac, string previous, string current, long nowMs, Action<string> log)
+    {
+        if (c.WedgeOpen)
+        {
+            return;
+        }
+        c.WedgeOpen = true;
+        c.WedgeStartMs = nowMs;
+        if (nowMs - c.WedgeWindowStartMs >= LineWindowMs)
+        {
+            c.WedgeWindowStartMs = nowMs;
+            c.WedgeLines = 0;
+        }
+        c.WedgeLogged = ++c.WedgeLines <= WedgeLinesPerWindow;
+        if (c.WedgeLogged)
+        {
+            log($"[slv3-wedge] onset chain {mac} idx {previous} -> {current} at {Stamp()}: {WedgeContext?.Invoke(nowMs) ?? "no dongle state"}");
+        }
+    }
+
+    // Caller holds _gate. Closes the wedge with one line, only when its onset was logged.
+    private void EndWedge(Chain c, string mac, long nowMs, string endedBy, string idx, Action<string> log)
+    {
+        if (!c.WedgeOpen)
+        {
+            return;
+        }
+        c.WedgeOpen = false;
+        if (!c.WedgeLogged)
+        {
+            return;
+        }
+        log($"[slv3-wedge] end chain {mac} endedBy={endedBy} idx={(idx.Length > 0 ? idx : "none")} durMs={nowMs - c.WedgeStartMs} at {Stamp()}: {WedgeContext?.Invoke(nowMs) ?? "no dongle state"}");
     }
 
     // Wall clock with milliseconds for a hub tick time, anchored on the current tick.
