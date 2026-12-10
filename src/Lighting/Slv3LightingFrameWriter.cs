@@ -97,6 +97,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     public Task StartAsync(CancellationToken cancellationToken)
     {
         _cts = new CancellationTokenSource();
+        _hub.WedgeChains = DescribeWedgeChains;
+        ServiceLog.Info($"[slv3-wedge] mode={Slv3WedgeModeSetting.Name(_hub.WedgeMode)}");
         _loop = Task.Run(() => RunAsync(_cts.Token));
         return Task.CompletedTask;
     }
@@ -266,6 +268,12 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 continue;
             }
 
+            // Wedge experiment: a recovering chain gets no live frames.
+            if (_hub.WedgeMode != Slv3WedgeMode.Off && _rolling.TryGetValue(macHex, out var recovering) && recovering.Recovering)
+            {
+                continue;
+            }
+
             // While an effect is active, a zone with no engine frame or a fresh one it has not painted yet would
             // compose as black; keep what the chain already shows until the engine catches up. With no effect
             // (lighting Off) the frame streams as it always did.
@@ -366,6 +374,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             }
         }
         LogHealth(nowMs, rollingChains);
+        PublishWedgeSnapshot(nowMs);
 
         // Chains that left rolling this tick (preset, uncontrolled, gone) forget their window.
         List<string>? idle = null;
@@ -1093,7 +1102,15 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             return;
         }
-        if (st.RecoverySentMs > 0 && nowMs - st.RecoverySentMs < RecoveryIntervalMs(st.RecoverySent))
+        if (_hub.WedgeMode == Slv3WedgeMode.Probe)
+        {
+            // The k-th window is due k periods after recovery began; no backoff steps in between.
+            if (nowMs < st.RecoveryStartMs + st.RecoverySent * Slv3WedgeModeSetting.ProbeIntervalMs)
+            {
+                return;
+            }
+        }
+        else if (st.RecoverySentMs > 0 && nowMs - st.RecoverySentMs < RecoveryIntervalMs(st.RecoverySent))
         {
             return;
         }
@@ -1129,7 +1146,43 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private const double RecoveryLogPeriodMs = 30_000;
 
     private string RecoveryState(string macHex, ChainRolling st) =>
-        $"windows={st.RecoveryWindows} sent={st.RecoverySent} backoffMs={(long)RecoveryIntervalMs(st.RecoverySent)} {_hub.DescribeChain(macHex)}";
+        $"mode={Slv3WedgeModeSetting.Name(_hub.WedgeMode)} windows={st.RecoveryWindows} sent={st.RecoverySent} " +
+        $"backoffMs={(long)(_hub.WedgeMode == Slv3WedgeMode.Probe ? Slv3WedgeModeSetting.ProbeIntervalMs : RecoveryIntervalMs(st.RecoverySent))} {_hub.DescribeChain(macHex)}";
+
+    // Published at most every WedgeSnapshotPeriodMs from the tick thread, so the device watch can read it from another thread.
+    private const double WedgeSnapshotPeriodMs = 250;
+    private double _nextWedgeSnapshotMs;
+    private volatile (string Mac, long WindowId, double UploadStartMs, int Sent, int Pending, int RecoverySent)[] _wedgeSnapshot = [];
+
+    private void PublishWedgeSnapshot(double nowMs)
+    {
+        if (nowMs < _nextWedgeSnapshotMs)
+        {
+            return;
+        }
+        _nextWedgeSnapshotMs = nowMs + WedgeSnapshotPeriodMs;
+        var snapshot = new (string, long, double, int, int, int)[_rolling.Count];
+        var i = 0;
+        foreach (var (mac, st) in _rolling)
+        {
+            var pending = (st.Upload is { IsCompleted: false } ? 1 : 0) + (st.ForceResend ? 1 : 0);
+            snapshot[i++] = (mac, st.Recovering ? st.RecoveryWindowId : st.UploadedWindowId, st.LastUploadStartMs, st.DiagUploads, pending, st.Recovering ? st.RecoverySent : -1);
+        }
+        _wedgeSnapshot = snapshot;
+    }
+
+    private string DescribeWedgeChains()
+    {
+        var now = UtcNowMs();
+        var parts = new List<string>();
+        foreach (var (mac, windowId, startMs, sent, pending, recoverySent) in _wedgeSnapshot)
+        {
+            var window = windowId == long.MinValue ? "none" : windowId.ToString();
+            var age = startMs <= 0 ? "never" : ((long)(now - startMs)).ToString();
+            parts.Add($"{mac} win={window} ageMs={age} sent={sent} pend={pending}{(recoverySent >= 0 ? $" recSent={recoverySent}" : "")}");
+        }
+        return string.Join("; ", parts);
+    }
 
     private void LeaveRecovery(string macHex, ChainRolling st, double nowMs, string reason)
     {

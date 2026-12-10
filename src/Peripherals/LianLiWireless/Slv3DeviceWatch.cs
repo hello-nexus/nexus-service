@@ -486,6 +486,9 @@ internal sealed class Slv3DeviceWatch
         }
     }
 
+    /// <summary>TX-side context for the revert and gap lines, set by the hub; it must not take the watch's gate or the hub lock.</summary>
+    internal Func<bool, string>? WedgeContext { get; set; }
+
     // Caller holds _gate. Opens a fresh budget window once the previous one has elapsed.
     private static void RollLineWindow(Chain c, long nowMs)
     {
@@ -505,7 +508,7 @@ internal sealed class Slv3DeviceWatch
         previous.Length > 0 && !IsBareIdx(previous) && IsBareIdx(current);
 
     // Returns whether a line was written, so the resend line shares the revert line's rate limit.
-    private static bool LogRevert(Chain c, string mac, string previous, string current, long nowMs, Action<string> log)
+    private bool LogRevert(Chain c, string mac, string previous, string current, long nowMs, Action<string> log)
     {
         if (nowMs - c.RevertWindowStartMs >= LineWindowMs)
         {
@@ -525,6 +528,10 @@ internal sealed class Slv3DeviceWatch
         var sinceConfirm = c.LastConfirmMs == 0 ? "never" : $"{nowMs - c.LastConfirmMs} ms";
         // The upload the chain was last showing, not a newer one that may still be in flight.
         log($"[slv3-revert] chain {mac} idx {previous} -> {current} at {Stamp()}: last upload {sinceSend} ago, last echo {sinceConfirm} ago, uploads={c.Sent} echoes={c.Confirmed}, window {previous} packets={c.ShownPackets} late passes={c.ShownLate}");
+        if (WedgeContext is { } context)
+        {
+            log($"[slv3-wedge-onset] chain {mac} {context(true)}");
+        }
         return true;
     }
 
@@ -546,7 +553,7 @@ internal sealed class Slv3DeviceWatch
     }
 
     // Caller holds _gate. Closes an open gap with one line carrying both ends.
-    private static void EndGap(Chain c, string mac, long nowMs, string endedBy, string confirmedIdx, Action<string> log)
+    private void EndGap(Chain c, string mac, long nowMs, string endedBy, string confirmedIdx, Action<string> log)
     {
         if (!c.GapOpen)
         {
@@ -562,7 +569,7 @@ internal sealed class Slv3DeviceWatch
         var skipped = c.GapSuppressed;
         c.GapSuppressed = 0;
         var beforeMs = c.LastConfirmMs == 0 ? "never" : $"{c.GapStartMs - c.LastConfirmMs}";
-        log($"[slv3-gap] chain {mac} start={WallStamp(c.GapStartMs, nowMs)} end={WallStamp(nowMs, nowMs)} durMs={nowMs - c.GapStartMs} sentIdx={c.GapStartIdx} confirmedIdx={(confirmedIdx.Length > 0 ? confirmedIdx : "none")} endedBy={endedBy} sentInGap={c.GapSent} reportsInGap={c.GapReports} sendFailInGap={c.GapFails} lastConfirmBeforeMs={beforeMs}{(skipped > 0 ? $" suppressedBefore={skipped}" : "")}");
+        log($"[slv3-gap] chain {mac} start={WallStamp(c.GapStartMs, nowMs)} end={WallStamp(nowMs, nowMs)} durMs={nowMs - c.GapStartMs} sentIdx={c.GapStartIdx} confirmedIdx={(confirmedIdx.Length > 0 ? confirmedIdx : "none")} endedBy={endedBy} sentInGap={c.GapSent} reportsInGap={c.GapReports} sendFailInGap={c.GapFails} lastConfirmBeforeMs={beforeMs}{(skipped > 0 ? $" suppressedBefore={skipped}" : "")}{(WedgeContext is { } context ? $" {context(false)}" : "")}");
     }
 
     // Wall clock with milliseconds for a hub tick time, anchored on the current tick.

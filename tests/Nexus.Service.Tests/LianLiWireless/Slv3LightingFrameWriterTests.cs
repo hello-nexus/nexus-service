@@ -1347,6 +1347,128 @@ public class Slv3LightingFrameWriterTests
         Assert.False(writer.MaybeLogRecovery(mac, st, 10_000 + 33_000));
     }
 
+    [Theory]
+    [InlineData(null, Slv3WedgeMode.Off)]
+    [InlineData("", Slv3WedgeMode.Off)]
+    [InlineData("off", Slv3WedgeMode.Off)]
+    [InlineData("late", Slv3WedgeMode.Late)]
+    [InlineData(" PROBE ", Slv3WedgeMode.Probe)]
+    [InlineData("nonsense", Slv3WedgeMode.Off)]
+    public void The_wedge_mode_parses_the_environment_value_and_falls_back_to_off(string? value, Slv3WedgeMode expected)
+    {
+        Assert.Equal(expected, Slv3WedgeModeSetting.Parse(value));
+    }
+
+    [Theory]
+    [InlineData(Slv3WedgeMode.Off, Slv3UploadPriority.Recovery, 1, 0)]
+    [InlineData(Slv3WedgeMode.Late, Slv3UploadPriority.Recovery, 0, 1)]
+    [InlineData(Slv3WedgeMode.Late, Slv3UploadPriority.Regular, 1, 0)]
+    [InlineData(Slv3WedgeMode.Probe, Slv3UploadPriority.Recovery, 1, 0)]
+    public async Task Late_mode_sends_a_recovery_window_with_its_first_pass_only(Slv3WedgeMode mode, Slv3UploadPriority priority, int done, int skipped)
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        hub.WedgeMode = mode;
+        var mac = Convert.ToHexString(FanMac);
+        var st = new Slv3LightingFrameWriter.ChainRolling { UploadPriority = priority };
+        Assert.True(await writer.UploadWindowAsync(mac, st, new byte[30 * 40 * 3], 40, 1001, 1, 53));
+        Assert.Equal((done, skipped), hub.TakeLatePassCounts(mac));
+    }
+
+    [Theory]
+    [InlineData(Slv3WedgeMode.Off, true)]
+    [InlineData(Slv3WedgeMode.Late, false)]
+    [InlineData(Slv3WedgeMode.Probe, false)]
+    public void A_recovering_chain_gets_no_live_frames_in_late_and_probe_modes(Slv3WedgeMode mode, bool streams)
+    {
+        var (hub, _, tx, _, _, writer, frames) = CreateBoundSetup();
+        hub.WedgeMode = mode;
+        var mac = Convert.ToHexString(FanMac);
+        FillAll(frames, 10, 20, 30);
+        writer._rolling[mac] = new Slv3LightingFrameWriter.ChainRolling
+        {
+            Recovering = true,
+            RecoveryEchoBase = hub.DeviceWatch.WindowEchoCount(mac),
+            RecoverySent = 1,
+            RecoverySentMs = double.MaxValue / 2,
+            RecoveryStartMs = double.MaxValue / 2,
+        };
+
+        writer.Tick();
+
+        Assert.Equal(streams, RgbSyncFrames(tx).Count > 0);
+    }
+
+    [Fact]
+    public void Probe_mode_sends_one_recovery_window_every_thirty_seconds_from_the_start_of_recovery()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        hub.WedgeMode = Slv3WedgeMode.Probe;
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var sent = 1; sent <= 4; sent++)
+        {
+            CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+            Assert.Equal(sent, st.RecoverySent);
+            var due = 10_000 + sent * 30_000;
+            // None of the 3, 4, 8 and 16 s steps arms a window.
+            foreach (var early in new[] { 3_000, 4_000, 8_000, 16_000, 29_999 })
+            {
+                writer.TickRecovery(mac, st, due - 30_000 + early);
+                Assert.False(st.ForceResend);
+            }
+            writer.TickRecovery(mac, st, due - 1);
+            Assert.False(st.ForceResend);
+            writer.TickRecovery(mac, st, due);
+            Assert.True(st.ForceResend);
+        }
+    }
+
+    [Theory]
+    [InlineData(Slv3WedgeMode.Off)]
+    [InlineData(Slv3WedgeMode.Late)]
+    public void Only_probe_mode_changes_the_recovery_pacing(Slv3WedgeMode mode)
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        hub.WedgeMode = mode;
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        var interval = Slv3LightingFrameWriter.RecoveryIntervalMs(1);
+
+        writer.TickRecovery(mac, st, st.RecoverySentMs + interval - 1);
+        Assert.False(st.ForceResend);
+        writer.TickRecovery(mac, st, st.RecoverySentMs + interval);
+        Assert.True(st.ForceResend);
+    }
+
+    [Fact]
+    public void The_wedge_context_reports_the_mode_the_air_the_busy_spell_and_the_queue()
+    {
+        var (hub, _, _, _, _, _, _) = CreateBoundSetup();
+        hub.WedgeMode = Slv3WedgeMode.Probe;
+        var context = hub.DescribeWedgeContext(withChains: true);
+        Assert.StartsWith("mode=probe tx10s=", context);
+        Assert.Contains(" busy=0 busyStartAgoMs=never busyEndAgoMs=never queue=0 chains=[", context);
+        Assert.DoesNotContain("chains", hub.DescribeWedgeContext(withChains: false));
+    }
+
+    [Fact]
+    public void A_revert_and_the_gap_end_carry_the_wedge_context()
+    {
+        var (hub, _, _, _, _, _, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var lines = new List<string>();
+        hub.DeviceWatch.NoteSent(mac, "02080801", 7_000, lines.Add);
+        hub.DeviceWatch.NoteReported(mac, "02080801", 7_400, lines.Add);
+        hub.DeviceWatch.NoteSent(mac, "02080802", 8_000, lines.Add);
+        hub.DeviceWatch.NoteReported(mac, "00000000", 10_000, lines.Add);
+        hub.DeviceWatch.Check(10_000 + 5_000, _ => true, lines.Add);
+        hub.DeviceWatch.NoteReported(mac, "02080802", 130_000, lines.Add);
+
+        Assert.Contains(lines, l => l.StartsWith("[slv3-wedge-onset] chain " + mac) && l.Contains("mode=off") && l.Contains("chains=["));
+        Assert.Contains(lines, l => l.StartsWith("[slv3-gap] ") && l.Contains(" tx10s=") && l.Contains(" mode=off") && !l.Contains("chains="));
+    }
+
     [Fact]
     public void The_chain_description_reports_the_receiver_record_and_echo_state()
     {

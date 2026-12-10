@@ -515,6 +515,9 @@ public sealed partial class Slv3Hub : IDisposable
     /// <summary>Where the busy-spell diagnostics go; tests replace it.</summary>
     internal Action<string> BusyLog { get; set; } = message => ServiceLog.Info(message);
     private readonly TxPayloadHistory _txPayloads = new();
+    // The last busy spell that eased the TX: when it began and ended, for the wedge diagnostics.
+    private long _lastThrottledSpellStartMs;
+    private long _lastThrottledSpellEndMs;
     // A chain that matched its target and then reports a mismatch must keep reporting it this many polls before a bind goes out, so a one-poll misread never steers it.
     internal const int BindMismatchPollsBeforeSend = 3;
     // The polls must also span this long: poll cadence is a few per second, so the poll count alone is under a second and a flip that lasts a few polls after a stall still got bound.
@@ -731,12 +734,47 @@ public sealed partial class Slv3Hub : IDisposable
             }
             return total;
         }
+
+        public int Peak(long nowMs, int seconds)
+        {
+            var now = nowMs / 1000;
+            var peak = 0;
+            for (var k = 0; k < seconds && k < Buckets; k++)
+            {
+                var s = now - k;
+                var i = (int)(s % Buckets);
+                if (_second[i] == s) peak = Math.Max(peak, _count[i]);
+            }
+            return peak;
+        }
     }
 
     // Seeded so a restart does not replay the index a chain last reported.
     private byte _effectCounter = (byte)Environment.TickCount64;
 
     internal Slv3DeviceWatch DeviceWatch { get; } = new();
+
+    /// <summary>Experiment switch read once at startup; tests set it directly.</summary>
+    internal Slv3WedgeMode WedgeMode { get; set; } = Slv3WedgeModeSetting.Current;
+
+    /// <summary>Supplied by the writer: one fragment per chain with its last window, its age and its pass counts.</summary>
+    internal Func<string>? WedgeChains { get; set; }
+
+    /// <summary>
+    /// The TX side of an idx-0 wedge for the revert and gap lines: payload counts over the last 10 s, the busy spell
+    /// state and the budget queue depth, plus every chain's upload state when asked. Read without the hub lock, since
+    /// the device watch calls it under its own gate; the counters tolerate a racy read.
+    /// </summary>
+    internal string DescribeWedgeContext(bool withChains)
+    {
+        var now = _nowMs();
+        var busy = TxThrottled;
+        var start = busy ? Volatile.Read(ref _rxBusySinceMs) : Volatile.Read(ref _lastThrottledSpellStartMs);
+        var end = Volatile.Read(ref _lastThrottledSpellEndMs);
+        var text = $"mode={Slv3WedgeModeSetting.Name(WedgeMode)} tx10s={_txPayloads.Sum(now, 10)} peak1s={_txPayloads.Peak(now, 10)} " +
+            $"busy={(busy ? 1 : 0)} busyStartAgoMs={(start == 0 ? "never" : (now - start).ToString())} busyEndAgoMs={(end == 0 ? "never" : (now - end).ToString())} queue={TxBudget.QueueDepth}";
+        return withChains ? $"{text} chains=[{WedgeChains?.Invoke()}]" : text;
+    }
 
     // Window uploads that got their late passes or skipped them for the air budget, per chain since the last take.
     private readonly Dictionary<string, (int Done, int Skipped)> _latePassCounts = new(StringComparer.OrdinalIgnoreCase);
@@ -775,6 +813,7 @@ public sealed partial class Slv3Hub : IDisposable
         _transportFactory = transportFactory;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
         TxBudget = new Slv3TxBudget(_lock, _nowMs);
+        DeviceWatch.WedgeContext = DescribeWedgeContext;
         if (lockState is not null)
         {
             _lockSleep = new Nexus.Service.Lighting.LcdLockSleepSet(lockState);
@@ -3255,6 +3294,11 @@ public sealed partial class Slv3Hub : IDisposable
         {
             _stallEpoch++;
         }
+        if (nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
+        {
+            Volatile.Write(ref _lastThrottledSpellStartMs, _rxBusySinceMs);
+            Volatile.Write(ref _lastThrottledSpellEndMs, nowMs);
+        }
         // Reverts during a spell are invisible, so a spell long enough to ease the TX ends with every window re-uploaded.
         if (replay && nowMs - _rxBusySinceMs >= RxBusyThrottleAfterMs)
         {
@@ -4184,7 +4228,16 @@ public sealed partial class Slv3Hub : IDisposable
             var lateCost = WindowLatePasses * (packets.Length - 1);
             var latePasses = 0;
             string lateState;
-            if (throttled)
+            if (priority == Slv3UploadPriority.Recovery && WedgeMode == Slv3WedgeMode.Late)
+            {
+                lock (_lock)
+                {
+                    var late = _latePassCounts.GetValueOrDefault(macHex);
+                    _latePassCounts[macHex] = (late.Done, late.Skipped + 1);
+                }
+                lateState = "skipped-wedge-mode";
+            }
+            else if (throttled)
             {
                 lock (_lock)
                 {

@@ -37,6 +37,7 @@ internal sealed class Slv3TxBudget
     private long _waitMaxMs;
     private long _recoveryWaitMaxMs;
     private int _queuedMax;
+    private int _queueDepth;
     private int _timedOut;
     private int _framesHeld;
 
@@ -107,6 +108,7 @@ internal sealed class Slv3TxBudget
             _queue.Add(ticket);
             _queuedByMac[macHex] = _queuedByMac.GetValueOrDefault(macHex) + 1;
             _queuedMax = Math.Max(_queuedMax, _queue.Count);
+            Volatile.Write(ref _queueDepth, _queue.Count);
             if (wasHead) HeadChangedLocked();
             return ticket;
         }
@@ -155,6 +157,7 @@ internal sealed class Slv3TxBudget
             if (left > 0) _queuedByMac[ticket.MacHex] = left;
             else _queuedByMac.Remove(ticket.MacHex);
             if (timedOut) _timedOut++;
+            Volatile.Write(ref _queueDepth, _queue.Count);
             if (wasHead) HeadChangedLocked();
         }
     }
@@ -189,6 +192,9 @@ internal sealed class Slv3TxBudget
             cancel.Cancel();
         }
     }
+
+    /// <summary>Tickets waiting for admission, readable without the hub lock.</summary>
+    internal int QueueDepth => Volatile.Read(ref _queueDepth);
 
     /// <summary>True while an upload to the chain waits for admission, so a caller does not stack another behind it.</summary>
     internal bool QueuedFor(string macHex)
