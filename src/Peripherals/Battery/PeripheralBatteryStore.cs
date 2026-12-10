@@ -198,8 +198,8 @@ public sealed class PeripheralBatteryStore
         var sensors = new List<HardwareSensor>();
         if (e.Percent is { } percent)
         {
-            // A charging gauge reads the charge voltage, not the cell, so the percent is meaningless until unplugged.
-            var chargingNow = e.Charging == true;
+            // The percent may not reflect the cell while charging; a stale device shows its state instead.
+            var chargingNow = e.Charging == true && !stale;
             sensors.Add(new HardwareSensor
             {
                 Id = id + "/level",

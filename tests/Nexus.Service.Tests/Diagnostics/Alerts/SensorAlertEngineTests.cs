@@ -246,6 +246,7 @@ public partial class SensorAlertEngineTests
 
         Assert.True(effect.HasFlag(SensorAlertEffect.Cleared));
         Assert.Equal(SensorAlertStates.Ok, st.Phase);
+        Assert.Equal(10, st.Ended?.Peak);
     }
 
     [Fact]

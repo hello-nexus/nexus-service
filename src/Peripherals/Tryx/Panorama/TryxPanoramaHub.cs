@@ -2493,6 +2493,11 @@ public sealed class TryxPanoramaHub : IDisposable
     // sensors identically, so these two cases must match it exactly.
     internal static string FormatSensorValue(HardwareSensor sensor, bool wholeNumbers = false)
     {
+        // A peripheral level carries a word instead of a number while charging or coarse.
+        if (sensor.Charging == true || sensor.Coarse == true)
+        {
+            return sensor.Formatted;
+        }
         var number = MonitoringDecimals.FormatNumber(sensor.Value, sensor.Type, wholeNumbers)
             ?? sensor.Value.ToString(CultureInfo.InvariantCulture);
         return sensor.Type switch
