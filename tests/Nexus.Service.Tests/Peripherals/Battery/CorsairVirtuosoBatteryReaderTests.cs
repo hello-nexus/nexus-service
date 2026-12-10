@@ -6,6 +6,7 @@ using Xunit;
 
 namespace Nexus.Service.Tests.Peripherals.Battery;
 
+[Collection("ServiceTextGlobal")]
 public class CorsairVirtuosoBatteryReaderTests
 {
     private const string CommandPath = @"\\?\hid#vid_1b1c&pid_0a3e&mi_04#7&abc&0&0000#{guid}";
@@ -19,6 +20,8 @@ public class CorsairVirtuosoBatteryReaderTests
         public PeripheralBatteryStore Store { get; } = new();
         public string LogDir { get; }
         public bool Present { get; set; } = true;
+        // The dongle's 0A46 identity: plugged in, headset off.
+        public bool Idle { get; set; }
         public CorsairVirtuosoBatteryReader Reader { get; }
 
         // What the headset answers: battery per-mille and charging value, or silence.
@@ -43,7 +46,7 @@ public class CorsairVirtuosoBatteryReaderTests
             };
             var log = BatteryTestLog.Create(out var dir);
             LogDir = dir;
-            Reader = new CorsairVirtuosoBatteryReader(Hid, Store, log, pid => Present && pid == 0x0A3E, () => Clock.Ms, ms => Clock.Ms += ms);
+            Reader = new CorsairVirtuosoBatteryReader(Hid, Store, log, pid => pid == 0x0A3E ? Present : pid == 0x0A46 && Idle, () => Clock.Ms, ms => Clock.Ms += ms);
         }
 
         public string Log => BatteryTestLog.Read(LogDir);
@@ -97,14 +100,16 @@ public class CorsairVirtuosoBatteryReaderTests
     }
 
     [Fact]
-    public void A_headset_that_does_not_answer_publishes_nothing_instead_of_a_zero()
+    public void A_headset_that_does_not_answer_is_listed_asleep_without_a_level()
     {
         var rig = new Rig { Silent = true };
 
         rig.Reader.Step();
 
-        Assert.Empty(rig.Store.Components());
-        Assert.Contains("no usable battery reply", rig.Log);
+        var view = Single(rig.Store);
+        Assert.Equal("Asleep", view.Sensor("/status")!.Formatted);
+        Assert.Null(view.Sensor("/level"));
+        Assert.Contains("store: headset created as Asleep", rig.Log);
     }
 
     [Fact]
@@ -317,7 +322,7 @@ public class CorsairVirtuosoBatteryReaderTests
     }
 
     [Fact]
-    public void An_unplugged_dongle_closes_the_handle_and_removes_the_headset()
+    public void An_unplugged_dongle_closes_the_handle_and_keeps_the_headset_listed_as_off()
     {
         var rig = new Rig();
         rig.Reader.Step();
@@ -326,11 +331,14 @@ public class CorsairVirtuosoBatteryReaderTests
         rig.Reader.Step();
 
         Assert.True(rig.Device.Closed);
-        Assert.Empty(rig.Store.Components());
+        var view = Single(rig.Store);
+        Assert.Equal("Off", view.Sensor("/status")!.Formatted);
+        Assert.Equal(61f, view.Sensor("/level")!.Value);
+        Assert.True(view.Sensor("/level")!.Stale);
     }
 
     [Fact]
-    public void A_failing_read_closes_the_handle()
+    public void A_failing_read_closes_the_handle_and_keeps_the_headset_listed_as_unavailable()
     {
         var rig = new Rig();
         rig.Reader.Step();
@@ -339,6 +347,124 @@ public class CorsairVirtuosoBatteryReaderTests
         rig.Reader.Step();
 
         Assert.False(rig.Reader.IsOpen);
+        Assert.Equal("Unavailable", Single(rig.Store).Sensor("/status")!.Formatted);
+        Assert.Contains("store: headset Connected -> Unavailable (read failed)", rig.Log);
+    }
+
+    [Fact]
+    public void An_idle_dongle_at_start_lists_the_headset_as_off()
+    {
+        var rig = new Rig { Present = false, Idle = true };
+
+        rig.Reader.Step();
+
+        Assert.Empty(rig.Hid.OpenedPaths);
+        Assert.Equal("Off", Single(rig.Store).Sensor("/status")!.Formatted);
+    }
+
+    [Fact]
+    public void No_dongle_at_all_lists_nothing()
+    {
+        var rig = new Rig { Present = false };
+
+        rig.Reader.Step();
+
         Assert.Empty(rig.Store.Components());
+    }
+
+    // Linked, idle, linked again: the read fails mid-flip and the reopen gets no reply before the headset answers.
+    [Fact]
+    public void Re_enumeration_keeps_the_headset_listed_and_retries_fast_after_the_reopen()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+        Assert.Equal("Connected", Single(rig.Store).Sensor("/status")!.Formatted);
+
+        // Poll due while the dongle is mid re-enumeration: the read fails.
+        rig.Clock.Ms += (long)CorsairVirtuosoBatteryReader.PollInterval.TotalMilliseconds;
+        rig.Device.FailReads = true;
+        rig.Reader.Step();
+        Assert.Equal("Unavailable", Single(rig.Store).Sensor("/status")!.Formatted);
+
+        // The dongle shows up as 0A46 for a moment.
+        rig.Present = false;
+        rig.Idle = true;
+        rig.Reader.Step();
+        Assert.Equal("Off", Single(rig.Store).Sensor("/status")!.Formatted);
+
+        // Back as 0A3E: reopen, but the headset does not answer yet.
+        rig.Present = true;
+        rig.Idle = false;
+        rig.Device.FailReads = false;
+        rig.Silent = true;
+        rig.Clock.Ms += 4_000;
+        rig.Reader.Step();
+        Assert.True(rig.Reader.IsOpen);
+        var asleep = Single(rig.Store);
+        Assert.Equal("Asleep", asleep.Sensor("/status")!.Formatted);
+        Assert.Equal(61f, asleep.Sensor("/level")!.Value);
+
+        // The headset answers; the retry comes 30 s later, not on the five-minute cadence.
+        rig.Silent = false;
+        rig.PerMille = 990;
+        var writes = rig.Device.Writes.Count;
+        rig.Clock.Ms += 29_000;
+        rig.Reader.Step();
+        Assert.Equal(writes, rig.Device.Writes.Count);
+        rig.Clock.Ms += 1_000;
+        rig.Reader.Step();
+
+        var view = Single(rig.Store);
+        Assert.Equal("Connected", view.Sensor("/status")!.Formatted);
+        Assert.Equal(99f, view.Sensor("/level")!.Value);
+        Assert.Contains("get 0x0F: Accepted value 990, replies 01010200DE03", rig.Log);
+    }
+
+    [Fact]
+    public void Fast_retries_stop_after_the_first_minutes_and_fall_back_to_the_cadence()
+    {
+        var rig = new Rig { Silent = true };
+        rig.Reader.Step();
+        for (var i = 0; i < 12; i++)
+        {
+            rig.Clock.Ms += 30_000;
+            rig.Reader.Step();
+        }
+        // About ten retries inside the window, then none until the cadence.
+        Assert.InRange(rig.Device.Writes.Count, 9, 12);
+        var writes = rig.Device.Writes.Count;
+
+        rig.Clock.Ms += 60_000;
+        rig.Reader.Step();
+
+        Assert.Equal(writes, rig.Device.Writes.Count);
+    }
+
+    [Fact]
+    public void A_missing_entry_is_recreated_as_asleep_on_no_reply()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+        rig.Store.Remove("corsair-1b1c-0a3e");
+        rig.Silent = true;
+        rig.Clock.Ms += (long)CorsairVirtuosoBatteryReader.PollInterval.TotalMilliseconds;
+
+        rig.Reader.Step();
+
+        Assert.Equal("Asleep", Single(rig.Store).Sensor("/status")!.Formatted);
+    }
+
+    [Fact]
+    public void Shutdown_removes_a_headset_listed_while_the_handle_is_closed()
+    {
+        var rig = new Rig();
+        rig.Reader.Step();
+        rig.Present = false;
+        rig.Reader.Step();
+
+        rig.Reader.Shutdown();
+
+        Assert.Empty(rig.Store.Components());
+        Assert.Contains("store: headset removed", rig.Log);
     }
 }
