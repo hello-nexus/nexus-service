@@ -98,7 +98,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     {
         _cts = new CancellationTokenSource();
         _hub.WedgeChains = DescribeWedgeChains;
-        ServiceLog.Info($"[slv3-wedge] mode={Slv3WedgeModeSetting.Name(_hub.WedgeMode)}");
+        ServiceLog.Info($"[slv3-wedge-mode] mode={Slv3WedgeModeSetting.Name(_hub.WedgeMode)}");
         _loop = Task.Run(() => RunAsync(_cts.Token));
         return Task.CompletedTask;
     }
@@ -269,8 +269,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             }
 
             // Wedge experiment: a recovering chain gets no live frames while a Recovery window can actually go out;
-            // one that cannot upload (oversize backoff, no joinable window) streams live as usual.
-            if (_hub.WedgeMode != Slv3WedgeMode.Off && _rolling.TryGetValue(macHex, out var recovering) && HoldsLiveForRecovery(recovering, nowMs))
+            // one that cannot upload (oversize backoff, no joinable window, busy RX, repeatedly not admitted) streams live as usual.
+            if (_hub.WedgeMode != Slv3WedgeMode.Off && _rolling.TryGetValue(macHex, out var recovering) && HoldsLiveForRecovery(recovering, nowMs, _hub.TxThrottled))
             {
                 _engine.Live.TouchZones(zones);
                 continue;
@@ -527,6 +527,8 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         public double RecoveryLoggedMs;
         public long RecoveryWindowId;
         public int RecoveryIntentGen;
+        // Consecutive Recovery windows the air budget did not admit; reset when one goes out or recovery starts.
+        public int RecoveryNotAdmitted;
         // Carried by the upload started for a forced resend, so it queues for the TX budget ahead of regular uploads.
         public Slv3UploadPriority UploadPriority;
         public double ProbeAtMs;
@@ -730,8 +732,10 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
     private long _windowPendingFirstFrame;
     private double _windowRequestedAtMs;
     private double _nextWindowRequestMs;
-    private DeviceFrame[][]? _windowFrames;
-    private string[] _windowIds = Array.Empty<string>();
+    // Lets a test drive the rolling path without a time-pure shader effect.
+    internal Func<IReadOnlyList<string>, bool>? CanRenderAheadOverride;
+    internal DeviceFrame[][]? _windowFrames;
+    internal string[] _windowIds = Array.Empty<string>();
     private long _windowFirstFrame;
     private long _windowId;
     private long _windowStartedId;
@@ -1070,6 +1074,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
                 st.RecoveryLoggedMs = nowMs;
                 st.RecoveryWindowId = prior;
                 st.RecoveryEchoBase = _hub.DeviceWatch.WindowEchoCount(macHex);
+                st.RecoveryNotAdmitted = 0;
                 ServiceLog.Info($"[slv3-recovery] chain {macHex} entered recovery after revert {RecoveryState(macHex, st)}");
             }
         }
@@ -1154,8 +1159,11 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         $"mode={Slv3WedgeModeSetting.Name(_hub.WedgeMode)} windows={st.RecoveryWindows} sent={st.RecoverySent} " +
         $"backoffMs={(long)(_hub.WedgeMode == Slv3WedgeMode.Probe ? Slv3WedgeModeSetting.ProbeIntervalMs : RecoveryIntervalMs(st.RecoverySent))} {_hub.DescribeChain(macHex)}";
 
-    internal static bool HoldsLiveForRecovery(ChainRolling st, double nowMs) =>
-        st.Recovering && st.Joinable && nowMs >= st.RetryAtMs;
+    // After this many Recovery windows in a row that the air budget did not admit, live frames resume until a window goes out.
+    internal const int HoldReleaseAfterNotAdmitted = 3;
+
+    internal static bool HoldsLiveForRecovery(ChainRolling st, double nowMs, bool txThrottled = false) =>
+        st.Recovering && st.Joinable && nowMs >= st.RetryAtMs && !txThrottled && st.RecoveryNotAdmitted < HoldReleaseAfterNotAdmitted;
 
     // Published at most every WedgeSnapshotPeriodMs from the tick thread, so the device watch can read it from another thread.
     private const double WedgeSnapshotPeriodMs = 250;
@@ -1220,6 +1228,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             // Nothing went out, so the chain plays what it did (its window, or live frames after a revert); a forced resend stays due.
             if (st.UploadPriority == Slv3UploadPriority.Recovery)
             {
+                if (st.Recovering) st.RecoveryNotAdmitted++;
                 st.ForceResend = true;
                 // A chain that left recovery meanwhile re-arms at regular priority.
                 st.ForcePriority = st.Recovering;
@@ -1227,10 +1236,13 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
             }
             return;
         }
-        if (st.Recovering && st.UploadPriority == Slv3UploadPriority.Recovery && result == Slv3Hub.WindowUploadResult.Sent)
+        // Probe mode counts a failed attempt too, so it never puts more than one window attempt per period on the air.
+        if (st.Recovering && st.UploadPriority == Slv3UploadPriority.Recovery
+            && (result == Slv3Hub.WindowUploadResult.Sent || (result == Slv3Hub.WindowUploadResult.Failed && _hub.WedgeMode == Slv3WedgeMode.Probe)))
         {
             st.RecoverySentMs = UtcNowMs();
             st.RecoverySent++;
+            st.RecoveryNotAdmitted = 0;
         }
         if (result == Slv3Hub.WindowUploadResult.TooLarge)
         {
@@ -1350,7 +1362,7 @@ public sealed class Slv3LightingFrameWriter : IHostedService, IDisposable
         {
             st.BusyHoldLogged = false;
         }
-        var canAhead = _engine.CanRenderAhead(ids);
+        var canAhead = CanRenderAheadOverride?.Invoke(ids) ?? _engine.CanRenderAhead(ids);
         // Counted while settling too, so one chain's slider does not change everyone's plan.
         if (canAhead) NotePlanned(structure);
         if (nowMs < st.LiveUntilMs || !canAhead)

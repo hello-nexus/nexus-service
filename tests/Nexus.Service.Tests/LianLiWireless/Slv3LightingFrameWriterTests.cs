@@ -1438,6 +1438,99 @@ public class Slv3LightingFrameWriterTests
     }
 
     [Fact]
+    public void Live_frames_resume_while_the_rx_is_busy_and_after_repeated_not_admitted_windows()
+    {
+        var st = new Slv3LightingFrameWriter.ChainRolling { Recovering = true, Joinable = true };
+        Assert.True(Slv3LightingFrameWriter.HoldsLiveForRecovery(st, 0, txThrottled: false));
+        Assert.False(Slv3LightingFrameWriter.HoldsLiveForRecovery(st, 0, txThrottled: true));
+        st.RecoveryNotAdmitted = Slv3LightingFrameWriter.HoldReleaseAfterNotAdmitted - 1;
+        Assert.True(Slv3LightingFrameWriter.HoldsLiveForRecovery(st, 0));
+        st.RecoveryNotAdmitted = Slv3LightingFrameWriter.HoldReleaseAfterNotAdmitted;
+        Assert.False(Slv3LightingFrameWriter.HoldsLiveForRecovery(st, 0));
+    }
+
+    private static Slv3LightingFrameWriter.ChainRolling WithJoinable(Slv3LightingFrameWriter.ChainRolling st)
+    {
+        st.Joinable = true;
+        return st;
+    }
+
+    [Fact]
+    public void Consecutive_not_admitted_recovery_windows_are_counted_and_a_sent_one_resets_the_count()
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        for (var i = 1; i <= Slv3LightingFrameWriter.HoldReleaseAfterNotAdmitted; i++)
+        {
+            CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.NotAdmitted);
+            Assert.Equal(i, st.RecoveryNotAdmitted);
+        }
+        Assert.False(Slv3LightingFrameWriter.HoldsLiveForRecovery(WithJoinable(st), 0));
+        CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Sent);
+        Assert.Equal(0, st.RecoveryNotAdmitted);
+    }
+
+    [Theory]
+    [InlineData(Slv3WedgeMode.Probe, 1)]
+    [InlineData(Slv3WedgeMode.Off, 0)]
+    [InlineData(Slv3WedgeMode.Late, 0)]
+    public void A_failed_recovery_window_counts_as_an_attempt_only_in_probe_mode(Slv3WedgeMode mode, int expectedSent)
+    {
+        var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
+        hub.WedgeMode = mode;
+        var mac = Convert.ToHexString(FanMac);
+        var st = Recovering(hub, writer, mac, 10_000);
+        CollectRecovery(writer, st, mac, Slv3Hub.WindowUploadResult.Failed);
+        Assert.Equal(expectedSent, st.RecoverySent);
+        Assert.Equal(expectedSent > 0, st.RecoverySentMs > 0);
+    }
+
+    [Theory]
+    [InlineData(Slv3WedgeMode.Off, true)]
+    [InlineData(Slv3WedgeMode.Late, false)]
+    [InlineData(Slv3WedgeMode.Probe, false)]
+    public async Task A_recovering_chain_with_a_joinable_window_is_held_from_live_frames_in_late_and_probe_modes(Slv3WedgeMode mode, bool streams)
+    {
+        var (hub, _, tx, provider, engine, writer, frames) = CreateBoundSetup();
+        hub.WedgeMode = mode;
+        var mac = Convert.ToHexString(FanMac);
+        try
+        {
+            await StartActiveEngine(engine);
+            FillAll(frames, 10, 20, 30);
+            writer._rolling[mac] = new Slv3LightingFrameWriter.ChainRolling
+            {
+                Recovering = true,
+                RecoveryEchoBase = hub.DeviceWatch.WindowEchoCount(mac),
+                RecoverySent = 1,
+                RecoverySentMs = double.MaxValue / 2,
+                RecoveryStartMs = double.MaxValue / 2,
+            };
+            writer.CanRenderAheadOverride = _ => true;
+
+            // The first pass sees the chain's state change and settles live, and drops the shared window; clear the
+            // settle and seed a window so the next pass joins.
+            writer.Tick();
+            var st = writer._rolling[mac];
+            st.LiveUntilMs = 0;
+            writer._windowFrames = new[] { frames.ToArray() };
+            writer._windowIds = provider.BuildStructures().SelectMany(structure => ZoneResolution.Resolve(structure, new InMemoryConfigStore().Load())).Select(z => z.Id).ToArray();
+            FillAll(frames, 90, 80, 70);
+            var before = RgbSyncFrames(tx).Count;
+
+            writer.Tick();
+
+            Assert.True(st.Joinable);
+            Assert.Equal(streams, RgbSyncFrames(tx).Count > before);
+        }
+        finally
+        {
+            engine.Stop();
+        }
+    }
+
+    [Fact]
     public void Probe_mode_never_sends_two_windows_less_than_one_period_apart_after_a_hold()
     {
         var (hub, _, _, _, _, writer, _) = CreateBoundSetup();
