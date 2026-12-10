@@ -503,7 +503,7 @@ public static class CloudRoutes
     }
 
     /// <summary>Kestrel throws if a body is written under 204/205/304, so those relay bodyless.</summary>
-    private static IResult RawPassthrough(CloudRawResponse raw, int statusCode)
+    internal static IResult RawPassthrough(CloudRawResponse raw, int statusCode)
     {
         return statusCode is 204 or 205 or 304
             ? Results.StatusCode(statusCode)

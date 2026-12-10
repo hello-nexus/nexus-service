@@ -342,6 +342,13 @@ Sync payloads carry the shareable categories only: no integration credential
 and no machine-scoped state leaves the box. `NEXUS_API_BASE` overrides the API
 base URL.
 
+The account's subscription is managed through `/cloud/billing/*`
+(`CloudBillingService`): each call is relayed to `nexus-api`'s `/billing/*` as
+the active account, and the cloud's status and body come back untouched. The
+service keeps only the last billing summary, to know whether the account may
+use paid features. Card entry happens on a hosted checkout page opened in the
+default browser.
+
 ## AI Integration
 
 - An in-process MCP (Model Context Protocol) server, off by default (`Mcp/`,

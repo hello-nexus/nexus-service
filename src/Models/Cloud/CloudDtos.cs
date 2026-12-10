@@ -207,6 +207,21 @@ public sealed class CloudAvatarUploadResponse
     public string Small { get; set; } = "";
 }
 
+/// <summary>The part of nexus-api's GET /billing/me the service itself reads; the route relays the full body untouched.</summary>
+public sealed class CloudBillingMe
+{
+    public List<string> Features { get; set; } = new();
+    public CloudWingmanAllowance? WingmanCloud { get; set; }
+}
+
+/// <summary>Wingman Cloud allowance as nexus-api reports it, in /billing/me and in the AI stream's trailing nexus.usage event.</summary>
+public sealed class CloudWingmanAllowance
+{
+    public int UsedPercent { get; set; }
+    public string? ResetsAt { get; set; }
+    public bool Exhausted { get; set; }
+}
+
 /// <summary>Error body shape assumed for non-2xx cloud responses: a stable machine code (e.g. "email_unverified", "invalid_credentials") plus a human message. RetryAt (ISO timestamp) is set for cooldown errors like username_cooldown.</summary>
 public sealed class CloudErrorBody
 {

@@ -822,6 +822,7 @@ app.MapTlLcdEndpoints();
 app.MapLianLiFlexEndpoints();
 app.MapUpdateEndpoints();
 app.MapCloudEndpoints();
+app.MapCloudBillingEndpoints();
 app.MapAiEndpoints();
 #if DEV_TOOLS
 app.MapAiAssistantEndpoints();

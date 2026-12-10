@@ -72,9 +72,10 @@ is called out here:
   proxying (`/tryx/cloud/*`) and local media upload/select. No WebSocket
   topic.
 - `/cloud/*` - online account registration/login/sync endpoints
-  (`nexus-api`-backed), plus device reporting/management and the
-  `/cloud/benchmarks/submit` leaderboard forwarder. The `cloud/accounts`
-  topic fires when the active account changes.
+  (`nexus-api`-backed), plus device reporting/management, the
+  `/cloud/benchmarks/submit` leaderboard forwarder and the `/cloud/billing/*`
+  subscription passthrough. The `cloud/accounts` topic fires when the active
+  account changes.
 - `/home-assistant/*` - Home Assistant entity config and control. Introduces
   the `homeAssistant` multiplex topic (see below).
 - `/rtc/offer` - WebRTC DataChannel direct P2P signaling: the phone posts an
