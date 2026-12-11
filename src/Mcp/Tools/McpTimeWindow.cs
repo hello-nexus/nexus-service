@@ -17,9 +17,9 @@ internal static class McpTimeWindow
 {
     /// <summary>The schema fragment every windowed tool shares.</summary>
     public const string SchemaProperties =
-        "\"minutes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Window length back from now, or back from 'to'.\"}," +
-        "\"from\":{\"type\":\"string\",\"description\":\"Window start (ISO time or unix seconds). Use instead of minutes.\"}," +
-        "\"to\":{\"type\":\"string\",\"description\":\"Window end (ISO time or unix seconds); default now.\"}";
+        "\"minutes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Minutes back from now (or from 'to').\"}," +
+        "\"from\":{\"type\":\"string\",\"description\":\"Window start, ISO or unix seconds; replaces minutes.\"}," +
+        "\"to\":{\"type\":\"string\",\"description\":\"Window end, ISO or unix seconds; default now.\"}";
 
     private static long MaxSpanSec => MetricsHistory.RetentionDays * 24L * 3600;
 
