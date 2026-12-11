@@ -10,11 +10,15 @@ public class ReopenRouteTests
     [Theory]
     [InlineData("/system/lighting")]
     [InlineData("/system/lighting?tab=effects")]
-    [InlineData("/system/devices/np-50_a.b~c")]
+    [InlineData("/system/device/np-50_a.b~c")]
     public void Accepts_in_app_paths_with_at_most_one_query(string route)
     {
         Assert.Equal(route, ReopenRoute.Validate(route));
     }
+
+    [Fact]
+    public void Reopens_a_saved_devices_page_at_its_new_path()
+        => Assert.Equal("/system/hardware/displays", ReopenRoute.Validate("/system/devices/displays"));
 
     [Theory]
     [InlineData(null)]
