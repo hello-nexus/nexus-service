@@ -109,7 +109,7 @@ public sealed class HistoryPeaksTests
     {
         var tool = new GetTopAppsTool(new InMemoryMetricsHistoryStore());
 
-        var result = await tool.ExecuteAsync(Args(new { metric = "cpu", from = 1, to = Now + 100_000 }), CancellationToken.None);
+        var result = await tool.ExecuteAsync(Args(new { metric = "cpu", from = 1_577_836_801L, to = Now + 100_000 }), CancellationToken.None);
 
         Assert.False(result.IsError);
         using var doc = JsonDocument.Parse(result.Text);
@@ -151,5 +151,35 @@ public sealed class HistoryPeaksTests
         var cpu = doc.RootElement.GetProperty("sensors").EnumerateArray().First(s => s.GetProperty("sensorId").GetString() == "cpu.load");
         Assert.Equal(95, cpu.GetProperty("max").GetDouble());
         Assert.InRange(cpu.GetProperty("maxAtUtc").GetInt64(), (Now - 600 + 30 * 10 - 300) * 1000, (Now - 600 + 30 * 10) * 1000);
+    }
+
+    [Theory]
+    [InlineData("{\"metric\":\"cpu\",\"from\":1000}")]
+    [InlineData("{\"metric\":\"cpu\",\"from\":\"1000\"}")]
+    [InlineData("{\"metric\":\"cpu\",\"from\":\"1000\",\"to\":\"2000\"}")]
+    public async Task A_number_too_small_to_be_a_recent_unix_time_is_an_error_not_all_history(string json)
+    {
+        var tool = new GetTopAppsTool(AppStoreWithSpike());
+
+        var result = await tool.ExecuteAsync(JsonDocument.Parse(json).RootElement, CancellationToken.None);
+
+        Assert.True(result.IsError);
+        Assert.Contains("unix seconds", result.Text);
+    }
+
+    [Fact]
+    public async Task An_iso_time_without_an_offset_is_the_pcs_local_time_and_results_carry_local_iso_with_offset()
+    {
+        var tool = new GetTopAppsTool(AppStoreWithSpike());
+        var local = DateTime.SpecifyKind(DateTimeOffset.FromUnixTimeSeconds(Now - 1800).LocalDateTime, DateTimeKind.Unspecified);
+
+        var result = await tool.ExecuteAsync(Args(new { metric = "cpu", from = local.ToString("yyyy-MM-ddTHH:mm:ss") }), CancellationToken.None);
+
+        using var doc = JsonDocument.Parse(result.Text);
+        Assert.InRange(doc.RootElement.GetProperty("from").GetInt64(), (Now - 1801) * 1000, (Now - 1799) * 1000);
+        var offset = DateTimeOffset.Now.ToString("zzz");
+        Assert.EndsWith(offset, doc.RootElement.GetProperty("fromLocal").GetString());
+        var unity = doc.RootElement.GetProperty("apps").EnumerateArray().First(a => a.GetProperty("name").GetString() == "unity.exe");
+        Assert.EndsWith(offset, unity.GetProperty("maxAtLocal").GetString());
     }
 }

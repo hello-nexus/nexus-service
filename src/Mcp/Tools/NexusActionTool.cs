@@ -187,15 +187,76 @@ public sealed class NexusActionTool : IWingmanOnlyTool
             return McpToolExecutionResult.Error(string.IsNullOrEmpty(message) ? $"{action} was refused." : message);
         }
         var text = element.GetRawText();
-        if (action == "lighting.effects" && !args.ContainsKey("key") && JsonNode.Parse(text) is JsonObject listing && listing["effects"] is JsonArray effects)
+        var node = JsonNode.Parse(text);
+        if (node is null)
+        {
+            return McpToolExecutionResult.Ok(WingmanToolResult.Compact(text));
+        }
+        if (action == "lighting.effects" && !args.ContainsKey("key") && node is JsonObject listing && listing["effects"] is JsonArray effects)
         {
             // The full list carries every effect's parameters; the model asks for one effect's parameters by key.
             foreach (var effect in effects.OfType<JsonObject>())
             {
                 effect.Remove("params");
             }
-            text = listing.ToJsonString();
         }
-        return McpToolExecutionResult.Ok(WingmanToolResult.Compact(text));
+        // A model reads text: cover art and any other embedded binary would be megabytes of tokens.
+        node = StripBinary(node);
+        return McpToolExecutionResult.Ok(WingmanToolResult.Compact(node?.ToJsonString() ?? "{}"));
+    }
+
+    /// <summary>Largest string a result may carry; anything longer that looks like base64, and any data: URL, is dropped.</summary>
+    internal const int MaxStringChars = 512;
+
+    internal static JsonNode? StripBinary(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var key in obj.Select(p => p.Key).ToList())
+                {
+                    if (IsBinary(obj[key], key))
+                    {
+                        obj.Remove(key);
+                    }
+                    else
+                    {
+                        StripBinary(obj[key]);
+                    }
+                }
+                break;
+            case JsonArray array:
+                for (var i = array.Count - 1; i >= 0; i--)
+                {
+                    if (IsBinary(array[i], null))
+                    {
+                        array.RemoveAt(i);
+                    }
+                    else
+                    {
+                        StripBinary(array[i]);
+                    }
+                }
+                break;
+        }
+        return node;
+    }
+
+    private static bool IsBinary(JsonNode? value, string? key)
+    {
+        if (value is not JsonValue v || !v.TryGetValue<string>(out var text))
+        {
+            return false;
+        }
+        if (key is not null && (key.EndsWith("art", StringComparison.OrdinalIgnoreCase) || key.Contains("image", StringComparison.OrdinalIgnoreCase)
+                || key.Contains("icon", StringComparison.OrdinalIgnoreCase) || key.Contains("thumb", StringComparison.OrdinalIgnoreCase)) && text.Length > 64)
+        {
+            return true;
+        }
+        if (text.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return text.Length > MaxStringChars && text.All(c => char.IsAsciiLetterOrDigit(c) || c is '+' or '/' or '=' or '-' or '_');
     }
 }

@@ -66,7 +66,8 @@ public static class WingmanToolResult
     {
         // A result that states its own point width (stepSeconds) keeps stating the width after the merge.
         var merged = 1;
-        if (obj.TryGetProperty("points", out var ownPoints) && ownPoints.ValueKind == JsonValueKind.Array
+        JsonElement ownPoints = default;
+        if (obj.TryGetProperty("points", out ownPoints) && ownPoints.ValueKind == JsonValueKind.Array
             && ownPoints.GetArrayLength() > MaxSeriesPoints && IsSeries(ownPoints))
         {
             merged = BucketSize(ownPoints.GetArrayLength());
@@ -88,7 +89,31 @@ public static class WingmanToolResult
             }
             if (merged > 1 && p.NameEquals("stepSeconds") && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var step))
             {
-                w.WriteNumber(p.Name, step * merged);
+                // A slot with no samples is omitted, so merged neighbors can span more than their count of steps:
+                // when the series has gaps, state the widest gap between merged-point starts as an upper bound.
+                var width = step * merged;
+                var gapped = false;
+                var times = ownPoints.EnumerateArray().Select(pt => pt.GetProperty("t").GetDouble()).ToList();
+                for (var i = 0; i < times.Count - 1; i++)
+                {
+                    if ((long)(times[i + 1] - times[i]) != step * 1000)
+                    {
+                        gapped = true;
+                        break;
+                    }
+                }
+                if (gapped)
+                {
+                    for (var i = 0; i + merged < times.Count; i += merged)
+                    {
+                        width = Math.Max(width, (long)((times[i + merged] - times[i]) / 1000));
+                    }
+                }
+                w.WriteNumber(p.Name, width);
+                if (gapped)
+                {
+                    w.WriteBoolean("stepUpTo", true);
+                }
                 continue;
             }
             w.WritePropertyName(p.Name);

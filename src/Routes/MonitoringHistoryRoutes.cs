@@ -1090,7 +1090,7 @@ public static class MonitoringHistoryRoutes
     internal static MonitoringEventDto ToEventDto(MonitoringEvent e) =>
         new(e.Id, e.TUtcMs, e.Kind, e.Label, e.Detail, e.Custom);
 
-    internal static HashSet<string>? ParseSeriesFilter(string? series)
+    private static HashSet<string>? ParseSeriesFilter(string? series)
     {
         if (string.IsNullOrWhiteSpace(series))
         {

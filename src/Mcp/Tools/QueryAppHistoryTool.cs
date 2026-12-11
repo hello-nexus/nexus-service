@@ -93,6 +93,8 @@ public sealed class QueryAppHistoryTool : IMcpTool
             VramAvgMb = vramAvgMb,
             From = fromSec * 1000,
             To = toSec * 1000,
+            FromLocal = McpTimeWindow.Local(fromSec),
+            ToLocal = McpTimeWindow.Local(toSec),
             StepSeconds = stepSeconds,
             Points = points.Select(p => new McpAppHistoryPoint { T = p.T * 1000, Avg = Math.Round(p.Avg, 1), Max = Math.Round(p.Max, 1) }).ToList(),
         };
@@ -102,6 +104,7 @@ public sealed class QueryAppHistoryTool : IMcpTool
         {
             result.Peak = Math.Round(top.Value!.Value, 1);
             result.PeakAt = top.TsSec * 1000;
+            result.PeakAtLocal = McpTimeWindow.Local(top.TsSec);
         }
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpAppHistoryResult);
         return Task.FromResult(McpToolExecutionResult.Ok(json));

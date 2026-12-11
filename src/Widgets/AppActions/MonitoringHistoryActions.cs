@@ -66,6 +66,7 @@ public static class MonitoringHistoryActions
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // The route answers an unreadable store the same way: unsupported, not an error.
+                Nexus.Service.Platform.ServiceLog.Warn($"[monitoring-history] action query failed: {ex.Message}");
                 return Task.FromResult<JsonElement?>(ToElement(new MetricsHistoryResponse { Supported = false }, AppJsonContext.Default.MetricsHistoryResponse));
             }
         }, AppActionTier.Phone);
@@ -104,6 +105,7 @@ public static class MonitoringHistoryActions
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                Nexus.Service.Platform.ServiceLog.Warn($"[monitoring-history-apps] action query failed: {ex.Message}");
                 return Task.FromResult<JsonElement?>(ToElement(new AppUsageHistoryResponse { Supported = false }, AppJsonContext.Default.AppUsageHistoryResponse));
             }
         }, AppActionTier.Phone);

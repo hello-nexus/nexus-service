@@ -36,7 +36,7 @@ public sealed class QuerySensorHistoryTool : IMcpTool
         $"{RetentionDays} days back. Accepts a get_history_summary/get_sensors " +
         "historyId directly, or - for cpu/gpu load and temperature and RAM temperature - the raw id " +
         "get_sensors returns in its 'id' field; call get_history_summary first if unsure which ids " +
-        "have history. The result states peak, peakAt and stepSeconds (the width of each point; a point's max is its true peak). Use this to see how a specific sensor has trended, for example whether a " +
+        "have history. The result states peak and peakAt (the start of the slot that held it, so only as exact as stepSeconds, the width of a point; each max is a true peak), with local-time ISO fields. Use this to see how a specific sensor has trended, for example whether a " +
         "temperature has been rising.";
 
     public McpCapability Capability => McpCapability.History;
@@ -90,6 +90,8 @@ public sealed class QuerySensorHistoryTool : IMcpTool
             Tier = TierName(series.Tier),
             From = fromUtcMs,
             To = nowUtcMs,
+            FromLocal = McpTimeWindow.LocalMs(fromUtcMs),
+            ToLocal = McpTimeWindow.LocalMs(nowUtcMs),
             StepSeconds = series.StepSeconds,
             Points = series.Points.Select(p => new McpHistoryPoint { T = p.TUtcMs, Avg = Math.Round(p.Value, 2), Max = Math.Round(p.Max, 2) }).ToList(),
         };
@@ -98,6 +100,7 @@ public sealed class QuerySensorHistoryTool : IMcpTool
             var peak = series.Points.MaxBy(p => p.Max);
             result.Peak = Math.Round(peak.Max, 2);
             result.PeakAt = peak.TUtcMs;
+            result.PeakAtLocal = McpTimeWindow.LocalMs(peak.TUtcMs);
         }
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpQuerySensorHistoryResult);
         return Task.FromResult(McpToolExecutionResult.Ok(json));

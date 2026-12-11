@@ -25,7 +25,7 @@ public sealed class GetHistorySummaryTool : IMcpTool
 
     public string Description =>
         "Returns min/max/average/latest for every sensor with data (CPU/GPU temperature, load, " +
-        "network, disk, fan RPMs/duty) over a window (minutes, or absolute from/to). The max is the true peak, but the " +
+        "network, disk, fan RPMs/duty) over a window (minutes, or absolute from/to). The max is the true peak (maxAtUtc is the start of the slot that held it, coarse on wide windows), but the " +
         "min is approximate - the lowest averaged sample - so a brief dip can read higher than it " +
         "truly was. Call this first to see what sensor ids are available and how they have been " +
         "trending, before drilling into one with query_sensor_history.";
@@ -53,6 +53,8 @@ public sealed class GetHistorySummaryTool : IMcpTool
             Minutes = window.Minutes,
             From = fromUtcMs,
             To = nowUtcMs,
+            FromLocal = McpTimeWindow.LocalMs(fromUtcMs),
+            ToLocal = McpTimeWindow.LocalMs(nowUtcMs),
             Sensors = rows.Select(r => new McpSensorSummary
             {
                 SensorId = r.SensorId,
@@ -65,6 +67,7 @@ public sealed class GetHistorySummaryTool : IMcpTool
                 LatestAtUtc = r.LatestAtUtcMs,
                 Samples = r.Samples,
                 MaxAtUtc = r.MaxAtUtcMs,
+                MaxAtLocal = r.MaxAtUtcMs > 0 ? McpTimeWindow.LocalMs(r.MaxAtUtcMs) : "",
             }).ToList(),
         };
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpHistorySummaryResult);

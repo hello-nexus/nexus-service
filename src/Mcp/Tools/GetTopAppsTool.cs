@@ -27,7 +27,7 @@ public sealed class GetTopAppsTool : IMcpTool
 
     public string Description =>
         $"Returns the top apps ranked by average usage for one metric ({AppMetricIds.ValidMetricsText}) " +
-        "over a window (minutes, or absolute from/to); each app carries max and maxAt. System-wide disk and network totals are available through " +
+        "over a window (minutes, or absolute from/to); each app carries max and maxAt (the exact second it happened). System-wide disk and network totals are available through " +
         "query_sensor_history (disk.read, disk.write, net.in, net.out) instead of this tool.";
 
     public McpCapability Capability => McpCapability.History;
@@ -71,6 +71,8 @@ public sealed class GetTopAppsTool : IMcpTool
             Minutes = window.Minutes,
             From = fromSec * 1000,
             To = toSec * 1000,
+            FromLocal = McpTimeWindow.Local(fromSec),
+            ToLocal = McpTimeWindow.Local(toSec),
             Apps = top.Select(a => new McpTopApp { Name = a.Name, Avg = Math.Round(a.Avg, 1), Max = Math.Round(a.Max, 1) }).ToList(),
         };
         // When each of the leading apps hit its max: one batched pass over their raw samples.
@@ -83,6 +85,7 @@ public sealed class GetTopAppsTool : IMcpTool
                 if (series.TryGetValue(app.Name, out var points) && points.Where(p => p.Value is not null).MaxBy(p => p.Value) is { } peak)
                 {
                     app.MaxAt = peak.TsSec * 1000;
+                    app.MaxAtLocal = McpTimeWindow.Local(peak.TsSec);
                 }
             }
         }

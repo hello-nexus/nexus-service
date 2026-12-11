@@ -15,10 +15,20 @@ internal readonly record struct McpWindow(long FromSec, long ToSec)
 
 internal static class McpTimeWindow
 {
+    // Earlier than any history Nexus keeps; a number below it is a mistaken unit, not a request for all history.
+    private const long EarliestPlausibleSec = 1_577_836_800;
+
+    /// <summary>A unix-seconds time as local ISO with the PC's UTC offset, so the model reads times in the user's own clock.</summary>
+    public static string Local(long sec) =>
+        DateTimeOffset.FromUnixTimeSeconds(sec).ToLocalTime().ToString("yyyy-MM-dd'T'HH:mm:ssK", CultureInfo.InvariantCulture);
+
+    /// <summary>Unix milliseconds as <see cref="Local"/>.</summary>
+    public static string LocalMs(long ms) => Local(ms / 1000);
+
     /// <summary>The schema fragment every windowed tool shares.</summary>
     public const string SchemaProperties =
         "\"minutes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Minutes back from now (or from 'to').\"}," +
-        "\"from\":{\"type\":\"string\",\"description\":\"Window start, ISO or unix seconds; replaces minutes.\"}," +
+        "\"from\":{\"type\":\"string\",\"description\":\"Window start, ISO (no offset means PC local time) or unix seconds; replaces minutes.\"}," +
         "\"to\":{\"type\":\"string\",\"description\":\"Window end, ISO or unix seconds; default now.\"}";
 
     private static long MaxSpanSec => MetricsHistory.RetentionDays * 24L * 3600;
@@ -34,7 +44,7 @@ internal static class McpTimeWindow
         {
             if (!TryTime(args, "to", out toSec))
             {
-                return "'to' must be an ISO time or unix seconds.";
+                return "'to' must be an ISO time (no offset means PC local time) or unix seconds after 2019.";
             }
             toSec = Math.Min(toSec, nowSec);
         }
@@ -43,7 +53,7 @@ internal static class McpTimeWindow
         {
             if (!TryTime(args, "from", out fromSec))
             {
-                return "'from' must be an ISO time or unix seconds.";
+                return "'from' must be an ISO time (no offset means PC local time) or unix seconds after 2019.";
             }
         }
         else
@@ -74,7 +84,7 @@ internal static class McpTimeWindow
                 return false;
             }
             sec = FromUnix((long)n);
-            return true;
+            return sec >= EarliestPlausibleSec;
         }
         var text = McpArgs.StringArg(args, name)?.Trim();
         if (string.IsNullOrEmpty(text))
@@ -84,12 +94,12 @@ internal static class McpTimeWindow
         if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var unix))
         {
             sec = FromUnix(unix);
-            return true;
+            return sec >= EarliestPlausibleSec;
         }
-        if (DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var when))
+        if (DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var when))
         {
             sec = when.ToUnixTimeSeconds();
-            return true;
+            return sec >= EarliestPlausibleSec;
         }
         return false;
     }

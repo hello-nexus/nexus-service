@@ -111,6 +111,9 @@ public sealed class NexusActionToolTests : IDisposable
             _stubCalls.Add(args!);
             return Task.FromResult<JsonElement?>(JsonDocument.Parse("{\"ok\":true}").RootElement.Clone());
         });
+        _registry.Register("media.nowPlaying", (_, _, _) => Task.FromResult<JsonElement?>(JsonDocument.Parse(
+            "{\"source\":\"Spotify\",\"title\":\"Song\",\"albumArt\":\"data:image/png;base64," + new string('A', 5000) + "\"," +
+            "\"nested\":{\"thumbnail\":\"" + new string('Q', 3000) + "\",\"raw\":\"" + new string('Z', 4000) + "\"},\"keep\":\"hello\"}").RootElement.Clone()));
         _services = new ServiceCollection()
             .AddSingleton<ILightingProvider>(_provider)
             .AddSingleton<IConfigStore>(_store)
@@ -381,4 +384,29 @@ public sealed class NexusActionToolTests : IDisposable
         var token = gate.Open();
         Assert.True(tool.AcceptsToken(token));
     }
+
+    [Fact]
+    public async Task A_result_never_carries_cover_art_a_data_url_or_a_large_base64_blob()
+    {
+        var result = await Run("media.nowPlaying");
+
+        Assert.False(result.IsError);
+        Assert.DoesNotContain("data:", result.Text);
+        Assert.DoesNotContain("AAAA", result.Text);
+        Assert.DoesNotContain("QQQQ", result.Text);
+        Assert.DoesNotContain("ZZZZ", result.Text);
+        Assert.True(result.Text.Length < 500, result.Text.Length.ToString());
+        using var doc = JsonDocument.Parse(result.Text);
+        Assert.Equal("Song", doc.RootElement.GetProperty("title").GetString());
+        Assert.Equal("hello", doc.RootElement.GetProperty("keep").GetString());
+        Assert.All(StringsIn(doc.RootElement), text => Assert.True(text.Length <= NexusActionTool.MaxStringChars));
+    }
+
+    private static IEnumerable<string> StringsIn(JsonElement e) => e.ValueKind switch
+    {
+        JsonValueKind.String => new[] { e.GetString()! },
+        JsonValueKind.Object => e.EnumerateObject().SelectMany(p => StringsIn(p.Value)),
+        JsonValueKind.Array => e.EnumerateArray().SelectMany(StringsIn),
+        _ => Array.Empty<string>(),
+    };
 }

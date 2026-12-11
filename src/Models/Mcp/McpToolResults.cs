@@ -171,11 +171,15 @@ public sealed class McpQuerySensorHistoryResult
     /// <summary>Unix milliseconds of the window actually read.</summary>
     public long From { get; set; }
     public long To { get; set; }
+    /// <summary>The window and the peak slot as local ISO with the PC's UTC offset.</summary>
+    public string FromLocal { get; set; } = "";
+    public string ToLocal { get; set; } = "";
     /// <summary>Seconds each point spans.</summary>
     public int StepSeconds { get; set; }
-    /// <summary>Highest slot max in the window and the start of the slot that held it.</summary>
+    /// <summary>Highest slot max in the window and the start of the slot that held it (its time is only as exact as StepSeconds).</summary>
     public double? Peak { get; set; }
     public long? PeakAt { get; set; }
+    public string PeakAtLocal { get; set; } = "";
     public List<McpHistoryPoint> Points { get; set; } = new();
 }
 
@@ -192,8 +196,9 @@ public sealed class McpSensorSummary
     /// <summary>Unix milliseconds of the Latest reading.</summary>
     public long LatestAtUtc { get; set; }
     public int Samples { get; set; }
-    /// <summary>Unix milliseconds of the slot that held Max.</summary>
+    /// <summary>Unix milliseconds of the slot that held Max (start of the slot, so only as exact as the summary's resolution).</summary>
     public long MaxAtUtc { get; set; }
+    public string MaxAtLocal { get; set; } = "";
 }
 
 /// <summary>Payload for the get_history_summary MCP tool.</summary>
@@ -203,6 +208,8 @@ public sealed class McpHistorySummaryResult
     /// <summary>Unix milliseconds of the window actually read.</summary>
     public long From { get; set; }
     public long To { get; set; }
+    public string FromLocal { get; set; } = "";
+    public string ToLocal { get; set; } = "";
     public List<McpSensorSummary> Sensors { get; set; } = new();
 }
 
@@ -235,6 +242,7 @@ public sealed class McpTopApp
     public double Max { get; set; }
     /// <summary>Unix milliseconds of the sample that held Max; null past the lookup cap.</summary>
     public long? MaxAt { get; set; }
+    public string MaxAtLocal { get; set; } = "";
 }
 
 /// <summary>Payload for the get_top_apps MCP tool.</summary>
@@ -245,6 +253,8 @@ public sealed class McpTopAppsResult
     /// <summary>Unix milliseconds of the window actually read.</summary>
     public long From { get; set; }
     public long To { get; set; }
+    public string FromLocal { get; set; } = "";
+    public string ToLocal { get; set; } = "";
     public List<McpTopApp> Apps { get; set; } = new();
 }
 
@@ -267,11 +277,14 @@ public sealed class McpAppHistoryResult
     /// <summary>Unix milliseconds of the window actually read.</summary>
     public long From { get; set; }
     public long To { get; set; }
+    public string FromLocal { get; set; } = "";
+    public string ToLocal { get; set; } = "";
     /// <summary>Seconds each point spans.</summary>
     public int StepSeconds { get; set; }
     /// <summary>Highest raw sample in the window and when it happened.</summary>
     public double? Peak { get; set; }
     public long? PeakAt { get; set; }
+    public string PeakAtLocal { get; set; } = "";
     public List<McpAppHistoryPoint> Points { get; set; } = new();
 }
 
