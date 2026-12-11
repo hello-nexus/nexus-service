@@ -1,0 +1,9 @@
+{
+  "system": [
+    "account", "app", "benchmark", "build", "calendar", "clock", "cooling", "dashboard", "device",
+    "diagnostics", "displays", "frames", "gallery", "hardware", "home-assistant", "lighting",
+    "monitoring", "panel", "profiles", "reminders", "screentime", "settings", "smart-lights",
+    "steam", "tools", "weather"
+  ],
+  "topLevel": ["store"]
+}
