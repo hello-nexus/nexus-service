@@ -101,7 +101,7 @@ public sealed class Slv3ConnectionWorker : BackgroundService
             }
             catch (Exception ex)
             {
-                ServiceLog.Error($"[lianli-wireless] worker error: {ex.Message}");
+                ServiceLog.Error($"[lianli-wireless] worker error: {ex}");
                 await Task.Delay(ConnectPollMs, stoppingToken).ConfigureAwait(false);
             }
         }
