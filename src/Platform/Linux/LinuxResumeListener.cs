@@ -38,6 +38,7 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
     private readonly Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? _np50;
     private readonly Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? _smartHub;
     private readonly Nexus.Service.Lighting.SleepBlackoutCoordinator? _blackout;
+    private readonly Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? _ryujin;
     private readonly LinuxShutdownInhibitor _inhibitor = new();
     private DBusConnection? _dbus;
     private CancellationTokenSource? _cts;
@@ -50,8 +51,9 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
         Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? hydroShift2 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? hydroShift2Curve = null,
         Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Hyte.MiniHub.MiniHubHub? miniHub = null,
         Nexus.Service.Peripherals.Hyte.Np50.Np50Hub? np50 = null, Nexus.Service.Peripherals.Hyte.SmartHub.SmartHubHub? smartHub = null,
-        Nexus.Service.Lighting.SleepBlackoutCoordinator? blackout = null)
+        Nexus.Service.Lighting.SleepBlackoutCoordinator? blackout = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null)
     {
+        _ryujin = ryujin;
         _blackout = blackout;
         AcquireShutdownDelay = _inhibitor.Acquire;
         ReleaseShutdownDelay = _inhibitor.Release;
@@ -161,6 +163,7 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
         catch (Exception ex) { ServiceLog.Warn($"[power-events] Lian Li resume failed: {ex.Message}"); }
         ResumeHydroShift2();
         ResumeSerialHubs();
+        _ryujin?.OnSystemResumed();
     }
 
     internal void ResumeSerialHubs()
@@ -257,6 +260,7 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
                             try { Suspending?.Invoke(); }
                             catch (Exception ex) { Console.Error.WriteLine($"[power-events] suspend subscriber failed: {ex.GetType().Name}"); }
                             _qseries?.OnHostSuspending();
+                            _ryujin?.OnSystemSuspending();
                         }
                         else
                         {

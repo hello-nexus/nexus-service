@@ -448,6 +448,8 @@ public class RyujinWhiteDisplayTests
         Assert.Equal(0, link.Pauses);
         Assert.Equal(new[] { 1, 2, 3 }, progress);
         Assert.Contains(log, l => l.Contains("free space 32320 KB -> 32220 KB"));
+        Assert.Contains(log, l => l.Contains("file end (EC 73 FF) replied at +"));
+        Assert.Contains(log, l => l.Contains("commit event (EE 13 00 FF) seen at +"));
     }
 
     [Fact]
@@ -463,6 +465,8 @@ public class RyujinWhiteDisplayTests
         Assert.False(result.Erased);
         Assert.Equal(new[] { "hid 7101", "hid F1", "hid D0", "hid 7201", "hid 7301", "hid 73FF" }, link.Events);
         Assert.Contains(log, l => l.Contains("EE 13 10 01") && l.Contains("last reports"));
+        Assert.Contains(log, l => l.Contains("last reports") && System.Text.RegularExpressions.Regex.IsMatch(l, @"\+\d+ms <- EE131001"));
+        Assert.Contains(log, l => l.Contains("file end (EC 73 FF) reply="));
     }
 
     [Fact]
@@ -1373,6 +1377,100 @@ public class RyujinWhiteDisplayTests
         {
             hub.Detach();
         }
+    }
+
+    [Fact]
+    public async Task A_cooler_that_stops_answering_with_no_sleep_is_flagged_not_responding()
+    {
+        var fake = ScriptedWhite();
+        var (worker, hub, _, _, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && hub.Firmware.Length > 0, 10000));
+            fake.WriteResult = false;
+            Assert.True(SpinWait.SpinUntil(() => hub.NotResponding, 30000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task A_failure_that_follows_a_system_suspend_ends_the_session_without_the_warning()
+    {
+        var fake = ScriptedWhite();
+        var (worker, hub, _, _, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && hub.Firmware.Length > 0, 10000));
+            // The machine sleeps: the handle goes stale and the next exchange fails.
+            hub.OnSystemSuspending();
+            fake.WriteResult = false;
+            Assert.True(SpinWait.SpinUntil(() => !hub.IsConnected, 10000));
+            Assert.False(hub.NotResponding);
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task An_unanswered_first_read_right_after_a_resume_is_not_flagged_until_the_grace_window_passes()
+    {
+        var fake = new RyujinDeviceFake();
+        long offsetMs = 0;
+        var (worker, hub, _, _, _) = BuildWorker(fake);
+        hub.NowMs = () => Environment.TickCount64 + Interlocked.Read(ref offsetMs);
+        hub.OnSystemResumed();
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Length > 0, 10000));
+            // Session attempts keep failing inside the window without a warning.
+            await Task.Delay(6000);
+            Assert.False(hub.NotResponding);
+            Interlocked.Add(ref offsetMs, RyujinCoolingHub.ResumeGraceMs + 1000);
+            Assert.True(SpinWait.SpinUntil(() => hub.NotResponding, 15000));
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public void The_resume_grace_window_opens_on_a_resume_and_closes_after_its_length()
+    {
+        long now = 1_000_000;
+        var hub = new RyujinCoolingHub { NowMs = () => now };
+        Assert.False(hub.InResumeGrace);
+        Assert.Equal(0, hub.SuspendCount);
+        hub.OnSystemSuspending();
+        Assert.Equal(1, hub.SuspendCount);
+        Assert.False(hub.InResumeGrace);
+        hub.OnSystemResumed();
+        Assert.True(hub.InResumeGrace);
+        now += RyujinCoolingHub.ResumeGraceMs - 1;
+        Assert.True(hub.InResumeGrace);
+        now += 1;
+        Assert.False(hub.InResumeGrace);
+    }
+
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(2, 2, false)]
+    [InlineData(0, 1, true)]
+    [InlineData(2, 5, true)]
+    public void A_session_counts_a_sleep_only_when_a_suspend_began_after_it_started(int atStart, int now, bool slept)
+    {
+        Assert.Equal(slept, RyujinCoolingWorker.SleptSince(atStart, now));
     }
 
     [Fact]
