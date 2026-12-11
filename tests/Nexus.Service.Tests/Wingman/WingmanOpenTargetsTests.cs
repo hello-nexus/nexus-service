@@ -80,6 +80,8 @@ public sealed class WingmanOpenTargetsTests
         Assert.Equal("thermals", Clean("diagnostics", "{\"section\":\"Temps\"}")!["section"]);
         Assert.Equal("privacy", Clean("settings", "{\"section\":\"privacy\"}")!["section"]);
         Assert.Null(Clean("settings", "{\"section\":\"advanced\"}"));
+        Assert.Equal("week", Clean("screentime", "{\"section\":\"Week\"}")!["section"]);
+        Assert.Null(Clean("screentime", "{\"section\":\"year\"}"));
     }
 
     [Fact]

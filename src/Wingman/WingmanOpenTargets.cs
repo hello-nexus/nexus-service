@@ -32,6 +32,11 @@ public static partial class WingmanOpenTargets
         ["storage"] = "storage", ["memory"] = "memory", ["system"] = "system",
     };
 
+    private static readonly Dictionary<string, string> ScreenTimeSections = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["day"] = "day", ["week"] = "week", ["month"] = "month", ["app"] = "app",
+    };
+
     private static readonly Dictionary<string, string> SettingsSections = new(StringComparer.OrdinalIgnoreCase)
     {
         ["general"] = "general", ["appearance"] = "appearance", ["lighting-cooling"] = "lighting-cooling",
@@ -57,7 +62,7 @@ public static partial class WingmanOpenTargets
         ("diagnostics", new[] { Enum("section", DiagnosticsSections, "summary|thermals|storage|memory|system") }),
         ("frames", new[] { Text("game", "gameKey from get_game_sessions") }),
         ("profiles", None),
-        ("screentime", None),
+        ("screentime", new[] { Enum("section", ScreenTimeSections, "day|week|month|app") }),
         ("devices", None),
         ("settings", new[] { Enum("section", SettingsSections, string.Join("|", SettingsSections.Keys)) }),
         ("settings.wingman", None),
