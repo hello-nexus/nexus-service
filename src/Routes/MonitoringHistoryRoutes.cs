@@ -133,6 +133,115 @@ public static class MonitoringHistoryRoutes
         return response;
     }
 
+    /// <summary>The per-app usage history of <paramref name="series"/> over a window (the top apps, or just <paramref name="process"/>), read from the store plus the unflushed tail; the response and how many apps it ranks. The route and the SDK's monitoring.topApps action both run this.</summary>
+    internal static (AppUsageHistoryResponse Response, int AppCount) QueryAppsHistory(
+        long fromSec, long toSec, string series, string? process, int? maxApps, int? maxPoints,
+        IAppUsageHistoryStore appStore, AppSampleBuffer appBuffer, ProcessMonitor processes)
+    {
+        // Absent maxApps: every app up to MaxMaxApps, not a top-N (see its doc).
+        var clampedMaxApps = maxApps is { } requestedMaxApps
+            ? Math.Clamp(requestedMaxApps, MinMaxApps, MaxMaxApps)
+            : MaxMaxApps;
+        var clampedMaxPoints = Math.Clamp(maxPoints ?? MetricsHistory.DefaultMaxAppPoints, MinMaxAppPoints, MaxMaxAppPoints);
+
+        // Buffer read first, matching the sibling /monitoring/history
+        // route: a flush landing between the two reads commits its
+        // samples to the store and then RemoveThroughs them out of
+        // the buffer, so reading the store first can miss those
+        // ticks in both reads. Reading the tail first guarantees
+        // anything a subsequent flush drops from the buffer is
+        // already visible in every store read below; MergeAppTail's
+        // tail-wins-by-ts dedup handles the overlap either way.
+        // Apps.Count > 0 matches what the store persists: a tick's
+        // AppMetricSample only ever produces app_*_seconds rows when
+        // it has apps, so a tail tick with none would stop counting
+        // as sampled the moment it flushed - counting it here too
+        // keeps expectedTicks stable across that boundary.
+        var tailForMetric = appBuffer.SnapshotRange(fromSec, toSec)
+            .Select(t => (t.TsSec, Metric: ResolveTailMetric(t, series)))
+            .Where(t => t.Metric is not null && t.Metric.Apps.Count > 0)
+            .Select(t => (t.TsSec, Metric: t.Metric!))
+            .ToList();
+
+        List<AppWindowStat> topApps;
+        var seriesByApp = new Dictionary<string, IReadOnlyList<AppRawPoint>>(StringComparer.OrdinalIgnoreCase);
+
+        if (!string.IsNullOrWhiteSpace(process))
+        {
+            // The slideout asks for one specific process, which need
+            // not be in the metric's top-N - bypass ranking entirely
+            // and answer only for the requested name. QueryAppSeries
+            // matches case-insensitively but returns no name of its
+            // own, so the response echoes the requested casing
+            // rather than the store's canonical (first-seen) casing;
+            // resolving that would cost a dedicated lookup this path
+            // exists to avoid.
+            var expectedTicks = CountSampledTicks(appStore.QuerySampledTicks(series, fromSec, toSec), tailForMetric);
+            topApps = new List<AppWindowStat>();
+            if (expectedTicks > 0)
+            {
+                var merged = MergeAppTail(appStore.QueryAppSeries(series, process, fromSec, toSec), tailForMetric, process);
+                if (merged.Count > 0)
+                {
+                    var sum = merged.Sum(p => p.Value ?? 0);
+                    var max = merged.Max(p => p.Value ?? double.MinValue);
+                    topApps.Add(new AppWindowStat(process, sum / expectedTicks, max));
+                    seriesByApp[process] = merged;
+                }
+            }
+        }
+        else
+        {
+            // Db-only ranking is a candidate pool (the tail is at most a
+            // few AppSampleIntervalSeconds ticks, negligible against any
+            // window wide enough for the db side to matter); every
+            // candidate's final avg/max/points is recomputed below from
+            // the db+tail merge, so a db-side ranking miss only costs a
+            // wasted series, never a wrong number. One store pass
+            // ranks and counts sampled ticks, a second fetches every
+            // candidate's series, so this scales with the window's day
+            // files, not with maxApps.
+            var window = appStore.QueryWindow(series, fromSec, toSec, clampedMaxApps);
+            var expectedTicks = CountSampledTicks(window.SampledTicks, tailForMetric);
+
+            var candidateNames = new HashSet<string>(window.TopApps.Select(a => a.Name), StringComparer.OrdinalIgnoreCase);
+            foreach (var (_, metric) in tailForMetric)
+            {
+                foreach (var a in metric.Apps)
+                {
+                    candidateNames.Add(a.Name);
+                }
+            }
+
+            var mergedApps = new List<AppWindowStat>();
+            if (expectedTicks > 0)
+            {
+                var dbSeries = appStore.QueryAppSeriesBatch(series, candidateNames, fromSec, toSec);
+                foreach (var name in candidateNames)
+                {
+                    var db = dbSeries.TryGetValue(name, out var s) ? s : Array.Empty<AppRawPoint>();
+                    var merged = MergeAppTail(db, tailForMetric, name);
+                    if (merged.Count == 0)
+                    {
+                        continue;
+                    }
+                    var sum = merged.Sum(p => p.Value ?? 0);
+                    var max = merged.Max(p => p.Value ?? double.MinValue);
+                    mergedApps.Add(new AppWindowStat(name, sum / expectedTicks, max));
+                    seriesByApp[name] = merged;
+                }
+            }
+            topApps = mergedApps.OrderByDescending(a => a.Avg).Take(clampedMaxApps).ToList();
+        }
+
+        var liveStartedAt = ResolveLiveStartedAtByName(processes.GetProcesses());
+
+        return (BuildAppsHistoryResponse(
+            topApps, seriesByApp, liveStartedAt,
+            isGpuMetric: series == "gpu" || series.StartsWith("gpu:", StringComparison.Ordinal),
+            fromSec, toSec, clampedMaxPoints), topApps.Count);
+    }
+
     public static void MapMonitoringHistoryEndpoints(this WebApplication app)
     {
         app.MapGet("/monitoring/history", (
@@ -299,112 +408,11 @@ public static class MonitoringHistoryRoutes
             {
                 var fromSec = from.Value / 1000;
                 var toSec = to.Value / 1000;
-                // Absent maxApps: every app up to MaxMaxApps, not a top-N (see its doc).
-                var clampedMaxApps = maxApps is { } requestedMaxApps
-                    ? Math.Clamp(requestedMaxApps, MinMaxApps, MaxMaxApps)
-                    : MaxMaxApps;
-                var clampedMaxPoints = Math.Clamp(maxPoints ?? MetricsHistory.DefaultMaxAppPoints, MinMaxAppPoints, MaxMaxAppPoints);
-
-                // Buffer read first, matching the sibling /monitoring/history
-                // route: a flush landing between the two reads commits its
-                // samples to the store and then RemoveThroughs them out of
-                // the buffer, so reading the store first can miss those
-                // ticks in both reads. Reading the tail first guarantees
-                // anything a subsequent flush drops from the buffer is
-                // already visible in every store read below; MergeAppTail's
-                // tail-wins-by-ts dedup handles the overlap either way.
-                // Apps.Count > 0 matches what the store persists: a tick's
-                // AppMetricSample only ever produces app_*_seconds rows when
-                // it has apps, so a tail tick with none would stop counting
-                // as sampled the moment it flushed - counting it here too
-                // keeps expectedTicks stable across that boundary.
-                var tailForMetric = appBuffer.SnapshotRange(fromSec, toSec)
-                    .Select(t => (t.TsSec, Metric: ResolveTailMetric(t, series)))
-                    .Where(t => t.Metric is not null && t.Metric.Apps.Count > 0)
-                    .Select(t => (t.TsSec, Metric: t.Metric!))
-                    .ToList();
-
-                List<AppWindowStat> topApps;
-                var seriesByApp = new Dictionary<string, IReadOnlyList<AppRawPoint>>(StringComparer.OrdinalIgnoreCase);
-
-                if (!string.IsNullOrWhiteSpace(process))
-                {
-                    // The slideout asks for one specific process, which need
-                    // not be in the metric's top-N - bypass ranking entirely
-                    // and answer only for the requested name. QueryAppSeries
-                    // matches case-insensitively but returns no name of its
-                    // own, so the response echoes the requested casing
-                    // rather than the store's canonical (first-seen) casing;
-                    // resolving that would cost a dedicated lookup this path
-                    // exists to avoid.
-                    var expectedTicks = CountSampledTicks(appStore.QuerySampledTicks(series, fromSec, toSec), tailForMetric);
-                    topApps = new List<AppWindowStat>();
-                    if (expectedTicks > 0)
-                    {
-                        var merged = MergeAppTail(appStore.QueryAppSeries(series, process, fromSec, toSec), tailForMetric, process);
-                        if (merged.Count > 0)
-                        {
-                            var sum = merged.Sum(p => p.Value ?? 0);
-                            var max = merged.Max(p => p.Value ?? double.MinValue);
-                            topApps.Add(new AppWindowStat(process, sum / expectedTicks, max));
-                            seriesByApp[process] = merged;
-                        }
-                    }
-                }
-                else
-                {
-                    // Db-only ranking is a candidate pool (the tail is at most a
-                    // few AppSampleIntervalSeconds ticks, negligible against any
-                    // window wide enough for the db side to matter); every
-                    // candidate's final avg/max/points is recomputed below from
-                    // the db+tail merge, so a db-side ranking miss only costs a
-                    // wasted series, never a wrong number. One store pass
-                    // ranks and counts sampled ticks, a second fetches every
-                    // candidate's series, so this scales with the window's day
-                    // files, not with maxApps.
-                    var window = appStore.QueryWindow(series, fromSec, toSec, clampedMaxApps);
-                    var expectedTicks = CountSampledTicks(window.SampledTicks, tailForMetric);
-
-                    var candidateNames = new HashSet<string>(window.TopApps.Select(a => a.Name), StringComparer.OrdinalIgnoreCase);
-                    foreach (var (_, metric) in tailForMetric)
-                    {
-                        foreach (var a in metric.Apps)
-                        {
-                            candidateNames.Add(a.Name);
-                        }
-                    }
-
-                    var mergedApps = new List<AppWindowStat>();
-                    if (expectedTicks > 0)
-                    {
-                        var dbSeries = appStore.QueryAppSeriesBatch(series, candidateNames, fromSec, toSec);
-                        foreach (var name in candidateNames)
-                        {
-                            var db = dbSeries.TryGetValue(name, out var s) ? s : Array.Empty<AppRawPoint>();
-                            var merged = MergeAppTail(db, tailForMetric, name);
-                            if (merged.Count == 0)
-                            {
-                                continue;
-                            }
-                            var sum = merged.Sum(p => p.Value ?? 0);
-                            var max = merged.Max(p => p.Value ?? double.MinValue);
-                            mergedApps.Add(new AppWindowStat(name, sum / expectedTicks, max));
-                            seriesByApp[name] = merged;
-                        }
-                    }
-                    topApps = mergedApps.OrderByDescending(a => a.Avg).Take(clampedMaxApps).ToList();
-                }
-
-                var liveStartedAt = ResolveLiveStartedAtByName(processes.GetProcesses());
-
-                var response = BuildAppsHistoryResponse(
-                    topApps, seriesByApp, liveStartedAt,
-                    isGpuMetric: series == "gpu" || series.StartsWith("gpu:", StringComparison.Ordinal),
-                    fromSec, toSec, clampedMaxPoints);
+                var (response, appCount) = QueryAppsHistory(fromSec, toSec, series, process, maxApps, maxPoints, appStore, appBuffer, processes);
 
                 LogTimingThrottled(
                     ref s_lastAppsTimingLogTicks, "monitoring-history-apps",
-                    stopwatch.ElapsedMilliseconds, toSec - fromSec, topApps.Count);
+                    stopwatch.ElapsedMilliseconds, toSec - fromSec, appCount);
                 return Results.Ok(response);
             }
             catch (Exception ex)
@@ -1082,7 +1090,7 @@ public static class MonitoringHistoryRoutes
     internal static MonitoringEventDto ToEventDto(MonitoringEvent e) =>
         new(e.Id, e.TUtcMs, e.Kind, e.Label, e.Detail, e.Custom);
 
-    private static HashSet<string>? ParseSeriesFilter(string? series)
+    internal static HashSet<string>? ParseSeriesFilter(string? series)
     {
         if (string.IsNullOrWhiteSpace(series))
         {

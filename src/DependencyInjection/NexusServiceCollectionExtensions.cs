@@ -2945,6 +2945,7 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.FocusActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.LightingDeviceActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.FpsActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.MonitoringHistoryActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.PanelPageActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.HomeAssistantActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.ObsActions.RegisterAll(registry);
