@@ -766,7 +766,7 @@ public static class TrayIcon
                 }
                 else if (id == IDM_OPEN_DEVICES)
                 {
-                    OpenLocalWindow(servicePort: 0, path: "/system/devices");
+                    OpenLocalWindow(servicePort: 0, path: "/system/hardware");
                 }
                 else if (id == IDM_INSTALL_PROBLEM)
                 {

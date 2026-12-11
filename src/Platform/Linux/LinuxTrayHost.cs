@@ -306,7 +306,7 @@ public sealed class LinuxTrayHost : IDisposable
                 OpenUrl($"{_url}/system/settings");
                 break;
             case MenuDevices:
-                OpenUrl($"{_url}/system/devices");
+                OpenUrl($"{_url}/system/hardware");
                 break;
             case MenuQuit:
                 _onQuit();
