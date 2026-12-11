@@ -55,7 +55,7 @@ public static class PerfOverlayLevels
 /// <summary>The perfOverlay block of GET /overlay/state: everything the overlay compiles its layout from.</summary>
 public sealed class PerfOverlayStateDto
 {
-    public bool Enabled { get; set; }
+    public string Mode { get; set; } = PerfOverlayRules.ModeOff;
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
@@ -103,7 +103,7 @@ public sealed class PerfOverlaySettingsResponse
 {
     public bool Supported { get; set; }
     public bool CaptureExclusionSupported { get; set; }
-    public bool Enabled { get; set; }
+    public string Mode { get; set; } = PerfOverlayRules.ModeOff;
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
     public string Corner { get; set; } = "top-left";
@@ -150,7 +150,7 @@ public sealed class PerfOverlayPresetDto
 /// <summary>POST /perf-overlay: only the fields present change. Order of effect: preset, scalars, items. Look fields are stored into the selected preset.</summary>
 public sealed class PerfOverlaySettingsPatch
 {
-    public bool? Enabled { get; set; }
+    public string? Mode { get; set; }
     public string? DisplayId { get; set; }
     public bool? HideFromCapture { get; set; }
     public string? Corner { get; set; }

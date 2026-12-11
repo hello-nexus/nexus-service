@@ -575,13 +575,25 @@ public sealed class DeckActionExecutorTests : IDisposable
     }
 
     [Fact]
-    public async Task Nexus_PerfOverlayToggle_FlipsTheSettingsSwitch()
+    public async Task Nexus_PerfOverlayToggle_FlipsBetweenOffAndLastNonOffMode()
     {
         var toggle = new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "perfOverlayToggle" } };
         await Run(toggle);
-        Assert.True(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways, _store.Load().PerfOverlay.Mode);
         await Run(toggle);
-        Assert.False(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff, _store.Load().PerfOverlay.Mode);
+
+        // Selecting games mode is remembered across toggle off and back on.
+        Assert.True(Nexus.Service.Routes.PerfOverlayRoutes.ApplyPatch(_store, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames }));
+        await Run(toggle);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff, _store.Load().PerfOverlay.Mode);
+        await Run(toggle);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames, _store.Load().PerfOverlay.Mode);
+
+        // Turning off via settings still remembers games mode for the next toggle.
+        Assert.True(Nexus.Service.Routes.PerfOverlayRoutes.ApplyPatch(_store, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff }));
+        await Run(toggle);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames, _store.Load().PerfOverlay.Mode);
     }
 
     [Fact]
@@ -589,7 +601,7 @@ public sealed class DeckActionExecutorTests : IDisposable
     {
         var next = new DeckAction { Type = "nexus", NexusAction = new DeckNexusAction { Op = "perfOverlayNextPreset" } };
         await Run(next);
-        Assert.True(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways, _store.Load().PerfOverlay.Mode);
         Assert.Equal("standard", _store.Load().PerfOverlay.Preset);
 
         await Run(next);
@@ -607,16 +619,28 @@ public sealed class DeckActionExecutorTests : IDisposable
     }
 
     [Fact]
-    public async Task The_performance_overlay_hotkey_flips_the_persisted_setting()
+    public async Task The_performance_overlay_hotkey_flips_the_persisted_setting_and_remembers_last_mode()
     {
         var hotkeys = new Nexus.Service.Hotkeys.HotkeyService(_store, new Nexus.Service.Tests.Hotkeys.FakeHotkeyRegistrar(), _executor, _hub, macos: false, windows: true);
         hotkeys.SeedDefaults();
         await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
         _store.FlushNow();
         using (var reread = new JsonConfigStore(_store.SettingsPath))
-            Assert.True(reread.Load().PerfOverlay.Enabled);
+            Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways, reread.Load().PerfOverlay.Mode);
         await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
-        Assert.False(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff, _store.Load().PerfOverlay.Mode);
+
+        // Remember games mode across a persisted round trip.
+        Assert.True(Nexus.Service.Routes.PerfOverlayRoutes.ApplyPatch(_store, new Nexus.Service.Models.PerfOverlay.PerfOverlaySettingsPatch { Mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames }));
+        await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
+        _store.FlushNow();
+        using (var rereadOff = new JsonConfigStore(_store.SettingsPath))
+        {
+            Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff, rereadOff.Load().PerfOverlay.Mode);
+            Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames, rereadOff.Load().PerfOverlay.LastOnMode);
+        }
+        await hotkeys.FireAsync(Nexus.Service.Hotkeys.HotkeyDefaults.PerfOverlayToggle);
+        Assert.Equal(Nexus.Service.PerfOverlay.PerfOverlayRules.ModeGames, _store.Load().PerfOverlay.Mode);
     }
 
     [Fact]

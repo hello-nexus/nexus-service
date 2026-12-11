@@ -61,7 +61,7 @@ public class PerfOverlayFeedTests
 
     private static void Show(Store store, params string[] specs) => store.Update(s =>
     {
-        s.PerfOverlay.Enabled = true;
+        s.PerfOverlay.Mode = PerfOverlayRules.ModeAlways;
         s.PerfOverlay.Items = specs.Select(spec =>
         {
             var parts = spec.Split(':');
@@ -174,7 +174,7 @@ public class PerfOverlayFeedTests
         Assert.Contains("\"cursor\":99", json);
         Assert.Contains("\"ms\":[16.6,16.7]", json);
 
-        store.Update(s => s.PerfOverlay.Enabled = false);
+        store.Update(s => s.PerfOverlay.Mode = PerfOverlayRules.ModeOff);
         Assert.Empty(feed.ReadFrames(5).Ms);
     }
 
@@ -199,8 +199,41 @@ public class PerfOverlayFeedTests
         Show(store, "fps");
         feed.Read();
         Assert.True(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
-        store.Update(s => s.PerfOverlay.Enabled = false);
+        store.Update(s => s.PerfOverlay.Mode = PerfOverlayRules.ModeOff);
         Assert.False(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
+    }
+
+    [Fact]
+    public void Games_mode_demands_fps_even_without_fps_items()
+    {
+        var (feed, fps, store, _) = Build();
+        store.Update(s =>
+        {
+            s.PerfOverlay.Mode = PerfOverlayRules.ModeGames;
+            s.PerfOverlay.Items = new List<PerfOverlayItem> { new() { Id = "cpu.load", Label = "CPU", Metric = "cpu.load", Show = "number" } };
+        });
+        feed.Read();
+        Assert.True(fps.Demand[PerfOverlayFeed.FpsDemandSource]);
+    }
+
+    [Fact]
+    public void Editing_lease_reads_items_even_when_mode_is_off()
+    {
+        var sensors = new StubSensorProvider();
+        var fps = new FakeFps();
+        var store = new Store();
+        var editing = new PerfOverlayEditing();
+        var feed = new PerfOverlayFeed(sensors, fps, store, editing: editing);
+        store.Update(s =>
+        {
+            s.PerfOverlay.Mode = PerfOverlayRules.ModeOff;
+            s.PerfOverlay.Items = new List<PerfOverlayItem> { new() { Id = "cpu.load", Label = "CPU", Metric = "cpu.load", Show = "number" } };
+        });
+        Assert.Empty(feed.Read().Items);
+        editing.Set(true, "c1");
+        Assert.Single(feed.Read().Items);
+        editing.Set(false, "c1");
+        Assert.Empty(feed.Read().Items);
     }
 
     [Fact]
@@ -221,7 +254,7 @@ public class PerfOverlayFeedTests
 
     private static void ShowItems(Store store, params PerfOverlayItem[] items) => store.Update(s =>
     {
-        s.PerfOverlay.Enabled = true;
+        s.PerfOverlay.Mode = PerfOverlayRules.ModeAlways;
         s.PerfOverlay.Items = items.ToList();
     });
 
@@ -304,7 +337,7 @@ public class PerfOverlayFeedTests
         var sensors = new StubSensorProvider();
         var store = new CountingStore();
         var feed = new PerfOverlayFeed(sensors, new FakeFps(), store);
-        store.Update(s => { s.PerfOverlay.Enabled = true; s.PerfOverlay.Items = new List<PerfOverlayItem> { new() { Id = "a", Label = "CPU", Metric = "cpu.load", Show = "number" } }; });
+        store.Update(s => { s.PerfOverlay.Mode = PerfOverlayRules.ModeAlways; s.PerfOverlay.Items = new List<PerfOverlayItem> { new() { Id = "a", Label = "CPU", Metric = "cpu.load", Show = "number" } }; });
         feed.Read();
         var loads = store.Loads;
         for (var i = 0; i < 6; i++) Assert.Single(feed.Read().Items);

@@ -12,7 +12,7 @@ namespace Nexus.Service.Helper.Domains;
 // overlay switch changes, so the tray item's checkmark follows it without polling.
 public sealed class PerfOverlayStatePayload
 {
-    public bool Enabled { get; set; }
+    public string Mode { get; set; } = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff;
 }
 
 // Payload for perfoverlay.toggle. Helper-to-service when the user picks the tray item.
@@ -26,7 +26,7 @@ public static class PerfOverlayCommands
     public const string StateType = "perfoverlay.state";
     public const string ToggleType = "perfoverlay.toggle";
 
-    public static Task PushStateAsync(HelperRegistry registry, bool enabled, CancellationToken ct = default)
+    public static Task PushStateAsync(HelperRegistry registry, string mode, CancellationToken ct = default)
     {
         var conn = registry.GetAny();
         if (conn is null)
@@ -35,7 +35,7 @@ public static class PerfOverlayCommands
         }
         return conn.SendAsync(
             type: StateType,
-            payload: new PerfOverlayStatePayload { Enabled = enabled },
+            payload: new PerfOverlayStatePayload { Mode = mode },
             payloadType: AppJsonContext.Default.PerfOverlayStatePayload,
             ct: ct);
     }
@@ -44,9 +44,9 @@ public static class PerfOverlayCommands
 [SupportedOSPlatform("windows")]
 public sealed class PerfOverlayStateHandler
 {
-    private readonly Action<bool> _onState;
+    private readonly Action<string> _onState;
 
-    public PerfOverlayStateHandler(Action<bool> onState)
+    public PerfOverlayStateHandler(Action<string> onState)
     {
         _onState = onState;
     }
@@ -62,7 +62,7 @@ public sealed class PerfOverlayStateHandler
             var p = JsonSerializer.Deserialize(env.Payload.Value, AppJsonContext.Default.PerfOverlayStatePayload);
             if (p is not null)
             {
-                _onState(p.Enabled);
+                _onState(p.Mode);
             }
             return Task.FromResult(env.Ok());
         });

@@ -17,9 +17,38 @@ public static partial class PerfOverlayRules
     public const int MaxPresetNameLength = 40;
     public const int MaxPresetIdLength = 64;
 
+    public const string ModeOff = "off";
+    public const string ModeAlways = "always";
+    public const string ModeGames = "games";
+
+    public static readonly string[] Modes = { ModeOff, ModeAlways, ModeGames };
     public static readonly string[] Corners = { "top-left", "top-center", "top-right", "bottom-left", "bottom-center", "bottom-right" };
     public static readonly string[] Layouts = { "stacked", "strip" };
     public static readonly string[] GraphSizes = { "small", "medium", "large" };
+
+    public static string NormalizedMode(string? mode) => mode is ModeAlways or ModeGames ? mode : ModeOff;
+
+    public static string NormalizedLastOnMode(string? mode) => mode == ModeGames ? ModeGames : ModeAlways;
+
+    public static bool IsActive(string? mode) => mode is ModeAlways or ModeGames;
+
+    public static bool IsActive(PerfOverlaySettings? s) => s is not null && IsActive(s.Mode);
+
+    /// <summary>Toggles between off and the last non-off mode (defaulting to always on).</summary>
+    public static PerfOverlaySettings Toggle(PerfOverlaySettings? current)
+    {
+        var s = Normalized(current);
+        if (IsActive(s.Mode))
+        {
+            s.LastOnMode = s.Mode;
+            s.Mode = ModeOff;
+        }
+        else
+        {
+            s.Mode = NormalizedLastOnMode(s.LastOnMode);
+        }
+        return s;
+    }
 
     [GeneratedRegex("^#[0-9A-Fa-f]{6}$")]
     private static partial Regex HexColor();
@@ -40,9 +69,12 @@ public static partial class PerfOverlayRules
             look = NormalizedLook(PresetLook(preset, overrides, saved));
         }
         StoreIntoPreset(preset, look, overrides, saved);
+        var mode = NormalizedMode(s.Mode);
+        var lastOnMode = IsActive(mode) ? mode : NormalizedLastOnMode(s.LastOnMode);
         return new PerfOverlaySettings
         {
-            Enabled = s.Enabled,
+            Mode = mode,
+            LastOnMode = lastOnMode,
             DisplayId = (s.DisplayId ?? "").Length <= MaxDisplayIdLength ? s.DisplayId ?? "" : "",
             HideFromCapture = s.HideFromCapture,
             Corner = Array.IndexOf(Corners, s.Corner) >= 0 ? s.Corner : Corners[0],

@@ -28,9 +28,9 @@ public sealed class PerfOverlayPresetRoutesTests : IDisposable
     {
         Assert.False(_store.TryUpdate(_ => false));
         Assert.Equal(0, _changes);
-        Assert.True(_store.TryUpdate(s => { s.PerfOverlay.Enabled = true; return true; }));
+        Assert.True(_store.TryUpdate(s => { s.PerfOverlay.Mode = PerfOverlayRules.ModeAlways; return true; }));
         Assert.Equal(1, _changes);
-        Assert.True(_store.Load().PerfOverlay.Enabled);
+        Assert.Equal(PerfOverlayRules.ModeAlways, _store.Load().PerfOverlay.Mode);
     }
 
     [Fact]

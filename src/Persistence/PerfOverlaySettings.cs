@@ -7,12 +7,38 @@ namespace Nexus.Service.Persistence;
 /// Choice fields are strings, normalized on every read by <see cref="Nexus.Service.PerfOverlay.PerfOverlayRules"/>, so a value
 /// written by a newer build can never fail the all-or-nothing settings load.
 /// </summary>
-public sealed class PerfOverlaySettings
+public sealed class PerfOverlaySettings : System.Text.Json.Serialization.IJsonOnDeserialized
 {
     [System.Text.Json.Serialization.JsonExtensionData]
     public System.Collections.Generic.Dictionary<string, System.Text.Json.JsonElement>? ExtensionData { get; set; }
 
-    public bool Enabled { get; set; }
+    private string _mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeOff;
+    private bool _modeSet;
+
+    /// <summary>"off" | "always" | "games".</summary>
+    public string Mode
+    {
+        get => _mode;
+        set
+        {
+            _mode = value;
+            _modeSet = true;
+        }
+    }
+
+    /// <summary>Last non-off mode ("always" | "games"), restored by the toggle hotkey, Deck and tray.</summary>
+    public string LastOnMode { get; set; } = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways;
+
+    void System.Text.Json.Serialization.IJsonOnDeserialized.OnDeserialized()
+    {
+        if (!_modeSet && ExtensionData is not null
+            && ExtensionData.TryGetValue("enabled", out var legacy)
+            && legacy.ValueKind == System.Text.Json.JsonValueKind.True)
+        {
+            _mode = Nexus.Service.PerfOverlay.PerfOverlayRules.ModeAlways;
+        }
+        UnknownFields.Drop(ExtensionData, "enabled");
+    }
     /// <summary>Stable display id; empty follows the game's display, else the primary.</summary>
     public string DisplayId { get; set; } = "";
     public bool HideFromCapture { get; set; }
