@@ -7,10 +7,19 @@ public class OpenAppRouteTests
 {
     [Theory]
     [InlineData("/system/monitoring")]
-    [InlineData("/system/devices/abc-1_2")]
+    [InlineData("/system/device/abc-1_2")]
     [InlineData("/system/cooling?tab=fans")]
     public void Accepts_in_app_system_paths(string route)
         => Assert.Equal(route, OpenAppRoute.Normalize(route));
+
+    [Theory]
+    [InlineData("/system/devices", "/system/hardware")]
+    [InlineData("/system/devices/displays", "/system/hardware/displays")]
+    [InlineData("/system/devices?tab=x", "/system/hardware?tab=x")]
+    [InlineData("/system/devices-extra", "/system/devices-extra")]
+    [InlineData("/system/Devices/displays", "/system/hardware/displays")]
+    public void Moves_a_saved_devices_page_route_to_its_new_path(string saved, string expected)
+        => Assert.Equal(expected, OpenAppRoute.Normalize(saved));
 
     [Theory]
     [InlineData(null)]

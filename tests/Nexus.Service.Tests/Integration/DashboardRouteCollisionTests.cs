@@ -5,12 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Nexus.Service.Tests.Integration;
 
-/// <summary>
-/// A window opened or reloaded on a dashboard page loads it without a token, so an API GET on the
-/// same path answers 401 instead of the page. Covers /system/&lt;page&gt;/** and the top-level pages in
-/// data/dashboard-routes.json, a copy of nexus-web's src/app/dashboardRoutes.json
-/// (npm run export:dashboard-routes); legacy flat aliases (/devices, /displays) are not pages.
-/// </summary>
+/// <summary>A dashboard page loads without a token, so an API GET on the same path answers 401 instead of the page.</summary>
 public sealed class DashboardRouteCollisionTests : IClassFixture<NexusAppFactory>
 {
     private readonly NexusAppFactory _factory;
@@ -20,7 +15,9 @@ public sealed class DashboardRouteCollisionTests : IClassFixture<NexusAppFactory
     [Fact]
     public void No_api_get_shares_a_path_with_a_dashboard_page()
     {
-        using var doc = JsonDocument.Parse(File.ReadAllText(Path.Combine(RepoRoot(), "data", "dashboard-routes.json")));
+        var routesFile = DashboardRoutesFile();
+        Assert.True(routesFile is not null, "nexus-web src/app/dashboardRoutes.json not found; set NEXUS_WEB_DIR to a nexus-web checkout.");
+        using var doc = JsonDocument.Parse(File.ReadAllText(routesFile));
         var system = doc.RootElement.GetProperty("system").EnumerateArray().Select(e => e.GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var topLevel = doc.RootElement.GetProperty("topLevel").EnumerateArray().Select(e => e.GetString()!).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.NotEmpty(system);
@@ -56,6 +53,21 @@ public sealed class DashboardRouteCollisionTests : IClassFixture<NexusAppFactory
 
     private static string? Literal(RoutePattern pattern, int index) =>
         pattern.PathSegments[index].Parts is [RoutePatternLiteralPart literal] ? literal.Content : null;
+
+    // NEXUS_WEB_DIR, else the nearest ancestor's nexus-web: the sibling submodule, or the primary checkout's from a worktree.
+    private static string? DashboardRoutesFile()
+    {
+        var relative = Path.Combine("src", "app", "dashboardRoutes.json");
+        if (Environment.GetEnvironmentVariable("NEXUS_WEB_DIR") is { Length: > 0 } env)
+            return File.Exists(Path.Combine(env, relative)) ? Path.Combine(env, relative) : null;
+        for (var dir = new DirectoryInfo(RepoRoot()).Parent; dir is not null; dir = dir.Parent)
+        {
+            var candidate = Path.Combine(dir.FullName, "nexus-web", relative);
+            if (File.Exists(candidate))
+                return candidate;
+        }
+        return null;
+    }
 
     private static string RepoRoot()
     {
