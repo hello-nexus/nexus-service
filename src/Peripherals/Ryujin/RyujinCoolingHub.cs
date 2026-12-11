@@ -41,6 +41,7 @@ public sealed class RyujinCoolingHub : IDisposable
     private volatile bool _connected;
     private volatile RyujinSnapshot _snapshot = RyujinSnapshot.Empty;
     private long _statusAtMs;
+    private int _statusReplies;
     private int? _wantPump;
     private int? _wantFan;
     private string? _wantReason;
@@ -140,6 +141,18 @@ public sealed class RyujinCoolingHub : IDisposable
             lock (_stateLock)
             {
                 return _device;
+            }
+        }
+    }
+
+    /// <summary>Counts parsed status replies; a poll got an answer only if this moved across it, whatever the age of an earlier reply.</summary>
+    public int StatusReplyCount
+    {
+        get
+        {
+            lock (_stateLock)
+            {
+                return _statusReplies;
             }
         }
     }
@@ -560,6 +573,7 @@ public sealed class RyujinCoolingHub : IDisposable
                 {
                     _snapshot = _snapshot with { LiquidTempC = temp, PumpRpm = pump, FanRpm = fan, StatusFresh = true };
                     _statusAtMs = NowMs();
+                    _statusReplies++;
                     first = !_statusSeen;
                     _statusSeen = true;
                 }
