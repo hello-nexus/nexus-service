@@ -43,11 +43,6 @@ public static partial class WingmanOpenTargets
         ["monitoring"] = "monitoring", ["hotkeys"] = "hotkeys", ["privacy"] = "privacy", ["wingman"] = "wingman",
     };
 
-    private static readonly Dictionary<string, string> ScreentimeSections = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["day"] = "day", ["week"] = "week", ["month"] = "month", ["app"] = "app",
-    };
-
     private static readonly Rule[] None = Array.Empty<Rule>();
 
     // Insertion order is the order the system prompt lists the places in.
