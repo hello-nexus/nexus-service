@@ -272,6 +272,20 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     }
 
     [Fact]
+    public void Patch_FitToSpace_IsOffUntilSetAndSurvivesOmission()
+    {
+        var record = _registry.Allocate(null, Caps(PanelSurfaces.LcdRound));
+        Assert.Null(record.FitToSpace);
+
+        _registry.Patch(record.Id, new PanelDevicePatch { FitToSpace = true });
+        var renamed = _registry.Patch(record.Id, new PanelDevicePatch { DisplayName = "Renamed" });
+
+        Assert.True(renamed!.FitToSpace);
+        Assert.True(_registry.Get(record.Id)!.FitToSpace);
+        Assert.False(_registry.Patch(record.Id, new PanelDevicePatch { FitToSpace = false })!.FitToSpace);
+    }
+
+    [Fact]
     public void Patch_OmittedWidgetPadding_DoesNotClobberStoredValue()
     {
         var record = _registry.Allocate(null, Caps(PanelSurfaces.Phone));
