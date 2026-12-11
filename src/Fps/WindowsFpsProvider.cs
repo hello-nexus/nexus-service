@@ -434,6 +434,32 @@ public sealed class WindowsFpsProvider : IFpsProvider
         }
     }
 
+    public bool TryReadFrameStats(TimeSpan window, out FrameStats? stats)
+    {
+        stats = null;
+        var stamps = System.Buffers.ArrayPool<long>.Shared.Rent(PresentTimeline.DefaultCapacity);
+        try
+        {
+            int count;
+            lock (_gate)
+            {
+                var isFresh = _cts is not null && _hasValue
+                    && (Now() - _lastPresentUtc).TotalMilliseconds <= StaleFrameMs;
+                if (!isFresh)
+                    return false;
+                count = _timeline.CopyWindow(window.Ticks, stamps, withAnchor: true);
+            }
+            if (FramePacingMath.FrameTimes(new ReadOnlySpan<long>(stamps, 0, count)) is not { } t)
+                return false;
+            stats = new FrameStats { AvgMs = t.AvgMs, MaxMs = t.MaxMs };
+            return true;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<long>.Shared.Return(stamps);
+        }
+    }
+
     public bool TryReadFramesSince(long cursor, TimeSpan maxAge, out LiveFrames? frames)
     {
         frames = null;

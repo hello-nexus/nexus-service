@@ -2745,6 +2745,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<IPawnIoSystem, WindowsPawnIoSystem>();
         services.AddSingleton<PawnIoGate>();
 
+        services.AddSingleton<Nexus.Service.Platform.IShellLauncher>(Nexus.Service.Platform.ShellLauncher.Default);
         // Extracted body of SystemRoutes.cs so the Stream Deck executor can
         // drive the same OS-level actions headless (no loopback HTTP call).
         services.AddSingleton<Nexus.Service.Actions.SystemActions>();
@@ -3048,7 +3049,8 @@ public static class NexusServiceCollectionExtensions
                 return streams.GetAssignments().Assignments.Count > 0 || streams.MonitorProjectedPanelId() is not null;
             },
             () => sp.GetRequiredService<Nexus.Service.Panel.DisplayIdentifyService>().IsActive,
-            settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings)));
+            settings => sp.GetRequiredService<Nexus.Service.Panel.DesktopWidgetsMigration>().HostCanAdvance(settings),
+            sp.GetRequiredService<Nexus.Service.Profiles.Sessions.IActiveSessionUserSource>()));
         services.AddSingleton<Nexus.Service.PerfOverlay.PerfOverlayEditing>();
         services.AddSingleton(sp => new Nexus.Service.PerfOverlay.PerfOverlayFeed(
             sp.GetRequiredService<Nexus.Service.Sensors.ISensorProvider>(),

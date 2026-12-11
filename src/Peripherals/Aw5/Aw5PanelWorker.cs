@@ -17,13 +17,14 @@ namespace Nexus.Service.Peripherals.Aw5;
 /// <summary>
 /// Drives every AW5 pump display from live sensors, replacing the per-ODM vendor
 /// driver .exe. Ticks at the Levelplay cycle rate, which that panel needs as a
-/// keep-alive: it reverts to its own standalone reading a few seconds after frames
-/// stop. CoolerMaster holds its last frame for about 30s and is written on the same
+/// keep-alive: once writes stop, its display turns off a moment later (per the
+/// vendor app). CoolerMaster holds its last frame for about 30s and is written on the same
 /// tick, well inside its own tolerance (its vendor sends every ~2.4s; any rate works).
 ///
 /// Gated by Nexus Control on the aw5 handler, which is variant-agnostic: one toggle
-/// covers both models. Gated off, Levelplay fades to standalone on its own and
-/// CoolerMaster is blanked outright, since it would otherwise hold a stale reading.
+/// covers both models. Gated off, nothing is written to a Levelplay at all; per the
+/// vendor app, its display turns off a moment after writes stop. CoolerMaster is
+/// blanked once on the off edge, since it would otherwise hold a stale reading.
 ///
 /// Frames stop across the whole suspend/resume pair. A Levelplay SET_REPORT landing
 /// while the host tears the USB stack down wedges the panel's control pipe: every
@@ -66,6 +67,9 @@ public sealed class Aw5PanelWorker : BackgroundService
     private readonly Aw5SensorReader _reader;
     private readonly DeviceControlGate _gate;
     private bool _wasGatedOn;
+
+    /// <summary>Set when the off edge found a Levelplay, so the on edge logs the matching resume line.</summary>
+    private bool _levelplayGatedOff;
     private int _loggedPanels = -1;
     private IReadOnlyList<Aw5PanelTarget> _panels = Array.Empty<Aw5PanelTarget>();
     private int _ticksSinceDiscover = int.MaxValue;
@@ -214,13 +218,24 @@ public sealed class Aw5PanelWorker : BackgroundService
                 // A suspend/resume forgets the panels, so an off-edge landing inside
                 // that window has nothing to blank; rescan rather than leave the
                 // CoolerMaster holding a stale reading.
-                foreach (var p in _panels.Count > 0 ? _panels : _hub.Discover()) _hub.Blank(p);
+                var present = _panels.Count > 0 ? _panels : _hub.Discover();
+                foreach (var p in present) _hub.Blank(p);
+                if (present.Any(p => p.Variant == Aw5Variant.Levelplay))
+                {
+                    _levelplayGatedOff = true;
+                    ServiceLog.Info("[aw5] levelplay gated off, writes stopped");
+                }
                 ForgetPanels();
                 _wasGatedOn = false;
             }
             return;
         }
         _wasGatedOn = true;
+        if (_levelplayGatedOff)
+        {
+            _levelplayGatedOff = false;
+            ServiceLog.Info("[aw5] levelplay gated on, frames resumed");
+        }
 
         // Tested before the increment: pre-incrementing the int.MaxValue seed
         // overflows to int.MinValue and the scan never runs at all.

@@ -124,7 +124,7 @@ public sealed class ObsProvider : IObsProvider, IDisposable
             }
             if (OperatingSystem.IsMacOS())
             {
-                Process.Start(new ProcessStartInfo("open")
+                Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("open")
                 {
                     UseShellExecute = false,
                     ArgumentList = { "-a", "OBS" },
@@ -132,7 +132,7 @@ public sealed class ObsProvider : IObsProvider, IDisposable
                 return ApiResponse.Ok("launched");
             }
 
-            Process.Start(new ProcessStartInfo("obs")
+            Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("obs")
             {
                 UseShellExecute = true,
             });
@@ -159,7 +159,7 @@ public sealed class ObsProvider : IObsProvider, IDisposable
                 continue;
             }
 
-            Process.Start(new ProcessStartInfo(path)
+            Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo(path)
             {
                 WorkingDirectory = Path.GetDirectoryName(path),
                 UseShellExecute = true,
@@ -167,7 +167,7 @@ public sealed class ObsProvider : IObsProvider, IDisposable
             return ApiResponse.Ok("launched");
         }
 
-        Process.Start(new ProcessStartInfo("obs64.exe")
+        Nexus.Service.Platform.ShellLauncher.Default.Start(new ProcessStartInfo("obs64.exe")
         {
             UseShellExecute = true,
         });

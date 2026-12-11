@@ -280,6 +280,45 @@ public class OverlaySupervisorTests
         Assert.Equal(0, host.StartCalls);
     }
 
+    [Fact]
+    public void A_console_user_change_clears_the_backoff_so_the_next_user_starts_at_once()
+    {
+        var host = new FakeHost();
+        var store = new InMemoryConfigStore();
+        var source = new Profiles.Sessions.FakeSessionSource();
+        var sup = new OverlaySupervisor(host, store, () => true, () => false, consoleUserChanged: source);
+
+        sup.Reconcile(T0);
+        host.Running = false;
+        sup.Reconcile(T0.AddSeconds(6));
+        host.Running = false;
+        Assert.Equal(2, host.StartCalls);
+
+        // Two failed starts have doubled the backoff, so this retry is still held back.
+        sup.Reconcile(T0.AddSeconds(13));
+        Assert.Equal(2, host.StartCalls);
+
+        source.SignIn(Profiles.Sessions.FakeSessionSource.Std());
+        sup.Reconcile(T0.AddSeconds(14));
+        Assert.Equal(3, host.StartCalls);
+    }
+
+    [Fact]
+    public void A_reset_during_start_wins_over_the_doubling()
+    {
+        var host = new FakeHost();
+        var source = new Profiles.Sessions.FakeSessionSource();
+        var sup = new OverlaySupervisor(host, new InMemoryConfigStore(), () => true, () => false, consoleUserChanged: source);
+        host.OnStart = () => source.SignIn(Profiles.Sessions.FakeSessionSource.Std());
+
+        sup.Reconcile(T0);
+        host.OnStart = null;
+        host.Running = false;
+        sup.Reconcile(T0.AddSeconds(1));
+
+        Assert.Equal(2, host.StartCalls);
+    }
+
     private sealed class FakeHost : IOverlayHost
     {
         public bool Running;
@@ -288,8 +327,9 @@ public class OverlaySupervisorTests
         public bool Spawning;
         public bool IsSpawning => Spawning;
         public int StartCalls;
+        public Action? OnStart;
         public bool IsRunning => Running;
-        public bool Start() { StartCalls++; if (StartSucceeds && !StartLeavesNothingRunning) Running = true; return StartSucceeds; }
+        public bool Start() { StartCalls++; OnStart?.Invoke(); if (StartSucceeds && !StartLeavesNothingRunning) Running = true; return StartSucceeds; }
         public void Stop() { Running = false; }
         public void NotifyDisplayAssignmentsChanged() { }
     }

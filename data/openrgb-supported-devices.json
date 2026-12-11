@@ -1,5 +1,5 @@
 {
-  "count": 2053,
+  "count": 2089,
   "devices": [
     {
       "name": "Bloody B820R",
@@ -147,6 +147,14 @@
     },
     {
       "name": "ASRock Radeon RX 7900 XTX Taichi 24GB OC",
+      "vid": null,
+      "pid": null,
+      "controller": "ASRockSMBusController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
+      "name": "ASRock Radeon RX 7900 XTX Taichi White 24GB OC",
       "vid": null,
       "pid": null,
       "controller": "ASRockSMBusController",
@@ -650,6 +658,14 @@
       "type": "gpu"
     },
     {
+      "name": "ASUS ROG STRIX GeForce RTX 2070 Gaming",
+      "vid": null,
+      "pid": null,
+      "controller": "AsusAuraGPUController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
       "name": "ASUS ROG STRIX GeForce RTX 2070 Gaming OC",
       "vid": null,
       "pid": null,
@@ -675,6 +691,14 @@
     },
     {
       "name": "ASUS ROG STRIX GeForce RTX 2070 SUPER Gaming OC",
+      "vid": null,
+      "pid": null,
+      "controller": "AsusAuraGPUController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
+      "name": "ASUS ROG STRIX GeForce RTX 2080 A8G Gaming",
       "vid": null,
       "pid": null,
       "controller": "AsusAuraGPUController",
@@ -1994,6 +2018,14 @@
       "type": "ledstrip"
     },
     {
+      "name": "Colorful GeForce RTX 4070 Ti SUPER NB EX",
+      "vid": null,
+      "pid": null,
+      "controller": "ColorfulGPUController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
       "name": "iGame GeForce RTX 3060 Advanced OC 12G L-V",
       "vid": null,
       "pid": null,
@@ -2083,6 +2115,14 @@
     },
     {
       "name": "iGame GeForce RTX 3080 Ultra W OC 10G LHR-V",
+      "vid": null,
+      "pid": null,
+      "controller": "ColorfulGPUController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
+      "name": "iGame GeForce RTX 4060 Ti Advanced OC 16G",
       "vid": null,
       "pid": null,
       "controller": "ColorfulGPUController",
@@ -2258,6 +2298,14 @@
       "type": "ledstrip"
     },
     {
+      "name": "Cooler Master CK351",
+      "vid": "0x2516",
+      "pid": "0x014F",
+      "controller": "CoolerMasterController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "Cooler Master CK530",
       "vid": "0x2516",
       "pid": "0x009F",
@@ -2290,6 +2338,38 @@
       "type": "keyboard"
     },
     {
+      "name": "Cooler Master CK721",
+      "vid": "0x2516",
+      "pid": "0x016D",
+      "controller": "CoolerMasterController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Cooler Master CK721",
+      "vid": "0x2516",
+      "pid": "0x0183",
+      "controller": "CoolerMasterController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Cooler Master CK721 LINE",
+      "vid": "0x2516",
+      "pid": "0x01EE",
+      "controller": "CoolerMasterController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Cooler Master CK721 LINE",
+      "vid": "0x2516",
+      "pid": "0x01F2",
+      "controller": "CoolerMasterController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "Cooler Master GD160 ARGB Gaming Desk",
       "vid": "0x2516",
       "pid": "0x01A9",
@@ -2312,6 +2392,22 @@
       "controller": "CoolerMasterController",
       "kind": "hid",
       "type": "monitor"
+    },
+    {
+      "name": "Cooler Master MK721",
+      "vid": "0x2516",
+      "pid": "0x016F",
+      "controller": "CoolerMasterController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Cooler Master MK721",
+      "vid": "0x2516",
+      "pid": "0x01C3",
+      "controller": "CoolerMasterController",
+      "kind": "hid",
+      "type": "keyboard"
     },
     {
       "name": "Cooler Master MK730",
@@ -3234,6 +3330,22 @@
       "type": "keyboard"
     },
     {
+      "name": "Corsair K70 PRO MINI WIRELESS Black",
+      "vid": "0x1B1C",
+      "pid": "0x1BB6",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "Corsair K70 PRO MINI WIRELESS White",
+      "vid": "0x1B1C",
+      "pid": "0x1BD3",
+      "controller": "CorsairPeripheralV2Controller",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "Corsair K70 RGB PRO",
       "vid": "0x1B1C",
       "pid": "0x1BC4",
@@ -3826,6 +3938,14 @@
       "type": "keyboard"
     },
     {
+      "name": "Ducky One Series RGB",
+      "vid": "0x04D9",
+      "pid": "0x0245",
+      "controller": "DuckyKeyboardController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "Ducky Shine 7/Ducky One 2 RGB",
       "vid": "0x04D9",
       "pid": "0x0348",
@@ -3907,6 +4027,14 @@
     },
     {
       "name": "ASUS KO GeForce RTX 3070 V2 Gaming OC",
+      "vid": null,
+      "pid": null,
+      "controller": "ENESMBusController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
+      "name": "ASUS ProArt GeForce RTX 5070 Ti OC",
       "vid": null,
       "pid": null,
       "controller": "ENESMBusController",
@@ -4978,6 +5106,14 @@
       "type": "gpu"
     },
     {
+      "name": "ASUS TUF Radeon RX 9060 XT Gaming OC",
+      "vid": null,
+      "pid": null,
+      "controller": "ENESMBusController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
       "name": "ASUS TUF Radeon RX 9070 Gaming OC",
       "vid": null,
       "pid": null,
@@ -5938,6 +6074,14 @@
       "type": "keyboard"
     },
     {
+      "name": "EVision Keyboard 320F:5055",
+      "vid": "0x320F",
+      "pid": "0x5055",
+      "controller": "EVisionKeyboardController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "EVision Keyboard 320F:505B",
       "vid": "0x320F",
       "pid": "0x505B",
@@ -5973,6 +6117,14 @@
       "name": "Endorfy Omnis",
       "vid": "0x3299",
       "pid": "0x0012",
+      "controller": "EVisionKeyboardController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
+      "name": "KeebMonkey WK870",
+      "vid": "0x320F",
+      "pid": "0x50F6",
       "controller": "EVisionKeyboardController",
       "kind": "hid",
       "type": "keyboard"
@@ -6040,6 +6192,22 @@
       "controller": "FnaticStreakController",
       "kind": "hid",
       "type": "keyboard"
+    },
+    {
+      "name": "Fractal Design Scape",
+      "vid": "0x36BC",
+      "pid": "0x0001",
+      "controller": "FractalDesignController",
+      "kind": "hid",
+      "type": "headset"
+    },
+    {
+      "name": "Fractal Design Scape (Wired)",
+      "vid": "0x36BC",
+      "pid": "0x2001",
+      "controller": "FractalDesignController",
+      "kind": "hid",
+      "type": "headset"
     },
     {
       "name": "Framework Desktop",
@@ -6154,6 +6322,14 @@
       "type": "gpu"
     },
     {
+      "name": "GALAX GeForce RTX 5080 1-Click OC",
+      "vid": null,
+      "pid": null,
+      "controller": "GalaxGPUController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
       "name": "KFA2 GeForce RTX 2070 EX",
       "vid": null,
       "pid": null,
@@ -6242,6 +6418,22 @@
       "type": "laptop"
     },
     {
+      "name": "Gigabyte Aorus 16X Backlight",
+      "vid": "0x0414",
+      "pid": "0x8012",
+      "controller": "GigabyteAorusLaptopController",
+      "kind": "hid",
+      "type": "laptop"
+    },
+    {
+      "name": "Gigabyte Aorus 16X Keyboard",
+      "vid": "0x0414",
+      "pid": "0x8005",
+      "controller": "GigabyteAorusLaptopController",
+      "kind": "hid",
+      "type": "laptop"
+    },
+    {
       "name": "Gigabyte Aorus 17X Backlight",
       "vid": "0x0414",
       "pid": "0x7A42",
@@ -6280,6 +6472,14 @@
       "controller": "GigabyteCastor3Controller",
       "kind": "hid",
       "type": "cooler"
+    },
+    {
+      "name": "Gigabyte AORUS GeForce RTX 5060 Ti",
+      "vid": null,
+      "pid": null,
+      "controller": "GigabyteRGBFusion2BlackwellGPUController",
+      "kind": "i2c",
+      "type": "gpu"
     },
     {
       "name": "Gigabyte AORUS GeForce RTX 5080 MASTER",
@@ -7082,6 +7282,14 @@
       "type": "gpu"
     },
     {
+      "name": "Gigabyte Radeon RX 6800 GAMING OC",
+      "vid": null,
+      "pid": null,
+      "controller": "GigabyteRGBFusion2GPUController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
       "name": "Gigabyte Radeon RX 6800 XT GAMING OC",
       "vid": null,
       "pid": null,
@@ -7467,6 +7675,14 @@
     },
     {
       "name": "Gigabyte GeForce RTX 2080 Ti GAMING OC",
+      "vid": null,
+      "pid": null,
+      "controller": "GigabyteRGBFusionGPUController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
+      "name": "Gigabyte GeForce RTX 2080 Windforce",
       "vid": null,
       "pid": null,
       "controller": "GigabyteRGBFusionGPUController",
@@ -9064,6 +9280,14 @@
       "controller": "MSIClutchController",
       "kind": "hid",
       "type": "mouse"
+    },
+    {
+      "name": "MSI Function LED Super-IO",
+      "vid": null,
+      "pid": null,
+      "controller": "MSIFunctionLEDSuperIOController",
+      "kind": "generic",
+      "type": "motherboard"
     },
     {
       "name": "MSI GeForce GTX 1070 Gaming X",
@@ -11170,6 +11394,14 @@
       "type": "motherboard"
     },
     {
+      "name": "MSI Mystic Light SMBus",
+      "vid": null,
+      "pid": null,
+      "controller": "MSIMysticLightSMBusController",
+      "kind": "i2c",
+      "type": "motherboard"
+    },
+    {
       "name": "MSI Optix controller",
       "vid": "0x1462",
       "pid": "0x3FA4",
@@ -11309,6 +11541,14 @@
       "name": "NZXT Kraken 2024 ELITE Series RGB",
       "vid": "0x1E71",
       "pid": "0x3012",
+      "controller": "NZXTHue2Controller",
+      "kind": "hid",
+      "type": "ledstrip"
+    },
+    {
+      "name": "NZXT Kraken 2024 Plus",
+      "vid": "0x1E71",
+      "pid": "0x3014",
       "controller": "NZXTHue2Controller",
       "kind": "hid",
       "type": "ledstrip"
@@ -11570,6 +11810,14 @@
       "type": "ledstrip"
     },
     {
+      "name": "Nollie 8 Plus",
+      "vid": "0x3A59",
+      "pid": "0x92A8",
+      "controller": "NollieController",
+      "kind": "hid",
+      "type": "ledstrip"
+    },
+    {
       "name": "Nollie 8CH",
       "vid": "0x16D2",
       "pid": "0x1F01",
@@ -11723,6 +11971,14 @@
     },
     {
       "name": "PNY GeForce RTX 4080 XLR8 VERTO",
+      "vid": null,
+      "pid": null,
+      "controller": "PNYLovelaceGPUController",
+      "kind": "i2c",
+      "type": "gpu"
+    },
+    {
+      "name": "PNY GeForce RTX 4080 XLR8 VERTO Epic-X RGB",
       "vid": null,
       "pid": null,
       "controller": "PNYLovelaceGPUController",
@@ -14354,6 +14610,14 @@
       "type": "mouse"
     },
     {
+      "name": "Roccat Kone XTD",
+      "vid": "0x1E7D",
+      "pid": "0x2E22",
+      "controller": "RoccatController",
+      "kind": "hid",
+      "type": "mouse"
+    },
+    {
       "name": "Roccat Kova",
       "vid": "0x1E7D",
       "pid": "0x2CEE",
@@ -14490,6 +14754,14 @@
       "type": "keyboard"
     },
     {
+      "name": "Akko 3068B Plus / Dukharo VN66 (Vendor)",
+      "vid": "0x3151",
+      "pid": "0x4003",
+      "controller": "RoyuanKeyboardController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "Akko 3068B Plus / PC75B Plus",
       "vid": "0x3151",
       "pid": "0x4003",
@@ -14530,6 +14802,14 @@
       "type": "keyboard"
     },
     {
+      "name": "VGN Neon 75 HE",
+      "vid": "0x3151",
+      "pid": "0x502D",
+      "controller": "RoyuanKeyboardController",
+      "kind": "hid",
+      "type": "keyboard"
+    },
+    {
       "name": "SRGBMods LED Controller v1",
       "vid": "0x16D0",
       "pid": "0x1205",
@@ -14544,6 +14824,14 @@
       "controller": "SRGBmodsController",
       "kind": "hid",
       "type": "ledstrip"
+    },
+    {
+      "name": "Sapphire PURE RX 7700 XT Frostpunk 2",
+      "vid": null,
+      "pid": null,
+      "controller": "SapphireGPUController",
+      "kind": "i2c",
+      "type": "gpu"
     },
     {
       "name": "Sapphire Radeon RX 470/480 Nitro+",

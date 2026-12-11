@@ -59,13 +59,8 @@ internal static class WindowsServiceHost
     private const uint SERVICE_CONTROL_INTERROGATE = 0x00000004;
     private const uint SERVICE_CONTROL_SESSIONCHANGE = 0x0000000E;
 
-    // WTS session-change event types. The lock pair drives the blackout;
-    // logon re-arms the user-session helper spawn; console connect and logon
-    // both signal that the console session may have changed.
-    private const uint WTS_CONSOLE_CONNECT = 0x1;
-    private const uint WTS_SESSION_LOGON = 0x5;
-    private const uint WTS_SESSION_LOCK = 0x7;
-    private const uint WTS_SESSION_UNLOCK = 0x8;
+    // WTS session-change event types are ConsoleLockTracker's constants: logon re-arms the
+    // user-session helper spawn, and console connect and logon both signal that the console may have changed.
 
     // Common Win32 error
     private const int ERROR_FAILED_SERVICE_CONTROLLER_CONNECT = 1063;
@@ -220,6 +215,78 @@ internal static class WindowsServiceHost
     /// </summary>
     internal static event Action<bool>? SessionLockChanged;
 
+    // Raises SessionLockChanged only for the console session's lock state.
+    private static readonly ConsoleLockTracker s_consoleLock = new(
+        () => Nexus.Service.Platform.ConsoleSessionLock.ActiveSessionId() ?? -1,
+        Nexus.Service.Platform.ConsoleSessionLock.IsLocked,
+        locked => SessionLockChanged?.Invoke(locked));
+
+    /// <summary>
+    /// Reads the console lock state now and raises <see cref="SessionLockChanged"/> when it is locked. Called by
+    /// the subscriber right after it subscribes, because a lock that predates the subscription raises nothing.
+    /// </summary>
+    internal static void SeedConsoleLock()
+    {
+        try
+        {
+            // A console at the sign-in screen has no user: nobody locked it, so it is not seeded as locked.
+            if (Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser() is not null)
+            {
+                s_consoleLock.Seed();
+            }
+            LogConsoleState("seed");
+            s_watcher.Seed();
+            s_watcher.Start(TimeSpan.FromSeconds(2));
+        }
+        catch { }
+    }
+
+    // Shares one last-known console state between the WTS events and a poll that fires only on a difference.
+    private static readonly ConsoleSessionWatcher s_watcher = new(
+        () => Nexus.Service.Platform.ConsoleSessionLock.ActiveSessionId() ?? -1,
+        Nexus.Service.Platform.ConsoleSessionLock.IsLocked,
+        HandleSessionChange);
+
+    // The one handler for a session event, whether Windows sent it or the poll inferred it.
+    private static void HandleSessionChange(uint eventType, int session, string why, bool fromPoll)
+    {
+        Nexus.Service.Platform.ServiceLog.Info($"[session] {why}");
+        // The sign-in screen reads as locked but nobody locked it, so an inferred event or a console connect never feeds the tracker without a user at the console.
+        try
+        {
+            if ((!fromPoll && eventType != ConsoleLockTracker.ConsoleConnect) || Nexus.Service.Lifecycle.ConsoleSessionAccount.TryResolveUser() is not null)
+            {
+                s_consoleLock.OnSessionEvent(eventType, session);
+            }
+        }
+        catch { }
+        try { LogConsoleState($"after {why}"); }
+        catch { }
+        if (eventType == ConsoleLockTracker.SessionLogon)
+        {
+            try { SessionLogon?.Invoke(); }
+            catch { }
+            try { ConsoleSessionChanged?.Invoke(); }
+            catch { }
+        }
+        else if (eventType is ConsoleLockTracker.ConsoleConnect or ConsoleLockTracker.ConsoleDisconnect
+            or ConsoleLockTracker.SessionLock or ConsoleLockTracker.SessionUnlock)
+        {
+            // Another chance to resolve a console user an earlier lookup missed; the source reports a
+            // change only when the resolved account differs.
+            try { ConsoleSessionChanged?.Invoke(); }
+            catch { }
+        }
+    }
+
+    private static void LogConsoleState(string why)
+    {
+        var console = Nexus.Service.Platform.ConsoleSessionLock.ActiveSessionId();
+        var locked = Nexus.Service.Platform.ConsoleSessionLock.IsLocked();
+        Nexus.Service.Platform.ServiceLog.Info(
+            $"[session] {why}: console session {(console is { } c ? c.ToString() : "none")}, locked={(locked is { } l ? l.ToString() : "unreadable")}");
+    }
+
     /// <summary>A user logged in. The GPU selection listens: the service starts
     /// before any session exists, and a card that needs one has nothing else to
     /// wake it.</summary>
@@ -247,38 +314,20 @@ internal static class WindowsServiceHost
             case SERVICE_CONTROL_STOP:
                 ReportStatus(SERVICE_STOP_PENDING, waitHintMs: 15_000, controlsAccepted: 0);
                 try { s_cts?.Cancel(); } catch { }
+                try { s_watcher.Dispose(); } catch { }
                 return NO_ERROR;
 
             case SERVICE_CONTROL_SESSIONCHANGE:
                 // The only route to lock state from session 0: a service sees no
                 // window messages, and Microsoft.Win32.SystemEvents' SessionSwitch
                 // rides those. Delivered per session; the session id sits in
-                // lpEventData (WTSSESSION_NOTIFICATION) and is only logged. The
-                // lighting is the machine's, not a session's, so lock state is
-                // not keyed by it.
-                try
-                {
-                    var sessionId = lpEventData == IntPtr.Zero ? -1 : Marshal.ReadInt32(lpEventData, 4);
-                    Nexus.Service.Platform.ServiceLog.Info($"[session] WTS event {dwEventType} for session {sessionId}");
-                }
+                // lpEventData (WTSSESSION_NOTIFICATION). The lighting is the machine's,
+                // so lock state follows the session at the console, not any session's own.
+                var eventSession = -1;
+                try { eventSession = lpEventData == IntPtr.Zero ? -1 : Marshal.ReadInt32(lpEventData, 4); }
                 catch { }
-                if (dwEventType == WTS_SESSION_LOCK || dwEventType == WTS_SESSION_UNLOCK)
-                {
-                    try { SessionLockChanged?.Invoke(dwEventType == WTS_SESSION_LOCK); }
-                    catch { }
-                }
-                else if (dwEventType == WTS_SESSION_LOGON)
-                {
-                    try { SessionLogon?.Invoke(); }
-                    catch { }
-                    try { ConsoleSessionChanged?.Invoke(); }
-                    catch { }
-                }
-                else if (dwEventType == WTS_CONSOLE_CONNECT)
-                {
-                    try { ConsoleSessionChanged?.Invoke(); }
-                    catch { }
-                }
+                try { s_watcher.OnWtsEvent(dwEventType, eventSession); }
+                catch { }
                 return NO_ERROR;
 
             case SERVICE_CONTROL_INTERROGATE:

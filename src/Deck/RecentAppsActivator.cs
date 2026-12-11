@@ -72,7 +72,7 @@ public sealed class RecentAppsActivator
             {
                 psi.ArgumentList.Add(a);
             }
-            System.Diagnostics.Process.Start(psi)?.Dispose();
+            Nexus.Service.Platform.ShellLauncher.Default.Start(psi)?.Dispose();
         }
         catch (System.Exception ex)
         {

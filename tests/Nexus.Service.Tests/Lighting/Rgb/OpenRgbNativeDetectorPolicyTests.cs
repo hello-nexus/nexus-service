@@ -316,6 +316,27 @@ public class OpenRgbNativeDetectorPolicyTests : IDisposable
         }
     }
 
+    /// <summary>Unlit models count too: their LCD stream shares the HID device an OpenRGB detector would open.</summary>
+    [Fact]
+    public void Every_openrgb_detector_on_a_native_kraken_pid_is_claimed()
+    {
+        var claimed = NativeDetectorClaims.All.Single(c => c.Key == NativeDetectorClaims.Kraken).Detectors;
+        var resolved = Resolve(_ => true);
+        using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "data", "openrgb-supported-devices.json")));
+        var checkedRows = 0;
+        foreach (var row in doc.RootElement.GetProperty("devices").EnumerateArray())
+        {
+            if (!string.Equals(row.GetProperty("vid").GetString(), "0x1E71", StringComparison.OrdinalIgnoreCase)) continue;
+            var pid = Convert.ToInt32(row.GetProperty("pid").GetString(), 16);
+            if (Nexus.Service.Peripherals.Nzxt.KrakenModel.Find(pid) is null) continue;
+            var name = row.GetProperty("name").GetString()!;
+            Assert.Contains(name, claimed);
+            Assert.Contains(name, resolved);
+            checkedRows++;
+        }
+        Assert.True(checkedRows > 0);
+    }
+
     [Theory]
     [MemberData(nameof(ClaimedKrakenDetectors))]
     public void A_listed_kraken_detector_is_claimed(int pid, string detector)

@@ -274,6 +274,60 @@ public class GameReportTests
         Assert.Equal(n, report.FocusedSec);
     }
 
+    [Fact]
+    public void Merged_steps_average_frame_time_keep_the_worst_frame()
+    {
+        var frame = Array.IndexOf(GameReportBuilder.SeriesIds, "frametime");
+        var frameMax = Array.IndexOf(GameReportBuilder.SeriesIds, "frametime.max");
+        var n = GameReportBuilder.MaxSteps * 2 + 1;
+        var rows = new List<float[]>();
+        var focused = new List<bool>();
+        for (var i = 0; i < n; i++)
+        {
+            var r = Row(100, 90, 50);
+            r[frame] = i % 2 == 0 ? 10 : 20;
+            r[frameMax] = i % 4 == 0 ? 40 : 15;
+            rows.Add(r);
+            focused.Add(true);
+        }
+        var report = Build(Head(), rows, focused);
+
+        Assert.Equal(4, report.StepSec);
+        Assert.Equal(15f, report.Series["frametime"][0]);
+        Assert.Equal(40f, report.Series["frametime.max"][0]);
+    }
+
+    [Fact]
+    public void Steps_without_frame_stats_have_no_reading()
+    {
+        var report = Build(Head(), new[] { Row(60, 50, 40) }, new[] { true });
+        Assert.Null(report.Series["frametime"][0]);
+        Assert.Null(report.Series["frametime.max"][0]);
+    }
+
+    [Fact]
+    public void An_old_stored_report_without_the_new_series_still_loads()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "game-reports-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var id = Guid.NewGuid().ToString("N");
+            File.WriteAllText(Path.Combine(dir, id + ".json"),
+                "{\"id\":\"" + id + "\",\"gameKey\":\"steam:1\",\"gameName\":\"Old\",\"stepSec\":1,\"series\":{\"fps\":[60,null,61],\"gpu.vram\":[2048,2049,2050]},\"away\":[]}");
+            var store = new GameReportStore(dir);
+            var report = store.Get(id);
+            Assert.NotNull(report);
+            Assert.Equal(3, report!.Series["fps"].Length);
+            Assert.False(report.Series.ContainsKey("frametime"));
+            Assert.Contains(store.List(), r => r.Id == id);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
     private sealed class FakeFocus : IFocusDetailsProvider
     {
         public int Pid;
@@ -290,6 +344,11 @@ public class GameReportTests
         public bool TryReadFramePacing(TimeSpan window, out FramePacing? pacing)
         {
             pacing = new FramePacing { Fps = 120, FrameMs = 8.3, Low1Fps = 90 };
+            return true;
+        }
+        public bool TryReadFrameStats(TimeSpan window, out FrameStats? stats)
+        {
+            stats = new FrameStats { AvgMs = 8.3, MaxMs = 12 };
             return true;
         }
         public void Dispose() { }

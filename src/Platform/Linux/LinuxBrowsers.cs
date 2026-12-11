@@ -256,7 +256,7 @@ internal static class LinuxBrowsers
                 LinuxSession.ApplySessionDisplayEnv(psi);
                 foreach (var a in spawnArgs)
                     psi.ArgumentList.Add(a);
-                if (Process.Start(psi) is not null)
+                if (Nexus.Service.Platform.ShellLauncher.Default.Start(psi) is not null)
                 {
                     Console.Error.WriteLine($"[browser] opened {url} via {l.Path}{(l.AppMode ? " (app mode)" : "")}");
                     return true;

@@ -696,7 +696,7 @@ public static class TrayIcon
                     }
                     if (folder is not null && System.IO.Directory.Exists(folder))
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
                         {
                             FileName = folder,
                             UseShellExecute = true,
@@ -772,7 +772,7 @@ public static class TrayIcon
                 {
                     try
                     {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
                         {
                             FileName = InstallProblemUrl,
                             UseShellExecute = true,
@@ -844,7 +844,7 @@ public static class TrayIcon
     private static void OpenDashboard(int servicePort = 0, string path = "/")
     {
         var port = ResolveDashboardPort(servicePort);
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+        Nexus.Service.Platform.ShellLauncher.Default.Start(new System.Diagnostics.ProcessStartInfo
         {
             FileName = $"http://localhost:{port}{path}",
             UseShellExecute = true,
@@ -980,7 +980,7 @@ public static class TrayIcon
             psi.ArgumentList.Add("--disable-infobars");
             try
             {
-                var p = System.Diagnostics.Process.Start(psi);
+                var p = Nexus.Service.Platform.ShellLauncher.Default.Start(psi);
                 _lastSpawnUtc = DateTime.UtcNow;
                 DiagFile($"Edge --app spawned pid={p?.Id.ToString() ?? "null"}");
             }

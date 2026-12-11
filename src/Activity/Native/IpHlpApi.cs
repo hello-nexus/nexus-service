@@ -7,9 +7,9 @@ namespace Nexus.Service.Activity.Native;
 /// <summary>
 /// P/Invoke wrapper over <c>GetExtendedTcpTable</c> (iphlpapi.dll) - the same
 /// kernel table netstat renders, read in-process. AOT-friendly via
-/// LibraryImport. Compiles cross-platform (the only caller,
-/// <see cref="Nexus.Service.Activity.WindowsNetworkProvider"/>, is registered
-/// on Windows only).
+/// LibraryImport. Compiles cross-platform (the callers,
+/// <see cref="Nexus.Service.Activity.WindowsNetworkProvider"/> and
+/// <see cref="Nexus.Service.Panel.OverlayPeer"/>, only run on Windows).
 /// </summary>
 internal static partial class IpHlpApi
 {
@@ -59,6 +59,67 @@ internal static partial class IpHlpApi
         Collect(pids, AfInet);
         Collect(pids, AfInet6);
     }
+
+    /// <summary>
+    /// PID of the loopback client whose socket is <paramref name="clientPort"/> connected to the service's
+    /// <paramref name="servicePort"/>, read from the table of the connection's address family; null when no row matches.
+    /// </summary>
+    public static unsafe int? FindLoopbackClientPid(System.Net.IPAddress remote, int clientPort, int servicePort)
+    {
+        var v4 = remote.IsIPv4MappedToIPv6 || remote.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
+        var af = v4 ? AfInet : AfInet6;
+        uint size = 0;
+        if (GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, TcpTableOwnerPidConnections, 0) != ErrorInsufficientBuffer || size == 0)
+        {
+            return null;
+        }
+        size += 4096;
+        var buffer = Marshal.AllocHGlobal((int)size);
+        try
+        {
+            if (GetExtendedTcpTable(buffer, ref size, false, af, TcpTableOwnerPidConnections, 0) != NoError)
+            {
+                return null;
+            }
+            var count = *(uint*)buffer;
+            var rows = (byte*)buffer + sizeof(uint);
+            for (uint i = 0; i < count; i++)
+            {
+                if (v4)
+                {
+                    var row = (MibTcpRowOwnerPid*)(rows + i * sizeof(MibTcpRowOwnerPid));
+                    if (row->OwningPid > 0 && IsLoopbackClientV4(row->LocalAddr, row->LocalPort, row->RemotePort, clientPort, servicePort))
+                    {
+                        return (int)row->OwningPid;
+                    }
+                }
+                else
+                {
+                    var row = (MibTcp6RowOwnerPid*)(rows + i * sizeof(MibTcp6RowOwnerPid));
+                    if (row->OwningPid > 0
+                        && IsLoopbackClientV6(new ReadOnlySpan<byte>(row->LocalAddr, 16), row->LocalPort, row->RemotePort, clientPort, servicePort))
+                    {
+                        return (int)row->OwningPid;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+        return null;
+    }
+
+    // The address is stored in network byte order, so the first octet is the low byte.
+    internal static bool IsLoopbackClientV4(uint localAddr, uint localPort, uint remotePort, int clientPort, int servicePort)
+        => (localAddr & 0xFF) == 127 && NetworkPort(localPort) == clientPort && NetworkPort(remotePort) == servicePort;
+
+    internal static bool IsLoopbackClientV6(ReadOnlySpan<byte> localAddr, uint localPort, uint remotePort, int clientPort, int servicePort)
+        => System.Net.IPAddress.IsLoopback(new System.Net.IPAddress(localAddr)) && NetworkPort(localPort) == clientPort && NetworkPort(remotePort) == servicePort;
+
+    // The table keeps the port in network byte order in the low word.
+    private static int NetworkPort(uint raw) => (int)(((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF));
 
     private static unsafe void Collect(HashSet<int> pids, uint af)
     {

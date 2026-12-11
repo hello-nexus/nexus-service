@@ -10,6 +10,7 @@ using Nexus.Service.Models;
 using Nexus.Service.Models.Panel;
 using Nexus.Service.Peripherals.BulkPanels;
 using Nexus.Service.Persistence;
+using Nexus.Service.Panel;
 using Nexus.Service.Panel.Streams;
 using Nexus.Service.Platform;
 using Nexus.Service.Serialization;
@@ -41,7 +42,13 @@ public static class StreamedPanelRoutes
         {
             if (!ServiceTokenRequests.HasServiceToken(ctx, tokens))
                 return Results.Unauthorized();
-            var session = coordinator.TryBindIngest(sessionId, ctx, ctx.Request.Headers[StreamFrameSection.NonceHeader].ToString());
+            // Only the console session's overlay owns a stream; one left behind by a user switch would otherwise displace it.
+            if (!OverlayPeer.MayOwnStream(ctx, out var callerSession))
+            {
+                ServiceLog.Info($"[streamed-panel] ingest refused: overlay in session {callerSession} is not the console session");
+                return Results.StatusCode(StatusCodes.Status409Conflict);
+            }
+            var session = coordinator.TryBindIngest(sessionId, ctx, ctx.Request.Headers[StreamFrameSection.NonceHeader].ToString(), callerSession);
             if (session is null)
                 return Results.NotFound();
 

@@ -35,10 +35,11 @@ namespace Nexus.Service.Lighting;
 /// emits one, while every locker that participates sets the hint.</item>
 /// </list>
 ///
-/// Transitions only. Nothing here reads the lock state at startup, and that is
-/// deliberate: a machine sitting at the login screen after a cold boot has not
-/// been locked by anyone, and blanking there would read as lighting that stays
-/// off until you sign in.
+/// Transitions, plus one Windows read at startup: a console locked by restart
+/// sign-on before the service ran raises no event. The seed applies only when a
+/// user is signed in at the console, because a machine sitting at the login
+/// screen after a cold boot has not been locked by anyone, and blanking there
+/// would read as lighting that stays off until you sign in.
 /// </summary>
 public sealed class SessionLockListener : IHostedService, IDisposable
 {
@@ -73,6 +74,7 @@ public sealed class SessionLockListener : IHostedService, IDisposable
 #if WINDOWS
         Nexus.Service.Lifecycle.WindowsServiceHost.SessionLockChanged += OnLockChanged;
         _subscribed = true;
+        Nexus.Service.Lifecycle.WindowsServiceHost.SeedConsoleLock();
 #endif
 #if MACOS
         StartMacObserver();

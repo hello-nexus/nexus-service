@@ -36,4 +36,34 @@ public static class OverlaySessionPolicy
         => Decide(hostSessionId, consoleSessionId) == OverlaySessionAction.Restart
             && !string.IsNullOrEmpty(consoleUser)
             && !string.Equals(hostUser, consoleUser, System.StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether an overlay in <paramref name="callerSessionId"/> may own panel streams. Only the console
+    /// session's overlay may: another session's overlay (a user switched away from) renders to nobody and
+    /// would take the stream from the one in front of the panel. Unknown on either side allows it, and so does
+    /// the console having no user or the caller being the console user's own session, as <see cref="ShouldReap"/> keeps such a host.
+    /// </summary>
+    public static bool MayOwnStream(int? callerSessionId, int consoleSessionId, System.Func<int, string?> userOfSession)
+        => callerSessionId is not { } caller || consoleSessionId < 0
+            || !ShouldReap(caller, consoleSessionId, userOfSession(caller), userOfSession(consoleSessionId));
+
+    /// <summary>Hosts to stop for the console having moved: those outside the console session whose user differs from the console user.</summary>
+    public static System.Collections.Generic.List<int> SelectForeignHosts(
+        System.Collections.Generic.IEnumerable<(int Pid, int Session)> hosts, int consoleSessionId, System.Func<int, string?> userOfSession)
+    {
+        var doomed = new System.Collections.Generic.List<int>();
+        if (consoleSessionId < 0)
+        {
+            return doomed;
+        }
+        var consoleUser = userOfSession(consoleSessionId);
+        foreach (var (pid, session) in hosts)
+        {
+            if (ShouldReap(session, consoleSessionId, userOfSession(session), consoleUser))
+            {
+                doomed.Add(pid);
+            }
+        }
+        return doomed;
+    }
 }

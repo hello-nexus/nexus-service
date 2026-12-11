@@ -61,4 +61,31 @@ public class FramePacingMathTests
         Assert.Equal(3, FramePacingMath.Intervals(ticks, dest));
         Assert.Equal(new[] { 8f, 16.5f, 9f }, dest);
     }
+
+    [Fact]
+    public void Frame_times_report_the_mean_and_the_worst_interval()
+    {
+        var (avg, max) = FramePacingMath.FrameTimes(Stamps(10, 10, 40, 20))!.Value;
+        Assert.InRange(avg, 19.99, 20.01);
+        Assert.InRange(max, 39.99, 40.01);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void Frame_times_need_two_intervals(int presents)
+    {
+        var ticks = new long[presents];
+        for (var i = 0; i < presents; i++) ticks[i] = i * TimeSpan.TicksPerMillisecond * 16;
+        Assert.Null(FramePacingMath.FrameTimes(ticks));
+    }
+
+    [Fact]
+    public void Frame_times_work_with_exactly_two_intervals()
+    {
+        var (avg, max) = FramePacingMath.FrameTimes(Stamps(10, 30))!.Value;
+        Assert.InRange(avg, 19.99, 20.01);
+        Assert.InRange(max, 29.99, 30.01);
+    }
 }
