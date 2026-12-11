@@ -1326,7 +1326,8 @@ public static class NexusServiceCollectionExtensions
 #else
                 port => new Nexus.Service.Peripherals.LianLiWireless.Slv3Transport(port.PortName, port.Role),
 #endif
-                lockState: sp.GetService<Nexus.Service.Lighting.LcdLockState>());
+                lockState: sp.GetService<Nexus.Service.Lighting.LcdLockState>(),
+                holderLookup: Nexus.Service.Conflicts.AccessDeniedHolder.Find);
 #if WINDOWS
             wirelessHub.TxPortCycler = new Nexus.Service.Peripherals.LianLiWireless.WindowsSlv3TxPortCycler();
             wirelessHub.DisplayWatch = new Nexus.Service.Peripherals.LianLiWireless.WindowsDisplayStateWatch(wirelessHub.OnDisplayState);
