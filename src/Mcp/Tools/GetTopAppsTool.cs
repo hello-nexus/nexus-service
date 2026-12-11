@@ -15,7 +15,8 @@ public sealed class GetTopAppsTool : IMcpTool
 {
     internal const int DefaultLimit = 10;
     internal const int MaxAllowedLimit = 100;
-    private static int MaxAllowedMinutes => MetricsHistory.RetentionDays * 24 * 60;
+    // The peak-time lookup reads each app's raw samples, so only the leaders get it.
+    internal const int PeakLookupApps = 10;
 
     private readonly IAppUsageHistoryStore _apps;
 
@@ -26,7 +27,7 @@ public sealed class GetTopAppsTool : IMcpTool
 
     public string Description =>
         $"Returns the top apps ranked by average usage for one metric ({AppMetricIds.ValidMetricsText}) " +
-        "over a window, in minutes. System-wide disk and network totals are available through " +
+        "over a window (minutes, or absolute from/to); each app carries max and maxAt. System-wide disk and network totals are available through " +
         "query_sensor_history (disk.read, disk.write, net.in, net.out) instead of this tool.";
 
     public McpCapability Capability => McpCapability.History;
@@ -35,9 +36,9 @@ public sealed class GetTopAppsTool : IMcpTool
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
         "\"metric\":{\"type\":\"string\",\"description\":\"" + AppMetricIds.ValidMetricsText + ".\"}," +
-        "\"minutes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"How far back to look, in minutes.\"}," +
+        McpTimeWindow.SchemaProperties + "," +
         "\"limit\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Maximum apps to return, ranked by average usage.\"}" +
-        "},\"required\":[\"metric\",\"minutes\"],\"additionalProperties\":false}";
+        "},\"required\":[\"metric\"],\"additionalProperties\":false}";
 
     public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
@@ -51,26 +52,40 @@ public sealed class GetTopAppsTool : IMcpTool
             return Task.FromResult(McpToolExecutionResult.Error($"'metric' must be one of: {AppMetricIds.ValidMetricsText}."));
         }
 
-        if (McpArgs.IntArg(args, "minutes") is not { } minutes || minutes < 1)
+        var nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (McpTimeWindow.Resolve(args, nowSec, out var window) is { } windowError)
         {
-            return Task.FromResult(McpToolExecutionResult.Error("'minutes' is required and must be a positive integer."));
+            return Task.FromResult(McpToolExecutionResult.Error(windowError));
         }
-        minutes = Math.Min(minutes, MaxAllowedMinutes);
+        var fromSec = window.FromSec;
+        var toSec = window.ToSec;
 
         var limit = McpArgs.IntArg(args, "limit") is { } requested && requested > 0
             ? Math.Min(requested, MaxAllowedLimit)
             : DefaultLimit;
 
-        var nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        var fromSec = nowSec - minutes * 60L;
-
-        var top = _apps.QueryTopApps(metric, fromSec, nowSec, limit);
+        var top = _apps.QueryTopApps(metric, fromSec, toSec, limit);
         var result = new McpTopAppsResult
         {
             Metric = metric,
-            Minutes = minutes,
+            Minutes = window.Minutes,
+            From = fromSec * 1000,
+            To = toSec * 1000,
             Apps = top.Select(a => new McpTopApp { Name = a.Name, Avg = Math.Round(a.Avg, 1), Max = Math.Round(a.Max, 1) }).ToList(),
         };
+        // When each of the leading apps hit its max: one batched pass over their raw samples.
+        var leaders = result.Apps.Take(PeakLookupApps).Select(a => a.Name).ToList();
+        if (leaders.Count > 0)
+        {
+            var series = _apps.QueryAppSeriesBatch(metric, leaders, fromSec, toSec);
+            foreach (var app in result.Apps.Take(PeakLookupApps))
+            {
+                if (series.TryGetValue(app.Name, out var points) && points.Where(p => p.Value is not null).MaxBy(p => p.Value) is { } peak)
+                {
+                    app.MaxAt = peak.TsSec * 1000;
+                }
+            }
+        }
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpTopAppsResult);
         return Task.FromResult(McpToolExecutionResult.Ok(json));
     }

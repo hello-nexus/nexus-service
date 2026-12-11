@@ -64,6 +64,13 @@ public static class WingmanToolResult
 
     private static void WriteObject(Utf8JsonWriter w, JsonElement obj, int? bucketMinutes = null)
     {
+        // A result that states its own point width (stepSeconds) keeps stating the width after the merge.
+        var merged = 1;
+        if (obj.TryGetProperty("points", out var ownPoints) && ownPoints.ValueKind == JsonValueKind.Array
+            && ownPoints.GetArrayLength() > MaxSeriesPoints && IsSeries(ownPoints))
+        {
+            merged = BucketSize(ownPoints.GetArrayLength());
+        }
         var sensorLike = obj.TryGetProperty("formatted", out var f) && f.ValueKind == JsonValueKind.String && f.GetString()!.Length > 0;
         w.WriteStartObject();
         foreach (var p in obj.EnumerateObject())
@@ -77,6 +84,11 @@ public static class WingmanToolResult
             }
             if (sensorLike && (p.NameEquals("value") || (Array.IndexOf(SensorStatKeys, p.Name) >= 0 && v.ValueKind == JsonValueKind.Number && v.GetDouble() == 0)))
             {
+                continue;
+            }
+            if (merged > 1 && p.NameEquals("stepSeconds") && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var step))
+            {
+                w.WriteNumber(p.Name, step * merged);
                 continue;
             }
             w.WritePropertyName(p.Name);
@@ -101,7 +113,7 @@ public static class WingmanToolResult
                 Write(w, v);
             }
             if (p.NameEquals("points") && v.ValueKind == JsonValueKind.Array && IsSeries(v) && v.GetArrayLength() > MaxSeriesPoints
-                && bucketMinutes is { } minutes)
+                && bucketMinutes is { } minutes && !obj.TryGetProperty("stepSeconds", out _))
             {
                 // Each point of this series now spans several source buckets.
                 w.WriteNumber("pointMinutes", minutes * BucketSize(v.GetArrayLength()));
@@ -149,7 +161,8 @@ public static class WingmanToolResult
     }
 
     /// <summary>Merges neighboring points into at most <see cref="MaxSeriesPoints"/> buckets that keep the
-    /// bucket's start time, the mean of the means (or values), the highest max (or value) and the app active at that peak.</summary>
+    /// bucket's start time, the mean of the means (or values), the highest max (or value), when that peak happened
+    /// (maxT, when it is not the bucket start) and the app active at that peak.</summary>
     private static double Peak(JsonElement point) =>
         HasNumber(point, "max") ? point.GetProperty("max").GetDouble() : point.GetProperty("value").GetDouble();
 
@@ -172,6 +185,11 @@ public static class WingmanToolResult
                 w.WriteNumber("avg", Math.Round(avgs.Average(), 1));
             }
             w.WriteNumber("max", Peak(peak));
+            if (peak.GetProperty("t").GetDouble() != bucket[0].GetProperty("t").GetDouble())
+            {
+                w.WritePropertyName("maxT");
+                peak.GetProperty("t").WriteTo(w);
+            }
             if (peak.TryGetProperty("dominantApp", out var app) && app.ValueKind == JsonValueKind.String && app.GetString()!.Length > 0)
             {
                 w.WriteString("dominantApp", app.GetString());

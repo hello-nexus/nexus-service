@@ -141,11 +141,12 @@ public sealed class WingmanTokenTrimTests : IDisposable
     {
         var registry = Registry(
             new StubTool("get_sensors", true), new StubTool("add_monitoring_event", false),
-            new StubTool("get_screen_time", true), new StubTool("set_brightness", false));
+            new StubTool("get_screen_time", true), new StubTool("set_brightness", false), new StubTool("create_studio_effect", false));
 
         var names = WingmanToolScope.Select(registry).Select(t => t.Name).ToArray();
 
-        Assert.Equal(new[] { "get_sensors", "set_brightness" }, names);
+        // get_screen_time is advertised; create_studio_effect is not registered anywhere, so it is not in the scope list.
+        Assert.Equal(new[] { "get_sensors", "get_screen_time", "set_brightness" }, names);
     }
 
     [Fact]
@@ -159,7 +160,7 @@ public sealed class WingmanTokenTrimTests : IDisposable
         var eval = new[]
         {
             "get_game_sessions", "query_app_history", "get_system_overview", "get_cooling_state", "get_sensors", "list_profiles",
-            "get_top_apps", "get_process_info", "apply_lighting_scenario", "create_studio_effect", "get_health", "get_incidents",
+            "get_top_apps", "get_process_info", "apply_lighting_scenario", "get_health", "get_incidents",
             "get_storage_health", "get_gpu_health", "get_conflicts", "get_update_status", "get_temperature_history",
             "query_sensor_history", "get_history_summary", "query_events", "set_static_color", "set_brightness",
             "apply_cooling_preset", "set_fan_curve",
@@ -184,7 +185,7 @@ public sealed class WingmanTokenTrimTests : IDisposable
     [Fact]
     public void Every_short_description_names_a_scoped_tool_and_is_shorter_than_the_tool_block_budget()
     {
-        foreach (var name in WingmanToolScope.Names.Where(n => n is not ("create_studio_effect" or "get_studio_authoring_guide")))
+        foreach (var name in WingmanToolScope.Names)
         {
             var text = WingmanToolScope.DescriptionFor(new StubTool(name, true));
             Assert.NotEqual("stub", text);
@@ -328,5 +329,36 @@ public sealed class WingmanTokenTrimTests : IDisposable
         public void Record(McpAuditEntry entry)
         {
         }
+    }
+
+    [Fact]
+    public void Compact_keeps_the_true_peak_the_peak_time_and_the_widened_point_width_of_a_history_result()
+    {
+        // 200 points one minute wide: a single 74.4 spike among averages near 10.
+        var points = Enumerable.Range(0, 200).Select(i =>
+            $"{{\"t\":{i * 60_000},\"avg\":{(i == 101 ? 40 : 10)},\"max\":{(i == 101 ? 74.4 : 11)}}}");
+        var raw = "{\"stepSeconds\":60,\"peak\":74.4,\"peakAt\":6060000,\"points\":[" + string.Join(',', points) + "]}";
+
+        using var doc = JsonDocument.Parse(WingmanToolResult.Compact(raw));
+
+        var kept = doc.RootElement.GetProperty("points").EnumerateArray().ToList();
+        Assert.True(kept.Count <= WingmanToolResult.MaxSeriesPoints);
+        Assert.Equal(74.4, doc.RootElement.GetProperty("peak").GetDouble());
+        Assert.Equal(6060000, doc.RootElement.GetProperty("peakAt").GetInt64());
+        var spike = kept.Single(p => p.GetProperty("max").GetDouble() == 74.4);
+        // The merged point says when inside its span the peak happened, and the width is stated.
+        Assert.Equal(6060000, spike.GetProperty("maxT").GetInt64());
+        Assert.Equal(60 * 9, doc.RootElement.GetProperty("stepSeconds").GetInt32());
+    }
+
+    [Fact]
+    public void Compact_leaves_a_short_history_result_and_its_stepSeconds_alone()
+    {
+        const string raw = "{\"stepSeconds\":60,\"peak\":3,\"points\":[{\"t\":1,\"avg\":1,\"max\":3},{\"t\":2,\"avg\":1,\"max\":2}]}";
+
+        using var doc = JsonDocument.Parse(WingmanToolResult.Compact(raw));
+
+        Assert.Equal(60, doc.RootElement.GetProperty("stepSeconds").GetInt32());
+        Assert.Equal(2, doc.RootElement.GetProperty("points").GetArrayLength());
     }
 }

@@ -127,9 +127,12 @@ public sealed class McpApplyProfileResult
 /// <summary>One point on a query_sensor_history series.</summary>
 public sealed class McpHistoryPoint
 {
-    /// <summary>Unix milliseconds.</summary>
+    /// <summary>Unix milliseconds, the slot start.</summary>
     public long T { get; set; }
-    public double Value { get; set; }
+    /// <summary>Mean over the slot.</summary>
+    public double Avg { get; set; }
+    /// <summary>Highest reading inside the slot.</summary>
+    public double Max { get; set; }
 }
 
 /// <summary>Payload for the query_sensor_history MCP tool.</summary>
@@ -140,6 +143,14 @@ public sealed class McpQuerySensorHistoryResult
     public string Unit { get; set; } = "";
     /// <summary>"raw" | "1m" | "5m" - which tier the points were sourced from.</summary>
     public string Tier { get; set; } = "";
+    /// <summary>Unix milliseconds of the window actually read.</summary>
+    public long From { get; set; }
+    public long To { get; set; }
+    /// <summary>Seconds each point spans.</summary>
+    public int StepSeconds { get; set; }
+    /// <summary>Highest slot max in the window and the start of the slot that held it.</summary>
+    public double? Peak { get; set; }
+    public long? PeakAt { get; set; }
     public List<McpHistoryPoint> Points { get; set; } = new();
 }
 
@@ -156,12 +167,17 @@ public sealed class McpSensorSummary
     /// <summary>Unix milliseconds of the Latest reading.</summary>
     public long LatestAtUtc { get; set; }
     public int Samples { get; set; }
+    /// <summary>Unix milliseconds of the slot that held Max.</summary>
+    public long MaxAtUtc { get; set; }
 }
 
 /// <summary>Payload for the get_history_summary MCP tool.</summary>
 public sealed class McpHistorySummaryResult
 {
     public int Minutes { get; set; }
+    /// <summary>Unix milliseconds of the window actually read.</summary>
+    public long From { get; set; }
+    public long To { get; set; }
     public List<McpSensorSummary> Sensors { get; set; } = new();
 }
 
@@ -192,6 +208,8 @@ public sealed class McpTopApp
     public string Name { get; set; } = "";
     public double Avg { get; set; }
     public double Max { get; set; }
+    /// <summary>Unix milliseconds of the sample that held Max; null past the lookup cap.</summary>
+    public long? MaxAt { get; set; }
 }
 
 /// <summary>Payload for the get_top_apps MCP tool.</summary>
@@ -199,15 +217,19 @@ public sealed class McpTopAppsResult
 {
     public string Metric { get; set; } = "";
     public int Minutes { get; set; }
+    /// <summary>Unix milliseconds of the window actually read.</summary>
+    public long From { get; set; }
+    public long To { get; set; }
     public List<McpTopApp> Apps { get; set; } = new();
 }
 
 /// <summary>One point on a query_app_history series.</summary>
 public sealed class McpAppHistoryPoint
 {
-    /// <summary>Unix milliseconds.</summary>
+    /// <summary>Unix milliseconds, the slot start.</summary>
     public long T { get; set; }
-    public double Value { get; set; }
+    public double Avg { get; set; }
+    public double Max { get; set; }
 }
 
 /// <summary>Payload for the query_app_history MCP tool.</summary>
@@ -217,6 +239,14 @@ public sealed class McpAppHistoryResult
     public string App { get; set; } = "";
     /// <summary>Window-average dedicated VRAM in MB; only populated for a gpu/vram metric.</summary>
     public double? VramAvgMb { get; set; }
+    /// <summary>Unix milliseconds of the window actually read.</summary>
+    public long From { get; set; }
+    public long To { get; set; }
+    /// <summary>Seconds each point spans.</summary>
+    public int StepSeconds { get; set; }
+    /// <summary>Highest raw sample in the window and when it happened.</summary>
+    public double? Peak { get; set; }
+    public long? PeakAt { get; set; }
     public List<McpAppHistoryPoint> Points { get; set; } = new();
 }
 
