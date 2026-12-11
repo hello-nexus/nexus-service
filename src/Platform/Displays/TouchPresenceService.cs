@@ -74,6 +74,7 @@ public sealed class TouchPresenceService : BackgroundService
     private void OnHelperEdge(HelperConnection _)
     {
         _tracker.ResetPending();
+        _retry.Reset(helperConnected: true);
         Kick();
     }
 
@@ -117,10 +118,11 @@ public sealed class TouchPresenceService : BackgroundService
         ArmAt(TimeSpan.FromMilliseconds(EventDebounceMs));
     }
 
-    private void RetryFailed(string reason)
+    private void RetryFailed(string reason, int epoch)
     {
-        if (_retry.IsFirstFailure) ServiceLog.Warn($"[touch-presence] check failed: {reason}");
-        if (_retry.NextDelay(_tracker.HasAttachedPanel()) is { } delay) ArmAt(delay);
+        var (delay, first) = _retry.Failed(epoch, _tracker.HasAttachedPanel());
+        if (first) ServiceLog.Warn($"[touch-presence] check failed: {reason}");
+        if (delay is { } wait) ArmAt(wait);
     }
 
     // Single-flight: overlapping passes could apply out of order, so a
@@ -141,6 +143,7 @@ public sealed class TouchPresenceService : BackgroundService
         {
             while (true)
             {
+                var epoch = _retry.Epoch;
                 try
                 {
                     lock (_timerLock) _dirty = false;
@@ -150,13 +153,14 @@ public sealed class TouchPresenceService : BackgroundService
                     var (changed, recheck) = _tracker.Observe(snapshot, stamp, helperConnected);
                     PublishChanged(changed);
                     if (recheck is { } delay) ArmAt(delay + TimeSpan.FromMilliseconds(250));
-                    if (snapshot is not null || !helperConnected) _retry.Reset();
-                    // A failed query leaves the state as is; retry with backoff while a panel is tracked.
-                    else RetryFailed("snapshot query failed");
+                    if (snapshot is not null) _retry.MarkSuccess();
+                    // A failed query leaves the state as is; retry with backoff while a panel is tracked
+                    // or nothing has succeeded since the helper connected.
+                    else if (helperConnected) RetryFailed("snapshot query failed", epoch);
                 }
                 catch (Exception ex)
                 {
-                    RetryFailed(ex.Message);
+                    RetryFailed(ex.Message, epoch);
                 }
                 lock (_timerLock)
                 {

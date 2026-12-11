@@ -151,23 +151,51 @@ public sealed class TouchPresenceTrackerTests
     public void Retry_backs_off_then_stops_until_reset()
     {
         var retry = new TouchPresenceRetry();
-        Assert.True(retry.IsFirstFailure);
-        Assert.Equal(TimeSpan.FromSeconds(5), retry.NextDelay(true));
-        Assert.False(retry.IsFirstFailure);
-        Assert.Equal(TimeSpan.FromSeconds(30), retry.NextDelay(true));
-        Assert.Equal(TimeSpan.FromMinutes(2), retry.NextDelay(true));
-        Assert.Null(retry.NextDelay(true));
+        var epoch = retry.Epoch;
+        Assert.Equal((TimeSpan.FromSeconds(5), true), retry.Failed(epoch, true));
+        Assert.Equal((TimeSpan.FromSeconds(30), false), retry.Failed(epoch, true));
+        Assert.Equal((TimeSpan.FromMinutes(2), false), retry.Failed(epoch, true));
+        Assert.Null(retry.Failed(epoch, true).Delay);
 
         retry.Reset();
-        Assert.True(retry.IsFirstFailure);
-        Assert.Equal(TimeSpan.FromSeconds(5), retry.NextDelay(true));
+        Assert.Equal((TimeSpan.FromSeconds(5), true), retry.Failed(retry.Epoch, true));
     }
 
     [Fact]
-    public void Retry_is_not_scheduled_without_a_tracked_panel()
+    public void Retry_is_not_scheduled_without_a_tracked_panel_once_a_snapshot_succeeded()
     {
         var retry = new TouchPresenceRetry();
-        Assert.Null(retry.NextDelay(false));
+        retry.MarkSuccess();
+        Assert.Null(retry.Failed(retry.Epoch, false).Delay);
+    }
+
+    [Fact]
+    public void Retry_runs_at_boot_before_any_snapshot_succeeded_even_with_no_panel_tracked()
+    {
+        var retry = new TouchPresenceRetry();
+        Assert.Equal(TimeSpan.FromSeconds(5), retry.Failed(retry.Epoch, false).Delay);
+        Assert.Equal(TimeSpan.FromSeconds(30), retry.Failed(retry.Epoch, false).Delay);
+        Assert.Equal(TimeSpan.FromMinutes(2), retry.Failed(retry.Epoch, false).Delay);
+        Assert.Null(retry.Failed(retry.Epoch, false).Delay);
+    }
+
+    [Fact]
+    public void Helper_connect_forgets_an_earlier_success()
+    {
+        var retry = new TouchPresenceRetry();
+        retry.MarkSuccess();
+        retry.Reset(helperConnected: true);
+        Assert.Equal(TimeSpan.FromSeconds(5), retry.Failed(retry.Epoch, false).Delay);
+    }
+
+    [Fact]
+    public void A_pass_begun_before_a_reset_cannot_spend_the_restarted_schedule()
+    {
+        var retry = new TouchPresenceRetry();
+        var stale = retry.Epoch;
+        retry.Reset();
+        Assert.Equal((null, false), retry.Failed(stale, true));
+        Assert.Equal((TimeSpan.FromSeconds(5), true), retry.Failed(retry.Epoch, true));
     }
 
     private static TouchPresenceTracker TrackerWithOk()

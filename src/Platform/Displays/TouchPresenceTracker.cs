@@ -157,7 +157,10 @@ public sealed class TouchPresenceTracker
 
 /// <summary>
 /// Retry schedule for a failed snapshot query: only while a reportable panel
-/// is tracked, backing off, then stopping until the next trigger.
+/// is tracked or no snapshot has succeeded since the helper connected, backing
+/// off, then stopping until the next trigger. Thread safe: triggers reset it
+/// from event threads while a pass advances it, and a pass that began before
+/// a reset cannot spend the restarted schedule (epoch).
 /// </summary>
 public sealed class TouchPresenceRetry
 {
@@ -166,18 +169,51 @@ public sealed class TouchPresenceRetry
         TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2),
     };
 
+    private readonly object _gate = new();
     private int _attempt;
+    private int _epoch;
+    private bool _succeeded;
 
-    /// <summary>True for the first failure since the last success or trigger, so it is logged once.</summary>
-    public bool IsFirstFailure => _attempt == 0;
-
-    /// <summary>The delay before the next retry, or null when none is wanted (no panel tracked, or the steps are spent). Counts as one failure.</summary>
-    public TimeSpan? NextDelay(bool panelTracked)
+    /// <summary>Identifies the schedule a pass runs under; capture it before the pass starts.</summary>
+    public int Epoch
     {
-        if (!panelTracked || _attempt >= Steps.Length) return null;
-        return Steps[_attempt++];
+        get { lock (_gate) return _epoch; }
     }
 
-    /// <summary>A success or a fresh trigger starts the schedule over.</summary>
-    public void Reset() => _attempt = 0;
+    /// <summary>A fresh trigger restarts the schedule. A helper connect also forgets any earlier success.</summary>
+    public void Reset(bool helperConnected = false)
+    {
+        lock (_gate)
+        {
+            _attempt = 0;
+            _epoch++;
+            if (helperConnected) _succeeded = false;
+        }
+    }
+
+    public void MarkSuccess()
+    {
+        lock (_gate)
+        {
+            _attempt = 0;
+            _succeeded = true;
+        }
+    }
+
+    /// <summary>
+    /// Records a failed pass begun under <paramref name="epoch"/>. Delay is the
+    /// wait before the next retry, null when none is wanted (a stale pass, no
+    /// panel tracked after a success, or the steps are spent). First is true
+    /// for the first failure of the schedule, so it is logged once.
+    /// </summary>
+    public (TimeSpan? Delay, bool First) Failed(int epoch, bool panelTracked)
+    {
+        lock (_gate)
+        {
+            if (epoch != _epoch) return (null, false);
+            var first = _attempt == 0;
+            if ((!panelTracked && _succeeded) || _attempt >= Steps.Length) return (null, first);
+            return (Steps[_attempt++], first);
+        }
+    }
 }
