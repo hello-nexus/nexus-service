@@ -92,9 +92,11 @@ public sealed class PowerEventListener : IHostedService, IDisposable
         // follows the blackout: the pump waits only for its first attempt, capped.
         if (e.Mode == PowerModes.Suspend)
         {
+            // First: the cooler's session compares this counter when its handle fails after the wake.
+            try { _ryujin?.OnSystemSuspending(); }
+            catch (Exception ex) { ServiceLog.Warn($"[power-events] Ryujin suspend failed: {ex.Message}"); }
             ServiceLog.Info($"[resume] suspend: devices={_bridge.Devices.Count}, smbus mutex={RgbBridge.ProbeSmbusMutex()}, {RgbBridge.LhmWalkSummary()}");
             _blackout.OnSuspending();
-            _ryujin?.OnSystemSuspending();
             // The SaveCfg sequence runs on a hub background task; this pump waits only for its first
             // attempt, hard-capped by the hub, so a stuck USB write cannot hold it.
             try { _ = _slv3?.OnSystemSuspending(); }
@@ -103,6 +105,9 @@ public sealed class PowerEventListener : IHostedService, IDisposable
         else if (e.Mode == PowerModes.Resume)
         {
             ServiceLog.Info("[power-events] system resumed - bouncing OpenRGB subprocess");
+            // Opens the cooler's not-responding grace window before any hook that can block.
+            try { _ryujin?.OnSystemResumed(); }
+            catch (Exception ex) { ServiceLog.Warn($"[power-events] Ryujin resume failed: {ex.Message}"); }
             // Arming touches no hardware; the next sensor walk repairs a Super I/O chip only if it reads dead.
             Nexus.Service.Sensors.SuperIoDeadChipWatch.Shared.Arm("resume");
             // First, ahead of the diagnostics and device work below: a call there that waits on a held lock must not keep the fans from being driven again.
@@ -113,7 +118,6 @@ public sealed class PowerEventListener : IHostedService, IDisposable
             _bridge.OnSystemResume();
             _lianLi?.OnSystemResumed();
             _slv3?.OnSystemResumed();
-            _ryujin?.OnSystemResumed();
             try { _curve?.OnSystemResumed(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II Curve resume failed: {ex.Message}"); }
             try { _aio?.OnSystemResumed(); }

@@ -152,7 +152,10 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
     internal void HandleResume()
     {
         ServiceLog.Info("[power-events] system resumed - bouncing OpenRGB subprocess");
-        // First, so a slow device hook below cannot keep the fans from being driven again.
+        // Opens the cooler's not-responding grace window before any hook that can block.
+        try { _ryujin?.OnSystemResumed(); }
+        catch (Exception ex) { ServiceLog.Warn($"[power-events] Ryujin resume failed: {ex.Message}"); }
+        // Next, so a slow device hook below cannot keep the fans from being driven again.
         try { _curveEngine?.OnSystemResumed(); }
         catch (Exception ex) { ServiceLog.Warn($"[power-events] curve engine resume failed: {ex.Message}"); }
         try { _bridge.OnSystemResume(); }
@@ -163,7 +166,6 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
         catch (Exception ex) { ServiceLog.Warn($"[power-events] Lian Li resume failed: {ex.Message}"); }
         ResumeHydroShift2();
         ResumeSerialHubs();
-        _ryujin?.OnSystemResumed();
     }
 
     internal void ResumeSerialHubs()
@@ -257,10 +259,12 @@ public sealed class LinuxResumeListener : IHostedService, IDisposable
                         {
                             // PrepareForSleep(true) fires just before suspend; false fires on
                             // resume, the only edge that needs the bridge bounced.
+                            // First: logind holds no sleep delay inhibitor here, so this signal may be read late, and a throwing hook below must not skip it.
+                            try { _ryujin?.OnSystemSuspending(); }
+                            catch (Exception ex) { Console.Error.WriteLine($"[power-events] Ryujin suspend failed: {ex.GetType().Name}"); }
                             try { Suspending?.Invoke(); }
                             catch (Exception ex) { Console.Error.WriteLine($"[power-events] suspend subscriber failed: {ex.GetType().Name}"); }
                             _qseries?.OnHostSuspending();
-                            _ryujin?.OnSystemSuspending();
                         }
                         else
                         {
