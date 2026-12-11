@@ -273,4 +273,70 @@ public sealed class LightingTargetedActionsTests : IDisposable
         Assert.Equal("rainbow", _engine.CurrentEffectName);
         Assert.Empty(_pins.Snapshot());
     }
+
+    [Fact]
+    public async Task A_targeted_color_pins_the_flat_fill_with_the_hue_and_saturation_of_the_color()
+    {
+        var keyboard = await IdOf("Keyboard");
+
+        await Call(_registry, _services, "lighting.setColor", $"{{\"hex\":\"#00ff80\",\"devices\":\"{keyboard}\"}}");
+
+        var pin = _pins.Snapshot()["keeb-1"];
+        Assert.Equal("flat", pin.Effect);
+        Assert.Equal(DevicePinKinds.Static, pin.Kind);
+        Assert.Equal(150f / 360f, pin.Hue!.Value, 3);
+        Assert.Equal(1f, pin.Saturation);
+        Assert.Equal(1f, pin.Intensity);
+        Assert.Equal(1f, pin.Contrast);
+        Assert.Equal(0f, pin.Colorize);
+        Assert.Equal(0, pin.Slot);
+    }
+
+    [Fact]
+    public async Task A_targeted_static_effect_starts_from_the_saved_slot_look_with_the_caller_values_over_it()
+    {
+        _store.Update(s =>
+        {
+            s.Lighting.Static.States["gradientlinear"] = new AnimateEffectState { Hue = 0.25f, Saturation = 0.75f, Contrast = 1.5f, Intensity = 0.8f };
+        });
+        var keyboard = await IdOf("Keyboard");
+
+        var result = await Call(_registry, _services, "lighting.setEffect", $"{{\"key\":\"gradientlinear\",\"devices\":\"{keyboard}\",\"params\":{{\"saturation\":0.5}}}}");
+
+        Assert.True(Ok(result), result!.Value.GetRawText());
+        var pin = _pins.Snapshot()["keeb-1"];
+        Assert.Equal(0.25f, pin.Hue);
+        Assert.Equal(0.5f, pin.Saturation);
+        Assert.Equal(1.5f, pin.Contrast);
+        Assert.Equal(0.8f, pin.Intensity);
+        Assert.NotNull(pin.Params);
+        Assert.NotNull(pin.Slot);
+    }
+
+    [Fact]
+    public async Task Speed_is_refused_for_a_static_target_and_pins_nothing()
+    {
+        var keyboard = await IdOf("Keyboard");
+
+        var result = await Call(_registry, _services, "lighting.setEffect", $"{{\"key\":\"gradientlinear\",\"devices\":\"{keyboard}\",\"params\":{{\"speed\":1}}}}");
+
+        Assert.False(Ok(result));
+        Assert.Equal("speed is not supported for a device target on a static effect", Message(result));
+        Assert.Empty(_pins.Snapshot());
+    }
+
+    [Theory]
+    [InlineData(",\"key\":\"rainbow\"")]
+    [InlineData(",\"params\":{}")]
+    public async Task Follow_global_refuses_a_key_or_params_and_clears_nothing(string extra)
+    {
+        var keyboard = await IdOf("Keyboard");
+        await Call(_registry, _services, "lighting.setColor", $"{{\"hex\":\"#336699\",\"devices\":\"{keyboard}\"}}");
+
+        var result = await Call(_registry, _services, "lighting.setEffect", $"{{\"followGlobal\":true,\"devices\":\"{keyboard}\"{extra}}}");
+
+        Assert.False(Ok(result));
+        Assert.Equal("followGlobal takes no key or params", Message(result));
+        Assert.True(_pins.IsPinned("keeb-1"));
+    }
 }

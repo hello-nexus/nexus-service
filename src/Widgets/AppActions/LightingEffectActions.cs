@@ -74,10 +74,13 @@ public static class LightingEffectActions
             }
             if (followGlobal)
             {
-                // The way back: clears the devices' pins, the Lighting page's "follow the global mode". Never clears without a named device.
                 if (targets is null)
                 {
                     return Task.FromResult<JsonElement?>(Ack(false, "followGlobal needs devices"));
+                }
+                if (!string.IsNullOrEmpty(raw) || args!.ContainsKey("params"))
+                {
+                    return Task.FromResult<JsonElement?>(Ack(false, "followGlobal takes no key or params"));
                 }
                 return Task.FromResult<JsonElement?>(LightingDeviceActions.ApplyPin(services, targets, null, "global"));
             }
@@ -102,12 +105,12 @@ public static class LightingEffectActions
                 return Task.FromResult<JsonElement?>(Ack(false, problem));
             }
 
+            var store = services.GetRequiredService<IConfigStore>();
             if (targets is not null)
             {
-                return Task.FromResult<JsonElement?>(PinEffect(services, targets, key, values));
+                return Task.FromResult<JsonElement?>(PinEffect(services, store, targets, key, values));
             }
 
-            var store = services.GetRequiredService<IConfigStore>();
             var l = services.GetRequiredService<ILightingProvider>();
             // The effect's saved look, then the caller's values over it, so an app that sets only
             // the hue keeps the user's own tuning for everything else.
@@ -183,21 +186,37 @@ public static class LightingEffectActions
 
     /// <summary>
     /// A targeted effect: the Lighting page's per-device pin, so the named devices stop following the global mode and nothing else changes.
-    /// A Static-catalog effect pins with the caller's values; an Animate effect pins as its saved look, as the page does, so values are refused.
+    /// A Static-catalog effect pins as the page's staticLookPin does, from the effect's saved slot look with the caller's values over it;
+    /// an Animate effect pins as its saved look, so values are refused.
     /// </summary>
-    private static JsonElement PinEffect(IServiceProvider services, List<string> targets, string key, List<KeyValuePair<string, float>> values)
+    private static JsonElement PinEffect(IServiceProvider services, IConfigStore store, List<string> targets, string key, List<KeyValuePair<string, float>> values)
     {
-        var pin = new Nexus.Service.Persistence.DevicePin { Effect = key };
         if (!StaticEffectCatalog.Contains(key))
         {
             if (values.Count > 0)
             {
                 return Ack(false, "params are not supported for a device target on this effect");
             }
-            pin.Kind = Nexus.Service.Persistence.DevicePinKinds.Animate;
-            return LightingDeviceActions.ApplyPin(services, targets, pin, key);
+            return LightingDeviceActions.ApplyPin(services, targets, new Nexus.Service.Persistence.DevicePin { Kind = Nexus.Service.Persistence.DevicePinKinds.Animate, Effect = key }, key);
         }
-        pin.Kind = Nexus.Service.Persistence.DevicePinKinds.Static;
+        if (values.Exists(v => v.Key == "speed"))
+        {
+            return Ack(false, "speed is not supported for a device target on a static effect");
+        }
+        var lighting = store.Load().Lighting;
+        var look = AnimateTemplateDefaults.SavedStart(lighting, key);
+        var pin = new Nexus.Service.Persistence.DevicePin
+        {
+            Kind = Nexus.Service.Persistence.DevicePinKinds.Static,
+            Effect = key,
+            Intensity = look.Intensity,
+            Hue = Math.Clamp(look.Hue, 0f, 1f),
+            Colorize = look.Colorize,
+            Saturation = Math.Clamp(look.Saturation, 0f, 1f),
+            Contrast = look.Contrast,
+            Params = look.Params.ToDictionary(p => p.Name, p => p.Value, StringComparer.Ordinal),
+            Slot = lighting.Animate.Templates is { } t && t.TryGetValue(key, out var bundle) && bundle is not null ? bundle.Selected : 0,
+        };
         foreach (var (name, value) in values)
         {
             switch (name)
@@ -207,7 +226,7 @@ public static class LightingEffectActions
                 case "colorize": pin.Colorize = value; break;
                 case "saturation": pin.Saturation = value; break;
                 case "contrast": pin.Contrast = value; break;
-                default: (pin.Params ??= new Dictionary<string, float>(StringComparer.Ordinal))["u_" + name] = value; break;
+                default: pin.Params!["u_" + name] = value; break;
             }
         }
         return LightingDeviceActions.ApplyPin(services, targets, pin, key);

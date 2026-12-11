@@ -115,12 +115,7 @@ public static class LightingDeviceActions
         return Ack(true, applied: apply(ld, services.GetRequiredService<IConfigStore>(), raw));
     }
 
-    /// <summary>
-    /// The optional device target of <c>lighting.setEffect</c> and <c>lighting.setColor</c>: <c>devices</c> is one id or an array of ids from
-    /// <c>lighting.devices</c> (<c>id</c> is accepted as a one-device alias). Returns null with <paramref name="raws"/> null when no target was
-    /// given, null with the resolved hardware ids when every id names a device under Nexus control, else the error to return. All or none:
-    /// one bad id applies nothing.
-    /// </summary>
+    /// <summary>Resolves the optional <c>devices</c> (or <c>id</c>) target to hardware ids, all or none; null raws means no target.</summary>
     internal static JsonElement? ResolveTargets(IServiceProvider services, Dictionary<string, JsonElement>? args, out List<string>? raws)
     {
         raws = null;

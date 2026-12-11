@@ -141,12 +141,39 @@ public static class LightingActions
             if (targets is not null)
             {
                 return Task.FromResult<JsonElement?>(LightingDeviceActions.ApplyPin(
-                    services, targets, new Nexus.Service.Persistence.DevicePin { Kind = Nexus.Service.Persistence.DevicePinKinds.Static, Color = applied }, applied));
+                    services, targets, FlatColorPin(applied, r, g, b), applied));
             }
             services.GetRequiredService<ILightingProvider>().StartStatic(new StaticHeadlessStart { Color = applied, Persist = true });
             BroadcastLighting(services);
             return Task.FromResult<JsonElement?>(Ack(true, applied: applied));
         }, AppActionTier.Phone);
+    }
+
+    /// <summary>The page's colorPin: a flat static fill carrying the hue and saturation of the color.</summary>
+    private static Nexus.Service.Persistence.DevicePin FlatColorPin(string hex, byte r, byte g, byte b)
+    {
+        float rf = r / 255f, gf = g / 255f, bf = b / 255f;
+        var max = Math.Max(rf, Math.Max(gf, bf));
+        var delta = max - Math.Min(rf, Math.Min(gf, bf));
+        float hue = 0f;
+        if (delta > 0f)
+        {
+            hue = max == rf ? ((gf - bf) / delta + (gf < bf ? 6f : 0f)) : max == gf ? (bf - rf) / delta + 2f : (rf - gf) / delta + 4f;
+            hue /= 6f;
+        }
+        return new Nexus.Service.Persistence.DevicePin
+        {
+            Kind = Nexus.Service.Persistence.DevicePinKinds.Static,
+            Effect = Nexus.Service.Routes.LightingRoutes.FlatEffect,
+            Color = hex,
+            Intensity = 1f,
+            Hue = hue,
+            Colorize = 0f,
+            Saturation = max <= 0f ? 0f : delta / max,
+            Contrast = 1f,
+            Params = new Dictionary<string, float>(),
+            Slot = 0,
+        };
     }
 
     public static IReadOnlyList<string> AllActions => new[] { "lighting.state", "lighting.brightness", "lighting.setBrightness", "lighting.setMode", "lighting.setColor" };
