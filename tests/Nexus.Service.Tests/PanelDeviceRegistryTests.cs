@@ -187,6 +187,20 @@ public sealed class PanelDeviceRegistryTests : IDisposable
     }
 
     [Fact]
+    public void Allocate_SquareKrakenReusesItsLegacyRoundRecord_ButOtherSquareGlassDoesNot()
+    {
+        var kraken = new PanelDeviceCapabilities { Surface = PanelSurfaces.LegacyKraken, Family = Nexus.Service.Peripherals.Nzxt.KrakenHub.DeviceId };
+        var old = _registry.Allocate(null, kraken);
+
+        var square = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdSquare, Family = kraken.Family });
+        Assert.Equal(old.Id, square.Id);
+        Assert.Equal(PanelSurfaces.LcdSquare, square.Capabilities!.Surface);
+
+        var other = _registry.Allocate(null, new PanelDeviceCapabilities { Surface = PanelSurfaces.LcdSquare, Family = "other-lcd" });
+        Assert.NotEqual(old.Id, other.Id);
+    }
+
+    [Fact]
     public void Restamping_A_Kraken_Record_Square_Keeps_Its_Layout_And_Settings()
     {
         var record = _registry.Allocate(null, Caps(PanelSurfaces.LegacyKraken));

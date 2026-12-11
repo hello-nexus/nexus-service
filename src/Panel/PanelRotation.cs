@@ -35,7 +35,7 @@ public static class PanelRotation
         {
             return Quarter;
         }
-        // The raw value: a Kraken record keeps its legacy surface and its transport never turns frames.
+        // A Kraken record (legacy surface, or the 2023 model's square one): its transport never turns frames.
         if (string.Equals(caps.Surface, PanelSurfaces.LegacyKraken, StringComparison.Ordinal)
             || string.Equals(caps.Family, KrakenHub.DeviceId, StringComparison.Ordinal))
         {
