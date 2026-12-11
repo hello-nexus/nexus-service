@@ -88,8 +88,8 @@ public sealed class AppActionTierTests : IClassFixture<NexusAppFactory>
         ["nexus.open"] = null,
     };
 
-    // Raises a native notification through the diagnostics notice path, which has no route and no topic. A new capability
-    // never reaches a phone by omission, so it is desktop only by design.
+    // Actions with no route behind them: notify.show raises a diagnostics notice, nexus.open only validates and answers.
+    // A new capability never reaches a phone by omission, so both are desktop only by design.
     private static readonly HashSet<string> DesktopOnlyNoRoute = new() { "notify.show", "nexus.open" };
 
     private readonly NexusAppFactory _factory;

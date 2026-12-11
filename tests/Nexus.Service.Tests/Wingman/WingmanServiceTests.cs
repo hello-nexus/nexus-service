@@ -575,7 +575,7 @@ public sealed class WingmanServiceTests : IDisposable
     [Fact]
     public void The_system_prompt_stays_within_its_size_budget_and_teaches_the_options_format()
     {
-        Assert.True(WingmanPrompt.System.Length <= WingmanPrompt.MaxPromptChars, $"{WingmanPrompt.System.Length} chars");
+        Assert.True(WingmanPrompt.System.Length <= WingmanPrompt.MaxSystemPromptChars, $"{WingmanPrompt.System.Length} chars");
         Assert.Contains("<options>", WingmanPrompt.System);
         Assert.DoesNotContain("\u2014", WingmanPrompt.System);
     }

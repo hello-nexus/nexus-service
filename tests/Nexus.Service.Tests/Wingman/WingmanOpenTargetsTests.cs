@@ -1,3 +1,4 @@
+using System;
 using System.Linq;
 using System.Text.Json;
 using Nexus.Service.Wingman;
@@ -40,6 +41,17 @@ public sealed class WingmanOpenTargetsTests
 
         Assert.Null(Clean("monitoring", "{\"from\":\"2026-12-03T00:00:00Z\",\"to\":\"2026-12-02T00:00:00Z\"}"));
         Assert.Null(Clean("monitoring", "{\"to\":\"2026-12-02T00:00:00Z\"}"));
+    }
+
+    [Fact]
+    public void An_offset_less_time_is_local_and_a_week_count_the_page_cannot_read_is_dropped()
+    {
+        var local = Clean("monitoring", "{\"from\":\"2026-12-01T10:00:00\"}")!;
+        var expected = new DateTimeOffset(2026, 12, 1, 10, 0, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 1, 10, 0, 0))).UtcDateTime;
+        Assert.Equal(expected.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture), local["from"]);
+
+        Assert.Equal("994d", Clean("monitoring", "{\"range\":\"142w\"}")!["range"]);
+        Assert.Null(Clean("monitoring", "{\"range\":\"143w\"}"));
     }
 
     [Theory]

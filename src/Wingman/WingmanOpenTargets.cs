@@ -16,6 +16,7 @@ public static partial class WingmanOpenTargets
 {
     public const int MaxParams = 6;
     public const int MaxValueChars = 120;
+    private const int MaxWeeks = 142;
 
     private sealed record Rule(string Name, string Hint, Func<string, string?> Normalize);
 
@@ -49,8 +50,8 @@ public static partial class WingmanOpenTargets
         {
             Enum("metric", MetricAliases, "cpu|gpu|memory|storage|network"),
             new Rule("range", "7d|24h|90m back from now", NormalizeRange),
-            new Rule("from", "ISO time, with to", NormalizeInstant),
-            new Rule("to", "ISO time", NormalizeInstant),
+            new Rule("from", "local ISO time (to optional)", NormalizeInstant),
+            new Rule("to", "local ISO time", NormalizeInstant),
             Text("app", "exact name from get_top_apps"),
         }),
         ("diagnostics", new[] { Enum("section", DiagnosticsSections, "summary|thermals|storage|memory|system") }),
@@ -168,13 +169,17 @@ public static partial class WingmanOpenTargets
             return null;
         }
         var n = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
-        // Weeks are sent as days so the page only reads three units.
-        return m.Groups[2].Value == "w" ? (n * 7).ToString(CultureInfo.InvariantCulture) + "d" : m.Value;
+        if (m.Groups[2].Value != "w")
+        {
+            return m.Value;
+        }
+        // Weeks are sent as days, and the page reads at most three digits of them.
+        return n <= MaxWeeks ? (n * 7).ToString(CultureInfo.InvariantCulture) + "d" : null;
     }
 
-    // Fixed-width UTC so two values compare as text.
+    // An offset-less time is the user's local time, as the history tools read it; the result is fixed-width UTC so two values compare as text.
     private static string? NormalizeInstant(string v) =>
-        DateTimeOffset.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var t)
+        DateTimeOffset.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal | DateTimeStyles.AdjustToUniversal, out var t)
             ? t.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)
             : null;
 }

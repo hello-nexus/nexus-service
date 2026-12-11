@@ -63,4 +63,15 @@ public sealed class OpenPlaceActionsTests
 
         Assert.False((await Open("\"place\":\"profiles\""))!.Value.GetProperty("ok").GetBoolean());
     }
+
+    [Fact]
+    public async Task A_refused_place_does_not_use_up_the_budget()
+    {
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.False((await Open("\"place\":\"nowhere\""))!.Value.GetProperty("ok").GetBoolean());
+        }
+
+        Assert.True((await Open("\"place\":\"profiles\""))!.Value.GetProperty("ok").GetBoolean());
+    }
 }
