@@ -34,6 +34,7 @@ internal sealed class RyujinWhiteDisplay
     private readonly Action<string> _info;
     private readonly Action<string> _warn;
     private readonly Queue<string> _trace = new();
+    private long _traceStart = Stopwatch.GetTimestamp();
 
     public RyujinWhiteDisplay(IRyujinUploadLink link, Action<string> info, Action<string> warn)
     {
@@ -265,6 +266,7 @@ internal sealed class RyujinWhiteDisplay
         _switched = false;
         _previous = null;
         _leftBuiltIn = false;
+        _traceStart = Stopwatch.GetTimestamp();
         bool ok = false;
         try
         {
@@ -420,7 +422,11 @@ internal sealed class RyujinWhiteDisplay
         {
             if (_link.WriteReport(RyujinWhiteProtocol.EncodeFileEnd()))
             {
-                WaitReply(0x73);
+                _info($"[ryujin-upload] file end (EC 73 FF) reply={(WaitReply(0x73) ? "yes" : "no")} at +{Stopwatch.GetElapsedTime(_traceStart).TotalMilliseconds:0}ms");
+            }
+            else
+            {
+                _info($"[ryujin-upload] file end (EC 73 FF) write failed (Win32 error {_link.LastWriteError})");
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -527,7 +533,10 @@ internal sealed class RyujinWhiteDisplay
         {
             return Fail("commit", sent, clock, "the cooler did not answer the commit command");
         }
-        if (WaitEvent(RyujinWhiteProtocol.EventFile, CommitEventTimeoutMs) is not { Status: 0x00, Arg: 0xFF })
+        _info($"[ryujin-upload] file end (EC 73 FF) replied at +{clock.Elapsed.TotalMilliseconds:0}ms");
+        bool committed = WaitEvent(RyujinWhiteProtocol.EventFile, CommitEventTimeoutMs) is { Status: 0x00, Arg: 0xFF };
+        _info($"[ryujin-upload] commit event (EE 13 00 FF) {(committed ? "seen" : "missing")} at +{clock.Elapsed.TotalMilliseconds:0}ms");
+        if (!committed)
         {
             return Fail("commit", sent, clock, "no commit event (EE 13 00 FF)");
         }
@@ -647,7 +656,7 @@ internal sealed class RyujinWhiteDisplay
         {
             _trace.Dequeue();
         }
-        _trace.Enqueue($"{direction} {Hex(report)}");
+        _trace.Enqueue($"+{Stopwatch.GetElapsedTime(_traceStart).TotalMilliseconds:0}ms {direction} {Hex(report)}");
     }
 
     private static string Hex(ReadOnlySpan<byte> report) => Convert.ToHexString(report[..Math.Min(report.Length, ReportHexBytes)]);

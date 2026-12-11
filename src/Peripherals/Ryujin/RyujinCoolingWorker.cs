@@ -186,6 +186,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
         long failingSince = -1;
         long nextCycle = 0;
+        int suspendsAtStart = _hub.SuspendCount;
         while (!ct.IsCancellationRequested)
         {
             if (!_gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
@@ -243,6 +244,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
             }
             else if (!ok)
             {
+                if (SleptSince(suspendsAtStart, _hub.SuspendCount))
+                {
+                    // The failure is the machine's sleep, not a hung cooler: the handle is stale, so reopen it without a warning.
+                    ServiceLog.Info($"[asus-ryujin-cooling] session ends: the system slept; last failure: {_hub.LastFailure}");
+                    return;
+                }
                 long now = Environment.TickCount64;
                 if (failingSince < 0)
                 {
@@ -271,6 +278,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
             ServiceLog.Warn("[asus-ryujin-cooling] the cooler is on USB but not answering; it holds its last pump and fan duty until it does");
         }
     }
+
+    /// <summary>True when a system suspend began after a session started.</summary>
+    internal static bool SleptSince(int suspendsAtStart, int suspendsNow) => suspendsNow != suspendsAtStart;
 
     private bool CoolerOnUsb() => _presence.UsbPresent(RyujinCoolingProtocol.VendorId, _hub.ProductId);
 
@@ -315,6 +325,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
         var status = white.ReadStatus();
         if (status is null)
         {
+            if (_hub.InResumeGrace)
+            {
+                // Right after a wake the cooler is still re-enumerating; keep reopening and warn only if it stays silent past the window.
+                ServiceLog.Info($"[asus-ryujin-cooling] the cooler did not answer its display status read yet after the system resumed (HID write error {device.LastWriteError})");
+                return false;
+            }
             ServiceLog.Warn($"[asus-ryujin-cooling] the cooler did not answer its display status read; not treating it as connected (HID write error {device.LastWriteError})");
             MarkNotResponding(CoolerOnUsb());
             return false;

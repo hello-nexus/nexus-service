@@ -74,6 +74,24 @@ public sealed class RyujinCoolingHub : IDisposable
     /// <summary>The cooler is on USB but stopped answering; set and cleared by the worker.</summary>
     public bool NotResponding { get => _notResponding; set => _notResponding = value; }
 
+    /// <summary>How long after a resume a status read that gets no answer is expected while the cooler re-enumerates.</summary>
+    internal const long ResumeGraceMs = 30_000;
+
+    private int _suspendCount;
+    private long _resumeGraceUntilMs = long.MinValue;
+
+    /// <summary>Counts system suspends; a session compares it with its value at start to tell a sleep from a hang.</summary>
+    public int SuspendCount => Volatile.Read(ref _suspendCount);
+
+    /// <summary>The system is going to sleep: whatever fails from here until the next session predates the wake, not a hung cooler.</summary>
+    public void OnSystemSuspending() => Interlocked.Increment(ref _suspendCount);
+
+    /// <summary>The system woke: opens a window in which an unanswered first read is not yet a warning.</summary>
+    public void OnSystemResumed() => Interlocked.Exchange(ref _resumeGraceUntilMs, NowMs() + ResumeGraceMs);
+
+    /// <summary>True shortly after a resume, while the cooler may still be coming back on the bus.</summary>
+    public bool InResumeGrace => NowMs() < Interlocked.Read(ref _resumeGraceUntilMs);
+
     /// <summary>What the last failed <see cref="Flush"/> or <see cref="Poll"/> could not do, with the device write error when there is one.</summary>
     public string LastFailure { get; private set; } = "";
 

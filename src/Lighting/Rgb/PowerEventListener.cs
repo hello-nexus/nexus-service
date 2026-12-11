@@ -28,6 +28,7 @@ public sealed class PowerEventListener : IHostedService, IDisposable
     private readonly SleepBlackoutCoordinator _blackout;
     private readonly Nexus.Service.Peripherals.LianLi.LianLiHubSet? _lianLi;
     private readonly Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? _slv3;
+    private readonly Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? _ryujin;
     private readonly Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? _curve;
     private readonly Nexus.Service.Lifecycle.ResumeSelfRestart? _selfRestart;
     private readonly Nexus.Service.Cooling.CurveEngine? _curveEngine;
@@ -36,13 +37,14 @@ public sealed class PowerEventListener : IHostedService, IDisposable
     private bool _subscribed;
 #endif
 
-    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null)
+    public PowerEventListener(RgbBridge bridge, SleepBlackoutCoordinator blackout, Nexus.Service.Peripherals.LianLi.LianLiHubSet? lianLi = null, Nexus.Service.Peripherals.LianLiWireless.Slv3Hub? slv3 = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2CurveLcdDriver? curve = null, Nexus.Service.Peripherals.BulkPanels.HydroShift2Aio? aio = null, Nexus.Service.Lifecycle.ResumeSelfRestart? selfRestart = null, Nexus.Service.Cooling.CurveEngine? curveEngine = null, Nexus.Service.Peripherals.Ryujin.RyujinCoolingHub? ryujin = null)
     {
         _curveEngine = curveEngine;
         _selfRestart = selfRestart;
         _curve = curve;
         _aio = aio;
         _slv3 = slv3;
+        _ryujin = ryujin;
         _bridge = bridge;
         _blackout = blackout;
         _lianLi = lianLi;
@@ -92,6 +94,7 @@ public sealed class PowerEventListener : IHostedService, IDisposable
         {
             ServiceLog.Info($"[resume] suspend: devices={_bridge.Devices.Count}, smbus mutex={RgbBridge.ProbeSmbusMutex()}, {RgbBridge.LhmWalkSummary()}");
             _blackout.OnSuspending();
+            _ryujin?.OnSystemSuspending();
             // The SaveCfg sequence runs on a hub background task; this pump waits only for its first
             // attempt, hard-capped by the hub, so a stuck USB write cannot hold it.
             try { _ = _slv3?.OnSystemSuspending(); }
@@ -110,6 +113,7 @@ public sealed class PowerEventListener : IHostedService, IDisposable
             _bridge.OnSystemResume();
             _lianLi?.OnSystemResumed();
             _slv3?.OnSystemResumed();
+            _ryujin?.OnSystemResumed();
             try { _curve?.OnSystemResumed(); }
             catch (Exception ex) { ServiceLog.Warn($"[power-events] HydroShift II Curve resume failed: {ex.Message}"); }
             try { _aio?.OnSystemResumed(); }
