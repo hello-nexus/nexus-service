@@ -349,6 +349,25 @@ public sealed class McpGameSessionsResult
     public List<McpGameSummary>? Games { get; set; }
     public string? Game { get; set; }
     public List<McpGameSessionEntry>? Sessions { get; set; }
+    /// <summary>Per-run reports, newest first; populated when called with reports.</summary>
+    public List<McpGameReport>? Reports { get; set; }
+    /// <summary>The frame rate being captured right now; null when nothing is being captured.</summary>
+    public double? CurrentFps { get; set; }
+}
+
+/// <summary>One game run's report headline from the run-report store.</summary>
+public sealed class McpGameReport
+{
+    public string GameKey { get; set; } = "";
+    public string Name { get; set; } = "";
+    public long StartedUtcMs { get; set; }
+    public long EndedUtcMs { get; set; }
+    public int FocusedSec { get; set; }
+    public double? AvgFps { get; set; }
+    /// <summary>Average of the per-second 1% low readings.</summary>
+    public double? Low1Fps { get; set; }
+    public double? MaxCpuTemp { get; set; }
+    public double? MaxGpuTemp { get; set; }
 }
 
 /// <summary>Payload for the get_screen_time MCP tool. Exactly one of Day,

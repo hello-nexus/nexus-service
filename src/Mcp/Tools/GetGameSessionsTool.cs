@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Fps;
 using Nexus.Service.Games;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
@@ -18,14 +19,19 @@ public sealed class GetGameSessionsTool : IMcpTool
 {
     internal const int DefaultSessionsLimit = 50;
     internal const int MaxSessionsLimit = 200;
+    internal const int DefaultReportsLimit = 20;
 
     private readonly BinaryFpsSessionStore _store;
     private readonly IConfigStore _config;
+    private readonly GameReportStore? _reports;
+    private readonly IFpsProvider? _fps;
 
-    public GetGameSessionsTool(BinaryFpsSessionStore store, IConfigStore config)
+    public GetGameSessionsTool(BinaryFpsSessionStore store, IConfigStore config, GameReportStore? reports = null, IFpsProvider? fps = null)
     {
         _store = store;
         _config = config;
+        _reports = reports;
+        _fps = fps;
     }
 
     public string Name => "get_game_sessions";
@@ -35,7 +41,9 @@ public sealed class GetGameSessionsTool : IMcpTool
         "Without 'game': every tracked game's fps rollup (sessions, focused time, frames, min/max/avg " +
         "fps, last played). With 'game' (a gameKey from that rollup): the game's recent sessions " +
         "(started/ended, resolution, refresh rate, fullscreen, capped, min/max/avg fps). supported is " +
-        "false on a host with no fps recorder; trackingEnabled reflects the local fps tracking switch.";
+        "false on a host with no fps recorder; trackingEnabled reflects the local fps tracking switch. " +
+        "With reports=true: recent game runs from the run-report store, newest first, each with avg fps, 1% low fps, " +
+        "max CPU and GPU temperature and focused seconds ('game' filters by gameKey). currentFps is the rate being captured now.";
 
     public McpCapability Capability => McpCapability.History;
     public bool ReadOnly => true;
@@ -43,7 +51,8 @@ public sealed class GetGameSessionsTool : IMcpTool
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
         "\"game\":{\"type\":\"string\",\"description\":\"gameKey from a prior get_game_sessions call without 'game'.\"}," +
-        "\"limit\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Maximum recent sessions to return when 'game' is given.\"}" +
+        "\"reports\":{\"type\":\"boolean\",\"description\":\"Return per-run reports (1% low fps, max CPU/GPU temp) instead of the fps rollup.\"}," +
+        "\"limit\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Maximum recent sessions or reports to return.\"}" +
         "},\"additionalProperties\":false}";
 
     public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
@@ -52,12 +61,29 @@ public sealed class GetGameSessionsTool : IMcpTool
         var trackingEnabled = _config.Load().Fps?.TrackingEnabled ?? true;
         var game = McpArgs.StringArg(args, "game");
 
+        if (McpArgs.BoolArg(args, "reports"))
+        {
+            var take = McpArgs.IntArg(args, "limit") is { } n && n > 0 ? Math.Min(n, MaxSessionsLimit) : DefaultReportsLimit;
+            var reports = (_reports?.List() ?? new List<GameReportSummary>())
+                .Where(r => string.IsNullOrEmpty(game) || string.Equals(r.GameKey, game, StringComparison.Ordinal))
+                .Take(take)
+                .Select(ToReport)
+                .ToList();
+            return Task.FromResult(Ok(new McpGameSessionsResult
+            {
+                Supported = supported,
+                TrackingEnabled = trackingEnabled,
+                Reports = reports,
+                CurrentFps = CurrentFps(),
+            }));
+        }
+
         if (string.IsNullOrEmpty(game))
         {
             var games = supported
                 ? _store.QueryGameSummaries().Select(ToSummary).OrderByDescending(g => g.LastPlayedUtcMs).ToList()
                 : new List<McpGameSummary>();
-            var listResult = new McpGameSessionsResult { Supported = supported, TrackingEnabled = trackingEnabled, Games = games };
+            var listResult = new McpGameSessionsResult { Supported = supported, TrackingEnabled = trackingEnabled, Games = games, CurrentFps = CurrentFps() };
             return Task.FromResult(Ok(listResult));
         }
 
@@ -83,6 +109,23 @@ public sealed class GetGameSessionsTool : IMcpTool
         };
         return Task.FromResult(Ok(sessionsResult));
     }
+
+    // A read never starts capture: a reading exists only while something (the overlay, a widget) is capturing.
+    private double? CurrentFps() =>
+        _fps is { } fps && fps is not StubFpsProvider && fps.TryReadCurrentFps(out var value) ? Math.Round(value, 1) : null;
+
+    private static McpGameReport ToReport(GameReportSummary r) => new()
+    {
+        GameKey = r.GameKey,
+        Name = r.GameName,
+        StartedUtcMs = r.StartedUtcMs,
+        EndedUtcMs = r.EndedUtcMs,
+        FocusedSec = r.FocusedSec,
+        AvgFps = r.AvgFps is { } a ? Math.Round(a, 1) : null,
+        Low1Fps = r.Low1Fps is { } l ? Math.Round(l, 1) : null,
+        MaxCpuTemp = r.MaxCpuTemp is { } c ? Math.Round(c, 1) : null,
+        MaxGpuTemp = r.MaxGpuTemp is { } g ? Math.Round(g, 1) : null,
+    };
 
     private static McpToolExecutionResult Ok(McpGameSessionsResult result) =>
         McpToolExecutionResult.Ok(JsonSerializer.Serialize(result, AppJsonContext.Default.McpGameSessionsResult));

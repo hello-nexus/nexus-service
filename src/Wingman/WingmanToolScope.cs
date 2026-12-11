@@ -48,7 +48,7 @@ public static class WingmanToolScope
         ["get_history_summary"] = "Per sensor over a window: min, max (true peak) with maxAt, average, latest. Window: minutes or absolute from/to (ISO or unix). Call first for sensor ids.",
         ["query_sensor_history"] = "One sensor as {t, avg, max} points, plus peak, peakAt, stepSeconds (point width). Window: minutes or from/to. historyId from get_history_summary or get_sensors, or a raw cpu/gpu id.",
         ["query_events"] = "Audit log of Wingman and AI write calls and lifecycle events over a window in minutes, newest first. Shows what changed and whether it succeeded.",
-        ["get_game_sessions"] = "Per-game fps rollup; with 'game' (a gameKey from the rollup), that game's recent sessions. An empty result means no fps recorder.",
+        ["get_game_sessions"] = "Per-game fps rollup; with 'game' (a gameKey from it), that game's sessions. reports=true: recent runs with avg fps, 1% low, max CPU and GPU temp. currentFps is the live rate. Empty means no recorder.",
         ["query_app_history"] = "One app's {t, avg, max} points for one metric, plus peak, peakAt, stepSeconds. Window: minutes or from/to. Call get_top_apps first for the exact name.",
         ["get_top_apps"] = "Top apps by average usage for one metric over a window (minutes or from/to), each with max and maxAt. gpu and vram take a :<gpuId> suffix. Disk and network totals: query_sensor_history.",
         ["get_screen_time"] = "Per-app focus time: 'date' (a day), 'date'+'hour', 'from'+'to' (per-day totals), or 'app'+'from'+'to' (one app's days). trackingEnabled false: tracking is off.",

@@ -1768,6 +1768,8 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(McpTemperatureHistoryResult))]
 [JsonSerializable(typeof(McpGameSummary))]
 [JsonSerializable(typeof(List<McpGameSummary>))]
+[JsonSerializable(typeof(McpGameReport))]
+[JsonSerializable(typeof(List<McpGameReport>))]
 [JsonSerializable(typeof(McpGameSessionEntry))]
 [JsonSerializable(typeof(List<McpGameSessionEntry>))]
 [JsonSerializable(typeof(McpGameSessionsResult))]
