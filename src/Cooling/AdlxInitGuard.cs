@@ -5,6 +5,9 @@ using System.Linq;
 
 namespace Nexus.Service.Cooling;
 
+/// <summary>Diagnostic snapshot of an active ADLX crash-guard latch, including the operation in flight on the crashed run.</summary>
+public sealed record AdlxCrashGuardInfo(string Latch, int Strikes, string? DriverKey, string? Boot, string? LastOperation);
+
 /// <summary>
 /// Marks every ADLX call on disk: amdadlx64.dll can abort the process inside ADLXInitialize or a later call, so a
 /// start that finds the mark keeps ADLX off instead of dying on every restart. The first death latches one boot, a second
@@ -17,7 +20,19 @@ internal static class AdlxInitGuard
 
     internal enum Latch { None, ThisBoot, UntilDriverUpdate }
 
-    private readonly record struct State(string Key, int Strikes, string Boot);
+    private readonly record struct State(string Key, int Strikes, string Boot, string Operation);
+
+    private static volatile AdlxCrashGuardInfo? _lastDiagnostics;
+
+    /// <summary>Non-null when ADLX was latched off on this run; exposes the crashed call breadcrumb for diagnostics and support bundles.</summary>
+    public static AdlxCrashGuardInfo? CurrentDiagnostics() => _lastDiagnostics;
+
+    internal static string LatchName(Latch latch) => latch switch
+    {
+        Latch.ThisBoot => "this-boot",
+        Latch.UntilDriverUpdate => "until-driver-update",
+        _ => "none",
+    };
 
     /// <summary>
     /// Driver key: the ADLX file version plus the highest AMD DXGI user-mode driver version (the highest, so a ghost or disabled adapter does not
@@ -41,28 +56,56 @@ internal static class AdlxInitGuard
         var latch = Path.Combine(dir, LatchFile);
         // A death this boot keeps ADLX off this boot even when it is not recorded (unreadable key beside a keyed record) or the record write fails.
         var diedThisBoot = false;
+        State? deadState = null;
+        State? state = null;
         try
         {
-            var state = Read(latch, key);
+            state = Read(latch, key);
             if (File.Exists(mark))
             {
                 var dead = ReadMark(File.ReadAllText(mark), key);
+                deadState = dead;
                 diedThisBoot = dead is { } m && m.Boot == boot;
                 if (dead is { } d && (d.Key.Length > 0 || state is null || state.Value.Key.Length == 0))
                 {
                     // Strike one latches the rest of its boot, so a same-boot record is this death read again after a failed mark delete.
                     var strikes = d.Key.Length > 0 && state is { } s && s.Key == d.Key ? (s.Boot == d.Boot ? s.Strikes : s.Strikes + 1) : 1;
-                    state = new State(d.Key, strikes, d.Boot);
-                    WriteAtomic(latch, $"{state.Value.Key}\t{state.Value.Strikes}\t{state.Value.Boot}");
+                    state = new State(d.Key, strikes, d.Boot, d.Operation);
+                    var line = state.Value.Operation.Length > 0
+                        ? $"{state.Value.Key}\t{state.Value.Strikes}\t{state.Value.Boot}\t{state.Value.Operation}"
+                        : $"{state.Value.Key}\t{state.Value.Strikes}\t{state.Value.Boot}";
+                    WriteAtomic(latch, line);
                 }
                 // Only after the latch is on disk, so a failed write leaves the mark for the next start.
                 try { File.Delete(mark); }
                 catch (Exception) { }
             }
             var result = Decide(state, key, boot, latch);
-            return result == Latch.None && diedThisBoot ? Latch.ThisBoot : result;
+            var effective = result == Latch.None && diedThisBoot ? Latch.ThisBoot : result;
+            RecordDiagnostics(effective, state ?? deadState);
+            return effective;
         }
-        catch (Exception) { return diedThisBoot ? Latch.ThisBoot : Latch.None; }
+        catch (Exception)
+        {
+            var effective = diedThisBoot ? Latch.ThisBoot : Latch.None;
+            RecordDiagnostics(effective, deadState ?? state);
+            return effective;
+        }
+    }
+
+    private static void RecordDiagnostics(Latch latch, State? state)
+    {
+        if (latch == Latch.None)
+        {
+            _lastDiagnostics = null;
+            return;
+        }
+        _lastDiagnostics = new AdlxCrashGuardInfo(
+            LatchName(latch),
+            state?.Strikes ?? 1,
+            string.IsNullOrEmpty(state?.Key) ? null : state.Value.Key,
+            string.IsNullOrEmpty(state?.Boot) ? null : state.Value.Boot,
+            string.IsNullOrEmpty(state?.Operation) ? null : state.Value.Operation);
     }
 
     private static Latch Decide(State? state, string? key, string boot, string latch)
@@ -98,8 +141,8 @@ internal static class AdlxInitGuard
         var at = text.LastIndexOf('@');
         if (at < 0) return null;
         var version = text[..at];
-        if (key is null) return new State("", 1, text[(at + 1)..]);
-        return key.Split('#')[0] == version ? new State(key, 1, text[(at + 1)..]) : null;
+        if (key is null) return new State("", 1, text[(at + 1)..], "");
+        return key.Split('#')[0] == version ? new State(key, 1, text[(at + 1)..], "") : null;
     }
 
     private static State? Read(string latch, string? key)
@@ -107,7 +150,8 @@ internal static class AdlxInitGuard
         if (!File.Exists(latch)) return null;
         var text = File.ReadAllText(latch).TrimEnd();
         var parts = text.Split('\t');
-        if (parts.Length == 3 && int.TryParse(parts[1], out var strikes)) return new State(parts[0], strikes, parts[2]);
+        if (parts.Length is 3 or 4 && int.TryParse(parts[1], out var strikes))
+            return new State(parts[0], strikes, parts[2], parts.Length == 4 ? parts[3] : "");
         return Legacy(text, key);
     }
 
@@ -115,7 +159,8 @@ internal static class AdlxInitGuard
     {
         text = text.TrimEnd();
         var parts = text.Split('\t');
-        if (parts.Length == 2) return new State(parts[0], 1, parts[1]);
+        if (parts.Length is 2 or 3)
+            return new State(parts[0], 1, parts[1], parts.Length == 3 ? parts[2] : "");
         return Legacy(text, key);
     }
 
@@ -152,7 +197,7 @@ internal static class AdlxInitGuard
 
     private static string? _dirReady;
 
-    public static void Arm(string dir, string? key, string boot)
+    public static void Arm(string dir, string? key, string boot, string? operation = null)
     {
         if (_stopped) return;
         try
@@ -164,7 +209,8 @@ internal static class AdlxInitGuard
                 _dirReady = dir;
             }
             // A torn mark reads as no strike, the right answer for a power loss, so it skips the temp-file write.
-            File.WriteAllText(Path.Combine(dir, MarkFile), $"{key}\t{boot}");
+            var content = string.IsNullOrEmpty(operation) ? $"{key}\t{boot}" : $"{key}\t{boot}\t{operation}";
+            File.WriteAllText(Path.Combine(dir, MarkFile), content);
         }
         catch (Exception)
         {
@@ -200,19 +246,27 @@ internal static class AdlxInitGuard
         _enabled = true;
     }
 
+    /// <summary>Records the ADLX operation currently in flight inside an active <see cref="Scope"/>. Caller holds <c>AdlxGpuFans.Sync</c>.</summary>
+    public static void Mark(string operation)
+    {
+        if (_scopeDir is null || _scopeKey is null || _scopeDepth <= 0) return;
+        Arm(_scopeDir, _scopeKey, _scopeBoot, operation);
+    }
+
     /// <summary>
     /// Marks every ADLX call after init the way init is marked: a C++ exception escaping amdadlx64.dll aborts
     /// the process, so the next start finds the mark and keeps ADLX off. Every caller holds <c>AdlxGpuFans.Sync</c>, which
     /// guards the depth counter and the configuration; nested scopes keep the outer mark until the outermost one ends.
     /// </summary>
-    public static MarkScope Scope() => new();
+    public static MarkScope Scope(string? operation = null) => new(operation);
 
     public readonly struct MarkScope : IDisposable
     {
-        public MarkScope()
+        public MarkScope(string? operation)
         {
             if (_scopeDir is null || _scopeKey is null) return;
-            if (_scopeDepth++ == 0) Arm(_scopeDir, _scopeKey, _scopeBoot);
+            if (_scopeDepth++ == 0 || !string.IsNullOrEmpty(operation))
+                Arm(_scopeDir, _scopeKey, _scopeBoot, operation);
         }
 
         public void Dispose()
@@ -234,5 +288,6 @@ internal static class AdlxInitGuard
         _stopped = false;
         _latchedOnce = null;
         _dirReady = null;
+        _lastDiagnostics = null;
     }
 }

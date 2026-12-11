@@ -1515,6 +1515,7 @@ namespace Nexus.Service.Serialization;
 [JsonSerializable(typeof(LogitechSpeakerTestRequest))]
 [JsonSerializable(typeof(Nexus.Service.Diagnostics.Cooling.CoolingStallSnapshot))]
 [JsonSerializable(typeof(Nexus.Service.Diagnostics.Cooling.CoolingStallDevice))]
+[JsonSerializable(typeof(Nexus.Service.Cooling.AdlxCrashGuardInfo))]
 [JsonSerializable(typeof(Nexus.Service.Diagnostics.Memory.MemoryModuleInfo))]
 [JsonSerializable(typeof(Nexus.Service.Diagnostics.Memory.MemoryTestResult))]
 [JsonSerializable(typeof(Nexus.Service.Routes.MemoryHealthResponse))]

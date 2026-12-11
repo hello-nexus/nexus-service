@@ -138,4 +138,24 @@ public class CoolingStallDetectorTests
         Assert.DoesNotContain(det.Snapshot().Devices, d => d.Id == "fan6");
         Assert.Contains(det.Snapshot().Devices, d => d.Id == "fan7");
     }
+
+    [Fact]
+    public void AmdDriverUnavailable_MarksFanBlocked_EvenWhenSpinning_AndClearsWhenResolved()
+    {
+        var det = new CoolingStallDetector();
+
+        det.Observe("gpu-fan", "GPU Fan", "fan", 781, 15, T0, Nexus.Service.Models.Cooling.FanControlBlocks.AmdDriverUnavailable);
+        var blocked = Assert.Single(det.Snapshot().Devices);
+        Assert.Equal(CoolingStallStatuses.Blocked, blocked.Status);
+        Assert.Equal(Nexus.Service.Models.Cooling.FanControlBlocks.AmdDriverUnavailable, blocked.ControlBlocked);
+        Assert.Equal(T0, blocked.SinceUtc);
+
+        det.Observe("gpu-fan", "GPU Fan", "fan", 790, 15, T0.AddMinutes(2), Nexus.Service.Models.Cooling.FanControlBlocks.AmdDriverUnavailable);
+        Assert.Equal(T0, Assert.Single(det.Snapshot().Devices).SinceUtc);
+
+        det.Observe("gpu-fan", "GPU Fan", "fan", 1200, 40, T0.AddMinutes(3), null);
+        var cleared = Assert.Single(det.Snapshot().Devices);
+        Assert.Equal(CoolingStallStatuses.Ok, cleared.Status);
+        Assert.Null(cleared.ControlBlocked);
+    }
 }

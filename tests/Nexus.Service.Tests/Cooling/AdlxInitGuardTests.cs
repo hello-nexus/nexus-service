@@ -337,4 +337,40 @@ public sealed class AdlxInitGuardTests : IDisposable
 
         Assert.False(File.Exists(Path.Combine(_dir, "adlx-init-latched")));
     }
+
+    [Fact]
+    public void Operation_breadcrumb_survives_crash_and_exposes_diagnostics()
+    {
+        AdlxInitGuard.Configure(_dir, K, "b1");
+        _ = AdlxInitGuard.Scope("SetDuty");
+        AdlxInitGuard.Mark("set:SetFanTuningStates");
+        AdlxInitGuard.ResetScopes();
+
+        Assert.Equal(AdlxInitGuard.Latch.ThisBoot, AdlxInitGuard.Latched(_dir, K, "b1"));
+        var info = AdlxInitGuard.CurrentDiagnostics();
+        Assert.NotNull(info);
+        Assert.Equal("this-boot", info.Latch);
+        Assert.Equal(1, info.Strikes);
+        Assert.Equal(K, info.DriverKey);
+        Assert.Equal("b1", info.Boot);
+        Assert.Equal("set:SetFanTuningStates", info.LastOperation);
+
+        // Second crash on next boot updates the breadcrumb and escalates to persistent latch.
+        AdlxInitGuard.ResetScopes();
+        AdlxInitGuard.Configure(_dir, K, "b2");
+        _ = AdlxInitGuard.Scope("Create");
+        AdlxInitGuard.Mark("ADLXInitialize");
+        AdlxInitGuard.ResetScopes();
+
+        Assert.Equal(AdlxInitGuard.Latch.UntilDriverUpdate, AdlxInitGuard.Latched(_dir, K, "b2"));
+        var second = AdlxInitGuard.CurrentDiagnostics();
+        Assert.NotNull(second);
+        Assert.Equal("until-driver-update", second.Latch);
+        Assert.Equal(2, second.Strikes);
+        Assert.Equal("ADLXInitialize", second.LastOperation);
+
+        // Driver change clears the latch and diagnostics.
+        Assert.Equal(AdlxInitGuard.Latch.None, AdlxInitGuard.Latched(_dir, K2, "b3"));
+        Assert.Null(AdlxInitGuard.CurrentDiagnostics());
+    }
 }

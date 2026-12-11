@@ -420,6 +420,55 @@ public sealed class DiagnosticsHealthModel
 
         foreach (var device in cooling.Devices)
         {
+            if (device.Status == CoolingStallStatuses.Blocked)
+            {
+                var guard = cooling.AdlxGuard;
+                var detailParts = new List<string>
+                {
+                    $"controlBlocked={device.ControlBlocked ?? "amd-driver-unavailable"}",
+                };
+                var blockParams = new Dictionary<string, string>
+                {
+                    ["controlBlocked"] = device.ControlBlocked ?? "amd-driver-unavailable",
+                };
+                if (device.SinceUtc is { } blockedSince)
+                {
+                    detailParts.Add($"since={blockedSince:O}");
+                    blockParams["since"] = ReasonParams.Ms(blockedSince).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+                if (guard is not null)
+                {
+                    detailParts.Add($"latch={guard.Latch}");
+                    detailParts.Add($"strikes={guard.Strikes}");
+                    blockParams["latch"] = guard.Latch;
+                    blockParams["strikes"] = ReasonParams.Num(guard.Strikes);
+                    if (!string.IsNullOrEmpty(guard.LastOperation))
+                    {
+                        detailParts.Add($"lastOp={guard.LastOperation}");
+                        blockParams["lastOp"] = guard.LastOperation;
+                    }
+                    if (!string.IsNullOrEmpty(guard.DriverKey))
+                    {
+                        detailParts.Add($"driverKey={guard.DriverKey}");
+                    }
+                }
+                components.Add(new HealthComponent
+                {
+                    Id = $"cooling:{device.Id}",
+                    Kind = "cooling",
+                    Name = device.Name,
+                    Status = HealthStatuses.Watch,
+                    Reasons = new List<HealthComponentReason>
+                    {
+                        new("cooling.fanControlUnavailable", HealthStatuses.Watch,
+                            $"{device.Name} control is unavailable",
+                            string.Join(" ", detailParts),
+                            blockParams),
+                    },
+                });
+                continue;
+            }
+
             if (device.Status != CoolingStallStatuses.Stalled && device.Status != CoolingStallStatuses.Suspect)
             {
                 continue;

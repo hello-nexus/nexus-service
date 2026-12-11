@@ -18,15 +18,20 @@ public static class CoolingStallStatuses
     public const string Ok = "ok";
     public const string Stalled = "stalled";
     public const string Suspect = "suspect";
+    public const string Blocked = "blocked";
     public const string Unknown = "unknown";
 }
 
 public sealed record CoolingStallDevice(
     string Id, string Name, string Type,
     double? Rpm, double? TargetDutyPercent,
-    string Status, DateTime? SinceUtc);
+    string Status, DateTime? SinceUtc,
+    string? ControlBlocked = null);
 
-public sealed record CoolingStallSnapshot(bool Supported, IReadOnlyList<CoolingStallDevice> Devices);
+public sealed record CoolingStallSnapshot(
+    bool Supported,
+    IReadOnlyList<CoolingStallDevice> Devices,
+    AdlxCrashGuardInfo? AdlxGuard = null);
 
 /// <summary>
 /// Pure, tick-driven stall/suspect state machine for AIO pumps and fans. No I/O,
@@ -71,6 +76,7 @@ public sealed class CoolingStallDetector
         public DateTime? FanSuspectConditionStartUtc;
         public string Status = CoolingStallStatuses.Unknown;
         public DateTime? SinceUtc;
+        public string? ControlBlocked;
         public DateTime LastObservedUtc;
     }
 
@@ -89,7 +95,7 @@ public sealed class CoolingStallDetector
     /// <summary>Feed one observation for a channel. Safe to call at any cadence;
     /// the sustain windows above are measured from real elapsed time between calls
     /// (via <paramref name="nowUtc"/>), not call count.</summary>
-    public void Observe(string deviceId, string name, string type, double? rpm, double? targetDutyPercent, DateTime nowUtc)
+    public void Observe(string deviceId, string name, string type, double? rpm, double? targetDutyPercent, DateTime nowUtc, string? controlBlocked = null)
     {
         if (string.IsNullOrEmpty(deviceId)) return;
 
@@ -107,10 +113,18 @@ public sealed class CoolingStallDetector
             st.Type = type;
             st.LastRpm = rpm;
             st.LastTargetDutyPercent = targetDutyPercent;
+            st.ControlBlocked = controlBlocked;
 
             if (rpm is > 0)
             {
                 st.EverReportedNonzeroRpm = true;
+            }
+
+            if (string.Equals(controlBlocked, FanControlBlocks.AmdDriverUnavailable, StringComparison.Ordinal))
+            {
+                if (st.Status != CoolingStallStatuses.Blocked)
+                    SetStatus(st, CoolingStallStatuses.Blocked, nowUtc);
+                return;
             }
 
             // No duty signal at all: this channel is semi-passive / unknowable,
@@ -256,9 +270,10 @@ public sealed class CoolingStallDetector
                 .Select(kv => new CoolingStallDevice(
                     kv.Key, kv.Value.Name, kv.Value.Type,
                     kv.Value.LastRpm, kv.Value.LastTargetDutyPercent,
-                    kv.Value.Status, kv.Value.SinceUtc))
+                    kv.Value.Status, kv.Value.SinceUtc,
+                    kv.Value.ControlBlocked))
                 .ToList();
-            return new CoolingStallSnapshot(true, devices);
+            return new CoolingStallSnapshot(true, devices, AdlxInitGuard.CurrentDiagnostics());
         }
     }
 }
@@ -335,10 +350,11 @@ public sealed class CoolingStallFeeder : BackgroundService
             }
             // A port that cannot read its tach right now (MiniHub between
             // agreed polls, SLV3 chains) carries Rpm = 0 with no fan stopped;
-            // leave it unobserved so it ages out instead of reading as a stall.
-            if (ch.RpmUnavailable) continue;
+            // leave it unobserved so it ages out instead of reading as a stall,
+            // unless driver control is explicitly unavailable.
+            if (ch.RpmUnavailable && !string.Equals(ch.ControlBlocked, FanControlBlocks.AmdDriverUnavailable, StringComparison.Ordinal)) continue;
             var type = IsPump(ch) ? "pump" : "fan";
-            _detector.Observe(ch.Id, ch.Name, type, ch.Rpm, ch.DutyPercent, now);
+            _detector.Observe(ch.Id, ch.Name, type, ch.Rpm, ch.DutyPercent, now, ch.ControlBlocked);
         }
     }
 }
