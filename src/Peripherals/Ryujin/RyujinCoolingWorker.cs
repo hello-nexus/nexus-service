@@ -111,6 +111,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
                     continue;
                 }
 
+                // Before the handle opens, so a suspend that lands during the start exchange still counts against this session.
+                int suspendsAtStart = _hub.SuspendCount;
                 var device = FindAndOpen(out int productId);
                 if (device is null)
                 {
@@ -121,7 +123,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 _hub.Attach(device, productId);
                 try
                 {
-                    await RunSessionAsync(stoppingToken).ConfigureAwait(false);
+                    await RunSessionAsync(suspendsAtStart, stoppingToken).ConfigureAwait(false);
                 }
                 finally
                 {
@@ -151,7 +153,7 @@ public sealed class RyujinCoolingWorker : BackgroundService
         }
     }
 
-    private async Task RunSessionAsync(CancellationToken ct)
+    private async Task RunSessionAsync(int suspendsAtStart, CancellationToken ct)
     {
         var display = _store.Load().Devices.RyujinDisplay;
         _appliedBrightness = display.Brightness;
@@ -186,7 +188,6 @@ public sealed class RyujinCoolingWorker : BackgroundService
 
         long failingSince = -1;
         long nextCycle = 0;
-        int suspendsAtStart = _hub.SuspendCount;
         while (!ct.IsCancellationRequested)
         {
             if (!_gate.IsEnabled(RyujinCoolingProtocol.HandlerId))
@@ -239,6 +240,8 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 // A poll whose reads time out still returns true; only a parsed status reply proves the cooler answers.
                 if (keepalive && _hub.StatusFresh)
                 {
+                    // Only a suspend after the last good exchange makes a later failure a sleep; a session that came through one with a valid handle keeps the normal tolerance.
+                    suspendsAtStart = _hub.SuspendCount;
                     _hub.NotResponding = false;
                 }
             }

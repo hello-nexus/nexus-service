@@ -80,7 +80,7 @@ public sealed class RyujinCoolingHub : IDisposable
     private int _suspendCount;
     private long _resumeGraceUntilMs = long.MinValue;
 
-    /// <summary>Counts system suspends; a session compares it with its value at start to tell a sleep from a hang.</summary>
+    /// <summary>Counts system suspends; a session compares it with the value read at its start or at its last good status exchange to tell a sleep from a hang.</summary>
     public int SuspendCount => Volatile.Read(ref _suspendCount);
 
     /// <summary>The system is going to sleep: whatever fails from here until the next session predates the wake, not a hung cooler.</summary>

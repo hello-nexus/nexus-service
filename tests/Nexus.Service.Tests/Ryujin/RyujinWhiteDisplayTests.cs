@@ -414,6 +414,7 @@ public class RyujinWhiteDisplayTests
         Assert.Equal(RyujinWhiteWrite.Failed, result);
         Assert.DoesNotContain(link.HidWrites, w => w[1] == 0x5C);
         Assert.Contains(log, l => l.Contains("display status read") && l.Contains("last reports"));
+        Assert.DoesNotContain(log, l => l.Contains("display status read") && System.Text.RegularExpressions.Regex.IsMatch(l, @"\+\d+ms"));
     }
 
     [Fact]
@@ -1407,10 +1408,47 @@ public class RyujinWhiteDisplayTests
         {
             await worker.StartAsync(CancellationToken.None);
             Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && hub.Firmware.Length > 0, 10000));
-            // The machine sleeps: the handle goes stale and the next exchange fails.
+            // The machine sleeps and wakes: the handle goes stale and the next exchange fails. The resume leaves the reopen inside its grace window, so the check below does not depend on when the reopen lands.
             hub.OnSystemSuspending();
+            hub.OnSystemResumed();
             fake.WriteResult = false;
-            Assert.True(SpinWait.SpinUntil(() => !hub.IsConnected, 10000));
+            // The normal tolerance would hold the session open past SessionLossMs and flag it before it ends.
+            Assert.True(SpinWait.SpinUntil(() => !hub.IsConnected, 20000));
+            Assert.False(hub.NotResponding);
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task A_session_that_came_through_a_sleep_with_a_valid_handle_keeps_the_normal_tolerance_for_a_later_failure()
+    {
+        var fake = ScriptedWhite();
+        var inner = fake.OnWrite!;
+        fake.OnWrite = w =>
+        {
+            inner(w);
+            if (w[1] == 0x99)
+            {
+                fake.QueueReply(Report("EC 19 00 00 00 1F 03 6A 0E 64 34 08"));
+            }
+        };
+        var (worker, hub, _, _, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && hub.StatusFresh, 10000));
+            hub.OnSystemSuspending();
+            // Two more keepalives complete, so the session has had a good exchange after the sleep.
+            int polls = fake.Writes.ToArray().Count(x => x[1] == 0x99);
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Count(x => x[1] == 0x99) >= polls + 2, 15000));
+            fake.WriteResult = false;
+            // A sleep-ended session would have closed on its first failing keepalive, within one keepalive period.
+            await Task.Delay(RyujinCoolingProtocol.KeepaliveMs + 2500);
+            Assert.True(hub.IsConnected);
             Assert.False(hub.NotResponding);
             await worker.StopAsync(CancellationToken.None);
         }
@@ -1431,9 +1469,8 @@ public class RyujinWhiteDisplayTests
         try
         {
             await worker.StartAsync(CancellationToken.None);
-            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Length > 0, 10000));
-            // Session attempts keep failing inside the window without a warning.
-            await Task.Delay(6000);
+            // Two failed session starts inside the window, and neither flags the cooler.
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Count(x => x[1] == 0xDC) >= 2, 20000));
             Assert.False(hub.NotResponding);
             Interlocked.Add(ref offsetMs, RyujinCoolingHub.ResumeGraceMs + 1000);
             Assert.True(SpinWait.SpinUntil(() => hub.NotResponding, 15000));

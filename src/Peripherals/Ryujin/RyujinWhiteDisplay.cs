@@ -34,7 +34,8 @@ internal sealed class RyujinWhiteDisplay
     private readonly Action<string> _info;
     private readonly Action<string> _warn;
     private readonly Queue<string> _trace = new();
-    private long _traceStart = Stopwatch.GetTimestamp();
+    // Set only while an upload runs; trace entries of other exchanges carry no offset.
+    private long? _traceStart;
 
     public RyujinWhiteDisplay(IRyujinUploadLink link, Action<string> info, Action<string> warn)
     {
@@ -287,6 +288,8 @@ internal sealed class RyujinWhiteDisplay
             {
                 RestorePrevious(slot);
             }
+            _traceStart = null;
+            _trace.Clear();
         }
     }
 
@@ -422,7 +425,7 @@ internal sealed class RyujinWhiteDisplay
         {
             if (_link.WriteReport(RyujinWhiteProtocol.EncodeFileEnd()))
             {
-                _info($"[ryujin-upload] file end (EC 73 FF) reply={(WaitReply(0x73) ? "yes" : "no")} at +{Stopwatch.GetElapsedTime(_traceStart).TotalMilliseconds:0}ms");
+                _info($"[ryujin-upload] file end (EC 73 FF) reply={(WaitReply(0x73) ? "yes" : "no")} at +{UploadElapsedMs()}ms");
             }
             else
             {
@@ -656,8 +659,10 @@ internal sealed class RyujinWhiteDisplay
         {
             _trace.Dequeue();
         }
-        _trace.Enqueue($"+{Stopwatch.GetElapsedTime(_traceStart).TotalMilliseconds:0}ms {direction} {Hex(report)}");
+        _trace.Enqueue(_traceStart is null ? $"{direction} {Hex(report)}" : $"+{UploadElapsedMs()}ms {direction} {Hex(report)}");
     }
+
+    private string UploadElapsedMs() => (_traceStart is { } start ? Stopwatch.GetElapsedTime(start).TotalMilliseconds : 0).ToString("0", CultureInfo.InvariantCulture);
 
     private static string Hex(ReadOnlySpan<byte> report) => Convert.ToHexString(report[..Math.Min(report.Length, ReportHexBytes)]);
 
