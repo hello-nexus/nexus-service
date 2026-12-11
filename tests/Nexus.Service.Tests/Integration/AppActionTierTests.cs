@@ -66,6 +66,8 @@ public sealed class AppActionTierTests : IClassFixture<NexusAppFactory>
         ["focus.setActive"] = ("POST", "/api/focus/active"),
         ["fps.current"] = null,
         ["fps.sessions"] = ("GET", "/api/fps/sessions"),
+        ["monitoring.history"] = ("GET", "/monitoring/history"),
+        ["monitoring.topApps"] = ("GET", "/monitoring/history/apps"),
         ["panel.pages"] = ("GET", "/panel/devices/{id}/presets"),
         ["panel.activatePage"] = ("POST", "/panel/devices/{id}/presets/{presetId}/activate"),
         ["streamdeck.pages"] = ("GET", "/streamdeck/decks"),

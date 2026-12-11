@@ -186,7 +186,8 @@ public sealed class AppHistoryToolsTests : IDisposable
         using var doc = JsonDocument.Parse(result.Text);
         Assert.Equal("chrome.exe", doc.RootElement.GetProperty("app").GetString());
         var point = Assert.Single(doc.RootElement.GetProperty("points").EnumerateArray());
-        Assert.Equal(55, point.GetProperty("value").GetDouble());
+        Assert.Equal(55, point.GetProperty("avg").GetDouble());
+        Assert.Equal(55, point.GetProperty("max").GetDouble());
         Assert.False(doc.RootElement.TryGetProperty("vramAvgMb", out _));
     }
 

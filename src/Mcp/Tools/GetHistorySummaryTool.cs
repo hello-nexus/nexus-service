@@ -15,7 +15,6 @@ namespace Nexus.Service.Mcp.Tools;
 /// errors point to.</summary>
 public sealed class GetHistorySummaryTool : IMcpTool
 {
-    private static int MaxAllowedMinutes => MetricsHistory.RetentionDays * 24 * 60;
 
     private readonly MonitoringSensorHistoryReader _reader;
 
@@ -26,7 +25,7 @@ public sealed class GetHistorySummaryTool : IMcpTool
 
     public string Description =>
         "Returns min/max/average/latest for every sensor with data (CPU/GPU temperature, load, " +
-        "network, disk, fan RPMs/duty) over a window, in minutes. The max is the true peak, but the " +
+        "network, disk, fan RPMs/duty) over a window (minutes, or absolute from/to). The max is the true peak (maxAtUtc is the start of the slot that held it, coarse on wide windows), but the " +
         "min is approximate - the lowest averaged sample - so a brief dip can read higher than it " +
         "truly was. Call this first to see what sensor ids are available and how they have been " +
         "trending, before drilling into one with query_sensor_history.";
@@ -36,24 +35,26 @@ public sealed class GetHistorySummaryTool : IMcpTool
 
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
-        "\"minutes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"How far back to summarize, in minutes.\"}" +
-        "},\"required\":[\"minutes\"],\"additionalProperties\":false}";
+        McpTimeWindow.SchemaProperties +
+        "},\"additionalProperties\":false}";
 
     public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
-        if (McpArgs.IntArg(args, "minutes") is not { } minutes || minutes < 1)
+        if (McpTimeWindow.Resolve(args, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), out var window) is { } windowError)
         {
-            return Task.FromResult(McpToolExecutionResult.Error("'minutes' is required and must be a positive integer."));
+            return Task.FromResult(McpToolExecutionResult.Error(windowError));
         }
-        minutes = Math.Min(minutes, MaxAllowedMinutes);
-
-        var nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var fromUtcMs = nowUtcMs - minutes * 60_000L;
+        var fromUtcMs = window.FromSec * 1000;
+        var nowUtcMs = window.ToSec * 1000;
 
         var rows = _reader.Summarize(fromUtcMs, nowUtcMs);
         var result = new McpHistorySummaryResult
         {
-            Minutes = minutes,
+            Minutes = window.Minutes,
+            From = fromUtcMs,
+            To = nowUtcMs,
+            FromLocal = McpTimeWindow.LocalMs(fromUtcMs),
+            ToLocal = McpTimeWindow.LocalMs(nowUtcMs),
             Sensors = rows.Select(r => new McpSensorSummary
             {
                 SensorId = r.SensorId,
@@ -65,6 +66,8 @@ public sealed class GetHistorySummaryTool : IMcpTool
                 Latest = r.Latest,
                 LatestAtUtc = r.LatestAtUtcMs,
                 Samples = r.Samples,
+                MaxAtUtc = r.MaxAtUtcMs,
+                MaxAtLocal = r.MaxAtUtcMs > 0 ? McpTimeWindow.LocalMs(r.MaxAtUtcMs) : "",
             }).ToList(),
         };
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpHistorySummaryResult);

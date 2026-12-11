@@ -19,13 +19,14 @@ public enum AiHistoryTier
     FiveMinute,
 }
 
-public readonly record struct AiHistoryPointRow(long TUtcMs, double Value);
+/// <summary>One decimated point: Value is the slot average, Max the highest reading inside the slot.</summary>
+public readonly record struct AiHistoryPointRow(long TUtcMs, double Value, double Max);
 
 public sealed record AiHistorySeriesResult(
-    string SensorId, string Name, string Unit, AiHistoryTier Tier, IReadOnlyList<AiHistoryPointRow> Points);
+    string SensorId, string Name, string Unit, AiHistoryTier Tier, IReadOnlyList<AiHistoryPointRow> Points, int StepSeconds = 0);
 
 public sealed record AiHistorySensorSummaryRow(
-    string SensorId, string Name, string Unit, double Min, double Max, double Avg, double Latest, long LatestAtUtcMs, int Samples);
+    string SensorId, string Name, string Unit, double Min, double Max, double Avg, double Latest, long LatestAtUtcMs, int Samples, long MaxAtUtcMs = 0);
 
 /// <summary>
 /// Serves query_sensor_history/get_history_summary from the always-on
@@ -80,7 +81,7 @@ public sealed class MonitoringSensorHistoryReader
             return null;
         }
 
-        return new AiHistorySeriesResult(sensorId, resolved.Value.Name, resolved.Value.Unit, TierFor(stepSeconds), resolved.Value.Points);
+        return new AiHistorySeriesResult(sensorId, resolved.Value.Name, resolved.Value.Unit, TierFor(stepSeconds), resolved.Value.Points, stepSeconds);
     }
 
     /// <summary>One summary row per id that has at least one non-null reading
@@ -163,13 +164,13 @@ public sealed class MonitoringSensorHistoryReader
     {
         switch (sensorId)
         {
-            case "cpu.temp": return ScalarSeries(fromSec, toSec, stepSeconds, "CPU Temperature", "C", s => s.CpuTempAvg);
-            case "cpu.load": return ScalarSeries(fromSec, toSec, stepSeconds, "CPU Load", "%", s => s.CpuAvg);
-            case "mem.load": return ScalarSeries(fromSec, toSec, stepSeconds, "Memory Load", "%", s => s.MemAvg);
-            case "net.in": return ScalarSeries(fromSec, toSec, stepSeconds, "Network In", "B/s", s => s.NetInAvg);
-            case "net.out": return ScalarSeries(fromSec, toSec, stepSeconds, "Network Out", "B/s", s => s.NetOutAvg);
-            case "disk.read": return ScalarSeries(fromSec, toSec, stepSeconds, "Disk Read", "B/s", s => s.DiskReadAvg);
-            case "disk.write": return ScalarSeries(fromSec, toSec, stepSeconds, "Disk Write", "B/s", s => s.DiskWriteAvg);
+            case "cpu.temp": return ScalarSeries(fromSec, toSec, stepSeconds, "CPU Temperature", "C", s => s.CpuTempAvg, s => s.CpuTempMax);
+            case "cpu.load": return ScalarSeries(fromSec, toSec, stepSeconds, "CPU Load", "%", s => s.CpuAvg, s => s.CpuMax);
+            case "mem.load": return ScalarSeries(fromSec, toSec, stepSeconds, "Memory Load", "%", s => s.MemAvg, s => s.MemMax);
+            case "net.in": return ScalarSeries(fromSec, toSec, stepSeconds, "Network In", "B/s", s => s.NetInAvg, s => s.NetInMax);
+            case "net.out": return ScalarSeries(fromSec, toSec, stepSeconds, "Network Out", "B/s", s => s.NetOutAvg, s => s.NetOutMax);
+            case "disk.read": return ScalarSeries(fromSec, toSec, stepSeconds, "Disk Read", "B/s", s => s.DiskReadAvg, s => s.DiskReadMax);
+            case "disk.write": return ScalarSeries(fromSec, toSec, stepSeconds, "Disk Write", "B/s", s => s.DiskWriteAvg, s => s.DiskWriteMax);
         }
 
         if (sensorId.StartsWith("gpu.", StringComparison.Ordinal))
@@ -188,12 +189,13 @@ public sealed class MonitoringSensorHistoryReader
     }
 
     private SeriesData ScalarSeries(
-        long fromSec, long toSec, int stepSeconds, string name, string unit, Func<ScalarDecimatedSlot, double?> selector)
+        long fromSec, long toSec, int stepSeconds, string name, string unit, Func<ScalarDecimatedSlot, double?> selector,
+        Func<ScalarDecimatedSlot, double?> maxSelector)
     {
         var points = _store.QueryScalarsDecimated(fromSec, toSec, stepSeconds)
             .Where(s => selector(s) is not null)
             .OrderBy(s => s.Slot)
-            .Select(s => new AiHistoryPointRow(s.Slot * 1000, selector(s)!.Value))
+            .Select(s => new AiHistoryPointRow(s.Slot * 1000, selector(s)!.Value, maxSelector(s) ?? selector(s)!.Value))
             .ToList();
         return new SeriesData(name, unit, points);
     }
@@ -205,12 +207,14 @@ public sealed class MonitoringSensorHistoryReader
         string field;
         string unit;
         Func<GpuDecimatedSlot, double?> selector;
+        Func<GpuDecimatedSlot, double?> maxSelector;
         if (rest.EndsWith(".load", StringComparison.Ordinal))
         {
             gpuId = rest[..^5];
             field = "Load";
             unit = "%";
             selector = s => s.LoadAvg;
+            maxSelector = s => s.LoadMax;
         }
         else if (rest.EndsWith(".temp", StringComparison.Ordinal))
         {
@@ -218,6 +222,7 @@ public sealed class MonitoringSensorHistoryReader
             field = "Temperature";
             unit = "C";
             selector = s => s.TempAvg;
+            maxSelector = s => s.TempMax;
         }
         else
         {
@@ -240,7 +245,7 @@ public sealed class MonitoringSensorHistoryReader
 
         var points = slots
             .Where(s => selector(s) is not null)
-            .Select(s => new AiHistoryPointRow(s.Slot * 1000, selector(s)!.Value))
+            .Select(s => new AiHistoryPointRow(s.Slot * 1000, selector(s)!.Value, maxSelector(s) ?? selector(s)!.Value))
             .ToList();
         return new SeriesData($"{name} {field}", unit, points);
     }
@@ -252,12 +257,14 @@ public sealed class MonitoringSensorHistoryReader
         string field;
         string unit;
         Func<FanDecimatedSlot, double?> selector;
+        Func<FanDecimatedSlot, double?> maxSelector;
         if (rest.EndsWith(".rpm", StringComparison.Ordinal))
         {
             fanId = rest[..^4];
             field = "RPM";
             unit = "RPM";
             selector = s => s.RpmAvg;
+            maxSelector = s => s.RpmMax;
         }
         else if (rest.EndsWith(".duty", StringComparison.Ordinal))
         {
@@ -265,6 +272,7 @@ public sealed class MonitoringSensorHistoryReader
             field = "Duty";
             unit = "%";
             selector = s => s.DutyAvg;
+            maxSelector = s => s.DutyMax;
         }
         else
         {
@@ -287,7 +295,7 @@ public sealed class MonitoringSensorHistoryReader
 
         var points = slots
             .Where(s => selector(s) is not null)
-            .Select(s => new AiHistoryPointRow(s.Slot * 1000, selector(s)!.Value))
+            .Select(s => new AiHistoryPointRow(s.Slot * 1000, selector(s)!.Value, maxSelector(s) ?? selector(s)!.Value))
             .ToList();
         return new SeriesData($"{name} {field}", unit, points);
     }
@@ -312,7 +320,7 @@ public sealed class MonitoringSensorHistoryReader
 
         var points = slots
             .Where(s => s.Avg is not null)
-            .Select(s => new AiHistoryPointRow(s.Slot * 1000, s.Avg!.Value))
+            .Select(s => new AiHistoryPointRow(s.Slot * 1000, s.Avg!.Value, s.Max ?? s.Avg!.Value))
             .ToList();
         return new SeriesData(name, "C", points);
     }
@@ -349,8 +357,10 @@ public sealed class MonitoringSensorHistoryReader
         var avgs = withData.Select(s => avgSelector(s)!.Value).ToList();
         var maxes = withData.Select(s => maxSelector(s) ?? avgSelector(s)!.Value).ToList();
         var last = withData[^1];
+        var peakSlot = withData[maxes.IndexOf(maxes.Max())];
         output.Add(new AiHistorySensorSummaryRow(
-            id, name, unit, avgs.Min(), maxes.Max(), avgs.Average(), avgSelector(last)!.Value, slotSelector(last) * 1000, withData.Count));
+            id, name, unit, avgs.Min(), maxes.Max(), avgs.Average(), avgSelector(last)!.Value, slotSelector(last) * 1000, withData.Count,
+            slotSelector(peakSlot) * 1000));
     }
 
     private static void AddScalarSummary(

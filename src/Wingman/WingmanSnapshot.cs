@@ -41,6 +41,11 @@ public static class WingmanSnapshot
             lighting?.Dispose();
             profiles?.Dispose();
         }
+        if (lines.Count > 0)
+        {
+            // History tools take and return local time; the model has no clock of its own.
+            lines.Insert(0, "Time: " + DateTimeOffset.Now.ToString("yyyy-MM-dd'T'HH:mm:ssK (dddd)", System.Globalization.CultureInfo.InvariantCulture) + " PC local, UTC" + DateTimeOffset.Now.ToString("zzz", System.Globalization.CultureInfo.InvariantCulture));
+        }
         return lines.Count == 0 ? null : string.Join('\n', lines);
     }
 

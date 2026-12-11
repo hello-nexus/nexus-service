@@ -6,7 +6,7 @@ using Nexus.Service.Mcp;
 namespace Nexus.Service.Wingman;
 
 /// <summary>The tools Wingman advertises to a model. Every advertised schema is resent on each model
-/// call, so tools no Wingman ask needs (event writing, screen time, memory detail covered by the
+/// call, so tools no Wingman ask needs (event writing, memory detail covered by the
 /// sensor tool) stay out. Names the registry does not hold are ignored, so one list serves every build.</summary>
 public static class WingmanToolScope
 {
@@ -16,10 +16,10 @@ public static class WingmanToolScope
         "get_system_overview", "get_sensors", "get_cooling_state", "get_lighting_state", "list_profiles",
         "get_system_specs", "list_device_settings", "get_health", "get_storage_health", "get_gpu_health", "get_conflicts", "get_update_status",
         "get_incidents", "get_temperature_history", "get_history_summary", "query_sensor_history", "query_events",
-        "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_studio_authoring_guide",
+        "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_screen_time",
         // Writes
-        "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario", "create_studio_effect",
-        "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process",
+        "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario",
+        "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "nexus_action",
         // Widget authoring: advertised only while the active provider supports authoring
         "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget", "render_widget",
     };
@@ -45,15 +45,13 @@ public static class WingmanToolScope
         ["get_update_status"] = "Nexus and device firmware versions and whether updates are available.",
         ["get_incidents"] = "Crash, BSOD, WHEA and GPU TDR incidents over a window in days, repeats collapsed with counts.",
         ["get_temperature_history"] = "Temperature history per component over a window in hours or one 'date': average, peak and dominant foreground app per bucket.",
-        ["get_history_summary"] = "Min, max (true peak), average and latest for every sensor with data over a window in minutes; min is approximate. " +
-            "Call first to find sensor ids for query_sensor_history.",
-        ["query_sensor_history"] = "Time series for one sensor over a window in minutes. Takes a historyId from get_history_summary or get_sensors, " +
-            "or the raw sensor id for cpu/gpu load and temperature.",
+        ["get_history_summary"] = "Per sensor over a window: min, max (true peak) with maxAt (slot start), average, latest. Window: minutes or from/to (ISO, offset-less = PC local time, or unix). Call first for sensor ids.",
+        ["query_sensor_history"] = "One sensor as {t, avg, max} points, plus peak, peakAt (slot start, as exact as stepSeconds) and local times. Window: minutes or from/to. historyId from get_history_summary or get_sensors, or a raw cpu/gpu id.",
         ["query_events"] = "Audit log of Wingman and AI write calls and lifecycle events over a window in minutes, newest first. Shows what changed and whether it succeeded.",
-        ["get_game_sessions"] = "Per-game fps rollup; with 'game' (a gameKey from the rollup), that game's recent sessions. An empty result means no fps recorder.",
-        ["query_app_history"] = "One app's usage time series for one metric over a window in minutes. Call get_top_apps first for the exact app name.",
-        ["get_top_apps"] = "Top apps by average usage for one metric over a window in minutes. gpu and vram accept a :<gpuId> suffix. " +
-            "System disk and network totals come from query_sensor_history.",
+        ["get_game_sessions"] = "Per-game fps rollup; with 'game' (a gameKey from it), that game's sessions. reports=true: recent runs with avg fps, 1% low, max CPU and GPU temp. currentFps is the live rate. Empty means no recorder.",
+        ["query_app_history"] = "One app's {t, avg, max} points for one metric, plus peak, exact peakAt and stepSeconds. Window: minutes or from/to (offset-less ISO = PC local). Call get_top_apps first for the exact name.",
+        ["get_top_apps"] = "Top apps by average usage for one metric over a window (minutes or from/to), each with max and maxAt. gpu and vram take a :<gpuId> suffix. Disk and network totals: query_sensor_history.",
+        ["get_screen_time"] = "Per-app focus time: 'date' (a day), 'date'+'hour', 'from'+'to' (per-day totals), or 'app'+'from'+'to' (one app's days). trackingEnabled false: tracking is off.",
         ["get_process_info"] = "File, version, signature and path detail for a process by exact name. Call get_top_apps first for the name.",
         ["end_process"] = "Ends every instance of an app by exact process name (like End task). You can close apps. To free RAM or CPU: get_top_apps, say which to close, then call this; the user approves each call and can decline. Use get_process_info if unsure what an app is.",
         ["apply_cooling_preset"] = "Applies a preset (off, silent, balanced, turbo, max) to every unpinned fan channel. Pinned fans and fans on their own curve are left alone.",
@@ -74,6 +72,7 @@ public static class WingmanToolScope
         ["render_widget"] = "Renders a widget at each of its sizes with the real panel renderer and returns one PNG per size plus runtime errors. Call after every create_widget or update_widget and fix what looks wrong.",
         ["delete_widget"] = "Deletes a Wingman widget and removes it from every dashboard. Only on the user's request.",
         ["place_widget"] = "Adds an existing Wingman widget to the user's desktop dashboard at its first free spot, at one of its sizes.",
+        ["nexus_action"] = "Runs one Nexus host action: per-device lighting color and effect, lighting and cooling presets, per-fan speed, audio, media, focus mode, panel and Stream Deck pages. List actions return the ids the write actions take.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",
     };
 

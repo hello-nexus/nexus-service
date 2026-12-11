@@ -38,6 +38,10 @@ public interface IMcpTool
     /// annotations (readOnlyHint / destructiveHint) and whether the call is audited.</summary>
     bool ReadOnly { get; }
 
+    /// <summary>Whether this call lands in the audit trail. Defaults to every non-read-only tool; a tool that
+    /// bundles reads with writes overrides it so a read is not logged as a change.</summary>
+    bool IsAudited(JsonElement? args) => !ReadOnly;
+
     /// <summary>Raw JSON Schema (object type) describing the tool's arguments.
     /// Written verbatim onto the wire - must be valid JSON on its own.</summary>
     string InputSchemaJson { get; }

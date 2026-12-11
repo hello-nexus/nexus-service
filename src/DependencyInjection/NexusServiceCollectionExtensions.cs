@@ -2945,6 +2945,7 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.FocusActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.LightingDeviceActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.FpsActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.MonitoringHistoryActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.PanelPageActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.HomeAssistantActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.ObsActions.RegisterAll(registry);
@@ -3418,6 +3419,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.RenderWidgetTool>();
 #endif
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.StopLightingTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.NexusActionTool>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanConfirmGate>();
 #if DEV_TOOLS || INTERNAL_ALPHA
         // Only a build that serves Wingman's routes can answer the prompt this tool raises.

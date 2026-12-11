@@ -17,7 +17,7 @@ public sealed class QuerySensorHistoryTool : IMcpTool
 {
     internal const int DefaultMaxPoints = 200;
     internal const int MaxAllowedPoints = 2000;
-    private static int MaxAllowedMinutes => MetricsHistory.RetentionDays * 24 * 60;
+    private static int RetentionDays => MetricsHistory.RetentionDays;
 
     private readonly MonitoringSensorHistoryReader _reader;
     private readonly ISensorProvider _sensors;
@@ -32,11 +32,11 @@ public sealed class QuerySensorHistoryTool : IMcpTool
     public string Title => "Sensor History";
 
     public string Description =>
-        "Returns a time series for one sensor over a window, in minutes, up to " +
-        $"{MaxAllowedMinutes / (24 * 60)} days back. Accepts a get_history_summary/get_sensors " +
+        "Returns a time series of {t, avg, max} points for one sensor over a window (minutes back from now, or absolute from/to), up to " +
+        $"{RetentionDays} days back. Accepts a get_history_summary/get_sensors " +
         "historyId directly, or - for cpu/gpu load and temperature and RAM temperature - the raw id " +
         "get_sensors returns in its 'id' field; call get_history_summary first if unsure which ids " +
-        "have history. Use this to see how a specific sensor has trended, for example whether a " +
+        "have history. The result states peak and peakAt (the start of the slot that held it, so only as exact as stepSeconds, the width of a point; each max is a true peak), with local-time ISO fields. Use this to see how a specific sensor has trended, for example whether a " +
         "temperature has been rising.";
 
     public McpCapability Capability => McpCapability.History;
@@ -45,9 +45,9 @@ public sealed class QuerySensorHistoryTool : IMcpTool
     public string InputSchemaJson =>
         "{\"type\":\"object\",\"properties\":{" +
         "\"sensorId\":{\"type\":\"string\",\"description\":\"Sensor id from get_history_summary, or the raw id get_sensors returns for a sensor with tracked history.\"}," +
-        "\"minutes\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"How far back to look, in minutes.\"}," +
+        McpTimeWindow.SchemaProperties + "," +
         "\"maxPoints\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"Maximum points to return; thinned evenly when the window has more.\"}" +
-        "},\"required\":[\"sensorId\",\"minutes\"],\"additionalProperties\":false}";
+        "},\"required\":[\"sensorId\"],\"additionalProperties\":false}";
 
     public Task<McpToolExecutionResult> ExecuteAsync(JsonElement? args, CancellationToken ct)
     {
@@ -57,18 +57,18 @@ public sealed class QuerySensorHistoryTool : IMcpTool
             return Task.FromResult(McpToolExecutionResult.Error("'sensorId' is required."));
         }
 
-        if (McpArgs.IntArg(args, "minutes") is not { } minutes || minutes < 1)
+        var nowSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (McpTimeWindow.Resolve(args, nowSec, out var window) is { } windowError)
         {
-            return Task.FromResult(McpToolExecutionResult.Error("'minutes' is required and must be a positive integer."));
+            return Task.FromResult(McpToolExecutionResult.Error(windowError));
         }
-        minutes = Math.Min(minutes, MaxAllowedMinutes);
 
         var maxPoints = McpArgs.IntArg(args, "maxPoints") is { } requested && requested > 0
             ? Math.Min(requested, MaxAllowedPoints)
             : DefaultMaxPoints;
 
-        var nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        var fromUtcMs = nowUtcMs - minutes * 60_000L;
+        var fromUtcMs = window.FromSec * 1000;
+        var nowUtcMs = window.ToSec * 1000;
 
         var series = _reader.QuerySensorHistory(sensorId, fromUtcMs, nowUtcMs, maxPoints);
         if (series is null && ResolveRawSensorId(sensorId) is { } resolvedId)
@@ -88,8 +88,20 @@ public sealed class QuerySensorHistoryTool : IMcpTool
             Name = series.Name,
             Unit = series.Unit,
             Tier = TierName(series.Tier),
-            Points = series.Points.Select(p => new McpHistoryPoint { T = p.TUtcMs, Value = p.Value }).ToList(),
+            From = fromUtcMs,
+            To = nowUtcMs,
+            FromLocal = McpTimeWindow.LocalMs(fromUtcMs),
+            ToLocal = McpTimeWindow.LocalMs(nowUtcMs),
+            StepSeconds = series.StepSeconds,
+            Points = series.Points.Select(p => new McpHistoryPoint { T = p.TUtcMs, Avg = Math.Round(p.Value, 2), Max = Math.Round(p.Max, 2) }).ToList(),
         };
+        if (series.Points.Count > 0)
+        {
+            var peak = series.Points.MaxBy(p => p.Max);
+            result.Peak = Math.Round(peak.Max, 2);
+            result.PeakAt = peak.TUtcMs;
+            result.PeakAtLocal = McpTimeWindow.LocalMs(peak.TUtcMs);
+        }
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpQuerySensorHistoryResult);
         return Task.FromResult(McpToolExecutionResult.Ok(json));
     }
