@@ -48,6 +48,31 @@ public sealed class McpLightingStateResult
     public bool MasterScalesDevices { get; set; }
     /// <summary>Last static color as "#rrggbb".</summary>
     public string StaticColor { get; set; } = "";
+    /// <summary>The active saved lighting preset, when one is applied.</summary>
+    public McpLightingPreset? ActivePreset { get; set; }
+    /// <summary>Saved lighting presets, applied by id through nexus_action lighting.applyPreset.</summary>
+    public List<McpLightingPreset> Presets { get; set; } = new();
+    /// <summary>Every lighting device; its id is the one nexus_action takes in 'devices'.</summary>
+    public List<McpLightingDevice> Devices { get; set; } = new();
+}
+
+public sealed class McpLightingPreset
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+}
+
+public sealed class McpLightingDevice
+{
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public string Type { get; set; } = "";
+    public bool On { get; set; }
+    public int Brightness { get; set; }
+    /// <summary>False when the device is handed to its vendor software and Nexus does not write to it.</summary>
+    public bool Controlled { get; set; }
+    /// <summary>The device's own look as "kind:effect or color"; empty when it follows the global mode.</summary>
+    public string Pin { get; set; } = "";
 }
 
 /// <summary>Payload for the apply_cooling_preset MCP tool.</summary>

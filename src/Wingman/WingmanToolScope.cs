@@ -19,7 +19,7 @@ public static class WingmanToolScope
         "get_game_sessions", "query_app_history", "get_top_apps", "get_process_info", "get_screen_time",
         // Writes
         "set_static_color", "set_brightness", "set_device_setting", "stop_lighting", "apply_lighting_scenario",
-        "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process",
+        "set_global_fan_speed", "set_fan_curve", "apply_cooling_preset", "calibrate_fans", "apply_profile", "end_process", "nexus_action",
         // Widget authoring: advertised only while the active provider supports authoring
         "get_widget_authoring_guide", "create_widget", "update_widget", "list_widgets", "get_widget_errors", "delete_widget", "place_widget", "render_widget",
     };
@@ -72,6 +72,7 @@ public static class WingmanToolScope
         ["render_widget"] = "Renders a widget at each of its sizes with the real panel renderer and returns one PNG per size plus runtime errors. Call after every create_widget or update_widget and fix what looks wrong.",
         ["delete_widget"] = "Deletes a Wingman widget and removes it from every dashboard. Only on the user's request.",
         ["place_widget"] = "Adds an existing Wingman widget to the user's desktop dashboard at its first free spot, at one of its sizes.",
+        ["nexus_action"] = "Runs one Nexus host action: per-device lighting color and effect, lighting and cooling presets, per-fan speed, audio, media, focus mode, panel and Stream Deck pages. List actions return the ids the write actions take.",
         ["apply_profile"] = "Switches the active profile (fans, lighting and all per-profile settings), by name or id from list_profiles.",
     };
 

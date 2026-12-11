@@ -3417,6 +3417,7 @@ public static class NexusServiceCollectionExtensions
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Widgets.RenderWidgetTool>();
 #endif
         services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.StopLightingTool>();
+        services.AddSingleton<Nexus.Service.Mcp.IMcpTool, Nexus.Service.Mcp.Tools.NexusActionTool>();
         services.AddSingleton<Nexus.Service.Wingman.WingmanConfirmGate>();
 #if DEV_TOOLS || INTERNAL_ALPHA
         // Only a build that serves Wingman's routes can answer the prompt this tool raises.

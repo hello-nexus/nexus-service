@@ -1,11 +1,15 @@
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Nexus.Service.Devices;
 using Nexus.Service.Lighting;
 using Nexus.Service.Lighting.Engine;
 using Nexus.Service.Models.Mcp;
 using Nexus.Service.Persistence;
+using Nexus.Service.Routes;
 using Nexus.Service.Serialization;
+using Nexus.Service.Widgets.AppActions;
 
 namespace Nexus.Service.Mcp.Tools;
 
@@ -15,19 +19,25 @@ public sealed class GetLightingStateTool : IMcpTool
     private readonly ILightingProvider _lighting;
     private readonly LightingEngine _engine;
     private readonly IConfigStore _store;
+    private readonly ILightingDeviceProvider? _devices;
+    private readonly AppDeviceIds? _ids;
 
-    public GetLightingStateTool(ILightingProvider lighting, LightingEngine engine, IConfigStore store)
+    public GetLightingStateTool(ILightingProvider lighting, LightingEngine engine, IConfigStore store,
+        ILightingDeviceProvider? devices = null, AppDeviceIds? ids = null)
     {
         _lighting = lighting;
         _engine = engine;
         _store = store;
+        _devices = devices;
+        _ids = ids;
     }
 
     public string Name => "get_lighting_state";
     public string Title => "Lighting State";
 
     public string Description =>
-        "Returns the current lighting sync mode, active effect, global brightness, and static color. " +
+        "Returns the current lighting sync mode, active effect, global brightness, static color, saved presets " +
+        "with the active one, and every lighting device (id, name, brightness, and its own pin when it has one). " +
         "Call this before proposing or explaining any lighting change so the change is grounded in " +
         "what is actually running.";
 
@@ -47,7 +57,29 @@ public sealed class GetLightingStateTool : IMcpTool
             GlobalBrightness = lighting.GlobalBrightness,
             MasterScalesDevices = settings.MasterScalesDevices,
             StaticColor = $"#{color.R:x2}{color.G:x2}{color.B:x2}",
+            Presets = lighting.LayoutPresets.Select(p => new McpLightingPreset { Id = p.Id, Name = p.Name }).ToList(),
         };
+        if (lighting.LayoutPresets.Find(p => p.Id == lighting.ActiveLayoutPresetId) is { } active)
+        {
+            result.ActivePreset = new McpLightingPreset { Id = active.Id, Name = active.Name };
+        }
+        if (_devices is not null && _ids is not null)
+        {
+            // The ids are the ones the SDK's lighting actions take, so nexus_action can target a device from this list.
+            foreach (var d in DevicesRoutes.NamedLightingDevices(_devices, _store).Devices)
+            {
+                result.Devices.Add(new McpLightingDevice
+                {
+                    Id = _ids.ToOpaque(LightingDeviceActions.IdKind, d.Id),
+                    Name = d.Name,
+                    Type = d.Type,
+                    On = d.LedsOn,
+                    Brightness = d.Brightness,
+                    Controlled = d.Controlled,
+                    Pin = lighting.DevicePins.TryGetValue(d.Id, out var pin) ? $"{pin.Kind}:{pin.Color ?? pin.Effect}" : "",
+                });
+            }
+        }
         var json = JsonSerializer.Serialize(result, AppJsonContext.Default.McpLightingStateResult);
         return Task.FromResult(McpToolExecutionResult.Ok(json));
     }

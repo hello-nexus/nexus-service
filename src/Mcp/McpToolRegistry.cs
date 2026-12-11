@@ -41,7 +41,7 @@ public sealed class McpToolRegistry
         {
             var message = $"{tool.ConsentLabel} is turned off in AI Integration settings. " +
                            $"Enable it to use the {tool.Name} tool.";
-            if (!tool.ReadOnly)
+            if (tool.IsAudited(args))
             {
                 _audit.Record(new McpAuditEntry(tool.Name, tool.AuditArgsJson(args), false, message, DateTimeOffset.UtcNow));
             }
@@ -55,14 +55,14 @@ public sealed class McpToolRegistry
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            if (!tool.ReadOnly)
+            if (tool.IsAudited(args))
             {
                 _audit.Record(new McpAuditEntry(tool.Name, tool.AuditArgsJson(args), false, ex.Message, DateTimeOffset.UtcNow));
             }
             throw new McpToolExecutionException(tool.Name, ex);
         }
 
-        if (!tool.ReadOnly)
+        if (tool.IsAudited(args))
         {
             _audit.Record(new McpAuditEntry(
                 tool.Name, tool.AuditArgsJson(args), !result.IsError, result.IsError ? result.Text : null, DateTimeOffset.UtcNow));
