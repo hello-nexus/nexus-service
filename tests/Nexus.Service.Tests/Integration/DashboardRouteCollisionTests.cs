@@ -7,8 +7,9 @@ namespace Nexus.Service.Tests.Integration;
 
 /// <summary>
 /// A window opened or reloaded on a dashboard page loads it without a token, so an API GET on the
-/// same path answers 401 instead of the page. data/dashboard-routes.json is nexus-web's
-/// src/app/dashboardRoutes.json (npm run export:dashboard-routes).
+/// same path answers 401 instead of the page. Covers /system/&lt;page&gt;/** and the top-level pages in
+/// data/dashboard-routes.json, a copy of nexus-web's src/app/dashboardRoutes.json
+/// (npm run export:dashboard-routes); legacy flat aliases (/devices, /displays) are not pages.
 /// </summary>
 public sealed class DashboardRouteCollisionTests : IClassFixture<NexusAppFactory>
 {
@@ -39,22 +40,22 @@ public sealed class DashboardRouteCollisionTests : IClassFixture<NexusAppFactory
         Assert.Empty(collisions);
     }
 
+    // A parameter segment matches any page name, so it shadows the dashboard too.
     private static bool OwnedByDashboard(RoutePattern pattern, HashSet<string> system, HashSet<string> topLevel)
     {
-        var first = Literal(pattern, 0);
-        if (first is null)
+        if (pattern.PathSegments.Count == 0)
             return false;
-        if (topLevel.Contains(first))
+        var first = Literal(pattern, 0);
+        if (first is null || topLevel.Contains(first))
             return true;
+        if (!string.Equals(first, "system", StringComparison.OrdinalIgnoreCase) || pattern.PathSegments.Count < 2)
+            return false;
         var second = Literal(pattern, 1);
-        return string.Equals(first, "system", StringComparison.OrdinalIgnoreCase) && second is not null && system.Contains(second);
+        return second is null || system.Contains(second);
     }
 
     private static string? Literal(RoutePattern pattern, int index) =>
-        index < pattern.PathSegments.Count
-        && pattern.PathSegments[index].Parts is [RoutePatternLiteralPart literal]
-            ? literal.Content
-            : null;
+        pattern.PathSegments[index].Parts is [RoutePatternLiteralPart literal] ? literal.Content : null;
 
     private static string RepoRoot()
     {
