@@ -40,6 +40,9 @@ public sealed class WingmanOption
     public string Label { get; set; } = "";
     public string? Prompt { get; set; }
     public string? Open { get; set; }
+
+    /// <summary>Sanitized parameters for Open (see <see cref="WingmanOpenTargets"/>); null when none apply.</summary>
+    public Dictionary<string, string>? With { get; set; }
 }
 
 /// <summary>The job currently running, so a remounted UI can show it without holding a request open.</summary>

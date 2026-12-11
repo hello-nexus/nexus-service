@@ -26,7 +26,7 @@ public sealed class GetTopAppsTool : IMcpTool
 
     public string Description =>
         $"Returns the top apps ranked by average usage for one metric ({AppMetricIds.ValidMetricsText}) " +
-        "over a window, in minutes. System-wide disk and network totals are available through " +
+        "over a window, in minutes. An app name is the exact value for an open option's with.app. System-wide disk and network totals are available through " +
         "query_sensor_history (disk.read, disk.write, net.in, net.out) instead of this tool.";
 
     public McpCapability Capability => McpCapability.History;

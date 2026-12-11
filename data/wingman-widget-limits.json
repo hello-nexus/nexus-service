@@ -483,7 +483,8 @@
     "system.launch",
     "system.sendKeys",
     "system.sendText",
-    "notify.show"
+    "notify.show",
+    "nexus.open"
   ],
   "components": [
     "Stack",

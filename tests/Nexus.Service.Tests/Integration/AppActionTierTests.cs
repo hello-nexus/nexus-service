@@ -83,11 +83,12 @@ public sealed class AppActionTierTests : IClassFixture<NexusAppFactory>
         ["system.sendKeys"] = ("POST", "/system/input/keys"),
         ["system.sendText"] = ("POST", "/system/input/text"),
         ["notify.show"] = null,
+        ["nexus.open"] = null,
     };
 
     // Raises a native notification through the diagnostics notice path, which has no route and no topic. A new capability
     // never reaches a phone by omission, so it is desktop only by design.
-    private static readonly HashSet<string> DesktopOnlyNoRoute = new() { "notify.show" };
+    private static readonly HashSet<string> DesktopOnlyNoRoute = new() { "notify.show", "nexus.open" };
 
     private readonly NexusAppFactory _factory;
 

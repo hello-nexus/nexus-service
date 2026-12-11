@@ -18,6 +18,15 @@ public sealed class AppActionAckDto
     [JsonPropertyName("applied")] public string? Applied { get; set; }
 }
 
+/// <summary>Answer to nexus.open: the place and the parameters that survived the whitelist, which the web host then opens.</summary>
+public sealed class AppOpenAckDto
+{
+    [JsonPropertyName("ok")] public bool Ok { get; set; }
+    [JsonPropertyName("message")] public string? Message { get; set; }
+    [JsonPropertyName("place")] public string? Place { get; set; }
+    [JsonPropertyName("with")] public Dictionary<string, string>? With { get; set; }
+}
+
 /// <summary>Master lighting brightness read for a widget, on the same 0..100 scale
 /// as the display brightness actions.</summary>
 public sealed class AppLightingBrightnessDto

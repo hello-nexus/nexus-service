@@ -2954,6 +2954,7 @@ public static class NexusServiceCollectionExtensions
             Nexus.Service.Widgets.AppActions.OpenUrlActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.SystemControlActions.RegisterAll(registry);
             Nexus.Service.Widgets.AppActions.NotifyActions.RegisterAll(registry);
+            Nexus.Service.Widgets.AppActions.OpenPlaceActions.RegisterAll(registry);
             return registry;
         });
 #if WINDOWS

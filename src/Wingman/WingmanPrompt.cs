@@ -15,17 +15,14 @@ public static class WingmanPrompt
     private const int MaxAnswerCharsInContext = 300;
 
     public const int MaxOptions = 4;
-    public const int MaxPromptChars = 1200;
+    public const int MaxPromptChars = 1900;
     private const int MaxLabelChars = 40;
     private const int MaxOptionPromptChars = 300;
     private const string OptionsOpen = "<options>";
     private const string OptionsClose = "</options>";
 
     /// <summary>The destinations an option's "open" may name. The web maps each id to a route.</summary>
-    public static readonly IReadOnlyList<string> OpenDestinations = new[]
-    {
-        "lighting", "lighting.studio", "cooling", "monitoring", "diagnostics", "frames", "profiles", "settings.wingman",
-    };
+    public static IReadOnlyList<string> OpenDestinations => WingmanOpenTargets.Places;
 
     public static readonly string System =
         "You are Wingman, the PC agent built into Nexus. Diagnose from monitoring history and diagnostics, " +
@@ -40,8 +37,10 @@ public static class WingmanPrompt
         "Instead of an open question, end with up to 4 choices on the last line, exactly: " +
         "<options>[{\"label\":\"Show temps\",\"prompt\":\"Show current temperatures\"}]</options> " +
         "Labels max 4 words; prompt is sent if tapped. Or " +
-        "{\"label\":\"...\",\"open\":\"<id>\"} to open a place in Nexus; ids: " + string.Join(", ", OpenDestinations) + ". " +
+        "{\"label\":\"...\",\"open\":\"<id>\",\"with\":{...}} to open a place in Nexus; ids: " + string.Join(", ", OpenDestinations) + ". " +
         "Always use open, never prompt, for a choice naming a Nexus place (Open Cooling). " +
+        "Add with to land on the thing you discussed (key=values): " + WingmanOpenTargets.PromptHints() + ". " +
+        "Example: {\"label\":\"Unity CPU, 7d\",\"open\":\"monitoring\",\"with\":{\"metric\":\"cpu\",\"range\":\"7d\",\"app\":\"Unity\"}}. " +
         "Omit if none fit.";
 
     private const string AuthoringNote =
@@ -114,10 +113,11 @@ public static class WingmanPrompt
         // A model that names a known place alongside a prompt still means to navigate.
         if (hasOpen && o.ValueKind == JsonValueKind.String)
         {
-            var id = OpenDestinations.FirstOrDefault(d => string.Equals(d, o.GetString()!.Trim(), StringComparison.OrdinalIgnoreCase));
+            var id = WingmanOpenTargets.ResolvePlace(o.GetString());
             if (id is not null)
             {
-                return new WingmanOption { Label = label.Length > MaxLabelChars ? label[..MaxLabelChars] : label, Open = id };
+                var with = item.TryGetProperty("with", out var w) ? WingmanOpenTargets.Sanitize(id, w) : null;
+                return new WingmanOption { Label = label.Length > MaxLabelChars ? label[..MaxLabelChars] : label, Open = id, With = with };
             }
         }
         if (!hasPrompt)
