@@ -16,7 +16,7 @@ public static class WingmanPrompt
 
     public const int MaxOptions = 4;
     public const int MaxPromptChars = 1200;
-    public const int MaxSystemPromptChars = 1900;
+    internal const int MaxSystemPromptChars = 1900;
     private const int MaxLabelChars = 40;
     private const int MaxOptionPromptChars = 300;
     private const string OptionsOpen = "<options>";

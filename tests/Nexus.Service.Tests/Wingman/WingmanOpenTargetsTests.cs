@@ -75,6 +75,19 @@ public sealed class WingmanOpenTargetsTests
     }
 
     [Fact]
+    public void A_game_key_must_be_a_store_and_slug_and_screentime_takes_its_tabs()
+    {
+        Assert.Equal("steam:730", Clean("frames", "{\"game\":\"steam:730\"}")!["game"]);
+        Assert.Equal("epic:ヴァルハラ", Clean("frames", "{\"game\":\"epic:ヴァルハラ\"}")!["game"]);
+        foreach (var bad in new[] { "../../store/x", "steam:1?a=b#c", "steam:1/2", "x", "steam:a b", "Steam:730" })
+        {
+            Assert.Null(Clean("frames", "{\"game\":\"" + bad + "\"}"));
+        }
+        Assert.Equal("week", Clean("screentime", "{\"section\":\"Week\"}")!["section"]);
+        Assert.Null(Clean("screentime", "{\"section\":\"year\"}"));
+    }
+
+    [Fact]
     public void Diagnostics_and_settings_sections_resolve_aliases()
     {
         Assert.Equal("thermals", Clean("diagnostics", "{\"section\":\"Temps\"}")!["section"]);

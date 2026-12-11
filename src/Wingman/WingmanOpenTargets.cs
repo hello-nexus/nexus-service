@@ -43,6 +43,11 @@ public static partial class WingmanOpenTargets
         ["monitoring"] = "monitoring", ["hotkeys"] = "hotkeys", ["privacy"] = "privacy", ["wingman"] = "wingman",
     };
 
+    private static readonly Dictionary<string, string> ScreentimeSections = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["day"] = "day", ["week"] = "week", ["month"] = "month", ["app"] = "app",
+    };
+
     private static readonly Rule[] None = Array.Empty<Rule>();
 
     // Insertion order is the order the system prompt lists the places in.
@@ -60,7 +65,7 @@ public static partial class WingmanOpenTargets
             Text("app", "exact name from get_top_apps"),
         }),
         ("diagnostics", new[] { Enum("section", DiagnosticsSections, "summary|thermals|storage|memory|system") }),
-        ("frames", new[] { Text("game", "gameKey from get_game_sessions") }),
+        ("frames", new[] { new Rule("game", "gameKey from get_game_sessions", NormalizeGameKey) }),
         ("profiles", None),
         ("screentime", new[] { Enum("section", ScreenTimeSections, "day|week|month|app") }),
         ("devices", None),
@@ -162,6 +167,12 @@ public static partial class WingmanOpenTargets
         }
         return s;
     }
+
+    // GameCatalog.BuildGameKey: <store>:<slug>, the slug being the name's letters and digits. The page puts it in the route unencoded.
+    [GeneratedRegex(@"^[a-z0-9]{1,24}:[\p{L}\p{N}]{1,100}$", RegexOptions.CultureInvariant)]
+    private static partial Regex GameKeyPattern();
+
+    private static string? NormalizeGameKey(string v) => GameKeyPattern().IsMatch(v) ? v : null;
 
     [GeneratedRegex("^([1-9][0-9]{0,2})([mhdw])$", RegexOptions.CultureInvariant)]
     private static partial Regex RangePattern();
