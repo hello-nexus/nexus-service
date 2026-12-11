@@ -218,6 +218,9 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 }
             }
             bool ok;
+            // Read before the exchange so a suspend that lands during it is not absorbed by the refresh below.
+            int suspendsBefore = _hub.SuspendCount;
+            int repliesBefore = _hub.StatusReplyCount;
             bool keepalive = Environment.TickCount64 >= nextCycle;
             if (keepalive)
             {
@@ -240,8 +243,12 @@ public sealed class RyujinCoolingWorker : BackgroundService
                 // A poll whose reads time out still returns true; only a parsed status reply proves the cooler answers.
                 if (keepalive && _hub.StatusFresh)
                 {
-                    // Only a suspend after the last good exchange makes a later failure a sleep; a session that came through one with a valid handle keeps the normal tolerance.
-                    suspendsAtStart = _hub.SuspendCount;
+                    // Only a suspend after the last answered exchange makes a later failure a sleep; a session that came through one with a valid handle keeps the normal tolerance.
+                    // Fresh by age is not enough: this poll itself must have parsed a reply.
+                    if (_hub.StatusReplyCount != repliesBefore)
+                    {
+                        suspendsAtStart = suspendsBefore;
+                    }
                     _hub.NotResponding = false;
                 }
             }

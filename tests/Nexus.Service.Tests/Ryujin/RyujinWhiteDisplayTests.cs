@@ -1409,9 +1409,10 @@ public class RyujinWhiteDisplayTests
             await worker.StartAsync(CancellationToken.None);
             Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && hub.Firmware.Length > 0, 10000));
             // The machine sleeps and wakes: the handle goes stale and the next exchange fails. The resume leaves the reopen inside its grace window, so the check below does not depend on when the reopen lands.
+            // Failing first, so no keepalive can complete and move the session's snapshot past the suspend.
+            fake.WriteResult = false;
             hub.OnSystemSuspending();
             hub.OnSystemResumed();
-            fake.WriteResult = false;
             // The normal tolerance would hold the session open past SessionLossMs and flag it before it ends.
             Assert.True(SpinWait.SpinUntil(() => !hub.IsConnected, 20000));
             Assert.False(hub.NotResponding);
@@ -1445,10 +1446,50 @@ public class RyujinWhiteDisplayTests
             // Two more keepalives complete, so the session has had a good exchange after the sleep.
             int polls = fake.Writes.ToArray().Count(x => x[1] == 0x99);
             Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Count(x => x[1] == 0x99) >= polls + 2, 15000));
+            int writesBefore = fake.Writes.ToArray().Length;
             fake.WriteResult = false;
-            // A sleep-ended session would have closed on its first failing keepalive, within one keepalive period.
-            await Task.Delay(RyujinCoolingProtocol.KeepaliveMs + 2500);
+            // The fake records a write even when it fails, so a new write is a failing exchange that really ran.
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Length > writesBefore, 15000));
+            // A sleep-ended session closes at once on that failure; the normal tolerance keeps it open.
+            Assert.False(SpinWait.SpinUntil(() => !hub.IsConnected, 1500));
+            Assert.False(hub.NotResponding);
+            await worker.StopAsync(CancellationToken.None);
+        }
+        finally
+        {
+            hub.Detach();
+        }
+    }
+
+    [Fact]
+    public async Task A_poll_whose_reads_time_out_after_a_suspend_does_not_move_the_sleep_snapshot()
+    {
+        var fake = ScriptedWhite();
+        var inner = fake.OnWrite!;
+        bool answer = true;
+        fake.OnWrite = w =>
+        {
+            inner(w);
+            if (w[1] == 0x99 && Volatile.Read(ref answer))
+            {
+                fake.QueueReply(Report("EC 19 00 00 00 1F 03 6A 0E 64 34 08"));
+            }
+        };
+        var (worker, hub, _, _, _) = BuildWorker(fake);
+        try
+        {
+            await worker.StartAsync(CancellationToken.None);
+            Assert.True(SpinWait.SpinUntil(() => hub.IsConnected && hub.StatusFresh, 10000));
+            // The cooler stops answering status reads, and the machine sleeps; the earlier reply is still fresh by age.
+            Volatile.Write(ref answer, false);
+            hub.OnSystemSuspending();
+            int polls = fake.Writes.ToArray().Count(x => x[1] == 0x99);
+            Assert.True(SpinWait.SpinUntil(() => fake.Writes.ToArray().Count(x => x[1] == 0x99) > polls, 10000));
+            Assert.True(hub.StatusFresh);
             Assert.True(hub.IsConnected);
+            fake.WriteResult = false;
+            // The snapshot still predates the suspend, so the failure ends the session at once, well inside the normal tolerance.
+            Assert.True(SpinWait.SpinUntil(() => !hub.IsConnected, 5000));
             Assert.False(hub.NotResponding);
             await worker.StopAsync(CancellationToken.None);
         }
